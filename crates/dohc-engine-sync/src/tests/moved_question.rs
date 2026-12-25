@@ -982,10 +982,11 @@ fn the_same_first_history_from_another_computer_after_an_answer() {
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Heard {
         Closed,
-        OpenAfterTheAnswer,
+        Open,
+        OpenThenClosed,
     }
     for sent_first in [false, true] {
-        for heard in [Heard::Closed, Heard::OpenAfterTheAnswer] {
+        for heard in [Heard::Closed, Heard::Open, Heard::OpenThenClosed] {
             let case = format!("the answer is sent first: {sent_first}, {heard:?}");
             let mut d = before_history(Kind::Note);
             d.edits(A, "order", "Print 30.", "a-edit", 100);
@@ -1000,8 +1001,16 @@ fn the_same_first_history_from_another_computer_after_an_answer() {
             if sent_first {
                 d.sends(A);
             }
-            if heard == Heard::OpenAfterTheAnswer {
+            if heard != Heard::Closed {
                 d.pulls(A, &crate::AlwaysLive);
+            }
+            if heard == Heard::OpenThenClosed {
+                let key = dohc_engine_collab::DocKey::new("ws", "main", FILE).expect("the note");
+                let mut cache = WriterDocCache::new();
+                crate::drain_deferred_ydoc_for_key(&mut d.stores[A], &mut cache, &key, &NoFaults)
+                    .expect("what waited while the note was open");
+                assert_eq!(history_of(&d, A), had, "{case}");
+                assert_eq!(place_of(&d, A), first, "{case}");
             }
             d.pulls(A, &NoLiveLeases);
             assert_eq!(history_of(&d, A), had, "{case}");
@@ -1088,6 +1097,52 @@ fn a_history_that_arrives_after_an_earlier_version_brought_a_note_back() {
         d.edits(A, "order", "Print 50.", "next", 3_000);
         sync(&mut d);
         assert_eq!(file(&d, B), file(&d, A), "{case}");
+    }
+}
+
+/// Both computers opened their own version, and the other one's history is first
+/// in the relay's order. An answer that takes that version keeps its own history
+/// on both, so later typing reaches them.
+#[test]
+fn an_answer_with_the_text_of_an_earlier_history() {
+    for (who, other) in [(A, B), (B, A)] {
+        for heard_before_sending in [false, true] {
+            let case = format!(
+                "{} answers, heard before sending: {heard_before_sending}",
+                ORIGINS[who]
+            );
+            let mut d = before_history(Kind::Note);
+            d.edits(A, "order", "Print 30.", "a-edit", 100);
+            d.edits(B, "order", "Print 36.", "b-edit", 100);
+            sync(&mut d);
+            opens(&mut d, A);
+            opens(&mut d, B);
+            d.sends(other);
+            let first = i64::try_from(d.relay.len()).ok();
+            let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
+            answers(&mut d, who, &ask, ApplyIncoming, "answer").expect("the answer");
+            let had = history_of(&d, who);
+            if heard_before_sending {
+                d.pulls(who, &NoLiveLeases);
+            }
+            sync(&mut d);
+            assert_eq!(
+                [A, B].map(|one| history_of(&d, one)),
+                [had.clone(), had],
+                "{case}"
+            );
+            assert_eq!(
+                [A, B].map(|one| place_of(&d, one)),
+                [first, first],
+                "{case}"
+            );
+            let kept = file(&d, who);
+            d.b_types("order", "More. ");
+            sync(&mut d);
+            assert_ne!(file(&d, A), kept, "{case}");
+            assert_eq!(file(&d, A), file(&d, B), "{case}");
+            assert_eq!(d.open(), [0; 3], "{case}");
+        }
     }
 }
 

@@ -366,9 +366,11 @@ impl Devices {
         let sha = self.stores[B]
             .put_binary_blob(&doc.plaintext_insert(0, text))
             .expect("the typing");
+        let sent = self.relay.iter().filter(|op| op.origin_id == "device-d");
+        let sent = sent.count();
         self.relay.push(envelope(
             "device-d",
-            1,
+            i64::try_from(sent).expect("a short log"),
             "ydoc.update",
             json!({
                 "versionId":"main", "objectId":FILE, "path":self.kind.path(name),

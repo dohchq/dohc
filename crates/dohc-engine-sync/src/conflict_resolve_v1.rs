@@ -3371,6 +3371,9 @@ fn same_text_note(
     {
         return Ok(None);
     }
+    // An answer's history replaces a plain one, as the device that gave the
+    // answer decides too (`answer_reads_as_base_in_tx`).
+    let plain = marker.lineage_parent_claim_id.is_none();
     // Two answers to the same history were given apart. Otherwise the other
     // machine answered later when it had this version in front of it.
     let given_apart =
@@ -3383,7 +3386,7 @@ fn same_text_note(
     });
     Ok(Some(SameTextNote {
         import_wins: arrives_whole(tx, key, transition)?
-            && (!given_apart && had_this_version || successor.lineage_claim_id < claim),
+            && (plain || !given_apart && had_this_version || successor.lineage_claim_id < claim),
         state_vector_sha256: dohc_engine_storage::hex_sha256(&doc.encode_state_vector()),
         claim,
     }))

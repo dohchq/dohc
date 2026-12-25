@@ -698,7 +698,7 @@ fn apply_deferred_base(
         if already_preserved {
             return Ok(None);
         }
-        if active_lineage_is_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)? {
+        if active_lineage_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)?.is_some() {
             resume_relay_base_in_tx(
                 tx,
                 &key,
@@ -843,19 +843,50 @@ fn park_lineage_replacement(
         .transpose()
 }
 
-/// Whether the base `claim` orders `key`'s active lineage.
-fn active_lineage_is_ordered_by_in_tx(
+/// `key`'s active lineage, when the base `claim` orders it.
+fn active_lineage_ordered_by_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     claim: &str,
-) -> Result<bool, SyncError> {
+) -> Result<Option<dohc_engine_collab::Marker>, SyncError> {
     let Some(marker) =
         dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    dohc_engine_collab::is_ordered_by_base_in(tx, key, &marker, claim)
-        .map_err(map_collab_hard_error)
+    Ok(
+        dohc_engine_collab::is_ordered_by_base_in(tx, key, &marker, claim)
+            .map_err(map_collab_hard_error)?
+            .then_some(marker),
+    )
+}
+
+/// Give the active lineage `marker` the place of the base at the coordinate
+/// `(origin_id, origin_seq, relay_seq)`, unless it already has an earlier one.
+fn place_active_lineage_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    marker: &dohc_engine_collab::Marker,
+    (origin_id, origin_seq, relay_seq): (&str, i64, i64),
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let lineage_claim_id = marker
+        .lineage_claim_id
+        .as_deref()
+        .ok_or_else(|| local_corruption("an exact Y.Doc lineage has no claim identity"))?;
+    dohc_engine_collab::record_base_coordinate_in_tx(
+        tx,
+        dohc_engine_collab::BaseCoordinateRecord {
+            key,
+            lineage_claim_id,
+            origin_id,
+            origin_seq,
+            relay_seq: Some(relay_seq),
+            now_ms,
+        },
+    )
+    .map_err(map_collab_hard_error)?;
+    clear_base_relay_candidates_in_tx(tx, key)
 }
 
 /// Record the relay position of a base the active lineage already holds. Its
@@ -1014,6 +1045,44 @@ impl<'a> NoteCheck<'a> {
     }
 }
 
+/// Whether a base at `relay_seq` comes before the lineage `marker` holds. A
+/// lineage that still waits for its position is not compared.
+fn comes_before(marker: &dohc_engine_collab::Marker, relay_seq: i64) -> bool {
+    marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
+        && marker
+            .base_relay_seq
+            .map_or(marker.base_relay_confirmed_absent, |held| relay_seq < held)
+}
+
+/// Whether `marker`'s lineage began with an answer that left the note as `base`
+/// has it. Other devices replace that base with the answer's lineage
+/// (`same_text_note`), so this one keeps it too.
+fn answer_reads_as_base_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    marker: &dohc_engine_collab::Marker,
+    base: &RelayBase<'_>,
+) -> Result<bool, SyncError> {
+    let (Some(_), Some(claim)) = (&marker.lineage_parent_claim_id, &marker.lineage_claim_id) else {
+        return Ok(false);
+    };
+    if marker.content_kind.as_str() != base.payload.content_kind {
+        return Ok(false);
+    }
+    let Some(bytes) = get_binary_blob(tx, claim).map_err(SyncError::Storage)? else {
+        return Ok(false);
+    };
+    let answered = dohc_engine_collab::Ydoc::wire();
+    answered.apply(&bytes).map_err(map_collab_hard_error)?;
+    let incoming = base
+        .incoming
+        .doc()
+        .map_err(|error| map_base_error(error, base.base_invalid))?;
+    let answered = project_ydoc_with_store(tx, key, &answered, marker.content_kind)?;
+    let incoming = project_ydoc_with_store(tx, key, incoming, marker.content_kind)?;
+    Ok(answered.content == incoming.content)
+}
+
 /// Claim a relay base's lineage in the order both routes share. Local edits
 /// that wait on missing updates are kept beside the base. Otherwise the losing
 /// side is captured before any of its rows go, an unpublished lineage starts
@@ -1039,6 +1108,20 @@ fn claim_relay_base_in_tx(
     } = base;
     let marker_before =
         dohc_engine_collab::read_marker_in(tx, key).map_err(map_collab_hard_error)?;
+    if let Some(answer) = marker_before
+        .as_ref()
+        .filter(|marker| comes_before(marker, relay_seq))
+        && answer_reads_as_base_in_tx(tx, key, answer, base)?
+    {
+        place_active_lineage_in_tx(
+            tx,
+            key,
+            answer,
+            (origin_id, origin_seq, relay_seq),
+            recorded_at_ms,
+        )?;
+        return Ok(RelayBaseClaim::AlreadyWon(answer.clone()));
+    }
     let last_settled_sha: Option<String> = tx
         .query_row(
             "SELECT COALESCE(last_settled_sha,seed_source_sha256) FROM ydoc_docs \
@@ -6823,21 +6906,16 @@ fn apply_archived_rows_in_tx(
         // relay's order.
         if let Some(relay_seq) = relay_seq
             && payload.is_base_state
-            && active_lineage_is_ordered_by_in_tx(tx, key, &payload.lineage_claim_id)?
+            && payload.lineage_claim_id == payload.update_blob_sha256
+            && let Some(active) =
+                active_lineage_ordered_by_in_tx(tx, key, &payload.lineage_claim_id)?
         {
-            resume_relay_base_in_tx(
+            place_active_lineage_in_tx(
                 tx,
                 key,
-                &payload.content_kind,
-                &dohc_engine_collab::IncomingBase::new(&bytes),
-                &dohc_engine_collab::BaseRelayCoordinate::new(
-                    origin_id.clone(),
-                    *origin_seq,
-                    *relay_seq,
-                )
-                .map_err(map_collab_hard_error)?,
+                &active,
+                (origin_id, *origin_seq, *relay_seq),
                 *recorded_at_ms,
-                "archived Y.Doc base could not be claimed",
             )?;
         }
         updates.push(bytes);
@@ -8992,7 +9070,9 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             // its relay position, and the file keeps every edit made since.
             // This runs before the path check: the object may have moved
             // since the other device sent the base.
-            if active_lineage_is_ordered_by_in_tx(tx, &claim_key, &base_payload.lineage_claim_id)? {
+            if active_lineage_ordered_by_in_tx(tx, &claim_key, &base_payload.lineage_claim_id)?
+                .is_some()
+            {
                 resume_relay_base_in_tx(
                     tx,
                     &claim_key,
