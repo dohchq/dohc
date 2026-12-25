@@ -23,6 +23,7 @@ import {
   packPostgresImage,
   receivePostgresImage,
 } from "./postgres-image.mjs";
+import { checkRun, IOS_UI_CLASSES, IOS_UI_EXCLUSIONS, xcodebuildArguments } from "./ios-ui.mjs";
 import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
@@ -1199,4 +1200,110 @@ test("Postgres startup rejection cleans its created container and preserves star
     assert.match(calls[1].options.log, /postgres-stop\.log$/);
     assert.equal(containers.has(ownedName), cleanupFails);
   }
+});
+
+/** One xcodebuild run of the phone's UI tests: two classes of two tests, with the log and results a Mac gives. */
+function iosRun({ log = [], results = {}, status = 65 }) {
+  const sources = Object.fromEntries(
+    ["AlphaTests", "BetaTests"].map((name) => [name, "func testOne() {}\nfunc testTwo() {}"]),
+  );
+  const testNodes = Object.entries(results).map(([suite, tests]) => ({
+    nodeType: "Test Suite",
+    name: suite,
+    children: Object.entries(tests).map(([name, result]) => ({
+      nodeType: "Test Case",
+      name: `${name}()`,
+      result,
+      durationInSeconds: 1,
+    })),
+  }));
+  const { classes, problems } = checkRun({
+    names: Object.keys(sources),
+    sources,
+    results: { testNodes },
+    log: log.join("\n"),
+    status,
+  });
+  const failed = classes.filter((one) => one.problems.length).map((one) => one.name);
+  const lost = classes.filter((one) => one.lost).map((one) => one.name);
+  return { failed, lost, problems };
+}
+const passedTwice = { testOne: "Passed", testTwo: "Passed" };
+const suite = (name, state) => `Test Suite '${name}' ${state} at 2026-12-24 09:12:06.550.`;
+const iosError = (name, words) => `<unknown>:0: error: -[dohcUITests.${name} testOne] : ${words}`;
+
+test("one iOS run judges each class by its own results", () => {
+  const all = { AlphaTests: passedTwice, BetaTests: passedTwice };
+  assert.deepEqual(iosRun({ results: all, status: 0 }), { failed: [], lost: [], problems: [] });
+  assert.deepEqual(iosRun({ results: { ...all, AlphaTests: { testOne: "Passed" } } }).failed, [
+    "AlphaTests",
+  ]);
+  assert.deepEqual(
+    iosRun({ results: { ...all, BetaTests: { testOne: "Failed", testTwo: "Passed" } } }).failed,
+    ["BetaTests"],
+  );
+  assert.deepEqual(iosRun({ results: {}, status: 0 }).failed, ["AlphaTests", "BetaTests"]);
+});
+
+test("an iOS run fails for an exit no class explains and for a result nobody selected", () => {
+  const all = { AlphaTests: passedTwice, BetaTests: passedTwice };
+  assert.match(iosRun({ results: all }).problems.join(), /exited 65, though every class passed/u);
+  const stray = iosRun({ results: { ...all, GammaTests: { testOne: "Passed" } }, status: 0 });
+  assert.match(stray.problems.join(), /GammaTests\/testOne: not selected/u);
+  const runner = { "System Failures": { "dohcUITests-Runner encountered an error": "Failed" } };
+  assert.match(iosRun({ results: { ...all, ...runner } }).problems.join(), /System Failures/u);
+});
+
+test("only the iOS classes the simulator failed run again", () => {
+  const terminated =
+    "Failed to terminate app.dohc.mobile:22234: Failed to terminate app.dohc.mobile:0";
+  const results = {
+    AlphaTests: { testOne: "Failed", testTwo: "Passed" },
+    BetaTests: { testOne: "Failed", testTwo: "Passed" },
+  };
+  const log = (alpha, beta) => [
+    suite("AlphaTests", "started"),
+    ...alpha.map((words) => iosError("AlphaTests", words)),
+    suite("AlphaTests", "failed"),
+    suite("BetaTests", "started"),
+    ...beta.map((words) => iosError("BetaTests", words)),
+    suite("BetaTests", "failed"),
+  ];
+  const broken = "XCTAssertTrue failed - The chat should open";
+  assert.deepEqual(iosRun({ results, log: log([terminated], [broken]) }).lost, ["AlphaTests"]);
+  // A class with a failure of its own is never run again, whatever else its log says.
+  assert.deepEqual(iosRun({ results, log: log([terminated, broken], [broken]) }).lost, []);
+});
+
+test("iOS classes run again when the simulator never started their test runner", () => {
+  const log = [
+    "Testing failed:",
+    "\tSimulator device failed to launch app.dohc.mobile.uitests.xctrunner.",
+  ];
+  const runner = { "System Failures": { "dohcUITests-Runner encountered an error": "Failed" } };
+  assert.deepEqual(iosRun({ log, results: runner }), {
+    failed: ["AlphaTests", "BetaTests"],
+    lost: ["AlphaTests", "BetaTests"],
+    problems: [],
+  });
+  assert.deepEqual(iosRun({ log, results: { ...runner, AlphaTests: passedTwice } }).lost, [
+    "BetaTests",
+  ]);
+});
+
+test("an iOS run selects every class and leaves out the tests that need the Mac", () => {
+  const names = [...IOS_UI_CLASSES];
+  const args = xcodebuildArguments({
+    names,
+    udid: "U",
+    xctestrun: "X",
+    derivedData: "D",
+    bundle: "B",
+  });
+  for (const name of names) {
+    assert.ok(args.includes(`-only-testing:dohcUITests/${name}`), name);
+    assert.ok(existsSync(join(repoRoot, `apps/mobile/uitests/${name}.swift`)), name);
+  }
+  for (const excluded of Object.keys(IOS_UI_EXCLUSIONS))
+    assert.ok(args.includes(`-skip-testing:dohcUITests/${excluded}`), excluded);
 });
