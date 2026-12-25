@@ -307,6 +307,7 @@ import { readWorkspaceEnginePolicy } from "./workspaces/workspaceEnginePolicyFil
 import { createWorkspaceEngineIpc } from "./ipc/workspaceEngineIpc";
 import { collectionAutomationAuthor } from "./ipc/engineHistoryIpc";
 import { createSettingsIpc } from "./ipc/settingsIpc";
+import { ownerOnlyThreadsReader, sentEverything } from "./workspaces/ownerOnlyThreads";
 import { createChatScopeCapability } from "./ipc/chatScope";
 import { registerChatsIpcHandlers } from "./ipc/chatsIpc";
 import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspaceVersionsIpc";
@@ -2837,6 +2838,7 @@ const shareRosters = createShareRosters({
   syncHistory: (workspace) => readSyncHistory(workspace.rootPath),
   logError: (workspaceId, error) =>
     console.warn(`[desktop] share roster refresh failed for ${workspaceId}:`, error),
+  onChanged: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
   // The renderer re-reads what each Group's messages may link, which the
   // roster decides. A Room run stops once its canvas is shared, or once
   // dohc can't tell.
@@ -2856,6 +2858,16 @@ const shareRosters = createShareRosters({
         console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
       });
   },
+});
+
+const ownerOnlyThreads = ownerOnlyThreadsReader(async (workspaceId, path) => {
+  const workspace = findWorkspace(workspaceId);
+  const sync = withWorkspaceActivityState(workspaceId, ({ state }) =>
+    state.activity.entry?.engine?.snapshot(),
+  );
+  if (!workspace?.remote || workspace.shareView || !sentEverything(sync)) return null;
+  const { credentials } = await remoteForWorkspace(workspace);
+  return relayShareJsonWithCredentials(credentials, path, { signal: AbortSignal.timeout(3_000) });
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -5208,7 +5220,8 @@ async function syncWorkspaceForDispatch(
             ) {
               throw new Error("This workspace was closed. Open it again.");
             }
-            activity.queueCloudSync(workspaceId);
+            ownerLive.retryOwnerDelivery(workspaceId);
+            activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
           const { capture } = captureForWorkspace(
@@ -9186,6 +9199,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  ownerOnlyThreads,
   agentCommented: (comment) =>
     noticeStore().postNotice(
       agentCommentNotice({
@@ -14871,6 +14885,7 @@ function registerIpcHandlers(): AgentDoors {
     roomHome,
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
+    ownerOnlyThreads,
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,

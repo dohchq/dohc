@@ -2113,6 +2113,7 @@ export interface SyncRelayStorage {
   canvasRoomShareId(shareId: string): string | null;
   /** The Document Collections a canvas share includes, or null when it has none. */
   sharedCollections(shareId: string): import("./sharedCollections").SharedCollections | null;
+  ownerOnlyThreads(workspaceId: string, objectId: string): string[];
   /** Which comments the person the owner named with this grant reads. */
   threadShown(shareId: string, grantId: string): import("./sharedComments").ThreadShown;
   namedShareRecipient(

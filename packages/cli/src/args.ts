@@ -845,6 +845,7 @@ const DOCUMENT_VERBS = {
     operands: "<path>",
     notes: [
       "Chats follow the file across renames.",
+      "ownerOnly is true on a chat that nobody else the file is shared with can read.",
       "Use chat show --peek with a thread ID to read it without marking it read.",
     ],
     parse: (input) => ({ verb: "fileChats", path: parsePath(input, "document chats") }),

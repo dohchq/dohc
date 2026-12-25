@@ -93,6 +93,7 @@ function fixture(
       createdAtMs: message.createdAtMs,
     }));
   }
+  const ownerOnlyThreads = vi.fn(async () => new Set(["thread"]));
   const roomPostDelivery = vi.fn<
     (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
   >(() => undefined);
@@ -474,6 +475,7 @@ function fixture(
     forwardedThreadIds,
     waitingThreadIds,
     subscribeChatWrites: () => () => undefined,
+    ownerOnlyThreads,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
     const handler = handlers.get(channel);
@@ -482,6 +484,7 @@ function fixture(
   }
   return {
     invoke,
+    ownerOnlyThreads,
     recentAgentWork,
     forwardedThreadIds,
     waitingThreadIds,
@@ -539,6 +542,20 @@ const mutations = [
     method: "setReaction",
   },
 ] as const;
+
+it("reads once which comments on a file only the owner reads, and doesn't know for a file without an id", async () => {
+  const h = fixture();
+  const ask = () =>
+    h.invoke(chatOperations.listOwnerOnlyComments.channel, {
+      workspaceId: "workspace",
+      path: "notes/a.md",
+    });
+  expect(await ask()).toEqual({ threadIds: ["thread"] });
+  expect(h.ownerOnlyThreads.mock.calls).toEqual([["workspace", "object"]]);
+  h.captureMethods.fileObjectIdForPath.mockResolvedValue(null);
+  expect(await ask()).toEqual({ threadIds: null });
+  expect(h.ownerOnlyThreads).toHaveBeenCalledOnce();
+});
 
 describe("registered chat writes", () => {
   // Each handler must hand its write to chatWrites rather than the store: a

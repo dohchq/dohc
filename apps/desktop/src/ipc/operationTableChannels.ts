@@ -117,6 +117,7 @@ export const OPERATION_TABLE_CHANNELS = {
   listCloudSyncedHomes: "desktop:cloud-synced-homes",
   listFileChats: "desktop:list-file-chats",
   listFileComments: "desktop:list-file-comments",
+  listOwnerOnlyComments: "desktop:list-owner-only-comments",
   listHistory: "desktop:list-history",
   listIncomingWebhooks: "desktop:list-incoming-webhooks",
   listJoinedSharedChannels: "desktop:list-joined-shared-channels",

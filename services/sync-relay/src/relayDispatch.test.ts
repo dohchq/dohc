@@ -36,6 +36,7 @@ const OWNER_TIER_SAMPLES: Record<RouteOfTier<"owner" | "desktop-owner">, string>
   bootstrap: `/sync/${WS}/bootstrap`,
   epoch: `/sync/${WS}/epoch`,
   presence: `/sync/${WS}/presence`,
+  "owner-only-threads": `/sync/${WS}/owner-only-threads`,
   keys: `/sync/${WS}/keys`,
   "shares-create": `/sync/${WS}/shares`,
   "canvas-shares-create": `/sync/${WS}/canvas-shares`,

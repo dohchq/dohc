@@ -262,7 +262,7 @@ function validateShareGrant(input: ShareGrantAuthorizationInput): ShareAuthoriza
     : { ok: false, reason: "gauntlet" };
 }
 
-function validateCurrentShareGrant(
+export function validateCurrentShareGrant(
   storage: ShareGrantAuthorizationInput["storage"],
   current: SyncRelayShareWithGrantRow,
   use: "received" | "stream" = "stream",

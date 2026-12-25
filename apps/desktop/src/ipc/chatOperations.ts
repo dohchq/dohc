@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   ListFileChatsPayload,
   ListFileChatsResponse,
@@ -81,6 +82,16 @@ const listedChatOperations = {
     inactiveMessage: "This workspace is no longer active.",
     payload: ListFileChatsPayload,
     result: ListFileCommentsResponse,
+  },
+  listOwnerOnlyComments: {
+    capabilityId: "file.chats.list",
+    channel: "desktop:list-owner-only-comments",
+    reads: true,
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: "This workspace is no longer active.",
+    payload: ListFileChatsPayload,
+    result: z.object({ threadIds: z.array(z.string()).nullable() }),
   },
   listChatBookmarks: {
     capabilityId: "chat.bookmarks.list",

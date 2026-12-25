@@ -167,6 +167,7 @@ const messageSchema = z.object({
   bodyTooLarge: z.boolean(),
   /** Set on a deleted message, whose body is gone. */
   deletedAtMs: z.number().int().optional(),
+  ownerOnly: z.literal(true).optional(),
 });
 const deletedSchema = z.object({
   ok: z.literal(true),
@@ -756,6 +757,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
         "Read the discussion on a file in a workspace you can reach, newest first: pass before=olderCursor for earlier messages. " +
         "Name path for every thread on a current file, or threadId for one thread, also on a file since deleted. " +
         "A thread's answer names the path its file has or last had. " +
+        "ownerOnly is true on a shared file's message that nobody but your owner can read. " +
         UNVERIFIED_LINK,
       annotations: READS,
       inputSchema: z

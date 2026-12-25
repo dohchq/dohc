@@ -488,6 +488,8 @@ export const views = {
   fileChats(path: string): View<FileChatsRead> {
     return {
       id: `fileChats:${path}`,
+      // It says which comments only the owner reads, which any change can end.
+      mustConfirm: true,
       codec: FileChatsRead,
       read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
       threads: (value) => value.threads.map((thread) => thread.id),
@@ -1694,7 +1696,7 @@ export function createWorkspaceData(options: {
         loadedObjectId !== undefined ? loadedObjectId : (prevByPath!.get(path)?.objectId ?? null);
       if (nextObjectId === knownObjectId) continue;
       if (target.listeners.size > 0) {
-        markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, atCursor);
       } else {
         forget(target);
@@ -2092,7 +2094,13 @@ export function createWorkspaceData(options: {
 
   function markStale(target: Entry) {
     markCacheStale(target);
-    if (!target.state.stale) target.state = { ...target.state, stale: true };
+    if (!target.state.stale) set(target, { ...target.state, stale: true });
+  }
+
+  /** A view that must be confirmed says at once that it is in doubt. */
+  function markOpenStale(target: Entry) {
+    if (target.view.mustConfirm) markStale(target);
+    else markCacheStale(target);
   }
 
   /**
@@ -2206,8 +2214,7 @@ export function createWorkspaceData(options: {
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
       if (target.listeners.size > 0) {
-        if (target.view.mustConfirm) markStale(target);
-        else markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, answer.cursor);
         continue;
       }

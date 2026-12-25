@@ -209,6 +209,7 @@
     "desktop:list-owner-live-documents",
     "desktop:list-owner-live-recovery-packages",
     "desktop:list-owner-live-refusals",
+    "desktop:list-owner-only-comments",
     "desktop:list-personal-chat-feed",
     "desktop:list-record-buttons",
     "desktop:list-relay-share-discussion",
