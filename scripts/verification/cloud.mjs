@@ -27,12 +27,17 @@ import { selectsRepositoryTests } from "./selection.mjs";
 import {
   BROWSER_TEST_FILES,
   JS_LINT_TASK_ID,
+  JS_PREPARED_SLOTS,
   JS_SHARDS,
+  JS_WAITING_SLOTS,
   SELF_HOST_BROWSER_FILES,
   assertTaskCoverage,
   javascriptGroups,
   javascriptTasks,
+  needsPostgres,
   partitionJavascript,
+  startOrder,
+  workerGroups,
 } from "./shards.mjs";
 import { runBounded } from "./js-tests.mjs";
 import { plannedTask } from "./slow-tasks.mjs";
@@ -45,11 +50,14 @@ import {
   playwrightFlaky,
   readLog,
   reportFlaky,
+  vitestFailures,
 } from "./flaky.mjs";
 import { startTiming, timed } from "./timing.mjs";
 import { readGit } from "../../tools/rust-engine-program/git-read.mjs";
 
 export { JS_SHARDS };
+// One worker's named self-host proofs. Not a task ID: no time is recorded for the shared process.
+const SHARED_PROOFS_STEP = "self-host proofs";
 const output = resolve(
   repoRoot,
   ".agent-artifacts/verification/cloud",
@@ -89,19 +97,32 @@ function passingBrowserReport(path) {
   return report;
 }
 
-/** A named task passes its one test. A file task passes every test in its file, at least one. */
-export function assertNativeProof(task, result) {
-  const cases = result.testResults
-    .flatMap((module) => module.assertionResults)
-    .filter((test) => !task.name || test.fullName === task.name);
-  if (
-    !result.success ||
-    !cases.length ||
-    cases.some((test) => test.status !== "passed") ||
-    result.numFailedTests ||
-    (task.name && (cases.length !== 1 || result.numPassedTests !== 1))
-  )
-    throw new Error(`Native proof did not pass: ${task.name ?? task.file}.`);
+/** Selects exactly the named tests of a proof file, or nothing to narrow for a whole file. */
+export const nativeProofPattern = (tasks) => {
+  const names = tasks.flatMap((task) => task.name ?? []);
+  return names.length
+    ? `^(?:${names.map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")).join("|")})$`
+    : null;
+};
+
+/**
+ * Checks one run of a proof file. Named tasks each pass their one test, and nothing else runs.
+ * A file task passes every test in its file, at least one. Returns each task's seconds.
+ */
+export function assertNativeProof(tasks, result) {
+  const tests = result.testResults.flatMap((module) => module.assertionResults);
+  return tasks.map((task) => {
+    const cases = tests.filter((test) => !task.name || test.fullName === task.name);
+    if (
+      !result.success ||
+      !cases.length ||
+      cases.some((test) => test.status !== "passed") ||
+      result.numFailedTests ||
+      (task.name && (cases.length !== 1 || result.numPassedTests !== tasks.length))
+    )
+      throw new Error(`Native proof did not pass: ${task.name ?? task.file}.`);
+    return cases.reduce((sum, test) => sum + (test.duration ?? 0), 0) / 1000;
+  });
 }
 
 async function firstDesktopLaunch(output) {
@@ -127,8 +148,7 @@ export async function runJavascript(
   record.flaky ??= [];
   const tasks = groups.flatMap((group) => group.tasks);
   const selected = new Map(tasks.map((task) => [task.id, task]));
-  groups = [...groups];
-  groups.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
+  groups = startOrder(workerGroups(groups));
   const step = async (name, action) => {
     const row = { name };
     record.steps.push(row);
@@ -234,10 +254,11 @@ export async function runJavascript(
       const proofDirectory = mkdtempSync(join(tmpdir(), "dohc-self-host-proof-"));
       try {
         const sha256 = hashFile(stagedEnginePath);
-        const escaped = task.name?.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+        const pattern = nativeProofPattern(group.tasks);
         const vitestReport = join(evidenceDirectory, "vitest.json");
+        // Named tests share this process, and each records its own time below.
         await command(
-          task,
+          pattern ? { ...task, id: SHARED_PROOFS_STEP } : task,
           ...pnpm([
             "--filter",
             "@dohc/share-web",
@@ -248,7 +269,7 @@ export async function runJavascript(
             "vitest.self-host-native.config.ts",
             // Vitest matches a filter against the path from its root.
             relative(resolve(repoRoot, "services/share-web"), resolve(repoRoot, task.file)),
-            ...(escaped ? ["--testNamePattern", `^${escaped}$`] : []),
+            ...(pattern ? ["--testNamePattern", pattern] : []),
             "--reporter=default",
             "--reporter=json",
             `--outputFile.json=${vitestReport}`,
@@ -261,9 +282,20 @@ export async function runJavascript(
               DOHC_SERVICE_HOST_PROOF_OUTPUT: proofDirectory,
             },
           },
+        ).catch((error) => {
+          const failed = vitestFailures(vitestReport);
+          if (failed.length) error.message = `${failed.join("; ")}: ${error.message}`;
+          throw error;
+        });
+        const seconds = assertNativeProof(
+          group.tasks,
+          JSON.parse(readFileSync(vitestReport, "utf8")),
         );
-        assertNativeProof(task, JSON.parse(readFileSync(vitestReport, "utf8")));
-        if (task.name?.startsWith("enrolls a self-hosted document,")) {
+        if (pattern)
+          record.tests.push(
+            ...group.tasks.map(({ id }, index) => ({ id, seconds: seconds[index] })),
+          );
+        if (group.tasks.some((task) => task.name?.startsWith("enrolls a self-hosted document,"))) {
           const deliveryDirectories = readdirSync(proofDirectory, { withFileTypes: true }).filter(
             (entry) => entry.isDirectory() && entry.name.startsWith("self-host-live-"),
           );
@@ -322,7 +354,7 @@ export async function runJavascript(
       )
         throw new Error(`Missing desktop proof ${task.tag}.`);
     } else throw new Error(`Unknown task kind ${task.kind}.`);
-    record.completed.push(task.id);
+    record.completed.push(...group.tasks.map((task) => task.id));
   }
   // These tests replace the packaged runtime. Its readers finish first.
   const runtime = groups.filter((group) =>
@@ -333,9 +365,10 @@ export async function runJavascript(
   await runBounded(
     groups.filter((group) => !runtime.includes(group)),
     execute,
-    2,
-    availability?.changed,
+    JS_WAITING_SLOTS,
+    availability?.prepared,
     availability,
+    JS_PREPARED_SLOTS - JS_WAITING_SLOTS,
   );
   for (const group of runtime) await execute(group);
   assertTaskCoverage([...selected.values()], [{ ...record, verdict: "PASS" }]);
@@ -466,33 +499,29 @@ export async function cloudJavascript(part, index = 0) {
             if (failure) throw failure.reason;
             nativeReady = true;
           });
-      // Observe preparation failure immediately, including while PostgreSQL starts.
-      preparation.catch(() => {});
+      // Tasks that need no database run while PostgreSQL starts.
+      const databaseStart = shard.some(needsPostgres)
+        ? step("postgres", async () => {
+            await postgresImage;
+            database = await postgres(output);
+            process.env.POSTGRES_URL = database.url;
+          })
+        : Promise.resolve();
       let workFailure;
       try {
-        if (
-          shard.some(
-            (group) =>
-              group.resource === "postgres" ||
-              ["desktop", "accounts", "self-host-native"].includes(group.kind),
-          )
-        ) {
-          database = await step("postgres", async () => {
-            await postgresImage;
-            return postgres(output);
-          });
-          process.env.POSTGRES_URL = database.url;
-        }
         await runJavascript(shard, record, save, {
-          changed: preparation,
-          canRun: (group) => !group.native || nativeReady,
+          prepared: preparation,
+          changed: [preparation, databaseStart],
+          canRun: (group) => (!group.native || nativeReady) && (!needsPostgres(group) || database),
         });
       } catch (error) {
         workFailure = error;
       }
-      const [prepared] = await Promise.allSettled([preparation, postgresImage]);
+      // Both finish before the worker stops the database and exits.
+      const started = await Promise.allSettled([preparation, databaseStart, postgresImage]);
       if (workFailure) throw workFailure;
-      if (prepared.status === "rejected") throw prepared.reason;
+      const failed = started.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
     }
     record.verdict = "PASS";
   } catch (error) {

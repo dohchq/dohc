@@ -23,6 +23,7 @@ import {
   ACCOUNT_TEST_SECRET,
   startAccountServer,
 } from "../../../../services/workspace-api/e2e/harness";
+import { reservePort } from "../../../../scripts/lib/reserve-port.mjs";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import {
   mintLocalhostCa,
@@ -32,7 +33,7 @@ import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 import type { LaunchedDesktopApp } from "./desktopApp";
 import { momentTextsForPath, readLiveAuditRecord, type LiveAuditRecord } from "./engineDb";
-import { reserveRelayPort, type SyncRelayLinkBoundary } from "./syncRelay";
+import type { SyncRelayLinkBoundary } from "./syncRelay";
 
 const relayRoot = fileURLToPath(new URL("../../../../services/sync-relay/", import.meta.url));
 const shareWebRoot = fileURLToPath(new URL("../../../../services/share-web/", import.meta.url));
@@ -97,7 +98,7 @@ export async function startSelfHostOnboardingStack(
             publicViewerOrigin: proxy.origin,
           }
         : undefined);
-    const port = ca && boundary ? await reserveRelayPort() : 0;
+    const port = ca && boundary ? await reservePort() : 0;
     const link = ca && boundary ? { ...boundary, innerHost: `127.0.0.1:${port}` } : undefined;
     // The relay's invitation emails land in the account server's capture sink.
     const relayMail = options.relayMail

@@ -80,8 +80,9 @@ export function testPlan(packages) {
 }
 
 // Stop admitting work after failure, then let already-running commands close.
-// Once `more` resolves, one more command can run.
-export async function runBounded(tasks, execute, concurrency = 2, more, availability) {
+// Once `more` resolves, `extra` more slots open. `availability.changed` lists the promises
+// that can make a waiting task runnable; the first to reject stops the run.
+export async function runBounded(tasks, execute, concurrency = 2, more, availability, extra = 1) {
   if (!Number.isInteger(concurrency) || concurrency < 1)
     throw new Error("Test concurrency must be a positive integer.");
   const pending = [...tasks],
@@ -92,25 +93,20 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
   let failure,
     limit = concurrency,
     slotsInUse = 0;
-  let widening = more?.then(
-    () => {
-      limit += 1;
-      widening = undefined;
-    },
-    (error) => {
-      failure ??= error;
-      widening = undefined;
-    },
-  );
-  let ready = availability?.changed.then(
-    () => {
-      ready = undefined;
-    },
-    (error) => {
-      failure ??= error;
-      ready = undefined;
-    },
-  );
+  const waits = new Set();
+  const waitFor = (signal, onReady) => {
+    const wait = signal
+      .then(onReady, (error) => {
+        failure ??= error;
+      })
+      .finally(() => waits.delete(wait));
+    waits.add(wait);
+  };
+  if (more)
+    waitFor(more, () => {
+      limit += extra;
+    });
+  for (const signal of availability?.changed ?? []) waitFor(signal);
   while (pending.length || active.size) {
     while (!failure && slotsInUse < limit) {
       const index = pending.findIndex(
@@ -137,7 +133,7 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
       active.add(work);
     }
     if (failure && !active.size) break;
-    const changes = [...active, widening, ready].filter(Boolean);
+    const changes = [...active, ...waits];
     if (!changes.length) break;
     await Promise.race(changes);
   }

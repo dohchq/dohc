@@ -14,11 +14,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { load } from "js-yaml";
 import {
+  JS_LINT_TASK_ID,
   assertTaskCoverage,
   desktopProofFiles,
   javascriptGroups,
   javascriptTasks,
   partitionJavascript,
+  simulateJavascript,
+  workerGroups,
 } from "./shards.mjs";
 import { readWorkspacePackages } from "./selection.mjs";
 import { desktopProofTags } from "./verify.mjs";
@@ -97,11 +100,19 @@ test("package typechecks and native proofs stay complete when changed files sele
     ["opens an agent-written file in two Chromium Edit shares with the desktop offline"],
   );
   const shards = partitionJavascript(javascriptGroups(tasks));
-  // The PR checks give this worker no Rust toolchain, so it runs nothing but lint.
-  assert.deepEqual(
-    shards[JS_SHARDS - 1].map((group) => group.id),
-    ["repository:pnpm lint"],
-  );
+  assert.equal(shards.length, JS_SHARDS);
+  // One worker's tests from the split file share a process. Every other group runs as planned.
+  for (const shard of shards) {
+    const run = workerGroups(shard);
+    assert.deepEqual(
+      run.flatMap((group) => group.tasks.map((task) => task.id)).sort(),
+      shard.flatMap((group) => group.tasks.map((task) => task.id)).sort(),
+    );
+    assert.ok(run.filter((group) => group.tasks[0].name).length <= 1);
+    for (const group of run)
+      if (group.kind === "self-host-native" && !group.tasks[0].name)
+        assert.equal(group.tasks.length, 1);
+  }
   for (const task of split) assert.equal(task.id, `self-host-native:${task.name}`);
   for (const file of [
     "services/share-web/src/namedRecipientAuthenticatedNative.integration.ts",
@@ -132,6 +143,54 @@ test("package typechecks and native proofs stay complete when changed files sele
   ]);
   assert.ok(groups[0].resource);
   assert.equal(groups[0].resource, groups[1].resource);
+});
+
+test("lint, which can take most of a worker's memory, runs alone even once every slot is open", () => {
+  const exportsTask = "repository:pnpm check:exports";
+  const { steps } = simulateJavascript(
+    javascriptGroups([
+      { id: JS_LINT_TASK_ID, kind: "command", weight: 30 },
+      { id: exportsTask, kind: "command", weight: 20 },
+    ]),
+    { inventory: 8, nativeReady: 0 },
+  );
+  assert.deepEqual(
+    steps.map(({ id, startedAt }) => [id, startedAt]),
+    [
+      [JS_LINT_TASK_ID, 8],
+      [exportsTask, 38],
+    ],
+  );
+});
+
+test("a planned worker starts lint and tasks without a database before PostgreSQL and the engine are ready", () => {
+  const group = (id, weight, extra) => ({ id, weight, tasks: [{ id }], ...extra });
+  const { seconds, steps } = simulateJavascript(
+    [
+      group("database", 50, { resource: "postgres" }),
+      group("plain", 20),
+      group("repository:pnpm lint", 30, { slots: 3 }),
+      group("proof", 10, { kind: "self-host-native", native: true }),
+    ],
+    { inventory: 8, postgres: 14, nativeReady: 100 },
+  );
+  const startedAt = Object.fromEntries(steps.map((step) => [step.id, step.startedAt]));
+  assert.deepEqual(startedAt, { "repository:pnpm lint": 8, database: 38, plain: 38, proof: 100 });
+  assert.equal(seconds, 110);
+  const early = simulateJavascript(
+    [group("database", 50, { resource: "postgres" }), group("plain", 20)],
+    {
+      inventory: 8,
+      postgres: 14,
+    },
+  );
+  assert.deepEqual(
+    early.steps.map(({ id, startedAt }) => [id, startedAt]),
+    [
+      ["plain", 8],
+      ["database", 22],
+    ],
+  );
 });
 
 test("a desktop proof whose tests sit in several spec files runs one task per file", async () => {

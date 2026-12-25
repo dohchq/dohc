@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
-import { connect, createServer as createTcpServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
@@ -16,6 +16,7 @@ import { chromium, expect, type Browser } from "@playwright/test";
 import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
+import { reservePort } from "../../../../scripts/lib/reserve-port.mjs";
 import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
 import { selfHostLiveProfile } from "../../../../services/sync-relay/src/selfHostLiveProfile";
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
@@ -24,12 +25,7 @@ import { createWorkspaceEngineCapture } from "../../src/workspaces/workspaceEngi
 import { openLiveDaemonWorkspace } from "../helpers/daemonSeed";
 import { startServerProxy } from "../helpers/selfHostOnboarding";
 import { testCertificate } from "../helpers/sharedDatasetBrowser";
-import {
-  relayAdoptedIdentity,
-  reserveRelayPort,
-  spawnSyncRelay,
-  type SyncRelayHandle,
-} from "../helpers/syncRelay";
+import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "../helpers/syncRelay";
 
 const VIEWER_HOST = "viewer.example.com";
 const VIEWER_ORIGIN = `https://${VIEWER_HOST}`;
@@ -267,15 +263,6 @@ export async function relayStoredFile(
   return blob.body;
 }
 
-async function reservePort(): Promise<number> {
-  const listener = createTcpServer();
-  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-  const address = listener.address();
-  await new Promise<void>((resolve) => listener.close(() => resolve()));
-  if (!address || typeof address === "string") throw new Error("No port reserved.");
-  return address.port;
-}
-
 export async function startTogetherStack(): Promise<TogetherStack> {
   if (!existsSync(join(shareWebRoot, "viewer/dist/index.html")))
     throw new Error("The share page is not built. Run pnpm --filter @dohc/share-web build.");
@@ -296,7 +283,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     const ca = await mintLocalhostCa(root);
     const proxy = await startServerProxy(ca);
     closers.push(() => proxy.close());
-    const relayPort = await reserveRelayPort();
+    const relayPort = await reservePort();
     const openRelay = () =>
       spawnSyncRelay({
         dbPath: join(root, "relay", "relay.sqlite"),

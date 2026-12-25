@@ -183,14 +183,19 @@ test("every Rust shard uses the database made for this run, even when main suppl
   assert.equal(reuse["continue-on-error"], true);
 });
 
-test("every JavaScript worker but the last, which only lints, installs the Rust toolchain", () => {
+test("the JavaScript matrix matches the planner, and every worker installs the Rust toolchain", () => {
   const job = load(workflow).jobs["javascript-workers"];
   assert.deepEqual(
     job.strategy.matrix.shard,
     Array.from({ length: JS_SHARDS }, (_, index) => index),
   );
-  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
-  assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
+  const setup = job.steps.find(
+    (step) => step.name === "Install dependencies and the Rust toolchain",
+  );
+  assert.equal(setup.if, undefined);
+  // Bash's -e ignores a background command, so the step reads its result with wait.
+  assert.match(setup.run, /rustup toolchain install\) &\ntoolchain=\$!\n/u);
+  assert.match(setup.run, /\nwait "\$toolchain"\n$/u);
 });
 
 test("only a pull request builds the Windows engine without optimization, and no check saves a cache", () => {

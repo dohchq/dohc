@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { assertNativeProof, runJavascript } from "./cloud.mjs";
+import { assertNativeProof, nativeProofPattern, runJavascript } from "./cloud.mjs";
 import { runBounded } from "./js-tests.mjs";
 import { affectedPackages } from "./selection.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
@@ -26,8 +26,9 @@ test("a native file task passes only when every test in its file ran and passed"
     testResults: [{ assertionResults: tests.map(([fullName, status]) => ({ fullName, status })) }],
   });
   const file = { file: "services/share-web/src/a.integration.ts" };
+  assert.equal(nativeProofPattern([file]), null);
   assertNativeProof(
-    file,
+    [file],
     report(true, [
       ["a", "passed"],
       ["b", "passed"],
@@ -45,25 +46,32 @@ test("a native file task passes only when every test in its file ran and passed"
     ]),
     { ...report(true, []), testResults: [] },
   ])
-    assert.throws(() => assertNativeProof(file, result), /did not pass: services/);
-  // A named task runs one test; the file's others show as skipped.
-  const named = { ...file, name: "b" };
-  assertNativeProof(
-    named,
-    report(true, [
-      ["a", "skipped"],
-      ["b", "passed"],
-    ]),
+    assert.throws(() => assertNativeProof([file], result), /did not pass: services/);
+  // Named tasks on one worker share a run; the file's other tests show as skipped.
+  const named = ["b (1+1)", "c"].map((name) => ({ ...file, name }));
+  const pattern = new RegExp(nativeProofPattern(named), "u");
+  assert.deepEqual(
+    ["a", "b (1+1)", "c", "cc", "a c"].filter((name) => pattern.test(name)),
+    ["b (1+1)", "c"],
   );
-  assert.throws(() =>
-    assertNativeProof(
-      named,
-      report(true, [
-        ["a", "passed"],
-        ["b", "skipped"],
-      ]),
-    ),
-  );
+  const run = (a, b, c) => {
+    const result = report(true, [
+      ["a", a],
+      ["b (1+1)", b],
+      ["c", c],
+    ]);
+    result.testResults[0].assertionResults.forEach((test, index) => {
+      test.duration = 1000 * (index + 1);
+    });
+    return result;
+  };
+  assert.deepEqual(assertNativeProof(named, run("skipped", "passed", "passed")), [2, 3]);
+  for (const result of [
+    run("skipped", "passed", "skipped"),
+    run("skipped", "skipped", "passed"),
+    run("passed", "passed", "passed"),
+  ])
+    assert.throws(() => assertNativeProof(named, result), /did not pass/);
 });
 
 function deferred() {
@@ -112,6 +120,73 @@ for (const [limit, slots] of [
     }
   });
 }
+
+test("a waiting task starts when its own dependency is ready, and either dependency's failure stops the run", async () => {
+  const setup = () => {
+    const engine = deferred(),
+      database = deferred(),
+      started = [],
+      ready = new Set(["none"]);
+    const changed = [
+      engine.promise.then(() => ready.add("engine")),
+      database.promise.then(() => ready.add("database")),
+    ];
+    const run = runBounded(
+      [
+        { name: "proof", needs: "engine" },
+        { name: "query", needs: "database" },
+        { name: "plain", needs: "none" },
+      ],
+      async (task) => {
+        started.push(task.name);
+      },
+      2,
+      changed[0],
+      { changed, canRun: (task) => ready.has(task.needs) },
+    );
+    return { engine, database, started, run };
+  };
+  const settle = () => new Promise(setImmediate);
+  const passing = setup();
+  await settle();
+  assert.deepEqual(passing.started, ["plain"]);
+  passing.database.resolve();
+  await settle();
+  assert.deepEqual(passing.started, ["plain", "query"]);
+  passing.engine.resolve();
+  await passing.run;
+  assert.deepEqual(passing.started, ["plain", "query", "proof"]);
+  for (const name of ["engine", "database"]) {
+    const failing = setup();
+    failing[name].reject(new Error(`${name} failed`));
+    await assert.rejects(failing.run, { message: `${name} failed` });
+    assert.deepEqual(failing.started, ["plain"]);
+  }
+});
+
+test("the slots a run opens later let two wide tasks run together", async () => {
+  const more = deferred(),
+    hold = deferred(),
+    started = [];
+  const run = runBounded(
+    ["one", "two"].map((name) => ({ name, slots: 2 })),
+    async (task) => {
+      started.push(task.name);
+      await hold.promise;
+    },
+    2,
+    more.promise,
+    undefined,
+    2,
+  );
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["one"]);
+  more.resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(started, ["one", "two"]);
+  hold.resolve();
+  await run;
+});
 
 test("package scheduling bounds concurrency and serializes shared database consumers", async () => {
   const tasks = [
