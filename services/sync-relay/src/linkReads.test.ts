@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { TokenBucketLimiter } from "@dohc/service-http";
+import { newCanvas, print } from "@dohc/workspace-contracts/canvas";
 
 import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/viewer/src/model";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -833,6 +834,22 @@ describe("a link's visitor who already holds the file", () => {
       return found;
     });
     await refused(sharedSha);
+  });
+
+  it("gets no answer about a canvas layout before the file it is made from is read", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const canvas = newCanvas("Shop");
+    const folder = `canvas-${canvas.id}`;
+    const { capability } = await seed(h, "view", { paths: [folder] });
+    const layout = print(canvas);
+    await putBlob(h, layout);
+    await appendMoments(h, [moment(3, `${folder}/canvas.dohc.json`, layout, 1_300)]);
+    const { files } = await json(await h(linkRequest(capability, "/sync/link/current")));
+    const [{ blobSha256 }] = files as [{ blobSha256: string }];
+    const blobReads = vi.spyOn(storage, "getBlob");
+    expect(await status(h(linkRequest(capability, ...held(blobSha256))))).toBe(304);
+    expect(blobReads).toHaveBeenCalledOnce();
   });
 
   it("needs Edit for an earlier revision", async () => {
