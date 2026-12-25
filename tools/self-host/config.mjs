@@ -17,7 +17,7 @@ export function supportedComposeVersion(value) {
   return major > 2 || (major === 2 && (minor > 24 || (minor === 24 && patch >= 4)));
 }
 
-// How long `up --wait` waits: the relay's start_period in docker-compose.self-host.yml, then 180 s for its failing
+// How long `up --wait` waits: the relay's start_period in docker-compose.self-host.yml, then 140 s for its failing
 // checks and the services that wait for it.
 export const startupWaitSeconds = 480;
 
@@ -703,7 +703,7 @@ export function rollingUpdateSteps(settings, alreadyRunning, extraServices = [])
       "workspace-api",
       "sync-relay",
     ],
-    ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", "share-web"],
+    ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "150", "share-web"],
     ...(settings.DOHC_SNAPSHOT_S3_BUCKET
       ? [["up", "-d", "--no-deps", "relay-snapshot"]]
       : alreadyRunning.has("relay-snapshot")

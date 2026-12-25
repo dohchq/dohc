@@ -22,7 +22,6 @@ import {
   relayDeploymentCheck,
   relayDeploymentError,
   rollingUpdateSteps,
-  startupWaitSeconds,
 } from "../tools/self-host/config.mjs";
 import { parseRecoveryArguments, recoveryComposeArgs } from "./self-host/recovery.mjs";
 import {
@@ -77,23 +76,26 @@ test("the Node services check their health every 30 seconds, and a start still s
         interval: "30s",
         timeout: "5s",
         retries: 3,
-        start_period: name === "sync-relay" ? "300s" : "40s",
+        start_period: name === "sync-relay" ? "340s" : "40s",
       },
       name,
     );
-    // Docker Engine 26 and older make the first check only after a whole interval.
     const step = waits.find((args) => args.includes("--wait") && args.includes(name));
     const wait = Number(step[step.indexOf("--wait-timeout") + 1]);
-    assert.ok(seconds(timing.interval) + seconds(timing.timeout) < wait, name);
+    // The last check that can still pass ends by now, on every Docker Engine. If it fails, the service is unhealthy.
+    const latest =
+      seconds(timing.start_period) +
+      seconds(timing.timeout) +
+      timing.retries * (seconds(timing.interval) + seconds(timing.timeout));
+    assert.ok(
+      latest <= wait,
+      `${name}: the last check ends after ${latest} s, but its wait is ${wait} s`,
+    );
   }
+  // Failed checks count only after the start period, and the first can come right after it.
   const relay = compose.services["sync-relay"].healthcheck;
-  assert.ok(
-    seconds(relay.start_period) +
-      seconds(relay.timeout) +
-      relay.retries * (seconds(relay.interval) + seconds(relay.timeout)) <
-      startupWaitSeconds,
-    "a broken relay must turn unhealthy before the startup wait ends",
-  );
+  const earliest = seconds(relay.start_period) + (relay.retries - 1) * seconds(relay.interval);
+  assert.ok(earliest >= 400, `a slow first start of the relay can fail after ${earliest} s`);
 });
 
 test("fresh configuration generates independent secrets and refuses invalid private endpoints", () => {

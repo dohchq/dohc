@@ -15,7 +15,7 @@ import {
 } from "@dohc/workspace-auth/smtp";
 import { Pool } from "pg";
 import { accountEmailDelivery } from "./emailDelivery";
-import { ACCOUNT_POOL } from "./accountPool";
+import { ACCOUNT_POOL, closeTimedOutConnections } from "./accountPool";
 import { ConfigError, readConfig, type WorkspaceApiConfig } from "./config";
 import { createCrashReportIntake, createPostgresCrashReportStore } from "./crashReports";
 import { createReadinessProbe } from "./readiness";
@@ -58,6 +58,7 @@ const pool = new Pool({
   connectionString: config.postgresUrl,
   ...ACCOUNT_POOL,
 });
+closeTimedOutConnections(pool);
 // Each connection logs its own failure, idle or in use. A query on a failed
 // connection still fails in its caller. The pool also reports an idle
 // connection's failure, which the connection's own listener logs.
