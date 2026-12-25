@@ -1,4 +1,4 @@
-import type { ClientBase, QueryConfig } from "pg";
+import type { ClientBase, Pool, PoolClient, QueryConfig } from "pg";
 
 export class AccountStoreMismatch extends Error {
   constructor() {
@@ -169,4 +169,46 @@ export function accountStoreGuard(
       throw error;
     }
   };
+}
+
+/** A connection unused for this long, pg's default idle time, must answer before it is used again. */
+const QUIET_MS = 10_000;
+
+/**
+ * Stops the pool handing out connections that the network dropped without telling either end. A quiet one is asked
+ * first. When one goes unanswered, it and every connection last heard from before then are replaced.
+ */
+export function replaceUnanswered(pool: Pool): void {
+  const heard = new WeakMap<PoolClient, number>();
+  let unanswered = -1;
+  pool.on("release", (_error, client: PoolClient & { _activeQuery?: unknown }) => {
+    // After a query timeout Better Auth's database driver gives the connection back without an error. pg has no public
+    // field for this. It clears this one before a statement's result or error reaches its caller.
+    if (!client._activeQuery) return void heard.set(client, performance.now());
+    unanswered = performance.now();
+    void client.end();
+  });
+
+  const connect = pool.connect.bind(pool) as () => Promise<PoolClient>;
+  const connectAnswering = async () => {
+    for (;;) {
+      const client = await connect();
+      const last = heard.get(client);
+      // A new connection has just answered the account store checks.
+      if (last === undefined) return client;
+      if (last > unanswered) {
+        if (performance.now() - last < QUIET_MS) return client;
+        const question = { text: "SELECT 1", query_timeout: 1000 } as QueryConfig;
+        if (await client.query(question).then(Boolean, () => false)) return client;
+      }
+      client.release(true);
+    }
+  };
+  // pool.query passes a callback.
+  type Done = (error: unknown, client?: PoolClient, release?: PoolClient["release"]) => void;
+  pool.connect = ((done?: Done) => {
+    const connected = connectAnswering();
+    if (!done) return connected;
+    connected.then((client) => done(undefined, client, client.release), done);
+  }) as Pool["connect"];
 }
