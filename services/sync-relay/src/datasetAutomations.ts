@@ -101,11 +101,6 @@ export function createDatasetAutomations(input: {
   generated(revision: DatasetRevision): boolean;
 }) {
   const { host, storage, current, authority } = input;
-  storage.tx(() =>
-    storage.db.exec(
-      "CREATE INDEX IF NOT EXISTS sync_relay_automation_files ON sync_relay_current_files(workspace_id,path) WHERE path='automations.yaml' OR path GLOB '*/automations.yaml'",
-    ),
-  );
   const presses = new AsyncLocalStorage<{
     auth: Named;
     datasetId: string;

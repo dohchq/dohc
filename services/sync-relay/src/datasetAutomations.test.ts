@@ -13,7 +13,7 @@ import {
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
 import { chatDirectoryOf } from "@dohc/automation-executor/automation-chat";
-import { fixture as baseFixture, limits } from "./datasetTestFixture";
+import { fixture as baseFixture, limits, pushFile } from "./datasetTestFixture";
 import { createRelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { createSyncRelayHandler } from "./server";
@@ -613,9 +613,11 @@ async function acceptedShared(
 ) {
   f.addEditor("edit", ["Log"]);
   const run = await executorFor(f, false, steps, extraFiles);
-  const parsed = parseAutomationsFile(run.texts.get("Log/automations.yaml")!);
+  const text = run.texts.get("Log/automations.yaml")!;
+  const parsed = parseAutomationsFile(text);
   const entry = parsed.status === "read" ? parsed.entries[0] : null;
   if (entry?.status !== "valid") throw Error("Invalid fixture");
+  pushFile(f.storage, "log-automations", null, { path: "Log/automations.yaml", text });
   f.storage.checkInAutomationComputer({
     workspaceId: "w",
     ownerUserId: "owner",

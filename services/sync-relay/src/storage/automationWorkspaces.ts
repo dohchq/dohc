@@ -452,18 +452,6 @@ export function automationWorkspaceLogSeq(
   });
 }
 
-/** The workspaces whose automation host record names the server, running or handing over. */
-export function serverHostedWorkspaces(storage: StorageContext): string[] {
-  return storage.readTx(() =>
-    storage.db
-      .prepare(
-        `SELECT workspace_id FROM sync_relay_automation_hosts WHERE install_id = ? OR handover_from = ? ORDER BY workspace_id`,
-      )
-      .all(AUTOMATION_SERVER_INSTALL_ID, AUTOMATION_SERVER_INSTALL_ID)
-      .map((row) => String(row.workspace_id)),
-  );
-}
-
 /** Ownership and sharing history remain available while a replica is closed. */
 export function automationWorkspaceInfo(
   storage: StorageContext,

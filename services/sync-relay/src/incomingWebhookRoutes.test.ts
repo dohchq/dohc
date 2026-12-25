@@ -31,6 +31,7 @@ import {
   type WorkspaceSecretKeyring,
 } from "./workspaceSecretCrypto";
 import {
+  addAutomations,
   closeTestStorage,
   closeTestStorages,
   countRows,
@@ -678,6 +679,7 @@ describe("incoming webhooks relay routes and drain", () => {
       nowMs: 1_760_000_000_000,
     });
     expect(hostState.host?.installId).toBe(AUTOMATION_SERVER_INSTALL_ID);
+    expect(storage.serverHostedWorkspaces(), "a webhook alone takes a place").toEqual(["ws-1"]);
     const generation1 = hostState.host!.generation;
 
     // Enqueue a payload with hostile triple backticks and frontmatter-like lines to prove quarantine.
@@ -859,6 +861,7 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(pausedDelivery2.state).toBe("paused");
     expect(pausedDelivery2.payload_blob).toBeNull();
     expect(pausedDelivery2.storage_bytes).toBe(0);
+    expect(storage.serverHostedWorkspaces(), "paused, with nothing left to deliver").toEqual([]);
 
     // Attempting to resume while View share is active fails with 409!
     const resumeWhileShared = await handler(
@@ -1527,6 +1530,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     // 2. Workspace whose active automation host is a desktop computer -> POST create returns 409.
     const { storage, handler } = await setup({ automationServerEnabled: true });
+    await addAutomations(handler, "owner", "ws-1");
     storage.checkInAutomationComputer({
       workspaceId: "ws-1",
       ownerUserId: "owner",
@@ -1654,6 +1658,7 @@ describe("incoming webhooks relay routes and drain", () => {
     for (let i = 0; i < AUTOMATION_SERVER_MAX_WORKSPACES; i += 1) {
       const wsId = `ws-cap-${i}`;
       full.storage.workspaces.claim({ workspaceId: wsId, ownerUserId: "owner", createdAtMs: 1 });
+      await addAutomations(full.handler, "owner", wsId);
       full.storage.chooseAutomationHost({
         workspaceId: wsId,
         ownerUserId: "owner",

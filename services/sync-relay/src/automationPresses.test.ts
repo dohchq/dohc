@@ -6,6 +6,7 @@ import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 
 import {
+  addAutomations,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -51,6 +52,7 @@ async function relay(
     ...options.overrides,
   });
   await claimWorkspace(h, OWNER, WORKSPACE);
+  await addAutomations(h, OWNER, WORKSPACE);
   const shareId = await createShare(h, OWNER, WORKSPACE, {
     recipientUserId: RECIPIENT,
     paths: options.paths ?? ["trip"],
@@ -172,6 +174,7 @@ describe("relayed Button presses", () => {
       "not_found",
     );
     await claimWorkspace(r.h, OWNER, "workspace-b");
+    await addAutomations(r.h, OWNER, "workspace-b");
     await r.h(
       request(
         OWNER,

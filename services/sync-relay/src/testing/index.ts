@@ -465,6 +465,48 @@ export async function appendLog(
   expect(response.status, await response.clone().text()).toBe(200);
 }
 
+const AUTOMATIONS_FILE = "Tasks/automations.yaml";
+const AUTOMATIONS_TEXT = "version: 1\nautomations: []\n";
+
+/**
+ * Gives a workspace an automations file. Without one it gets no automation
+ * host. `identity` names the workspace's sync identity once it has one.
+ */
+export async function addAutomations(
+  h: SyncRelayHandler,
+  owner: string,
+  workspaceId: string,
+  identity: Record<string, unknown> = {},
+): Promise<void> {
+  await putBlob(h, owner, workspaceId, AUTOMATIONS_TEXT);
+  const write = moment(AUTOMATIONS_FILE, AUTOMATIONS_TEXT, {
+    originSeq: 0,
+    momentId: "automations-added",
+    objectId: "automations",
+  });
+  await appendLog(h, owner, workspaceId, [write], { originId: "automations", ...identity });
+}
+
+/** Deletes the file `addAutomations` wrote. */
+export async function deleteAutomations(
+  h: SyncRelayHandler,
+  owner: string,
+  workspaceId: string,
+  identity: Record<string, unknown> = {},
+): Promise<void> {
+  const remove = moment(AUTOMATIONS_FILE, "", {
+    originSeq: 1,
+    momentId: "automations-deleted",
+    objectId: "automations",
+    operation: "delete",
+    beforePath: AUTOMATIONS_FILE,
+    beforeContent: AUTOMATIONS_TEXT,
+    afterPath: null,
+    afterContent: null,
+  });
+  await appendLog(h, owner, workspaceId, [remove], { originId: "automations", ...identity });
+}
+
 // --- op builders -------------------------------------------------------------
 
 export interface LogOp extends Record<string, unknown> {

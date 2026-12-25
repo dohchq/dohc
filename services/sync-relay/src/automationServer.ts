@@ -173,6 +173,7 @@ export type ServerExecutor = Pick<
   | "relayedClaim"
   | "pressRelayed"
   | "automationName"
+  | "hasAutomations"
   | "schedules"
   | "scheduleMarks"
   | "claimSchedule"
@@ -1747,15 +1748,32 @@ export async function startAutomationServer(options: AutomationServerOptions) {
 
   let capacityReporting = Promise.resolve();
   const excluded = new Map<string, { ownerUserId: string; noticeId: string }>();
-  const allWantedWorkspaces = () =>
-    [
+  // A copy that no longer pulls still runs the automations it last read. So
+  // a workspace that deletes its last automations file keeps its place until
+  // its open copy has read that.
+  const stillAutomates = (ws: Hosted) =>
+    !ws.closed &&
+    hostOf(ws)?.installId === AUTOMATION_SERVER_INSTALL_ID &&
+    (ws.executor.schedules() === null || ws.executor.hasAutomations());
+  // Every workspace that needs a place, those that have one first, so a new
+  // one waits instead of taking it.
+  const allWantedWorkspaces = () => {
+    const wanted = [
       ...new Set([
         ...storage.serverHostedWorkspaces(),
-        ...storage.incomingWebhooks.workspacesWithWebhooks(),
+        ...[...hosted.values()].filter(stillAutomates).map((ws) => ws.replica.workspaceId),
         ...(options.live?.workspaces() ?? []),
         ...(options.datasetHost?.automations.wantedWorkspaces() ?? []),
       ]),
     ].filter((id) => !workspaceIsDeleted(storage, id));
+    const placed = new Set(
+      storage
+        .listAutomationWorkspaces()
+        .filter((row) => row.unwantedSinceMs === null && row.reasons.includes("automation"))
+        .map((row) => row.workspaceId),
+    );
+    return [...wanted.filter((id) => placed.has(id)), ...wanted.filter((id) => !placed.has(id))];
+  };
   function runningWorkspaces(): string[] {
     const all = allWantedWorkspaces();
     const waiting = new Set(all.slice(AUTOMATION_SERVER_MAX_WORKSPACES));

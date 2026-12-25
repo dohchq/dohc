@@ -1656,7 +1656,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   serverHostedWorkspaces() {
-    return automationWorkspaceStorage.serverHostedWorkspaces(this);
+    return automationHostStorage.serverHostedWorkspaces(this);
   }
 
   restoreAutomationWorkspaceTimes(input: {

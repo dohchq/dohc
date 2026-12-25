@@ -10,6 +10,7 @@ import {
 import type { StoredRun, StoredStep } from "@dohc/automation-executor/automation-run-store";
 import { newRun } from "@dohc/automation-executor/collection-automation-run";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
+import { AUTOMATION_SERVER_MAX_WORKSPACES } from "@dohc/workspace-contracts/relay";
 import type { ReachHandover } from "@dohc/automation-executor/reach-verdicts";
 import {
   OwnerYDocOutbox,
@@ -30,9 +31,11 @@ import type { ServerRuns } from "./automationServerRoutes";
 import type { RelayDatasetHost } from "./datasetHost";
 import type { SyncRelayStorage } from "./storage";
 import {
+  addAutomations,
   claimWorkspace,
   closeTestStorages,
   createShare,
+  deleteAutomations,
   inspectDatabase,
   json,
   jsonBody,
@@ -149,6 +152,7 @@ function fakeExecutor(
       };
     },
     automationName: () => "Pay",
+    hasAutomations: () => scheduled.length > 0,
     schedules: () => (opened ? scheduled : null),
     scheduleMarks: async () => {
       marksAsked += 1;
@@ -365,6 +369,7 @@ async function server(
     errors,
     sync,
     wanted: () => [...hooks!.wanted().keys()],
+    pulled: (paths: string[]) => hooks!.onPulled?.(WORKSPACE, paths),
     async openReplica(): Promise<Fake> {
       open.set(WORKSPACE, replicaOf());
       hooks!.onChanged?.(WORKSPACE);
@@ -623,6 +628,7 @@ describe("a server that runs a workspace's automations", () => {
   it("runs a press from a share view as the person who pressed, and tells them when it fails", async () => {
     clock = at(8);
     const { storage, h, host } = await relay();
+    await addAutomations(h, OWNER, WORKSPACE);
     await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
     const shareId = await createShare(h, OWNER, WORKSPACE, {
       recipientUserId: "ana",
@@ -688,6 +694,140 @@ describe("a server that runs a workspace's automations", () => {
 
 const UNDELIVERED =
   "The record has updates the server has not sent, because no outbox holds them or the shared file set them aside. Until they are sent, the server confirms no run's changes as sent.";
+
+describe("the places a server has for workspaces with automations", () => {
+  const WAITING = "This workspace's automations are waiting";
+  const TASKS = ["Tasks/automations.yaml"];
+  const IDENTITY = { replicationEpoch: "epoch-1", streamIdentity: "stream-1" };
+
+  /** Workspaces hosted here since before a place needed automations, each with its copy. */
+  async function hostedHere(
+    { storage, h }: Awaited<ReturnType<typeof relay>>,
+    workspaceIds: string[],
+    automate: boolean,
+  ) {
+    for (const workspaceId of workspaceIds) {
+      await claimWorkspace(h, OWNER, workspaceId);
+      if (automate) await addAutomations(h, OWNER, workspaceId);
+      storage.claimWorkspaceIdentity({ workspaceId, ...IDENTITY });
+      storage.chooseAutomationHost({
+        workspaceId,
+        ownerUserId: OWNER,
+        installId: "server",
+        generation: 0,
+        server: { label: "My dohc server" },
+        nowMs: clock,
+      });
+      storage.joinAutomationWorkspace({ workspaceId, nowMs: 0, reasons: ["automation"] });
+    }
+  }
+  const full = (name: string) =>
+    Array.from({ length: AUTOMATION_SERVER_MAX_WORKSPACES }, (_, n) => `${name}-${n}`);
+
+  it("lets a phone in when the workspaces it hosts have no automations", async () => {
+    clock = at(8);
+    const r = await relay();
+    await hostedHere(r, full("plain"), false);
+    r.storage.claimWorkspaceIdentity({ workspaceId: WORKSPACE, ...IDENTITY });
+    const s = await server(r.storage, r.h);
+    expect(s.wanted(), "it keeps no copy for them").toEqual([]);
+    const created = r.storage.incomingWebhooks.create({
+      workspaceId: "plain-0",
+      ownerUserId: OWNER,
+      webhookId: "webhook-1",
+      name: "Receipts",
+      collectionPath: "Incoming",
+      form: null,
+      signing: null,
+      eventTypes: null,
+      dataset: null,
+      tokenHash: "a".repeat(64),
+      nowMs: clock,
+      automationServer: { label: "My dohc server" },
+    });
+    expect(created.ok).toBe(true);
+    expect(s.wanted(), "a webhook alone keeps one").toEqual(["plain-0"]);
+    await s.openReplica();
+    const visit = { reason: "account", userId: OWNER, caller: "phone", phone: true } as const;
+    expect(
+      await s.run.copies.withServerCopy(
+        OWNER,
+        WORKSPACE,
+        { ...visit, signal: new AbortController().signal },
+        async () => "read",
+      ),
+    ).toBe("read");
+  });
+
+  it("makes a workspace that adds automations wait, and tells its owner, while others hold every place", async () => {
+    clock = at(8);
+    const r = await relay();
+    // First by name, so only the places the others hold keep it out.
+    await hostedHere(r, ["a-plain"], false);
+    r.storage.unwantAutomationWorkspace({ workspaceId: "a-plain", nowMs: clock });
+    const running = full("running");
+    await hostedHere(r, running, true);
+    const s = await server(r.storage, r.h);
+    expect(new Set(s.wanted())).toEqual(new Set(running));
+    expect(notices(r.storage, OWNER)).toEqual([]);
+
+    await addAutomations(r.h, OWNER, "a-plain", IDENTITY);
+    expect(new Set(s.wanted())).toEqual(new Set(running));
+    await vi.waitFor(() =>
+      expect(notices(r.storage, OWNER)).toMatchObject([
+        { title: WAITING, workspaceId: "a-plain", dismissedAtMs: null },
+      ]),
+    );
+
+    await deleteAutomations(r.h, OWNER, "running-0", IDENTITY);
+    expect(new Set(s.wanted())).toEqual(new Set(["a-plain", ...running.slice(1)]));
+  });
+
+  it("reads that the last automations file went before its copy goes, so nothing due later runs", async () => {
+    clock = at(8, 50);
+    const { storage, h, host } = await relay();
+    await addAutomations(h, OWNER, WORKSPACE);
+    await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
+    const schedules = [HOURLY];
+    const s = await server(storage, h, { schedules });
+    const fake = await s.openReplica();
+    fake.executor.handlePulledPaths = (paths) => {
+      expect(paths).toEqual(TASKS);
+      schedules.length = 0;
+    };
+    await vi.waitFor(() => expect(fake.claims).toEqual([{ run: [], throughMs: at(8, 50) }]));
+
+    clock = at(8, 59);
+    await deleteAutomations(h, OWNER, WORKSPACE);
+    // As a pass does, which pulls only the copies it wants.
+    if (s.wanted().includes(WORKSPACE)) s.pulled(TASKS);
+    expect(s.wanted()).toEqual([]);
+    clock = at(9, 1);
+    fake.options.onSchedulesChanged?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fake.claims.flatMap((claim) => claim.run)).toEqual([]);
+  });
+
+  it("keeps no copy for automations that moved to a computer, though the copy still has them", async () => {
+    clock = at(8);
+    const { storage, h, host } = await relay();
+    await addAutomations(h, OWNER, WORKSPACE);
+    await host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
+    const s = await server(storage, h);
+    const fake = await s.openReplica();
+    expect(s.wanted()).toEqual([WORKSPACE]);
+    await host("/choose", { installId: "laptop", generation: 1 });
+    expect(s.wanted(), "the server still has to hand over").toEqual([WORKSPACE]);
+    await vi.waitFor(async () =>
+      expect((await host("")).body.host).toMatchObject({
+        installId: "laptop",
+        handoverFrom: null,
+      }),
+    );
+    expect(fake.executor.hasAutomations()).toBe(true);
+    expect(s.wanted()).toEqual([]);
+  });
+});
 
 describe("a server that pushes its copy of a workspace", () => {
   it("never captures a quarantined draft its owner has not asked to try again, nor confirms a run's changes sent while it waits", async () => {
@@ -784,6 +924,7 @@ describe("the owner's routes to the server's runs", () => {
       automationHostRateLimiter: new TokenBucketLimiter(changesPerOwner, 1, 10),
     });
     await claimWorkspace(h, OWNER, WORKSPACE);
+    await addAutomations(h, OWNER, WORKSPACE);
     storage.claimWorkspaceIdentity({
       workspaceId: WORKSPACE,
       replicationEpoch: "epoch-1",
@@ -945,6 +1086,7 @@ describe("the owner's routes to the server's runs", () => {
         serverRuns: () => serverRuns,
       });
       await claimWorkspace(h, OWNER, WORKSPACE);
+      await addAutomations(h, OWNER, WORKSPACE);
       storage.claimWorkspaceIdentity({
         workspaceId: WORKSPACE,
         replicationEpoch: "epoch-1",

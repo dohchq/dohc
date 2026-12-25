@@ -70,7 +70,6 @@ export interface IncomingWebhooks {
   readonly recordFailedAttempt: Bound<typeof recordFailedIncomingWebhookAttempt>;
   readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
   readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
-  readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
   readonly pruneExpiredDeliveries: (nowMs: number) => number;
 }
 
@@ -96,7 +95,6 @@ export function createIncomingWebhooks(storage: StorageContext): IncomingWebhook
     recordFailedAttempt: bind(recordFailedIncomingWebhookAttempt),
     hasPendingDeliveries: bind(hasPendingIncomingWebhookDeliveries),
     nextRetryAtMs: bind(nextIncomingWebhookRetryAtMs),
-    workspacesWithWebhooks: bind(workspacesWithIncomingWebhooks),
     pruneExpiredDeliveries: bind((storage, nowMs: number) =>
       storage.quietTx(() => pruneExpiredIncomingWebhookDeliveries(storage, nowMs)),
     ),
@@ -2100,27 +2098,6 @@ function nextIncomingWebhookRetryAtMs(
     )
     .get(workspaceId);
   return row?.next_ms == null ? null : Number(row.next_ms);
-}
-
-function workspacesWithIncomingWebhooks(storage: StorageContext): string[] {
-  const rows = storage.db
-    .prepare(
-      `SELECT DISTINCT w.workspace_id
-         FROM sync_relay_incoming_webhooks w
-         JOIN sync_relay_automation_hosts h ON h.workspace_id = w.workspace_id
-        WHERE h.install_id = ?
-          AND (
-            w.paused = 0
-            OR EXISTS (
-              SELECT 1 FROM sync_relay_webhook_deliveries d
-               WHERE d.webhook_id = w.webhook_id AND d.state IN ('pending', 'accepted')
-            )
-          )`,
-    )
-    .all(AUTOMATION_SERVER_INSTALL_ID);
-  return rows
-    .map((row) => String(row.workspace_id))
-    .filter((workspaceId) => storage.workspaces.owner(workspaceId) !== null);
 }
 
 export interface IncomingWebhookSigningSeal {
