@@ -71,7 +71,7 @@ export interface IncomingWebhooks {
   readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
   readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
   readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
-  readonly pruneExpiredDeliveries: Bound<typeof pruneExpiredIncomingWebhookDeliveries>;
+  readonly pruneExpiredDeliveries: (nowMs: number) => number;
 }
 
 export function createIncomingWebhooks(storage: StorageContext): IncomingWebhooks {
