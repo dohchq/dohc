@@ -129,7 +129,10 @@ export class SecondCopyLog {
     return this.#problem;
   }
 
-  /** Adds the commits that bring the relay to this state. They must follow what was added before. */
+  /**
+   * Adds the commits that bring the relay to this state. They must follow what was added before. Their pages are kept
+   * without a copy until they are stored, so nobody may change them after this.
+   */
   add(commits: RelayCommit[], { stamp, nonce }: RelayState): void {
     this.stopped.throwIfAborted();
     // Every commit raises the relay's commit number by one, so counting finds a missing one.
@@ -252,6 +255,7 @@ export class SecondCopyLog {
     const sealed = await sealLogObject(key, object);
     const name = logName(generation, place.index),
       hash = objectHash(sealed);
+    this.stopped.throwIfAborted();
     // Before the first try, because any try can be stored without an answer.
     sent.add(name, hash);
     await this.#store(name, sealed);
@@ -334,7 +338,8 @@ export class SecondCopyLog {
         const there = await bucket.get(name, this.stopped);
         if (!there) throw new Error(`The storage says that ${name} exists, but doesn't return it.`);
         // Our own bytes are an earlier try whose answer was lost.
-        if (!there.equals(sealed)) this.#stopWith(await this.#takenBy(there));
+        if (!there.equals(sealed))
+          this.#stopWith(await this.#takenBy(there).catch((error: unknown) => error));
       }
       this.stopped.throwIfAborted();
       this.#problem = undefined;

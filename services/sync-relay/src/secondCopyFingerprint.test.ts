@@ -165,11 +165,13 @@ describe("the fingerprint of a relay database", () => {
       [0, PAGE],
       [4, PAGE],
       [3, 2 * PAGE],
+      [1.5, PAGE],
     ])
       expect(() => fingerprint.read(from!, Buffer.alloc(length!))).toThrow("aren't pages");
-    expect(() => new RelayFingerprint(KEY, PAGE, 1.5)).toThrow("whole number of pages");
+    for (const pages of [0, -1, 1.5])
+      expect(() => new RelayFingerprint(KEY, PAGE, pages)).toThrow("whole number of pages");
     const small = { pages: new Map([[1, Buffer.alloc(100)]]), databasePages: 3 };
     expect(() => fingerprint.apply(small)).toThrow("one page size");
-    expect(() => new RelayFingerprint(Buffer.alloc(5), PAGE)).toThrow("32 bytes");
+    expect(() => new RelayFingerprint(Buffer.alloc(5), PAGE, 1)).toThrow("32 bytes");
   });
 });

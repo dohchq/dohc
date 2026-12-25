@@ -173,6 +173,41 @@ function holdWrites(memory: Memory) {
 const onItsWay = (memory: Memory, index: number) =>
   vi.waitFor(() => expect(memory.sent.at(-1)!.name).toBe(logName(1, index)));
 
+/** A log with a full copy, whose next place these bytes take first. This disk may have noted them. */
+async function takenBy(
+  { noted, unreadable }: { noted: boolean | "unknown"; unreadable?: boolean },
+  link: Partial<LogObject> = {},
+) {
+  const memory = memoryBucket(),
+    { sent } = sentObjects(),
+    log = openLog(memory, { sent });
+  log.addFullCopy(state(4));
+  await log.saved();
+  const { end } = await readLog(memory);
+  const theirs = unreadable
+    ? Buffer.from("unreadable")
+    : await sealLogObject(KEY, {
+        ...end!.place,
+        index: 2,
+        previous: end!.hash,
+        stamp: 6,
+        nonce: "theirs",
+        kind: "commits",
+        from: 5,
+        commits: [commit(1)],
+        ...link,
+      } as LogObject);
+  if (noted === "unknown")
+    sent.has = () => {
+      throw new Error("can't read the notes");
+    };
+  else if (noted) sent.add(logName(1, 2), objectHash(theirs));
+  memory.objects.set(logName(1, 2), theirs);
+  log.add([commit(6)], state(6));
+  const error: unknown = await log.saved().catch((reason: unknown) => reason);
+  return { memory, log, theirs, error };
+}
+
 describe("sending the log", () => {
   it("rebuilds the relay's database from what it stored, through failures and a new start", async () => {
     const root = folder(),
@@ -589,37 +624,6 @@ describe("a full copy that fails", () => {
 });
 
 describe("a place that is taken", () => {
-  /** A log with a full copy, whose next place these bytes take first. This disk may have noted them. */
-  async function takenBy(
-    { noted, unreadable }: { noted: boolean; unreadable?: boolean },
-    link: Partial<LogObject> = {},
-  ) {
-    const memory = memoryBucket(),
-      { sent } = sentObjects(),
-      log = openLog(memory, { sent });
-    log.addFullCopy(state(4));
-    await log.saved();
-    const { end } = await readLog(memory);
-    const theirs = unreadable
-      ? Buffer.from("unreadable")
-      : await sealLogObject(KEY, {
-          ...end!.place,
-          index: 2,
-          previous: end!.hash,
-          stamp: 6,
-          nonce: "theirs",
-          kind: "commits",
-          from: 5,
-          commits: [commit(1)],
-          ...link,
-        } as LogObject);
-    if (noted) sent.add(logName(1, 2), objectHash(theirs));
-    memory.objects.set(logName(1, 2), theirs);
-    log.add([commit(6)], state(6));
-    const error: unknown = await log.saved().catch((reason: unknown) => reason);
-    return { memory, log, theirs, error };
-  }
-
   it("stops for good when another server took it", async () => {
     // An object that can't be read is somebody else's too, such as a claim from a later release.
     for (const unreadable of [false, true]) {
@@ -729,5 +733,24 @@ describe("this disk's notes", () => {
       expect(log.stopped.aborted).toBe(true);
       expect((await memory.bucket.list("log/")).length).toBe(failing === "add" ? 0 : 1);
     }
+  });
+
+  it("stop the log when they can't be read, instead of trying again", async () => {
+    const { log, error } = await takenBy({ noted: "unknown" });
+    expect(String(error)).toContain("can't read the notes");
+    expect(log.stopped.reason).toBe(error);
+  });
+
+  it("don't name an object that was never sent because the log was closed", async () => {
+    const memory = memoryBucket(),
+      { sent, notes } = sentObjects(),
+      log = openLog(memory, { sent });
+    log.addFullCopy(state(4));
+    await log.saved();
+    log.add([commit(6)], state(6));
+    // The object is being sealed now.
+    await log.close();
+    expect([...notes.keys()]).toEqual([logName(1, 1)]);
+    expect(memory.sent.at(-1)!.name).toBe(logName(1, 1));
   });
 });

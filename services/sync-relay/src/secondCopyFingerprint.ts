@@ -7,8 +7,8 @@ const HEAD_BYTES = KEY_BYTES + 8;
 /** SQLite never uses the page that holds this byte (https://sqlite.org/fileformat2.html#the_lock_byte_page). */
 const LOCK_BYTE = 1024 * 1024 * 1024;
 /**
- * The change counter, and the two numbers after it that SQLite keeps for it. With a write-ahead log SQLite doesn't use
- * them, and `backup` changes them. Nothing people store is there.
+ * The change counter, the counter that the header's page count belongs to, and the version of SQLite that wrote it.
+ * `backup` changes them, and nothing people store is there. The fingerprint counts the pages itself.
  */
 const CHANGE_COUNTERS = [
   [24, 28],
@@ -31,12 +31,13 @@ export class RelayFingerprint {
   readonly #sum = new BigUint64Array(2);
 
   /** Starts with this many pages. Each of them still has to be read. */
-  constructor(key: Buffer, pageSize: number, pages = 0) {
+  constructor(key: Buffer, pageSize: number, pages: number) {
     this.#pageSize = pageSize;
     this.#input = Buffer.alloc(HEAD_BYTES + pageSize);
     this.#input.set(deriveSecondCopyKey(key, "fingerprint", KEY_BYTES));
     this.#input.writeUInt32BE(pageSize, KEY_BYTES);
-    if (!Number.isInteger(pages)) throw new Error("A relay database is a whole number of pages.");
+    if (!Number.isInteger(pages) || pages < 1)
+      throw new Error("A relay database is a whole number of pages.");
     this.#resize(pages);
   }
 
@@ -49,7 +50,12 @@ export class RelayFingerprint {
   /** Counts the pages of the database file that these bytes hold, from this page on. Pages count from 1. */
   read(from: number, bytes: Buffer): void {
     const count = bytes.length / this.#pageSize;
-    if (!Number.isInteger(count) || from < 1 || from - 1 + count > this.#pages)
+    if (
+      !Number.isInteger(count) ||
+      !Number.isInteger(from) ||
+      from < 1 ||
+      from - 1 + count > this.#pages
+    )
       throw new Error("These bytes aren't pages of this relay database.");
     for (let at = 0; at < count; at += 1)
       this.#put(from + at, bytes.subarray(at * this.#pageSize, (at + 1) * this.#pageSize));
