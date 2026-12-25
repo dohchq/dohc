@@ -197,6 +197,29 @@ test("a build gives its slot back when another took one at the same moment", asy
   assert.equal(memoryLines(h.lines).length, 2);
 });
 
+test("a build that lost its slot while suspended leaves the new holder's alone", async (t) => {
+  const h = host(t, { freeGb: 1 });
+  const slot = join(h.root, "build-slot-1");
+  const other = join(h.root, "build-slot-2");
+  let looks = 0;
+  const waiting = h.acquire({
+    freeMemory: () => {
+      looks += 1;
+      // Between its claim and this look, its slot was reclaimed and taken again, and another build started.
+      if (looks === 2) {
+        assert.deepEqual(readdirSync(slot), []);
+        writeFileSync(join(slot, "owner.json"), "{}");
+        mkdirSync(other);
+      }
+      return h.freeGb;
+    },
+  });
+  await h.until(() => looks > 4);
+  assert.deepEqual(readdirSync(slot), ["owner.json"]);
+  h.freeGb = 32;
+  assert.equal((await waiting).name, "build-slot-3");
+});
+
 test("time held for memory does not use up the wait for a slot", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const h = host(t, { slots: 2 });

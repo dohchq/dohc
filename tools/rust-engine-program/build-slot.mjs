@@ -30,6 +30,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  rmdirSync,
   statSync,
   statfsSync,
   utimesSync,
@@ -1421,7 +1422,14 @@ async function acquireSlot({
           }
           if (created) {
             // A hold that began during this pass gets the slot back before anything runs in it, and so does a hold that throws.
-            const giveBack = () => rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+            const giveBack = () => {
+              try {
+                // Only an empty folder goes: if this process was suspended, the slot may be a new holder's by now.
+                rmdirSync(dir);
+              } catch (error) {
+                if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) throw error;
+              }
+            };
             try {
               held = hold?.({ claimed: i });
             } catch (error) {
