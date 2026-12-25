@@ -690,7 +690,7 @@ const SHARED_FILE: &str =
     "share-object:v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// One page of a share's log, as the relay serves it to a named recipient.
-fn view_page(
+pub(super) fn view_page(
     ops: Vec<ShareReplicationEnvelope>,
     next_cursor: i64,
     has_more: bool,

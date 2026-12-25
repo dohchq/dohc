@@ -8982,6 +8982,9 @@ fn validate_share_page(
         || !(0..=crate::MAX_WIRE_INTEGER).contains(&next_cursor)
         || next_cursor < cursor
         || (has_more && next_cursor <= cursor)
+        || !(ops.iter().filter_map(|op| op.relay_seq))
+            .chain([next_cursor])
+            .is_sorted()
     {
         return Err(RelayError::InvalidResponse);
     }
@@ -10314,29 +10317,32 @@ fn share_write_request_id(
     (key, request_id)
 }
 
-/// Whether this row of the owner's log has applied. Rows apply in the log's
-/// order, so all up to the last that changed a file have. The relay can serve
-/// one row as a delete, a rename or a write, by the reader's level and by where
-/// the file has gone since, so the record of one form can't say.
+/// Whether this row of the owner's log has applied, and then whether a file of
+/// it was refused. Rows apply in the log's order, so all up to the last that
+/// changed a file have. The relay can serve one row as a delete, a rename or a
+/// write, by the reader's level and by where the file has gone since, so the
+/// record of one form can't say.
 fn share_row_applied(
     store: &EngineStore,
     workspace_id: &str,
     share_id: &str,
     envelope: &ReplicationEnvelope,
-) -> Result<bool, RelayError> {
+) -> Result<Option<bool>, RelayError> {
     let sql = "SELECT EXISTS(SELECT 1 FROM share_view_fences \
-               WHERE workspace_id=?1 AND share_id='applied:'||?2 AND log_head>=?3)";
-    let row = envelope
-        .relay_seq
-        .filter(|_| envelope.op_kind == "moment.append");
-    let values = params![workspace_id, share_id, row];
-    let applied = |conn: &rusqlite::Connection| conn.query_row(sql, values, |row| row.get(0));
-    let applied = store.read_with(|conn| applied(conn).map_err(SyncError::corrupt));
-    applied.map_err(local)
+                 WHERE workspace_id=?1 AND share_id='refused:'||?2||':'||?3) \
+               FROM share_view_fences \
+               WHERE workspace_id=?1 AND share_id='applied:'||?2 AND log_head>=?3";
+    let values = params![workspace_id, share_id, envelope.relay_seq];
+    let applied = |conn: &rusqlite::Connection| {
+        let applied = conn.query_row(sql, values, |row| row.get(0));
+        applied.optional().map_err(SyncError::corrupt)
+    };
+    store.read_with(applied).map_err(local)
 }
 
 /// Keeps, with the change it makes, that this row has applied. A share id holds
-/// no colon, so the row of `share_view_fences` is no share's own.
+/// no colon, so the row of `share_view_fences` is no share's own. A version's
+/// create makes a change for each file, so it leaves the number to later rows.
 fn record_share_row(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -10843,6 +10849,20 @@ fn replay_share_view_op<T: RelayTransport>(
             &mut *context.blobs,
         ) {
             refuse_replay_unit(context, &mut refused, write.path, error)?;
+            // Later rows count it as applied. Then this says to look again.
+            let id = envelope
+                .relay_seq
+                .map(|row| format!("refused:{}:{row}", context.share_id));
+            context
+                .store
+                .write_with(context.faults, |tx| {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO share_view_fences SELECT ?1,?2,0 WHERE ?2 IS NOT NULL",
+                        params![context.workspace_id, id],
+                    )
+                    .map_err(SyncError::persist)
+                })
+                .map_err(local)?;
         }
     }
     record_refused_blobs(context, envelope, &refused);
@@ -10920,7 +10940,8 @@ fn replay_share_write<T: RelayTransport>(
         }
         Ok(())
     };
-    if already_applied {
+    let row = share_row_applied(store, workspace_id, share_id, envelope)?;
+    if already_applied || row == Some(false) {
         return report(store);
     }
     // After the request record, because that one is about this path and this
@@ -10999,8 +11020,8 @@ fn replay_share_write<T: RelayTransport>(
             )
         })?)
     };
-    // A refusal is said again, so this comes after what can refuse.
-    if share_row_applied(store, workspace_id, share_id, envelope)? {
+    // The refused file of this row is another's.
+    if row.is_some() {
         return report(store);
     }
     // An op can name an object this copy holds at a path the op does not:
@@ -11371,7 +11392,7 @@ fn replay_share_delete(
     let content_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
     let key = replay_id(share_id, envelope, "delete", path);
     let request_id = format!("share-view:{key}");
-    if share_row_applied(store, workspace_id, share_id, envelope)?
+    if share_row_applied(store, workspace_id, share_id, envelope)?.is_some()
         || share_write_applied(store, &request_id)?
     {
         return Ok(());

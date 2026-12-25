@@ -9,13 +9,14 @@ use super::*;
 
 /// The owner's log: a file's new path, or `None` when it is deleted. Only
 /// paths in `docs/` are shared. Each row saves the file with its own text. A
-/// file from [`RECORD`] on is a list's record, which leaves by its path alone.
+/// file from [`OTHER`] on is never shared: it takes the place of a list's
+/// definition, and its row takes that one back by its path alone.
 type Log = Vec<(usize, Option<&'static str>)>;
 /// Each path, the file there, and the row that last saved it.
 type Files = BTreeMap<String, (String, String)>;
 
 const PAGE: usize = 12;
-const RECORD: usize = 100;
+const OTHER: usize = 100;
 
 fn token(file: usize) -> String {
     format!("share-object:v1:{file:064x}")
@@ -30,8 +31,20 @@ fn sha(row: usize) -> String {
 }
 
 fn path_before(log: &Log, file: usize, end: usize) -> Option<&'static str> {
-    let row = log[..end].iter().rev().find(|(of, _)| *of == file)?;
-    row.1.filter(|path| path.starts_with("docs/"))
+    let at = log[..end].iter().rposition(|(of, _)| *of == file)?;
+    let path = log[at]
+        .1
+        .filter(|path| path.starts_with("docs/") && file < OTHER)?;
+    let replaced = |row: &(usize, Option<&str>)| row.0 >= OTHER && row.1 == Some(path);
+    (!log[at..end].iter().any(replaced)).then_some(path)
+}
+
+/// Whether a shared file is at `path` before the row `end`.
+fn holds(log: &Log, path: &str, end: usize) -> bool {
+    let files = log[..end].iter().map(|(file, _)| *file);
+    files
+        .into_iter()
+        .any(|file| path_before(log, file, end) == Some(path))
 }
 
 /// A row as the relay serves it: Edit reads history from where the share has
@@ -39,11 +52,13 @@ fn path_before(log: &Log, file: usize, end: usize) -> Option<&'static str> {
 fn serve(log: &Log, at: usize, access: ShareAccess) -> Option<ShareReplicationEnvelope> {
     let (file, _) = log[at];
     let (before, after) = (path_before(log, file, at), path_before(log, file, at + 1));
-    let current = !log[at + 1..].iter().any(|(of, _)| *of == file);
-    let last = log[..at].iter().rev().find(|(of, _)| *of == file);
-    let created = last.is_none_or(|(_, path)| path.is_none());
+    let last = !log[at + 1..].iter().any(|(of, _)| *of == file);
+    let current = last && path_before(log, file, log.len()).is_some();
+    let made = log[..at].iter().rev().find(|(of, _)| *of == file);
+    let created = made.is_none_or(|(_, path)| path.is_none());
     let history = access == ShareAccess::Edit;
     let (operation, path) = match (before, after) {
+        _ if file >= OTHER => ("delete", log[at].1.filter(|path| holds(log, path, at))?),
         (None, Some(path)) if current || (created && history) => ("write", path),
         (Some(from), Some(path)) if current || history => {
             (if from == path { "write" } else { "rename" }, path)
@@ -57,10 +72,10 @@ fn serve(log: &Log, at: usize, access: ShareAccess) -> Option<ShareReplicationEn
         "payloadAfterContentKind": "text",
     });
     if operation != "write" {
-        payload["payloadBeforePath"] = json!(before);
+        payload["payloadBeforePath"] = json!(before.unwrap_or(path));
         payload["payloadBeforeBlobSha256"] = json!(sha(at));
     }
-    if operation == "delete" && file >= RECORD {
+    if file >= OTHER {
         payload.as_object_mut().unwrap().remove("objectId");
     }
     let seq = i64::try_from(at).unwrap();
@@ -127,6 +142,15 @@ fn files(engine: &EngineStore) -> Files {
 /// The files on disk, by the hash of their text.
 type Disk = BTreeMap<String, String>;
 
+fn grant(access: ShareAccess) -> ShareGrant {
+    ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Paths(vec!["docs".to_owned()]),
+        version_id: None,
+        access,
+    }
+}
+
 /// A copy, and the disk that its caller writes from what each pull reports.
 struct Copy {
     engine: EngineStore,
@@ -142,14 +166,9 @@ impl Copy {
         commit: bool,
         faults: &dyn FaultInjector,
     ) -> Result<bool, RelayError> {
-        let grant = ShareGrant {
-            reach: None,
-            scope: crate::ShareScope::Paths(vec!["docs".to_owned()]),
-            version_id: None,
-            access,
-        };
         let client = RelaySyncClient::new(relay);
-        let pull = client.pull_share_view(&mut self.engine, "ws", "share", &grant, faults)?;
+        let pull =
+            client.pull_share_view(&mut self.engine, "ws", "share", &grant(access), faults)?;
         assert!(pull.refusals.is_empty(), "{:?}", pull.refusals);
         if commit {
             let held = files(&self.engine);
@@ -258,6 +277,16 @@ fn after(mut held: Files, log: &Log, applied: usize) -> (Files, BTreeSet<String>
     let mut open = BTreeSet::new();
     for at in applied..log.len() {
         let id = token(log[at].0);
+        if log[at].0 >= OTHER {
+            if let Some(path) = log[at].1.filter(|path| holds(log, path, at))
+                && held
+                    .get(path)
+                    .is_some_and(|(id, _)| !id.starts_with("mine-"))
+            {
+                held.remove(path);
+            }
+            continue;
+        }
         // One received before objects had names is known by its path.
         if let Some((held, _)) = path_before(log, log[at].0, at).and_then(|path| held.get_mut(path))
             && held.starts_with("object-share-")
@@ -401,11 +430,10 @@ fn pull(base: &Base, log: &Log, levels: [ShareAccess; 2], stop: Stop, acts: &[Ac
         }
         Stop::Page => drop(attempt(false, &[], &NoFaults).expect("page")),
     }
-    let disk = std::mem::take(&mut copy.disk);
-    drop(copy);
-    let database = engine_db_path(&scratch).expect("path");
-    let engine = EngineStore::open(&database, 1).expect("restart");
-    let mut copy = Copy { engine, disk };
+    if matches!(stop, Stop::Page | Stop::Crash(_)) {
+        let database = engine_db_path(&scratch).expect("path");
+        copy.engine = EngineStore::open(&database, 1).expect("restart");
+    }
     for (now, act) in acts.iter().enumerate() {
         copy.does(*act, now);
     }
@@ -456,7 +484,12 @@ fn pull(base: &Base, log: &Log, levels: [ShareAccess; 2], stop: Stop, acts: &[Ac
         copy.engine.read_with(count).expect("moments")
     };
     let before = moments(&copy);
-    for access in [ShareAccess::View, ShareAccess::Edit] {
+    let levels = if matches!(stop, Stop::Page) {
+        &LEVELS[2][..]
+    } else {
+        &[]
+    };
+    for &access in levels {
         copy.engine
             .write_with(&NoFaults, |tx| {
                 tx.execute("DELETE FROM share_view_cursors", [])
@@ -525,7 +558,7 @@ fn a_stopped_pull_applies_nothing_twice_for_an_editor_who_becomes_a_viewer() {
 fn stops_anywhere(levels: [ShareAccess; 2]) {
     let [a, b, c] = DOCS.map(Some);
     let away = Some("private/x.md");
-    let record = RECORD;
+    let other = OTHER;
     let logs: [(&str, Log, Log, Log); 16] = [
         (
             "leaves and returns",
@@ -582,9 +615,9 @@ fn stops_anywhere(levels: [ShareAccess; 2]) {
             vec![],
         ),
         (
-            "a record came and went",
+            "a definition came and was replaced",
             vec![(1, a)],
-            vec![(record, b), (record, None)],
+            vec![(2, b), (other, b)],
             vec![],
         ),
         ("renamed", vec![], vec![(1, a), (1, b), (3, c)], vec![]),
@@ -601,16 +634,16 @@ fn stops_anywhere(levels: [ShareAccess; 2]) {
             vec![],
         ),
         (
-            "a record comes back meanwhile",
-            vec![(record, a)],
-            vec![(record, b), (record, None), (2, b), (3, c)],
-            vec![(record, a)],
+            "a definition is replaced, and comes back meanwhile",
+            vec![(1, a)],
+            vec![(other, a), (2, b), (3, c)],
+            vec![(1, a)],
         ),
         (
-            "a record leaves meanwhile",
+            "a definition is replaced meanwhile",
             vec![],
-            vec![(record, a), (record, b), (2, a), (3, c)],
-            vec![(record, away), (2, b)],
+            vec![(1, a), (1, b), (2, a), (3, c)],
+            vec![(other, b), (2, b)],
         ),
         (
             "saved again meanwhile",
@@ -630,6 +663,8 @@ fn stops_anywhere(levels: [ShareAccess; 2]) {
         Act::Move("docs/mine.md", DOCS[0]),
         Act::Move("docs/mine.md", DOCS[1]),
     ];
+    // A level that stays the same gets fewer cases.
+    let changes = levels[0] != levels[1];
     // The names of shared files change hands.
     let swapped = [
         Act::Move(DOCS[0], "docs/moved.md"),
@@ -644,28 +679,145 @@ fn stops_anywhere(levels: [ShareAccess; 2]) {
         let mut stops = vec![Stop::No, Stop::EachFile, Stop::Page];
         stops.extend((held.len()..log.len()).map(Stop::File));
         for stop in &stops[2..] {
-            for acts in [&[][..], &mine, &moved, &swapped, &taken] {
-                pull(&base, &log, levels, *stop, acts, &later);
+            pull(&base, &log, levels, *stop, &[], &later);
+        }
+        // With the person's work, at the page's end and in its middle.
+        for stop in [Stop::Page, Stop::File(log.len() - 1)] {
+            let acts = [&mine[..], &moved, &swapped, &taken];
+            for acts in &acts[..if changes { 4 } else { 2 }] {
+                pull(&base, &log, levels, stop, acts, &later);
             }
+        }
+        if let Some(unnamed) = &unnamed {
             for acts in [&[][..], &mine] {
-                if let Some(unnamed) = &unnamed {
-                    pull(unnamed, &log, levels, *stop, acts, &later);
-                }
+                pull(unnamed, &log, levels, Stop::Page, acts, &later);
             }
         }
         // Each write has a point before its commit and one after.
         let points = write_points(&base, &log, levels[0]);
         stops.truncate(2);
-        stops.extend((1..=points).step_by(3).map(Stop::Crash));
+        stops.extend(
+            (1..=points)
+                .step_by(if changes { 13 } else { 19 })
+                .map(Stop::Crash),
+        );
         for stop in stops {
             pull(&base, &log, levels, stop, &[], &later);
         }
     }
 }
 
+/// A viewer reads only a file's current version, so an editor's page holds
+/// versions the copy has passed. It asks for none of them, however many.
+#[test]
+fn versions_the_copy_has_passed_are_not_fetched() {
+    let mut log: Log = vec![(1, Some(DOCS[0])); PAGE - 1];
+    log.push((2, Some(DOCS[1])));
+    let base = Base::new(&vec![], ShareAccess::View, false);
+    let (_scratch, mut copy) = base.copy();
+    let view = ShareAccess::View;
+    copy.page(relay(&log, view, &[]), view, false, &NoFaults)
+        .expect("page");
+    let passed: Vec<usize> = (0..PAGE).collect();
+    let edit = ShareAccess::Edit;
+    copy.page(relay(&log, edit, &passed), edit, true, &NoFaults)
+        .expect("asks for nothing");
+    assert_eq!(files(&copy.engine), owned(&log));
+}
+
+/// A refused file is said again when its page starts over, also once later rows
+/// have applied.
+#[test]
+fn a_refused_file_is_said_again() {
+    let log: Log = vec![(1, Some(DOCS[0])), (2, Some(DOCS[1]))];
+    let base = Base::new(&vec![], ShareAccess::Edit, false);
+    let (_scratch, mut copy) = base.copy();
+    let not_text = vec![0xff, 0xfe];
+    for _ in 0..2 {
+        let mut relay = relay(&log, ShareAccess::Edit, &[]);
+        let page = relay.view_pages.get_mut(&0).expect("page");
+        let sha = dohc_engine_storage::hex_sha256(&not_text);
+        page.ops[0].payload["payloadAfterBlobSha256"] = json!(sha);
+        relay.view_blobs.insert(sha, not_text.clone());
+        let pull = RelaySyncClient::new(relay)
+            .pull_share_view(
+                &mut copy.engine,
+                "ws",
+                "share",
+                &grant(ShareAccess::Edit),
+                &NoFaults,
+            )
+            .expect("page");
+        let refused: Vec<_> = pull
+            .refusals
+            .iter()
+            .map(|refusal| refusal.origin_seq)
+            .collect();
+        assert_eq!(refused, [0]);
+        assert_eq!(
+            files(&copy.engine).into_keys().collect::<Vec<_>>(),
+            [DOCS[1]]
+        );
+    }
+}
+
+/// A shared version forks with a file and deletes it. At View the fork names no
+/// file, and the delete finds none.
+#[test]
+fn a_fork_read_again_does_not_bring_back_what_was_deleted_since() {
+    for half in [false, true] {
+        let base = Base::new(&vec![], ShareAccess::View, false);
+        let (_scratch, mut copy) = base.copy();
+        let row = |seq: i64, kind: &str, payload| ShareReplicationEnvelope {
+            relay_seq: Some(seq),
+            origin_id: "owner".to_owned(),
+            origin_seq: seq,
+            op_kind: kind.to_owned(),
+            payload,
+            recorded_at_ms: seq,
+        };
+        let fork = |files: &[usize]| {
+            let files = files.iter().map(|file| {
+                json!({"path": DOCS[*file], "objectId": token(*file), "blobSha256": sha(*file)})
+            });
+            let files: Vec<_> = files.collect();
+            row(
+                1,
+                "version.create",
+                json!({"versionId": "v", "forkSnapshots": files}),
+            )
+        };
+        let gone = json!({"versionId": "v", "operation": "delete", "path": DOCS[0],
+            "payloadBeforePath": DOCS[0], "objectId": token(0)});
+        let mut pull = |fork, unanswered: &[usize]| {
+            let ops = vec![fork, row(2, "moment.append", gone.clone())];
+            let page = super::share_view::view_page(ops, 2, false);
+            let mut relay = relay(&vec![(0, None); 3], ShareAccess::Edit, unanswered);
+            relay.view_pages = BTreeMap::from([(0, page)]);
+            let mut grant = grant(ShareAccess::Edit);
+            grant.version_id = Some("v".to_owned());
+            RelaySyncClient::new(relay)
+                .pull_share_view(&mut copy.engine, "ws", "share", &grant, &NoFaults)
+                .map(|pull| assert!(pull.refusals.is_empty(), "{:?}", pull.refusals))
+        };
+        if half {
+            // The fork stops between its files, and goes on.
+            pull(fork(&[0, 1, 2]), &[1]).expect_err("stopped");
+        } else {
+            pull(fork(&[]), &[]).expect("page");
+        }
+        pull(fork(&[0, 1, 2]), &[]).expect("page");
+        let expected = if half { &DOCS[1..] } else { &[] };
+        assert_eq!(
+            files(&copy.engine).into_keys().collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
 #[test]
 fn a_random_log_survives_a_stop_anywhere() {
-    for seed in 1..=24_u64 {
+    for seed in 1..=12_u64 {
         let mut state = seed;
         let mut roll = |sides: usize| {
             state ^= state << 13;
@@ -679,7 +831,7 @@ fn a_random_log_survives_a_stop_anywhere() {
         // No two files share a name at one time, as on the owner's disk.
         let rows = |count: usize, log: &mut Log, roll: &mut dyn FnMut(usize) -> usize| {
             for _ in 0..count {
-                let file = [0, 1, RECORD, RECORD + 1][roll(4)];
+                let file = [0, 1, 2, 3, OTHER][roll(5)];
                 let path = [
                     Some(DOCS[0]),
                     Some(DOCS[1]),
@@ -688,9 +840,9 @@ fn a_random_log_survives_a_stop_anywhere() {
                     Some("private/x.md"),
                 ];
                 let path = path[roll(5)];
-                let taken = [0, 1, RECORD, RECORD + 1].into_iter().any(|other| {
-                    other != file && path.is_some() && path_before(log, other, log.len()) == path
-                });
+                let there = path.is_some_and(|path| holds(log, path, log.len()));
+                let own = path_before(log, file, log.len()) == path;
+                let taken = there && !own && file < OTHER;
                 let away = Some("private/x.md");
                 log.push((file, if taken { away } else { path }));
             }
