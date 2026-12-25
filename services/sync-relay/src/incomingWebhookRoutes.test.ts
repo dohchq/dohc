@@ -878,7 +878,7 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(pausedDelivery2.state).toBe("paused");
     expect(pausedDelivery2.payload_blob).toBeNull();
     expect(pausedDelivery2.storage_bytes).toBe(0);
-    expect(storage.serverHostedWorkspaces(), "paused, with nothing left to deliver").toEqual([]);
+    expect(storage.serverHostedWorkspaces(), "a paused one keeps it").toEqual(["ws-1"]);
 
     // Attempting to resume while View share is active fails with 409!
     const resumeWhileShared = await handler(
@@ -1682,37 +1682,30 @@ describe("incoming webhooks relay routes and drain", () => {
     expect(countRows(storagePath(full.storage), "sync_relay_incoming_webhooks")).toBe(0);
   });
 
-  it("turns on no webhook the server has no place for, though the server is the workspace's host", async () => {
+  it("creates no webhook the server has no place for, though the server is the workspace's host", async () => {
     const full = await setup();
-    const send = (path: string, method: string, body: Record<string, unknown>) =>
-      full.handler(request("owner", `/sync/ws-1/webhooks${path}`, { ...jsonBody(body), method }));
-    const create = () => send("", "POST", { name: "Orders", collectionPath: "Incoming" });
-    const created = await create();
-    expect(created.status).toBe(201);
-    const { webhook } = (await created.json()) as { webhook: { webhookId: string } };
-    const pause = (paused: boolean) => send(`/${webhook.webhookId}`, "PATCH", { paused });
-    expect((await pause(true)).status).toBe(200);
+    const { storage, handler } = full;
+    const choice = { workspaceId: "ws-1", ownerUserId: "owner", generation: 0, nowMs: 1 };
+    const server = { label: "dohc server" };
+    storage.chooseAutomationHost({ ...choice, installId: AUTOMATION_SERVER_INSTALL_ID, server });
     await fillServer(full);
+    const create = async () => {
+      const body = jsonBody({ name: "Orders", collectionPath: "Incoming" });
+      return (await handler(request("owner", "/sync/ws-1/webhooks", body))).status;
+    };
+    expect(await create()).toBe(503);
 
-    expect((await create()).status).toBe(503);
-    const resumed = await pause(false);
-    expect(resumed.status).toBe(503);
-    expect(await resumed.text()).toContain("Free a workspace slot");
-    expect(full.storage.incomingWebhooks.list("ws-1")).toMatchObject([{ paused: true }]);
-
-    // A copy that once ran automations holds no place now.
     const identity = { replicationEpoch: "epoch-1", streamIdentity: "stream-1" };
-    full.storage.claimWorkspaceIdentity({ workspaceId: "ws-1", ...identity });
-    full.storage.joinAutomationWorkspace({
-      workspaceId: "ws-1",
-      nowMs: 1,
-      reasons: ["automation"],
-    });
-    expect((await pause(false)).status).toBe(503);
-    // One that runs some takes no second place, however many others wait.
-    await addAutomations(full.handler, "owner", "ws-1", identity);
-    expect((await pause(false)).status).toBe(200);
-    expect((await create()).status).toBe(201);
+    storage.claimWorkspaceIdentity({ workspaceId: "ws-1", ...identity });
+    const keep = () =>
+      storage.joinAutomationWorkspace({ workspaceId: "ws-1", nowMs: 1, reasons: ["automation"] });
+    keep();
+    expect(await create(), "a copy kept from before it needed a place holds none").toBe(503);
+    await addAutomations(handler, "owner", "ws-1", identity);
+    storage.unwantAutomationWorkspace({ workspaceId: "ws-1", nowMs: 2 });
+    expect(await create(), "nor does one that is about to close").toBe(503);
+    keep();
+    expect(await create(), "a workspace that has a place takes no second").toBe(201);
   });
 });
 

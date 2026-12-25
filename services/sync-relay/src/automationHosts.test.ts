@@ -15,6 +15,7 @@ import {
   closeTestStorages,
   countRows,
   createShare,
+  deleteAutomations,
   inspectDatabase,
   jsonBody,
   request,
@@ -372,6 +373,8 @@ describe("a server that runs automations", () => {
     expect(storage.serverHostedWorkspaces()).toEqual([]);
     await addAutomations(on, "owner", "plain-99");
     expect(storage.serverHostedWorkspaces()).toEqual(["plain-99"]);
+    await deleteAutomations(on, "owner", "plain-99");
+    expect(storage.serverHostedWorkspaces(), "it keeps its place").toEqual(["plain-99"]);
   });
 
   it("leaves a workspace on its computer while automations hold every place, then hands it over once", async () => {
@@ -407,14 +410,32 @@ describe("a server that runs automations", () => {
     expect(await next()).toEqual(released);
   });
 
-  it("lets the owner call off a move from the server while other workspaces need every place", async () => {
+  it("hands over to the computer its owner picks only from a copy that can run automations", async () => {
     const { on, storage } = await relays();
     await checkIn(on, "laptop", true);
-    fillServer(storage);
-    const moving = await state(await send(on, "choose", { installId: "laptop", generation: 1 }));
-    expect(moving.host).toMatchObject({ installId: "laptop", handoverFrom: "server" });
-    const back = await state(await send(on, "choose", { installId: "server", generation: 2 }));
-    expect(back.host).toMatchObject({ installId: "server", handoverFrom: null });
+    await addAutomations(on, "owner", WORKSPACE);
+    const identity = { replicationEpoch: "epoch-1", streamIdentity: "stream-1" };
+    storage.claimWorkspaceIdentity({ workspaceId: WORKSPACE, ...identity });
+    const keep = (reason: "account" | "automation") =>
+      storage.joinAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 0, reasons: [reason] });
+    const server = fillServer(storage);
+    const choose = async (installId: string, generation: number) =>
+      (await state(await send(on, "choose", { installId, generation }))).host;
+
+    keep("automation");
+    expect(await choose("laptop", 1)).toMatchObject({ handoverFrom: "server" });
+    // Its copy holds a place, so calling the move off needs no other, though every other is taken.
+    expect(await choose("server", 2)).toMatchObject({ installId: "server", handoverFrom: null });
+
+    // While it waits for a place it has no copy, or only one a phone reads. Nothing here runs.
+    storage.forgetAutomationWorkspaces();
+    keep("account");
+    const started = { installId: "laptop", handoverFrom: null, releasedThroughMs: clock };
+    expect(await choose("laptop", 3)).toEqual({ ...started, generation: 4 });
+    expect(storage.serverHostedWorkspaces()).not.toContain(WORKSPACE);
+    expect((await send(on, "choose", { installId: "server", generation: 4 })).status).toBe(400);
+    server.makeRoom();
+    expect(await choose("server", 4)).toMatchObject({ handoverFrom: "laptop" });
   });
 
   describe("once it stops running automations", () => {

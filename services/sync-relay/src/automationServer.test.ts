@@ -36,7 +36,6 @@ import {
   claimWorkspace,
   closeTestStorages,
   createShare,
-  deleteAutomations,
   inspectDatabase,
   json,
   jsonBody,
@@ -156,7 +155,6 @@ function fakeExecutor(
       };
     },
     automationName: () => "Pay",
-    hasAutomations: () => scheduled.length > 0,
     schedules: () => (opened ? scheduled : null),
     scheduleMarks: async () => {
       marksAsked += 1;
@@ -301,7 +299,6 @@ async function server(
     pulledHead = storage.automationWorkspaceLogHead(WORKSPACE);
   });
   let hooks: Parameters<typeof startAutomationReplicas>[0] | undefined;
-  const reconcile = vi.fn();
   const errors: Array<[string, unknown]> = [];
   const replicaOf = (): AutomationReplica => ({
     workspaceId: WORKSPACE,
@@ -351,7 +348,7 @@ async function server(
       return {
         unavailable: false,
         replica: (id) => open.get(id),
-        reconcile,
+        reconcile: () => undefined,
         deleteWorkspaces: async () => undefined,
         failedSyncs: () => new Map(),
         filling: () => false,
@@ -374,12 +371,6 @@ async function server(
     errors,
     sync,
     wanted: () => [...hooks!.wanted().keys()],
-    pulled: (paths: string[]) => hooks!.onPulled?.(WORKSPACE, paths),
-    reconcile,
-    closeReplica() {
-      open.delete(WORKSPACE);
-      hooks!.onChanged?.(WORKSPACE);
-    },
     async openReplica(): Promise<Fake> {
       open.set(WORKSPACE, replicaOf());
       hooks!.onChanged?.(WORKSPACE);
@@ -819,126 +810,73 @@ describe("the places a server has for workspaces with automations", () => {
     },
   );
 
-  it("makes a workspace that adds automations wait, and tells its owner, while others hold every place", async () => {
+  it("makes workspaces that add automations wait, and tells each owner, while others hold every place", async () => {
     clock = at(8);
     const r = await relay();
-    // First by name, so only the places the others hold keep it out.
-    await hostedHere(r, ["a-plain"], false);
-    r.storage.unwantAutomationWorkspace({ workspaceId: "a-plain", nowMs: clock });
+    // First by name, so only the places the others hold keep them out.
+    await hostedHere(r, ["a-plain", "b-plain"], false);
+    for (const workspaceId of ["a-plain", "b-plain"])
+      r.storage.unwantAutomationWorkspace({ workspaceId, nowMs: clock });
     const running = names("running");
     await hostedHere(r, running, true);
     const s = await server(r.storage, r.h);
     expect(new Set(s.wanted())).toEqual(new Set(running));
-    expect(notices(r.storage, OWNER)).toEqual([]);
+    const told = () => notices(r.storage, OWNER).map((notice) => notice.workspaceId);
+    expect(told()).toEqual([]);
 
     await addAutomations(r.h, OWNER, "a-plain", IDENTITY);
+    await addAutomations(r.h, OWNER, "b-plain", IDENTITY);
+    vi.spyOn(r.storage, "postNotice").mockImplementationOnce(() => {
+      throw new Error("The notice did not save.");
+    });
     expect(new Set(s.wanted())).toEqual(new Set(running));
-    await vi.waitFor(() =>
-      expect(notices(r.storage, OWNER)).toMatchObject([
-        {
-          title: "This workspace's automations are waiting",
-          workspaceId: "a-plain",
-          dismissedAtMs: null,
-        },
-      ]),
-    );
+    await vi.waitFor(() => expect(told(), "one failure stops no other").toEqual(["b-plain"]));
+    expect(s.errors).toHaveLength(1);
+    s.wanted();
+    await vi.waitFor(() => expect(told().toSorted()).toEqual(["a-plain", "b-plain"]));
+    expect(notices(r.storage, OWNER)[0]).toMatchObject({
+      title: "This workspace's automations are waiting",
+      body: expect.stringContaining("or choose one of your computers to run them"),
+    });
     r.storage.joinAutomationWorkspace({ workspaceId: "a-plain", nowMs: 0, reasons: ["account"] });
     expect(new Set(s.wanted()), "a phone's visit takes no place").toEqual(new Set(running));
 
-    await deleteAutomations(r.h, OWNER, "running-0", IDENTITY);
+    inspectDatabase(storagePath(r.storage)).exec(
+      "DELETE FROM sync_relay_automation_hosts WHERE workspace_id = 'running-0'",
+    );
     expect(new Set(s.wanted())).toEqual(new Set(["a-plain", ...running.slice(1)]));
   });
 
-  it("starts the computer its owner picks for a waiting workspace, but only once no copy here can run", async () => {
-    clock = at(8);
-    const r = await relay();
-    await r.host("/check-in", LAPTOP);
-    await hostedHere(r, names("running"), true);
-    await addAutomations(r.h, OWNER, WORKSPACE);
-    const s = await server(r.storage, r.h);
-    expect(s.wanted()).not.toContain(WORKSPACE);
-    // An owner's look at old runs can open its copy, which then runs what is due.
-    const fake = await s.openReplica();
-    await vi.waitFor(() => expect(fake.claims).not.toEqual([]));
-    const finishRun = fake.options.holdForHost!()!;
-    const disposing = Promise.withResolvers<void>();
-    fake.executor.dispose = () => disposing.promise;
-
-    await r.host("/choose", { installId: "laptop", generation: 1 });
-    const settle = async () => {
-      s.wanted();
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      return (await r.host("")).body.host;
-    };
-    const waiting = { installId: "laptop", generation: 2, handoverFrom: "server" };
-    expect(await settle(), "its copy is open").toMatchObject(waiting);
-    s.closeReplica();
-    expect(await settle(), "its copy is closing").toMatchObject(waiting);
-    s.reconcile.mockClear();
-    disposing.resolve();
-    finishRun();
-    await vi.waitFor(() => expect(s.reconcile).toHaveBeenCalled());
-    clock = at(8, 5);
-    // The laptop starts after now, so it runs no due time the server ran.
-    expect(await settle()).toEqual({
-      installId: "laptop",
-      generation: 3,
-      handoverFrom: null,
-      releasedThroughMs: at(8, 5),
-    });
-  });
-
-  it("frees the place once its copy has read that the last automations file went, and runs nothing due later", async () => {
-    clock = at(8, 50);
-    const { storage, h, host } = await relay();
-    await addAutomations(h, OWNER, WORKSPACE);
-    await host("/check-in", LAPTOP);
-    const schedules = [HOURLY];
-    const s = await server(storage, h, { schedules });
-    const fake = await s.openReplica();
-    // The executor reads its files again after the pass that pulled them ended.
-    const reread = Promise.withResolvers<void>();
-    fake.executor.handlePulledPaths = () => {
-      void reread.promise.then(() => {
-        schedules.length = 0;
-        fake.options.onAutomationsChanged();
-      });
-    };
-    await vi.waitFor(() => expect(fake.claims).toEqual([{ run: [], throughMs: at(8, 50) }]));
-
-    clock = at(8, 59);
-    await deleteAutomations(h, OWNER, WORKSPACE);
-    expect(s.wanted(), "a pass pulls only the copies it wants").toEqual([WORKSPACE]);
-    s.pulled(["Tasks/automations.yaml"]);
-    expect(s.wanted()).toEqual([WORKSPACE]);
-    s.reconcile.mockClear();
-    reread.resolve();
-    await vi.waitFor(() => expect(s.reconcile, "asks for the next pass").toHaveBeenCalled());
-    expect(s.wanted()).toEqual([]);
-    clock = at(9, 1);
-    fake.options.onSchedulesChanged?.();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(fake.claims.flatMap((claim) => claim.run)).toEqual([]);
-  });
-
-  it("keeps no copy for automations that moved to a computer, though the copy still has them", async () => {
+  it.each([
+    ["starts a workspace's first automations from now, whatever ran it before", null, []],
+    [
+      "reports the times a workspace's automations missed while its copy was lost",
+      at(7),
+      [{ title: "Hourly skipped 3 times" }],
+    ],
+  ])("%s", async (_name, writtenAt, skipped) => {
     clock = at(8);
     const { storage, h, host } = await relay();
-    await addAutomations(h, OWNER, WORKSPACE);
     await host("/check-in", LAPTOP);
+    // The workspace moved to the laptop and back, and an earlier copy here recorded its progress.
+    await host("/choose", { installId: "laptop", generation: 1 });
+    await host("/choose", { installId: "server", generation: 2 });
+    const handover = {
+      groups: groups(at(8), "message"),
+      groupsWatched: 0,
+      reach: reach("held", 1),
+    };
+    const release = { installId: "laptop", generation: 3, releasedThroughMs: at(8), ...handover };
+    expect((await host("/release", release)).status).toBe(200);
+    storage.recordAutomationServerProgress({ workspaceId: WORKSPACE, throughMs: at(8) });
+
+    clock = at(11, 30);
+    await addAutomations(h, OWNER, WORKSPACE, {}, writtenAt ?? clock);
     const s = await server(storage, h);
     const fake = await s.openReplica();
-    expect(s.wanted()).toEqual([WORKSPACE]);
-    await host("/choose", { installId: "laptop", generation: 1 });
-    expect(s.wanted(), "the server still has to hand over").toEqual([WORKSPACE]);
-    await vi.waitFor(async () =>
-      expect((await host("")).body.host).toMatchObject({
-        installId: "laptop",
-        handoverFrom: null,
-      }),
-    );
-    expect(fake.executor.hasAutomations()).toBe(true);
-    expect(s.wanted()).toEqual([]);
+    await vi.waitFor(() => expect(fake.claims.at(-1)?.throughMs).toBe(at(11, 30)));
+    expect(fake.claims.flatMap((claim) => claim.run)).toEqual([]);
+    expect(notices(storage, OWNER)).toMatchObject(skipped);
   });
 });
 

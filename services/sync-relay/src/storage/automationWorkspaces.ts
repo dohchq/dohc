@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { AUTOMATION_SERVER_INSTALL_ID } from "@dohc/workspace-contracts/relay";
-import { workspaceEverHadEditor } from "./automationHosts";
+import { needPlaces, workspaceEverHadEditor } from "./automationHosts";
 import { readAutomationServerSchedules } from "./automationHosts";
 import type { StorageContext } from "./context";
 import { rebuildTables } from "./rebuildTables";
@@ -450,6 +450,11 @@ export function automationWorkspaceLogSeq(
       .get(input.workspaceId, input.originId, input.originSeq);
     return row === undefined ? null : Number(row.relay_seq);
   });
+}
+
+/** The workspaces this server runs automations or incoming webhooks for, or is handing over. */
+export function serverHostedWorkspaces(storage: StorageContext): string[] {
+  return storage.readTx(() => needPlaces(storage));
 }
 
 /** Ownership and sharing history remain available while a replica is closed. */

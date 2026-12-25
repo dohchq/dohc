@@ -579,7 +579,7 @@ Protect the `dohc_self_host_host_data` volume like the relay database.
 After a host move, an unused copy closes after one day and remains for 30 more days for run history.
 
 The server hosts at most 64 workspaces and runs at most 4 automations concurrently, one per workspace.
-Only workspaces with automations or an incoming webhook count toward the 64.
+Only workspaces that have an incoming webhook or ever had automations count toward the 64.
 Each workspace can start a burst of 120 runs, then one run every 10 seconds, or 360 an hour.
 Excess runs wait. The owner receives a notice at most once a day when the workspace reaches its run limit.
 At the workspace limit, newly assigned schedules run on the owner's computer.

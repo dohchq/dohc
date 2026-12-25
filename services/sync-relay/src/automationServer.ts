@@ -173,7 +173,6 @@ export type ServerExecutor = Pick<
   | "relayedClaim"
   | "pressRelayed"
   | "automationName"
-  | "hasAutomations"
   | "schedules"
   | "scheduleMarks"
   | "claimSchedule"
@@ -415,7 +414,11 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       const kept = storage.readAutomationServerSchedules(workspaceId);
       if (kept?.hostGeneration !== host.generation) {
         const released = host.releasedThroughMs;
-        if (kept !== null && kept.throughMs !== null && kept.hostGeneration === null) {
+        const ranThrough = Math.max(kept?.throughMs ?? 0, released ?? 0);
+        if ((kept?.firstAutomationsMs ?? 0) > ranThrough) {
+          // The workspace had no automations while any host ran it, so its first start from now.
+          scheduler.startedHere(workspaceId, null, ranThrough);
+        } else if (kept !== null && kept.throughMs !== null && kept.hostGeneration === null) {
           // An earlier copy ran this workspace's schedules, and this one has
           // not started yet: it lost that copy's marks, whatever the host
           // record did since. Its schedules resume at the latest progress on
@@ -1178,10 +1181,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       // The owner's desktop reads author history and sends switch-off notices.
       onSwitchedOff: () => undefined,
       onHoldsChanged: () => reportHolds(self()),
-      onAutomationsChanged: () => {
-        // Its place may be free now.
-        if (!self().executor.hasAutomations()) copies.reconcile();
-      },
+      onAutomationsChanged: () => undefined,
       onSchedulesChanged: () => scheduler.wake(),
       hostCanRun: async () => true,
       personName: (userId) => ws.names.get(userId) ?? userId,
@@ -1692,12 +1692,9 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     });
   }
 
-  // The workspaces whose closing copy may still finish a run.
-  const closing = new Set<string>();
   async function close(ws: Hosted): Promise<void> {
     if (ws.closed) return;
     ws.closed = true;
-    closing.add(ws.replica.workspaceId);
     if (hosted.get(ws.replica.workspaceId) === ws) hosted.delete(ws.replica.workspaceId);
     clearTimeout(ws.retryTimer);
     clearTimeout(ws.syncTimer);
@@ -1709,7 +1706,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     await ws.syncing?.catch(() => undefined);
     await ws.adapter.close();
     await ws.reporting.catch(() => undefined);
-    closing.delete(ws.replica.workspaceId);
   }
 
   // A copy opened, closed, was replaced, or changed why it is kept: its
@@ -1723,8 +1719,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     const opening = current ? close(current) : Promise.resolve();
     void opening
       .then(() => {
-        // A handover may have waited for this close.
-        if (current && !closed) copies.reconcile();
         if (
           !closed &&
           !workspaceIsDeleted(storage, workspaceId) &&
@@ -1757,12 +1751,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
 
   let capacityReporting = Promise.resolve();
   const excluded = new Map<string, { ownerUserId: string; noticeId: string }>();
-  // A copy that no longer pulls still runs the automations it last read, so
-  // it stays wanted until it has read that the last ones are gone.
-  const stillAutomates = (ws: Hosted) =>
-    !ws.closed &&
-    hostOf(ws)?.installId === AUTOMATION_SERVER_INSTALL_ID &&
-    (ws.executor.schedules() === null || ws.executor.hasAutomations());
   // The workspaces the last pass, or the server before it stopped, gave a place.
   let placed = new Set(
     storage
@@ -1775,7 +1763,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     const wanted = [
       ...new Set([
         ...storage.serverHostedWorkspaces(),
-        ...[...hosted.values()].filter(stillAutomates).map((ws) => ws.replica.workspaceId),
+        ...storage.incomingWebhooks.workspacesWithWebhooks(),
         ...(options.live?.workspaces() ?? []),
         ...(options.datasetHost?.automations.wantedWorkspaces() ?? []),
       ]),
@@ -1790,33 +1778,35 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       .then(async () => {
         if (closed) return;
         for (const workspaceId of waiting) {
-          // It gets no copy to release a handover. With none open or closing, nothing runs here.
-          if (!hosted.has(workspaceId) && !closing.has(workspaceId))
-            storage.endHandoverWithoutCopy({ workspaceId, nowMs: nowMs() });
           if (excluded.has(workspaceId)) continue;
           const info = storage.automationWorkspaceInfo(workspaceId);
           if (!info) continue;
           const { ownerUserId } = info;
           const noticeId = `automation-capacity:${sha256(workspaceId)}:${nowMs()}`;
-          await replicaNoticePoster({
+          const post = replicaNoticePoster({
             replica: { workspaceId, ownerUserId, signal: storage.unavailable },
             storage,
             noticeLimiter: options.noticeLimiter,
             ownerName: async () =>
               cutText((await options.lookupUserDisplayName(ownerUserId))?.trim() || "Unnamed", 40),
             nowMs,
-          })(
+          });
+          await post(
             {
               noticeId,
               kind: "automation-failed",
               title: "This workspace's automations are waiting",
-              body: `Your server can run automations in ${AUTOMATION_SERVER_MAX_WORKSPACES} workspaces. Free a place to run this workspace's automations.`,
+              body: `Your server can run automations in ${AUTOMATION_SERVER_MAX_WORKSPACES} workspaces. Free a place to run this workspace's automations, or choose one of your computers to run them.`,
               target: {},
               recipientUserId: ownerUserId,
             },
             storage.unavailable,
+          ).then(
+            () => excluded.set(workspaceId, { ownerUserId, noticeId }),
+            // The other owners still get theirs, and the next pass tries this one again.
+            (error: unknown) =>
+              options.onError("tell owners which workspaces wait for server capacity", error),
           );
-          excluded.set(workspaceId, { ownerUserId, noticeId });
         }
         for (const [workspaceId, { ownerUserId, noticeId }] of excluded)
           if (!waiting.has(workspaceId)) {

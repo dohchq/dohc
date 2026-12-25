@@ -469,20 +469,22 @@ const AUTOMATIONS_FILE = "Tasks/automations.yaml";
 const AUTOMATIONS_TEXT = "version: 1\nautomations: []\n";
 
 /**
- * Gives a workspace an automations file. Without one it takes no place on the
- * server. `identity` names the workspace's sync identity once it has one.
+ * Gives a workspace an automations file. One that never had any takes no place
+ * on the server. `identity` names the workspace's sync identity once it has one.
  */
 export async function addAutomations(
   h: SyncRelayHandler,
   owner: string,
   workspaceId: string,
   identity: Record<string, unknown> = {},
+  recordedAtMs?: number,
 ): Promise<void> {
   await putBlob(h, owner, workspaceId, AUTOMATIONS_TEXT);
   const write = moment(AUTOMATIONS_FILE, AUTOMATIONS_TEXT, {
     originSeq: 0,
     momentId: "automations-added",
     objectId: "automations",
+    recordedAtMs,
   });
   await appendLog(h, owner, workspaceId, [write], { originId: "automations", ...identity });
 }

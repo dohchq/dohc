@@ -1322,10 +1322,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return automationHostStorage.releaseAutomationHost(this, input);
   }
 
-  endHandoverWithoutCopy(input: { workspaceId: string; nowMs: number }) {
-    automationHostStorage.endHandoverWithoutCopy(this, input);
-  }
-
   takeOverAutomationHost(input: automationHostStorage.AutomationHostTakeOverInput) {
     return automationHostStorage.takeOverAutomationHost(this, input);
   }
@@ -1660,7 +1656,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
 
   serverHostedWorkspaces() {
-    return automationHostStorage.serverHostedWorkspaces(this);
+    return automationWorkspaceStorage.serverHostedWorkspaces(this);
   }
 
   restoreAutomationWorkspaceTimes(input: {
