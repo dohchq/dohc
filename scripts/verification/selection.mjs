@@ -42,6 +42,12 @@ export function readWorkspacePackages(root) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/** The command a package script runs. A script that only holds a check slot (heavy-check.mjs) stands for the script it starts. */
+export function scriptCommand(scripts, name) {
+  const held = /^node \S*heavy-check\.mjs pnpm (\S+)$/u.exec(scripts?.[name] ?? "")?.[1];
+  return scripts?.[held ?? name];
+}
+
 /**
  * The workspace packages a change can affect: the packages its files are in,
  * and every package that depends on one of them, directly or through others.
