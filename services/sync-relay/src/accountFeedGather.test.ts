@@ -390,6 +390,24 @@ it.each([
   expect(Date.now()).toBe(START + 1_500);
 });
 
+it("answers a message at once while as many read marks as one part holds wait", async () => {
+  const f = await relay();
+  const since = f.cursor();
+  for (let part = 0; part < 4; part += 1)
+    await f.log(...Array.from({ length: 250 }, () => readMark()));
+  const answer = f.ask(since);
+  await pass(500);
+  await f.log(message());
+  const first = await read(answer);
+  expect(first).toMatchObject({ changed: { chats: ["chat-1"] } });
+  expect(await read(f.ask(first.cursor))).toEqual({
+    ok: true,
+    cursor: f.cursor(),
+    changed: { chats: ["chat-1"] },
+  });
+  expect(Date.now()).toBe(START + 500);
+});
+
 it("answers a live edit at once while a read mark waits", async () => {
   const f = await marked();
   expect(f.answered()).toBe(false);
@@ -465,8 +483,15 @@ it.each([
   const f = await relay();
   const since = f.cursor();
   await f.log(readMark());
-  const answer = f.ask(since, hold);
-  await pass(hold);
+  let answered = false;
+  const answer = f.ask(since, hold).finally(() => {
+    answered = true;
+  });
+  if (hold > 0) {
+    await pass(hold - 1);
+    expect(answered).toBe(false);
+    await pass(1);
+  }
   expect(await read(answer)).toMatchObject({ changed: { chats: ["chat-1"] } });
   expect(Date.now()).toBe(START + hold);
 });

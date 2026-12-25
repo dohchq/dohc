@@ -314,7 +314,7 @@ export async function readAccountFeed(
       if (read.onlyReadMarks)
         marks ??= { at, untilMs: Math.min(now + READ_MARKS_MS, deadlineAtMs) };
       // A wake that moved nothing leaves the marks waiting.
-      const marksMs = marks?.at === at ? marks.untilMs - now : 0;
+      const marksMs = read.onlyReadMarks && marks?.at === at ? marks.untilMs - now : 0;
       // GATHER_MS bounds the wait if the clock moved back since the edit.
       const gatherMs =
         gathered || read.editsSinceMs === null
