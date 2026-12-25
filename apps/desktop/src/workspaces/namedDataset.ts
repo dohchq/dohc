@@ -13,7 +13,7 @@ import type { NamedDatasetPageCache } from "./namedDatasetCache";
 import { NamedDatasetOfflineError } from "./namedDatasetTransport";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { joinedByAccount } from "./shareWriteGate";
-import { datasetOwnerOnlyError } from "../ipc/errorWords";
+import { DATASET_RATE_LIMITED, datasetOwnerOnlyError } from "../ipc/errorWords";
 import type { DatasetApproval } from "@dohc/cli/dataset";
 
 /** Source View/Edit and Collection data permissions are separate. The relay resolves the named grant. */
@@ -149,7 +149,10 @@ export function createNamedDatasetData(input: {
             throw Error("Collection access or rules changed. Reconnect and refresh this view.");
           }
           if (!response.ok)
-            throw Error(`The sharing server returned ${response.status}. Try again.`);
+            throw Object.assign(
+              Error(`The sharing server returned ${response.status}. Try again.`),
+              response.status === 429 && { code: DATASET_RATE_LIMITED },
+            );
           fingerprint = response.headers.get("x-dohc-dataset-access");
           if (!fingerprint || !/^[a-f0-9]{64}$/.test(fingerprint))
             throw Error(

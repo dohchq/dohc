@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred, type Deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
+import { DATASET_RATE_LIMITED, ipcWireError } from "../ipc/errorWords";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
   resetKeptCollectionEditsForTests,
@@ -817,6 +818,143 @@ describe("Undo pressed while an edit still saves", () => {
     expect(undoKey()).toBe(true);
     expect(asked().slice(1)).toEqual([{ [name]: "Alice" }]);
   });
+});
+
+describe("a read in place the server refuses", () => {
+  const acrossIpc = (error: Error) =>
+    new Error(`Error invoking remote method 'desktop:dataset': ${String(ipcWireError(error))}`);
+  const busyWords = "The sharing server returned 429. Try again.";
+  const tooMany = () =>
+    acrossIpc(Object.assign(new Error(busyWords), { code: DATASET_RATE_LIMITED }));
+  // The server holds one record. Set `refuse` to refuse the reads.
+  async function shared() {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const server = { name: "Alice", version: 2, refuse: null as Error | null };
+    const invoke = vi.fn(
+      async (request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+        if (request.operationId === read) {
+          if (server.refuse) throw server.refuse;
+          const values = { [name]: server.name, [amount]: 5, [status]: "New" };
+          return {
+            result: { rows: [{ id: 1, version: server.version, values }], nextCursor: null },
+          };
+        }
+        const { values } = request.input as { values: Record<string, string> };
+        const priorValues = { [name]: server.name };
+        server.name = values[name]!;
+        return { result: { id: 1, version: ++server.version, priorValues } };
+      },
+    );
+    const view = setup({ invoke, onServer: true });
+    const reads = () => sent(invoke, read).length;
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    return { ...view, invoke, server, reads, pass };
+  }
+  const changedRules = () => ({ ...dataset(), revision: 2, revisionSha256: "b".repeat(64) });
+
+  it("keeps the list after too many requests, and reads it again soon, one read at a time", async () => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await waitFor(() => expect(reads()).toBe(2));
+    await pass(1_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    // Another change saves meanwhile, and the read that waits is the one that shows it.
+    type("Name", "Alison");
+    await pass(1_000);
+    expect(server.name).toBe("Alison");
+    expect(cell("Name").textContent).toContain("Alison");
+    expect(reads()).toBe(2);
+    // Refused again, it waits as long again.
+    await pass(3_500);
+    expect(reads()).toBe(3);
+    await pass(4_000);
+    expect(reads()).toBe(3);
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(1_500);
+    expect(reads()).toBe(4);
+    expect(cell("Name").textContent).toBe("Alison B");
+    await pass(60_000);
+    expect(reads()).toBe(4);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["lost access or changed rules", "Collection access or rules changed. Reconnect."],
+    ["a server fault", "The sharing server returned 500. Try again."],
+    // Only a share's reads carry the code, so the owner's own list does as it did.
+    ["a 429 that carries no code", busyWords],
+  ])("clears the list at once after %s", async (_what, words) => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = acrossIpc(new Error(words));
+    type("Name", "Alicia");
+    await screen.findByText(/could not load People/);
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    await pass(30_000);
+    expect(reads()).toBe(2);
+  });
+
+  it("clears the list when the read that waited finds access lost", async () => {
+    const { server, pass } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(screen.queryByRole("grid")).not.toBeNull();
+    server.refuse = acrossIpc(new Error("Collection access or rules changed. Reconnect."));
+    await pass(5_000);
+    expect(screen.queryByRole("grid")).toBeNull();
+    screen.getByText(/could not load People/);
+  });
+
+  it("reads under the new rules after they change, and clears the list unless too many asked", async () => {
+    const { server, invoke, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    rerender(<TransactionalCollectionPage {...props} dataset={changedRules()} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+    server.refuse = new Error("Not now.");
+    await pass(5_000);
+    expect(sent(invoke, read).map((request) => request.revision)).toEqual([1, 2, 2]);
+    expect(screen.queryByRole("grid")).toBeNull();
+  });
+
+  it("reports a first load that too many requests refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const invoke = vi.fn(async (): Promise<{ result: AppBackendJson }> => {
+      throw tooMany();
+    });
+    const { onError } = setup({ invoke, onServer: true });
+    await screen.findByText(/could not load People/);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["closes", "shows another workspace"])(
+    "reads no more for a page that %s while its read waits",
+    async (what) => {
+      const { server, invoke, pass, unmount, rerender, props } = await shared();
+      await screen.findByText("Alice");
+      server.refuse = tooMany();
+      type("Name", "Alicia");
+      await pass(1_000);
+      expect(sent(invoke, read)).toHaveLength(2);
+      server.refuse = null;
+      if (what === "closes") unmount();
+      else rerender(<TransactionalCollectionPage {...props} workspaceId="workspace-B" />);
+      await pass(30_000);
+      const asked = sent(invoke, read).filter((request) => request.workspaceId === "workspace-A");
+      expect(asked).toHaveLength(2);
+    },
+  );
 });
 
 describe("a value that arrives behind an open editor", () => {

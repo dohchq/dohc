@@ -77,7 +77,11 @@ import type {
 } from "@dohc/workspace-contracts";
 import type { CollectionTableView } from "./collectionTableViews";
 import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
-import { readCollectionReopenWait, readCollectionStorageFull } from "../ipc/errorWords";
+import {
+  isDatasetRateLimited,
+  readCollectionReopenWait,
+  readCollectionStorageFull,
+} from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry, type MenuItem } from "./ui/Menu";
@@ -308,6 +312,9 @@ const NEW_RECORD_OPEN = "Create or cancel the new record first.";
 const RECORDS_LOADING = "Wait for the records to load.";
 const FILE_UPLOADING = "Wait for the file to upload.";
 const RECORDS_FAILED = "dohc could not load the records. Refresh to try again.";
+// How soon a list reads again after the server refused its read for asking too often. That is slower than the
+// server gives one person's requests back, so the list never holds them at the limit.
+const READ_AGAIN_MS = 5_000;
 type PreviousPages = Array<{ after: TransactionalCursor | null; end: number }>;
 type Query = {
   after: TransactionalCursor | null;
@@ -956,6 +963,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const alive = useRef(true),
     sequence = useRef(0),
     readActive = useRef<AbortController | null>(null);
+  // The one read that waits after the server refused the last for asking too often. Any other read replaces it.
+  const readAgain = useRef<ReturnType<typeof setTimeout>>(undefined);
+  function cancelReadAgain(): void {
+    clearTimeout(readAgain.current);
+    readAgain.current = undefined;
+  }
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
   // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
@@ -970,6 +983,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     return () => {
       alive.current = false;
       sequence.current++;
+      cancelReadAgain();
       readActive.current?.abort();
       openRecordRead.current?.abort();
     };
@@ -1058,6 +1072,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   async function load(next: Query, history = previous, replaces = false): Promise<void> {
     if (!read || !alive.current) return;
+    cancelReadAgain();
     readActive.current?.abort();
     if (visual) {
       // A table read still in flight is stale now: it must not settle, or end a load, on the view's behalf.
@@ -1389,10 +1404,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    *
    * After a change to the fields, or to records by this page, the page's
    * last read is stale, so a failure is reported in `failure`'s words, as a
-   * load's is.
+   * load's is. A server that refused only for being asked too often said
+   * nothing of the records, so the page keeps them and reads again soon.
    */
   async function reread(failure?: string): Promise<void> {
     if (!read || !alive.current || locked.current) return;
+    cancelReadAgain();
     readActive.current?.abort();
     const abort = new AbortController();
     readActive.current = abort;
@@ -1421,6 +1438,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         abort.signal.aborted
       )
         return;
+      if (page !== null && isDatasetRateLimited(cause)) {
+        readAgain.current = setTimeout(() => void rereadNow.current(failure), READ_AGAIN_MS);
+        return;
+      }
       setPage(null);
       setDetails(null);
       failLoad(failure, cause, () => {
@@ -1430,6 +1451,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (readActive.current === abort) readActive.current = null;
     }
   }
+  // The rules may change while a read waits, so it runs as the page is then.
+  const rereadNow = useRef(reread);
+  rereadNow.current = reread;
   /**
    * The open record shows what a read found of it. One the read left out, as
    * a Calendar record moved to another month or a record on another page, is
@@ -1672,7 +1696,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     }
     readWanted.current = false;
     if (visual) setVisualChanged((value) => value + 1);
-    else void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
+    // A read that waits for the server shows this change too.
+    else if (readAgain.current === undefined)
+      void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
   }
   useEffect(() => {
     if (readWanted.current && !busy && !visualBusy) readForQueue();
