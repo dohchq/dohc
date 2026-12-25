@@ -21,6 +21,7 @@ on:
       - "tools/rust-engine-program/build-slot.mjs"
       - "apps/desktop/scripts/require-e2e-engine.mjs"
       - "pnpm-lock.yaml"
+      - "pnpm-workspace.yaml"
       - "apps/mobile/package.json"
       - "apps/mobile/modules/**/android/**"
       - ".github/workflows/pr-checks.yml"
@@ -38,8 +39,9 @@ env:
   CARGO_NEXTEST_VERSION: "0.9.143"
 
 jobs:
+  # The other workflows reuse the record pnpm writes here when a lockfile passes the supply-chain policy.
   pnpm-linux:
-    name: Warm pnpm cache (Linux)
+    name: Warm lockfile check (Linux)
     concurrency:
       group: warm-ci-pnpm-linux
       cancel-in-progress: true
@@ -54,17 +56,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - id: pnpm-store
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - id: pnpm-cache
+      - id: lockfile-check
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
-      - name: Populate pnpm store
-        if: steps.pnpm-cache.outputs.cache-hit != 'true'
-        run: pnpm fetch --frozen-lockfile
+          path: ~/.cache/pnpm/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+      - name: Check the lockfile against the supply-chain policy
+        if: steps.lockfile-check.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
 
   rust-linux:
     name: Warm Rust cache (${{ matrix.key }})
@@ -148,18 +147,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version-file: .node-version
-      - id: pnpm-store
-        shell: bash
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - id: pnpm-cache
+      - id: lockfile-check
         uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
         with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
-      - name: Populate pnpm store
-        if: steps.pnpm-cache.outputs.cache-hit != 'true'
-        run: pnpm fetch --frozen-lockfile
+          path: ~/AppData/Local/pnpm-cache/lockfile-verified.jsonl
+          key: pnpm-verified-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+      - name: Check the lockfile against the supply-chain policy
+        if: steps.lockfile-check.outputs.cache-hit != 'true'
+        run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Rust toolchain
         shell: bash
         run: |
@@ -212,15 +207,6 @@ jobs:
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/package.json', 'pnpm-lock.yaml', 'apps/mobile/modules/**/android/**') }}
           restore-keys: gradle-${{ runner.os }}-
-      - id: pnpm-store
-        if: steps.gradle-cache.outputs.cache-hit != 'true'
-        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
-        if: steps.gradle-cache.outputs.cache-hit != 'true'
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install mobile dependencies
         if: steps.gradle-cache.outputs.cache-hit != 'true'
         run: pnpm --filter @dohc/mobile... install --frozen-lockfile
