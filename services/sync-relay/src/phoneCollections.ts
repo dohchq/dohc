@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import { JournalError, RETRY_KEY_USED } from "@dohc/app-backend-runtime/journal";
@@ -186,11 +186,17 @@ function cursor(value: unknown): { id: string | number; value: AppBackendJson } 
   }
 }
 
+/** The list was restored since the change was made, so its record versions and receipts are another history's. */
+class HistoryChanged extends Error {}
+
 export function createPhoneCollections(options: {
   storage: SyncRelayStorage;
   /** Absent while this server keeps no Collections. */
   host:
-    | Pick<RelayDatasetHost, "list" | "describe" | "invoke" | "dataUpload" | "dataReadFile">
+    | Pick<
+        RelayDatasetHost,
+        "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
+      >
     | undefined;
 }) {
   const storage = options.storage as StorageContext;
@@ -503,6 +509,18 @@ export function createPhoneCollections(options: {
       if (input.canvas && !description.operations.length) throw notFound();
       return description;
     };
+    // Names the list's current run of changes without showing the host's own ID for it.
+    const historyOf = (datasetId: string) =>
+      createHash("sha256")
+        .update(
+          JSON.stringify([
+            "dohc-list-history-v1",
+            workspaceId,
+            datasetId,
+            host.hostEpoch({ workspaceId, datasetId }),
+          ]),
+        )
+        .digest("hex");
     if (operation === "collection") {
       const datasetId = id(args(input.args, ["datasetId"]).datasetId);
       const description = allowedDescription(datasetId);
@@ -514,6 +532,7 @@ export function createPhoneCollections(options: {
         // The rules this description is of, which a change names. Never the operations or their source.
         revision: description.revision,
         revisionSha256: description.revisionSha256,
+        history: historyOf(datasetId),
         tables: description.tables.map((table) => {
           // Only what the read gives, so a field it leaves out never shows as empty or unchecked.
           const read = readOperation(description, table.tableId);
@@ -597,6 +616,18 @@ export function createPhoneCollections(options: {
         if (!visible(workspaceId, datasetId)) throw notFound();
         extraGuard?.();
       });
+    // The history a write was made for, which a phone names only to a server that gave it one.
+    const namedHistory = (body: Record<string, unknown>) => {
+      const { history } = body;
+      if (history === undefined) return undefined;
+      if (typeof history !== "string" || !SHA256.test(history))
+        throw badRequest("Invalid Collection arguments.");
+      return history;
+    };
+    const historyChanged = async (datasetId: string) => {
+      await answers(datasetId);
+      return { historyChanged: true };
+    };
     const refusedHere = { refused: { code: "forbidden", message: RULES_DISALLOW } };
     const commit = async (
       datasetId: string,
@@ -604,6 +635,7 @@ export function createPhoneCollections(options: {
       operationId: string,
       operationInput: AppBackendJson,
       extraGuard?: () => void,
+      history?: string,
     ): Promise<{ receipt: Record<string, AppBackendJson> | null } | { answer: object }> => {
       if (input.canvas) {
         const current = allowedDescription(datasetId);
@@ -614,7 +646,11 @@ export function createPhoneCollections(options: {
       try {
         // The phone's stamp, not the description's: a retry sends what its first try sent. The operation checks the
         // values, which the route read as JSON.
-        ({ result } = await host.invoke(visibleAuth(datasetId, extraGuard), {
+        const guard = () => {
+          extraGuard?.();
+          if (history !== undefined && historyOf(datasetId) !== history) throw new HistoryChanged();
+        };
+        ({ result } = await host.invoke(visibleAuth(datasetId, guard), {
           workspaceId,
           datasetId,
           ...stamp,
@@ -623,6 +659,7 @@ export function createPhoneCollections(options: {
           signal: input.signal,
         }));
       } catch (error) {
+        if (error instanceof HistoryChanged) return { answer: await historyChanged(datasetId) };
         if (isAppBackendRuntimeError(error)) {
           await answers(datasetId);
           return {
@@ -659,11 +696,12 @@ export function createPhoneCollections(options: {
       const body = args(
         input.args,
         ["datasetId", "tableId", "revision", "revisionSha256", "idempotencyKey"],
-        ["values"],
+        ["values", "history"],
       );
       const datasetId = id(body.datasetId),
         tableId = id(body.tableId),
-        stamp = stamped(body);
+        stamp = stamped(body),
+        history = namedHistory(body);
       let supplied: Record<string, AppBackendJson> | undefined;
       if (body.values !== undefined) {
         if (!body.values || typeof body.values !== "object" || Array.isArray(body.values))
@@ -677,6 +715,8 @@ export function createPhoneCollections(options: {
           throw badRequest("Invalid Collection arguments.");
       }
       const description = allowedDescription(datasetId);
+      if (history !== undefined && historyOf(datasetId) !== history)
+        return historyChanged(datasetId);
       const table = description.tables.find((table) => table.tableId === tableId);
       if (!table) throw notFound();
       const creation = createSpec(host, auth, workspaceId, description, tableId);
@@ -715,6 +755,7 @@ export function createPhoneCollections(options: {
                 throw notFound();
             }
           : undefined,
+        history,
       );
       if ("answer" in done) return done.answer;
       const { receipt } = done;
@@ -749,25 +790,32 @@ export function createPhoneCollections(options: {
       return "answer" in done ? done.answer : { saved: {} };
     }
     if (operation === "collectionEdit") {
-      const body = args(input.args, [
-        "datasetId",
-        "tableId",
-        "recordId",
-        "fieldId",
-        "value",
-        "expectedVersion",
-        "revision",
-        "revisionSha256",
-        "idempotencyKey",
-      ]);
+      const body = args(
+        input.args,
+        [
+          "datasetId",
+          "tableId",
+          "recordId",
+          "fieldId",
+          "value",
+          "expectedVersion",
+          "revision",
+          "revisionSha256",
+          "idempotencyKey",
+        ],
+        ["history"],
+      );
       const datasetId = id(body.datasetId),
         tableId = id(body.tableId),
         fieldId = id(body.fieldId),
-        stamp = stamped(body);
+        stamp = stamped(body),
+        history = namedHistory(body);
       const { recordId, value, expectedVersion } = body;
       if (!isRecordId(recordId) || !isCount(expectedVersion))
         throw badRequest("Invalid Collection arguments.");
       const description = allowedDescription(datasetId);
+      if (history !== undefined && historyOf(datasetId) !== history)
+        return historyChanged(datasetId);
       const field = description.tables
         .find((table) => table.tableId === tableId)
         ?.fields.find((field) => field.fieldId === fieldId);
@@ -797,6 +845,7 @@ export function createPhoneCollections(options: {
                 throw notFound();
             }
           : undefined,
+        history,
       );
       if ("answer" in done) return done.answer;
       const { receipt } = done;
@@ -1091,6 +1140,7 @@ export function createPhoneCollections(options: {
     if (recordId !== undefined && (!isRecordId(recordId) || after || querying))
       throw badRequest("Invalid Collection arguments.");
     const description = allowedDescription(datasetId);
+    const history = historyOf(datasetId);
     const table = description.tables.find((table) => table.tableId === tableId);
     if (!table) throw notFound();
     const read = readOperation(description, tableId);
@@ -1279,7 +1329,9 @@ export function createPhoneCollections(options: {
       fresh.revision !== description.revision ||
       fresh.revisionSha256 !== description.revisionSha256 ||
       freshRead.operationId !== read.operationId ||
-      !read.fieldIds.every((fid) => freshRead.fieldIds.includes(fid))
+      !read.fieldIds.every((fid) => freshRead.fieldIds.includes(fid)) ||
+      // A history never comes back, so the same one before and after is the one these rows came from.
+      historyOf(datasetId) !== history
     )
       throw notFound();
     for (const { relation, target } of targets)
@@ -1304,6 +1356,7 @@ export function createPhoneCollections(options: {
     }
     return {
       status: "ready",
+      history,
       rows: page.rows,
       nextCursor: page.nextCursor,
       files: fileNames(workspaceId, datasetId, fileIds),

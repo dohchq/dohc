@@ -15,9 +15,10 @@ import {
   Table2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { isPathTaken } from "../../ipc/errorWords";
+import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
@@ -125,6 +126,7 @@ export async function createMarkdown(
       }
       takeTypeAhead(hold);
       ctx.refresh();
+      if (!isUnanswered(cause)) ctx.refuseAdd();
       ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }
@@ -184,6 +186,7 @@ export function CanvasFooter({
   expanded,
   focusMode,
   toggleFocus,
+  needsYou,
 }: {
   focusMode: boolean;
   toggleFocus: () => void;
@@ -191,6 +194,8 @@ export function CanvasFooter({
   id: string;
   expanded: boolean;
   picker: ReactNode;
+  /** What waits for the person's answer in this home, beside the tabs. */
+  needsYou?: ReactNode;
   createLabel: string;
   tabs: {
     id: string;
@@ -341,7 +346,10 @@ export function CanvasFooter({
                     return;
                   event.preventDefault();
                   const next = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
-                  if (next?.pinned !== tab.pinned) return;
+                  if (next?.pinned !== tab.pinned) {
+                    if (!event.repeat) refuse(event.currentTarget);
+                    return;
+                  }
                   moved.current = event.currentTarget;
                   moveCanvas(tab.id, next.id);
                 }}
@@ -392,6 +400,8 @@ export function CanvasFooter({
   return (
     <footer className="cv-footer">
       {renderStrip()}
+      {/* Outside the tabs, so it comes and goes without moving one from under the pointer. */}
+      <div className="cv-needs-place">{needsYou}</div>
       <div className="cv-actions">
         <nav className="cv-dock" aria-label="Canvas tools">
           <div className="cv-zoom">

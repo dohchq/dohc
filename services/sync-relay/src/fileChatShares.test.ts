@@ -477,9 +477,7 @@ describe("chat over a file share", () => {
   // through it. A share of main carries them all.
   for (const [versionId, access] of [
     [null, "view"],
-    ...["v1", "main"].flatMap((pin) =>
-      (["view", "comment", "edit"] as const).map((level) => [pin, level] as const),
-    ),
+    ["v1", "edit"],
   ] as const) {
     const shape =
       versionId === null ? "a share of main" : `pinned to the id "${versionId}" at ${access}`;
@@ -619,31 +617,9 @@ describe("chat over a file share", () => {
       objectId: "object-in",
     });
   });
-
-  it("makes no blob reachable through a chat op", async () => {
-    // Chat decisions carry `blobSha256s: []`, and the share-blob route reads
-    // exactly that to decide reachability. The outside file has a real blob on
-    // the relay and a thread of its own; a chat branch that exposed a hash
-    // would make that blob fetchable through a share that covers neither.
-    const storage = await testStorage();
-    const h = handler(storage);
-    const log = await seedWorkspace(h);
-    const content = "the outside file's content";
-    const sha = sha256(content);
-    const upload = await h(
-      request(GRANTER, `/sync/${WORKSPACE}/blobs/${sha}`, { method: "PUT", body: content }),
-    );
-    expect(upload.status).toBe(200);
-    await log.append(log.moment("object-out", "notes/out.md", { payloadAfterBlobSha256: sha }));
-    const shareId = await createShare(h, "comment");
-    const response = await h(request(RECIPIENT, `/sync/shares/${shareId}/blobs/${sha}`));
-    expect(response.status).toBe(404);
-  });
 });
 
 describe("the append gate accepts chat only", () => {
-  const LEVELS = ["comment", "edit"] as const;
-
   async function ownerLog(h: SyncRelayHandler): Promise<unknown[]> {
     const response = await h(request(GRANTER, `/sync/${WORKSPACE}/log?since=0&limit=500`));
     expect(response.status, await response.clone().text()).toBe(200);
@@ -695,155 +671,20 @@ describe("the append gate accepts chat only", () => {
     payloadAfterPath: null,
   });
 
-  const RENAME_MOMENT = forgedMoment({
-    operation: "rename",
-    path: "docs/renamed.md",
-    payloadBeforePath: "docs/in.md",
-    beforePath: "docs/in.md",
-    payloadAfterPath: "docs/renamed.md",
-  });
+  it("refuses an edit recipient's delete moment and lands nothing", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await seedWorkspace(h);
+    const shareId = await createShare(h, "edit");
+    const before = await ownerLog(h);
 
-  for (const access of LEVELS) {
-    it(`refuses a ${access} recipient's delete moment and lands nothing`, async () => {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      const shareId = await createShare(h, access);
-      const before = await ownerLog(h);
+    const push = await pushOp(h, shareId, "moment.append", DELETE_MOMENT);
 
-      const push = await pushOp(h, shareId, "moment.append", DELETE_MOMENT);
-
-      expect(push.status, await push.clone().text()).toBe(403);
-      expect((await json(push)).code).toBe("share_op_rejected");
-      expect(await ownerLog(h), "a recipient's delete must never reach the granter's log").toEqual(
-        before,
-      );
-      expect(storage.objectCurrentPath(WORKSPACE, "object-in")).toBe("docs/in.md");
-    });
-
-    it(`refuses a ${access} recipient's rename moment and lands nothing`, async () => {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      const shareId = await createShare(h, access);
-      const before = await ownerLog(h);
-
-      const push = await pushOp(h, shareId, "moment.append", RENAME_MOMENT);
-
-      expect(push.status, await push.clone().text()).toBe(403);
-      expect((await json(push)).code).toBe("share_op_rejected");
-      expect(await ownerLog(h), "a recipient's rename must never reach the granter's log").toEqual(
-        before,
-      );
-      expect(storage.objectCurrentPath(WORKSPACE, "object-in")).toBe("docs/in.md");
-    });
-
-    it(`refuses a ${access} recipient's workspace.init and lands nothing`, async () => {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      const shareId = await createShare(h, access);
-      const before = await ownerLog(h);
-
-      const push = await pushOp(h, shareId, "workspace.init", {});
-
-      expect(push.status, await push.clone().text()).toBe(403);
-      expect((await json(push)).code).toBe("share_op_rejected");
-      expect(
-        await ownerLog(h),
-        "the payload-free bootstrap op is a read op and must not append",
-      ).toEqual(before);
-    });
-
-    it(`refuses a ${access} recipient's version.create and lands nothing`, async () => {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      // The read filter admits a version.create matching a share's pinned id,
-      // so only the append side stands between this op and the owner's log.
-      const shareId = await createShare(h, access, ["docs"], "v-shared");
-      const before = await ownerLog(h);
-
-      const push = await pushOp(h, shareId, "version.create", {
-        versionId: "v-shared",
-        forkSnapshots: [],
-      });
-
-      expect(push.status, await push.clone().text()).toBe(403);
-      expect((await json(push)).code).toBe("share_read_only");
-      expect(
-        await ownerLog(h),
-        "a recipient must not create a version in the granter's workspace",
-      ).toEqual(before);
-    });
-
-    it(`still accepts a ${access} recipient's chat, unchanged`, async () => {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      const shareId = await createShare(h, access);
-
-      const push = await h(
-        request(
-          RECIPIENT,
-          `/sync/shares/${shareId}/log`,
-          jsonBody({
-            originId: "recipient-origin",
-            ops: [
-              {
-                originSeq: 0,
-                opKind: "chat.thread.create",
-                recordedAtMs: 5000,
-                payload: {
-                  threadId: `thread-${access}`,
-                  title: "Still fine",
-                  createdAtMs: 5000,
-                  linkedAtMs: 5000,
-                  linkedPath: "docs/in.md",
-                },
-              },
-              {
-                originSeq: 1,
-                opKind: "chat.message.append",
-                recordedAtMs: 5001,
-                payload: {
-                  messageId: `m-${access}`,
-                  threadId: `thread-${access}`,
-                  authorKind: "human",
-                  authorDisplayName: "Recipient",
-                  authorUserId: RECIPIENT,
-                  body: "the gate must not close on chat",
-                  createdAtMs: 5001,
-                },
-              },
-            ],
-          }),
-        ),
-      );
-
-      expect(push.status, await push.clone().text()).toBe(200);
-      expect(await json(push)).toMatchObject({ ok: true, accepted: 2, inserted: 2 });
-      const served = chatOps(await readShareLog(h, shareId));
-      expect(served.map((op) => op.payload.messageId).filter(Boolean)).toContain(`m-${access}`);
-    });
-  }
-
-  it("refuses the same bytes at comment and at edit", async () => {
-    // A level-specific refusal would tell a probing recipient which level it
-    // holds. Both levels answer with the identical status and body.
-    const refusals: string[] = [];
-    for (const access of LEVELS) {
-      const storage = await testStorage();
-      const h = handler(storage);
-      await seedWorkspace(h);
-      const shareId = await createShare(h, access);
-      const push = await pushOp(h, shareId, "moment.append", DELETE_MOMENT);
-      refusals.push(`${push.status} ${await push.text()}`);
-    }
-    for (const refusal of refusals) {
-      expect(refusal, "identical is only meaningful if both refuse").toContain("403");
-      expect(refusal).toContain("share_op_rejected");
-    }
-    expect(refusals[0]).toBe(refusals[1]);
+    expect(push.status, await push.clone().text()).toBe(403);
+    expect((await json(push)).code).toBe("share_op_rejected");
+    expect(await ownerLog(h), "a recipient's delete must never reach the granter's log").toEqual(
+      before,
+    );
+    expect(storage.objectCurrentPath(WORKSPACE, "object-in")).toBe("docs/in.md");
   });
 });

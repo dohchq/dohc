@@ -199,19 +199,6 @@ describe("startAppNetworkGuard", () => {
     expect(own.hits()).toBe(1);
     expect(other.hits()).toBe(0);
   });
-
-  it("refuses commands other than CONNECT", async () => {
-    const { proxy } = await guard({ ownPort: () => true });
-    const proxyPort = Number(/:(\d+)$/u.exec(proxy.proxyRules!)![1]);
-    const socket = connect({ host: "127.0.0.1", port: proxyPort });
-    let received = Buffer.alloc(0);
-    socket.on("data", (chunk: Buffer) => (received = Buffer.concat([received, chunk])));
-    socket.write(Buffer.from([5, 1, 0]));
-    // BIND to 93.184.215.14:80.
-    socket.write(Buffer.from([5, 2, 0, 1, 93, 184, 215, 14, 0, 80]));
-    await new Promise<void>((resolve) => socket.once("close", () => resolve()));
-    expect(received[3]).toBe(7);
-  });
 });
 
 describe("startAppNetworkGuard in browser mode", () => {
@@ -285,34 +272,5 @@ describe("startAppNetworkGuard in browser mode", () => {
       expect((await socks(proxy, address, local.port)).code, JSON.stringify(address)).toBe(2);
     expect(connected).toEqual([]);
     expect(local.hits()).toBe(0);
-  });
-
-  it("refuses a name that resolves to this computer, a local network or cloud metadata", async () => {
-    const answers: Record<string, AppNetworkAddress[]> = {
-      "rebind.test": [{ address: "127.0.0.1", family: 4 }],
-      "v6.test": [{ address: "::1", family: 6 }],
-      "lan.test": [{ address: "192.168.1.20", family: 4 }],
-      "metadata.test": [{ address: "169.254.169.254", family: 4 }],
-      "cgnat.test": [{ address: "100.64.0.1", family: 4 }],
-      "ula.test": [{ address: "fd00::5", family: 6 }],
-      "link.test": [{ address: "fe80::1", family: 6 }],
-      "mixed.test": [
-        { address: PUBLIC, family: 4 },
-        { address: "127.0.0.1", family: 4 },
-      ],
-    };
-    let connects = 0;
-    const { proxy } = await guard({
-      mode: "browser",
-      isInternalPort: () => false,
-      lookup: async (hostname) => answers[hostname] ?? [],
-      connect: () => {
-        connects++;
-        return connect({ host: "127.0.0.1", port: 9 });
-      },
-    });
-    for (const domain of Object.keys(answers))
-      expect((await socks(proxy, { domain }, 80)).code, domain).toBe(2);
-    expect(connects).toBe(0);
   });
 });

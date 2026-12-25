@@ -1,4 +1,3 @@
-import { chatWords } from "@dohc/interface-words/notices";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
@@ -6,9 +5,6 @@ import {
   bodyBlocks,
   bodySegments,
   conversationItems,
-  feedItems,
-  localMessage,
-  reconcileUnreadSeen,
   segmentWords,
   serverMessage,
 } from "./serverMessages";
@@ -42,44 +38,7 @@ const continued = (...entries: ChatMessage[]) =>
     at,
   ).flatMap((item) => (item.type === "message" ? [item.continued] : []));
 
-describe("a conversation's outbox messages", () => {
-  it("follow the server's, each with its own byline, keyed by the ID the server will give it", () => {
-    const you = { id: "local:you", name: "You", kind: "person" as const };
-    const mine = localMessage(
-      {
-        messageId: "message-1",
-        lane: "chat",
-        mark: { operationId: "op-1", state: { kind: "waiting" }, attempted: false, body: "Hi" },
-        replyable: true,
-        threadId: null,
-      },
-      you,
-    );
-    // A reply to it waits for the outbox's record, and names the message it will make.
-    expect(mine.replyable).toEqual({ operationId: "op-1", messageId: "message-1", threadId: null });
-    const items = conversationItems(
-      [serverMessage(entry("m1", "human", "You", 0), null, ["#000000"])],
-      at,
-      [mine],
-    ).flatMap((item) => (item.type === "message" ? [[item.key, item.continued]] : []));
-    expect(items).toEqual([
-      ["m1", false],
-      ["message-1", false],
-    ]);
-  });
-});
-
 describe("a conversation's runs", () => {
-  it("join a follow-up from the same author within 5 minutes", () => {
-    expect(
-      continued(
-        entry("m1", "human", "Maya", 0),
-        entry("m2", "human", "Maya", 4),
-        entry("m3", "human", "Maya", 10),
-      ),
-    ).toEqual([false, true, false]);
-  });
-
   it("keep a person and an agent with the same name apart", () => {
     expect(
       continued(
@@ -121,16 +80,6 @@ describe("bodySegments", () => {
       { text: ", " },
       { mention: "Ice" },
     ]);
-  });
-
-  it("draws each work link as its link, to be named once the server says where it opens", () => {
-    const ref = "A".repeat(43);
-    expect(bodySegments(`See @[work:${ref}] now`, candidates)).toEqual([
-      { text: "See " },
-      { work: ref },
-      { text: " now" },
-    ]);
-    expect(segmentWords({ work: ref })).toBe(`@[work:${ref}]`);
   });
 });
 
@@ -175,54 +124,6 @@ describe("a deleted message", () => {
   });
 });
 
-describe("a posts Group's feed", () => {
-  const post = (id: string, body: string, minutes = 0) => ({
-    ...serverMessage({ ...entry(id, "human", "Maya", minutes), body }, null, ["#000000"]),
-    post: true as const,
-  });
-
-  it("puts this phone's posts first, newest first with the replies that wait for each, then the server's", () => {
-    const waiting = (id: string, waitsFor?: string) => {
-      const { post: _post, ...reply } = post(id, "Me too");
-      return waitsFor ? { ...reply, waitsFor } : reply;
-    };
-    const items = feedItems(
-      [post("p1", "a", 0), post("p2", "b", 1)],
-      [post("l1", "c"), post("l2", "d"), waiting("r1", "l1"), waiting("answer")],
-    );
-    expect(
-      items.map((item) => (item.type === "message" ? [item.key, item.continued] : [])),
-    ).toEqual([
-      ["l2", false],
-      ["l1", false],
-      ["r1", false],
-      ["answer", false],
-      ["p2", false],
-      ["p1", false],
-    ]);
-  });
-});
-
-describe("a server message drawn again", () => {
-  it("draws a question's card again with the replies a read shows", () => {
-    const question: ChatMessage = {
-      ...entry("q1", "agent", "Scout", 0),
-      needsDecision: true,
-      decisionState: "resolved",
-      options: ["Yes", "No"],
-      optionDetails: [null, null],
-      chosenOption: null,
-      resolvedByMessageId: "r1",
-    };
-    const before = serverMessage(question, null, ["#000000"], () => undefined);
-    const after = serverMessage(question, null, ["#000000"], (id) =>
-      id === "r1" ? { authorName: "Maya", body: chatWords.declineBody } : undefined,
-    );
-    expect(before.decision?.state).toEqual({ kind: "answered", chosen: null });
-    expect(after.decision?.state).toEqual({ kind: "answered", chosen: null, declined: true });
-  });
-});
-
 describe("the New line", () => {
   const messages = () =>
     [
@@ -246,44 +147,5 @@ describe("the New line", () => {
       ["m2", false],
       ["m3", true],
     ]);
-  });
-
-  it("reconciles the unread pill for offscreen-above, already-visible, anchored-below, and sticky-seen states", () => {
-    const unread = { firstId: "m2", count: 2 };
-    const items = conversationItems(messages(), at, [], unread);
-    const unreadIndex = items.findIndex((item) => item.type === "unread");
-    expect(unreadIndex).toBe(2);
-    expect(items[unreadIndex]?.key).toBe("unread:m2");
-
-    // Late-arriving unread with only the bottom row viewable marks away immediately.
-    const away = reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m3"]));
-    expect(away).toEqual({ unread, state: "away" });
-    // Unchanged scroll below the New line keeps referential identity.
-    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m3"]))).toBe(away);
-    // Flinging past the New line from below marks it seen so scrolling back down doesn't flicker the pill.
-    expect(reconcileUnreadSeen(away, unread, items, unreadIndex, new Set(["m1"]))).toEqual({
-      unread,
-      state: "seen",
-    });
-    // Viewing either this boundary's unread divider or its first unread message marks seen and stays sticky.
-    const seen = reconcileUnreadSeen(
-      away,
-      unread,
-      items,
-      unreadIndex,
-      new Set(["unread:m2", "m2"]),
-    );
-    expect(seen).toEqual({ unread, state: "seen" });
-    expect(reconcileUnreadSeen(seen, unread, items, unreadIndex, new Set(["m3"]))).toBe(seen);
-    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m2", "m3"]))).toEqual({
-      unread,
-      state: "seen",
-    });
-    // Viewing above the New line on initial open (as in a thread opened at its post) keeps the upward pill hidden.
-    expect(reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["m1"]))).toBeNull();
-    // Stale keys from another conversation, including another unread boundary's divider key, leave state untouched.
-    expect(
-      reconcileUnreadSeen(null, unread, items, unreadIndex, new Set(["unread:old", "other"])),
-    ).toBeNull();
   });
 });

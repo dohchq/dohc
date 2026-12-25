@@ -212,10 +212,15 @@ impl NewBody {
 }
 
 pub(super) fn same_family(kind: &str, other: &str) -> bool {
-    kind == other
-        || KINDS_A_CONTAINER_CAN_BECOME
-            .iter()
-            .any(|family| family.contains(&kind) && family.contains(&other))
+    family(kind) == family(other)
+}
+
+/// The first of the kinds a container of this kind can become.
+pub(super) fn family(kind: &str) -> &str {
+    KINDS_A_CONTAINER_CAN_BECOME
+        .iter()
+        .find(|family| family.contains(&kind))
+        .map_or(kind, |family| family[0])
 }
 
 fn base_36(mut number: usize) -> String {

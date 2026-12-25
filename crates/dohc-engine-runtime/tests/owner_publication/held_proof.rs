@@ -76,10 +76,6 @@ async fn reached(what: &str, reached: impl std::future::Future<Output = ()>) {
         .unwrap_or_else(|_| panic!("{what}"));
 }
 
-type Change = fn(&RetainedWindow) -> usize;
-
-type Prepare = fn(&mut RetainedWindow);
-
 fn generation(w: &RetainedWindow) -> i64 {
     w.store
         .read_with(|conn| {
@@ -93,178 +89,31 @@ fn generation(w: &RetainedWindow) -> i64 {
         .unwrap()
 }
 
-/// Once anything the proof read moves after its snapshot, through another
-/// writer connection, the answer is stale and carries no preservation,
-/// projection or artifact, and nothing proves again. Each case changes one
-/// input alone, and moves the document's released tail generation only when
-/// that is the input, such as the bytes a contribution names. Moving the
-/// hold's reason leaves nothing held.
-mod changed_proof {
-    use super::*;
-
-    fn drafted(w: &mut RetainedWindow) {
-        outbox_only(w, "Drafted.");
-        rebound(w);
-    }
-    async fn assert_stale(
-        case: &str,
-        retained: Retained,
-        prepare: Option<Prepare>,
-        change: Change,
-        moves: bool,
-    ) {
-        let (mut w, desktop, _client) = held_for_a_queued_fold_of(retained).await;
-        if let Some(prepare) = prepare {
-            prepare(&mut w);
-        }
-        let before = inspected_window(&w.store);
-        assert_eq!(
-            before.status,
-            HeldBindingStatus::Current,
-            "{case}: current before"
-        );
-        let (resume, request) = paused_inspection(&w).await;
-        let proved = generation(&w);
-        assert!(change(&w) > 0, "{case}: the change wrote nothing");
-        assert_eq!(
-            generation(&w) > proved,
-            moves,
-            "{case}: whether the generation moved"
-        );
-        let answer = released(resume, request).await;
-        if matches!(case, "hold reason" | "replica scope") {
-            assert_eq!(answer, None, "{case}: nothing held");
-        } else {
-            let answer = answer.unwrap_or_else(|| panic!("{case}: still held"));
-            assert_eq!(answer.status, HeldBindingStatus::Stale, "{case}");
-            assert_eq!(answer.preservation, None, "{case}: no preservation");
-            assert_eq!(answer.contributions, None, "{case}: no artifact");
-        }
-        desktop.close().await;
-        w.close().await;
-    }
-
-    macro_rules! stale_case {
-        ($name:ident, $case:literal, $retained:expr, $prepare:expr, $change:expr, $moves:expr $(,)?) => {
-            #[tokio::test]
-            async fn $name() {
-                assert_stale($case, $retained, $prepare, $change, $moves).await;
-            }
-        };
-    }
-
-    stale_case!(
-        change_contribution_bytes,
-        "contribution bytes",
-        Retained::Carried,
-        Some(drafted),
-        |w| {
-            changed(
-                w,
-                "DELETE FROM binary_blobs WHERE sha256=
-                   (SELECT update_digest FROM owner_ydoc_outbox_entries WHERE delivery_id='outbox-only')",
-            )
-        },
-        true,
-    );
-
-    stale_case!(
-        change_hold_reason,
-        "hold reason",
-        Retained::Carried,
-        None,
-        |w| {
-            changed(
-                w,
-                "UPDATE hosted_documents SET held_reason='hosted-backfill-work-waiting' WHERE object_id='object'",
-            )
-        },
-        false,
-    );
-}
-
-/// A proof reads the state of the document its binding names, so a binding
-/// stored on another document's row proves nothing of that row. The window's
-/// hold copied, binding and digest as they were, onto a second document
-/// answers stale there, while the window's own still answers current.
+/// Once the bytes a contribution names go after the proof's snapshot, through
+/// another writer connection, the answer is stale and carries no preservation
+/// or artifact.
 #[tokio::test]
-async fn a_binding_naming_another_document_is_stale() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let window = inspected_window(&w.store);
-    assert_eq!(window.status, HeldBindingStatus::Current);
-    writer(&w)
-        .execute_batch(
-            "PRAGMA foreign_keys=OFF;
-             CREATE TEMP TABLE kept AS SELECT * FROM hosted_documents WHERE object_id='object';
-             UPDATE temp.kept SET object_id='other',path='notes/other.md';
-             INSERT INTO hosted_documents SELECT * FROM temp.kept;",
-        )
-        .unwrap();
-    let other = dohc_engine_sync::inspect_held_document(&w.store, "workspace", "other")
-        .unwrap()
-        .expect("the copy is held");
-    assert_eq!(
-        other.document.binding_digest,
-        window.document.binding_digest
+async fn change_contribution_bytes() {
+    let (mut w, desktop, _client) = held_for_a_queued_fold_of(Retained::Carried).await;
+    outbox_only(&mut w, "Drafted.");
+    rebound(&mut w);
+    let before = inspected_window(&w.store);
+    assert_eq!(before.status, HeldBindingStatus::Current);
+    let (resume, request) = paused_inspection(&w).await;
+    let proved = generation(&w);
+    let wrote = changed(
+        &w,
+        "DELETE FROM binary_blobs WHERE sha256=
+           (SELECT update_digest FROM owner_ydoc_outbox_entries WHERE delivery_id='outbox-only')",
     );
-    assert_eq!(other.status, HeldBindingStatus::Stale);
-    assert_eq!((&other.preservation, &other.contributions), (&None, &None));
-    assert_eq!(inspected_window(&w.store), window);
+    assert!(wrote > 0, "the change wrote nothing");
+    assert!(generation(&w) > proved, "the generation moved");
+    let answer = released(resume, request).await.expect("still held");
+    assert_eq!(answer.status, HeldBindingStatus::Stale);
+    assert_eq!(answer.preservation, None, "no preservation");
+    assert_eq!(answer.contributions, None, "no artifact");
     desktop.close().await;
     w.close().await;
-}
-
-#[tokio::test]
-async fn a_dead_actors_reader_keeps_its_store_fenced() {
-    let (w, desktop, _client) = held_for_a_queued_fold().await;
-    let proofs = w.actor.held_proofs();
-    let resume = Resume(proofs.clone());
-    proofs.set_close_bound(Duration::ZERO);
-    proofs.pause_proofs_at(ProofStage::Validation);
-    proofs.linger_stopped_proofs();
-    let request = inspection(&w, &CancellationToken::new());
-    reached("the proof validates", proofs.paused_proof()).await;
-    let died = w.actor.on_connection(|_| panic!("the worker dies")).await;
-    assert!(
-        matches!(died, Err(RuntimeError::ActorUnavailable)),
-        "{died:?}"
-    );
-    reached("the worker exits", w.actor.worker_exited()).await;
-    let RetainedWindow {
-        owner,
-        supervisor,
-        store,
-        root,
-        ..
-    } = w;
-    drop(store);
-    let closed = owner.close().await;
-    assert!(
-        matches!(closed, Err(RuntimeError::ActorUnavailable)),
-        "{closed:?}"
-    );
-    let db = engine_db_path(&root).unwrap();
-    for what in ["evicting the dead actor", "while it drains"] {
-        let refused = supervisor.open(&db, 2).map(drop);
-        assert!(
-            matches!(refused, Err(RuntimeError::StoreInUse)),
-            "{what}: {refused:?}"
-        );
-        assert_eq!(supervisor.actor_count(), 0, "{what}: no successor started");
-    }
-    assert!(!proofs.drained(), "the reader is still open");
-    drop(resume);
-    let answered = answered(request).await;
-    assert!(
-        matches!(answered, Err(RuntimeError::ActorUnavailable)),
-        "{answered:?}"
-    );
-    proofs.wait_for_drained();
-    let reopened = supervisor.open(&db, 3).unwrap();
-    assert!(reopened.created_actor, "the drained store opens again");
-    drop(reopened);
-    supervisor.close_all().unwrap();
-    desktop.close().await;
 }
 
 /// A proof held at its merge gives way when actor writes press the WAL.

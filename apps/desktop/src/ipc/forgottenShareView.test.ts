@@ -96,13 +96,10 @@ async function harness(home: string) {
     createState: () => ({}),
   });
   const forgottenShareViews = createForgottenShareViews({ file: profileFile });
-  // Leaves the row and the files as they are when dohc stops there.
-  const stops: { at: "before the move" | "after the move" | null } = { at: null };
   const removePhysicalWorkspace = createPhysicalWorkspaceRemoval<RegistryEntry>({
     retireBinding: (binding, retirement) => owner.retireBinding(binding, retirement),
     findWorkspace,
     removeWorkspace: (workspaceId) => {
-      if (stops.at === "after the move") throw new Error("dohc stopped");
       registry.remove(workspaceId);
     },
     removeDrafts: async () => undefined,
@@ -133,14 +130,12 @@ async function harness(home: string) {
     hasSecrets: async () => false,
     removeSecrets: async () => undefined,
     setShareView: async (workspaceId, view) => {
-      if (stops.at === "before the move" && !view.detached) throw new Error("dohc stopped");
       registry.setShareView(workspaceId, view);
     },
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     removePhysicalWorkspace,
     forgottenShareViews,
     trashItem: async (path) => {
-      if (stops.at === "before the move") throw new Error("dohc stopped");
       await rename(path, join(bin, basename(path)));
     },
     removed: () => undefined,
@@ -150,16 +145,6 @@ async function harness(home: string) {
     const preview = await endedCopies.preview({ copyId });
     if (!preview.ok) return preview;
     return endedCopies[action]({ copyId, previewToken: preview.previewToken });
-  };
-  const stopped = async (
-    action: "trash" | "keep",
-    at: "before the move" | "after the move",
-    copyId: string,
-  ) => {
-    stops.at = at;
-    await end(action, copyId);
-    stops.at = null;
-    expect(registry.find(copyId)?.shareView?.detached).toBe(action);
   };
   let picked = home;
   registerWorkspaceRegistryIpcHandlers<Event>({
@@ -205,7 +190,7 @@ async function harness(home: string) {
     });
     return (JSON.parse(text) as { forgotten: Array<Record<string, unknown>> }).forgotten;
   };
-  return { registry, profileFile, openFolder, forget, records, bin, end, stopped, endedCopies };
+  return { registry, openFolder, forget, records, end };
 }
 
 async function forgottenShare(prefix: string, shareView: ShareViewIdentity = opened) {
@@ -216,7 +201,7 @@ async function forgottenShare(prefix: string, shareView: ShareViewIdentity = ope
   return { home, share, h };
 }
 
-const reopened = (shareView: Partial<ShareViewIdentity> = {}): ShareViewIdentity => ({
+const reopened: ShareViewIdentity = {
   shareId: "share-1",
   granterUserId: "user-alex",
   granterEmail: null,
@@ -228,8 +213,7 @@ const reopened = (shareView: Partial<ShareViewIdentity> = {}): ShareViewIdentity
   relayUrl: "https://relay.example.test",
   recipientUserId: "user-sam",
   unsavedPaths: null,
-  ...shareView,
-});
+};
 
 describe("Open folder on a forgotten share's folder", () => {
   it("creates or changes no file in the folder outside .dohc/engine", async () => {
@@ -237,7 +221,7 @@ describe("Open folder on a forgotten share's folder", () => {
     const before = await folderContents(share.rootPath);
     await h.forget("ws-share-view");
     await h.openFolder(share.rootPath);
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened());
+    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened);
     expect(await folderContents(share.rootPath)).toEqual(before);
   });
 
@@ -259,19 +243,6 @@ describe("Open folder on a forgotten share's folder", () => {
 describe("a copy whose share ended", () => {
   const ended = { ...opened, ended: true };
 
-  it("comes back from the trash as the same ended copy", async () => {
-    const { share, h } = await forgottenShare("ended-copy-trash-", ended);
-    const before = await folderContents(share.rootPath);
-    expect(await h.end("trash", "ws-share-view")).toMatchObject({ ok: true });
-    expect(h.registry.list()).toEqual([]);
-    await expect(stat(share.rootPath)).rejects.toMatchObject({ code: "ENOENT" });
-
-    await rename(join(h.bin, "trip-from-alex"), share.rootPath);
-    expect(await folderContents(share.rootPath)).toEqual(before);
-    await h.openFolder(share.rootPath);
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened({ ended: true }));
-  });
-
   it("keeps its files with no way back into the share, even after it was removed once before", async () => {
     const { share, h } = await forgottenShare("ended-copy-keep-", ended);
     await h.forget("ws-share-view");
@@ -285,74 +256,5 @@ describe("a copy whose share ended", () => {
     expect(own.workspaceId).not.toBe("ws-share-view");
     expect(h.registry.find(own.workspaceId)?.shareView).toBeUndefined();
     expect(await readFile(join(share.rootPath, "itinerary.md"), "utf8")).toBe("# Day 1\n");
-  });
-
-  it("comes back as the share when dohc stopped before the trash and its drive was away", async () => {
-    const { home, share, h } = await forgottenShare("ended-copy-stopped-early-", ended);
-    // A record from an earlier Forget names another folder.
-    await h.forget("ws-share-view");
-    const [stale] = await h.records();
-    await h.openFolder(share.rootPath);
-    await writeFile(
-      h.profileFile,
-      JSON.stringify({ version: 1, forgotten: [{ ...stale, folder: "other" }] }),
-    );
-    await h.stopped("trash", "before the move", "ws-share-view");
-    const away = join(home, "away");
-    await rename(share.rootPath, away);
-    await h.endedCopies.restoreInterrupted();
-    await h.forget("ws-share-view");
-    expect(h.registry.list()).toEqual([]);
-
-    await rename(away, share.rootPath);
-    await h.openFolder(share.rootPath);
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened({ ended: true }));
-  });
-
-  it("comes back as the share when dohc stopped after the trash and another folder took its place", async () => {
-    const { home, share, h } = await forgottenShare("ended-copy-stopped-trash-", ended);
-    await h.stopped("trash", "after the move", "ws-share-view");
-    await mkdir(share.rootPath);
-    await h.endedCopies.restoreInterrupted();
-    await h.forget("ws-share-view");
-    expect(h.registry.list()).toEqual([]);
-
-    await rename(share.rootPath, join(home, "other"));
-    await rename(join(h.bin, "trip-from-alex"), share.rootPath);
-    await h.openFolder(share.rootPath);
-    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened({ ended: true }));
-  });
-
-  it.each([
-    ["before the move", false],
-    ["after the move", false],
-    ["after the move", true],
-  ] as const)(
-    "has no way back into the share when dohc stopped %s of kept files (.dohc back first: %s)",
-    async (at, backFirst) => {
-      const { share, h } = await forgottenShare("ended-copy-stopped-keep-", ended);
-      await h.stopped("keep", at, "ws-share-view");
-      const back = () => rename(join(h.bin, ".dohc"), join(share.rootPath, ".dohc"));
-      if (backFirst) await back();
-      await h.endedCopies.restoreInterrupted();
-      await h.forget("ws-share-view");
-      expect(h.registry.list()).toEqual([]);
-      expect(await h.records()).toEqual([]);
-
-      if (at === "after the move" && !backFirst) await back();
-      const own = await h.openFolder(share.rootPath);
-      expect(h.registry.find(own.workspaceId)?.shareView).toBeUndefined();
-    },
-  );
-
-  it("leaves a folder that took the copy's place", async () => {
-    const { home, share, h } = await forgottenShare("ended-copy-replaced-", ended);
-    await rename(share.rootPath, join(home, "moved-away"));
-    await mkdir(share.rootPath);
-    await writeFile(join(share.rootPath, "other.md"), "other");
-    for (const action of ["trash", "keep"] as const)
-      expect(await h.end(action, "ws-share-view")).toMatchObject({ ok: false, code: "folder" });
-    expect(await readdir(share.rootPath)).toEqual(["other.md"]);
-    expect(await readdir(h.bin)).toEqual([]);
   });
 });

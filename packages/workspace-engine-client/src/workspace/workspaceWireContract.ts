@@ -16,7 +16,7 @@ import {
   type CollectionQueryResult as CollectionQueryContractResult,
   type CollectionValue,
 } from "@dohc/workspace-contracts/collection";
-import type { WriteAuthor } from "../versioned/versionedWireContract";
+import { VersionBlockedSchema, type WriteAuthor } from "../versioned/versionedWireContract";
 import type { JsonValue } from "../protocol";
 
 export type HeldNoteChangeInput = { path: string } & (
@@ -864,6 +864,7 @@ const ConflictRecordSchema = mutableStruct({
   incoming: ConflictFileStateSchema,
   /** Listings carry it; resolve answers do not. */
   waitingVersion: Schema.optionalKey(Schema.NullOr(ConflictWaitingVersionSchema)),
+  review: Schema.optionalKey(Schema.NullOr(mutableStruct({ id: Schema.NonEmptyString }))),
 });
 
 const ReplicatedConflictResultSchema = Schema.Union([
@@ -1315,8 +1316,6 @@ const AutomationClaimMessageSchema = mutableStruct({
   authorUserId: Schema.optionalKey(Schema.NonEmptyString),
 });
 
-export type AutomationClaimMessage = typeof AutomationClaimMessageSchema.Type;
-
 const AutomationClaimSchema = mutableStruct({
   ...automationClaimFields,
   change: Schema.Union([
@@ -1584,7 +1583,10 @@ const WorkspaceResultSchemas = {
     }),
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
-  [WORKSPACE_METHOD.filesMaterializeHeads]: mutableStruct({ materialized: Schema.Literal(true) }),
+  [WORKSPACE_METHOD.filesMaterializeHeads]: Schema.Union([
+    mutableStruct({ materialized: Schema.Literal(true) }),
+    VersionBlockedSchema,
+  ]),
   /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
   [WORKSPACE_METHOD.filesLarge]: mutableStruct({
     enabled: Schema.Boolean,
@@ -1737,10 +1739,6 @@ function decodeWorkspaceSchema<S extends Schema.ConstraintDecoder<unknown>>(
     throw new ProtocolShapeError(`${label}: ${decoded.failure.message}`);
   }
   return decoded.success;
-}
-
-export function decodeConflictRecord(value: JsonValue, label = "conflict"): ConflictRecord {
-  return decodeWorkspaceSchema(ConflictRecordSchema, value, label);
 }
 
 export function decodeCollectionBlobResult(value: JsonValue): CollectionBlobResult {

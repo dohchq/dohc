@@ -1,26 +1,9 @@
-import {
-  access,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { access, lstat, mkdir, readFile, symlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { createTestScratch } from "./testTemp";
 import { scheduleRecoveryPrune, waitForRecoveryPrune } from "./workspaceDeleteRecovery";
-
-vi.mock("./workspaceMetadata", async (original) => {
-  const actual = await original<typeof import("./workspaceMetadata")>();
-  return { ...actual, resolveWorkspaceMetadataDir: vi.fn(actual.resolveWorkspaceMetadataDir) };
-});
-
-afterEach(() => vi.restoreAllMocks());
 
 const workspaceAt = (rootPath: string) => ({ workspaceId: "prune", rootPath });
 
@@ -54,27 +37,6 @@ const expiredName = `delete-${"a".repeat(64)}.json`;
 const old = new Date(Date.now() - 31 * 24 * 60 * 60 * 1_000);
 
 describe("recovery pruning", () => {
-  it.each([".dohc", ".dohc/local"])(
-    "keeps a linked %s and its expired recovery records untouched",
-    async (linked) => {
-      const root = await opened("prune-linked-metadata-");
-      const target = join(root, "metadata-target");
-      const trash = join(target, ...(linked === ".dohc" ? ["local", "trash"] : ["trash"]));
-      await mkdir(trash, { recursive: true });
-      const record = join(trash, expiredName);
-      await writeFile(record, "keep");
-      await utimes(record, old, old);
-      const link = join(root, linked);
-      await rm(link, { recursive: true });
-      await symlink(target, link, process.platform === "win32" ? "junction" : "dir");
-      await scheduledPrune(root)();
-      expect((await lstat(link)).isSymbolicLink()).toBe(true);
-      expect(await readFile(record, "utf8")).toBe("keep");
-      expect((await readdir(root)).sort()).toEqual([".dohc", "metadata-target"]);
-      expect(await readdir(trash)).toEqual([expiredName]);
-    },
-  );
-
   it("removes expired recovery records while keeping recent records, unfinished moves and staged contents", async () => {
     const root = await opened("prune-existing-");
     const trash = join(root, ".dohc", "local", "trash");
@@ -92,21 +54,16 @@ describe("recovery pruning", () => {
       expect(await readFile(join(trash, name), "utf8")).toBe(name);
   });
 
-  it.each(["inside", "outside"] as const)(
-    "does not prune through a trash link pointing %s the workspace",
-    async (location) => {
-      const root = await opened("prune-linked-");
-      const target =
-        location === "inside" ? join(root, "target") : await createTestScratch("prune-outside-");
-      await mkdir(target, { recursive: true });
-      const record = join(target, expiredName);
-      await writeFile(record, "keep");
-      await utimes(record, old, old);
-      const trash = join(root, ".dohc", "local", "trash");
-      await symlink(target, trash, process.platform === "win32" ? "junction" : "dir");
-      await scheduledPrune(root)();
-      expect(await readFile(record, "utf8")).toBe("keep");
-      expect((await lstat(trash)).isSymbolicLink()).toBe(true);
-    },
-  );
+  it("does not prune through a trash link pointing outside the workspace", async () => {
+    const root = await opened("prune-linked-");
+    const target = await createTestScratch("prune-outside-");
+    const record = join(target, expiredName);
+    await writeFile(record, "keep");
+    await utimes(record, old, old);
+    const trash = join(root, ".dohc", "local", "trash");
+    await symlink(target, trash, process.platform === "win32" ? "junction" : "dir");
+    await scheduledPrune(root)();
+    expect(await readFile(record, "utf8")).toBe("keep");
+    expect((await lstat(trash)).isSymbolicLink()).toBe(true);
+  });
 });

@@ -23,6 +23,22 @@ fn a_restarted_layer_cannot_republish_the_startup_import_phase() {
     assert!(!may_publish_early_import(&status));
 }
 
+#[test]
+fn only_a_look_the_open_waits_for_uses_the_opening_bounds() {
+    let status = DriverStatus::default();
+    let opening = ScanBounds::for_opening_look().first_scan_hash_workers;
+    assert!(opening.is_some());
+    assert_eq!(layer_scan_bounds(&status).first_scan_hash_workers, opening);
+    for phase in [
+        CapturePhase::Importing,
+        CapturePhase::Degraded,
+        CapturePhase::Ready,
+    ] {
+        status.set_initial_phase(phase);
+        assert_eq!(layer_scan_bounds(&status).first_scan_hash_workers, None);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
     use dohc_engine_storage::{EngineStore, NoFaults};

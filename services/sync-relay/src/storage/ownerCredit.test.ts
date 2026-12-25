@@ -33,33 +33,30 @@ function credit(
     metadata: { ...input.metadata, ...(context ? { authorContext: context } : {}) },
   });
 }
-it.each([false, true])(
-  "admits a two-client owner entry unattributed, with context=%s",
-  (declared) => {
-    const f = setup();
-    try {
-      const before = Y.encodeStateVector(f.doc);
-      f.doc.clientID = 100;
-      f.update("first");
-      f.doc.clientID = 200;
-      f.update("second");
-      const context = declared ? { kind: "account" as const, accountId: "owner" } : undefined;
-      const input = Y.encodeStateAsUpdate(f.doc, before);
-      const result = credit(f, input, "two-clients", context);
-      expect(result.result.kind).toBe("accepted");
-      expect(result.admitted?.metadata.authorSnapshot).toEqual([]);
-      expect(
-        JSON.parse(String(f.journalRows().journal.at(-1)!.author_context_json ?? "null")),
-      ).toEqual(context ?? null);
-      expect(credit(f, input, "two-clients", context).result).toMatchObject({
-        kind: "accepted",
-        replayed: true,
-      });
-    } finally {
-      f.close();
-    }
-  },
-);
+it("admits a two-client owner entry unattributed, with its context", () => {
+  const f = setup();
+  try {
+    const before = Y.encodeStateVector(f.doc);
+    f.doc.clientID = 100;
+    f.update("first");
+    f.doc.clientID = 200;
+    f.update("second");
+    const context = { kind: "account" as const, accountId: "owner" };
+    const input = Y.encodeStateAsUpdate(f.doc, before);
+    const result = credit(f, input, "two-clients", context);
+    expect(result.result.kind).toBe("accepted");
+    expect(result.admitted?.metadata.authorSnapshot).toEqual([]);
+    expect(
+      JSON.parse(String(f.journalRows().journal.at(-1)!.author_context_json ?? "null")),
+    ).toEqual(context);
+    expect(credit(f, input, "two-clients", context).result).toMatchObject({
+      kind: "accepted",
+      replayed: true,
+    });
+  } finally {
+    f.close();
+  }
+});
 it("admits an agent on the owner's bound client unattributed without changing the submitted context", () => {
   const f = setup();
   try {

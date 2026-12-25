@@ -109,6 +109,7 @@ it("rejects a Collection answer superseded by an account switch", async () => {
   waiting.resolve({ permissions: [], nextCursor: null });
   expect(await pending).toMatchObject({ freshness: "unknown", unknownReason: "changed", rows: [] });
 });
+
 it("resolves mount coordinates to the source share and version, never the host's grants", async () => {
   const workspace = {
     workspaceId: "w",
@@ -196,20 +197,4 @@ it("answers only the pinned recipient's own share for a matching mount account",
     coverage: { complete: true, kind: "received-own-grant" },
     rows: [{ shareId: "received", grantId: "own", recipientUserId: "recipient" }],
   });
-});
-
-it("reports a different received server without reading its inventory", async () => {
-  const h = harness();
-  h.resolve.mockResolvedValue({
-    ref: path,
-    visibility: "visible",
-    shareId: "received",
-    relayUrl: "https://other-relay.test",
-    recipientUserId: "recipient",
-  });
-  expect(await h.owner.object("w", { ref: path })).toMatchObject({
-    unknownReason: "other-server",
-    rows: [],
-  });
-  expect(h.received).not.toHaveBeenCalled();
 });

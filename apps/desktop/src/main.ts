@@ -15,6 +15,7 @@ import { readDrawing } from "./workspaces/drawingEdit";
 import { linksOperations } from "./ipc/linksOperations";
 import { retrievalOperations } from "./ipc/retrievalOperations";
 import { heldChangeOperations } from "./ipc/heldChangeOperations";
+import { privateCopyReviewOperations } from "./ipc/privateCopyReviewOperations";
 import { createWorkspaceHeldChanges } from "./workspaces/workspaceHeldChanges";
 import {
   shareHandoffOperations,
@@ -211,6 +212,7 @@ import {
 import { finalizeWorkSummary } from "./workspaces/workSummary";
 import { localCollectionAuthor } from "./workspaces/localCollectionApps";
 import {
+  admitCollectionsStore,
   collectionsHolderRequired,
   canOpenWithoutStore,
   CollectionsRefusalError,
@@ -224,6 +226,8 @@ import { createInstalledDatasetCompiler } from "./workspaces/installedDatasetCom
 import {
   createDatasetAuthorityRouter,
   createRemoteDatasetData,
+  onServer,
+  reachingServer,
   resolveRemoteDatasetArtifacts,
   type OwnerDatasetData,
   type RemoteDatasetData,
@@ -242,7 +246,11 @@ import {
   NoCollectionCopyError,
   datasetCopyOwnerKey,
 } from "./workspaces/ownerDatasetCopyRegistry";
-import { createUnpersistedOfflineWritesTracker } from "./workspaces/offlineCollectionWrites";
+import {
+  createUnpersistedOfflineWritesTracker,
+  letGoOf,
+  listChangeArrived,
+} from "./workspaces/offlineCollectionWrites";
 import {
   collectionsServer,
   createServerHomeData,
@@ -299,6 +307,7 @@ import { readWorkspaceEnginePolicy } from "./workspaces/workspaceEnginePolicyFil
 import { createWorkspaceEngineIpc } from "./ipc/workspaceEngineIpc";
 import { collectionAutomationAuthor } from "./ipc/engineHistoryIpc";
 import { createSettingsIpc } from "./ipc/settingsIpc";
+import { ownerOnlyThreadsReader, sentEverything } from "./workspaces/ownerOnlyThreads";
 import { createChatScopeCapability } from "./ipc/chatScope";
 import { registerChatsIpcHandlers } from "./ipc/chatsIpc";
 import { protectedCopyHandlers, workspaceVersionHandlers } from "./ipc/workspaceVersionsIpc";
@@ -389,6 +398,9 @@ import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
+import { WorkspaceCopyStoppedError } from "./workspaces/copyWorkspaceFiles";
+import { createPrivateCopies } from "./workspaces/privateCopies";
+import { createPrivateCopyReviews } from "./workspaces/privateCopyReviews";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -673,12 +685,11 @@ import {
 } from "@dohc/automation-executor/roster-listing";
 import {
   canAutoUpdateApp,
-  decideLiveBuild,
   isSoloPersonalLiveReloadAllowed,
-  liveBuildIntervalIsClean,
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
-import { checkKeptRules } from "./workspaces/appApproval";
+import { captureLiveBuild } from "./workspaces/liveBuildCapture";
+import { checkKeptRules, type AppWaits } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -829,6 +840,7 @@ import {
 import { createChatWrites } from "./workspaces/chatWrites";
 import { localPersonOwnsWorkspace } from "./workspaces/localPersonOwns";
 import { createNoticeStore, type NoticeSession, type NoticeStore } from "./notices/noticeStore";
+import { createSharedAppWaits } from "./notices/sharedAppWaits";
 import { createWorkspaceRefusalNotices } from "./notices/workspaceRefusalNotices";
 import { noticeReachFor } from "./notices/noticeReach";
 import { agentNotices } from "./notices/agentNotices";
@@ -841,6 +853,7 @@ import {
 } from "./workspaces/cloudCredentialStore";
 import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
+import { createThreadWaits } from "./agentThreads/threadWaits";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
@@ -876,8 +889,10 @@ import { pushRecordedFirst } from "./ipc/ownerRelayShareHandler";
 import { requireCredentials } from "./workspaces/credentialScopedOperation";
 import { createExactMountOperationRunner } from "./workspaces/exactMountOperation";
 import { CredentialSessionCache } from "./workspaces/credentialSessionCache";
+import { WindowAccount } from "./workspaces/windowAccount";
 import { createRelaySyncEngine } from "./workspaces/relaySyncEngine";
 import { signalChatWrite, subscribeChatWrites } from "./workspaces/chatWriteSignals";
+import { signalCollectionChange } from "./workspaces/collectionChangeSignals";
 import {
   createLinkedRoomReader,
   pullLinkedRoom,
@@ -1029,6 +1044,7 @@ import {
 import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
+import { createRecentAgentWork } from "./agents/recentAgentWork";
 import { createRunModels } from "./agents/runModels";
 import { agentToolDriver } from "./agents/agentToolDriver";
 import { launchProfile, profileTool } from "./agents/agentToolCatalog";
@@ -1486,6 +1502,7 @@ function notifyCollectionAutomationsChanged(workspaceId: string): void {
 // A change to a Collection's fields or rules applied: the windows on that
 // workspace read that Collection again where they show it.
 function notifyCollectionRulesChanged(workspaceId: string, datasetId: string): void {
+  signalCollectionChange(workspaceId, datasetId);
   windowEmit.collectionRulesChanged({ workspaceId, datasetId });
   phoneAppSender?.datasetsChanged(workspaceId);
 }
@@ -1501,6 +1518,7 @@ function notifyCollectionRecordsChanged(workspaceId: string, datasetId: string):
   setTimeout(() => {
     recordsChangedSoon.delete(key);
     windowEmit.collectionRecordsChanged({ workspaceId, datasetId });
+    signalCollectionChange(workspaceId, datasetId);
   }, RECORDS_CHANGED_MS);
 }
 
@@ -1515,6 +1533,7 @@ function notifyCollectionCopyChanged(
   windowEmit.collectionCopyChanged(
     datasetId === undefined ? { workspaceId } : { workspaceId, datasetId },
   );
+  if (datasetId !== undefined) signalCollectionChange(workspaceId, datasetId);
   if (datasetId !== undefined && revision !== undefined) {
     activeDatasetHostsByWorkspace
       .get(workspaceId)
@@ -1660,8 +1679,13 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
-  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json")))
-    cachedAgentThreads?.canvasLinksChanged();
+  const canvasNamed = (scope?.paths ?? scope?.namedPaths)?.some((path) =>
+    path.endsWith("/canvas.dohc.json"),
+  );
+  if (canvasNamed) cachedAgentThreads?.canvasLinksChanged();
+  // Activity that names no paths, as after a large pull, may have brought a canvas back.
+  if (canvasNamed || !scope || (!scope.paths && activityAffectsFiles(scope)))
+    void cachedThreadWaits?.resume();
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -1695,12 +1719,15 @@ function notifyCloudSessionChangedWithKey(
     sessionKey,
     phase,
     settled: !ownerDatasetCopies.sessionChanging(),
+    account: windowAccount.tell(),
   });
+  // Another account can own other homes.
+  if (phase === "ready") void cachedThreadWaits?.look();
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
 // that ready, no Collection opens signed out, so a page or agent never reads
 // the last account's copy while another signs in. A ready from another session
-// event lifts nothing. `sessionKey`: the incoming session's, when known.
+// event lifts nothing. `sessionKey`: the incoming session's, which only a sign-in has.
 function cloudSessionChange(sessionKey?: () => string | null): {
   notifySessionChanging(): void;
   notifyCloudSessionChanged(): void;
@@ -1709,11 +1736,14 @@ function cloudSessionChange(sessionKey?: () => string | null): {
   return {
     notifySessionChanging: () => {
       end ??= ownerDatasetCopies.sessionChange();
-      if (sessionKey) notifyCloudSessionChangedWithKey(sessionKey(), "changing");
-      else notifyCloudSessionChanged("changing");
+      if (sessionKey) {
+        windowAccount.signInStarted();
+        notifyCloudSessionChangedWithKey(sessionKey(), "changing");
+      } else notifyCloudSessionChanged("changing");
     },
     notifyCloudSessionChanged: () => {
       end?.();
+      if (!ownerDatasetCopies.sessionChanging()) windowAccount.settled();
       notifyCloudSessionChanged("ready");
     },
   };
@@ -1792,7 +1822,15 @@ const ownerDatasetCopies = createOwnerDatasetCopyRegistry({
   record: join(stateDir(), "dataset-copy-removals.json"),
   workspaces: () => listWorkspaces().map((workspace) => workspace.rootPath),
   onLeftover: () => windowEmit.collectionCopiesLeftChanged(),
+  onListChangesSetAside: (path) =>
+    void showMessageBox({
+      type: "warning",
+      message: "dohc couldn’t read some list changes saved on this computer",
+      detail: `They may not have reached their server. The file is kept at:\n${path}`,
+      buttons: ["OK"],
+    }),
 });
+const LIST_CHANGES_CLOSED = "dohc can't open this list's saved changes on this computer.";
 const unpersistedOfflineWrites = createUnpersistedOfflineWritesTracker();
 const watchedOfflineWriteSenders = new Set<number>();
 const namedDatasetPages = createNamedDatasetCacheRegistry({
@@ -1994,25 +2032,54 @@ function agentThreadLinesOf(workspaceId: string): AgentThreadLinesEvent {
   };
 }
 
+// The title of a canvas on this computer that is still there, settled or not.
+async function canvasTitleOf(scope: {
+  workspaceId: string;
+  canvasId: string;
+}): Promise<string | null> {
+  const workspace = findWorkspace(scope.workspaceId);
+  if (!workspace || shareViewIsPresent(workspace.shareView)) return null;
+  try {
+    const record = await readCanvasLayout(workspace.rootPath, "canvas-" + scope.canvasId);
+    return record && !record.layout.deleted ? record.layout.title : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+let cachedThreadWaits: ReturnType<typeof createThreadWaits> | undefined;
+function threadWaits() {
+  return (cachedThreadWaits ??= createThreadWaits({
+    t3: t3Code(),
+    links: () => canvasThreads().links(),
+    async owns(workspaceId) {
+      if (await localPersonOwns(workspaceId)) return true;
+      // Signed out, dohc can't tell whose a synced home is.
+      const workspace = findWorkspace(workspaceId);
+      const synced = workspace && !shareViewIsPresent(workspace.shareView);
+      return synced && cachedCredentials === null ? null : false;
+    },
+    canvasTitle: canvasTitleOf,
+    rooms: (workspaceId) => agentThreads().waits(workspaceId),
+    roomThreads: () => agentThreads().roomThreads(),
+    notices: noticeStore(),
+    changed: (event) => windowEmit.waitingAgentQuestions(event),
+    onError: (error) => console.error("[desktop] threads that wait on you:", error),
+  }));
+}
 let cachedCanvasThreads: ReturnType<typeof createCanvasThreads> | undefined;
 function canvasThreads() {
   return (cachedCanvasThreads ??= createCanvasThreads({
     file: join(stateDir(), "canvas-threads.json"),
     connection: t3Code(),
     owns: localPersonOwns,
-    async canvasExists({ workspaceId, canvasId }) {
-      const workspace = findWorkspace(workspaceId);
-      if (!workspace || workspace.shareView) return false;
-      try {
-        const record = await readCanvasLayout(workspace.rootPath, "canvas-" + canvasId);
-        return !!record && !record.layout.deleted;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
-      }
-    },
+    canvasExists: async (scope) => (await canvasTitleOf(scope)) !== null,
     open: (url) => shell.openExternal(url),
-    changed: () => agentThreads().canvasLinksChanged(),
+    changed: () => {
+      agentThreads().canvasLinksChanged();
+      void threadWaits().look();
+    },
+    answered: (requestId, status) => threadWaits().answered(requestId, status),
   }));
 }
 function agentThreads(): ReturnType<typeof createAgentThreads> {
@@ -2053,7 +2120,10 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     roomHome,
     relistRoom,
     waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
-    onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
+    onLines: (workspaceId) => {
+      windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId));
+      threadWaits().roomChanged(workspaceId);
+    },
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
     workspace: (workspaceId) => {
@@ -2171,8 +2241,22 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
     if (snapshot.credentials) void noticeStore().sync();
     if (snapshot.credentials) resumeAutomationSessionWaits();
     if (settled && snapshot.credentials) retryStopAndRestoreReleases?.();
+    if (settled) {
+      windowAccount.held(windowAccountOf(snapshot.credentials));
+      // The windows opened as nobody's, and only now this computer could read its saved sign-in.
+      if (snapshot.credentials && windowAccount.untold && !ownerDatasetCopies.sessionChanging())
+        notifyCloudSessionChanged("ready");
+    }
   },
 );
+const windowAccount = new WindowAccount();
+const windowAccountOf = (credentials: CloudSessionCredentials | null) =>
+  credentials && {
+    key: datasetCopyOwnerKey(credentials),
+    relay: credentials.relayUrl ? new URL(credentials.relayUrl).origin : null,
+  };
+/** The account a change can be sent as now: none while its session ran out or another signs in. */
+const signedInAccount = () => windowAccountOf(cachedCredentials)?.key ?? null;
 async function refreshCredentialCache(): Promise<void> {
   let refreshed = false;
   try {
@@ -2212,6 +2296,10 @@ async function invalidateSessionAndDirectCache(expected: {
     }
     throw error;
   }
+}
+function signOutCachedCredentials(): void {
+  clearCachedCredentials();
+  windowAccount.signedOut();
 }
 function endSessionForServer(): void {
   clearCachedCredentials();
@@ -2696,12 +2784,22 @@ function rosterContext(workspaceId: string): unknown {
 const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // Each open workspace's copy of the grants its owner gave, for the automation
 // reach check.
+const sharedAppWaits = createSharedAppWaits({
+  store: noticeStore,
+  shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
+  refresh: (workspaceId) => shareRosters.sharesNow(workspaceId),
+  canvasTitle: async (workspaceId, folder) => {
+    const root = findWorkspace(workspaceId)?.rootPath;
+    return (root && (await readCanvasLayout(root, folder))?.layout.title) || folder;
+  },
+});
 const shareRosters = createShareRosters({
   findWorkspace,
   context: rosterContext,
   saveRoster: setWorkspaceShareRoster,
   markRosterPulled: markWorkspaceShareRosterPulled,
   listRoster: async (workspace) => {
+    sharedAppWaits.listingShares(workspace.workspaceId);
     let credentials: CloudSessionCredentials;
     try {
       ({ credentials } = await remoteForWorkspace(workspace, { allowPaused: true }));
@@ -2740,12 +2838,14 @@ const shareRosters = createShareRosters({
   syncHistory: (workspace) => readSyncHistory(workspace.rootPath),
   logError: (workspaceId, error) =>
     console.warn(`[desktop] share roster refresh failed for ${workspaceId}:`, error),
+  onChanged: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
   // The renderer re-reads what each Group's messages may link, which the
   // roster decides. A Room run stops once its canvas is shared, or once
   // dohc can't tell.
   onListed: (workspaceId) => {
     collectionAutomationsOf(workspaceId)?.rosterChanged();
     roomSharingChanged(workspaceId);
+    void sharedAppWaits.sharesListed(workspaceId);
   },
   // Agents' watches and threads read again what a Room held back.
   onRoomListed: roomRosters.onRoomListed,
@@ -2758,6 +2858,16 @@ const shareRosters = createShareRosters({
         console.warn(`[desktop] stopping a Room run in ${workspaceId} failed:`, error);
       });
   },
+});
+
+const ownerOnlyThreads = ownerOnlyThreadsReader(async (workspaceId, path) => {
+  const workspace = findWorkspace(workspaceId);
+  const sync = withWorkspaceActivityState(workspaceId, ({ state }) =>
+    state.activity.entry?.engine?.snapshot(),
+  );
+  if (!workspace?.remote || workspace.shareView || !sentEverything(sync)) return null;
+  const { credentials } = await remoteForWorkspace(workspace);
+  return relayShareJsonWithCredentials(credentials, path, { signal: AbortSignal.timeout(3_000) });
 });
 
 const historyLabelWindows = new Map<WebContents, ReturnType<typeof createHistoryLabels>>();
@@ -3262,8 +3372,10 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     // was undone alike. Forwarding lets the workspace go and files nothing after.
     cachedAgentThreads?.unwatch(workspaceId);
     cachedAgentThreads?.canvasLinksChanged();
+    void cachedThreadWaits?.look();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
+    privateCopyReviews.forget(workspaceId);
   },
   confirmRemoval: keptTypingRemoval.confirmRemoval,
   removeDrafts: keptTypingRemoval.removeDrafts,
@@ -3341,6 +3453,126 @@ const endedCopies = createEndedCopies({
     notifyRenderer();
   },
   logError: (message, error) => console.warn(message, error),
+});
+
+// The merges that wait for a person, who answers in the workspace's window.
+const privateCopyReviews = createPrivateCopyReviews({
+  changed: (workspaceId) => windowEmit.privateCopyReviewsChanged({ workspaceId }),
+  show: async (workspaceId) => {
+    const shows = (window: BrowserWindow) =>
+      windowShowsWorkspace(
+        rendererWorkspaceSessions.current(window.webContents),
+        workspaceId,
+        workspaceAuthorities,
+      );
+    const window = workspaceWindows.answering().find(shows);
+    if (window) {
+      // Someone may be typing somewhere else, so an open window only asks to
+      // be seen. A new one comes to the front, where no key press can approve.
+      if (!window.isFocused()) window.flashFrame(true);
+      return;
+    }
+    const entry = findWorkspace(workspaceId);
+    if (!entry) throw new Error("This workspace isn't on dohc's list.");
+    await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
+  },
+  report: (error) => console.error("[desktop] private copy merge:", error),
+});
+
+// Private copies of this computer's workspaces. dohc copy runs them.
+const privateCopies = createPrivateCopies({
+  file: () => join(stateDir(), "private-copies.json"),
+  workspaceName: (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    return entry ? basename(entry.rootPath) : null;
+  },
+  workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
+  workspace: async (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    if (!entry)
+      throw new WorkspaceCopyStoppedError(
+        "This copy's workspace isn't on dohc's list. Open its folder in dohc, then try again.",
+      );
+    if (shareViewIsPresent(entry.shareView))
+      throw new WorkspaceCopyStoppedError("Only the owner of this workspace can copy it.");
+    if (entry.joinBootstrapPending)
+      throw new WorkspaceCopyStoppedError(
+        "This workspace hasn't finished its first sync, so it isn't all here to copy.",
+      );
+    const { workspace } = await requireEngineCapture(entry, "Versions");
+    const read = async <T>(work: (engine: VersionedLiveAdapter) => Promise<T>): Promise<T> => {
+      const answer = await withEngineAdapter(workspace, async (adapter) => ({
+        value: await work(adapter),
+      }));
+      if (!answer) throw new Error("dohc could not read this workspace. Restart dohc.");
+      return answer.value;
+    };
+    const active = await read((adapter) => adapter.getActiveVersion({ workspaceId }));
+    if (active && active.id !== "main")
+      throw new WorkspaceCopyStoppedError(
+        "Private copies work with Main. Switch the workspace to Main, then try again.",
+      );
+    return {
+      workspaceId,
+      name: basename(workspace.rootPath),
+      rootPath: workspace.rootPath,
+      read,
+      collections: async () => {
+        const { signal } = new AbortController();
+        const stored = await localDatasetStoreExists(workspace.rootPath);
+        const synced = collectionsServer(entry) !== null;
+        // Says when records should be here, such as after their store was lost.
+        if (!stored && !synced)
+          await admitCollectionsStore(
+            workspace.rootPath,
+            workspaceId,
+            collectionsHolderCheck(workspaceId),
+          );
+        return {
+          local: stored ? await localDatasetHostFor(workspace, signal) : null,
+          synced,
+          server: (datasetId) => keptServerCollection(entry, datasetId, signal),
+        };
+      },
+      write: (approved) =>
+        withPhysicalWorkspaceOperation(workspaceId, (operation) =>
+          workspaceVersions.mergeCopy(operation, approved),
+        ),
+    };
+  },
+  // Beside dohc's own folder, never in it: that folder can be a workspace.
+  copiesHome: () => join(effectiveHome(), "dohc-copies"),
+  stateDir,
+  createFolder: async (rootPath) =>
+    (
+      await createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: effectiveHome(),
+        stateDir: stateDir(),
+        computer: thisComputer(),
+        kind: "personal",
+        newFolderOnly: true,
+      })
+    ).workspace,
+  copyFolder: (copy) =>
+    movableWorkspaceFolder({ ...copy, homeDir: effectiveHome(), stateDir: stateDir() }),
+  openFolder: async ({ workspaceId, rootPath }, work) => {
+    await desktopEngine.startup;
+    const sessions = desktopEngine.sessions;
+    if (!sessions) throw new Error("dohc could not open the copy. Restart dohc.");
+    const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
+    try {
+      return await sessions.run(folder, (binding) =>
+        work(new VersionedLiveAdapter(binding.client, binding.workspace, { workspaceId }), folder),
+      );
+    } finally {
+      await sessions.closeWorkspace(folder);
+    }
+  },
+  reviews: privateCopyReviews,
+  person: localPerson,
+  trashItem: (path) => shell.trashItem(path),
+  now: Date.now,
 });
 
 // The files of an ended copy its share may not hold: deliveries the server
@@ -3843,7 +4075,7 @@ function engineForWorkspace(
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if (recovered && !uploadRefused) void resumeShareMoves(workspace);
+      if (!uploadRefused) void workspaceShareMoves?.synced(workspace.workspaceId, recovered);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -4988,7 +5220,8 @@ async function syncWorkspaceForDispatch(
             ) {
               throw new Error("This workspace was closed. Open it again.");
             }
-            activity.queueCloudSync(workspaceId);
+            ownerLive.retryOwnerDelivery(workspaceId);
+            activity.queueCloudPull(workspaceId);
             return activity.engineCaptureFor(workspaceId, workspace.rootPath) !== null;
           }
           const { capture } = captureForWorkspace(
@@ -5335,6 +5568,7 @@ const canvasBuildCheck = createCanvasBuildCheck({
     return capture ? (await capture.listVersions()).activeVersionId : null;
   },
 });
+const recentAgentWork = createRecentAgentWork();
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: roomHome,
   listRoomShares: (workspaceId, signal) => shareRosters.forRoom(workspaceId, signal),
@@ -5363,6 +5597,12 @@ const chatDispatchService = createChatDispatchService({
     listAgents((await readCachedUserSettingsFile(stateDir())).settings),
   readRunLogKeepDays: async () => runLogKeepDays(await readCachedUserSettingsFile(stateDir())),
   agentMemory,
+  privateCopiesFor: async ({ workspaceId, rootPath }, options) => {
+    const entry = findWorkspace(workspaceId);
+    return !entry || shareViewIsPresent(entry.shareView) || entry.joinBootstrapPending
+      ? null
+      : privateCopies.forRun({ workspaceId, name: basename(rootPath) }, options);
+  },
   runModelFor: runModels.modelFor,
   agentToolVersion: (tool, executable) => toolVersion(tool, executable, resourcesBasePath()),
   stateDir,
@@ -5405,6 +5645,10 @@ const chatDispatchService = createChatDispatchService({
     windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: notifyStatusChanged,
+  onRunEnded: ({ workspaceId }, { threadId, ...run }) =>
+    recentAgentWork.runEnded(workspaceId, threadId, run),
+  onRunFinished: ({ workspaceId }, channelId) =>
+    windowEmit.agentRunFinished({ workspaceId, channelId }),
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;
@@ -5576,7 +5820,7 @@ function resumeLinkRewrites(
         ),
     },
   })
-    .then(() => resumeShareMoves(workspace))
+    .then(() => workspaceShareMoves?.resume(workspace.workspaceId))
     .catch((error) => console.warn("[desktop] link rewrite recovery:", error));
 }
 
@@ -7988,9 +8232,61 @@ async function signedOutHome(
           runtime: datasetCopyRuntime(),
         }),
       );
-      return copy.data(server, server, signal);
+      return onServer(copy.data(server, server, signal), new URL(origin).host);
     },
   });
+}
+async function openSignedInCopy(
+  workspace: RegistryEntry,
+  datasetId: string,
+  credentials: Awaited<ReturnType<typeof sessionForMoved>>["credentials"],
+  signal: AbortSignal,
+  options: { existing?: boolean } = {},
+) {
+  if (!credentials.relayUrl) return null;
+  const origin = new URL(credentials.relayUrl).origin;
+  const ownerKey = datasetCopyOwnerKey(credentials);
+  return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
+    ownerDatasetCopies.get({
+      ...copyWorkspace,
+      ...options,
+      datasetId,
+      origin,
+      ownerKey,
+      lifetime,
+      signal,
+      assertOwner: () => {
+        if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
+          throw new Error("Sign in as this Collection's owner.");
+      },
+      runtime: datasetCopyRuntime(),
+      onChanged: (change) =>
+        notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+      anotherListens: () => anotherComputerListens(workspace.workspaceId),
+    }),
+  );
+}
+// What this computer's kept copy of a Collection on the workspace's server
+// holds, without asking the server. Null when it keeps none.
+async function keptServerCollection(
+  workspace: RegistryEntry,
+  datasetId: string,
+  signal: AbortSignal,
+) {
+  await warmCredentialCache();
+  if (!cachedCredentials) return "signed-out";
+  // A workspace removed from dohc's list and opened again has no saved server.
+  const session = await sessionForMoved(workspace).catch(() => null);
+  if (!session) return "signed-out";
+  try {
+    const copy = await openSignedInCopy(workspace, datasetId, session.credentials, signal, {
+      existing: true,
+    });
+    return copy && (await copy.kept(signal));
+  } catch (error) {
+    if (error instanceof NoCollectionCopyError) return null;
+    throw error;
+  }
 }
 // A Collection on a server as its owner uses it here: through this
 // computer's kept copy, which reads offline. If `.dohc/local` isn't ready,
@@ -8048,7 +8344,10 @@ async function ownerCopyData(
   signal: AbortSignal,
 ): Promise<OwnerDatasetData> {
   const opened = await openOwnerCopy(workspace, remote, origin, datasetId, signal);
-  return opened ? opened.copy.data(data, opened.source, signal) : data;
+  return onServer(
+    opened ? opened.copy.data(data, opened.source, signal) : data,
+    new URL(origin).host,
+  );
 }
 // A syncing workspace's Collections, on its server, as this computer's
 // signed-in owner uses them. Paused sync keeps them there.
@@ -8056,9 +8355,9 @@ async function serverHomeFor(
   workspace: RegistryEntry,
   signal: AbortSignal,
 ): Promise<ServerCollectionsSession> {
-  const { credentials, credentialGeneration } = await remoteForWorkspace(workspace, {
-    allowPaused: true,
-  });
+  const { credentials, credentialGeneration } = await reachingServer(() =>
+    remoteForWorkspace(workspace, { allowPaused: true }),
+  );
   signal.throwIfAborted();
   if (!credentials.relayUrl) throw new Error("Sign in to the server this workspace uses.");
   const origin = new URL(credentials.relayUrl).origin,
@@ -8082,12 +8381,13 @@ async function serverHomeFor(
       return createServerHomeData({
         host: new URL(origin).host,
         list: (page) => server.list(page),
-        copy: async (datasetId) => {
-          await withWorkspaceAttachment(workspace, (lease) =>
-            lease.state.collectionsSendUp.sent(datasetId, signal),
-          );
-          return ownerCopyData(workspace, session, origin, datasetId, server, signal);
-        },
+        copy: (datasetId) =>
+          reachingServer(async () => {
+            await withWorkspaceAttachment(workspace, (lease) =>
+              lease.state.collectionsSendUp.sent(datasetId, signal),
+            );
+            return ownerCopyData(workspace, session, origin, datasetId, server, signal);
+          }),
         saved: savedCollectionsList(workspace, origin, datasetCopyOwnerKey(credentials), signal),
         changed: () => notifyCollectionCopyChanged(workspace.workspaceId),
       });
@@ -8561,7 +8861,16 @@ const chatWrites = createChatWrites({
   scanChatDispatch: (workspaceId) => chatDispatchService.scanWorkspace(workspaceId),
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
-  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
+  notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true, paths: [] }),
+  agentPosted: (workspaceId, threadId, messageId) => {
+    // The run at work there already shows, and its own end says how it went.
+    const run = withWorkspaceAttachment({ workspaceId }, (lease) =>
+      workspaceActivity.agentRun(lease.state.activity),
+    );
+    const shows =
+      run?.threadId === threadId && !recentAgentWork.hasEnded(workspaceId, run.agentRunId);
+    if (!shows) recentAgentWork.posted(workspaceId, threadId, messageId);
+  },
   currentPathOf: async (workspaceId, objectId) => {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) return null;
@@ -8575,7 +8884,9 @@ const chatWrites = createChatWrites({
 
 type PhoneAppWorkspace = DesktopWorkspaceOperation["workspace"];
 let phoneAppSender: ReturnType<typeof createPhoneAppSender<PhoneAppWorkspace>> | null = null;
-let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefined;
+let workspaceShareMoves:
+  | ReturnType<typeof createWorkspaceShareMoves<DesktopWorkspaceOperation>>
+  | undefined;
 const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   const entry = findWorkspace(workspace.workspaceId);
   if (!(entry?.remote || entry?.pausedRemote) || shareViewIsPresent(entry.shareView)) return;
@@ -8608,11 +8919,6 @@ const recordShareMove: RecordShareMove = async (workspace, from, to) => {
   for (const folder of new Set(linked))
     if (await holdsApp(folder)) return workspaceShareMoves?.record(workspace, from, to);
 };
-function resumeShareMoves(workspace: EngineWorkspace): Promise<void> | undefined {
-  const entry = findWorkspace(workspace.workspaceId);
-  if (entry?.remote && !shareViewIsPresent(entry.shareView))
-    return workspaceShareMoves?.resume(workspace).catch(() => undefined);
-}
 const shareCopyReader = createShareCopyReader<RegistryEntry>({
   remoteForWorkspace,
   currentCredentialGeneration: () => credentialCacheGeneration,
@@ -8651,10 +8957,8 @@ const serverAccountDeletion = createServerAccountDeletion({
   credentials: loadAndCacheCurrentCredentials,
   workspaces: listWorkspaces,
   disconnect: async (deleted) => {
-    if (
-      cachedCredentials?.serverUrl !== deleted.serverUrl ||
-      cachedCredentials.userId !== deleted.userId
-    ) {
+    // Also while its session has run out: the windows still show that account's work.
+    if (!windowAccount.is(datasetCopyOwnerKey(deleted))) {
       try {
         await cloudLogin().invalidateAccount(deleted);
       } finally {
@@ -8663,7 +8967,7 @@ const serverAccountDeletion = createServerAccountDeletion({
       return;
     }
     await runCloudLogoutTransition({
-      clearCachedCredentials: () => clearCachedCredentials(),
+      clearCachedCredentials: signOutCachedCredentials,
       logout: () => cloudLogin().invalidateAccount(deleted),
       clearAccountCaches: () => settleDirectCache(),
       stopEngines: () => activity.stopEngines(),
@@ -8892,6 +9196,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   notices: async (workspaceId) =>
     agentNotices((await noticeStore().list()).notices, workspaceSummaries(), workspaceId),
+  ownerOnlyThreads,
   agentCommented: (comment) =>
     noticeStore().postNotice(
       agentCommentNotice({
@@ -8958,6 +9263,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   serverAccount: serverAccountDeletion,
   endedCopies,
+  privateCopies,
   dataset: doors.dataset,
   ownerAppPublication: doors.ownerAppPublication,
   ownerAppResponses: doors.ownerAppResponses,
@@ -9142,6 +9448,7 @@ const ownerPendingShare = createOwnerPendingShare({
 const engineYDocSessionIpc = createEngineYDocSessionIpc({
   localPersonId: localUserId,
   onLiveEditsPaused: (workspaceId, path) => ownerLive.noteOwnerLiveEditsPaused(workspaceId, path),
+  onAgentEditShown: (workspaceId, path) => windowEmit.agentEditShown({ workspaceId, path }),
   livePaused: (workspaceId, binding) => holdsRoom(ownerLive.ownerLivePauses(workspaceId), binding),
   onOwnerOpened: (workspaceId, path) => ownerLive.ownerOpenedLiveDocument(workspaceId, path),
   onOwnerEdit: (workspaceId) => ownerLive.ownerEditLanded(workspaceId),
@@ -9547,6 +9854,7 @@ const desktopEngine = createDesktopEngine({
     // A window's reads that came before this open, such as its settings, read again.
     notifyRenderer({ workspaceId });
     agentThreads().watch(workspaceId);
+    void threadWaits().resume();
     if (workspace)
       void withWorkspaceAttachment({ workspaceId }, (lease) =>
         recoverOutageTyping(canonicalWorkspaceFor(lease)),
@@ -10458,10 +10766,12 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
+        cachedThreadWaits?.stop();
         await Promise.all([
           automationWakeConsumer.stop(),
           chatWakes.stop(),
           cloudSessionEnd.stop(),
+          privateCopyReviews.close(),
         ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
@@ -10620,6 +10930,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     folderNames: (path) => folderNamesSync(path),
   },
   confirm: async (folder, window) => {
+    await privateCopies.refuseOpening(folder.rootPath);
     const parent = window ?? liveWorkspaceWindow();
     const cloudSync = await detectCloudSyncFolder(folder.rootPath).catch(() => null);
     const confirmed = await confirmOpenPathWorkspace(
@@ -11224,6 +11535,16 @@ function registerIpcHandlers(): AgentDoors {
       change: await workspaceHeldChanges.change(operation.workspace, path),
     }),
   });
+  registerOperations(operationBoundary, privateCopyReviewOperations, {
+    listPrivateCopyReviews: async ({ workspaceId }) => privateCopyReviews.list(workspaceId),
+    readPrivateCopyReview: ({ workspaceId, reviewId }) =>
+      privateCopyReviews.read(workspaceId, reviewId),
+    readPrivateCopyReviewFile: ({ workspaceId, reviewId, file }) =>
+      privateCopyReviews.readFile(workspaceId, reviewId, file),
+    showPrivateCopyFolder: async ({ workspaceId, reviewId }) =>
+      shell.showItemInFolder(privateCopyReviews.folder(workspaceId, reviewId)),
+    settlePrivateCopyReview: (input) => privateCopyReviews.settle(input),
+  });
   registerOperations(operationBoundary, shareCopyOperations, {
     getShareCopyDetails: (input, { event }) => shareCopyHandler(event.sender, input),
   });
@@ -11262,6 +11583,7 @@ function registerIpcHandlers(): AgentDoors {
     rootPath: string,
     event?: IpcMainInvokeEvent,
   ): Promise<boolean> => {
+    await privateCopies.refuseOpening(rootPath);
     if (
       await matchesRegisteredWorkspaceRoot(
         rootPath,
@@ -11425,22 +11747,7 @@ function registerIpcHandlers(): AgentDoors {
           local.keptDatasetIds().filter((id) => local.transferStatus(id)?.state !== "imported"),
         );
       },
-      kept: async (datasetId) => {
-        await warmCredentialCache();
-        if (!cachedCredentials) return "signed-out";
-        // A workspace removed from dohc's list and opened again has no saved server.
-        const session = await sessionForMoved(workspace).catch(() => null);
-        if (!session) return "signed-out";
-        try {
-          const copy = await openSignedInCopy(workspace, datasetId, session.credentials, signal, {
-            existing: true,
-          });
-          return copy && (await copy.kept(signal));
-        } catch (error) {
-          if (error instanceof NoCollectionCopyError) return null;
-          throw error;
-        }
-      },
+      kept: (datasetId) => keptServerCollection(workspace, datasetId, signal),
     }),
     openCollectionStore: (workspace) =>
       createLocalDatasetHost({
@@ -11544,13 +11851,18 @@ function registerIpcHandlers(): AgentDoors {
     exactRendererWorkspaceReferences,
     workspaceFileListings,
     waitingList: async ({ workspace, signal }, visible) => {
-      const remote = collectionsServer(workspace);
-      if (!remote) return;
       await warmCredentialCache();
+      const remote = collectionsServer(workspace);
       const generation = credentialCacheGeneration;
-      if (cachedCredentials && !workspaceRemoteMatchesCredentials(remote, cachedCredentials))
+      if (
+        remote &&
+        cachedCredentials &&
+        !workspaceRemoteMatchesCredentials(remote, cachedCredentials)
+      )
         return;
-      const key = datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId });
+      const owner = offlineWritesOwner(workspace);
+      if (!owner) return;
+      const key = datasetCopyOwnerKey(owner);
       const origin = cachedCredentials?.relayUrl
         ? new URL(cachedCredentials.relayUrl).origin
         : await ownerDatasetCopies.signedOutOrigin(key);
@@ -11560,8 +11872,8 @@ function registerIpcHandlers(): AgentDoors {
       );
       if (!paths) return;
       const show = (path: string) => !isSharedWithMePath(path) && visible(path);
-      const path = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
-      if (generation === credentialCacheGeneration) return path;
+      const list = await ownerDatasetCopies.firstWaitingList(workspace, key, origin, paths, show);
+      if (generation === credentialCacheGeneration) return list;
     },
     canUseCachedFileListing: (workspace) =>
       canUseCachedFileListing(workspace.workspaceId, workspace.attachmentId),
@@ -11586,9 +11898,8 @@ function registerIpcHandlers(): AgentDoors {
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
   registerOperations(operationBoundary, canvasFileMoveOperations, {
-    checkCanvasFileMoves: async (input, { operation }) => ({
-      stays: await canvasFileMoves.check(operation!.workspace, input),
-    }),
+    checkCanvasFileMoves: (input, { operation }) =>
+      canvasFileMoves.check(operation!.workspace, input),
     moveCanvasFile: (input, { event }) => canvasFileMoves.move(event, input),
     stopCanvasFileMove: async ({ moveId }) => canvasFileMoves.stop(moveId),
     answerEditorDrafts: async (input, { event }) => editorDraftAsks.answer(event.sender.id, input),
@@ -11793,12 +12104,14 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    signOutCachedCredentials,
     endSession: (session) => void cloudSessionEnd.end(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials: () => cachedCredentials,
     sessionChanging: () => ownerDatasetCopies.sessionChanging(),
+    windowAccount: () => windowAccount.tell(),
     localInstallationId,
     loadAndCacheCurrentCredentials,
     closeAllRelayTransportWorkspaces,
@@ -11895,33 +12208,38 @@ function registerIpcHandlers(): AgentDoors {
     },
     confirmAccountSwitch: async (credentials, event) => {
       const nextOwnerKey = datasetCopyOwnerKey(credentials);
-      const pendingKeys =
-        await ownerDatasetCopies.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey);
-      const copies = await ownerDatasetCopies.copiesSignInRemoves(nextOwnerKey);
-      // Read last, so a save that failed while dohc looked still counts.
-      for (const key of unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey)) {
-        pendingKeys.add(key);
+      // Another change can arrive while the question is open, so ask again until the answer covers them all.
+      let asked: Set<string> | null = null;
+      for (;;) {
+        // Read before and after the disk, so a save that ends or fails meanwhile still counts.
+        const heard = unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey);
+        const { keys, unreadable } =
+          await ownerDatasetCopies.pendingOfflineWritesForOtherAccount(nextOwnerKey);
+        const copies = await ownerDatasetCopies.copiesSignInRemoves(nextOwnerKey);
+        for (const key of [
+          ...heard,
+          ...unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey),
+        ])
+          keys.add(key);
+        const answered = asked;
+        if (answered && [...keys].every((key) => answered.has(key))) return true;
+        const warning = accountSwitchWarning({ ...copies, unsaved: keys.size, unreadable });
+        if (!warning) return true;
+        const { response } = await showMessageBox(
+          {
+            type: "warning",
+            buttons: ["Cancel", warning.confirm],
+            defaultId: 0,
+            cancelId: 0,
+            title: warning.title,
+            message: warning.title,
+            detail: warning.detail,
+          },
+          BrowserWindow.fromWebContents(event.sender),
+        );
+        if (response !== 1) return false;
+        asked = keys;
       }
-      const warning = accountSwitchWarning({
-        ...copies,
-        queued: pendingKeys.size,
-      });
-      if (!warning) return true;
-      const owner = BrowserWindow.fromWebContents(event.sender);
-      const options = {
-        type: "warning" as const,
-        buttons: ["Cancel", warning.confirm],
-        defaultId: 0,
-        cancelId: 0,
-        noLink: true,
-        title: warning.title,
-        message: warning.title,
-        detail: warning.detail,
-      };
-      const answer = owner
-        ? await dialog.showMessageBox(owner, options)
-        : await dialog.showMessageBox(options);
-      return answer.response === 1;
     },
     confirmNewWorkspaceFolder,
     readdir,
@@ -12061,6 +12379,7 @@ function registerIpcHandlers(): AgentDoors {
 
   let installedAppCompiler: ReturnType<typeof createInstalledAppCompiler> | undefined;
   const ownerPublicationDependencies = {
+    waits: sharedAppWaits,
     registerHandler: handleIpc,
     assertTrustedSender,
     withRendererWorkspaceOperation,
@@ -12212,7 +12531,7 @@ function registerIpcHandlers(): AgentDoors {
       signal: AbortSignal,
     ) => {
       await warmCredentialCache();
-      const credentials = requireCredentials(cachedCredentials),
+      const credentials = await reachingServer(async () => requireCredentials(cachedCredentials)),
         credentialGeneration = credentialCacheGeneration;
       signal.throwIfAborted();
       const marker = workspace.shareView as {
@@ -12284,14 +12603,19 @@ function registerIpcHandlers(): AgentDoors {
           return finishedTransferOf(workspace, local, datasetId, signal, read);
         },
         marker: (datasetId) => local.transferStatus(datasetId),
-        remote: async (targetOrigin, datasetId) => {
-          const { data, ...remote } = await movedCollectionOf(workspace, targetOrigin, signal, () =>
-            signal.throwIfAborted(),
-          );
-          return ownerCopyData(workspace, remote, targetOrigin, datasetId, data, signal);
-        },
+        remote: (targetOrigin, datasetId) =>
+          reachingServer(async () => {
+            const { data, ...remote } = await movedCollectionOf(
+              workspace,
+              targetOrigin,
+              signal,
+              () => signal.throwIfAborted(),
+            );
+            return ownerCopyData(workspace, remote, targetOrigin, datasetId, data, signal);
+          }),
       });
     },
+    signedInAccount,
     flushSourceCapture: async (
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       signal: AbortSignal,
@@ -12549,54 +12873,45 @@ function registerIpcHandlers(): AgentDoors {
       },
     );
   });
-  const openSignedInCopy = async (
-    workspace: RegistryEntry,
-    datasetId: string,
-    credentials: Awaited<ReturnType<typeof sessionForMoved>>["credentials"],
-    signal: AbortSignal,
-    options: { existing?: boolean } = {},
-  ) => {
-    if (!credentials.relayUrl) return null;
-    const origin = new URL(credentials.relayUrl).origin;
-    const ownerKey = datasetCopyOwnerKey(credentials);
-    return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
-      ownerDatasetCopies.get({
-        ...copyWorkspace,
-        ...options,
-        datasetId,
-        origin,
-        ownerKey,
-        lifetime,
-        signal,
-        assertOwner: () => {
-          if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
-            throw new Error("Sign in as this Collection's owner.");
-        },
-        runtime: datasetCopyRuntime(),
-        onChanged: (change) =>
-          notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
-        anotherListens: () => anotherComputerListens(workspace.workspaceId),
-      }),
-    );
+  // The account whose changes to a list are kept here: the home's own, or the signed-in one for a list that moved
+  // to its server before the home had one.
+  const offlineWritesOwner = (workspace: RegistryEntry) => {
+    const remote = collectionsServer(workspace);
+    if (remote) return { serverUrl: remote.serverUrl, userId: remote.ownerUserId };
+    return cachedCredentials;
   };
+  // The kept copy that holds a list's saved changes, found as opening the list finds it. Signed in, `source` asks its server.
   const openCopyForOfflineWrites = async (
     workspace: RegistryEntry,
     datasetId: string,
     signal: AbortSignal,
   ) => {
-    const remote = collectionsServer(workspace);
-    if (!remote) return null;
     await warmCredentialCache();
+    const remote = collectionsServer(workspace);
     if (cachedCredentials) {
+      if (!remote) {
+        const local = await localDatasetHostFor(workspace, signal);
+        const moved = await finishedTransferOf(workspace, local, datasetId, signal, movedTransfer);
+        if (!moved) return null;
+        const session = await sessionForMoved(workspace);
+        const { relayUrl } = session.credentials;
+        if (!relayUrl || new URL(relayUrl).origin !== moved.targetOrigin) return null;
+        const opened = await openOwnerCopy(
+          workspace,
+          session,
+          moved.targetOrigin,
+          datasetId,
+          signal,
+        );
+        return opened && { ...opened, signedOut: false, ownerKey: null };
+      }
       const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
-      if (!session) return null;
-      return openSignedInCopy(workspace, datasetId, session.credentials, signal)
-        .then((copy) => copy && { copy, signedOut: false })
-        .catch((error: unknown) => {
-          if (error instanceof LocalStateUnavailableError) return null;
-          throw error;
-        });
+      if (!session?.credentials.relayUrl) return null;
+      const origin = new URL(session.credentials.relayUrl).origin;
+      const opened = await openOwnerCopy(workspace, session, origin, datasetId, signal);
+      return opened && { ...opened, signedOut: false, ownerKey: null };
     }
+    if (!remote) return null;
     const ownerKey = datasetCopyOwnerKey({
       serverUrl: remote.serverUrl,
       userId: remote.ownerUserId,
@@ -12617,7 +12932,7 @@ function registerIpcHandlers(): AgentDoors {
         runtime: datasetCopyRuntime(),
       }),
     )
-      .then((copy) => ({ copy, signedOut: true }))
+      .then((copy) => ({ copy, source: null, signedOut: true, ownerKey }))
       .catch(() => null);
   };
   registerOperations(operationBoundary, datasetOperations, {
@@ -12650,27 +12965,60 @@ function registerIpcHandlers(): AgentDoors {
       }
       return { kept };
     },
-    readOfflineCollectionWrites: async ({ datasetId, tableId, verifyServer }, { operation }) => {
-      const opened = await openCopyForOfflineWrites(
-        operation.workspace,
-        datasetId,
-        operation.signal,
-      );
+    readOfflineCollectionWrites: async (
+      { datasetId, tableId, account, verifyKeys },
+      { operation },
+    ) => {
+      const { workspace, signal } = operation;
+      const opened = await openCopyForOfflineWrites(workspace, datasetId, signal);
       operation.assertCurrent();
-      if (!opened) return { writes: [], hostEpochMismatch: false, serverOnline: false };
-      return opened.copy.readOfflineWrites(tableId, operation.signal, { verifyServer });
+      // Signed out, the page's account may be the one whose session ran out. It sees the copy, as nobody does.
+      if (signedInAccount() !== (opened?.signedOut ? null : account))
+        throw new Error("Your server session changed. Try again.");
+      const none = { writes: [], serverOnline: false, otherEpoch: [], gone: [] };
+      if (!opened) {
+        // Not "nothing is saved": the changes may be there, and saying so would lose them.
+        if (!verifyKeys) throw new Error(LIST_CHANGES_CLOSED);
+        return none;
+      }
+      // The question is about the server alone, so it never waits for the disk.
+      if (verifyKeys)
+        return opened.source
+          ? {
+              ...none,
+              ...(await opened.copy.verifyOfflineWrites(verifyKeys, opened.source, signal)),
+            }
+          : none;
+      const copyToken = opened.signedOut ? windowAccount.copyToken() : null;
+      return {
+        ...none,
+        writes: await opened.copy.readOfflineWrites(tableId, signal),
+        ...(copyToken && opened.ownerKey ? { copyToken, copyOf: opened.ownerKey } : {}),
+      };
     },
-    saveOfflineCollectionWrites: async ({ datasetId, tableId, writes }, { event, operation }) => {
-      const remote = collectionsServer(operation.workspace);
-      const ownerKey = remote
-        ? datasetCopyOwnerKey({ serverUrl: remote.serverUrl, userId: remote.ownerUserId })
-        : cachedCredentials
-          ? datasetCopyOwnerKey(cachedCredentials)
-          : null;
+    letGoOfListChanges: ({ keys }) => letGoOf(keys),
+    saveOfflineCollectionWrites: async (
+      { datasetId, tableId, account, copyToken, change },
+      { event, operation },
+    ) => {
+      const { workspace, signal } = operation;
+      const owner = offlineWritesOwner(workspace);
+      const save = {
+        account,
+        copyToken,
+        removes: change.put.length === 0,
+        owner: owner && datasetCopyOwnerKey(owner),
+      };
+      // Before this counts a change, and again once the copy is open.
+      const assertTheirs = () => {
+        if (!windowAccount.takesSave(save, signedInAccount()))
+          throw new Error("These changes were made in another account.");
+      };
+      assertTheirs();
+      const arrival = listChangeArrived();
       const senderId = event.sender.id;
-      const scope = `${operation.workspace.workspaceId}\0${datasetId}\0${tableId}`;
-      let saveToken: number | null = null;
-      if (ownerKey !== null) {
+      // Counted before anything can wait, so an account switch never misses a change dohc has heard of.
+      if (owner) {
         if (!watchedOfflineWriteSenders.has(senderId)) {
           watchedOfflineWriteSenders.add(senderId);
           event.sender.once("destroyed", () => {
@@ -12678,41 +13026,26 @@ function registerIpcHandlers(): AgentDoors {
             unpersistedOfflineWrites.clearSender(senderId);
           });
         }
-        saveToken = unpersistedOfflineWrites.beginSave(
+        unpersistedOfflineWrites.note(
           senderId,
-          scope,
-          ownerKey,
-          writes.map((write) => write.key),
+          datasetCopyOwnerKey(owner),
+          change.put.map(({ key }) => key),
         );
       }
-      try {
-        const opened = await openCopyForOfflineWrites(
-          operation.workspace,
-          datasetId,
-          operation.signal,
-        );
-        operation.assertCurrent();
-        if (!opened) {
-          if (writes.length === 0) {
-            if (saveToken !== null) {
-              unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
-            }
-            return;
-          }
-          throw new Error("Could not save offline Collection changes on this device.");
-        }
-        await opened.copy.saveOfflineWrites(tableId, writes, operation.signal, {
-          allowSubsetOnly: opened.signedOut,
-        });
-        if (saveToken !== null) {
-          unpersistedOfflineWrites.saveSucceeded(senderId, scope, saveToken);
-        }
-      } catch (error) {
-        if (saveToken !== null) {
-          unpersistedOfflineWrites.saveFailed(senderId, scope, saveToken);
-        }
-        throw error;
-      }
+      const opened = await openCopyForOfflineWrites(workspace, datasetId, signal);
+      operation.assertCurrent();
+      if (!opened) throw new Error(LIST_CHANGES_CLOSED);
+      assertTheirs();
+      const saved = await opened.copy.saveOfflineWrites(tableId, change, {
+        removeOnly: opened.signedOut,
+        arrival,
+      });
+      const notKept = new Set(saved.notKept.map(({ key }) => key));
+      unpersistedOfflineWrites.settled(senderId, [
+        ...change.remove,
+        ...change.put.map(({ key }) => key).filter((key) => !notKept.has(key)),
+      ]);
+      return saved;
     },
   });
   const cliDataset = createDatasetHandler<
@@ -12828,6 +13161,12 @@ function registerIpcHandlers(): AgentDoors {
       },
     };
   };
+  const waits = (workspaceId: string, appRoot: string, asks: AppWaits | null) =>
+    noticeStore()
+      .setAppWaits(workspaceId, appRoot, asks)
+      // An open access card shows what the app asks for now.
+      .then((changed) => void (changed && asks && windowEmit.localAppsChanged({ workspaceId })))
+      .catch((error) => console.warn("[desktop] app waits notice:", error));
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -12838,6 +13177,7 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     ...ownerPublicationDependencies,
+    waits,
     islandUpdate,
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
@@ -12913,6 +13253,7 @@ function registerIpcHandlers(): AgentDoors {
             workspaceId: workspace.workspaceId,
             databasePath: `${folder}.approvals.sqlite`,
             lifetime: operation.signal,
+            onChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
             data: (dataSignal) => datasetDependencies.namedDataForWorkspace(current(), dataSignal),
             edits: async (datasetId, editSignal) => {
               const signal = AbortSignal.any([editSignal ?? operation.signal, operation.signal]);
@@ -12956,6 +13297,7 @@ function registerIpcHandlers(): AgentDoors {
       await warmCredentialCache();
       return sharedViewOf(workspace.workspaceId)?.writer === "other";
     },
+    waits,
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
@@ -13025,126 +13367,41 @@ function registerIpcHandlers(): AgentDoors {
     const capture = activity.engineCaptureFor(workspaceId, entry.rootPath);
     return !!capture && (await capture.listVersions()).activeVersionId === "main";
   };
-  const captureLiveBuild = async (input: {
-    operation: Pick<DesktopRendererWorkspaceOperation, "workspace" | "signal" | "assertCurrent">;
-    appRoot: string;
-    publicationId: string;
-    automatic?: boolean;
-    after: string | undefined;
-    baselineRemoteChanges: number | undefined;
-    previousInputs?: readonly string[] | undefined;
-    onSelected(paths: readonly string[]): void;
-  }): Promise<
-    | { kind: "needs-review"; latch?: boolean }
-    | { kind: "unchanged"; remoteChanges: number }
-    | {
-        kind: "built";
-        files: LocalAppPrepared["files"];
-        sourceRevision: string;
-        remoteChanges: number;
-      }
-  > => {
-    const { operation, appRoot, publicationId, after, baselineRemoteChanges, onSelected } = input;
+  const captureLive = (
+    operation: Pick<DesktopRendererWorkspaceOperation, "workspace" | "signal" | "assertCurrent">,
+    publicationId: string,
+    input: Parameters<typeof captureLiveBuild>[0],
+  ) => {
     const { workspace, signal } = operation;
-    const workspaceId = workspace.workspaceId;
-    const current = () => operation.assertCurrent();
-    const readPaths = [appRoot];
-    const readRemoteChanges = (since: number | undefined, paths: readonly string[]) =>
-      withEngineAdapter(workspace, (adapter) => adapter.remoteChangesForPaths(since, paths)).catch(
-        () => null,
-      );
-    const before = await readRemoteChanges(baselineRemoteChanges, [
-      appRoot,
-      ...(input.previousInputs ?? []),
-    ]);
-    current();
-    if (
-      !before ||
-      !liveBuildIntervalIsClean({
-        baselineRemoteChanges,
-        beforeCaptureRemoteChanges: before.applied,
-        afterCaptureRemoteChanges: before.applied,
-        unrelatedSince: before.unrelatedSince,
-      })
-    ) {
-      return { kind: "needs-review", latch: true };
-    }
-    const start = baselineRemoteChanges ?? before.applied;
-    const apps = (await localDatasetHostFor(workspace, signal)).apps;
-    const approved = apps.verificationPublication(publicationId).candidate;
-    const scrub = createDiagnosticScrubber(workspace.rootPath ?? []);
-    const capture = await (async () => {
-      const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
-      current();
-      return withEngineAdapter(workspace, (adapter) =>
-        prepareLocalAppPublication(
-          { workspaceId, appRoot, versionId: "main" },
-          {
-            adapter,
-            datasetAdapter: adapter,
-            signal,
-            assertCurrent: current,
-            compile: ownerPublicationDependencies.compile,
-            deferredWrites,
-            onSelected: (paths) => {
-              readPaths.push(...paths);
-              onSelected(paths);
-            },
-            resolveDatasetRevision: async ({ datasetId }) => {
-              const data = await datasetDependencies.dataForWorkspace(workspace, signal);
-              const found = await data.approvedArtifacts(datasetId);
-              if (!found.active) throw new Error("This Collection is unavailable on this device.");
-              return found.revision;
-            },
-          },
-        ),
-      );
-    })().then(
-      (prepared) => ({ prepared }),
-      (error: unknown) => ({ error }),
-    );
-    current();
-    const final = await readRemoteChanges(start, readPaths);
-    current();
-    const interval = {
-      baselineRemoteChanges,
-      beforeCaptureRemoteChanges: before.applied,
-      afterCaptureRemoteChanges: final?.applied ?? null,
-      unrelatedSince: final?.unrelatedSince,
-    };
-    // A remote edit can make an input invalid or remove it while we compile.
-    if (!liveBuildIntervalIsClean(interval)) return { kind: "needs-review", latch: true };
-    if ("error" in capture) {
-      const { error } = capture;
-      throw new Error(scrub(error instanceof Error ? error.message : String(error)));
-    }
-    const { prepared } = capture;
-    if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
-    const currentEntry = findWorkspace(workspaceId);
-    const decision = await decideLiveBuild({
-      approved,
-      prepared,
-      appRoot,
-      automatic: input.automatic === true,
-      after,
-      syncedOrPaused: currentEntry
-        ? Boolean(currentEntry.remote || currentEntry.pausedRemote)
-        : null,
-      ...interval,
-      history: () => apps.history(appRoot, "main"),
-      // Inputs may sit beside the app's folder, so every file the build read is checked.
-      soloAllowed: () => liveReloadAllowed(workspaceId, readPaths),
+    const { workspaceId } = workspace;
+    return captureLiveBuild(input, {
+      workspaceId,
+      workspaceRoot: workspace.rootPath,
+      signal,
+      assertCurrent: () => operation.assertCurrent(),
+      approvedApp: async () => {
+        const { apps } = await localDatasetHostFor(workspace, signal);
+        return {
+          candidate: apps.verificationPublication(publicationId).candidate,
+          history: () => apps.history(input.appRoot, "main"),
+        };
+      },
+      flushCapture: () => ownerPublicationDependencies.flushCapture(workspace),
+      withAdapter: (work) => withEngineAdapter(workspace, work),
+      compile: ownerPublicationDependencies.compile,
+      datasetRevision: async ({ datasetId }) => {
+        const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+        const found = await data.approvedArtifacts(datasetId);
+        if (!found.active) throw new Error("This Collection is unavailable on this device.");
+        return found.revision;
+      },
+      syncedOrPaused: () => {
+        const entry = findWorkspace(workspaceId);
+        return entry ? Boolean(entry.remote || entry.pausedRemote) : null;
+      },
+      soloAllowed: (paths) => liveReloadAllowed(workspaceId, paths),
       onMain: () => automaticSourceAllowed(workspaceId),
     });
-    if (decision.kind === "needs-review") return decision;
-    if (decision.kind === "unchanged") return { kind: "unchanged", remoteChanges: start };
-    current();
-    return {
-      kind: "built",
-      files: prepared.files,
-      sourceRevision: prepared.candidate.sourceRevision,
-      remoteChanges: start,
-    };
   };
   const appNetwork =
     process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged
@@ -13326,10 +13583,8 @@ function registerIpcHandlers(): AgentDoors {
         if (!currentEntry) throw new Error(LIVE_RELOAD_UNAVAILABLE);
         if (!currentEntry.remote && !currentEntry.pausedRemote) return { kind: "build" as const };
         const inputs = new Set<string>();
-        const result = await captureLiveBuild({
-          operation,
+        const result = await captureLive(operation, publicationId, {
           appRoot,
-          publicationId,
           after: undefined,
           baselineRemoteChanges: undefined,
           onSelected: (paths) => paths.forEach((path) => inputs.add(path)),
@@ -13379,10 +13634,8 @@ function registerIpcHandlers(): AgentDoors {
           | { files: LocalAppPrepared["files"]; sourceRevision: string; remoteChanges?: number }
           | undefined;
         if (build) {
-          const captured = await captureLiveBuild({
-            operation,
+          const captured = await captureLive(operation, publicationId, {
             appRoot,
-            publicationId,
             automatic,
             after,
             baselineRemoteChanges,
@@ -13580,6 +13833,8 @@ function registerIpcHandlers(): AgentDoors {
     sharedVerifyFrontend,
     resolveDatasetRevision,
     resolveDatasetArtifacts,
+    keptRules: (workspace, held, next, signal) =>
+      checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     callerKey: (caller) => localOwnerCliCaller(caller.key),
     inRoom: (caller) => caller.room === true,
     withWorkspaceOperation: inAdmittedOperation,
@@ -13607,59 +13862,54 @@ function registerIpcHandlers(): AgentDoors {
     if (!result) throw new Error("Prepare the app in this Room run before opening it.");
     return result;
   };
-  workspaceShareMoves = createWorkspaceShareMoves(
-    (target, move) =>
-      withPhysicalWorkspaceOperation(target.workspaceId, async (operation) => {
-        const { workspace } = operation;
-        if (
-          workspace.attachmentId !== target.attachmentId ||
-          workspace.rootPath !== target.rootPath
-        )
-          throw new Error("The workspace for this shared app move changed.");
-        const changed = await cliOwnerPublication.follow(
-          { key: `share-move:${workspace.workspaceId}`, operation },
-          workspace.workspaceId,
-          move,
-          {
-            assertCurrent: operation.assertCurrent,
-            sync: async () => {
-              const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
-              if (
-                deferredWrites.some((path) =>
-                  [move.from, ...(move.via ?? []), move.to].some((root) =>
-                    withinShareMove(path, root),
-                  ),
-                )
+  workspaceShareMoves = createWorkspaceShareMoves<DesktopWorkspaceOperation>(
+    withPhysicalWorkspaceOperation,
+    async (operation, move) => {
+      const { workspace } = operation;
+      const changed = await cliOwnerPublication.follow(
+        { key: `share-move:${workspace.workspaceId}`, operation },
+        workspace.workspaceId,
+        move,
+        {
+          assertCurrent: operation.assertCurrent,
+          sync: async () => {
+            const { deferredWrites } = await ownerPublicationDependencies.flushCapture(workspace);
+            if (
+              deferredWrites.some((path) =>
+                [move.from, ...(move.via ?? []), move.to].some((root) =>
+                  withinShareMove(path, root),
+                ),
               )
-                throw new Error("The moved files are waiting to be saved.");
-              operation.assertCurrent();
-              await activity.drainRecorded(workspace.workspaceId);
-            },
-            refresh: async (links, credentials, signal) => {
-              if (!links.length) return;
-              shareRosters.sharesChanged(workspace.workspaceId);
-              invalidateHistoryLabels(workspace.workspaceId);
-              windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
-              await refreshOwnerShareLabels({
-                workspaceId: workspace.workspaceId,
-                list: async () => ({
-                  granted: links.map((link) => ({ ...link, workspaceId: workspace.workspaceId })),
-                }),
-                labels: (selector) =>
-                  labelsForOwnerShare(workspace, credentials, selector, { refresh: true }),
-                update: (shareId, labels) =>
-                  relayShareJsonWithCredentials(
-                    credentials,
-                    `/sync/shares/${encodeURIComponent(shareId)}`,
-                    { method: "PUT", body: JSON.stringify(labels), signal },
-                  ),
-                changed: () => shareRosters.sharesChanged(workspace.workspaceId),
-              });
-            },
+            )
+              throw new Error("The moved files are waiting to be saved.");
+            operation.assertCurrent();
+            await activity.drainRecorded(workspace.workspaceId);
           },
-        );
-        if (changed) windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
-      }),
+          refresh: async (links, credentials, signal) => {
+            if (!links.length) return;
+            shareRosters.sharesChanged(workspace.workspaceId);
+            invalidateHistoryLabels(workspace.workspaceId);
+            windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+            await refreshOwnerShareLabels({
+              workspaceId: workspace.workspaceId,
+              list: async () => ({
+                granted: links.map((link) => ({ ...link, workspaceId: workspace.workspaceId })),
+              }),
+              labels: (selector) =>
+                labelsForOwnerShare(workspace, credentials, selector, { refresh: true }),
+              update: (shareId, labels) =>
+                relayShareJsonWithCredentials(
+                  credentials,
+                  `/sync/shares/${encodeURIComponent(shareId)}`,
+                  { method: "PUT", body: JSON.stringify(labels), signal },
+                ),
+              changed: () => shareRosters.sharesChanged(workspace.workspaceId),
+            });
+          },
+        },
+      );
+      if (changed) windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+    },
     async ({ workspaceId }, failure) => {
       if (failure) console.warn("[desktop] shared app move:", failure.error);
       await noticeStore()
@@ -13668,6 +13918,7 @@ function registerIpcHandlers(): AgentDoors {
           console.warn("[desktop] shared app move notice:", error);
         });
     },
+    (workspaceId) => activity.queueCloudPull(workspaceId),
   );
   const sendsToPhones = async () =>
     (await readCachedUserSettingsFile(stateDir())).settings.apps.sendToPhones;
@@ -14627,6 +14878,7 @@ function registerIpcHandlers(): AgentDoors {
     roomHome,
     roomPostDelivery: (workspaceId, messageId) => linkedRoomSync.delivery(workspaceId, messageId),
     roomDeliveryChanges: (workspaceId) => linkedRoomSync.deliveryChanges(workspaceId),
+    ownerOnlyThreads,
     currentCredentialGeneration: () => credentialCacheGeneration,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
@@ -14645,11 +14897,26 @@ function registerIpcHandlers(): AgentDoors {
       await createFolder(workspace.rootPath, folderPath);
     },
     rememberRunModel: runModels.remember,
-    liveThreadIdForWorkspace: (workspaceId) =>
+    liveRunForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {
         const run = workspaceActivity.agentRun(lease.state.activity);
-        return run && run.dispatch !== "self-test" ? (run.threadId ?? null) : null;
+        return run?.threadId &&
+          run.dispatch !== "self-test" &&
+          !recentAgentWork.hasEnded(workspaceId, run.agentRunId)
+          ? { runId: run.agentRunId, threadId: run.threadId }
+          : null;
       }) ?? null,
+    recentAgentWork: recentAgentWork.list,
+    forwardedThreadIds: (workspaceId) =>
+      agentThreads()
+        .lines(workspaceId)
+        .filter(({ state, uncheckedSinceMs }) => state === "working" && !uncheckedSinceMs)
+        .map(({ chatThreadId }) => chatThreadId),
+    waitingThreadIds: (workspaceId) =>
+      agentThreads()
+        .lines(workspaceId)
+        .filter(({ threadWaiting, uncheckedSinceMs }) => threadWaiting && !uncheckedSinceMs)
+        .map(({ chatThreadId }) => chatThreadId),
     subscribeChatWrites,
   });
 
@@ -14871,6 +15138,7 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, agentThreadOperations, {
     ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
+    readWaitingAgentQuestions: ({ workspaceId }) => threadWaits().read(workspaceId),
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {
       const agent = await agentWithThreadFor(workspaceId, agentId);
@@ -14886,6 +15154,7 @@ function registerIpcHandlers(): AgentDoors {
       );
       // The thread goes on, or someone answered first: the line is looked at again now.
       agentThreads().look(workspaceId);
+      threadWaits().answered(requestId, status);
       return { status };
     },
     readT3CodeConnection: t3CodeConnectionState,
@@ -14906,6 +15175,7 @@ function registerIpcHandlers(): AgentDoors {
       } finally {
         if (allowingT3Code === allowing) allowingT3Code = null;
       }
+      void threadWaits().look();
       return t3CodeConnectionState();
     },
     cancelAllowDohcInT3Code: () => {
@@ -15093,10 +15363,7 @@ function registerIpcHandlers(): AgentDoors {
       }),
       retryAutomationNotice: (input) =>
         retryFromFailureNotice({ notices: noticeStore(), retry: retryAutomationFromNotice }, input),
-      retryShareMove: async ({ workspaceId }) => {
-        const workspace = findWorkspace(workspaceId);
-        if (workspace) await resumeShareMoves(workspace);
-      },
+      retryShareMove: async (input) => workspaceShareMoves?.retry(input),
       takeWorkspacePathOpenFailures: (_input, { event }) => openPathFailures.take(event.sender),
       retryWorkspacePathOpen: (input, { event }) =>
         openPathFailures.retry(input.attemptId, event.sender),

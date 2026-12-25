@@ -887,9 +887,9 @@ export const OBJECT_PATH_UPSERT_SQL = `
 export const OBJECT_SEEN_SQL = `
   INSERT INTO sync_relay_object_paths (workspace_id, object_id, path, relay_seq)
   VALUES (?, ?, NULL, 0) ON CONFLICT DO NOTHING`;
-// Main holds one file at a path, or none, so whatever had its place there gives it up.
+// Main holds one file at a path, or none, so whatever else had its place there gives it up.
 export const OBJECT_PATH_LEFT_SQL =
-  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ?";
+  "UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ? AND path = ? AND object_id IS NOT ?";
 
 const OBJECT_PLACES_MIGRATION_ID = "object-places-from-main-v1";
 /**

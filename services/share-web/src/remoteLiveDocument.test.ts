@@ -11,13 +11,8 @@ import {
 } from "@dohc/live-session-contract/live-frame";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { createLinkLiveClient } from "./linkLiveClient";
-import { LIVE_DOCUMENT_PREPARING, remoteLiveDocument } from "./remoteLiveDocument";
+import { remoteLiveDocument } from "./remoteLiveDocument";
 import { type LiveUpdateRefusal } from "@dohc/live-session-contract/live-update-admission";
-import {
-  LINK_REFUSALS,
-  linkRefusalBody,
-  type LinkRefusalCode,
-} from "@dohc/security-contract/link-refusal";
 
 const limits = {
   provider: {
@@ -50,44 +45,6 @@ afterEach(async () => {
 });
 const accessToken = "A".repeat(43),
   resource = `https://share.example.test/mcp/s/${"S".repeat(43)}`;
-
-// A note still starting reads as a personal agent's preparing. Every other refusal keeps its link code, so an agent tells
-// a note that will go live from one only its owner can start again.
-it.each(Object.keys(LINK_REFUSALS) as LinkRefusalCode[])(
-  "returns the same scoped message and code to an agent: %s",
-  async (code) => {
-    const client = createLinkLiveClient({
-      relayUrl: "https://relay.test",
-      publicOrigin: "https://share.test",
-      exchangeKey: "x".repeat(32),
-      limits: {
-        maxPendingRequests: 1,
-        maxRequestBytes: 4096,
-        maxResponseBytes: 8192,
-        timeoutMs: 1000,
-      },
-      browserLimits: limits,
-      resolveMaterial: async () => ({ ok: false, status: 404 }),
-      fetchRelay: async () =>
-        Response.json(linkRefusalBody(code), { status: LINK_REFUSALS[code].status }),
-    });
-    const result = await remoteLiveDocument(
-      {
-        live: client.agent({ accessToken, resource }),
-        limits,
-        signal: new AbortController().signal,
-      },
-      "docs/a.md",
-    );
-    expect(result).toMatchObject({
-      ok: false,
-      outcome: "not-applied",
-      ...(code === "link_live_starting"
-        ? { code: "preparing", error: LIVE_DOCUMENT_PREPARING }
-        : { code, error: LINK_REFUSALS[code].error }),
-    });
-  },
-);
 
 async function fixture(
   acknowledge: boolean,

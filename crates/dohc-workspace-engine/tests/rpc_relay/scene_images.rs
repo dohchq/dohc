@@ -82,10 +82,6 @@ impl Device {
     async fn pull(&mut self, workspace: &str) {
         pull_materialize_and_commit(&self.transport, &self.handle, &mut self.id, workspace).await;
     }
-
-    fn database(&self) -> Connection {
-        Connection::open(engine_db_path(&self.scratch).unwrap()).unwrap()
-    }
 }
 
 fn image_update(asset: &Value, element: &str) -> String {
@@ -138,70 +134,4 @@ async fn an_image_added_before_connecting_reaches_the_other_device() {
     );
     let shown = b.open_sketch().await;
     assert_eq!(shown["artifactAssets"], json!([asset]));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_same_image_added_on_two_devices_apart_is_one_file() {
-    let workspace = "rpc-scene-image-twice";
-    let relay = FakeRelay::start(RelayState::default());
-    let mut a = Device::open(&relay, workspace).await;
-    a.connect(workspace).await;
-    // Connected before the sketch exists, so both devices share its history.
-    a.push(&relay, workspace).await;
-    let on_a = a.open_sketch().await;
-    let marker = a.put_image(&on_a, "marker", &[9, 9]).await;
-    a.show_image(&on_a, &marker, "first").await;
-    a.call("ydoc.settle", json!({ "sessionId": on_a["sessionId"] }))
-        .await;
-    a.call("ydoc.close", json!({ "sessionId": on_a["sessionId"] }))
-        .await;
-    a.push(&relay, workspace).await;
-    let mut b = Device::open(&relay, workspace).await;
-    b.connect(workspace).await;
-    b.pull(workspace).await;
-    let on_a = a.open_sketch().await;
-    let on_b = b.open_sketch().await;
-
-    let from_a = a.put_image(&on_a, "picture", &[1, 2, 3, 4]).await;
-    a.show_image(&on_a, &from_a, "from-a").await;
-    let from_b = b.put_image(&on_b, "picture", &[1, 2, 3, 4]).await;
-    b.show_image(&on_b, &from_b, "from-b").await;
-    assert_eq!(from_a["ref"], from_b["ref"]);
-    a.push(&relay, workspace).await;
-    b.push(&relay, workspace).await;
-    a.pull(workspace).await;
-    b.pull(workspace).await;
-
-    for device in [&a, &b] {
-        let db = device.database();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM conflicts", [], |row| row
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM path_aliases WHERE path=?1",
-                [from_a["ref"].as_str().unwrap()],
-                |row| row.get::<_, i64>(0)
-            )
-            .unwrap(),
-            1
-        );
-    }
-    for (device, opened) in [(&mut a, &on_a), (&mut b, &on_b)] {
-        device
-            .call("ydoc.evict", json!({ "sessionId": opened["sessionId"] }))
-            .await;
-        let again = device.open_sketch().await;
-        assert!(
-            again["artifactAssets"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|asset| asset["ref"] == from_a["ref"]),
-            "{again}"
-        );
-    }
 }

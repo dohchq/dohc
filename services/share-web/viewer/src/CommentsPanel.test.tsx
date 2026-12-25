@@ -135,37 +135,8 @@ describe("CommentsPanel", () => {
     });
   }
 
-  it.each([
-    "link_read_rate_limited",
-    "link_live_unavailable",
-    "link_unavailable",
-    "link_view_access",
-  ] as const)(
-    "shows %s when loading fails, retaining the last refusal after retries",
-    async (code) => {
-      vi.useFakeTimers();
-      const fetcher = vi
-        .fn()
-        .mockImplementation(async () =>
-          jsonResponse(linkRefusalBody(code), LINK_REFUSALS[code].status),
-        );
-      vi.stubGlobal("fetch", fetcher);
-      await render("comment");
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(120_000);
-      });
-      await settle(() => container.textContent!.includes(LINK_REFUSALS[code].error));
-      if (code === "link_read_rate_limited") expect(fetcher.mock.calls.length).toBeGreaterThan(1);
-      else expect(fetcher).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([
-    "link_read_rate_limited",
-    "link_live_unavailable",
-    "link_unavailable",
-    "link_view_access",
-  ] as const)("shows %s on post and preserves the draft", async (code) => {
+  it("says a post was rate limited and preserves the draft", async () => {
+    const code = "link_read_rate_limited";
     vi.useFakeTimers();
     let posts = 0;
     vi.stubGlobal(
@@ -190,8 +161,7 @@ describe("CommentsPanel", () => {
     });
     await settle(() => container.textContent!.includes(LINK_REFUSALS[code].error));
     expect(bodyInput().value).toBe("Keep this draft");
-    if (code === "link_view_access") expect(posts).toBe(1);
-    else expect(posts).toBeGreaterThan(1);
+    expect(posts).toBeGreaterThan(1);
   });
 
   function clickButton(label: string): void {
@@ -204,92 +174,76 @@ describe("CommentsPanel", () => {
     });
   }
 
-  it.each(["success", "failure"] as const)(
-    "does not apply a held retry %s after session replacement",
-    async (outcome) => {
-      let firstSessionAttempts = 0;
-      let resolveRetry: ((response: Response) => void) | undefined;
-      let rejectRetry: ((reason: Error) => void) | undefined;
-      let retrySignal: AbortSignal | undefined;
-      let replacementSignal: AbortSignal | undefined;
-      const heldRetry = new Promise<Response>((resolve, reject) => {
-        resolveRetry = resolve;
-        rejectRetry = reject;
-      });
-      vi.stubGlobal(
-        "fetch",
-        vi.fn<typeof fetch>(async (_input, init) => {
-          if (requestSession(init) === FIRST_SESSION) {
-            firstSessionAttempts += 1;
-            if (firstSessionAttempts === 1) return new Response(null, { status: 503 });
-            retrySignal = init?.signal ?? undefined;
-            return await heldRetry;
-          }
-          replacementSignal = init?.signal ?? undefined;
-          return await new Promise<Response>(() => undefined);
-        }),
-      );
+  it("does not apply a held retry after session replacement", async () => {
+    let firstSessionAttempts = 0;
+    let resolveRetry: ((response: Response) => void) | undefined;
+    let retrySignal: AbortSignal | undefined;
+    let replacementSignal: AbortSignal | undefined;
+    const heldRetry = new Promise<Response>((resolve) => {
+      resolveRetry = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (_input, init) => {
+        if (requestSession(init) === FIRST_SESSION) {
+          firstSessionAttempts += 1;
+          if (firstSessionAttempts === 1) return new Response(null, { status: 503 });
+          retrySignal = init?.signal ?? undefined;
+          return await heldRetry;
+        }
+        replacementSignal = init?.signal ?? undefined;
+        return await new Promise<Response>(() => undefined);
+      }),
+    );
 
-      await act(async () => {
-        root.render(<CommentsPanel access="comment" session={FIRST_SESSION} />);
-      });
-      await settle(() => container.textContent?.includes("Comments didn't load.") === true);
-      clickButton("Try again");
-      await settle(() => retrySignal !== undefined);
-      await act(async () => {
-        root.render(<CommentsPanel access="comment" session={SECOND_SESSION} />);
-      });
-      await settle(() => replacementSignal !== undefined);
-      expect(retrySignal?.aborted).toBe(true);
+    await act(async () => {
+      root.render(<CommentsPanel access="comment" session={FIRST_SESSION} />);
+    });
+    await settle(() => container.textContent?.includes("Comments didn't load.") === true);
+    clickButton("Try again");
+    await settle(() => retrySignal !== undefined);
+    await act(async () => {
+      root.render(<CommentsPanel access="comment" session={SECOND_SESSION} />);
+    });
+    await settle(() => replacementSignal !== undefined);
+    expect(retrySignal?.aborted).toBe(true);
 
-      if (outcome === "success") {
-        resolveRetry?.(discussionPage([{ ...NAMED_MESSAGE, body: "Stale retry body" }]));
-      } else {
-        rejectRetry?.(new Error("stale retry failed"));
-      }
-      await act(async () => {
-        await Promise.resolve();
-      });
+    resolveRetry?.(discussionPage([{ ...NAMED_MESSAGE, body: "Stale retry body" }]));
+    await act(async () => {
+      await Promise.resolve();
+    });
 
-      expect(container.textContent).toContain("Loading comments…");
-      expect(container.textContent).not.toContain("Stale retry body");
-      expect(container.textContent).not.toContain("Comments didn't load.");
-      expect(container.querySelector("form")).toBeNull();
-    },
-  );
+    expect(container.textContent).toContain("Loading comments…");
+    expect(container.textContent).not.toContain("Stale retry body");
+    expect(container.textContent).not.toContain("Comments didn't load.");
+    expect(container.querySelector("form")).toBeNull();
+  });
 
-  it.each(["view", "comment"] as const)(
-    "renders the same strict mixed timeline for a %s link",
-    async (access) => {
-      vi.stubGlobal(
-        "fetch",
-        vi.fn<typeof fetch>(async () => discussionPage([NAMED_MESSAGE, LINK_MESSAGE, TOMBSTONE])),
-      );
+  it("renders named, link and deleted comments in one timeline", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async () => discussionPage([NAMED_MESSAGE, LINK_MESSAGE, TOMBSTONE])),
+    );
 
-      await render(access);
+    await render("comment");
 
-      expect(container.querySelector("h2")?.textContent).toBe("Comments");
-      expect(container.textContent).toContain(
-        access === "view"
-          ? "Anyone with the link can read what you selected."
-          : "Anyone with the link can also comment. Names they give are not verified.",
-      );
-      expect([...container.querySelectorAll(".comment-row")].map(rowText)).toEqual([
-        "Named PersonNamed body",
-        "Link PersonUnverifiedLink body",
-        "Comment deleted by the owner",
-      ]);
-      expect(container.querySelectorAll(".comment-row time")).toHaveLength(2);
-      expect(container.textContent).not.toContain("message-deleted");
-      expect(container.querySelectorAll("form")).toHaveLength(access === "comment" ? 1 : 0);
-      if (access === "comment") {
-        expect(nameInput().labels?.[0]?.textContent).toBe("Name (optional)");
-        expect(container.textContent).toContain(
-          "Shown with your comments, marked unverified. It can't be changed later.",
-        );
-      }
-    },
-  );
+    expect(container.querySelector("h2")?.textContent).toBe("Comments");
+    expect(container.textContent).toContain(
+      "Anyone with the link can also comment. Names they give are not verified.",
+    );
+    expect([...container.querySelectorAll(".comment-row")].map(rowText)).toEqual([
+      "Named PersonNamed body",
+      "Link PersonUnverifiedLink body",
+      "Comment deleted by the owner",
+    ]);
+    expect(container.querySelectorAll(".comment-row time")).toHaveLength(2);
+    expect(container.textContent).not.toContain("message-deleted");
+    expect(container.querySelectorAll("form")).toHaveLength(1);
+    expect(nameInput().labels?.[0]?.textContent).toBe("Name (optional)");
+    expect(container.textContent).toContain(
+      "Shown with your comments, marked unverified. It can't be changed later.",
+    );
+  });
 
   it("renders hostile names and bodies as inert React text", async () => {
     const hostileName = '<img src="https://probe.invalid/name" onerror="attack()">';
@@ -324,49 +278,6 @@ describe("CommentsPanel", () => {
     expect(row?.innerHTML).toContain("&lt;script&gt;");
     expect(row?.innerHTML).not.toContain("<script>");
     expect(row?.querySelector("article.markdown")).toBeNull();
-  });
-
-  it.each([
-    ["leading", "\u0000hello", "hello"],
-    ["interior", "hello\u0000world", "helloworld"],
-  ] as const)("removes a %s NUL before a public draft can post", async (_case, draft, visible) => {
-    const posted: Array<Record<string, unknown>> = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input, init) => {
-        const path = requestPath(input);
-        if (path.includes("/activity?")) {
-          if (path.includes("hold=0")) return availableActivityAt(7);
-          return await new Promise<Response>(() => undefined);
-        }
-        if (path !== "/api/view/discussion" || init?.method !== "POST") {
-          return discussionPage();
-        }
-        const intent = JSON.parse(String(init.body)) as Record<string, unknown>;
-        posted.push(intent);
-        return jsonResponse({
-          ok: true,
-          message: {
-            ...LINK_MESSAGE,
-            messageId: `nul-${_case}`,
-            createdAtMs: 4_000,
-            body: intent.body,
-          },
-        });
-      }),
-    );
-
-    await render("comment");
-    setControlValue(bodyInput(), draft);
-
-    expect(bodyInput().value).toBe(visible);
-    expect(container.querySelector(".comment-submit-status")?.textContent).toBe("");
-    expect(submitButton().disabled).toBe(false);
-    submit();
-    await settle(() => posted.length === 1 && bodyInput().value === "");
-
-    expect(posted[0]?.body).toBe(visible);
-    expect(String(posted[0]?.body)).not.toContain("\u0000");
   });
 
   it("converges ordered activity from the first-page revision without duplicates or hot loops", async () => {

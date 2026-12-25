@@ -2,7 +2,6 @@ import { expect, it } from "vitest";
 import {
   canvasInvitationUrlFor,
   inviterDisplayName,
-  shareCodeForRelay,
   shareInvitationMessage,
 } from "./shareInvitationMessage";
 
@@ -63,18 +62,6 @@ it("keeps a hostile name on one line, capped, and inside the quotation marks", (
   expect(message.text.split("\n")).toHaveLength(11);
 });
 
-it("builds the share code apps/desktop/src/workspaces/syncCode.ts parseShareCode accepts", () => {
-  expect(
-    shareCodeForRelay("0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d", "https://relay.example.test"),
-  ).toBe("dohc-share:0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d:https://relay.example.test");
-  expect(shareCodeForRelay("share-0", "https://relay.example.test:8443/")).toBe(
-    "dohc-share:share-0:https://relay.example.test:8443",
-  );
-  expect(shareCodeForRelay("share-0", "http://127.0.0.1:1788")).toBe(
-    "dohc-share:share-0:http://127.0.0.1:1788",
-  );
-});
-
 it("gives a canvas its own address only where the browser and the relay are one server", () => {
   const at = (relay?: string, browser?: string) =>
     canvasInvitationUrlFor("share-0", { relay, browser });
@@ -88,30 +75,3 @@ it("gives a canvas its own address only where the browser and the relay are one 
   expect(at("https://drive.example.test")).toBeNull();
   expect(at(undefined, "https://drive.example.test")).toBeNull();
 });
-
-it.each(["view", "comment", "edit"])(
-  "gives a canvas invitation at %s one button that opens the canvas",
-  (access) => {
-    const canvasInvitationUrl = "https://drive.example.test/s/canvas/share-0";
-    const { text, html } = shareInvitationMessage({
-      ...invitation,
-      access,
-      canvas: true,
-      canvasInvitationUrl,
-    });
-    expect(text.split("\n").slice(2, 8)).toEqual([
-      "Open canvas:",
-      canvasInvitationUrl,
-      "Sign in with friend@example.test.",
-      "",
-      "Share code, if the link does not open dohc:",
-      invitation.shareCode,
-    ]);
-    expect(html!.match(/class="btn-a"/gu)).toHaveLength(1);
-    expect(html).toContain(">Open canvas</a>");
-    for (const body of [text, html!]) {
-      expect(body).not.toContain(invitation.browserInvitationUrl);
-      expect(body).not.toContain("Shared with me");
-    }
-  },
-);

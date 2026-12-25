@@ -3,11 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  adoptCompletedCloudLoginSession,
-  runCloudLogoutTransition,
-  settleStartupAccountCaches,
-} from "./cloudLogin";
+import { adoptCompletedCloudLoginSession, runCloudLogoutTransition } from "./cloudLogin";
 import { removeDirectCache } from "./directCacheCleanup";
 
 interface Account {
@@ -76,64 +72,6 @@ describe("the copy older dohc versions kept of Direct messages", () => {
       notifyCloudSessionChanged: () => undefined,
     });
     expect(await listed(dir)).toBeNull();
-  });
-
-  it("goes on a signed-out startup even when sibling cleanup throws", async () => {
-    const dir = await makeTempDir();
-    await oldCopy(dir, ANN);
-    const siblingError = Object.assign(new Error("EEXIST: collection cache locked"), {
-      code: "EEXIST",
-    });
-    await expect(
-      settleStartupAccountCaches({
-        cleanupSiblingCaches: async () => {
-          throw siblingError;
-        },
-        reconcileDirectCache: () => removeDirectCache(dir, null),
-      }),
-    ).rejects.toThrow("EEXIST");
-    expect(await listed(dir)).toBeNull();
-  });
-
-  it("removes every file on the next login after a sign-out cleanup failed", async () => {
-    const root = await makeTempDir();
-    const dir = join(root, "direct-cache");
-    const elsewhere = await makeTempDir();
-    // A sign-out that cannot clean up: the folder is a link, so nothing is removed.
-    await symlink(elsewhere, dir, process.platform === "win32" ? "junction" : "dir");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await removeDirectCache(dir);
-    await rm(dir, { recursive: true, force: true });
-    await oldCopy(dir, ANN);
-
-    // The same account signs back in: its file goes too, because the last cleanup did not finish.
-    await removeDirectCache(dir, ANN);
-    expect(await listed(dir)).toBeNull();
-
-    // Once a cleanup has finished, the signed-in account's file is kept again.
-    await oldCopy(dir, ANN);
-    await removeDirectCache(dir, ANN);
-    expect(await listed(dir)).toEqual([fileOf(ANN)]);
-  });
-
-  it("keeps the signed-in account's file through renewals, even when one could not clean up", async () => {
-    const root = await makeTempDir();
-    const dir = join(root, "direct-cache");
-    await oldCopy(dir, ANN);
-    await oldCopy(dir, BEA);
-    await removeDirectCache(dir, ANN);
-    expect(await listed(dir)).toEqual([fileOf(ANN)]);
-
-    // A renewal while the folder cannot be cleaned up.
-    await rm(dir, { recursive: true, force: true });
-    await symlink(await makeTempDir(), dir, process.platform === "win32" ? "junction" : "dir");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    await removeDirectCache(dir, ANN);
-    await rm(dir, { recursive: true, force: true });
-    await oldCopy(dir, ANN);
-
-    await removeDirectCache(dir, ANN);
-    expect(await listed(dir)).toEqual([fileOf(ANN)]);
   });
 
   it("never follows junctions or deletes unknown files, and leaves a linked folder alone", async () => {

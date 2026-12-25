@@ -124,6 +124,8 @@ export interface ChatsHost {
   fileObjectId(path: string): Promise<string | null>;
   filePath(objectId: string): Promise<string | null>;
   dispatch(threadId: string): Promise<DispatchFacts>;
+  // The threads on a shared file that nobody but the workspace's owner reads.
+  ownerOnlyThreads?(objectId: string): Promise<ReadonlySet<string> | null | undefined>;
   // General is created only when the workspace is writable.
   writable: boolean;
   // Awaited as soon as General is created, before any later read, so a read
@@ -161,11 +163,13 @@ type ShowStream = Extract<CliResultByVerb["show"], { stream: unknown }>;
 
 // What marking a shown thread read needs, from the whole thread rather than
 // the displayed branch: a person's place advances by the message count, an
-// agent's to the latest message. `latest` is null for an empty thread.
+// agent's to the latest message, with what arrived up to the last message to
+// arrive. Both are null for an empty thread.
 export interface ShownThreadRead {
   threadId: string;
   messageCount: number;
   latest: { createdAtMs: number; messageId: string } | null;
+  lastArrivedMessageId: string | null;
 }
 
 export type ShowResult = ShowStream | { thread: CliShowThreadResult; read: ShownThreadRead };
@@ -504,6 +508,12 @@ export async function threadCounts(
   };
 }
 
+// Whether nobody but the workspace's owner reads a file's thread.
+async function ownerOnlyMark(host: ChatsHost, { id, linkedFile }: ChatThread) {
+  const only = linkedFile && (await host.ownerOnlyThreads?.(linkedFile.objectId));
+  return only?.has(id) ? { ownerOnly: true as const } : {};
+}
+
 // The thread's counts come from all of its messages; the messages shown are
 // the branch under `rootMessage` when one is named.
 export async function buildThreadContent(
@@ -749,6 +759,7 @@ export async function listFileChats(
   try {
     const fileObjectId = await host.fileObjectId(validated.normalized);
     const comments = await readFileComments(host.store, host.workspaceId, fileObjectId);
+    const only = fileObjectId && comments.length && (await host.ownerOnlyThreads?.(fileObjectId));
     return {
       ok: true as const,
       path: validated.normalized,
@@ -757,6 +768,7 @@ export async function listFileChats(
         ...rawChatThread(thread),
         ...(thread.quote ? { quote: thread.quote } : {}),
         resolved: resolvedMarks.length > 0,
+        ...(only && only.has(thread.id) ? { ownerOnly: true as const } : {}),
       })),
     };
   } catch (error) {
@@ -858,7 +870,7 @@ export async function readChat(
     }
     return {
       ok: true as const,
-      thread: rawChatThread(thread),
+      thread: { ...rawChatThread(thread), ...(await ownerOnlyMark(host, thread)) },
       dispatch: await host.dispatch(thread.id),
       messages: messages.map((message) =>
         rawChatMessage(
@@ -904,8 +916,10 @@ export async function showChat(host: ChatsHost, args: Args<"show">): Promise<Sho
   const threadId = target.thread.thread.id;
   const messages =
     target.messages ?? (await host.store.listMessages({ workspaceId: host.workspaceId, threadId }));
+  const content = await buildThreadContent(host, target.thread, messages, target.rootMessage);
   const thread = {
-    ...(await buildThreadContent(host, target.thread, messages, target.rootMessage)),
+    ...content,
+    thread: { ...content.thread, ...(await ownerOnlyMark(host, target.thread.thread)) },
     dispatch: await host.dispatch(threadId),
   };
   const latest =
@@ -923,6 +937,8 @@ export async function showChat(host: ChatsHost, args: Args<"show">): Promise<Sho
       threadId,
       messageCount: messages.length,
       latest: latest && { createdAtMs: latest.createdAtMs, messageId: latest.id },
+      // The store lists a thread in the order its messages arrived.
+      lastArrivedMessageId: messages.at(-1)?.id ?? null,
     },
   };
 }

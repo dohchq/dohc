@@ -29,8 +29,9 @@ use dohc_engine_storage::{
     Preimage, StorageError, TxnOutcome, hex_sha256,
 };
 use dohc_engine_sync::{
-    ApplyDisposition, ApplyOutcome, ConflictApplyResult, ReplicationEnvelope,
+    ApplyDisposition, ApplyOutcome, ConflictApplyResult, ReplicationEnvelope, answer_review_in_tx,
     apply_conflict_envelope, read_replayed_refusal, retain_refusal_for_direct_retry,
+    review_conflict_in,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -736,7 +737,7 @@ impl ActorHandle {
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
             }
-            let conflicts = VersionedTextStore::new(store).list_text_conflicts_page(
+            let mut conflicts = VersionedTextStore::new(store).list_text_conflicts_page(
                 &workspace_id,
                 status.as_deref(),
                 after_conflict_id.as_deref(),
@@ -746,11 +747,19 @@ impl ActorHandle {
                 .map(|conflict| conflict.conflict_id.as_str())
                 .collect();
             let mut waiting = dohc_engine_sync::waiting_versions(store, &workspace_id, &ids)?;
+            let reviews = store.read_with(|conn| {
+                conflicts
+                    .iter_mut()
+                    .map(|conflict| review_conflict_in(conn, conflict))
+                    .collect::<Result<Vec<_>, dohc_engine_sync::SyncError>>()
+            })?;
             Ok(conflicts
                 .into_iter()
-                .map(|conflict| ListedTextConflict {
+                .zip(reviews)
+                .map(|(conflict, review_id)| ListedTextConflict {
                     waiting_version: waiting.remove(&conflict.conflict_id),
                     conflict,
+                    review_id,
                 })
                 .collect())
         })
@@ -775,8 +784,15 @@ impl ActorHandle {
         token: CancellationToken,
     ) -> Result<ResolveTextConflictResult, RuntimeError> {
         self.run(move |store, cache| {
-            let outcome =
-                conflict_resolve_on_store(store, &input, None, &leases, faults.as_ref(), &token);
+            let outcome = conflict_resolve_on_store(
+                store,
+                &input,
+                None,
+                None,
+                &leases,
+                faults.as_ref(),
+                &token,
+            );
             cache.clear();
             outcome
         })
@@ -785,10 +801,13 @@ impl ActorHandle {
 
     /// Resolve and index a text conflict with the workspace root owned by the
     /// calling session, then place the result in that root. The flag is false
-    /// when a file the resolution queued could not be placed.
+    /// when a file the resolution queued could not be placed. `review_id` names
+    /// what the answer was given to.
+    #[expect(clippy::too_many_arguments)]
     pub async fn conflict_resolve_indexed(
         &self,
         input: ResolveTextConflict,
+        review_id: Option<String>,
         leases: LeaseRegistry,
         root_dir: PathBuf,
         self_writes: Arc<dyn SelfWriteRecorder>,
@@ -804,6 +823,7 @@ impl ActorHandle {
             let outcome = conflict_resolve_on_store(
                 store,
                 &input,
+                review_id.as_deref(),
                 Some(&root_dir),
                 &leases,
                 faults.as_ref(),
@@ -3968,6 +3988,7 @@ fn conflict_open_on_store(
 fn conflict_resolve_on_store(
     store: &mut EngineStore,
     input: &ResolveTextConflict,
+    review_id: Option<&str>,
     root_dir: Option<&std::path::Path>,
     leases: &LeaseRegistry,
     faults: &dyn FaultInjector,
@@ -3977,14 +3998,25 @@ fn conflict_resolve_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let mut automation_claims = Vec::new();
+    let still_shows = |tx: &rusqlite::Transaction<'_>, conflict: &mut TextConflict, id: &str| {
+        answer_review_in_tx(tx, conflict, id, input.now_ms)
+            .map_err(map_fold_error)?
+            .then_some(())
+            .ok_or(DomainError::ConflictStaleTarget)
+    };
     let mut result = VersionedTextStore::new(store)
-        .resolve_text_conflict_with(
+        .resolve_reviewed_text_conflict_with(
             input,
+            review_id.map(|id| (id, &still_shows as &dohc_engine_domain::ReviewedAnswer<'_>)),
             faults,
             |tx, conflict, _live| {
-                let prepared =
-                    dohc_engine_sync::prepare_local_conflict_resolve_v1_in_tx(tx, input, conflict)
-                        .map_err(map_fold_error)?;
+                let prepared = dohc_engine_sync::prepare_local_conflict_resolve_v1_in_tx(
+                    tx,
+                    input,
+                    conflict,
+                    review_id.is_some(),
+                )
+                .map_err(map_fold_error)?;
                 prepared
                     .ensure_no_live_ydoc_session(leases)
                     .map_err(map_fold_error)?;
@@ -4107,6 +4139,9 @@ fn map_fold_error(error: dohc_engine_sync::SyncError) -> dohc_engine_domain::Dom
         dohc_engine_sync::SyncError::Storage(storage) => {
             dohc_engine_domain::DomainError::Storage(storage)
         }
+        dohc_engine_sync::SyncError::RetryableState {
+            reason: "ydoc-lineage-path-changed" | "ydoc-resulting-head-pending",
+        } => dohc_engine_domain::DomainError::ConflictStaleTarget,
         dohc_engine_sync::SyncError::RetryableState { reason } => {
             dohc_engine_domain::DomainError::InvalidInput { reason }
         }

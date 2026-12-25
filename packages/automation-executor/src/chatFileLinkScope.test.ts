@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatFileFolder, ownedChatFileLinkScope, refuseChatFileLinks } from "./chatFileLinkScope";
+import { ownedChatFileLinkScope, refuseChatFileLinks } from "./chatFileLinkScope";
 import type { RosterListing } from "./rosterListing";
 
 const group = { kind: "channel" };
@@ -47,15 +47,5 @@ describe("ownedChatFileLinkScope", () => {
     expect(() => refuseChatFileLinks({ kind: "none" }, ["@[a.png]"])).toThrow(
       "Files can't be linked in a direct message.",
     );
-  });
-});
-
-describe("chatFileFolder", () => {
-  it("adds files to the chat's folder, or the workspace's root, only where its rule covers it", () => {
-    expect(chatFileFolder({ kind: "any" }, "trip")).toBe("trip");
-    expect(chatFileFolder({ kind: "any" }, null)).toBe("");
-    expect(chatFileFolder({ kind: "none" }, "trip")).toBeNull();
-    expect(chatFileFolder({ kind: "shared", shares: [["trip"]] }, "trip")).toBe("trip");
-    expect(chatFileFolder({ kind: "shared", shares: [["trip"], []] }, "trip")).toBeNull();
   });
 });

@@ -9,7 +9,11 @@ import { atomicWriteFile } from "../atomicReplaceFile";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
-import { localStateDir, type LocalStateWorkspace } from "./workspaceLocalState";
+import {
+  localStateDir,
+  readOwnedLocalState,
+  type LocalStateWorkspace,
+} from "./workspaceLocalState";
 import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 
 const Path = z.string().refine(isShareablePath);
@@ -74,35 +78,76 @@ async function movedFiles(root: string, path: string, to = path) {
   return files;
 }
 
-const queuePath = async (workspace: LocalStateWorkspace) =>
-  join(await localStateDir(workspace), "share-moves.json");
-async function readQueue(path: string): Promise<ShareMove[]> {
-  const entry = await lstat(path).catch(absentAsNull);
-  if (entry && !entry.isFile()) throw new Error(sharingWords.appLinkMoveRecordError);
-  const body = entry ? await readFile(path, "utf8") : null;
-  return body === null ? [] : Queue.parse(JSON.parse(body));
-}
+const QUEUE = "share-moves.json";
+/** Reading doesn't wait for the engine to open the home. Only writing needs that. */
+const readQueue = (workspace: LocalStateWorkspace): Promise<ShareMove[]> =>
+  readOwnedLocalState(workspace.rootPath, async (dir) => {
+    const path = dir && join(dir, QUEUE);
+    const entry = path && (await lstat(path).catch(absentAsNull));
+    if (!entry) return [];
+    if (!entry.isFile()) throw new Error(sharingWords.appLinkMoveRecordError);
+    return Queue.parse(JSON.parse(await readFile(path, "utf8")));
+  });
+const writeQueue = async (workspace: LocalStateWorkspace, queue: ShareMove[]) =>
+  atomicWriteFile(join(await localStateDir(workspace), QUEUE), JSON.stringify(queue));
 
-export function createWorkspaceShareMoves(
-  follow: (workspace: LocalStateWorkspace, move: ShareMove) => Promise<void>,
+/** When a failure tells the person: only if the same move failed before, or in any case. */
+type Tell = "never" | "again" | "now";
+
+/**
+ * Follows recorded moves. One that can't be followed stays recorded and waits for the home's next good sync, whatever
+ * failed. If the same one fails again then, `report` tells the person.
+ */
+export function createWorkspaceShareMoves<Operation extends { workspace: LocalStateWorkspace }>(
+  /** Runs work in the open home. */
+  withHome: <Result>(
+    workspaceId: string,
+    work: (operation: Operation) => Result | Promise<Result>,
+  ) => Promise<Result>,
+  follow: (operation: Operation, move: ShareMove) => Promise<void>,
   report: (
     workspace: LocalStateWorkspace,
     failure: { error: unknown } | null,
   ) => void | Promise<void>,
+  /** Asks the home's sync to pull soon. */
+  pull: (workspaceId: string) => void,
 ) {
   const running = new Map<string, Promise<void>>();
-  const resume = (workspace: LocalStateWorkspace): Promise<void> => {
-    const root = workspace.rootPath;
+  /** Homes to try after their next sync, with the move that failed while the home was open: 0 is the record itself. */
+  const waiting = new Map<string, number | null>();
+  /** The last move followed in a home whose record still holds it. */
+  const followed = new Map<string, number>();
+  /** Runs work while the home is still the one that opened as `opened`. */
+  const inHome = (opened: LocalStateWorkspace, work: (operation: Operation) => unknown) =>
+    withHome(opened.workspaceId, (operation) => {
+      if (operation.workspace.attachmentId !== opened.attachmentId)
+        throw new Error("This workspace was closed. Open it again.");
+      return work(operation);
+    });
+  const run = (workspace: LocalStateWorkspace, tell: Tell): Promise<void> => {
+    const { rootPath: root, workspaceId } = workspace;
     const active = running.get(root);
     if (active) return active;
     const locked = <T>(work: () => Promise<T>) =>
       withExclusiveWorkspaceOperation(root, work, { markOnSuccess: false });
+    let trying = 0;
     const pending = (async () => {
       for (;;) {
         const next = await locked(async () => {
-          const queue = await readQueue(await queuePath(workspace));
+          const recorded = await readQueue(workspace);
+          const done = followed.get(workspaceId) ?? 0;
+          const queue = recorded.filter((move) => move.sequence > done);
+          // A home that refuses the write keeps the move recorded. It isn't sent again.
+          const kept =
+            queue.length < recorded.length &&
+            !(await writeQueue(workspace, queue).then(
+              () => followed.delete(workspaceId),
+              () => false,
+            ));
           let [move] = queue;
           if (!move) {
+            if (kept) waiting.set(workspaceId, null);
+            else waiting.delete(workspaceId);
             await report(workspace, null);
             running.delete(root);
             return null;
@@ -119,21 +164,28 @@ export function createWorkspaceShareMoves(
             JSON.stringify(await movedFiles(root, move.to)) === JSON.stringify(move.files);
           return {
             move: { ...move, from, sequence, ...(via.length ? { via } : {}) },
-            count: matches ? via.length + 1 : 1,
+            last: matches ? move.sequence : sequence,
             matches,
           };
         });
         if (!next) return;
-        if (next.matches) await follow(workspace, next.move);
-        await locked(async () => {
-          const path = await queuePath(workspace);
-          const queue = await readQueue(path);
-          await atomicWriteFile(path, JSON.stringify(queue.slice(next.count)));
-        });
+        trying = next.move.sequence;
+        if (next.matches) await inHome(workspace, (operation) => follow(operation, next.move));
+        followed.set(workspaceId, next.last);
       }
     })()
       .catch(async (error: unknown) => {
-        await report(workspace, { error });
+        const before = waiting.get(workspaceId);
+        // A try in a home that closed meanwhile says nothing about the move.
+        if (!(await inHome(workspace, () => true).catch(() => false)))
+          waiting.set(workspaceId, before ?? null);
+        else if (tell === "now" || (tell === "again" && before === trying)) {
+          waiting.delete(workspaceId);
+          await report(workspace, { error });
+        } else {
+          waiting.set(workspaceId, trying);
+          pull(workspaceId);
+        }
         throw error;
       })
       .finally(() => {
@@ -142,18 +194,26 @@ export function createWorkspaceShareMoves(
     running.set(root, pending);
     return pending;
   };
+  const start = async (workspaceId: string, tell: Tell) =>
+    run(await withHome(workspaceId, ({ workspace }) => workspace), tell);
+  const resume = (workspaceId: string) => start(workspaceId, "never").catch(() => undefined);
+  /** After a good sync of the home. `recovered`: the one before it failed. */
+  const synced = async (workspaceId: string, recovered: boolean) =>
+    recovered || waiting.has(workspaceId)
+      ? start(workspaceId, "again").catch(() => undefined)
+      : undefined;
+  /** For a person, so it rejects with what failed. */
+  const retry = ({ workspaceId }: { workspaceId: string }) => start(workspaceId, "now");
   const record: RecordShareMove = async (workspace, from, to) => {
     if (!isShareablePath(from) || !isShareablePath(to)) return;
     const files = await movedFiles(workspace.rootPath, from, to);
     if (files === null) throw new Error(sharingWords.appLinkMoveTooLarge(MAX_MOVED_FILES));
     if (!files.length) return;
-    const path = await queuePath(workspace);
-    const queue = await readQueue(path);
+    const queue = await readQueue(workspace);
     queue.push({ sequence: (queue.at(-1)?.sequence ?? 0) + 1, from, to, files });
-    await atomicWriteFile(path, JSON.stringify(queue));
-    return () => resume(workspace).catch(() => undefined);
+    await writeQueue(workspace, queue);
+    return () => resume(workspace.workspaceId);
   };
-  const pending = async (workspace: LocalStateWorkspace) =>
-    (await readQueue(await queuePath(workspace))).length > 0;
-  return { record, resume, pending };
+  const pending = async (workspace: LocalStateWorkspace) => (await readQueue(workspace)).length > 0;
+  return { record, resume, synced, retry, pending };
 }

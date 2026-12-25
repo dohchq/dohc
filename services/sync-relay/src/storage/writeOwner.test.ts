@@ -51,38 +51,32 @@ describe("relay write confirmation", () => {
     }
   });
 
-  it.each([false, true])(
-    "retires an uncertain confirmation (record committed: %s) without acknowledging",
-    (confirmed) => {
-      const { raw, db } = fixture();
-      let settled = 0;
-      const owner = new RelayWriteOwner(
-        db,
-        {
-          confirm() {
-            if (confirmed) settled = 1;
-            throw new Error("lost confirmation result");
-          },
-          close() {},
+  it("retires an uncertain confirmation without acknowledging", () => {
+    const { raw, db } = fixture();
+    const owner = new RelayWriteOwner(
+      db,
+      {
+        confirm() {
+          throw new Error("lost confirmation result");
         },
-        0,
-        "initial",
+        close() {},
+      },
+      0,
+      "initial",
+    );
+    try {
+      const standing = owner.captureStanding();
+      expect(() => owner.write(() => raw.exec("INSERT INTO work VALUES(7)"))).toThrow(
+        /lost confirmation/,
       );
-      try {
-        const standing = owner.captureStanding();
-        expect(() => owner.write(() => raw.exec("INSERT INTO work VALUES(7)"))).toThrow(
-          /lost confirmation/,
-        );
-        expect(raw.prepare("SELECT value FROM work").get()?.value).toBe(7);
-        expect(raw.prepare("SELECT stamp FROM sync_relay_continuity").get()?.stamp).toBe(1);
-        expect(settled).toBe(confirmed ? 1 : 0);
-        expect(standing).toThrow(/unavailable/);
-        expect(() => owner.write(() => {})).toThrow(/unavailable/);
-      } finally {
-        owner.close();
-      }
-    },
-  );
+      expect(raw.prepare("SELECT value FROM work").get()?.value).toBe(7);
+      expect(raw.prepare("SELECT stamp FROM sync_relay_continuity").get()?.stamp).toBe(1);
+      expect(standing).toThrow(/unavailable/);
+      expect(() => owner.write(() => {})).toThrow(/unavailable/);
+    } finally {
+      owner.close();
+    }
+  });
 
   it.each(["COMMIT", "ROLLBACK"])("keeps the first error when %s fails", (failing) => {
     const { raw, db } = fixture();

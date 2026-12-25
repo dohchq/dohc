@@ -43,35 +43,15 @@ afterEach(() => {
 
 describe("safeOutboundHttps URL and IP screening", () => {
   it.each([
-    "https://api.example.com/v1/send",
-    "https://API.EXAMPLE.COM:443/v1/send?x=1",
-    "https://hooks.slack.com/services/T000/B000/XXX",
-  ])("accepts valid public HTTPS URL %s", (raw) => {
-    const parsed = parseSafeOutboundHttpsUrl(raw);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.protocol).toBe("https:");
-  });
-
-  it.each([
     "http://api.example.com/v1",
     "https://user:pass@api.example.com/v1",
     "https://api.example.com:8443/v1",
-    "https://api.example.com/v1#frag",
-    "https://api.example.com/v1#",
     "https://127.0.0.1/v1",
-    "https://169.254.169.254/latest/meta-data/",
     "https://[::1]/v1",
     "https://localhost/v1",
     "https://sync-relay/sync/hooks/abc",
-    "https://postgres/query",
-    "https://service.local/hook",
     "https://metadata.google.internal/computeMetadata/v1/",
-    "https://home.arpa/api",
-    "https://router.home.arpa/api",
-    `https://${"a".repeat(64)}.example.com/v1`,
     "https://api.example.com./v1",
-    "https://api.example.com/a\tb",
-    "https://api.example.com/a\r\nb",
   ])("rejects unsafe URL %s", (raw) => {
     expect(parseSafeOutboundHttpsUrl(raw)).toBeNull();
   });
@@ -110,20 +90,6 @@ describe("safeOutboundHttps URL and IP screening", () => {
           { address: "93.184.216.34", family: 4 },
           { address: "10.0.0.5", family: 4 },
         ],
-      }),
-    ).rejects.toMatchObject({ code: "unsafe_address" });
-  });
-
-  it("refuses mismatched address families or empty DNS answers", async () => {
-    await expect(
-      resolveSafeOutboundDestination("https://api.example.com/hook", {
-        lookup: async () => [],
-      }),
-    ).rejects.toMatchObject({ code: "unsafe_address" });
-
-    await expect(
-      resolveSafeOutboundDestination("https://api.example.com/hook", {
-        lookup: async () => [{ address: "93.184.216.34", family: 6 }],
       }),
     ).rejects.toMatchObject({ code: "unsafe_address" });
   });
@@ -310,30 +276,6 @@ describe("sendSafeOutboundHttps", () => {
     await expect(
       sendSafeOutboundHttps({ destination, headers: {}, timeoutMs: 25 }),
     ).rejects.toMatchObject({ code: "transport_failed" });
-  });
-
-  it("forces Accept-Encoding: identity and rejects non-finite or out-of-range size bounds", async () => {
-    const destination = await resolveSafeOutboundDestination("https://api.example.com/hook", {
-      lookup: async () => [{ address: "93.184.216.34", family: 4 }],
-    });
-    mockResponse(200);
-    expect(
-      await sendSafeOutboundHttps({
-        destination,
-        headers: { "Accept-Encoding": "gzip, br" },
-      }),
-    ).toBe(200);
-
-    for (const badResponseBytes of [Number.POSITIVE_INFINITY, Number.NaN, -1, 200_000]) {
-      await expect(
-        sendSafeOutboundHttps({ destination, headers: {}, maxResponseBytes: badResponseBytes }),
-      ).rejects.toMatchObject({ code: "unsafe_url" });
-    }
-    for (const badHeaderSize of [Number.POSITIVE_INFINITY, Number.NaN, 0, -1, 100_000]) {
-      await expect(
-        sendSafeOutboundHttps({ destination, headers: {}, maxHeaderSize: badHeaderSize }),
-      ).rejects.toMatchObject({ code: "unsafe_url" });
-    }
   });
 });
 

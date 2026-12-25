@@ -202,7 +202,7 @@ export function displayAppDatasetCapability(
     }),
   };
   // The words count toward the capability's size bounds. Past them, each operation keeps its kind and label without field names.
-  // Past that too, Review app shows "Records" instead of failing to list or prepare.
+  // Past that too, Review app shows each action's name instead of failing to list or prepare.
   try {
     return parseAppDatasetCapability(shown);
   } catch {}

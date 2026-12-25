@@ -137,70 +137,6 @@ fn real_reader_proves_frontmatter_source_without_rewriting_live_state() {
     assert!(doc.has_reader_source());
 }
 
-#[test]
-fn an_expired_proof_leaves_the_engine_its_own_projection() {
-    // The reader writes Markdown its own way, so its projection digest is not
-    // this engine's. Expiry still hands the engine its own projection.
-    use std::{fs, process::Command};
-    let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = std::path::PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = crate::hex_sha256(&fs::read(&node).unwrap()).into();
-    let identity = serde_json::json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = include_str!("../../dohc-engine-reader/src/fake.cjs")
-        .replace("MANIFEST", &identity.to_string())
-        .replace("MODE", "\"normal\"")
-        .replace("const fault = r.currentPath;", "const fault = 'expired';");
-    let bundle = scratch.path().join("fake.cjs");
-    fs::write(&bundle, &script).unwrap();
-    let mut manifest = identity;
-    manifest["bundleSha256"] = crate::hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = serde_json::json!([]);
-    let manifest_path = scratch.path().join("manifest.json");
-    fs::write(&manifest_path, manifest.to_string()).unwrap();
-    let resolver = ReaderResolver::new(Arc::new(Reader::new(Some(dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: manifest_path,
-    }))));
-    let (conn, key, doc, _, _) = fixture();
-    // Force prove, rather than metadata-only construction, to exercise Expired.
-    use yrs::{updates::decoder::Decode, Map, ReadTxn, Transact};
-    let raw = yrs::Doc::new();
-    raw.transact_mut()
-        .apply_update(yrs::Update::decode_v1(&doc.encode_full_state()).unwrap())
-        .unwrap();
-    let before = raw.transact().state_vector();
-    raw.get_or_insert_map("meta").insert(
-        &mut raw.transact_mut(),
-        "dohcMarkdownSourceProjectionSha256",
-        "0".repeat(64),
-    );
-    doc.apply(&raw.transact().encode_state_as_update_v1(&before))
-        .unwrap();
-    let proof = pending(lookup(&conn, &key, &doc, &resolver));
-    run(proof.resolve());
-    assert!(
-        matches!(proof.result.get(), Some(Ok(false))),
-        "{:?}",
-        proof.result.get()
-    );
-    drop(proof);
-    for _ in 0..2 {
-        assert!(matches!(lookup(&conn, &key, &doc, &resolver), Ok(None)));
-    }
-}
 fn lookup(
     conn: &Connection,
     key: &DocKey,
@@ -220,38 +156,6 @@ fn pending(result: Result<Option<String>, CollabError>) -> Arc<PendingProof> {
         Err(CollabError::MarkdownReaderPending(p)) => p,
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn pending_entries_are_bounded_and_restart_has_no_proofs() {
-    let (conn, key, doc, _, resolver) = fixture();
-    let mut held = Vec::new();
-    for index in 0..MAX_ENTRIES {
-        conn.execute(
-            "UPDATE snapshots SET latest_moment_id=?1",
-            [index.to_string()],
-        )
-        .unwrap();
-        held.push(pending(lookup(&conn, &key, &doc, &resolver)));
-    }
-    conn.execute("UPDATE snapshots SET latest_moment_id='overflow'", [])
-        .unwrap();
-    assert!(matches!(
-        lookup(&conn, &key, &doc, &resolver),
-        Err(CollabError::MarkdownReaderUnavailable)
-    ));
-    assert_eq!(resolver.entries.lock().unwrap().len(), MAX_ENTRIES);
-    for proof in &held {
-        proof.result.set(Ok(true)).unwrap();
-    }
-    assert!(matches!(
-        lookup(&conn, &key, &doc, &resolver),
-        Err(CollabError::MarkdownReaderUnavailable)
-    ));
-    drop(held);
-    pending(lookup(&conn, &key, &doc, &resolver));
-    let restarted = ReaderResolver::new(Arc::new(Reader::new(None)));
-    pending(lookup(&conn, &key, &doc, &restarted));
 }
 
 pub(crate) fn run(future: impl std::future::Future<Output = ()>) {

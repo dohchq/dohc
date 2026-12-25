@@ -81,6 +81,7 @@ import {
 } from "../ui/Menu";
 import { isComposingKey, isOptionReturn, isSendKey } from "../ui/keys";
 import { dragCarriesFiles } from "../editor/imagePaste";
+import { refuse } from "../reducedMotion";
 import { useToastsAbove } from "./toastClearance";
 import type { TextDraft } from "./textDraft";
 import { ComposerFiles } from "./ComposerFiles";
@@ -100,6 +101,8 @@ export interface MentionComposerHandle {
 export type AddMessageFiles = ((
   link: (paths: readonly string[]) => number,
   files?: readonly File[],
+  // Hears that dohc turned a file down, now or when the person tries again.
+  onRefused?: () => void,
 ) => Promise<void>) & {
   // The workspace folder copies go into, "" for the top one. With it the box
   // shows Attach files and says where a copy goes before it copies anything.
@@ -880,7 +883,9 @@ export function MentionComposer(props: {
       if (request === addRequest.current) setAdding((count) => count - 1);
     };
     setAdding((count) => count + 1);
-    void add(linkFiles(request), files).then(done, done);
+    void add(linkFiles(request), files, () => {
+      if (request === addRequest.current) refuse(formRef.current);
+    }).then(done, done);
   };
 
   const acceptFileDrag = (event: DragEvent<HTMLFormElement>) => {

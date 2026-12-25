@@ -14,7 +14,7 @@ export const openCodeTool = {
   command: "opencode",
   authArgs: ["auth", "list", "--pure"],
   permissions:
-    "Edits workspace files and uses dohc's tools without asking. Commands follow the Commands setting. Other actions are refused.",
+    "Edits files in the workspace and its private copies, and uses dohc's tools without asking. Commands follow the Commands setting. Other actions are refused.",
   auth(output) {
     const text = `${output.stdout}\n${output.stderr}`.replace(/\x1b\[[0-9;]*m/gu, "");
     // Stored provider credentials do not prove that a provider will accept them.

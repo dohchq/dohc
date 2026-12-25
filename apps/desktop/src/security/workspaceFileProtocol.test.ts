@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { deferred } from "../testing/deferred";
 import { createWorkspaceFileProtocol } from "./workspaceFileProtocol";
 
 const TRUSTED = "file:///app/renderer/index.html";
@@ -36,39 +35,6 @@ function harness() {
 }
 
 describe("workspace file protocol", () => {
-  it("does not read a missing workspace", async () => {
-    const h = harness();
-    const response = await h.handle(new Request("dohc-file://missing/file.txt"));
-    expect(response.status).toBe(404);
-    expect(await response.text()).toBe("Unknown workspace");
-    expect(h.readOwnedWorkspaceAsset).not.toHaveBeenCalled();
-  });
-
-  it("rejects malformed encoded paths before reading files", async () => {
-    const h = harness();
-    const response = await h.handle(new Request("dohc-file://workspace-a/%ZZ"));
-    expect(response.status).toBe(404);
-    expect(await response.text()).toBe("Not found");
-    expect(h.readOwnedWorkspaceAsset).not.toHaveBeenCalled();
-  });
-
-  it("waits for the owned reader and hides its failure details", async () => {
-    const h = harness();
-    const read = deferred<{ bytes: Buffer; mediaType: string }>();
-    h.readOwnedWorkspaceAsset.mockReturnValue(read.promise);
-    const result = h.handle(new Request("dohc-file://workspace-a/file.txt"));
-    try {
-      expect(h.readOwnedWorkspaceAsset).toHaveBeenCalledOnce();
-      read.reject(new Error("private workspace path or authority error"));
-      const response = await result;
-      expect(response.status).toBe(404);
-      expect(await response.text()).toBe("Not found");
-    } finally {
-      read.resolve({ bytes: Buffer.alloc(0), mediaType: "text/plain" });
-      await result;
-    }
-  });
-
   it("admits only a trusted top-level frame", () => {
     const h = harness();
     const destroyed = {

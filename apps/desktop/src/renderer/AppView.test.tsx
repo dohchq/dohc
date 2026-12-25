@@ -7,16 +7,7 @@ import type {
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
 import { deferred } from "../testing/deferred";
-import {
-  APP_CRASHED,
-  APP_OPEN_FAILED,
-  AppViewBody,
-  LIVE_BUILD_FAILED,
-  LIVE_CRASHED,
-  useAppView,
-  type AppOpenCollection,
-} from "./AppView";
-import { WidgetFrame } from "./canvas/WidgetSettings";
+import { APP_CRASHED, APP_OPEN_FAILED, AppViewBody, useAppView } from "./AppView";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -29,7 +20,6 @@ type OpenRequest = {
   viewId: string;
   colorScheme: "light" | "dark";
   canvasPlacementId: string;
-  visitor?: "signedOut" | "a" | "b";
   sessionDigest?: string;
 };
 type AppViewRequest =
@@ -49,25 +39,11 @@ type AppViewResult =
     }
   | { kind: "temporary"; viewId: string; digest: string }
   | { kind: "unapproved"; viewId: string }
-  | { kind: "liveReload"; viewId: string; on: boolean }
   | { kind: "closed"; viewId: string }
   | { kind: "colorScheme" };
 type AppViewEvent =
   | { viewId: string; kind: "approval-ended" }
-  | { viewId: string; kind: "session-ended" }
   | { viewId: string; kind: "download-blocked"; filename: string }
-  | { viewId: string; kind: "external-link"; url: string }
-  | { viewId: string; kind: "app-notice"; message: string; detail?: string }
-  | { viewId: string; kind: "app-crashed"; message: string }
-  | { viewId: string; kind: "app-visitor"; visitor: "signedOut" | "a" }
-  | {
-      viewId: string;
-      kind: "app-open-collection";
-      datasetPath: string;
-      datasetId: string;
-      tableId: string;
-      history: boolean;
-    }
   | {
       viewId: string;
       kind: "shortcut";
@@ -96,16 +72,14 @@ const prepared: Extract<OwnerAppPublicationResult, { kind: "prepared" }> = {
 
 let approved = true;
 let launches = 0;
-// Main offers live reload and visitors only to an owner's own app on Main.
-let ownerTools = false;
 const opened = (request: OpenRequest): Extract<AppViewResult, { kind: "opened" }> => ({
   kind: "opened",
   viewId: request.viewId,
   publicationId,
   url: `http://127.0.0.1:4310${++launches}/`,
   partition: `dohc-app-view-${request.viewId}`,
-  liveReload: ownerTools,
-  visitors: ownerTools,
+  liveReload: false,
+  visitors: false,
 });
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
@@ -205,67 +179,28 @@ async function openInBrowser() {
 
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
 type HarnessProps = {
-  canvasPlacementId?: string;
-  approvals?: number;
   workspaceId?: string;
-  siteRoot?: string;
-  visible?: boolean;
-  focused?: boolean;
-  onOpenCollection?: (request: AppOpenCollection) => void;
   reportError?: (fallback: string, error: unknown, retry: (() => void) | null) => void;
 };
 function AppViewHost(props: HarnessProps) {
   const workspaceId = props.workspaceId ?? "ws-shop";
-  const appRoot = props.siteRoot ?? "preorders";
   const view = useAppView({
     workspaceId,
-    appRoot,
+    appRoot: "preorders",
     versionId: "main",
     enabled: true,
-    visible: props.visible ?? true,
-    focused: props.focused ?? true,
-    canvasPlacementId: props.canvasPlacementId ?? "orders",
-    approvals: props.approvals ?? 0,
+    visible: true,
+    focused: true,
+    canvasPlacementId: "orders",
+    approvals: 0,
     holdFocus: false,
     notices,
-    onOpenCollection: props.onOpenCollection,
     reportError: props.reportError,
   });
   return (
     <div data-testid="app-view-host">
       <header>
-        <span>{appRoot === "preorders" ? "Preorders" : appRoot}</span>
-        {view.state.status === "open" && view.state.liveReload ? (
-          <button
-            type="button"
-            data-testid="app-view-live-reload"
-            aria-pressed={view.liveReload}
-            onClick={() => void view.toggleLiveReload()}
-          />
-        ) : null}
-        {view.state.status === "open" && view.state.visitors ? (
-          <div>
-            <button type="button" data-testid="app-view-as">
-              {view.visitor === "b"
-                ? "Visitor B"
-                : view.visitor === "a"
-                  ? "Visitor A"
-                  : view.visitor === "signedOut"
-                    ? "Signed out"
-                    : "Owner"}
-            </button>
-            <button
-              type="button"
-              data-testid="app-view-as-owner"
-              onClick={() => view.viewAs(undefined)}
-            >
-              Owner
-            </button>
-            <button type="button" data-testid="app-view-as-b" onClick={() => view.viewAs("b")}>
-              Visitor B (visitor-b@example.com)
-            </button>
-          </div>
-        ) : null}
+        <span>Preorders</span>
       </header>
       <AppViewBody view={view} onReview={() => undefined} />
     </div>
@@ -283,7 +218,6 @@ describe("an owner app in its Widget", () => {
   beforeEach(() => {
     approved = true;
     launches = 0;
-    ownerTools = false;
     vi.stubGlobal("dohcDesktop", api);
     Object.assign(prototype, guest);
     document.documentElement.dataset.theme = "light";
@@ -295,34 +229,7 @@ describe("an owner app in its Widget", () => {
     for (const name of Object.keys(guest)) delete prototype[name];
     guest.canGoBack.mockReturnValue(true);
     guest.canGoForward.mockReturnValue(true);
-    publishOwnerApp.mockImplementation(publication);
   });
-
-  it.each(["canvas button", "widget menu"])(
-    "keeps focus on the %s when the app finishes opening",
-    async (target) => {
-      const answer = deferred<AppViewResult>();
-      appView.mockImplementationOnce(() => answer.promise);
-      render(
-        <WidgetFrame
-          title="Orders"
-          actions={[{ id: "publish", label: "Publish app", onSelect: vi.fn() }]}
-        >
-          <Page canvasPlacementId="orders" />
-        </WidgetFrame>,
-      );
-      await waitFor(() => expect(opens()).toBe(1));
-      const button = screen.getByRole("button", { name: "Widget settings" });
-      if (target === "widget menu") await userEvent.setup().click(button);
-      else button.focus();
-      const active = document.activeElement;
-      expect(active).not.toBe(document.body);
-      await act(async () => answer.resolve(opened(appView.mock.calls[0]![0] as OpenRequest)));
-      await openedView();
-      expect(guest.focus).not.toHaveBeenCalled();
-      expect(document.activeElement).toBe(active);
-    },
-  );
 
   it("shows dohc's paper while it checks, then loads the app in a guarded webview", async () => {
     const answer = deferred<AppViewResult>();
@@ -389,43 +296,6 @@ describe("an owner app in its Widget", () => {
     expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
   });
 
-  it("says the app stopped, with its error, when the app shows nothing after an uncaught error", async () => {
-    render(<Page />);
-    await openedView();
-    emit({ viewId: "another-view", kind: "app-crashed", message: "Error: elsewhere" });
-    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
-    emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
-    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
-    expect(screen.queryByTestId("app-view-webview")).toBeNull();
-    const notice = notices.report.mock.calls.at(-1)![0];
-    // The app's own text is a plain detail: dohc never reads it as one of its own errors.
-    expect(notice).toMatchObject({
-      message: APP_CRASHED,
-      details: [["App error", "TypeError: trips is undefined"]],
-    });
-    expect(notice.cause).toBeUndefined();
-    await userEvent
-      .setup()
-      .click(
-        within(screen.getByTestId("app-view-retry")).getByRole("button", { name: "Try again" }),
-      );
-    await openedView();
-    expect(opens()).toBe(2);
-  });
-
-  it("opens the app again when a fix for its crash is approved, and only then", async () => {
-    const view = render(<Page approvals={0} />);
-    await openedView();
-    // An approval made while the app runs is not one of a fix for a later crash.
-    view.rerender(<Page approvals={1} />);
-    emit({ viewId: viewIdOf(), kind: "app-crashed", message: "TypeError: trips is undefined" });
-    expect(within(screen.getByTestId("app-view-retry")).getByText(APP_CRASHED)).toBeTruthy();
-    expect(opens()).toBe(1);
-    view.rerender(<Page approvals={2} />);
-    await openedView();
-    expect(opens()).toBe(2);
-  });
-
   it("closes the app when its approval ends, and says so after a relaunch finds it unapproved", async () => {
     render(<Page />);
     await openedView();
@@ -455,46 +325,6 @@ describe("an owner app in its Widget", () => {
       await screen.findByText("Access ended. Choose what this app can use to open it again."),
     ).toBeTruthy();
   });
-
-  it("rechecks a passive session offer when storage or approval changes", async () => {
-    appView.mockImplementationOnce(async (request) => ({
-      kind: "temporary",
-      viewId: (request as OpenRequest).viewId,
-      digest: "d".repeat(64),
-    }));
-    const { rerender } = render(<Page />);
-    await screen.findByText("Open for this session");
-    rerender(<Page approvals={1} />);
-    await openedView();
-    expect(appView.mock.calls.at(-1)?.[0]).not.toHaveProperty("sessionDigest");
-  });
-
-  it.each(["failed", "opened"])(
-    "discards a %s temporary launch after leaving the canvas",
-    async (outcome) => {
-      approved = false;
-      const answer = deferred<AppViewResult>();
-      appView
-        .mockImplementationOnce(async (request) => ({
-          kind: "temporary",
-          viewId: (request as OpenRequest).viewId,
-          digest: "d".repeat(64),
-        }))
-        .mockImplementationOnce(() => answer.promise);
-      const { rerender } = render(<Page />);
-      await userEvent.setup().click(await screen.findByRole("button", { name: "Open app" }));
-      const request = appView.mock.calls.at(-1)![0] as OpenRequest;
-      expect(request.sessionDigest).toBe("d".repeat(64));
-      rerender(<Page visible={false} />);
-      await act(async () => {
-        if (outcome === "failed") answer.reject(Error("Old launch failed"));
-        else answer.resolve({ ...opened(request), temporary: true });
-      });
-      expect(notices.report).not.toHaveBeenCalled();
-      expect(screen.queryByTestId("app-view-webview")).toBeNull();
-      expect(opens()).toBe(3);
-    },
-  );
 
   it("uses an inspected page only for the explicit click and forgets it on retirement", async () => {
     const digest = "d".repeat(64);
@@ -526,49 +356,6 @@ describe("an owner app in its Widget", () => {
     expect(screen.queryByTestId("app-view-webview")).toBeNull();
   });
 
-  it("opens a newer approved revision without review when the old approval ends", async () => {
-    render(<Page />);
-    await openedView();
-    emit({ viewId: viewIdOf(), kind: "approval-ended" });
-    await waitFor(() => expect(opens()).toBe(2));
-    await openedView();
-    expect(webview().getAttribute("src")).toBe("http://127.0.0.1:43102/");
-    expect(
-      screen.queryByText("Access ended. Choose what this app can use to open it again."),
-    ).toBeNull();
-  });
-
-  it("forwards a Collection open only from a visible app with no modal", async () => {
-    const onOpenCollection = vi.fn();
-    const { rerender } = render(<Page onOpenCollection={onOpenCollection} />);
-    await openedView();
-    const request = {
-      viewId: viewIdOf(),
-      kind: "app-open-collection",
-      datasetPath: "data/dataset.json",
-      datasetId: "00000000-0000-4000-8000-000000000002",
-      tableId: "00000000-0000-4000-8000-000000000001",
-      history: true,
-    } as const;
-    emit(request);
-    expect(onOpenCollection).toHaveBeenCalledExactlyOnceWith(request);
-    const modal = document.createElement("div");
-    modal.setAttribute("aria-modal", "true");
-    document.body.append(modal);
-    try {
-      emit(request);
-    } finally {
-      modal.remove();
-    }
-    rerender(<Page onOpenCollection={onOpenCollection} visible={false} />);
-    emit(request);
-    expect(onOpenCollection).toHaveBeenCalledTimes(1);
-    // A press in the app leaves its group unfocused. Main sends the request only while the app has focus.
-    rerender(<Page onOpenCollection={onOpenCollection} focused={false} />);
-    emit(request);
-    expect(onOpenCollection).toHaveBeenCalledTimes(2);
-  });
-
   it("opens the app in the browser from a blocked download, and refuses an address off this device", async () => {
     const reportError = vi.fn();
     render(<Page reportError={reportError} />);
@@ -598,33 +385,6 @@ describe("an owner app in its Widget", () => {
       ),
     );
     expect(api.openExternalUrl).toHaveBeenCalledOnce();
-  });
-
-  it("drops a browser open that answers after its Widget closed or moved to another workspace", async () => {
-    const reportError = vi.fn();
-    let launch = deferred<OwnerAppPublicationResult>();
-    publishOwnerApp.mockImplementation((request) =>
-      request.action === "launchLocal" ? launch.promise : publication(request),
-    );
-    const view = render(<Page workspaceId="ws-old" reportError={reportError} />);
-    await openedView();
-    await openInBrowser();
-    view.rerender(<Page workspaceId="ws-shop" reportError={reportError} />);
-    await waitFor(() =>
-      expect(appView).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "open", workspaceId: "ws-shop" }),
-      ),
-    );
-    await act(async () => launch.reject(new Error("engine stopped")));
-    await openedView();
-    launch = deferred<OwnerAppPublicationResult>();
-    await openInBrowser();
-    view.unmount();
-    await act(async () =>
-      launch.resolve({ kind: "localLaunched", publicationId, url: "http://127.0.0.1:43123/" }),
-    );
-    expect(reportError).not.toHaveBeenCalled();
-    expect(api.openExternalUrl).not.toHaveBeenCalled();
   });
 
   it("never paints a slow answer for another workspace's app", async () => {
@@ -659,85 +419,5 @@ describe("an owner app in its Widget", () => {
     );
     expect(webview().getAttribute("src")).toBe(fresh);
     expect(toolbar().getByText("Preorders")).toBeTruthy();
-  });
-
-  it("turns live reload on where main offers it and shows why a save didn't run", async () => {
-    const { unmount } = render(<Page />);
-    await openedView();
-    expect(screen.queryByTestId("app-view-live-reload")).toBeNull();
-    unmount();
-    appView.mockClear();
-    ownerTools = true;
-    render(<Page />);
-    const toggle = await screen.findByTestId("app-view-live-reload");
-    const user = userEvent.setup();
-    const viewId = viewIdOf();
-    appView.mockImplementationOnce(async () => {
-      emit({ viewId, kind: "live-needs-review" } as never);
-      return { kind: "colorScheme" };
-    });
-    await user.click(toggle);
-    expect(appView).toHaveBeenLastCalledWith({
-      action: "liveReload",
-      workspaceId: "ws-shop",
-      viewId,
-      on: true,
-    });
-    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("true"));
-    expect(screen.getByTestId("app-view-live-issue")).toBeTruthy();
-    emit({ viewId, kind: "live-error", message: 'main.tsx:3:1: Expected ";"' } as never);
-    expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
-      `${LIVE_BUILD_FAILED}main.tsx:3:1: Expected ";"`,
-    );
-    emit({ viewId, kind: "live-reloaded" } as never);
-    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
-    // A save that crashes the app keeps it open, so the next save can bring it back.
-    emit({ viewId, kind: "app-crashed", message: "TypeError: trips is undefined" });
-    expect(screen.getByTestId("app-view-live-issue").textContent).toBe(
-      `${LIVE_CRASHED}TypeError: trips is undefined`,
-    );
-    expect(screen.getByTestId("app-view-webview")).toBeTruthy();
-    expect(notices.report).not.toHaveBeenCalled();
-    emit({ viewId, kind: "live-reloaded" } as never);
-    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
-    emit({ viewId, kind: "live-needs-review" } as never);
-    expect(
-      within(screen.getByTestId("app-view-live-issue")).getByRole("button", { name: "App access" }),
-    ).toBeTruthy();
-    appView.mockResolvedValueOnce({ kind: "liveReload", viewId, on: true });
-    await user.click(toggle);
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByTestId("app-view-live-issue")).toBeTruthy();
-    await user.click(toggle);
-    expect(appView).toHaveBeenLastCalledWith(expect.objectContaining({ on: false }));
-    await waitFor(() => expect(toggle.getAttribute("aria-pressed")).toBe("false"));
-    expect(screen.queryByTestId("app-view-live-issue")).toBeNull();
-  });
-
-  it("opens the app again as the visitor the owner picks, or the one the app signs in as", async () => {
-    const { unmount } = render(<Page />);
-    await openedView();
-    expect(screen.queryByTestId("app-view-as")).toBeNull();
-    unmount();
-    appView.mockClear();
-    ownerTools = true;
-    render(<Page />);
-    const user = userEvent.setup();
-    const lastOpen = () =>
-      appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0];
-    await user.click(await screen.findByTestId("app-view-as"));
-    expect(screen.getByTestId("app-view-as-b").textContent).toContain("visitor-b@example.com");
-    await user.click(screen.getByTestId("app-view-as-b"));
-    await waitFor(() => expect(lastOpen()).toMatchObject({ visitor: "b" }));
-    await waitFor(() =>
-      expect(screen.getByTestId("app-view-as").textContent).toContain("Visitor B"),
-    );
-    // The app's own sign-out opens it again signed out.
-    emit({ viewId: viewIdOf(), kind: "app-visitor", visitor: "signedOut" });
-    await waitFor(() => expect(lastOpen()).toMatchObject({ visitor: "signedOut" }));
-    await user.click(await screen.findByTestId("app-view-as"));
-    await user.click(screen.getByTestId("app-view-as-owner"));
-    await waitFor(() => expect(opens()).toBe(4));
-    expect(lastOpen()).not.toHaveProperty("visitor");
   });
 });

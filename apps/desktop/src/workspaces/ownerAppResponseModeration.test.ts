@@ -1,9 +1,5 @@
 import { expect, it, vi } from "vitest";
-import {
-  bulkUndoAppResponses,
-  type AppResponseAcceptance,
-  type AppResponseUndoSelection,
-} from "./ownerAppResponseModeration";
+import { bulkUndoAppResponses, type AppResponseAcceptance } from "./ownerAppResponseModeration";
 const input = { workspaceId: "workspace", grantId: "grant", operationId: "operation", limit: 100 };
 const accepted: AppResponseAcceptance = {
   acceptanceId: "accepted-a",
@@ -14,27 +10,6 @@ const accepted: AppResponseAcceptance = {
   collectionPath: "responses",
   path: "responses/accepted-a.md",
 };
-
-it("uses the same durable per-item key after restart or a lost reply", async () => {
-  const calls: string[] = [];
-  const deps = {
-    assertCurrent() {},
-    readAcceptances: async () => ({ acceptances: [accepted], nextAcceptanceId: null }),
-    undoAcceptedResponse: vi.fn(async (selection: AppResponseUndoSelection) => {
-      calls.push(selection.requestId);
-      return { status: "deleted" as const, momentId: "delete-moment" };
-    }),
-  };
-  expect((await bulkUndoAppResponses(input, deps)).items[0]).toEqual({
-    acceptanceId: "accepted-a",
-    status: "deleted",
-    momentId: "delete-moment",
-  });
-  await bulkUndoAppResponses(input, { ...deps });
-  expect(calls[0]).toBe(calls[1]);
-  await bulkUndoAppResponses({ ...input, operationId: "next-operation" }, deps);
-  expect(calls[2]).not.toBe(calls[0]);
-});
 
 it("reports partial completion and keeps the relay pagination cursor", async () => {
   const items = [

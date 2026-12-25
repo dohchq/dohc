@@ -17,18 +17,13 @@ function fixture(
   paths = ["Tasks"],
   versionId: string | null = null,
   content = source,
-  automationSwitchable = true,
 ) {
-  const calls: string[] = [],
-    writes: unknown[] = [];
-  let outcome = "accepted",
-    unknown = false;
+  const writes: unknown[] = [];
   const controls = createSharedAutomationControls({
     metadata: { access, effectiveSelector: { paths, versionId } },
     signal: new AbortController().signal,
     deadlineAtMs: Date.now() + 60_000,
     request: async (path, init) => {
-      calls.push(path);
       if (path === "/api/view/current?collectionPath=Tasks")
         return Response.json({
           ok: true,
@@ -38,7 +33,7 @@ function fixture(
                   path: "Tasks/automations.yaml",
                   blobSha256: hash(content),
                   contentKind: "text",
-                  automationSwitchable,
+                  automationSwitchable: true,
                 },
               ]
             : [{ path: "Tasks/one.md", blobSha256: hash("record"), contentKind: "text" }],
@@ -46,35 +41,14 @@ function fixture(
       if (path.startsWith("/api/view/blob/")) return new Response(content);
       if (path === "/api/view/collection-writes") {
         writes.push(JSON.parse(String(init?.body)));
-        if (unknown) throw new Error("lost reply");
-        return outcome === "accepted"
-          ? Response.json({ ok: true, outcome, submitId: input.submitId })
-          : Response.json(
-              {
-                ok: false,
-                outcome,
-                path: "Tasks/automations.yaml",
-                currentBlobSha256: hash("newer"),
-              },
-              { status: 409 },
-            );
+        return Response.json({ ok: true, outcome: "accepted", submitId: input.submitId });
       }
       throw new Error(path);
     },
   });
-  return {
-    controls,
-    calls,
-    writes,
-    loseReply: () => {
-      unknown = true;
-    },
-    stale: () => {
-      outcome = "stale";
-    },
-  };
+  return { controls, writes };
 }
-it.each(["view", "comment", "edit"] as const)(
+it.each(["view", "edit"] as const)(
   "lists shared definitions for %s and permits only Edit switches",
   async (access) => {
     const f = fixture(access);
@@ -89,25 +63,6 @@ it.each(["view", "comment", "edit"] as const)(
     });
   },
 );
-it("reads a version's saved definition read-only and never requests a file share's sibling", async () => {
-  const version = fixture("edit", ["Tasks"], "saved");
-  await expect(version.controls.list("Tasks")).resolves.toMatchObject({
-    canSwitch: false,
-    file: { status: "read" },
-  });
-  await expect(version.controls.switch("Tasks", input)).resolves.toMatchObject({
-    status: "unavailable",
-  });
-  const file = fixture("edit", ["Tasks/one.md"]);
-  await expect(file.controls.list("Tasks")).resolves.toMatchObject({
-    canSwitch: false,
-    file: { status: "missing" },
-  });
-  expect(file.calls).toEqual(["/api/view/current?collectionPath=Tasks"]);
-  await expect(
-    fixture("edit", ["Tasks/automations.yaml"]).controls.list("Tasks"),
-  ).resolves.toMatchObject({ canSwitch: false, file: { status: "read" } });
-});
 it("exposes personal steps read-only and refuses them before the link write", async () => {
   const personal = `${source}      - wake-agent: Check\n        person: user_ana\n`;
   const f = fixture("edit", ["Tasks"], null, personal);

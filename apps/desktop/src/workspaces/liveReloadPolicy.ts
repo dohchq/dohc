@@ -11,6 +11,7 @@ import {
 } from "@dohc/automation-executor/automation-reach";
 import type { ListedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { createShareRosters, RosterObservation } from "../automations/shareRoster";
+import type { AppSourceAccess } from "./ownerAppPublication";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
 
@@ -221,6 +222,36 @@ export type LiveBuildDecision =
   | { kind: "build" };
 
 /**
+ * The checks of decideLiveBuild that need only the captured source, in its order, so an unchanged app is known
+ * before it compiles. `changed`: the rest of the decision needs a build.
+ */
+export function decideLiveSource(
+  input: LiveBuildInterval & {
+    approved: AppPublicationCandidate;
+    source: AppSourceAccess;
+    /** The revision this view built last, or undefined for the approved one. */
+    after: string | undefined;
+    /** Whether the home syncs or its sync is paused, or null once it is no longer open. */
+    syncedOrPaused: boolean | null;
+  },
+): { kind: "needs-review"; latch?: true } | { kind: "unchanged" } | { kind: "changed" } {
+  const { approved, source } = input;
+  if (!diffAppCapabilities(approved, source).unchanged) return { kind: "needs-review" };
+  if (
+    input.syncedOrPaused === null ||
+    checkLiveReloadSourceProvenance({
+      ...input,
+      syncedOrPaused: input.syncedOrPaused,
+      matchesApproved: source.sourceRevision === approved.sourceRevision,
+    }) !== "allow"
+  )
+    return { kind: "needs-review", latch: true };
+  return source.sourceRevision === (input.after ?? approved.sourceRevision)
+    ? { kind: "unchanged" }
+    : { kind: "changed" };
+}
+
+/**
  * Whether a captured live build may run without review. Checks go in this order, and the first refusal wins:
  * different capabilities or grants; source provenance, which latches; unchanged since the last build; the solo
  * personal workspace gate over every file the build read; and, for an automatic update, the gates a person
@@ -244,18 +275,8 @@ export async function decideLiveBuild(
 ): Promise<LiveBuildDecision> {
   const { approved, prepared, appRoot } = input;
   const candidate = prepared.candidate;
-  if (!diffAppCapabilities(approved, candidate).unchanged) return { kind: "needs-review" };
-  if (
-    input.syncedOrPaused === null ||
-    checkLiveReloadSourceProvenance({
-      ...input,
-      syncedOrPaused: input.syncedOrPaused,
-      matchesApproved: candidate.sourceRevision === approved.sourceRevision,
-    }) !== "allow"
-  )
-    return { kind: "needs-review", latch: true };
-  if (candidate.sourceRevision === (input.after ?? approved.sourceRevision))
-    return { kind: "unchanged" };
+  const source = decideLiveSource({ ...input, source: candidate });
+  if (source.kind !== "changed") return source;
   if (!(await input.soloAllowed())) return { kind: "needs-review" };
   if (
     input.automatic &&

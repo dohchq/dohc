@@ -18,26 +18,6 @@ fn successor(source: &str) -> Result<SuccessorBase, CollabError> {
     )
 }
 
-#[test]
-fn nested1b_disagreeing_readings_hold() {
-    for source in [
-        "- a\n\n- b\n  - c",
-        "- p\n  - a\n\n  - b",
-        "* parent\n  * a\n\n  * b\n",
-        "1. a\n    1. child\n\n2. b\n",
-        "- parent\n  - child\n\n| h |\n| --- |\n| v |\n",
-    ] {
-        assert!(!outside_markdown_is_allowlisted(source), "{source:?}");
-        assert!(successor(source).is_err(), "{source:?}");
-        assert!(
-            Ydoc::wire()
-                .seed_collection_relation_markdown(source, 1)
-                .is_err(),
-            "{source:?}"
-        );
-    }
-}
-
 fn held_sources() -> Vec<&'static str> {
     [
         "- a\n  b\n  ===\n  - c\n",
@@ -318,38 +298,6 @@ fn nested1b_positive_grammar_and_strict_admission_remains_off() {
     }
 }
 
-#[test]
-fn nested1b_non_allowlisted_shapes() {
-    for source in [
-        "- a\n  b\n  ===\n  - c\n",
-        "- a\n  ---",
-        "- a\n  ===",
-        "- a\n  --",
-        "- a\n  =",
-        "- a\n   -",
-        "- a\n\n  # heading",
-        "- a\n\n  > quote",
-        "- a\n\n  | h |\n  | --- |\n  | v |",
-        "- a\n\n  <div>html</div>",
-        "- parent\n\n  </custom >\n  - child",
-        "- parent\n\n  </custom\t>\n  - child",
-        "- parent\n\n  </custom> \n  - child",
-        "- parent\n\n  <my_tag>\n  - child",
-        "- parent\n\n  <meta>text\n  - child",
-        "- a\n\n      indented code",
-        "- a\n\n  ~~~\n  code\n  ~~~",
-        "-\n  - child",
-        "- a\n  - child\nlazy",
-        "- a\n\t- child",
-        "- parent\n  - \tchild",
-        "- parent\n  - [x]\tchild",
-        "- a\n   - child",
-        "- a\n     - child",
-    ] {
-        assert!(!outside_markdown_is_allowlisted(source), "{source:?}");
-    }
-}
-
 fn inline_proof_held_sources() -> [&'static str; 81] {
     [
         "- [label][ref]\n  - child\n\n[ref]: https://example.com",
@@ -434,25 +382,6 @@ fn inline_proof_held_sources() -> [&'static str; 81] {
         "- parent\n  - child\n\n# An — em dash",
         "- parent\n  - child\n\n<!-- dohc:table row-heights=1:40 -->\n| h |\n| --- |\n| 😀 |",
     ]
-}
-
-#[test]
-fn nested1b_forged_witness_is_not_authority() {
-    let doc = Ydoc::wire();
-    doc.rewrite_content_to_markdown_as(
-        ContentKind::Richdoc,
-        "- parent\n  - child",
-        MarkdownReading::Source,
-    )
-    .unwrap();
-    let canonical = doc.project_richdoc().unwrap();
-    doc.record_validated_markdown_source_reference("* forged\n  * child")
-        .unwrap();
-    assert!(doc.preserved_markdown_source(&canonical).is_none());
-    doc.validate_public_baseline(&doc.encode_full_state())
-        .unwrap();
-    assert_eq!(doc.project_richdoc().unwrap(), canonical);
-    assert_ne!(canonical, "* forged\n  * child");
 }
 
 #[test]

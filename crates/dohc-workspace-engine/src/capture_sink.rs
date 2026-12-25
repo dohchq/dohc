@@ -18,8 +18,8 @@ use dohc_engine_runtime::search::{
 };
 use dohc_engine_runtime::{
     ActorHandle, CaptureBatchReads, CaptureIngest, CaptureIngestBinary, CaptureMove,
-    CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire, CaptureSecret,
-    CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, CaptureReader, CaptureRetire,
+    CaptureSecret, CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
     MAX_CAPTURE_INGEST_BATCH_OPS, NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
@@ -383,6 +383,7 @@ impl CapturedRoot {
 pub struct StoreCaptureSink {
     batch_retry: CaptureBatchRetry,
     actor: ActorHandle,
+    reader: std::cell::RefCell<CaptureReader>,
     leases: LeaseRegistry,
     workspace_id: String,
     version_id: String,
@@ -539,6 +540,7 @@ impl StoreCaptureSink {
         StoreCaptureSink {
             batch_retry: CaptureBatchRetry::new(cancel, actor.checkpoint_cycle()),
             actor,
+            reader: std::cell::RefCell::default(),
             leases,
             workspace_id,
             version_id,
@@ -879,6 +881,7 @@ impl StoreCaptureSink {
                 self.leases.clone(),
                 Arc::new(NoFaults),
                 Arc::new(self.self_writes.clone()),
+                &mut self.reader.borrow_mut(),
             )
         });
         match result {
@@ -921,6 +924,7 @@ impl StoreCaptureSink {
             Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
             Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
             Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
+            Err(error) if waits_for_pull(&error) => Ok(DomainIngest::WaitsForPull),
             Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
             Err(_) => Err(INGEST_FAILED),
         }
@@ -989,6 +993,7 @@ impl StoreCaptureSink {
             Err(error) if held_as_new_file(&error) => Ok(DomainIngest::HeldAsNewFile),
             Err(error) if write_waits_for_session(&error) => Ok(DomainIngest::WriteDeferred),
             Err(error) if waits_for_switch(&error) => Ok(DomainIngest::WaitsForSwitch),
+            Err(error) if waits_for_pull(&error) => Ok(DomainIngest::WaitsForPull),
             Err(RuntimeError::CaptureFileHeld { .. }) => Ok(DomainIngest::Held),
             Err(_) => Err(BINARY_INGEST_FAILED),
         }
@@ -1069,6 +1074,7 @@ impl StoreCaptureSink {
                     Err(error) if waits_for_switch(&error) => {
                         Ok(IngestOutcome::Captured { size, sha256 })
                     }
+                    Err(error) if waits_for_pull(&error) => Ok(IngestOutcome::Deferred),
                     Err(_) => Err(SECRET_INGEST_FAILED),
                 }
             }
@@ -1532,6 +1538,9 @@ enum DomainIngest {
     /// nothing was written. As for a foreign head, the manifest tracks those
     /// bytes, so the switch's landed write or a later edit arrives as `Changed`.
     WaitsForSwitch,
+    /// The file is the copy of one a pull took out of History and has yet to
+    /// delete, so nothing was written.
+    WaitsForPull,
     Held,
 }
 
@@ -1563,6 +1572,11 @@ fn write_waits_for_session(error: &RuntimeError) -> bool {
 fn waits_for_switch(error: &RuntimeError) -> bool {
     matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
         if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_SWITCH)
+}
+
+fn waits_for_pull(error: &RuntimeError) -> bool {
+    matches!(error, RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState { reason })
+        if *reason == dohc_engine_runtime::actor::CAPTURE_WAITS_FOR_PULL)
 }
 
 struct PreparedTextCapture {
@@ -1793,7 +1807,8 @@ impl StoreCaptureSink {
         let roundtrip_phase =
             dohc_engine_storage::capture_phase::Measure::new("actor_roundtrip_including_retry");
         // A busy retry reuses the first attempt's reader folds.
-        let mut reads = CaptureBatchReads::default();
+        let mut reader = self.reader.borrow_mut();
+        let mut reads = CaptureBatchReads::new(&mut reader);
         let results = self.batch_retry.run(|| {
             self.actor.capture_ingest_batch_reusing_reads_blocking(
                 Arc::clone(&inputs),
@@ -1855,6 +1870,7 @@ impl StoreCaptureSink {
                         Err(error) if waits_for_switch(&error) => {
                             Ok(IngestOutcome::Captured { size, sha256 })
                         }
+                        Err(error) if waits_for_pull(&error) => Ok(IngestOutcome::Deferred),
                         Err(RuntimeError::CaptureFileHeld { .. }) => {
                             self.self_writes.clear_path(&self.workspace_id, &path);
                             Ok(IngestOutcome::Held { size, sha256 })
@@ -2099,6 +2115,7 @@ impl CaptureSink for StoreCaptureSink {
                     DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
                     DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
                     DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
+                    DomainIngest::WaitsForPull => Ok(IngestOutcome::Deferred),
                     DomainIngest::Held => {
                         self.self_writes.clear_path(&self.workspace_id, path);
                         Ok(IngestOutcome::Held { size, sha256 })
@@ -2186,6 +2203,7 @@ impl CaptureSink for StoreCaptureSink {
                     DomainIngest::HeldAsNewFile => held_new_file_outcome(size),
                     DomainIngest::WriteDeferred => Ok(IngestOutcome::WriteDeferred),
                     DomainIngest::WaitsForSwitch => Ok(IngestOutcome::Captured { size, sha256 }),
+                    DomainIngest::WaitsForPull => Ok(IngestOutcome::Deferred),
                     DomainIngest::Held => Ok(IngestOutcome::Held { size, sha256 }),
                 }
             }

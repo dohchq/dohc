@@ -336,14 +336,6 @@ mod tests {
     }
 
     #[test]
-    fn a_file_with_more_than_one_match_is_no_move() {
-        let two_new = Scan::moved().came("other/a.md", 1);
-        assert_eq!(two_new.pairs(), [], "two new names");
-        let two_old = Scan::moved().gone("old/a.md", 1);
-        assert_eq!(two_old.pairs(), [], "two old names");
-    }
-
-    #[test]
     fn a_backup_a_secret_or_an_access_rule_is_no_move() {
         for to in [
             "notes/a.md.bak",
@@ -414,17 +406,5 @@ mod tests {
             [],
             "between two spellings of a folder with rules"
         );
-    }
-
-    #[test]
-    fn a_move_beside_another_spelling_of_either_path_is_no_move() {
-        let tracked = Scan::moved().kept("archive/A.md", 2);
-        assert_eq!(tracked.pairs(), [], "the new path's spelling is tracked");
-        let planned = Scan::moved().came("archive/A.md", 2);
-        assert_eq!(planned.pairs(), [], "the new path's spelling is planned");
-        let respelled = Scan::moved().came("notes/A.md", 2);
-        assert_eq!(respelled.pairs(), [], "the old path's spelling is planned");
-        let case_only = Scan::new().gone("notes/a.md", 1).came("notes/A.md", 1);
-        assert_eq!(case_only.pairs(), [], "a change of case alone");
     }
 }

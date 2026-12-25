@@ -213,7 +213,6 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_versions: ["version.list"],
     dohc_compare_version: ["version.compare"],
     dohc_list_version_conflicts: ["version.conflicts.list"],
-    dohc_create_version: ["version.create"],
     dohc_switch_version: ["version.switch"],
     dohc_merge_version: ["version.merge"],
     dohc_update_version: ["version.update"],
@@ -2086,11 +2085,9 @@ async function detectSiteAt(
   // The conventional-names loop above only ever checks "dist"/"build"/
   // "out" — a configured output can be nested or custom-named
   // ("public/dist"), so it needs its own verification, independent of
-  // whether a conventional one was also found. workspace-core's
-  // preferredBuildOutput/presentBuildOutput (packages/workspace-core/src/
-  // sites.ts) give a real configured artifact priority over a real
-  // conventional one whenever both exist — this has to agree, or an agent
-  // building through the configured output sees MCP still reporting (and
+  // whether a conventional one was also found. A real configured artifact
+  // has priority over a real conventional one whenever both exist, or an
+  // agent building through the configured output sees MCP reporting (and
   // dohc_test_app acting on) a stale conventional artifact left
   // over from an earlier build. So this check is unconditional, and its
   // result overrides whatever the conventional loop already set.
@@ -2645,6 +2642,12 @@ const WRITE_TOOL_SHAPES: {
   dohc_apply_automation_change: {
     toSocket: ({ collectionPath, ...change }) => ({ path: collectionPath, ...change }),
   },
+  // The command line can leave the name out inside a copy's folder.
+  dohc_update_private_copy: { toSocket: (input) => input },
+  dohc_review_private_copy: { toSocket: (input) => input },
+  dohc_resolve_private_copy: { toSocket: (input) => input },
+  dohc_merge_private_copy: { toSocket: (input) => input },
+  dohc_finish_private_copy: { toSocket: (input) => input },
 };
 
 // Sends a declared write's tool call as its socket verb, with the run's id
@@ -2654,6 +2657,7 @@ export async function requestDeclaredWriteTool(
   ctx: ToolContext,
   tool: DeclaredWriteTool,
   args: unknown,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown> | null> {
   const { socket } = DECLARED_WRITE_TOOLS[tool];
   const shape = Object.hasOwn(WRITE_TOOL_SHAPES, tool)
@@ -2669,10 +2673,12 @@ export async function requestDeclaredWriteTool(
     input = { ...input, path: resolved.normalized };
   }
   const namesRun = socket.admission.run === "may-name-its-run" && ctx.runId !== undefined;
-  const result = (await requestCli(ctx, socket.verb, {
-    ...(namesRun ? { runId: ctx.runId } : {}),
-    ...input,
-  } as never)) as Record<string, unknown> | null;
+  const result = (await requestCli(
+    ctx,
+    socket.verb,
+    { ...(namesRun ? { runId: ctx.runId } : {}), ...input } as never,
+    signal,
+  )) as Record<string, unknown> | null;
   return shape?.fromSocket ? shape.fromSocket(result) : result;
 }
 
@@ -2728,9 +2734,6 @@ export async function listVersionConflicts(ctx: ToolContext, args: { afterConfli
   return requestCli(ctx, "versionConflicts", args);
 }
 // The versions menu's changes. Each first saves the edits open in dohc.
-export async function createVersion(ctx: ToolContext, args: { name: string }) {
-  return requestCli(ctx, "versionCreate", args);
-}
 export async function switchVersion(ctx: ToolContext, args: { version: string }) {
   return requestCli(ctx, "versionSwitch", args);
 }
@@ -2903,7 +2906,7 @@ export async function dataset(
     ctx,
     "dataset",
     { request: parsed.data },
-    parsed.data.action === "upload" ? signal : undefined,
+    parsed.data.action === "upload" || parsed.data.action === "watch" ? signal : undefined,
   );
 }
 

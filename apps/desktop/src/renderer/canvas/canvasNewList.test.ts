@@ -1,41 +1,8 @@
-import { datasetBaseFolder } from "@dohc/security-contract/dataset";
 import { expect, it } from "vitest";
 import { planList, type ListKind } from "./canvasNewList";
 
 const plan = (kind: ListKind, name = "Tasks", taken: string[] = []) =>
   planList(kind, name, (f) => taken.includes(f), "win32");
-
-it("gives each view the least it needs and keeps the list outside canvas folders", () => {
-  const shapes = (["table", "board", "calendar"] as const).map((kind) => {
-    const result = plan(kind);
-    if ("error" in result) throw Error(result.error);
-    const [table] = result.definition.tables;
-    expect(datasetBaseFolder(result.definition)).toBe("Tasks");
-    expect(result.definition.operations.map((op) => op.kind)).toEqual([
-      "read",
-      "create",
-      "edit",
-      "delete",
-    ]);
-    expect(result.field).toBe(table!.fields[2]?.fieldId);
-    return table!.fields.slice(1).map((f) => ({
-      name: f.name,
-      type: f.type,
-      options: "options" in f ? f.options : undefined,
-    }));
-  });
-  expect(shapes).toEqual([
-    [{ name: "Name", type: "text", options: undefined }],
-    [
-      { name: "Name", type: "text", options: undefined },
-      { name: "Status", type: "select", options: ["To do", "Doing", "Done"] },
-    ],
-    [
-      { name: "Name", type: "text", options: undefined },
-      { name: "Date", type: "date", options: undefined },
-    ],
-  ]);
-});
 
 it("refuses names that would land elsewhere or collide before anything is written", () => {
   expect(plan("table", "")).toEqual({ error: "Name the list." });

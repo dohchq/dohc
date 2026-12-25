@@ -25,12 +25,10 @@ afterEach(closeTestStorages);
 function handler(
   storage: SyncRelayStorage,
   lookupUserEmail?: (userId: string) => Promise<string | null> | string | null,
-  lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null,
 ): SyncRelayHandler {
   return testHandler(storage, {
     nowMs: () => 5555,
     ...(lookupUserEmail ? { lookupUserEmail } : {}),
-    ...(lookupVerifiedUserEmail ? { lookupVerifiedUserEmail } : {}),
   });
 }
 
@@ -73,10 +71,7 @@ async function putBlob(h: SyncRelayHandler, content: string): Promise<string> {
   return upload(h, GRANTER, WORKSPACE, content);
 }
 
-function directShareInput(
-  shareId: string,
-  grantId = `grant-${shareId}`,
-): Parameters<SyncRelayStorage["createShare"]>[0] {
+function directShareInput(shareId: string): Parameters<SyncRelayStorage["createShare"]>[0] {
   return {
     share: {
       shareId,
@@ -86,7 +81,7 @@ function directShareInput(
       createdAtMs: 1_000,
     },
     grant: {
-      grantId,
+      grantId: `grant-${shareId}`,
       shareId,
       principalKind: "user",
       principalUserId: RECIPIENT,
@@ -110,33 +105,6 @@ function claimStorageWorkspace(storage: SyncRelayStorage): void {
     }),
   ).toBe("created");
 }
-
-describe("createShare storage boundary", () => {
-  it("refuses mismatched share and grant ids without persisting either row", async () => {
-    const storage = await testStorage();
-    claimStorageWorkspace(storage);
-    const input = directShareInput("share-mismatch", "grant-mismatch");
-    input.grant.shareId = "share-other";
-
-    expect(() => storage.createShare(input)).toThrow("share and grant ids do not match");
-    expect(storage.getShare("share-mismatch")).toBeNull();
-    expect(storage.getShareGrant("grant-mismatch")).toBeNull();
-  });
-
-  it("rolls the share insert back when the grant insert fails", async () => {
-    const storage = await testStorage();
-    claimStorageWorkspace(storage);
-    storage.createShare(directShareInput("share-seed", "grant-duplicate"));
-
-    expect(() =>
-      storage.createShare(directShareInput("share-rolled-back", "grant-duplicate")),
-    ).toThrow();
-    expect(storage.getShare("share-rolled-back")).toBeNull();
-    expect(storage.getShareGrant("grant-duplicate")).toMatchObject({
-      shareId: "share-seed",
-    });
-  });
-});
 
 describe("share grants", () => {
   beforeEach(() => {

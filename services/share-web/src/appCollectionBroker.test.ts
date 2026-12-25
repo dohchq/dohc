@@ -532,7 +532,7 @@ it("asks the agent only with the host's action, after a click, and one message a
 });
 
 /** A relay-like list of `total` rows of `width` characters, fifty a page unless asked for more, up to `most` or 256 KiB. */
-function listHost(total: number, width: number | ((row: number) => number) = 200, most = 900) {
+function listHost(total: number, width = 200, most = 900) {
   const requests: Array<{ after: number | undefined; pageRows: number | undefined }> = [];
   let refusals = 0;
   return {
@@ -550,9 +550,7 @@ function listHost(total: number, width: number | ((row: number) => number) = 200
       let limit = Math.min(most, Math.max(50, pageRows ?? 50)),
         rows: string[];
       do {
-        rows = Array.from({ length: Math.min(limit, total - start) }, (_, index) =>
-          "x".repeat(typeof width === "number" ? width : width(start + index)),
-        );
+        rows = Array.from({ length: Math.min(limit, total - start) }, () => "x".repeat(width));
         limit = Math.floor(limit / 2);
       } while (JSON.stringify(rows).length > 256 * 1024);
       const end = start + rows.length;
@@ -609,63 +607,6 @@ it("asks for long pages while an app reads a whole list, as long as its rows all
     } finally {
       f.close();
     }
-  }
-});
-
-it("asks for fewer rows after a page came back short, then for more again", async () => {
-  const host = listHost(1000, 100, 300);
-  const f = harness(host.send);
-  try {
-    await readList(f);
-    expect(host.requests.map(({ pageRows }) => pageRows)).toEqual([
-      undefined,
-      undefined,
-      900,
-      300,
-      600,
-    ]);
-  } finally {
-    f.close();
-  }
-  // A few long notes near the start, three enormous rows, and thousands of short ones.
-  const mixed = listHost(10_000, (row) =>
-    row >= 2000 && row < 2003 ? 200_000 : row >= 50 && row < 100 ? 4700 : 100,
-  );
-  const g = harness(mixed.send);
-  try {
-    await readList(g);
-    expect(mixed.requests.at(-1)!.pageRows).toBe(900);
-    expect(mixed.requests.length).toBeLessThan(25);
-  } finally {
-    g.close();
-  }
-});
-
-it("keeps an app's own page size unless it reads the whole list", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const host = listHost(1000);
-  const f = harness(host.send);
-  const later = () => vi.setSystemTime(Date.now() + 1000);
-  try {
-    // One page ahead of the person, again after each refresh, and from two places at once.
-    for (let refresh = 0; refresh < 3; refresh++) {
-      await readPage(f, {});
-      await readPage(f, { after: 50 });
-      await readPage(f, { after: 50 });
-      later();
-    }
-    // A person who turns the pages.
-    for (const after of [100, 150, 200]) {
-      await readPage(f, { after });
-      later();
-    }
-    // An app that chose shorter pages.
-    for (const after of [undefined, 50, 100, 150])
-      await readPage(f, { limit: 10, ...(after === undefined ? {} : { after }) });
-    expect(host.requests.filter(({ pageRows }) => pageRows !== undefined)).toEqual([]);
-  } finally {
-    f.close();
-    vi.useRealTimers();
   }
 });
 

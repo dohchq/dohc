@@ -10,7 +10,7 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import type { DohcDesktopBridge, EngineYDocLineageReplacementEvent } from "../ipc/bridgeContract";
+import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
@@ -58,22 +58,8 @@ const WRITTEN = `${yDocToMarkdown(markdownToYDoc("# Plan\n\n- [ ] Book flights\n
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-type EngineHead = { sha256?: string | null; committed?: true };
-type RemoteUpdateListener = (event: {
-  sessionId: string;
-  update: Uint8Array;
-  head?: EngineHead;
-  lineageGeneration: number;
-}) => void;
-const remoteUpdateListeners = new Set<RemoteUpdateListener>();
-const lineageReplacementListeners = new Set<(event: EngineYDocLineageReplacementEvent) => void>();
-const noticeListeners = new Set<() => void>();
-
 function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
   let read = 0;
-  remoteUpdateListeners.clear();
-  lineageReplacementListeners.clear();
-  noticeListeners.clear();
   const bridgeMock = {
     platform: "linux" as const,
     onWorkspaceActivity: vi.fn(() => () => undefined),
@@ -118,34 +104,17 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
     ),
     applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
     closeEngineYDocSession: vi.fn(async () => undefined),
-    onEngineYDocRemoteUpdate: vi.fn((listener: RemoteUpdateListener) => {
-      remoteUpdateListeners.add(listener);
-      return () => {
-        remoteUpdateListeners.delete(listener);
-      };
-    }),
+    onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
     onEngineYDocOwnerHandoff: () => () => undefined,
     prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(
-      (listener: (event: EngineYDocLineageReplacementEvent) => void) => {
-        lineageReplacementListeners.add(listener);
-        return () => {
-          lineageReplacementListeners.delete(listener);
-        };
-      },
-    ),
+    onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
     acknowledgeEngineYDocLineageReplacement: vi.fn(async () => ({
       accepted: true as const,
       updates: [],
     })),
     onEngineYDocSaveState: vi.fn(() => () => undefined),
     readHeldChange: vi.fn<DohcDesktopBridge["readHeldChange"]>(async () => ({ change: null })),
-    onNoticesChanged: vi.fn((listener: () => void) => {
-      noticeListeners.add(listener);
-      return () => {
-        noticeListeners.delete(listener);
-      };
-    }),
+    onNoticesChanged: vi.fn(() => () => undefined),
   };
   vi.stubGlobal("dohcDesktop", bridgeMock);
   return bridgeMock;
@@ -172,25 +141,6 @@ describe("a lossy note", () => {
       relativePath: "a.md",
     });
     expect(bridge.openEngineYDocSession).not.toHaveBeenCalled();
-  });
-
-  it("opens the editor on Edit anyway without a warning when History keeps the original", async () => {
-    const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
-    bridge.openEngineYDocSession.mockResolvedValue({
-      available: true,
-      initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc(WRITTEN)),
-      lineageGeneration: 1,
-      headSha256: sha(LOSSY),
-    });
-    const user = userEvent.setup();
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-
-    await user.click(await screen.findByTestId("lossy-note-edit-anyway"));
-    await waitFor(() => expect(bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await waitFor(() =>
-      expect(screen.getByTestId("markdown-editor").getAttribute("contenteditable")).toBe("true"),
-    );
   });
 
   it("warns before Edit anyway when History can't confirm the original, and opens the editor once the person confirms", async () => {

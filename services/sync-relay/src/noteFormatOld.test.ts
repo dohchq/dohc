@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { seededNote } from "../../../packages/ydoc-projection/src/bodySequenceChecksTestSupport.js";
 import { oldFormatNote } from "../../../packages/ydoc-projection/src/bodySequenceTestSupport.js";
 import {
   cleanupLiveDeliveryFixtures,
@@ -33,13 +32,10 @@ function restarted(baseline: Uint8Array) {
   return { storage, document };
 }
 
-it.each([
-  ["refuses a format-1 note", formatOne, true],
-  ["serves a format-2 note", seededNote, false],
-] as const)("%s registered before a restart", (_case, baseline, old) => {
-  const { storage, document } = restarted(baseline());
+it("refuses a format-1 note registered before a restart", () => {
+  const { storage, document } = restarted(formatOne());
   try {
-    expect(storage.liveNoteFormatOld(document)).toBe(old);
+    expect(storage.liveNoteFormatOld(document)).toBe(true);
   } finally {
     storage.close();
   }

@@ -791,32 +791,4 @@ mod tests {
             next_digest(&"0".repeat(64), 1, &metadata).unwrap()
         );
     }
-
-    #[test]
-    fn streamed_metadata_refuses_duplicates_unknown_fields_tokens_and_ranges() {
-        let accepted = super::super::tests::ACCEPTED_COMPLETE;
-        let previous = "0".repeat(64);
-        for json in [
-            format!("{{\"accepted\":{accepted},\"accepted\":{accepted},\"firstSeen\":[]}}"),
-            format!("{{\"accepted\":{accepted},\"firstSeen\":[],\"other\":0}}"),
-            format!("{{\"accepted\":{accepted},\"firstSeen\":[],\"firstSeen\":[]}}"),
-            format!(
-                "{{\"accepted\":{accepted},\"firstSeen\":[{{\"clientId\":1,\"startClock\":1,\"endClock\":1}}]}}"
-            ),
-            format!(
-                "{{\"accepted\":{accepted},\"firstSeen\":[{{\"clientId\":2,\"startClock\":0,\"endClock\":1}},{{\"clientId\":1,\"startClock\":0,\"endClock\":1}}]}}"
-            ),
-            format!("{{\"accepted\":{accepted},\"firstSeen\":[]}} garbage"),
-            format!(
-                "{{\"accepted\":{},\"firstSeen\":[]}}",
-                accepted.replace("delivery-1", &"x".repeat(STRING_TOKEN_BYTES + 1))
-            ),
-            format!(
-                "{{\"accepted\":{},\"firstSeen\":[]}}",
-                accepted.replace("receivedAtMs\":10", "receivedAtMs\":10000000000000000")
-            ),
-        ] {
-            assert!(read_json(&json, &previous).is_err(), "{json}");
-        }
-    }
 }

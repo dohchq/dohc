@@ -21,6 +21,9 @@ const MARGIN_MS = 3000;
 /** The questions each outbox is being asked to answer. It shows a reply only once it surely keeps it. */
 const asked = new WeakMap<Outbox, Set<string>>();
 
+/** The replies each outbox is being asked to keep, which its state doesn't show until it knows whether it has. */
+const keeping = new WeakMap<object, Map<string, Promise<unknown>>>();
+
 interface Sending {
   readonly signIn: SignIn;
   readonly outbox: Outbox;
@@ -63,14 +66,20 @@ export async function sendAlertReply(options: Sending): Promise<void> {
       !mayAsk()
     )
       return await notSent();
-    await outbox.enqueue({ ...answer, operationId: id });
-    const waiting = { title: chatWords.replyWaiting, kept: true, owner } as const;
+    const kept = outbox.enqueue({ ...answer, operationId: id });
+    const others = keeping.get(outbox) ?? new Map<string, Promise<unknown>>();
+    keeping.set(outbox, others.set(id, kept));
+    await kept.finally(() => others.delete(id));
+    const waiting = { title: chatWords.replyWaiting, kept: true, waiting: true, owner } as const;
     await native.reword(id, waiting);
     const stage = await settled(outbox, id, stop.signal);
     // A reply that lost to another answer is still posted, as in the app.
     if (stage === "sent") return await native.finish(id, null);
     if (!signIn.isCurrent()) return;
     if (stage === "waiting") return await native.finish(id, waiting);
+    // The outbox has lost it, so its alert keeps the words.
+    if (stage === "unknown")
+      return await native.finish(id, { title: chatWords.replyMaybeSent, owner });
     await native.finish(id, { title: chatWords.replyNotSent, kept: true, owner });
   } catch (error) {
     if (!signIn.isCurrent()) return;
@@ -116,64 +125,102 @@ async function verifiedAnswer(
   return write && { workspaceId, write };
 }
 
+/** An unsent reply's words, in its chat's draft. */
+export interface RecoveredReply {
+  readonly text: string;
+  /** Whether they are on disk, after another try when they weren't. It never adds them again. */
+  save(): Promise<boolean>;
+}
+
 /**
- * Keeps an unsent reply's words in its chat's draft, with any already there, and gives them to show once they are on
- * disk. Null when the outbox keeps the reply, which its chat shows, or when another account wrote it. An alert shown
- * before dohc ran names its registration. It asks the server nothing. Each call adds the words again, so a tap makes one.
+ * Adds an unsent reply's words to its chat's draft, with any already there. Null when the outbox keeps the reply, which
+ * its chat shows, or when another account wrote it. One the outbox withholds may be in memory alone, after its first
+ * commit failed, so it leaves the outbox once the draft holds its words. An alert shown before dohc ran names its registration, and this
+ * rejects, having added nothing, when the phone can't read its own. It asks the server nothing. Each call that resolves
+ * adds the words again, so a tap makes one.
  */
 export async function recoverReply(options: {
   readonly signIn: SignIn;
-  readonly outbox: Pick<Outbox, "state">;
-  readonly drafts: Pick<DraftStore, "load" | "epoch" | "edit" | "leave" | "save">;
+  readonly outbox: Pick<Outbox, "state" | "discard">;
+  readonly drafts: Pick<DraftStore, "load" | "epoch" | "edit" | "leave" | "save" | "saved">;
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
   /** The registration saved on this phone. */
   readonly generation: () => Promise<number | null>;
-}): Promise<string | null> {
+}): Promise<RecoveredReply | null> {
   const { signIn, outbox, drafts, data, reply, generation } = options;
   if (!isFields(data)) return null;
-  if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
+  // Until then it can't tell a reply that will send from one that won't.
+  await keeping
+    .get(outbox)
+    ?.get(reply.id)
+    ?.catch(() => undefined);
+  const kept = () => outbox.state().records.find((each) => each.operationId === reply.id);
+  const withheld = () => kept()?.withheld === true && !kept()?.attempted;
+  if (kept() && !withheld()) return null;
   const { owner, workspaceId, threadId } = data;
   const own =
-    owner === undefined
-      ? data.generation === (await generation().catch(() => null))
-      : owner === ownerOf(signIn);
+    owner === undefined ? data.generation === (await generation()) : owner === ownerOf(signIn);
   if (!own) return null;
   // The store saves a draft only once it has read the account's. If it can't yet, it saves this one when it has.
   await drafts.load(signIn).catch(() => undefined);
   if (!signIn.isCurrent()) return null;
-  if (text(workspaceId, 256) && text(threadId, 256)) {
-    const place = draftPlace(signIn, workspaceId, threadId, "reply");
-    const holder = { place, epoch: drafts.epoch() };
-    drafts.edit(holder, reply.text);
-    drafts.leave(holder);
-    await drafts.save();
-  }
-  return reply.text;
+  // An alert that names no chat has no draft to hold them.
+  if (!text(workspaceId, 256) || !text(threadId, 256))
+    return { text: reply.text, save: async () => true };
+  const place = draftPlace(signIn, workspaceId, threadId, "reply");
+  const holder = { place, epoch: drafts.epoch() };
+  drafts.edit(holder, reply.text);
+  drafts.leave(holder);
+  return {
+    text: reply.text,
+    async save() {
+      if (!signIn.isCurrent()) return false;
+      if (!drafts.saved(place)) await drafts.load(signIn).catch(() => undefined);
+      await drafts.save();
+      // Someone typing in the same chat's reply meanwhile leaves its row behind once more.
+      if (!drafts.saved(place)) await drafts.save();
+      if (!drafts.saved(place)) return false;
+      // Kept in both places when this fails, or when the person has just sent it from its chat, which is better than in
+      // neither.
+      if (withheld())
+        await outbox
+          .discard({ kind: "record", operationId: reply.id }, { withheld: true })
+          .catch(() => undefined);
+      return true;
+    },
+  };
 }
 
-/** How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. */
-function settled(
-  outbox: Outbox,
-  operationId: string,
-  signal: AbortSignal,
-): Promise<"sent" | "refused" | "waiting"> {
+type Stage = "sent" | "refused" | "waiting" | "unknown";
+
+/**
+ * How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. So is
+ * every write while a Sign out runs, which can fail and give them back, so only a ready outbox says one is sent. One
+ * that fails after deleting them leaves it `unknown`.
+ */
+function settled(outbox: Outbox, operationId: string, signal: AbortSignal): Promise<Stage> {
   return new Promise((resolve) => {
-    const end = (stage: "sent" | "refused" | "waiting") => {
+    const end = (stage: Stage) => {
       stop();
       resolve(stage);
     };
+    const find = () => outbox.state().records.find((each) => each.operationId === operationId);
+    const late = () => end(find() ? "waiting" : "unknown");
     const check = () => {
-      const record = outbox.state().records.find((each) => each.operationId === operationId);
+      const { status, deletion } = outbox.state();
+      const record = find();
+      if (!record && status !== "ready") return;
+      if (!record && deletion === "failed") return end("unknown");
       if (!record || record.stage === "saved") return end("sent");
       if (record.stage !== "refused") return;
       const { result } = record;
       end(result?.kind === "refused" && result.reason === "already answered" ? "sent" : "refused");
     };
     const stop = outbox.subscribe(check);
-    signal.addEventListener("abort", () => end("waiting"), { once: true });
+    signal.addEventListener("abort", late, { once: true });
     check();
-    if (signal.aborted) end("waiting");
+    if (signal.aborted) late();
   });
 }
 

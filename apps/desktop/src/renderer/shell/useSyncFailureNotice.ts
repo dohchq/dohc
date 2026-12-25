@@ -64,16 +64,25 @@ function failedPassKey(failure: SyncFailure, limitWords: string | null): string 
   return `${failure.sinceMs}:${failure.attempts}:${failure.cause}:${failure.detail}:${limitWords ?? ""}`;
 }
 
-// What an outage can turn into that needs the person: room on the server, or a
-// server that came back without this home.
-const NEEDS_PERSON = new Set<SyncFailure["cause"]>(["limit-reached", "workspace-unavailable"]);
+// What an outage can turn into that needs the person: room on the server, a
+// server that came back without this home, or a file to close here.
+const NEEDS_PERSON = new Set<SyncFailure["cause"]>([
+  "limit-reached",
+  "workspace-unavailable",
+  "files-blocked",
+]);
 
-// What one failure has already shown, per workspace, with the causes it
+// Another file to close is news too: sync can stop at one file after another.
+function newsOf(failure: SyncFailure): string {
+  return failure.cause === "files-blocked" ? failure.detail : failure.cause;
+}
+
+// What one failure has already shown, per workspace, with the news it
 // named. Module state, because the shell remounts on every workspace switch
 // and a dismissed failure must not come back when the person returns.
 const shownFailures = new Map<
   string,
-  { sinceMs: number; toasted: boolean; dismissed: boolean; named: Set<SyncFailure["cause"]> }
+  { sinceMs: number; toasted: boolean; dismissed: boolean; named: Set<string> }
 >();
 
 export function forgetSyncFailureNoticesForTests(): void {
@@ -85,7 +94,8 @@ export function forgetSyncFailureNoticesForTests(): void {
 // and an unreachable server's, which has no toast: working offline is fine, and
 // sync catches up by itself. A server busy as it comes back only changes the row.
 // One failure toasts once, however many passes fail before it ends; later passes
-// only update the row. A retry the person asked for that fails toasts again.
+// only update the row, unless they need the person for something new. A retry
+// the person asked for that fails toasts again.
 // Recovery clears the row and any open toast. Try again runs a pass now.
 // Coming back online checks the server without a toast of its own.
 export function useSyncFailureNotice(input: {
@@ -153,13 +163,13 @@ export function useSyncFailureNotice(input: {
         if (shown?.sinceMs === next.sinceMs) {
           shown.toasted = true;
           shown.dismissed = false;
-          shown.named.add(next.cause);
+          shown.named.add(newsOf(next));
         } else {
           shownFailures.set(askedFor, {
             sinceMs: next.sinceMs,
             toasted: true,
             dismissed: false,
-            named: new Set([next.cause]),
+            named: new Set([newsOf(next)]),
           });
         }
         file({ ...syncFailureNotice(next, words), detail: next.detail, toast: true }, key);
@@ -219,11 +229,11 @@ export function useSyncFailureNotice(input: {
       shownFailures.set(workspaceId, shown);
     }
     // An outage that ends this way is news, even to someone who dismissed the outage.
-    if (NEEDS_PERSON.has(current.cause) && !shown.named.has(current.cause)) {
+    if (NEEDS_PERSON.has(current.cause) && !shown.named.has(newsOf(current))) {
       shown.toasted = false;
       shown.dismissed = false;
     }
-    shown.named.add(current.cause);
+    shown.named.add(newsOf(current));
     if (shown.dismissed) return;
     const toast =
       !shown.toasted &&

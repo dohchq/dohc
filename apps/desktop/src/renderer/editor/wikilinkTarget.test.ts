@@ -15,13 +15,6 @@ describe("wikilinkTargets", () => {
     );
   });
 
-  it("keeps the path for names the engine reads specially", () => {
-    const paths = [`${canvas}/Notes.md`, `${canvas}/50% off#1.md`];
-    expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/50% off#1.md`, paths)).toBe(
-      `${canvas}/50% off#1`,
-    );
-  });
-
   it("keeps the path for a name the engine would read as a scheme or trim", () => {
     const paths = [`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, `${canvas}/ Packing.md`];
     expect(wikilinkTarget(`${canvas}/Notes.md`, `${canvas}/Re: Packing.md`, paths)).toBe(

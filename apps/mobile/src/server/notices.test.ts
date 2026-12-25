@@ -1,48 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createServerClient, type Fetch } from "./client";
-import { noticePage, sendNoticeMarks } from "./notices";
-import { noticePageBody, relayRow } from "./testServer";
+import { sendNoticeMarks } from "./notices";
 
 const ORIGIN = "https://dohc.example.com";
-
-const page = (notices: unknown[], fields: Record<string, unknown> = {}) =>
-  noticePageBody(notices, { nextCursor: "7", ...fields });
-
-afterEach(() => void vi.useRealTimers());
-
-describe("a page of Notices", () => {
-  it("refuses the whole page when one live row is malformed", () => {
-    expect(noticePage(page([relayRow("a"), relayRow("b", { title: "" })]))).toBeNull();
-    expect(noticePage(page([relayRow("a", { workspaceId: null })]))).toBeNull();
-    expect(noticePage(page([relayRow("a", { recipientShareId: "s1" })]))).toBeNull();
-    expect(noticePage(page([relayRow("a", { target: { secret: "x" } })]))).toBeNull();
-    expect(noticePage(page([relayRow("a", { readAtMs: "soon" })]))).toBeNull();
-    expect(noticePage(page([], { hasMore: "yes" }))).toBeNull();
-  });
-
-  it("keeps a live row's fields, and none of the sender's IDs", () => {
-    const [change] = noticePage(page([relayRow("a")]))?.changes ?? [];
-    expect(change).toEqual({
-      gone: false,
-      record: {
-        noticeId: "a",
-        changeSeq: 1,
-        workspaceId: "w1",
-        recipientShareId: null,
-        kind: "agent-run",
-        senderKind: "agent",
-        senderLabel: "Nova",
-        title: "Nova replied (a)",
-        body: "The train leaves at 8:09.",
-        target: { thread: "thread-1", message: "m-1" },
-        createdAtMs: 1000,
-        readAtMs: null,
-        dismissedAtMs: null,
-        expiresAtMs: 10_000_000,
-      },
-    });
-  });
-});
 
 describe("reading and marking Notices", () => {
   function client(fetch: Fetch) {

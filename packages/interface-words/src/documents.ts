@@ -179,6 +179,7 @@ export const documentWords = {
   commentsFailed: "dohc could not read comments for this file.",
   commentPlaceholder: "Add a comment",
   commentThread: "Comment",
+  commentOwnerOnly: "Only you",
   close: "Close",
   toolbar: {
     label: "Formatting",

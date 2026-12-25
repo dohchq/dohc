@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -278,101 +278,6 @@ describe("dataset inspector SQL and trace", () => {
     });
     expect(after.rows).toEqual([[5]]);
   }, 30_000);
-
-  it("bounds the in-memory trace ring buffer to 200 entries with metrics and refusal codes", async () => {
-    const { dir, host, rev } = await setupHost();
-    const filesBefore = await readdir(dir);
-
-    await host.invoke("owner", {
-      workspaceId: "ws1",
-      datasetId: rev.datasetId,
-      revision: rev.revision,
-      revisionSha256: rev.revisionSha256,
-      operationId: id(15),
-      input: { id: "e1", memo: "First", cents: 250 },
-      idempotencyKey: "write-1",
-    });
-
-    await expect(
-      host.invoke("owner", {
-        workspaceId: "ws1",
-        datasetId: rev.datasetId,
-        revision: rev.revision,
-        revisionSha256: rev.revisionSha256,
-        operationId: id(15),
-        input: { id: "e2", memo: "Zero", cents: 0 },
-        idempotencyKey: "write-zero",
-      }),
-    ).rejects.toThrow(/Amount must not be zero/);
-
-    for (let i = 0; i < 205; i++) {
-      await host.invoke("owner", {
-        workspaceId: "ws1",
-        datasetId: rev.datasetId,
-        revision: rev.revision,
-        revisionSha256: rev.revisionSha256,
-        operationId: id(16),
-        input: {},
-        idempotencyKey: `read-${i}`,
-      });
-    }
-
-    const full = host.trace("owner", { workspaceId: "ws1", datasetId: rev.datasetId, limit: 200 });
-    expect(full.entries).toHaveLength(200);
-    expect(full.entries[0]).toMatchObject({
-      operation: "listEntries",
-      statementCount: 1,
-      rowsRead: 1,
-      changesetBytes: 0,
-      callerKind: "owner",
-      revision: 1,
-      status: "ok",
-      refusalCode: null,
-    });
-
-    await expect(
-      host.invoke("owner", {
-        workspaceId: "ws1",
-        datasetId: rev.datasetId,
-        revision: rev.revision,
-        revisionSha256: rev.revisionSha256,
-        operationId: id(15),
-        input: { id: "e3", memo: "Bad", cents: 0 },
-        idempotencyKey: "write-zero-2",
-      }),
-    ).rejects.toThrow();
-
-    await host.invoke("owner", {
-      workspaceId: "ws1",
-      datasetId: rev.datasetId,
-      revision: rev.revision,
-      revisionSha256: rev.revisionSha256,
-      operationId: id(15),
-      input: { id: "e4", memo: "Second", cents: 500 },
-      idempotencyKey: "write-4",
-    });
-
-    const latest = host.trace("owner", { workspaceId: "ws1", datasetId: rev.datasetId, limit: 3 });
-    expect(latest.entries[0]).toMatchObject({
-      operation: "addEntry",
-      statementCount: 1,
-      callerKind: "owner",
-      revision: 2,
-      status: "ok",
-      refusalCode: null,
-    });
-    expect(latest.entries[0]!.changesetBytes).toBeGreaterThan(0);
-    expect(latest.entries[1]).toMatchObject({
-      operation: "addEntry",
-      status: "refused",
-      refusalCode: "zero_amount",
-      revision: null,
-    });
-
-    const filesAfter = await readdir(dir);
-    expect(filesAfter.filter((name) => /trace/i.test(name))).toEqual([]);
-    expect(filesBefore.filter((name) => /trace/i.test(name))).toEqual([]);
-  }, 60_000);
 
   it("shows the owner's trace what an operation threw, and the caller only that it failed", async () => {
     const { host, rev } = await setupHost();

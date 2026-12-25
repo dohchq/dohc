@@ -124,7 +124,7 @@ export function Strip({
         <Text style={[pageStyles.stripText, { color }]}>{text}</Text>
         {action ? (
           <View style={pageStyles.stripActions}>
-            <ActionPill label={action} onPress={onAction} />
+            <ActionPill label={action} onPress={onAction} disabled={!onAction} />
           </View>
         ) : null}
       </View>

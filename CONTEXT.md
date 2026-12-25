@@ -37,10 +37,11 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Notice** | Item in Notices for a local error/finished task or a message sent to a person. Never lands in Incoming. | notification, alert, inbox |
 | **Incoming** | Workspace's private `Incoming/` Document Collection where agents and other tools leave notes, links, dropped files and webhook deliveries that have not been put anywhere yet. Workspaces from before the rename keep their old `Inbox/` as an ordinary folder. | Inbox, Notices, triage queue |
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
+| **Private copy** | A folder of its own with a workspace's files and a snapshot of its records, where an agent or a person works without changing the workspace. A person approves each merge of files back in dohc. Records never merge, and it never syncs. | branch, sandbox, fork, Version |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |
-| **Comment** | A conversation attached to a file, or to a passage of a Page, read and answered beside the file. A ✅ on its latest message resolves it until someone replies. Distinct from a share's discussion. | linked chat, file chat (in UI) |
+| **Comment** | A conversation attached to a file, or to a passage of a Page, read and answered beside the file. A ✅ on its latest message resolves it until someone replies. "Only you" marks one on a shared file that nobody but the owner can read. Distinct from a share's discussion. | linked chat, file chat (in UI) |
 | **Agent / Agent run / Connected agent** | AI program acting for one owner; a recorded work span in History; a CLI/MCP agent dohc did not start. | bot, assistant, job, session, external agent |
 | **Agent thread** | Agent's own continuing conversation in its tool. Write "agent thread" vs "chat thread" in full when both appear. | session, native session |
 | **Forwarding** | Sending a chat message to wake an agent thread; the agent decides what to post back. | mirror, delivery, dispatch |

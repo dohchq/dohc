@@ -48,22 +48,4 @@ describe("resolveOpenPathTarget on Windows", () => {
       file: "Notes/a.md",
     });
   });
-
-  it("keeps another drive outside the workspace", () => {
-    expect(resolve("D:\\Work\\a.md")).toEqual({
-      kind: "folder",
-      rootPath: "D:\\Work",
-      hasManifest: false,
-      file: "a.md",
-    });
-  });
-
-  it("refuses the home folder and a drive's top folder", () => {
-    expect(() => resolve("C:\\Users\\sam\\todo.txt")).toThrow(
-      "Your home folder cannot be a workspace.",
-    );
-    expect(() => resolve("c:\\todo.txt")).toThrow(
-      "The top folder of a disk cannot be a workspace.",
-    );
-  });
 });

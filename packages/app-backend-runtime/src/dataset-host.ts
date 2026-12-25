@@ -2470,6 +2470,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ...(archived ? { operations: [] } : {}),
       };
     },
+    /** Which run of saved changes the Collection is on. Restoring it starts another. For a caller already let in. */
+    hostEpoch(raw: DatasetScope): string {
+      return journal.head(scope(raw), () => undefined).cursor.hostEpoch;
+    },
     /** Every Collection the store keeps in the workspace, archived and still importing included. */
     keptDatasetIds(context: Context, raw: { workspaceId: string }): string[] {
       const workspaceId = text(raw.workspaceId);
@@ -2595,7 +2599,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     },
     history(
       context: Context,
-      raw: DatasetScope & { beforeRevision?: number; limit?: number; metadataOnly?: boolean },
+      raw: DatasetScope & {
+        beforeRevision?: number;
+        limit?: number;
+        metadataOnly?: boolean;
+        tables?: boolean;
+      },
     ) {
       const key = scope(raw),
         limit = raw.limit ?? 50;
@@ -2617,7 +2626,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           .get(key.workspaceId, key.datasetId);
         if (!head) throw new DatasetHostError("conflict", "Collection history is unavailable.");
         const before = raw.beforeRevision ?? Number.MAX_SAFE_INTEGER;
-        const page = readDatasetHistory(db, key, approved, before, limit, raw.metadataOnly);
+        const page = readDatasetHistory(
+          db,
+          key,
+          approved,
+          before,
+          limit,
+          raw.metadataOnly,
+          raw.tables,
+        );
         const name = raw.metadataOnly
           ? historyStatement(
               db,

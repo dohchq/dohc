@@ -54,6 +54,7 @@ import { DialogBoundary } from "../DialogBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
+import { canvasFolder } from "@dohc/workspace-contracts/canvas";
 import { isMain } from "../../canvasLayout";
 import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
@@ -78,6 +79,7 @@ import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/us
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
+import { usePrivateCopyReviews } from "../shell/usePrivateCopyReviews";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -92,7 +94,7 @@ import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
-import type { CanvasAutomationFocus } from "./CanvasFileModal";
+import type { CanvasAutomationFocus, TableFocus } from "./CanvasFileModal";
 import type { SelectedHistoryMoment } from "./CanvasHomeHistoryModal";
 import type { AgentRunUndoKind } from "@dohc/workspace-contracts/agent-run-undo";
 import { EngineStoreRefusedCover, WorkspaceFolderMissingCover } from "./CanvasStoppedCover";
@@ -106,6 +108,7 @@ import {
   LazyCloudLogin,
   LazyConflictReviewDialog,
   LazyOpenSharedView,
+  LazyPrivateCopyReviewDialog,
   LazyProposalReviewDialog,
   LazyRelayShareDialog,
   LazyStopAndRestoreDialog,
@@ -157,6 +160,8 @@ export interface CanvasDeskCallbacks {
   openCanvasSettings: (page?: "automations") => void;
   // Settings › Agents, at the personal agent whose id is given.
   openAgentSettings: (agentId?: string) => void;
+  showAppAccess: (appRoot: string, versionId?: string) => void;
+  showPublish: (appRoot: string) => void;
   openCanvasHistory: () => void;
   placeFileOnCanvas: (path: string) => void;
   importFiles: () => void;
@@ -169,6 +174,8 @@ export interface CanvasDeskCallbacks {
   openCanvasNumber: (number: number) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
+  // Goes to a thread's widget, on whichever canvas it is, or says why it can't.
+  openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
 }
 
 export interface CanvasRuntimeHandle {
@@ -235,6 +242,7 @@ export function CanvasRuntimeHost(props: {
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
   const automationFocusSeq = useRef(0);
+  const [tableFocus, setTableFocus] = useState<(TableFocus & { path: string }) | null>(null);
   // Where a section link asked the open page to start. Each open replaces it.
   const [homeFileHeading, setHomeFileHeading] = useState<HeadingTarget | null>(null);
   const [homeFilesModal, setHomeFilesModal] = useState<{ query: string } | null>(null);
@@ -518,6 +526,7 @@ export function CanvasRuntimeHost(props: {
     if (stoppedRef.current) return;
     setHomeFilesModal(null);
     setHomeFileHeading(heading ?? null);
+    setTableFocus(null);
     setHomeFileModal(path);
   }, []);
   const openAutomation = useCallback(
@@ -741,6 +750,9 @@ export function CanvasRuntimeHost(props: {
           return Promise.resolve(null);
         }
       }
+      if (target.to === "thread-widget" && deskRef.current?.openThreadWidget) {
+        return Promise.resolve(deskRef.current.openThreadWidget(target));
+      }
       if (target.to === "history") {
         openHomeHistory();
         return Promise.resolve(null);
@@ -804,6 +816,17 @@ export function CanvasRuntimeHost(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
 
+  const openPrivateCopyReview = useCallback(
+    (reviewId: string) => setDialog("privateCopyReview", reviewId),
+    [setDialog],
+  );
+  const privateCopyReviews = usePrivateCopyReviews({
+    session,
+    workspaceId,
+    ready: ready && !workspaceStopped,
+    open: openPrivateCopyReview,
+  });
+
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
     workspaces: props.workspaces,
@@ -834,6 +857,18 @@ export function CanvasRuntimeHost(props: {
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
     onOpenTarget: openNoticeTarget,
+    onOpenAppAccess: (appRoot, shared) => {
+      if (!shared) return deskRef.current?.showAppAccess(appRoot, "main");
+      if (!shared.canvas) return deskRef.current?.showPublish(appRoot);
+      const folder = canvasFolder(shared.canvas);
+      openShareTarget({
+        kind: "paths",
+        paths: [folder],
+        label: deskCanvasTitles?.get(folder),
+        canvas: { id: shared.canvas, appsFor: shared.grantId },
+      });
+    },
+    privateCopyNotices: privateCopyReviews.notices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
@@ -1316,14 +1351,16 @@ export function CanvasRuntimeHost(props: {
   const fields = useSyncExternalStore(records.subscribeToCollectionFieldWrites, () =>
     records.collectionFieldDelivery(workspaceId),
   );
-  const readLists = ready && !!workspace.sync && listSession.ready && !sourcesChanging;
+  // A home with no server can still have moved some of its Collections to one.
+  const readLists = ready && listSession.ready && !sourcesChanging;
   const savedList = useWorkspaceQuery(session, {
     key: JSON.stringify(["list-delivery", listSession, readLists]),
     manual: !readLists,
     load: async () => {
       const request = { workspaceId, allowCached: true, includeListDelivery: true } as const;
       const { files } = await bridge().listWorkspaceFiles(request);
-      return files.find((file) => file.listChangesWaiting)?.path ?? null;
+      const file = files.find((entry) => entry.listChangesWaiting);
+      return file ? { path: file.path, ...file.listChangesWaiting! } : null;
     },
   });
   const lastTable = useRef(table);
@@ -1334,8 +1371,17 @@ export function CanvasRuntimeHost(props: {
   }, [table, savedList.value, savedList.retry, savedList.pending]);
   const checking = ready && workspace.sync && savedList.value === undefined;
   const listCheck = savedList.error ? savedList.retry : checking ? "checking" : undefined;
+  // What a table's queue in this window says of its changes is newer than their file.
+  const saved = savedList.value,
+    savedChanges =
+      saved && !tables.holdsTable(workspaceId, saved.datasetId, saved.tableId) ? saved : null;
+  const savedAttention = savedChanges?.attention === true;
   const listDelivery =
-    fields === "attention" ? fields : (table ?? fields ?? (savedList.value ? "waiting" : null));
+    fields === "attention" || table === "attention" || savedAttention
+      ? "attention"
+      : (table ?? fields ?? (savedChanges ? "waiting" : null));
+  const openSavedChanges =
+    savedChanges && (savedAttention ? table !== "attention" : !table) ? savedChanges : null;
   const showSyncPill =
     !!workspace.sync ||
     !!syncStatus?.syncPause ||
@@ -1369,7 +1415,11 @@ export function CanvasRuntimeHost(props: {
                 .collectionWriteFailures()
                 .find((entry) => entry.workspaceId === workspaceId);
               if (failed) return openHomeFile(collectionFile(failed.collectionPath));
-              if (!table && savedList.value) return openHomeFile(savedList.value);
+              if (openSavedChanges) {
+                const { path, tableId } = openSavedChanges;
+                openHomeFile(path);
+                return setTableFocus({ path, tableId, seq: Date.now() });
+              }
               tables.showTableChanges(workspaceId);
               notices.openNotices();
             }}
@@ -1392,8 +1442,8 @@ export function CanvasRuntimeHost(props: {
       stale,
       refreshSyncStatus,
       listDelivery,
-      table,
-      savedList.value,
+      openSavedChanges?.path,
+      openSavedChanges?.tableId,
       workspaceId,
       openHomeFile,
       notices.syncFailureNotice.retry,
@@ -1714,13 +1764,24 @@ export function CanvasRuntimeHost(props: {
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
           presence={chatCollaboration}
           report={report}
-          notice={notices.showSuccess}
+          notice={(message, undo, options) =>
+            notices.showSuccess(
+              message,
+              undo,
+              undefined,
+              undefined,
+              undefined,
+              options?.identity,
+              options?.onDismiss,
+            )
+          }
           onOpenPath={openHomeFile}
           {...(homeFileHeading ? { headingTarget: homeFileHeading } : {})}
           onRefreshFiles={() => deskRef.current?.refreshFiles()}
           onSharePath={openSharePath}
           onOpenToEdit={openToEditFor(homeFileModal)}
           automationFocus={automationFocus?.path === homeFileModal ? automationFocus : null}
+          tableFocus={tableFocus?.path === homeFileModal ? tableFocus : null}
           onAutomationFocused={() => setAutomationFocus(null)}
           onOpenSettings={() => {
             setHomeFileModal(null);
@@ -1862,6 +1923,23 @@ export function CanvasRuntimeHost(props: {
             onWorkspaceStateChanged();
           }}
           onClose={() => closeDialog("proposalReview")}
+        />
+      ) : null}
+
+      {dialog.privateCopyReview ? (
+        <LazyPrivateCopyReviewDialog
+          key={dialog.privateCopyReview}
+          workspaceId={workspaceId}
+          reviewId={dialog.privateCopyReview}
+          waiting={privateCopyReviews.isWaiting(dialog.privateCopyReview)}
+          onMerged={(message) =>
+            notices.showSuccess(message, undefined, undefined, {
+              label: "Open History",
+              run: () => openHomeHistory(),
+            })
+          }
+          onFailed={(message) => notices.reportFailure({ message })}
+          onClose={() => closeDialog("privateCopyReview")}
         />
       ) : null}
 

@@ -66,8 +66,8 @@ type Access = {
 
 const kindIcons = { read: Eye, create: Plus, edit: Pencil, delete: Trash2, action: Play } as const;
 
-function labelOf({ display }: Operation): string {
-  if (!display) return "Records";
+function labelOf({ display, name }: Operation): string {
+  if (!display) return `Runs "${name}"`;
   const prefix = display.table ? `${display.table}: ` : "";
   switch (display.kind) {
     case "read":

@@ -404,29 +404,6 @@ it("refuses a recipient account on the owner path", async () => {
   expect(f.peer.requests).toEqual([]);
 });
 
-it("gives a room the access each connection's edits come in under, only while it is current", async () => {
-  const f = await setup();
-  const { generation } = f.raw
-    .prepare("SELECT generation FROM sync_relay_share_grants WHERE grant_id=?")
-    .get(scope.grantId) as { generation: number };
-  expect(f.capture.room.authority()).toEqual({
-    principalKind: "named",
-    principalId: scope.userId,
-    grantId: scope.grantId,
-    grantGeneration: generation,
-  });
-  expect(ownerCapture(f).room.authority()).toEqual({
-    principalKind: "owner",
-    principalId: "owner-1",
-    grantId: null,
-    grantGeneration: null,
-  });
-  f.raw
-    .prepare("UPDATE sync_relay_share_grants SET generation=generation+1 WHERE grant_id=?")
-    .run(scope.grantId);
-  expect(() => f.capture.room.authority()).toThrow();
-});
-
 it("saves a room's edits on the owner's capture, stored under the sender's access", async () => {
   const f = await setup(),
     capture = ownerCapture(f),

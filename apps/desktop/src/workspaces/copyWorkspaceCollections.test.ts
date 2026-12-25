@@ -223,10 +223,11 @@ it("starts changed rules with their records in a new workspace, which then goes 
       idempotencyKey: "read",
     });
   online = false;
-  await copy.saveOfflineWrites(
-    first.revision.definition.tables[0]!.tableId,
-    [
+  await copy.saveOfflineWrites(first.revision.definition.tables[0]!.tableId, {
+    remove: [],
+    put: [
       {
+        order: 1,
         key: "00000000-0000-4000-8000-000000000999",
         kind: "edit",
         record: { id: 1, key: "1" },
@@ -237,8 +238,7 @@ it("starts changed rules with their records in a new workspace, which then goes 
         undo: false,
       },
     ],
-    signal,
-  );
+  });
 
   const paths = await put(now.files);
   const plan = await planCollections(root, paths, {

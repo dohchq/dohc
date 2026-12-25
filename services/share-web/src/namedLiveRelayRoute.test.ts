@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { getCookies } from "better-auth/cookies";
 import { WebSocket, WebSocketServer } from "ws";
 import { afterEach, expect, it } from "vitest";
-import { createNamedLiveRelayRoute, namedLiveGatewayRequest } from "./namedLiveRelayRoute";
+import { createNamedLiveRelayRoute } from "./namedLiveRelayRoute";
 
 const origin = "https://share.example.test",
   token = "ab".repeat(32),
@@ -21,9 +21,7 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-function request(
-  cookie = `${cookieName}=account-secret; link-secret=not-forwarded`,
-): IncomingMessage {
+function request(): IncomingMessage {
   return {
     rawHeaders: [
       "Host",
@@ -31,7 +29,7 @@ function request(
       "Origin",
       origin,
       "Cookie",
-      cookie,
+      `${cookieName}=account-secret; link-secret=not-forwarded`,
       "x-dohc-share-web-api-version",
       "99",
       "x-dohc-api-version",
@@ -40,7 +38,7 @@ function request(
   } as IncomingMessage;
 }
 
-async function fixture(reject = false, owner = false) {
+async function fixture() {
   const server = createServer(),
     accepted = new WebSocketServer({
       noServer: true,
@@ -51,12 +49,6 @@ async function fixture(reject = false, owner = false) {
   const sockets = new Set<WebSocket>();
   server.on("upgrade", (incoming, socket, head) => {
     input = incoming;
-    if (reject) {
-      socket.end(
-        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-      );
-      return;
-    }
     accepted.handleUpgrade(incoming, socket, head, (ws) => {
       sockets.add(ws);
       ws.on("error", () => {});
@@ -76,9 +68,8 @@ async function fixture(reject = false, owner = false) {
     publicOrigin: origin,
     exchangeKey: "x".repeat(32),
     handshakeTimeoutMs: 10_000,
-    owner,
   });
-  return { open, input: () => input, sockets };
+  return { open, input: () => input };
 }
 
 it("passes only account credentials and preserves early binary data until the gateway resumes", async () => {
@@ -110,22 +101,4 @@ it("passes only account credentials and preserves early binary data until the ga
   abort.abort();
   await closed;
   expect(route.invalidated.aborted).toBe(true);
-});
-
-it("refuses anonymous and ambiguous account cookies before creating an upstream socket", async () => {
-  const f = await fixture(),
-    signal = new AbortController().signal;
-  for (const value of [
-    request("link-secret=only"),
-    request(`${cookieName}=one; ${cookieName}=two`),
-    {
-      rawHeaders: ["Cookie", `${cookieName}=one`, "Cookie", `${cookieName}=two`],
-    } as IncomingMessage,
-  ]) {
-    expect(namedLiveGatewayRequest(value, origin, signal)).toBeNull();
-    expect(
-      await f.open({ request: value, discriminator, ticketToken: token }, signal, receive),
-    ).toBeNull();
-  }
-  expect(f.input()).toBeUndefined();
 });

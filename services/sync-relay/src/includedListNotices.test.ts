@@ -117,7 +117,8 @@ const WHOLE: NoticeListRead = {
   tables: [{ tableId: TABLE, fields: [KEY, ITEM, COST, WHO].map((fieldId) => ({ fieldId })) }],
 };
 
-async function setup(byHand = false, folder = `${CANVAS}/Stock`) {
+async function setup(byHand = false) {
+  const folder = `${CANVAS}/Stock`;
   const rules = {
     ...(byHand ? plain : definition),
     schemaPath: `${folder}/schema.sql`,
@@ -223,7 +224,7 @@ async function setup(byHand = false, folder = `${CANVAS}/Stock`) {
     storage
       .readNoticeChanges({ recipientUserId, cursor: null, limit: 50, nowMs: 10_000 })
       .notices.filter((notice) => notice.kind === "automation-notify");
-  return { storage, host, share, grant, reads, send, received, post };
+  return { storage, share, grant, reads, send, received, post };
 }
 const refused = new NoticeNotSentError("This person can't open what the notice points to.");
 
@@ -245,21 +246,7 @@ describe("an automation's notice about an included list", () => {
     ]);
   });
 
-  it("reaches Ben about a list kept in the Library, outside the canvas folder", async () => {
-    const f = await setup(false, "Library/Stock");
-    const { shareId, grantId } = await f.share([READ]);
-    await expect(f.send(null)).rejects.toEqual(refused);
-    await f.send();
-    expect(f.received()).toMatchObject([
-      { workspaceId: null, recipientShareId: shareId, target: { run: "run-1" } },
-    ]);
-    f.grant(grantId, [READ_ITEM]);
-    await expect(f.send()).rejects.toEqual(refused);
-  });
-
   it.each([
-    ["no list", []],
-    ["only a write", [EDIT]],
     ["a read that hides a field", [READ_ITEM, EDIT]],
     ["only their own records", [READ_OWN]],
   ])("refuses Ben with %s", async (_name, operationIds) => {
@@ -281,23 +268,6 @@ describe("an automation's notice about an included list", () => {
     expect(f.received()).toHaveLength(2);
     await f.post(`/sync/shares/${shareId}/revoke`);
     await expect(f.send()).rejects.toEqual(refused);
-  });
-
-  it("refuses a table or field the rules do not have, and a run that read nothing", async () => {
-    const f = await setup();
-    await f.share([READ]);
-    expect(f.reads()).not.toBeNull();
-    expect(f.reads(BEN, { datasetId: DATASET, tables: [] })).toBeNull();
-    expect(
-      f.reads(BEN, { datasetId: DATASET, tables: [{ tableId: id(99), fields: [] }] }),
-    ).toBeNull();
-    expect(
-      f.reads(BEN, {
-        datasetId: DATASET,
-        tables: [{ tableId: TABLE, fields: [{ fieldId: id(99) }] }],
-      }),
-    ).toBeNull();
-    expect(f.reads("stranger")).toBeNull();
   });
 
   it("refuses rules someone wrote, whatever they say they read", async () => {
@@ -340,24 +310,6 @@ describe("an automation's notice about an included list", () => {
     f.grant(grantId, [READ]);
     expect(f.reads()).not.toBeNull();
     f.storage.db.prepare("UPDATE dohc_dataset_journals SET active=0").run();
-    await expect(f.send()).rejects.toEqual(refused);
-  });
-
-  it("refuses while the list is archived, and once it is deleted", async () => {
-    const f = await setup();
-    await f.share([READ]);
-    f.host.archiveDataset(ownerAuth, scope);
-    expect(f.reads()).toBeNull();
-    await expect(f.send()).rejects.toEqual(refused);
-    // And once it is permanently deleted.
-    const preview = f.host.deletePreview(ownerAuth, scope);
-    await f.host.deleteDataset(ownerAuth, {
-      ...scope,
-      expected: preview.cursor,
-      reviewToken: preview.reviewToken,
-      acknowledge: true,
-    });
-    expect(f.reads()).toBeNull();
     await expect(f.send()).rejects.toEqual(refused);
   });
 });

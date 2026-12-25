@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { NoticeNotSentError } from "./automationChat";
 import {
   AUTOMATION_SWITCHED_OFF_BODY,
-  AUTOMATION_SWITCHED_OFF_VIEW_BODY,
   type AutomationFailedNotice,
 } from "./automationFailedNotice";
 import { reportAutomationFailure } from "./automationFailureReporting";
@@ -28,31 +27,6 @@ const report: AutomationFailureReport = {
 };
 
 describe("shared automation failure reporting", () => {
-  it("still notifies the owner and starter when the last editor's History is unreadable", async () => {
-    const received: string[] = [];
-    const errors: unknown[] = [];
-    await reportAutomationFailure(
-      {
-        computer: { installId: "server", label: "Server" },
-        primary: { recipientUserId: "owner" },
-        throughShare: false,
-        post: async (notice) => {
-          received.push(notice.recipientUserId ?? "local");
-        },
-        withdraw: async () => undefined,
-        lastChangedBy: async () => {
-          throw new Error("History unreadable");
-        },
-        onError: (_context, error) => {
-          errors.push(error);
-        },
-      },
-      "ws",
-      report,
-    );
-    expect(received).toEqual(["owner", "starter"]);
-    expect(errors).toHaveLength(1);
-  });
   it("deduplicates owner, last editor and starter, retaining private detail only for the host's person", async () => {
     const sent: Array<AutomationFailedNotice & Partial<NoticeRecipient>> = [];
     const deps = {
@@ -96,31 +70,6 @@ describe("shared automation failure reporting", () => {
       report,
     );
     expect(sent).toHaveLength(1);
-  });
-
-  it("asks the other people involved to get a switch no share can make, and keeps the host's own wording", async () => {
-    const sent: Array<AutomationFailedNotice & Partial<NoticeRecipient>> = [];
-    await reportAutomationFailure(
-      {
-        computer: { installId: "server", label: "Server" },
-        primary: { recipientUserId: "owner" },
-        throughShare: false,
-        post: async (notice) => {
-          sent.push(notice);
-        },
-        withdraw: async () => undefined,
-        lastChangedBy: async () => "editor",
-        onError: () => undefined,
-      },
-      "ws",
-      { ...report, ownerSwitchesOnly: true },
-    );
-    expect(sent.map((notice) => notice.recipientUserId)).toEqual(["owner", "starter", "editor"]);
-    expect(sent[0]!.body.startsWith(AUTOMATION_SWITCHED_OFF_BODY)).toBe(true);
-    expect(sent.slice(1).map((notice) => notice.body)).toEqual([
-      AUTOMATION_SWITCHED_OFF_VIEW_BODY,
-      AUTOMATION_SWITCHED_OFF_VIEW_BODY,
-    ]);
   });
 
   it("skips a recipient denied at the post boundary without blocking other eligible people", async () => {

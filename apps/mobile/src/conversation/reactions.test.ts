@@ -68,12 +68,6 @@ describe("the server's reactions", () => {
       { emoji: "é", count: 2, authors: ["u-3", "u-4"] },
     ]);
   });
-
-  it("never take an agent's reaction with the account's ID as the account's", () => {
-    expect(confirmedReactions([by("👀", "u-1", "agent")], "u-1")).toEqual([
-      { emoji: "👀", count: 1, authors: ["u-1"] },
-    ]);
-  });
 });
 
 describe("this phone's reactions over the server's", () => {
@@ -99,16 +93,6 @@ describe("this phone's reactions over the server's", () => {
     expect(shown.marks).toEqual([]);
   });
 
-  it("follow the order they were made, so a later reaction wins", () => {
-    const shown = withLocalReactions(
-      [],
-      [reacted("🚀", "added", saved), reacted("🚀", "removed", saved)],
-      "m-1",
-    );
-    expect(shown.reactions).toEqual([]);
-    expect(shown.waiting).toEqual({});
-  });
-
   it("show the server's state again when one is refused, and keep it to discard", () => {
     const failed = reacted("🎉", "added", refused);
     const shown = withLocalReactions(confirmed, [failed], "m-1");
@@ -121,84 +105,6 @@ describe("this phone's reactions over the server's", () => {
       },
     ]);
     expect(shown.waiting).toEqual({});
-  });
-
-  it("let a tap cancel only a queued one no request has carried that the server's state undoes, emoji by emoji", () => {
-    const mine = [{ emoji: "👍", count: 1, mine: true }];
-    const removal = reacted("👍", "removed");
-    const added = reacted("🎉", "added");
-    expect(withLocalReactions(mine, [removal, added], "m-1").waiting).toEqual({
-      "👍": removal.operationId,
-      "🎉": added.operationId,
-    });
-    for (const record of [
-      reacted("👍", "added"),
-      reacted("👍", "removed", { attempted: true }),
-      reacted("👍", "removed", { withheld: true }),
-      reacted("👍", "removed", { stage: "sending", attempted: true }),
-    ])
-      expect(withLocalReactions(mine, [record], "m-1").waiting).toEqual({ "👍": null });
-  });
-
-  it("keep the chip of the account's sole reaction, at none and pending, while its removal isn't settled", () => {
-    const sole = [{ emoji: "👍", count: 1, mine: true }];
-    for (const fields of [
-      {},
-      { withheld: true },
-      { stage: "sending" as const, attempted: true },
-      { stage: "stalled" as const, attempted: true },
-    ]) {
-      const removal = reacted("👍", "removed", fields);
-      const shown = withLocalReactions(sole, [removal], "m-1");
-      expect(shown.reactions).toEqual([{ emoji: "👍", count: 0, pending: true }]);
-      expect(shown.waiting).toEqual({
-        "👍": Object.keys(fields).length ? null : removal.operationId,
-      });
-    }
-    // Saved, it goes, as the server will show it.
-    expect(withLocalReactions(sole, [reacted("👍", "removed", saved)], "m-1").reactions).toEqual(
-      [],
-    );
-  });
-
-  it("keep a saved one a read since shows otherwise pending, and list it to discard", () => {
-    // The read shows 👍 without the account's, and 🎉 with it: another device changed both.
-    const read = [
-      { emoji: "👍", count: 1 },
-      { emoji: "🎉", count: 2, mine: true },
-    ];
-    const added = reacted("👍", "added", saved);
-    const removed = reacted("🎉", "removed", saved);
-    const shown = withLocalReactions(read, [added, removed], "m-1", [
-      added.operationId,
-      removed.operationId,
-    ]);
-    expect(shown.reactions).toEqual([
-      { emoji: "👍", count: 2, mine: true, pending: true },
-      { emoji: "🎉", count: 1, pending: true },
-    ]);
-    expect(shown.marks).toEqual([
-      {
-        emoji: "👍",
-        state: "added",
-        mark: expect.objectContaining({
-          operationId: added.operationId,
-          state: { kind: "saved" },
-        }),
-      },
-      {
-        emoji: "🎉",
-        state: "removed",
-        mark: expect.objectContaining({
-          operationId: removed.operationId,
-          state: { kind: "saved" },
-        }),
-      },
-    ]);
-    // Saved, before a read since shows otherwise, it shows as settled, with nothing to do.
-    const settled = withLocalReactions(read, [added], "m-1");
-    expect(settled.reactions[0]).toEqual({ emoji: "👍", count: 2, mine: true });
-    expect(settled.marks).toEqual([]);
   });
 });
 

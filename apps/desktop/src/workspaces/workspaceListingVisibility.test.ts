@@ -35,10 +35,10 @@ const rules = [
   'path = "data"',
   'visibility = "hidden"',
 ].join("\n");
-async function workspace(policy?: string) {
+async function workspace(policy: string) {
   const rootPath = await createTestScratch("listing-visibility-");
   await mkdir(join(rootPath, ".dohc"));
-  if (policy !== undefined) await writeFile(join(rootPath, ".dohc/visibility.toml"), policy);
+  await writeFile(join(rootPath, ".dohc/visibility.toml"), policy);
   return { rootPath };
 }
 describe("workspace listing visibility", () => {
@@ -72,43 +72,14 @@ describe("workspace listing visibility", () => {
       visibility,
     );
   });
-  it.each(['[[rule]]\npath = "private/**"\nvisibility = "oops"', 'rule = "oops"'])(
-    "fails closed like search on malformed policy %s",
-    async (policy) => {
-      const owner = await workspace(policy);
-      expect(await readWorkspaceListingVisibility(owner)).toEqual({
-        status: "degraded",
-        rules: [],
-      });
-      expect(resolveEngineSearchPolicy(await readWorkspaceEnginePolicy(owner.rootPath)).kind).toBe(
-        "blocked",
-      );
-    },
-  );
-});
-
-it("leaves received-share paths under their canonical selector instead of the host policy", async () => {
-  const owner = await workspace('[[rule]]\npath = "**"\nvisibility = "hidden"');
-  const mount = {
-    shareId: "share-a",
-    label: "team",
-    granterEmail: "alice@example.com",
-    relayUrl: "https://relay.example",
-    grantedSelector: { paths: [], versionId: "main", access: "view" as const },
-  };
-  expect(await readWorkspaceListingVisibility(owner)).toEqual({
-    status: "ready",
-    rules: [{ path: "**", visibility: "hidden" }],
+  it("fails closed like search on a malformed policy", async () => {
+    const owner = await workspace('[[rule]]\npath = "private/**"\nvisibility = "oops"');
+    expect(await readWorkspaceListingVisibility(owner)).toEqual({
+      status: "degraded",
+      rules: [],
+    });
+    expect(resolveEngineSearchPolicy(await readWorkspaceEnginePolicy(owner.rootPath)).kind).toBe(
+      "blocked",
+    );
   });
-  expect(
-    await readWorkspaceListingVisibility({
-      ...owner,
-      shareView: {
-        shareId: mount.shareId,
-        granterEmail: mount.granterEmail,
-        genericChatWritable: false,
-        grantedSelector: mount.grantedSelector,
-      },
-    }),
-  ).toEqual({ status: "ready", rules: [] });
 });

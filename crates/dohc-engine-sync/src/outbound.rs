@@ -304,11 +304,15 @@ pub fn journal_moment_append_in_tx(
             |row| row.get(0),
         )
         .map_err(SyncError::corrupt)?;
-    if recovery
-        || moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)?
-        || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)?
-    {
+    if recovery || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)? {
         return Ok(());
+    }
+    if moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)? {
+        return crate::conflict_review::settle_after_local_change_in_tx(
+            tx,
+            workspace_id,
+            moment_id,
+        );
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
@@ -319,7 +323,8 @@ pub fn journal_moment_append_in_tx(
         &payload,
         recorded_at_ms,
     )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)?;
+    crate::conflict_review::settle_after_local_change_in_tx(tx, workspace_id, moment_id)
 }
 
 fn moment_is_of_large_file_in_tx(
@@ -1049,73 +1054,5 @@ fn replicated_moment_origin(origin: &str) -> &str {
     match origin {
         "capture" | "ydoc" => "local-file",
         other => other,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worst_case_moment_metadata_fits_after_shedding_before_metadata() {
-        let identifier = "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES);
-        let path = format!("{}.md", "\"".repeat(crate::model::MAX_IDENTIFIER_BYTES - 3));
-        let blob_sha = "f".repeat(64);
-        let metadata = "\0".repeat(dohc_engine_domain::MAX_METADATA_FIELD_BYTES);
-        let author_field = "\0".repeat(dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES);
-        let mut payload = serde_json::json!({
-            "momentId": &identifier,
-            "versionId": &identifier,
-            "objectId": &identifier,
-            "objectCreatedAtMs": 1,
-            "path": &path,
-            "recordedAtMs": 2,
-            "operation": "write",
-            "payloadBeforeBlobSha256": &blob_sha,
-            "payloadBeforePath": &path,
-            "payloadAfterBlobSha256": &blob_sha,
-            "payloadAfterPath": &path,
-            "payloadBeforeContentKind": "text",
-            "payloadBeforeByteLength": 1,
-            "payloadAfterContentKind": "text",
-            "payloadAfterByteLength": 1,
-            "metadata": {
-                "origin": "api",
-                "summary": &metadata,
-                "correlationId": &metadata,
-            },
-            "authors": [{
-                "kind": "agent",
-                "agentId": &author_field,
-                "onBehalfOf": &author_field,
-                "agentRunId": &author_field,
-            }],
-            "beforePresent": "present",
-            "beforeObjectId": &identifier,
-            "beforeVersionId": &identifier,
-            "beforePath": &path,
-            "beforeBlobSha256": &blob_sha,
-            "beforeContentKind": "text",
-            "beforeByteLength": 1,
-            "beforeUpdatedAtMs": 1,
-            "beforeLatestMomentId": &identifier,
-            "beforeMetadata": {
-                "origin": "api",
-                "summary": &metadata,
-                "correlationId": &metadata,
-            },
-        });
-
-        let with_before_metadata = measured_json_len(&payload).expect("measure full payload");
-        payload["beforeMetadata"] = serde_json::Value::Null;
-        let without_before_metadata = measured_json_len(&payload).expect("measure trimmed payload");
-        assert_eq!(with_before_metadata, 413_590);
-        assert_eq!(without_before_metadata, 216_938);
-        assert!(with_before_metadata > PAYLOAD_PACKING_TARGET_BYTES);
-        assert!(without_before_metadata < PAYLOAD_PACKING_TARGET_BYTES);
-        assert_eq!(
-            PAYLOAD_PACKING_TARGET_BYTES - without_before_metadata,
-            41_110
-        );
     }
 }

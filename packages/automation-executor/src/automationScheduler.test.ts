@@ -7,7 +7,6 @@ type AutomationScheduleMark = Awaited<
 >["marks"][number];
 import {
   AutomationScheduler,
-  CLOCK_JUMP_MS,
   MAX_RUNS_PER_STEP,
   MAX_TIMER_MS,
   planScheduleStep,
@@ -65,9 +64,6 @@ function fakeClock(start: number) {
       wall += ms;
       monotonic += ms;
     },
-    jumpWall: (ms: number) => {
-      wall += ms;
-    },
     timerAt: () => timer?.at ?? null,
     fire: () => {
       const due = timer;
@@ -78,20 +74,14 @@ function fakeClock(start: number) {
 }
 
 // The engine's rules for marks, and a record of every step.
-function fakeSource(
-  initialSchedules: ScheduledAutomation[],
-  initial: AutomationScheduleMark[] = [],
-) {
-  let schedules = initialSchedules;
+function fakeSource(schedules: ScheduledAutomation[], initial: AutomationScheduleMark[] = []) {
   const marks = new Map(initial.map((mark) => [mark.automationId, mark]));
   const steps: Array<{ automationId: string; run: number[]; throughMs: number }> = [];
-  let answering = true;
   let settled: () => void = () => undefined;
   const source: ScheduleSource = {
     schedules: () => schedules,
-    scheduleMarks: async () => (answering ? [...marks.values()] : null),
+    scheduleMarks: async () => [...marks.values()],
     claimSchedule: async ({ automationId, scheduleHash: hash, run, throughMs }) => {
-      if (!answering) return null;
       steps.push({ automationId, run, throughMs });
       const mark = { automationId, scheduleHash: hash, throughMs };
       marks.set(automationId, mark);
@@ -103,12 +93,6 @@ function fakeSource(
     source,
     steps,
     marks,
-    setAnswering: (value: boolean) => {
-      answering = value;
-    },
-    setSchedules: (next: ScheduledAutomation[]) => {
-      schedules = next;
-    },
     stepped: (count: number) =>
       new Promise<void>((resolve) => {
         const check = () => {
@@ -211,40 +195,6 @@ describe("AutomationScheduler", () => {
     await idle(scheduler);
     expect(work.steps).toEqual([
       { automationId: hourly.automationId, run: [NINE], throughMs: NINE + 1 * MINUTE + 3 * HOUR },
-    ]);
-    scheduler.dispose();
-  });
-
-  it("skips what the wall clock jumped over, and not across a small drift", async () => {
-    const time = fakeClock(NINE - 30 * MINUTE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
-    const work = fakeSource([hourly], [markOf(hourly, NINE - 30 * MINUTE)]);
-    scheduler.add("ws", work.source, here);
-    await idle(scheduler);
-
-    time.advance(10 * MINUTE);
-    time.jumpWall(CLOCK_JUMP_MS);
-    scheduler.wake();
-    await idle(scheduler);
-    expect(work.steps, "a small drift skips nothing and nothing is due").toEqual([]);
-
-    // Nine runs when its timer fires. The clock is then set two hours
-    // ahead: ten and eleven, which the jump passed over, are skipped.
-    time.advance(20 * MINUTE - CLOCK_JUMP_MS);
-    time.fire();
-    await idle(scheduler);
-    time.advance(15 * MINUTE);
-    time.jumpWall(2 * HOUR);
-    scheduler.wake();
-    await idle(scheduler);
-    expect(work.steps).toEqual([
-      { automationId: hourly.automationId, run: [NINE], throughMs: NINE },
-      { automationId: hourly.automationId, run: [], throughMs: time.clock.now() },
     ]);
     scheduler.dispose();
   });

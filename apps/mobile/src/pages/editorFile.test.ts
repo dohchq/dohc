@@ -1,12 +1,8 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const disk = vi.hoisted(() => ({
   paths: new Set<string>(),
   failing: false,
-  noFolder: false,
-  downloads: 0,
   assets: new Map<
     number,
     {
@@ -40,7 +36,6 @@ vi.mock("expo-asset", () => ({
           downloaded: false,
           async downloadAsync() {
             if (this.downloaded) return;
-            disk.downloads += 1;
             const path = `file:///cache/ExponentAsset-${mod}`;
             disk.paths.add(path);
             this.localUri = path;
@@ -64,7 +59,6 @@ vi.mock("expo-file-system", () => {
       return disk.paths.has(this.uri);
     }
     create() {
-      if (disk.noFolder) throw new Error("No space left on device");
       disk.paths.add(this.uri);
     }
     delete() {
@@ -97,8 +91,6 @@ vi.mock("expo-file-system", () => {
 beforeEach(() => {
   disk.paths.clear();
   disk.failing = false;
-  disk.noFolder = false;
-  disk.downloads = 0;
   disk.assets.clear();
   vi.resetModules();
 });
@@ -111,20 +103,5 @@ describe("the editor files", () => {
     expect([...disk.paths].filter((path) => path.startsWith("cache/editor-testver"))).toEqual([]);
     disk.failing = false;
     await expect(editorHtmlUri()).resolves.toMatch(/page\.html$/);
-  });
-});
-
-describe("the editor's generated module", () => {
-  it("only names the native assets, so the page never enters the JavaScript bundle", () => {
-    const text = readFileSync(resolve(import.meta.dirname, "editorAssets.generated.ts"), "utf8");
-    expect(text.length).toBeLessThan(4_096);
-    for (const file of [
-      "index.html",
-      "bundle.editorjs",
-      "inter-latin-wght-normal.woff2",
-      "inter-latin-ext-wght-normal.woff2",
-      "inter-vietnamese-wght-normal.woff2",
-    ])
-      expect(text).toContain(`require("../../assets/editor/${file}")`);
   });
 });

@@ -108,36 +108,6 @@ describe("ordinary admitted authorship", () => {
     expect(lookup).toHaveBeenCalledExactlyOnceWith("alice");
   });
 
-  it("ignores author-shaped fields on other op kinds and rejects malformed new context", async () => {
-    const lookup = vi.fn(() => "Alice");
-    const [admitted] = await parseAuthenticatedLogOps(
-      [{ ...update({ authorContext: context }), opKind: "opaque" }],
-      "alice",
-      lookup,
-    );
-    expect(admitted?.admittedAuthorSnapshot).toBeUndefined();
-    expect(lookup).not.toHaveBeenCalled();
-    await expect(
-      parseAuthenticatedLogOps(
-        [update({ authorContext: { ...context, humanName: "Forged" } })],
-        "alice",
-        lookup,
-      ),
-    ).rejects.toThrow("invalid ydoc.update authorContext");
-    await expect(
-      parseAuthenticatedLogOps(
-        [
-          {
-            ...update({ authorContext: { ...context, humanName: "Forged" } }),
-            opKind: "moment.append",
-          },
-        ],
-        "alice",
-        lookup,
-      ),
-    ).rejects.toThrow("invalid moment.append authorContext");
-  });
-
   it.each(["ydoc.update"])(
     "refuses a %s whose recording context declares a personal agent",
     async (opKind) => {

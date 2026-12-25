@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import {
-  chatDirectoryOf,
-  readChatDirectory,
-  hasChatMessage,
-  type ChatDirectoryChannel,
-} from "./automationChat";
+import { chatDirectoryOf, hasChatMessage, type ChatDirectoryChannel } from "./automationChat";
 
 describe("where automations write", () => {
   it("finds a Group by its slug first, then by a name only one Group has, and names a missing or doubled one", () => {
@@ -62,43 +57,6 @@ describe("where automations write", () => {
     const unproved = chatDirectoryOf([], { kind: "owner", ownerUserId: null, grants: [] });
     expect(unproved.person("install-here")).toBe("that person");
     expect(unproved.noticeRecipient("install-here")).toHaveProperty("problem");
-  });
-});
-
-describe("reading where automations write", () => {
-  it("reads only the Groups the automations name", async () => {
-    const channel = (id: string, kind: "channel" | "dm", name = id) => ({
-      id,
-      workspaceId: "ws",
-      name,
-      slug: name.toLowerCase(),
-      kind,
-      type: "posts" as const,
-      purpose: "",
-      createdAtMs: 1,
-      updatedAtMs: 1,
-      threadCount: 1,
-      unreadCount: 0,
-    });
-    const store = {
-      listChannels: vi.fn<LinkedChatStore["listChannels"]>(async () => [
-        channel("trip", "channel", "Trip"),
-        channel("other", "channel", "Other"),
-        channel("dm-ana", "dm"),
-      ]),
-      getChannelWireId: vi.fn<LinkedChatStore["getChannelWireId"]>(
-        async ({ channelId }) => channelId,
-      ),
-    };
-    const directory = await readChatDirectory(
-      store,
-      "ws",
-      { kind: "owner", ownerUserId: "user-owner", grants: [] },
-      { groups: new Set(["Trip"]) },
-    );
-
-    expect(store.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual(["trip"]);
-    expect(directory.group("Trip")).toMatchObject({ channelId: "trip" });
   });
 });
 

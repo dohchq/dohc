@@ -23,6 +23,7 @@ import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
 import { KindGlyph } from "../KindGlyph";
 import { ActionPill } from "../notices/ActionPill";
+import { useVisible } from "../conversation/useVisible";
 import { requestGenerations, shownProblem } from "../server/client";
 import {
   deriveSearchUiState,
@@ -51,8 +52,12 @@ export function SearchScreen() {
   const [loading, setLoading] = useState(false);
   const [matched, setMatched] = useState<MatchedSearchAnswer | null>(null);
   const [problem, setProblem] = useState<ServerProblemKind | null>(null);
+  const [preparing, setPreparing] = useState<"waiting" | "gave-up" | null>(null);
+  const [wait] = useState({ answers: 0 });
   const [generations] = useState(requestGenerations);
   const abortRef = useRef<AbortController | null>(null);
+  const visible = useVisible();
+  const unanswered = useRef(false);
 
   const runSearch = useCallback(
     (raw: string) => {
@@ -64,51 +69,85 @@ export function SearchScreen() {
         setLoading(false);
         setMatched(null);
         setProblem(null);
+        setPreparing(null);
+        wait.answers = 0;
         return;
       }
       const token = generations.next();
       const controller = new AbortController();
       abortRef.current = controller;
+      unanswered.current = true;
       setLoading(true);
       setProblem(null);
+      setPreparing(wait.answers === 0 ? null : "waiting");
       const stale = () =>
         controller.signal.aborted ||
         !signIn.isCurrent() ||
         !data.isOpen() ||
         !generations.isLatest(token);
-      void searchWorkspace(signIn.client, workspaceId, trimmed, controller.signal).then(
+      const waiting = () => {
+        if (stale()) return;
+        setPreparing("waiting");
+        // An earlier answer to the same words would come back if the wait failed.
+        setMatched(null);
+      };
+      void searchWorkspace(
+        signIn.client,
+        workspaceId,
+        trimmed,
+        controller.signal,
+        wait,
+        waiting,
+      ).then(
         (found) => {
           if (stale()) return;
-          setMatched({ workspaceId, query: trimmed, answer: found });
+          unanswered.current = false;
+          setPreparing(found === "unprepared" ? "gave-up" : null);
+          if (found !== "unprepared") setMatched({ workspaceId, query: trimmed, answer: found });
           setLoading(false);
           setProblem(null);
         },
         (error: unknown) => {
           if (stale()) return;
+          unanswered.current = false;
+          setPreparing(null);
           setLoading(false);
           const next = shownProblem(error);
           if (next !== null) setProblem(next);
         },
       );
     },
-    [data, generations, signIn, workspaceId],
+    [data, generations, signIn, wait, workspaceId],
   );
 
   useEffect(() => {
     setMatched(null);
     setProblem(null);
     setLoading(false);
+    setPreparing(null);
+    wait.answers = 0;
     abortRef.current?.abort();
     generations.next();
-  }, [workspaceId, data?.instance, generations]);
+  }, [workspaceId, data?.instance, generations, wait]);
+  // A home can take minutes to get ready, long enough for the phone to lock. Nothing is asked while nobody can see it,
+  // and words still without an answer are asked once they come back.
+  useEffect(() => {
+    // A late answer to the words before these would count as theirs.
+    abortRef.current?.abort();
+    unanswered.current = true;
+  }, [query, runSearch]);
   useEffect(() => {
     if (!query.trim()) return runSearch("");
+    if (!visible || !unanswered.current) return;
     const timer = setTimeout(() => runSearch(query), 200);
     return () => clearTimeout(timer);
-  }, [query, runSearch]);
+  }, [query, runSearch, visible]);
+  useEffect(() => {
+    if (!visible) abortRef.current?.abort();
+  }, [visible]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem });
+  const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem, preparing });
   const matchPattern = useMemo(() => compileMatchPattern(query), [query]);
   const marked = (text: string) =>
     splitMatchSegments(text, matchPattern).map((segment, index) =>
@@ -215,9 +254,28 @@ export function SearchScreen() {
             contentContainerStyle={[styles.list, { paddingBottom: 48 + insets.bottom }]}
           >
             {ui.kind === "loading" ? <Searching /> : null}
-            {ui.kind === "error" ? (
+            {ui.kind === "preparing" ? (
+              <View
+                style={[styles.banner, { backgroundColor: theme.panel, borderColor: theme.line }]}
+              >
+                <Text
+                  style={[styles.snippet, { color: theme.muted }]}
+                  accessibilityLiveRegion="polite"
+                >
+                  {workspaceWords.searchPreparing}
+                </Text>
+              </View>
+            ) : null}
+            {ui.kind === "error" || ui.kind === "unprepared" ? (
               <View style={styles.inset}>
-                <ProblemLine text={workspaceWords.searchFailed} onRetry={() => runSearch(query)} />
+                <ProblemLine
+                  text={
+                    ui.kind === "error"
+                      ? workspaceWords.searchFailed
+                      : workspaceWords.searchUnprepared
+                  }
+                  onRetry={() => runSearch(query)}
+                />
               </View>
             ) : null}
             {ui.kind === "indexing" || ui.kind === "incomplete" ? (

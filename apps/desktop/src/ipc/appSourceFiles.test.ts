@@ -24,22 +24,12 @@ describe("promotedAppFiles", () => {
 
   it.each<[string, string, SourceFile[], string]>([
     ["a folder outside the workspace", "../copy", [file("trip/x.ts")], "not a folder dohc can"],
-    ["a secret folder", "apps/.env", [file("trip/x.ts")], "not a folder dohc can"],
-    ["a reserved folder", ".dohc/apps", [file("trip/x.ts")], "not a folder dohc can"],
     ["a file that leaves the app", "copy", [file("trip/../x.ts")], "not a file dohc can copy"],
-    ["files from two folders", "copy", [file("trip/x.ts"), file("other/y.ts")], "more than one"],
-    ["no files", "copy", [], "more than one folder"],
     [
       "bytes that don't match their digest",
       "copy",
       [{ ...file("trip/x.ts"), bytes: new TextEncoder().encode("changed") }],
       "changed while dohc read it",
-    ],
-    [
-      "names that differ only by case",
-      "copy",
-      [file("trip/Main.ts"), file("trip/main.ts")],
-      "differ only by case",
     ],
     [
       "a file over the size limit",

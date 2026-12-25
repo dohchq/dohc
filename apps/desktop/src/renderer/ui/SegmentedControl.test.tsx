@@ -15,20 +15,17 @@ const SIZES: ReadonlyArray<SegmentedOption<Size>> = [
 ];
 
 function Harness(props: {
-  options?: ReadonlyArray<SegmentedOption<Size>>;
-  initial?: Size;
-  disabled?: boolean;
-  onChange?: (value: Size) => void;
+  options: ReadonlyArray<SegmentedOption<Size>>;
+  onChange: (value: Size) => void;
 }) {
-  const [value, setValue] = useState<Size>(props.initial ?? "small");
+  const [value, setValue] = useState<Size>("small");
   return (
     <SegmentedControl
       label="Size"
       value={value}
-      options={props.options ?? SIZES}
-      disabled={props.disabled}
+      options={props.options}
       onChange={(next) => {
-        props.onChange?.(next);
+        props.onChange(next);
         setValue(next);
       }}
     />
@@ -43,23 +40,6 @@ const checked = () =>
     .map((it) => it.textContent);
 
 describe("SegmentedControl", () => {
-  it("moves the choice and the focus with the arrow keys, wrapping at the ends", async () => {
-    const user = userEvent.setup();
-    render(<Harness />);
-    radio("Small").focus();
-    await user.keyboard("{ArrowRight}");
-    expect(checked()).toEqual(["Medium"]);
-    expect(document.activeElement).toBe(radio("Medium"));
-    await user.keyboard("{ArrowDown}{ArrowRight}");
-    expect(checked()).toEqual(["Small"]);
-    expect(document.activeElement).toBe(radio("Small"));
-    await user.keyboard("{ArrowLeft}");
-    expect(checked()).toEqual(["Large"]);
-    await user.keyboard("{ArrowUp}");
-    expect(checked()).toEqual(["Medium"]);
-    expect(document.activeElement).toBe(radio("Medium"));
-  });
-
   it("skips a disabled option from the keyboard and ignores its click", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

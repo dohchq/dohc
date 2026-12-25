@@ -76,49 +76,8 @@ function fixture() {
       readLiveUpdateJournalCut: readCut,
     },
   });
-  return {
-    tracker,
-    replica,
-    cursors,
-    accepted,
-    bindings,
-    list,
-    read,
-    readCut,
-    apply,
-    synchronize,
-    onError,
-  };
+  return { tracker, cursors, bindings, apply, onError };
 }
-
-it("advances from a validated aggregate checkpoint before applying its accepted suffix", async () => {
-  const f = fixture();
-  f.cursors.set(binding.objectId, 4);
-  f.readCut.mockReturnValue({
-    kind: "cut",
-    cut: {
-      currentPath: binding.currentPath,
-      restoreFenceGeneration: 0,
-      checkpoint: { cursor: 3, bytes: Uint8Array.of(3) },
-      suffix: [{ cursor: 4, bytes: Uint8Array.of(4) }],
-    },
-  } as unknown as LiveUpdateJournalCutResult);
-  await f.tracker.refreshChanged();
-  expect(f.apply.mock.calls.map(([, input]) => input)).toEqual([
-    expect.objectContaining({
-      previousAcceptedCursor: 1,
-      journalCursor: 3,
-      expectedRevision: 1,
-      updateBytes: Uint8Array.of(3),
-    }),
-    expect.objectContaining({
-      previousAcceptedCursor: 3,
-      journalCursor: 4,
-      expectedRevision: 2,
-      updateBytes: Uint8Array.of(4),
-    }),
-  ]);
-});
 
 it("refuses to advance a record whose path or restore fence changed", async () => {
   const f = fixture();

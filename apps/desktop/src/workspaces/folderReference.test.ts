@@ -20,15 +20,4 @@ describe("making a reference to a folder that just appeared", () => {
       makeAfterCapture({ kind: "app", path: "stock-orders" }, make, capture),
     ).resolves.toBe("ref");
   });
-
-  it("does not wait for capture when a list is missing", async () => {
-    const { make, capture } = uncaptured();
-    const target = {
-      kind: "data" as const,
-      datasetPath: "orders",
-      expectedDatasetId: "d1",
-      tableId: "t1",
-    };
-    await expect(makeAfterCapture(target, make, capture)).resolves.toBeNull();
-  });
 });

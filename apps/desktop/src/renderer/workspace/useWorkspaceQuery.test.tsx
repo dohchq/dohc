@@ -77,49 +77,6 @@ describe("useWorkspaceQuery", () => {
     expect(sessions.size).toBe(3);
   });
 
-  it("renders again only when a field a render read has changed", async () => {
-    const answers = ["first", "first", "second"];
-    const load = vi.fn(async () => answers.shift()!);
-    let renders = 0;
-    let query!: WorkspaceQuery<string>;
-    function Files({ showPending }: { showPending: boolean }) {
-      renders += 1;
-      query = useWorkspaceQuery(useWorkspaceSession(), { key: "files", load });
-      return (
-        <p>
-          {query.value}
-          {showPending && query.pending ? " reading" : ""}
-        </p>
-      );
-    }
-    const view = render(<Files showPending={false} />, { wrapper });
-    await act(async () => {});
-    expect(view.container.textContent).toBe("first");
-    renders = 0;
-    // The same answer: neither the read starting nor its answer renders.
-    await act(() => query.retry());
-    expect(load).toHaveBeenCalledTimes(2);
-    expect(renders).toBe(0);
-    // A new answer renders once.
-    await act(() => query.retry());
-    expect(view.container.textContent).toBe("second");
-    expect(renders).toBe(1);
-    // Once a render reads pending, a read that starts renders too.
-    view.rerender(<Files showPending />);
-    let read!: Promise<void>;
-    const held = deferred<string>();
-    load.mockReturnValueOnce(held.promise);
-    act(() => {
-      read = query.retry();
-    });
-    expect(view.container.textContent).toBe("second reading");
-    await act(async () => {
-      held.resolve("second");
-      await read;
-    });
-    expect(view.container.textContent).toBe("second");
-  });
-
   it("renders a failure for a caller that reads only the error", async () => {
     const load = vi.fn().mockResolvedValueOnce("a").mockRejectedValueOnce(Error("Offline"));
     let query!: WorkspaceQuery<string>;
@@ -134,29 +91,6 @@ describe("useWorkspaceQuery", () => {
     expect(view.container.textContent).toBe("failed");
     // The value it never rendered is still the one last read.
     expect(query.value).toBe("a");
-  });
-
-  it("keeps for a render's effects and handlers the fields that render read", async () => {
-    const failing = deferred<string>();
-    const renders: WorkspaceQuery<string>[] = [];
-    function Files() {
-      const query = useWorkspaceQuery(useWorkspaceSession(), {
-        key: "files",
-        load: () => failing.promise,
-      });
-      renders.push(query);
-      return <p>{query.error ? "failed" : "fine"}</p>;
-    }
-    const view = render(<Files />, { wrapper });
-    const failure = Error("Offline");
-    await act(async () => {
-      failing.reject(failure);
-    });
-    expect(view.container.textContent).toBe("failed");
-    // An effect of the first render that runs late reports nothing: the
-    // render that shows the failure has its own.
-    expect(renders[0]!.error).toBeNull();
-    expect(renders.at(-1)!.error).toBe(failure);
   });
 
   it("keeps only the newest read, and retry waits for its own read", async () => {

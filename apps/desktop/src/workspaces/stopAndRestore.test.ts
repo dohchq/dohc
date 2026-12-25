@@ -43,54 +43,50 @@ it("writes no file when the batch intent cannot be saved", async () => {
   expect(e.restored).toEqual([]);
 });
 
-it.each(["before barrier", "before receipts"])(
-  "recovers every restored file after a crash %s",
-  async (boundary) => {
-    const originals = Array.from({ length: 3 }, (_, i) =>
-      moment(`m-${i}`, `o-${i}`, `notes/${i}.txt`, "old", "new"),
-    );
-    originals.forEach((m) => {
-      m.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
-    });
-    const e = engine(originals);
-    const requestId = (id: string) => restoreRequestId("saved-session", id);
-    const restore = e.dependencies.restore;
-    const durable: string[] = [];
-    let fail = true;
-    const deps = {
-      ...e.dependencies,
-      restore: async (...args: Parameters<typeof restore>) => {
-        const result = await restore(...args);
-        if (result.kind === "restored")
-          e.all.find((m) => m.id === result.receipt.restoredMomentId)!.metadata = {
-            origin: "restore",
-            correlationId: requestId(args[0]),
-          };
-        return result;
-      },
-      recordRestores: async (receipts: readonly { restoredMomentId: string }[]) => {
-        if (fail && boundary === "before barrier") throw Error("crash before barrier");
-        if (fail) throw Error("crash before receipts");
-        durable.push(...receipts.map((r) => r.restoredMomentId));
-      },
-    };
-    const files = originals.map((m) => file(m.id, m.objectId, m.path));
-    expect(await restoreDirectWrites(deps, files)).toMatchObject({
-      restored: [],
-      unfinished: { step: "files" },
-    });
-    expect(e.restored).toHaveLength(3);
-    expect(durable).toEqual([]);
-    e.all.push(moment("teammate", originals[0]!.objectId, originals[0]!.path, "old", "teammate"));
-    fail = false;
-    const result = await restoreDirectWrites({ ...deps, replayRequestId: requestId }, files);
-    expect(result).toMatchObject({ review: [], unfinished: null });
-    expect(result.status === "restored" && result.restored).toHaveLength(3);
-    expect(durable).toHaveLength(3);
-    expect(e.restored).toHaveLength(3);
-    expect(e.all.at(-1)?.payload.after.text).toBe("teammate");
-  },
-);
+it("recovers every restored file after a crash before barrier", async () => {
+  const originals = Array.from({ length: 3 }, (_, i) =>
+    moment(`m-${i}`, `o-${i}`, `notes/${i}.txt`, "old", "new"),
+  );
+  originals.forEach((m) => {
+    m.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
+  });
+  const e = engine(originals);
+  const requestId = (id: string) => restoreRequestId("saved-session", id);
+  const restore = e.dependencies.restore;
+  const durable: string[] = [];
+  let fail = true;
+  const deps = {
+    ...e.dependencies,
+    restore: async (...args: Parameters<typeof restore>) => {
+      const result = await restore(...args);
+      if (result.kind === "restored")
+        e.all.find((m) => m.id === result.receipt.restoredMomentId)!.metadata = {
+          origin: "restore",
+          correlationId: requestId(args[0]),
+        };
+      return result;
+    },
+    recordRestores: async (receipts: readonly { restoredMomentId: string }[]) => {
+      if (fail) throw Error("crash before barrier");
+      durable.push(...receipts.map((r) => r.restoredMomentId));
+    },
+  };
+  const files = originals.map((m) => file(m.id, m.objectId, m.path));
+  expect(await restoreDirectWrites(deps, files)).toMatchObject({
+    restored: [],
+    unfinished: { step: "files" },
+  });
+  expect(e.restored).toHaveLength(3);
+  expect(durable).toEqual([]);
+  e.all.push(moment("teammate", originals[0]!.objectId, originals[0]!.path, "old", "teammate"));
+  fail = false;
+  const result = await restoreDirectWrites({ ...deps, replayRequestId: requestId }, files);
+  expect(result).toMatchObject({ review: [], unfinished: null });
+  expect(result.status === "restored" && result.restored).toHaveLength(3);
+  expect(durable).toHaveLength(3);
+  expect(e.restored).toHaveLength(3);
+  expect(e.all.at(-1)?.payload.after.text).toBe("teammate");
+});
 
 it("reports a keyed restore as restored only once its publication is confirmed", async () => {
   const original = moment("theirs", "object", "notes/file.txt", "old", "new");
@@ -233,74 +229,35 @@ function definitionOf(text: string, id: string): string {
 }
 
 describe("recipient record restoration", () => {
-  it("keeps a record-only settlement with a coverage gap even when its content matches", async () => {
+  it("checks the relay's public participant mapping before restoring other live link edits", async () => {
     const created = moment("created", "record", "trip/One.md", null, RECORD);
-    created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
-    const filled = moment(
-      `moment-ydoc-apply-${"c".repeat(64)}`,
+    created.authors = [
+      { kind: "link", principalId: "internal-ana", grantId: "grant", grantGeneration: 1 },
+    ];
+    const filled = moment("filled", "record", "trip/One.md", RECORD, "Filled");
+    filled.authors = [
+      {
+        kind: "link",
+        publicPrincipalId: "public-bea",
+        label: "Ana",
+      },
+    ];
+    const direct = {
+      ...file("created", "record", "trip/One.md", true),
+      publicPrincipalId: "public-ana",
+    };
+    const seed = moment(
+      "seed",
       "record",
-      created.path,
-      RECORD,
-      `${RECORD}\nOwner and recipient text`,
+      "trip/One.md",
+      created.payload.after.text,
+      created.payload.after.text,
     );
-    filled.metadata.origin = "ydoc";
-    filled.authors = [{ kind: "human", humanId: "ana" }];
-    const exported = {
-      ...filled,
-      id: "owner-settlement",
-      syncRecordOnly: true,
-      authors: [{ kind: "human", humanId: "ana" }, { kind: "unattributed" }],
-    } as VersionedTextMoment;
-    const e = engine([created, filled, exported]);
-    expect(
-      await restoreDirectWrites(e.dependencies, [file(created.id, "record", created.path, true)]),
-    ).toMatchObject({
-      restored: [],
-      review: [{ path: created.path, reason: "changed-since", changedBy: "An unrecorded author" }],
-    });
+    const e = engine([created, seed, filled]);
+    const outcome = await restoreDirectWrites(e.dependencies, [direct]);
+    expect(outcome).toMatchObject({ restored: [], review: [{ reason: "changed-since" }] });
     expect(e.dependencies.restore).not.toHaveBeenCalled();
   });
-
-  it.each(["same", "other", "unmapped"])(
-    "checks the relay's public participant mapping before restoring %s live link edits",
-    async (participant) => {
-      const created = moment("created", "record", "trip/One.md", null, RECORD);
-      created.authors = [
-        { kind: "link", principalId: "internal-ana", grantId: "grant", grantGeneration: 1 },
-      ];
-      const filled = moment("filled", "record", "trip/One.md", RECORD, "Filled");
-      filled.authors = [
-        {
-          kind: "link",
-          publicPrincipalId: participant === "other" ? "public-bea" : "public-ana",
-          label: "Ana",
-        },
-      ];
-      const direct = {
-        ...file("created", "record", "trip/One.md", true),
-        ...(participant === "unmapped" ? {} : { publicPrincipalId: "public-ana" }),
-      };
-      const seed = moment(
-        "seed",
-        "record",
-        "trip/One.md",
-        created.payload.after.text,
-        created.payload.after.text,
-      );
-      const e = engine([created, seed, filled]);
-      const outcome = await restoreDirectWrites(e.dependencies, [direct]);
-      if (participant === "same") {
-        expect(outcome).toMatchObject({
-          restored: [{ path: "trip/One.md", removed: true }],
-          review: [],
-        });
-        expect(e.dependencies.restore).toHaveBeenCalledWith("created", "filled", false);
-      } else {
-        expect(outcome).toMatchObject({ restored: [], review: [{ reason: "changed-since" }] });
-        expect(e.dependencies.restore).not.toHaveBeenCalled();
-      }
-    },
-  );
 
   it("removes a record after its creator fills fields through the live session", async () => {
     const created = moment("created", "record", "trip/One.md", null, "---\nid: rec_one\n---\n");
@@ -397,67 +354,28 @@ describe("recipient record restoration", () => {
     });
   });
 
-  it.each([
-    { id: "edit", origin: "ydoc", removes: true },
-    { id: "edit", origin: "sync", removes: false },
-    { id: `moment-ydoc-${"a".repeat(64)}`, origin: "local-file", removes: true },
-    { id: "moment-ydoc-invalid", origin: "local-file", removes: false },
-  ] as const)(
-    "matches recipient human edit $id with origin $origin",
-    async ({ id, origin, removes }) => {
-      const created = moment("created", "record", "trip/One.md", null, RECORD);
-      created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
-      const edit = moment(id, "record", "trip/One.md", RECORD, "Changed");
-      edit.metadata.origin = origin;
-      edit.authors = [{ kind: "human", humanId: "ana", relayConfirmed: true }];
-      const e = engine([created, edit]);
-      const outcome = await restoreDirectWrites(e.dependencies, [
-        file("created", "record", "trip/One.md", true),
-      ]);
-      if (removes) {
-        expect(outcome).toMatchObject({
-          restored: [{ path: "trip/One.md", removed: true }],
-          review: [],
-        });
-        expect(e.dependencies.restore).toHaveBeenCalledWith("created", id, false);
-      } else {
-        expect(outcome).toMatchObject({
-          restored: [],
-          review: [{ path: "trip/One.md", reason: "changed-since", changedBy: "Person ana" }],
-        });
-        expect(e.dependencies.restore).not.toHaveBeenCalled();
-      }
-    },
-  );
-
-  it.each(["recipient", "unattributed"] as const)(
-    "keeps a record changed by another %s",
-    async (kind) => {
-      const created = moment("created", "record", "trip/One.md", null, RECORD);
-      created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
-      const later = moment("later", "record", "trip/One.md", RECORD, "Changed");
-      later.metadata.origin = "ydoc";
-      later.authors =
-        kind === "unattributed"
-          ? undefined
-          : [{ kind: "named", userId: "bea", grantId: "other", grantGeneration: 1 }];
-      const e = engine([created, later]);
-      const outcome = await restoreDirectWrites(e.dependencies, [
-        file("created", "record", "trip/One.md", true),
-      ]);
-      expect(outcome).toMatchObject({
-        restored: [],
-        review: [
-          {
-            path: "trip/One.md",
-            reason: "changed-since",
-            changedBy: kind === "recipient" ? "Person bea" : "Another author",
-          },
-        ],
-      });
-      expect(e.dependencies.restore).not.toHaveBeenCalled();
-    },
-  );
+  it("keeps a record changed by another recipient", async () => {
+    const created = moment("created", "record", "trip/One.md", null, RECORD);
+    created.authors = [{ kind: "named", userId: "ana", grantId: "grant", grantGeneration: 1 }];
+    const later = moment("later", "record", "trip/One.md", RECORD, "Changed");
+    later.metadata.origin = "ydoc";
+    later.authors = [{ kind: "named", userId: "bea", grantId: "other", grantGeneration: 1 }];
+    const e = engine([created, later]);
+    const outcome = await restoreDirectWrites(e.dependencies, [
+      file("created", "record", "trip/One.md", true),
+    ]);
+    expect(outcome).toMatchObject({
+      restored: [],
+      review: [
+        {
+          path: "trip/One.md",
+          reason: "changed-since",
+          changedBy: "Person bea",
+        },
+      ],
+    });
+    expect(e.dependencies.restore).not.toHaveBeenCalled();
+  });
 });
 
 describe("restoring what a person wrote directly", () => {

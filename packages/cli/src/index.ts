@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseCliArguments, type ParsedCliCommand } from "./args";
+import { isWatchCommand, parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
 import { renderCliHelp } from "./help";
@@ -195,12 +195,6 @@ function buildCliRequest(
           ...(command.afterConflictId ? { afterConflictId: command.afterConflictId } : {}),
         },
       };
-    case "versionCreate":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, name: command.name },
-      };
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":
@@ -228,10 +222,12 @@ function buildCliRequest(
           cwd: common.cwd,
           actor: common.actor,
           conflictId: command.conflictId,
-          resolution:
-            command.keep === "combined"
-              ? { keep: "combined", text: stdinBody ?? command.text }
-              : { keep: command.keep },
+          resolution: {
+            ...(command.keep === "combined"
+              ? { keep: command.keep, text: stdinBody ?? command.text }
+              : { keep: command.keep }),
+            ...(command.review === undefined ? {} : { review: command.review }),
+          },
         },
       };
     case "fileDuplicate":
@@ -802,7 +798,9 @@ function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): 
     return null;
   return "notice" in result && result.notice
     ? `${result.reason} ${result.notice.title}: ${result.notice.body}`
-    : result.reason;
+    : "paths" in result && result.paths
+      ? [result.reason, ...result.paths.map((path) => `  ${path}`)].join("\n")
+      : result.reason;
 }
 
 function jsonOutput(result: object | null): string {
@@ -868,6 +866,11 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
     // The desktop runs the request from this workspace's folder in place of the caller's.
     if (command.workspaceId !== undefined)
       Object.assign(request, { workspaceId: command.workspaceId });
+    const writeStdout =
+      options.writeStdout ??
+      ((text: string) => {
+        process.stdout.write(text);
+      });
     while (true) {
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
       let result: CliResultByVerb[typeof command.verb];
@@ -902,15 +905,27 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           });
       if (command.verb === "watch" && !command.once && request.verb === "watch") {
         const batch = result as CliResultByVerb["watch"];
-        if (batch.messages.length > 0)
-          (
-            options.writeStdout ??
-            ((text) => {
-              process.stdout.write(text);
-            })
-          )(`${output}\n`);
+        if (batch.messages.length > 0) writeStdout(`${output}\n`);
         request.args.cursor = batch.cursor;
         continue;
+      }
+      if (
+        command.verb === "dataset" &&
+        request.verb === "dataset" &&
+        request.args.request.action === "watch"
+      ) {
+        const batch = result as CliResultByVerb["dataset"];
+        const asked = request.args.request;
+        if ("kind" in batch && batch.kind === "changes") {
+          const { changes, afterRevision, datasetId } = batch;
+          const line = `${JSON.stringify({ schemaVersion: CLI_JSON_SCHEMA_VERSION, ...batch })}\n`;
+          // Once waits for as long as the first change takes, unless the caller set a time.
+          if (command.once && (changes.length > 0 || asked.timeoutMs !== undefined))
+            return { exitCode: 0, stdout: line, stderr: "" };
+          if (changes.length > 0) writeStdout(line);
+          request.args.request = { ...asked, afterRevision, expectedDatasetId: datasetId };
+          continue;
+        }
       }
       const warning = result && "warning" in result ? result.warning : null;
       return {
@@ -918,6 +933,8 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
           refused !== null ||
           (result !== null &&
             (("ok" in result && result.ok === false) ||
+              // A merge a person hasn't answered yet: a script must not go on as if it landed.
+              ("outcome" in result && result.outcome === "asked") ||
               ("remaining" in result && result.remaining.length > 0) ||
               ("kind" in result && result.kind === "partial") ||
               ("disconnectError" in result && result.disconnectError !== null)))
@@ -945,8 +962,12 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
 
 async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   const cancellation = new AbortController();
-  const stop = () => cancellation.abort();
-  const watching = argv[0] === "chat" && argv[1] === "watch";
+  const stop = () => {
+    cancellation.abort();
+    // A watch that still reads its request from stdin ends too.
+    process.stdin.destroy();
+  };
+  const watching = isWatchCommand(argv);
   if (watching) {
     process.once("SIGINT", stop);
     process.once("SIGTERM", stop);

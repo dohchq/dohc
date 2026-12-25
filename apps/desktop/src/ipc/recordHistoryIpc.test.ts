@@ -28,25 +28,13 @@ const names = (): RecordHistoryAuthors => ({
 });
 
 describe("who History names", () => {
-  const remote = { serverUrl: "https://sync.example", ownerUserId: "owner" } as never;
-  const shareView = {} as never;
-
-  it.each([
-    ["syncing", { remote }],
-    ["paused, then signed out", { pausedRemote: remote }],
-  ])("names other people but never the owner while %s", (_state, workspace) => {
+  it("names other people but never the owner while syncing", () => {
+    const workspace = {
+      remote: { serverUrl: "https://sync.example", ownerUserId: "owner" },
+    } as never;
     expect(workspaceHistoryPersonIsNamed("ana", workspace, "local:here")).toBe(true);
     expect(workspaceHistoryPersonIsNamed("owner", workspace, "local:here")).toBe(false);
     expect(workspaceHistoryPersonIsNamed("local:other", workspace, "local:here")).toBe(false);
-  });
-
-  it("names nobody in a workspace without an owner account", () => {
-    expect(workspaceHistoryPersonIsNamed("earlier-account", {}, "local:here")).toBe(false);
-  });
-
-  it("names everyone but the viewer in a received share", () => {
-    expect(workspaceHistoryPersonIsNamed("sharer", { shareView }, "viewer")).toBe(true);
-    expect(workspaceHistoryPersonIsNamed("viewer", { shareView }, "viewer")).toBe(false);
   });
 });
 

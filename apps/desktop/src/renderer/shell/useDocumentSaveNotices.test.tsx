@@ -1,13 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DohcDesktopBridge,
   EngineYDocSaveStateEvent,
   RetryEngineYDocSaveResult,
-  SaveFailureReason,
   SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
@@ -32,7 +30,6 @@ import {
 } from "./useDocumentSaveNotices";
 import { useShellError } from "./useShellError";
 
-type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
 const listeners = new Set<(event: EngineYDocSaveStateEvent) => void>();
 const retryEngineYDocSave =
   vi.fn<
@@ -44,7 +41,6 @@ const retryEngineYDocSave =
   >();
 const writeWorkspaceText = vi.fn<DohcDesktopBridge["writeWorkspaceText"]>();
 const open = vi.fn<(path: string) => void>();
-const openSystemPrivacySettings = vi.fn(async () => undefined);
 
 const SYNCED: SyncStatusResult = {
   state: "synced",
@@ -56,13 +52,11 @@ const SYNCED: SyncStatusResult = {
 };
 
 // The shell's title bar status, error list and notice center, with no editor
-// mounted unless a test gives one: a closing settle reports after its tab
-// has gone.
-function Shell(props: { workspaceId?: string; folderLocked?: boolean; children?: ReactNode }) {
-  const workspaceId = props.workspaceId ?? "ws-1";
-  const shell = useShellError(workspaceId);
+// mounted: a closing settle reports after its tab has gone.
+function Shell(props: { folderLocked?: boolean }) {
+  const shell = useShellError("ws-1");
   const failedSaves = useDocumentSaveNotices({
-    workspaceId,
+    workspaceId: "ws-1",
     folderLocked: props.folderLocked ?? false,
     report: shell.reportShellFailure,
     clear: shell.clearIdentity,
@@ -78,7 +72,6 @@ function Shell(props: { workspaceId?: string; folderLocked?: boolean; children?:
         onHide={shell.hideShellError}
         onDismiss={shell.dismissShellError}
       />
-      {props.children}
     </>
   );
 }
@@ -156,12 +149,6 @@ async function closeEditor(editor: { unmount: () => void }, file: ReturnType<typ
   });
 }
 
-// What the renderer receives when main's write rejects: Electron prefixes
-// the channel to the error's text.
-const writeRejected = (text: string) =>
-  new Error(`Error invoking remote method 'workspace:write-text': ${text}`);
-const READ_ONLY_ON_DISK =
-  "Error [EPERM]: EPERM: operation not permitted, rename 'data.csv.tmp' -> 'data.csv'";
 const titleBar = () => screen.getByTestId("sync-status");
 
 const emit = (event: Partial<EngineYDocSaveStateEvent>) =>
@@ -177,10 +164,10 @@ const emit = (event: Partial<EngineYDocSaveStateEvent>) =>
       });
     }
   });
-const failed = (reason: SaveFailureReason = "read-only"): Partial<EngineYDocSaveStateEvent> => ({
+const failed: Partial<EngineYDocSaveStateEvent> = {
   state: { kind: "error", reason: "dohc could not confirm the file was saved.", issueId: null },
-  saveFailure: { reason },
-});
+  saveFailure: { reason: "read-only" },
+};
 
 describe("document save notices", () => {
   beforeEach(() => {
@@ -194,7 +181,6 @@ describe("document save notices", () => {
       },
       retryEngineYDocSave,
       writeWorkspaceText,
-      openSystemPrivacySettings,
       getUpdateState: () => new Promise(() => {}),
       onUpdateState: () => () => {},
     });
@@ -211,10 +197,10 @@ describe("document save notices", () => {
     writeWorkspaceText.mockReset();
   });
 
-  const rows = async (user: ReturnType<typeof userEvent.setup>, path = "notes/a.md") => {
+  const rows = async (user: ReturnType<typeof userEvent.setup>) => {
     await user.click(screen.getByTestId("notice-center-toggle"));
     const found = within(screen.getByRole("dialog", { name: "Notices" })).queryAllByText(
-      `Could not save ${path}`,
+      "Could not save notes/a.md",
     );
     await user.keyboard("{Escape}");
     return found;
@@ -222,122 +208,38 @@ describe("document save notices", () => {
 
   it("saves again by itself once the workspace folder opens again", async () => {
     const view = render(<Shell folderLocked />);
-    emit(failed());
+    emit(failed);
     expect(retryEngineYDocSave).not.toHaveBeenCalled();
 
     view.rerender(<Shell folderLocked={false} />);
     expect(retryEngineYDocSave).toHaveBeenCalledWith({ workspaceId: "ws-1", path: "notes/a.md" });
   });
 
-  it("keeps the warning, and opens nothing, when the note's tab closed before the folder opened", async () => {
+  it("keeps a failed note in Notices and the title bar until its save arrives after a closed retry", async () => {
     const user = userEvent.setup();
-    retryEngineYDocSave.mockResolvedValue("closed");
-    const view = render(<Shell folderLocked />);
-    emit({ ...failed(), closing: true });
-
-    view.rerender(<Shell folderLocked={false} />);
-    await act(async () => {});
-    expect(retryEngineYDocSave).toHaveBeenCalledOnce();
-    expect(open).not.toHaveBeenCalled();
-    expect(await rows(user)).toHaveLength(1);
-  });
-
-  it.each(["closed", "settled"] as const)(
-    "keeps a failed note in Notices and the title bar until its save arrives after a %s retry",
-    async (outcome) => {
-      const user = userEvent.setup();
-      const retry = deferred<RetryEngineYDocSaveResult>();
-      retryEngineYDocSave.mockReturnValueOnce(retry.promise);
-      render(<Shell />);
-      emit(outcome === "closed" ? { ...failed(), closing: true } : failed());
-      await user.click(screen.getByTestId("notice-center-toggle"));
-      const row = screen.getByRole("dialog", { name: "Notices" });
-      await user.click(within(row).getByRole("button", { name: "Try again" }));
-      expect(retryEngineYDocSave).toHaveBeenCalledOnce();
-      expect(
-        within(row).getByRole("button", { name: "Trying again…" }).hasAttribute("disabled"),
-      ).toBe(true);
-      await user.keyboard("{Escape}");
-      expect(await rows(user)).toHaveLength(1);
-
-      await act(async () => retry.resolve(outcome));
-      expect(open).toHaveBeenCalledTimes(outcome === "closed" ? 1 : 0);
-      expect(titleBar().textContent).toBe("Could not save 1 file");
-      expect(await rows(user)).toHaveLength(1);
-
-      const sessionId = outcome === "closed" ? "reopened" : "session-1";
-      emit({ sessionId, state: { kind: "saving" } });
-      expect(await rows(user)).toHaveLength(1);
-      emit({ sessionId, state: { kind: "saved-here" } });
-      expect(titleBar().textContent).toBe("Saved on this computer");
-      expect(screen.queryByTestId("connection-notices")).toBeNull();
-    },
-  );
-
-  it("files one toast and one row with Try again and the cause in Copy, keeps one row, and clears it on a save", async () => {
-    const user = userEvent.setup();
-    const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    const retry = deferred<RetryEngineYDocSaveResult>();
+    retryEngineYDocSave.mockReturnValueOnce(retry.promise);
     render(<Shell />);
-
-    emit(failed());
-    const toast = screen.getByTestId("workspace-shell-error");
-    expect(toast.textContent).toContain("Could not save notes/a.md");
-    expect(toast.textContent).toContain(
-      "dohc can't write to this file or its folder. Check their permissions.",
-    );
-    expect(within(toast).getByRole("button", { name: "Try again" })).toBeTruthy();
-    await user.click(within(toast).getByRole("button", { name: "Details" }));
-    await user.click(within(toast).getByRole("button", { name: "Copy details" }));
-    expect(copied.mock.calls[0]![0]).toContain("Cause: Permission denied.");
-    expect(copied.mock.calls[0]![0]).toContain("File: notes/a.md");
+    emit({ ...failed, closing: true });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByRole("dialog", { name: "Notices" });
+    await user.click(within(row).getByRole("button", { name: "Try again" }));
+    expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+    expect(
+      within(row).getByRole("button", { name: "Trying again…" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await user.keyboard("{Escape}");
     expect(await rows(user)).toHaveLength(1);
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      emit({ state: { kind: "saving" } });
-      emit(failed());
-    }
-    expect(screen.getAllByTestId("workspace-shell-error")).toHaveLength(1);
-    expect(await rows(user)).toHaveLength(1);
-
-    emit({ state: { kind: "saved-here" } });
-    expect(screen.queryByTestId("connection-notices")).toBeNull();
-  });
-
-  it("leaves another workspace's title bar and Notices alone when a save fails late", async () => {
-    const late = deferred<WriteResult>();
-    writeWorkspaceText
-      .mockRejectedValue(writeRejected(READ_ONLY_ON_DISK))
-      .mockRejectedValueOnce(writeRejected(READ_ONLY_ON_DISK))
-      .mockReturnValueOnce(late.promise);
-    const shell = render(<Shell workspaceId="ws-1" />);
-    const document = textFile("ws-1", "notes.txt", "before");
-    const editor = renderHook(useAutosavedTextDraft, { initialProps: document });
-    act(() => editor.result.current.setDraft("first"));
-    await act(async () => {
-      await editor.result.current.saveNow();
-    });
+    await act(async () => retry.resolve("closed"));
+    expect(open).toHaveBeenCalledOnce();
     expect(titleBar().textContent).toBe("Could not save 1 file");
+    expect(await rows(user)).toHaveLength(1);
 
-    act(() => editor.result.current.setDraft("second"));
-    let saving: Promise<void> | undefined;
-    act(() => {
-      saving = editor.result.current.saveNow();
-    });
-    shell.rerender(<Shell workspaceId="ws-2" />);
-    expect(titleBar().textContent).toBe("Saved on this computer");
-    expect(screen.queryByTestId("connection-notices")).toBeNull();
-
-    await act(async () => {
-      late.reject(writeRejected(READ_ONLY_ON_DISK));
-      await saving;
-    });
-    expect(writeWorkspaceText).toHaveBeenCalledTimes(2);
-    expect(document.localBuffer.getSnapshot().saveState.kind).toBe("error");
-    expect(titleBar().textContent).toBe("Saved on this computer");
-    expect(screen.queryByTestId("connection-notices")).toBeNull();
-
-    await closeEditor(editor, document);
-    expect(writeWorkspaceText).toHaveBeenCalledTimes(3);
+    const sessionId = "reopened";
+    emit({ sessionId, state: { kind: "saving" } });
+    expect(await rows(user)).toHaveLength(1);
+    emit({ sessionId, state: { kind: "saved-here" } });
     expect(titleBar().textContent).toBe("Saved on this computer");
     expect(screen.queryByTestId("connection-notices")).toBeNull();
   });

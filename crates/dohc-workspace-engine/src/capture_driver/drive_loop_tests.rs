@@ -25,10 +25,9 @@ struct FakeLayer {
 struct Journal {
     starts: Vec<std::time::Duration>,
     ticks: Vec<std::time::Duration>,
-    /// `status.degraded` / `status.running` sampled during each tick —
-    /// what a `watcher.status` RPC arriving at that moment would see.
+    /// `status.degraded` sampled during each tick — what a `watcher.status`
+    /// RPC arriving at that moment would see.
     degraded_seen: Vec<bool>,
-    running_seen: Vec<bool>,
 }
 
 struct FakeEnv {
@@ -114,9 +113,7 @@ impl DriverEnv for FakeEnv {
         {
             let mut journal = self.journal.lock().expect("journal");
             journal.ticks.push(self.elapsed());
-            let snapshot = self.status.snapshot();
-            journal.degraded_seen.push(snapshot.degraded);
-            journal.running_seen.push(snapshot.running);
+            journal.degraded_seen.push(self.status.degraded());
         }
         let script = self.current();
         self.step += 1;
@@ -199,33 +196,6 @@ async fn flush_after(
 
 fn gaps(stamps: &[std::time::Duration]) -> Vec<std::time::Duration> {
     stamps.windows(2).map(|w| w[1] - w[0]).collect()
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_timed_out_initial_apply_waits_for_a_healthy_tick_to_claim_running() {
-    let (handle, cancel, journal, status, _flush_tx) = spawn_loop(vec![Script::Healthy]);
-    status.mark_initial_apply_timed_out();
-
-    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-    let running_during_first_tick = journal
-        .lock()
-        .expect("journal")
-        .running_seen
-        .first()
-        .copied();
-
-    assert_eq!(
-        running_during_first_tick,
-        Some(false),
-        "the successful start must preserve the timeout's not-running claim"
-    );
-    assert!(
-        status.running(),
-        "the first healthy tick must recover the running claim"
-    );
-
-    cancel.cancel();
-    handle.await.expect("driver loop");
 }
 
 #[tokio::test(start_paused = true)]

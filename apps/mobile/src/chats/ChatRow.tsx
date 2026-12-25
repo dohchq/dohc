@@ -50,7 +50,12 @@ export const ChatRow = memo(function ChatRow({
       </Text>
       {row.agentKind && row.agentText ? (
         <View style={styles.agent}>
-          <AgentStateLabel kind={row.agentKind} name={row.agentName} text={row.agentText} />
+          <AgentStateLabel
+            kind={row.agentKind}
+            name={row.agentName}
+            text={row.agentText}
+            finish={row.agentFinish}
+          />
         </View>
       ) : null}
       {row.unsent ? (

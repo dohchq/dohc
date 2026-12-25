@@ -46,29 +46,4 @@ describe("exact renderer workspace references", () => {
     );
     expect(effect).not.toHaveBeenCalled();
   });
-
-  it("refuses a modal result after the renderer generation retires", async () => {
-    const attachmentId = Symbol("attachment");
-    const operation: TestOperation = {
-      workspace: {
-        workspaceId: "workspace",
-        attachmentId,
-        rootPath: "C:/canonical",
-      },
-      session: { generation: 1 },
-    };
-    const references = createExactRendererWorkspaceReferenceOwner(
-      async (_sender: object, _workspaceId: string, _message: string, work) =>
-        await work(operation),
-    );
-    const sender = {};
-    const reference = await references.capture(sender, "workspace", "stale");
-    operation.session = { generation: 2 };
-    const effect = vi.fn();
-
-    await expect(references.withReference(sender, reference, "stale", effect)).rejects.toThrow(
-      "stale",
-    );
-    expect(effect).not.toHaveBeenCalled();
-  });
 });

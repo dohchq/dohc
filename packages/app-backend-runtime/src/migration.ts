@@ -51,6 +51,25 @@ export function assertReplayableSchema(schemaSql: string): void {
     );
 }
 
+type SchemaRow = Record<string, unknown>;
+/** Where a migration's tables stop being the new schema's, for whoever wrote it. */
+function migrationMismatch(left: SchemaRow[], wanted: SchemaRow[]): string {
+  const same = (a: SchemaRow) => (b: SchemaRow) => a.type === b.type && a.name === b.name;
+  const label = (row: SchemaRow) => `the ${String(row.type)} "${String(row.name)}"`;
+  const missing = wanted.find((row) => !left.some(same(row)));
+  if (missing) return `The migration doesn't make ${label(missing)}, which the new schema has.`;
+  const extra = left.find((row) => !wanted.some(same(row)));
+  if (extra) return `The migration leaves ${label(extra)}, which the new schema doesn't have.`;
+  const next = wanted.find((row) => left.find(same(row))!.sql !== row.sql)!;
+  const texts = [left.find(same(next))!, next].map((row) => String(row.sql));
+  let at = 0;
+  while (texts[0]![at] === texts[1]![at]) at++;
+  const [made, asked] = texts.map((sql) =>
+    JSON.stringify(sql.slice(Math.max(0, at - 40), at + 80)),
+  );
+  return `The migration must make ${label(next)} with the same SQL as the new schema, spaces and line breaks included. It makes ${made} where the new schema has ${asked}.`;
+}
+
 // The app's schema text and SQL run under the app's CPU budget. The integrity
 // and foreign-key checks run the app's indexes, generated columns, and CHECK
 // constraints over every row, so they run under the dataset check budget.
@@ -132,10 +151,13 @@ export function verifyDatasetSchema(
       )
     )
       reject("invalid_schema", "Collection triggers cannot insert implicit rowid values.");
-    if (JSON.stringify(db.prepare(datasetSchema).all()) !== JSON.stringify(schema))
+    const saved = db.prepare(datasetSchema).all();
+    if (JSON.stringify(saved) !== JSON.stringify(schema))
       reject(
         "invalid_checkpoint",
-        "The saved records do not match the Collection's approved schema.",
+        validateNewPredicates
+          ? migrationMismatch(saved, schema)
+          : "The saved records do not match the Collection's approved schema.",
       );
   } finally {
     expected.close();

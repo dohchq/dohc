@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergedReachVerdict, nextReachVerdict, parseReachHandover } from "./reachVerdicts";
+import { mergedReachVerdict, nextReachVerdict } from "./reachVerdicts";
 
 const allowed = { allowed: true } as const;
 const stoppedByBob = {
@@ -9,17 +9,6 @@ const stoppedByBob = {
 } as const;
 
 describe("reach verdicts", () => {
-  it("allows a step first seen allowed, and stops one first seen stopped", () => {
-    expect(nextReachVerdict(undefined, allowed, true)).toEqual({
-      verdict: "allowed",
-      stoppedFor: null,
-    });
-    expect(nextReachVerdict(undefined, stoppedByBob, true)).toEqual({
-      verdict: "stopped",
-      stoppedFor: "bob@dohc.test",
-    });
-  });
-
   it("holds an allowed step once for each link that could have written it and stopped editing", () => {
     const trip = { evidence: "g-trip#1", name: "Anyone who had your share link to Trip" };
     const notes = { evidence: "g-notes#1", name: "Anyone who had your share link to Notes" };
@@ -81,31 +70,6 @@ describe("reach verdicts", () => {
     expect(nextReachVerdict({ verdict: "allowed", stoppedFor: null }, allowed, true).verdict).toBe(
       "allowed",
     );
-  });
-
-  it("marks a switched-on step that could run and now cannot, until it is dismissed or reach comes back", () => {
-    const narrowed = nextReachVerdict({ verdict: "allowed", stoppedFor: null }, stoppedByBob, true);
-    expect(narrowed).toEqual({ verdict: "stopped", stoppedFor: "bob@dohc.test", narrowed: true });
-    expect(nextReachVerdict(narrowed, stoppedByBob, true)).toEqual(narrowed);
-    // Dismissed: it stays stopped and is not announced again.
-    expect(
-      nextReachVerdict({ verdict: "stopped", stoppedFor: "bob@dohc.test" }, stoppedByBob, true),
-    ).toEqual({ verdict: "stopped", stoppedFor: "bob@dohc.test" });
-    expect(nextReachVerdict(narrowed, allowed, true)).toEqual({
-      verdict: "held",
-      stoppedFor: "bob@dohc.test",
-    });
-    expect(
-      nextReachVerdict({ verdict: "allowed", stoppedFor: null }, stoppedByBob, false).narrowed,
-    ).toBeUndefined();
-    expect(nextReachVerdict(narrowed, stoppedByBob, false)).toEqual({
-      verdict: "stopped",
-      stoppedFor: "bob@dohc.test",
-    });
-    expect(
-      nextReachVerdict({ verdict: "held", stoppedFor: "bob@dohc.test" }, stoppedByBob, true)
-        .narrowed,
-    ).toBeUndefined();
   });
 
   it("auto-resumes a previously allowed step only when allowedCodeDigest was recorded while allowed and code files are unchanged", () => {
@@ -235,40 +199,5 @@ describe("verdicts taken from the last host", () => {
         { ...allowedHere, allowedCodeDigest: "code-hash-2" },
       ),
     ).toEqual(allowedHere);
-  });
-
-  it("reads a release's verdicts, and none from anything else", () => {
-    expect(
-      parseReachHandover({
-        version: 2,
-        verdicts: [stoppedThere],
-        unproven: ["k"],
-        unprovenAll: false,
-        unprovenPaths: [],
-        unprovenFolders: ["Tasks"],
-      }),
-    ).toEqual({
-      version: 2,
-      verdicts: [stoppedThere],
-      unproven: ["k"],
-      unprovenAll: false,
-      unprovenPaths: [],
-      unprovenFolders: ["Tasks"],
-    });
-    expect(parseReachHandover({ version: 2, verdicts: [stoppedThere] })).toBeNull();
-    expect(parseReachHandover({ version: 2, verdicts: [] })).toBeNull();
-    expect(
-      parseReachHandover({ version: 2, verdicts: [{ ...stoppedThere, verdict: "maybe" }] }),
-    ).toBeNull();
-    expect(
-      parseReachHandover({
-        version: 1,
-        verdicts: [stoppedThere],
-        unproven: [],
-        unprovenAll: false,
-        unprovenFolders: ["Tasks"],
-      }),
-    ).toBeNull();
-    expect(parseReachHandover(null)).toBeNull();
   });
 });

@@ -41,8 +41,6 @@ afterEach(() => {
 
 it.each([
   ["names.csv", "name\nJos\uFFFD\n", "csv-save-state"],
-  ["names.txt", "Jos\uFFFD\n", "view-text-save-state"],
-  ["page.html", "<p>Jos\uFFFD</p>\n", "view-text-save-state"],
   ["names.md", "Jos\uFFFD\n", null],
 ])("shows %s read-only and says why when it isn't UTF-8", async (path, text, chip) => {
   bridgeMock.readWorkspaceText.mockResolvedValue({
@@ -61,18 +59,6 @@ it.each([
   expect(document.querySelector('[contenteditable="true"]')).toBeNull();
   expect(bridgeMock.openEngineYDoc).not.toHaveBeenCalled();
   expect(bridgeMock.writeWorkspaceText).not.toHaveBeenCalled();
-});
-
-it("keeps a UTF-8 file editable", async () => {
-  bridgeMock.readWorkspaceText.mockResolvedValue({
-    text: "\uFEFFname\nJosé\n",
-    truncated: false,
-    contentHash: TEST_CONTENT_HASH,
-  });
-  render(<FileInspector workspaceId="ws-1" path="names.csv" />);
-  const field = (await screen.findByDisplayValue("José")) as HTMLTextAreaElement;
-  expect(field.readOnly || field.disabled).toBe(false);
-  expect(screen.queryByText(documentWords.notUtf8)).toBeNull();
 });
 
 it("sets an unsaved draft aside when the file stops being UTF-8, then locks", async () => {

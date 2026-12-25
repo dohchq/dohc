@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { diagnosticOf } from "@dohc/app-backend-runtime";
@@ -11,6 +11,7 @@ import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { createLocalAppLaunchHost, type LocalAppLaunchSession } from "../workspaces/localAppLaunch";
 import { createLocalDatasetHost } from "../workspaces/localDatasetHost";
 import { createLocalStagedApps, DatasetSchemaChangedError } from "../workspaces/localStagedApps";
+import { copiedRecords } from "../workspaces/privateCopyRecords";
 import { readLocalStateFrom } from "../workspaces/workspaceLocalState";
 import { createDevSources, type DevSources } from "./devSources";
 
@@ -19,9 +20,15 @@ export interface DevCall {
   name: string;
   input: unknown;
 }
+/** A Collection that started with the records a private copy holds, and when dohc took them. */
+export interface DevRecords {
+  collection: string;
+  savedAtMs: number;
+}
 export type DevEvent =
-  | { event: "ready"; url: string; operations: string[]; ms: number }
-  | { event: "rebuilt"; ms: number; emptied?: true }
+  | { event: "ready"; url: string; operations: string[]; records: DevRecords[]; ms: number }
+  /** `restarted` when the tables or a migration changed, so the Collections started over. */
+  | { event: "rebuilt"; ms: number; restarted?: { records: DevRecords[] } }
   /** A save that changed nothing the app is built from. */
   | { event: "unchanged" }
   | { event: "failed"; message: string; running: boolean }
@@ -30,14 +37,20 @@ export type DevEvent =
   | { event: "refused"; operation: string; message: string }
   | { event: "crashed"; message: string }
   | { event: "warning"; message: string }
-  | { event: "checked"; ok: boolean; operations: string[]; ms: number };
+  | { event: "checked"; ok: boolean; operations: string[]; records: DevRecords[]; ms: number };
 
 export interface DevAppOptions {
   /** The app's folder, inside `root`, with links resolved. */
   folder: string;
   root: string;
+  /** The workspace around the app, which holds a private copy's records. */
+  workspace: string | null;
   calls: readonly DevCall[];
   allowNetwork: boolean;
+  /** Start every Collection empty, also where a private copy holds records for it. */
+  empty: boolean;
+  /** The SQL file for each Collection whose tables changed, as staging an app in dohc takes them. */
+  migrations: Readonly<Record<string, string>>;
   /** The installed package's runtime files. Without them, the repository's own. */
   runtime?: { child: string; persistentChild: string };
   report(event: DevEvent): void;
@@ -46,10 +59,14 @@ export interface DevAppOptions {
 
 export const DEV_DEFAULT_PORT = 4400;
 const SETTLE_MS = 60;
-/** Nothing the person saves in the app folder fixes this, so waiting for a save is no use. */
+/** Saving a file doesn't fix this, so waiting for a save is no use. */
 class DevStoppedError extends Error {}
 const list = new Intl.ListFormat("en");
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const messageOf = (error: unknown) => {
+  if (error instanceof DatasetSchemaChangedError)
+    return `The tables of "${error.collection}" changed, and this private copy holds records for them. Write the SQL that changes the old tables into the new ones in a file, and add --migration ${error.datasetPath}=<file.sql>. Or add --empty to start without records.`;
+  return error instanceof Error ? error.message : String(error);
+};
 /** The page only hears that an operation failed. Its owner also hears what the code threw. */
 const operationMessage = (error: unknown) => {
   const thrown = diagnosticOf(error);
@@ -66,12 +83,34 @@ const openStores = {
   },
 };
 
+const STORE = /^dohc-dev-(\d+)-[A-Za-z0-9]{6}$/u;
+const running = (pid: number) => {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+/** Removes the stores of runs that were killed before they could. They can hold a private copy's records. */
+export async function removeLeftStores(): Promise<void> {
+  for (const name of await readdir(tmpdir()).catch(() => [])) {
+    const pid = STORE.exec(name)?.[1];
+    if (pid === undefined || running(Number(pid))) continue;
+    const path = join(tmpdir(), name);
+    const stats = await lstat(join(path, ".dohc", "local")).catch(() => null);
+    // In a temp folder that people share, only this person's own.
+    if (stats?.isDirectory() && stats.uid === (process.getuid?.() ?? stats.uid))
+      await rm(path, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 type DevStore = Awaited<ReturnType<typeof openStore>>;
 /** A private, temporary home for the app's records. Closing it removes it, or says what is left. */
 async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
   const { report, runtime, allowNetwork } = options;
   const workspaceId = randomUUID();
-  const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), "dohc-dev-")));
+  const workspaceRoot = await realpath(await mkdtemp(join(tmpdir(), `dohc-dev-${process.pid}-`)));
+  const records: DevRecords[] = [];
   const closing: (() => Promise<unknown>)[] = [
     () => rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }),
   ];
@@ -112,15 +151,28 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       assertCurrent() {},
       compile: compileClosedApp,
       preflightCreate: (input) => host.preflightCreate(input),
-      async tryApprovedArtifacts(datasetId) {
+      async tryApprovedArtifacts(datasetId, abort) {
         try {
           return host.approvedArtifacts(datasetId);
         } catch (error) {
           if (
             error instanceof JournalError &&
             error.message === "This Collection is not set up yet."
-          )
-            return null;
+          ) {
+            const copied =
+              options.empty || !options.workspace
+                ? null
+                : await copiedRecords(options.workspace, datasetId);
+            if (!copied) return null;
+            const collection = copied.start.revision.definition.name;
+            if (allowNetwork)
+              throw new DevStoppedError(
+                `This private copy holds the records of "${collection}", and --allow-network lets the page send them anywhere. Add --empty to run without them, or leave out --allow-network.`,
+              );
+            await host.startWithRecords({ ...copied.start, signal: abort });
+            records.push({ collection, savedAtMs: copied.savedAtMs });
+            return host.approvedArtifacts(datasetId);
+          }
           throw error;
         }
       },
@@ -130,7 +182,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
       approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
       discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-      // The store is this run's own, with only the empty lists it made. There is no one's data to ask a person about.
+      // The store is this run's own. A private copy's records in it are a copy too, and the app can't send them anywhere.
       admitApp: async () => ({ agent: null, window: true }),
       activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
       withExclusiveDatasets: (datasetIds, signal, work) =>
@@ -170,7 +222,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       },
     });
     closing.push(() => launcher.close());
-    return { apps: host.apps, staged, launcher, close };
+    return { apps: host.apps, staged, launcher, records, close };
   } catch (error) {
     await close();
     throw error;
@@ -223,9 +275,14 @@ function createDevApp(options: DevAppOptions) {
   const appRoot = relative(options.root, options.folder).replaceAll("\\", "/");
   const warned = new Set<string>();
 
-  async function build(store: DevStore, sources: DevSources): Promise<DevBuild> {
+  async function build(
+    store: DevStore,
+    sources: DevSources,
+    migrations: Record<string, string>,
+  ): Promise<DevBuild> {
     const summary = await store.staged.stage({
       appRoot,
+      migrations,
       deferredWrites: [],
       adapter: sources.adapter,
       signal,
@@ -242,7 +299,7 @@ function createDevApp(options: DevAppOptions) {
       stageId: summary.stageId,
       reviewDigest: summary.reviewDigest,
       signal,
-      // Whoever runs dohc-dev runs their own code on an empty store. It holds no work summary to protect.
+      // Whoever runs dohc-dev runs their own code on a store of its own. It holds no work summary to protect.
       fromWindow: true,
     });
     const operations: DevBuild["operations"] = new Map();
@@ -313,7 +370,7 @@ export async function checkApp(options: DevAppOptions): Promise<boolean> {
   let ok = false,
     operations: string[] = [];
   try {
-    const built = await app.build(store, app.sources());
+    const built = await app.build(store, app.sources(), { ...options.migrations });
     operations = [...built.operations.keys()];
     const session = await store.launcher.launchSession(built.publicationId, signal, {
       dev: { port: 0, secret: secret(), onCrash() {} },
@@ -336,7 +393,8 @@ export async function checkApp(options: DevAppOptions): Promise<boolean> {
   } finally {
     await store.close();
   }
-  report({ event: "checked", ok, operations, ms: Math.round(performance.now() - started) });
+  const ms = Math.round(performance.now() - started);
+  report({ event: "checked", ok, operations, records: store.records, ms });
   return ok;
 }
 
@@ -346,6 +404,8 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
   const app = createDevApp(options);
   const link = { port: options.port ?? DEV_DEFAULT_PORT, secret: secret() };
   let store: DevStore | undefined,
+    // The migrations the store's records went through.
+    migrated: string | undefined,
     session: LocalAppLaunchSession | undefined,
     last: DevBuild | undefined,
     failed = false;
@@ -373,31 +433,44 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
 
   async function build(sources: DevSources) {
     const started = performance.now(),
-      before = store;
-    let on = before ?? (await app.openStore());
+      before = store,
+      migrations = await sources.digest(Object.values(options.migrations));
+    const fresh = async () => {
+      on = await app.openStore();
+      return app.build(on, sources, { ...options.migrations });
+    };
+    let on = before;
     try {
-      const built = await app.build(on, sources).catch(async (error: unknown) => {
-        if (!(error instanceof DatasetSchemaChangedError)) throw error;
-        // New tables start empty: the old records have nowhere to go without a migration.
-        on = await app.openStore();
-        return app.build(on, sources);
-      });
-      const emptied = before !== undefined && on !== before;
+      // The last build's store already went through its migrations.
+      const built =
+        on && migrations === migrated
+          ? await app.build(on, sources, {}).catch((error: unknown) => {
+              // Records from before the change don't fit new tables. The Collections start over.
+              if (error instanceof DatasetSchemaChangedError) return fresh();
+              throw error;
+            })
+          : await fresh();
+      const current = on!;
+      const restarted = before !== undefined && current !== before;
       if (
-        !emptied &&
+        !restarted &&
         !failed &&
         built.unchanged &&
         built.sourceRevision === last?.sourceRevision &&
         session?.isAlive()
       )
         return report({ event: "unchanged" });
-      if (!last || emptied) await app.runCalls(on, built);
-      await open(on, built);
-      const ms = Math.round(performance.now() - started);
-      if (last) report({ event: "rebuilt", ms, ...(emptied ? { emptied } : {}) });
-      else
-        report({ event: "ready", url: session!.url, operations: [...built.operations.keys()], ms });
-      store = on;
+      if (!last || restarted) await app.runCalls(current, built);
+      await open(current, built);
+      const ms = Math.round(performance.now() - started),
+        { records } = current;
+      if (last) report({ event: "rebuilt", ms, ...(restarted && { restarted: { records } }) });
+      else {
+        const operations = [...built.operations.keys()];
+        report({ event: "ready", url: session!.url, operations, records, ms });
+      }
+      store = current;
+      migrated = migrations;
       last = built;
       failed = false;
     } finally {

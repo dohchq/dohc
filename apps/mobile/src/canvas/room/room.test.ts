@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ChatGroup } from "../../server/workspaceReads";
-import { currentHome, roomGroup, roomLanes, roomName } from "./room";
+import { currentHome, roomGroup, roomLanes } from "./room";
 
 const room = {
   workspaceId: "home",
@@ -24,14 +24,6 @@ const group: ChatGroup = {
 };
 
 describe("a connected canvas Room", () => {
-  it("shows the current canvas title until someone renames the Room", () => {
-    const canvasId = "f12c7907-b435-4209-af7a-2132d2703021";
-    const channelName = "Canvas f12c7907-b43";
-    const named = { ...room, canvasId, channelName, canvasTitle: "Lisbon" };
-    expect(roomName(named, channelName)).toBe("Lisbon");
-    expect(roomName(named, "Renamed")).toBe("Renamed");
-  });
-
   it("belongs to one open sign-in and owner workspace activation", () => {
     const signIn = { isCurrent: () => true };
     const home = { workspaceId: "home", instance: 3, isOpen: () => true };

@@ -1,16 +1,16 @@
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 
-export interface AppSourceOptions {
+interface AppSourceOptions {
   title: string;
   appRoot?: string;
 }
 
-export interface AppSourceFile {
+interface AppSourceFile {
   path: string;
   content: string;
 }
 
-export function generateAppSource({ title }: AppSourceOptions): AppSourceFile[] {
+function generateAppSource({ title }: AppSourceOptions): AppSourceFile[] {
   return [
     {
       path: "app.publish.json",

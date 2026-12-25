@@ -17,31 +17,6 @@ export interface SiteScripts {
   build?: string;
 }
 
-interface SitePackageDerivedFactsInput {
-  root: string;
-  configuredBuildOutput?: string | null;
-  buildOutputs: readonly string[];
-  sourceFiles: readonly string[];
-  scripts: SiteScripts;
-  configuredScripts: SiteScripts;
-}
-
-function preferredBuildOutput(
-  site: Pick<SitePackageDerivedFactsInput, "configuredBuildOutput" | "buildOutputs">,
-): string | null {
-  return site.configuredBuildOutput ?? site.buildOutputs[0] ?? null;
-}
-
-export function presentBuildOutput(site: SitePackageDerivedFactsInput): string | null {
-  const preferred = preferredBuildOutput(site);
-  const outputs = [...(preferred ? [preferred] : []), ...site.buildOutputs];
-  for (const output of new Set(outputs)) {
-    const entry = site.root === "." ? `${output}/index.html` : `${site.root}/${output}/index.html`;
-    if (site.sourceFiles.includes(entry)) return output;
-  }
-  return null;
-}
-
 export interface SiteDiagnostic {
   path: string;
   severity: "warning" | "error";

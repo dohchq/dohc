@@ -1,22 +1,17 @@
 // @vitest-environment jsdom
-import { engineSaveState } from "../workspaces/engineYDocSaveState";
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { createHash } from "node:crypto";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { pathAllows } from "./shell/pathAllows";
-import { replaceYDocWithMarkdown } from "./FileInspector.remote-fixture";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
-  codeEditorText,
   replaceCodeEditorText,
   stubEditorGlobals,
   findSourceEditor,
@@ -29,20 +24,11 @@ import {
   TEST_CONTENT_HASH,
 } from "./FileInspector.draft-fixture";
 
-vi.mock("./shell/useDocumentSaveNotices", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./shell/useDocumentSaveNotices")>();
-  return { ...actual, reportLiveHostRefusal: vi.fn(actual.reportLiveHostRefusal) };
-});
-
-const artifactWorker = vi.hoisted(() => ({ fails: false }));
 vi.mock("./editor/artifactSource", () => ({
   prepareArtifactSource: () => undefined,
-  projectArtifactSource: async (doc: Y.Doc) => {
-    if (artifactWorker.fails) throw new Error("worker failed");
-    return (await import("@dohc/ydoc-projection")).yDocToArtifactMarkdown(doc);
-  },
+  projectArtifactSource: async (doc: Y.Doc) =>
+    (await import("@dohc/ydoc-projection")).yDocToArtifactMarkdown(doc),
 }));
-import { forgedSources } from "../../../../packages/ydoc-projection/src/artifact-witness.fixture.ts";
 
 setupFileInspectorTests();
 
@@ -51,19 +37,6 @@ describe("engine markdown source view", () => {
 
   function makeEngineBridge(markdown: string) {
     const serverDoc = markdownToYDoc(markdown);
-    const remoteListeners = new Set<
-      (event: { sessionId: string; update: Uint8Array; lineageGeneration: number }) => void
-    >();
-    const saveStateListeners = new Set<
-      (event: {
-        sessionId: string;
-        state: import("@dohc/workspace-contracts/save-state").SaveState;
-        access?: "read-only" | "deleted" | "object-changed";
-        readOnlyCause?: import("../ipc/bridgeContract").ReadOnlyTransitionCause;
-        seq: number;
-      }) => void
-    >();
-    let sessionId = "";
     const bridgeMock = {
       platform: "linux" as const,
       onWorkspaceActivity: vi.fn(() => () => undefined),
@@ -88,15 +61,12 @@ describe("engine markdown source view", () => {
         source: "default" as const,
       })),
       openEngineYDocSession: vi.fn(
-        async (payload: {
-          sessionId: string;
-        }): Promise<{
+        async (): Promise<{
           available: boolean;
           initialUpdate?: Uint8Array;
           lineageGeneration?: number;
           headSha256?: string;
         }> => {
-          sessionId = payload.sessionId;
           return {
             available: true,
             initialUpdate: Y.encodeStateAsUpdate(serverDoc),
@@ -108,18 +78,7 @@ describe("engine markdown source view", () => {
         accepted: true,
       })),
       closeEngineYDocSession: vi.fn(async () => undefined),
-      onEngineYDocRemoteUpdate: vi.fn(
-        (
-          listener: (event: {
-            sessionId: string;
-            update: Uint8Array;
-            lineageGeneration: number;
-          }) => void,
-        ) => {
-          remoteListeners.add(listener);
-          return () => remoteListeners.delete(listener);
-        },
-      ),
+      onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
       onEngineYDocOwnerHandoff: () => () => undefined,
       prepareEngineYDocOwnerHandoff: async () => undefined,
       onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
@@ -127,42 +86,9 @@ describe("engine markdown source view", () => {
       // save indicator is no longer a timer). Without this the hook throws
       // "onEngineYDocSaveState is not a function" the moment an enabled
       // engine document renders.
-      onEngineYDocSaveState: vi.fn(
-        (
-          listener: (event: {
-            sessionId: string;
-            state: import("@dohc/workspace-contracts/save-state").SaveState;
-            access?: "read-only" | "deleted" | "object-changed";
-            readOnlyCause?: import("../ipc/bridgeContract").ReadOnlyTransitionCause;
-            seq: number;
-          }) => void,
-        ) => {
-          saveStateListeners.add(listener);
-          return () => saveStateListeners.delete(listener);
-        },
-      ),
+      onEngineYDocSaveState: vi.fn(() => () => undefined),
     };
-    const pushRemoteMarkdown = (next: string) => {
-      const before = Y.encodeStateVector(serverDoc);
-      replaceYDocWithMarkdown(serverDoc, next);
-      const update = Y.encodeStateAsUpdate(serverDoc, before);
-      for (const listener of remoteListeners) {
-        listener({ sessionId, update, lineageGeneration: 1 });
-      }
-    };
-    const pushSaveState = (
-      state: "settling" | "saved" | "error" | "deleted" | "object-changed" | "read-only",
-      seq: number,
-      readOnlyCause?: import("../ipc/bridgeContract").ReadOnlyTransitionCause,
-    ) => {
-      for (const listener of saveStateListeners)
-        listener({ sessionId, ...engineSaveState(state), seq, readOnlyCause });
-    };
-    return {
-      bridgeMock,
-      pushRemoteMarkdown,
-      pushSaveState,
-    };
+    return { bridgeMock };
   }
 
   beforeEach(() => {
@@ -178,77 +104,6 @@ describe("engine markdown source view", () => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
     await resetOrphanedDraftsAndSettle();
-  });
-
-  it.each([forgedSources.at(-1)!])("source view keeps markup inert: %s", async (source) => {
-    const doc = markdownToYDoc(source);
-    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-    doc.getMap("meta").set("dohcMarkdownSource", source);
-    doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
-    doc.getMap("meta").set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
-    const { bridgeMock } = makeEngineBridge(source);
-    // Lossy notes need explicit consent for the source and session head.
-    bridgeMock.readWorkspaceText.mockResolvedValue({
-      text: source,
-      truncated: false,
-      contentHash: sha(source),
-    });
-    bridgeMock.openEngineYDocSession.mockResolvedValue({
-      available: true,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      lineageGeneration: 1,
-      headSha256: sha(source),
-    });
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-    render(<FileInspector workspaceId="ws-1" path="a.md" />);
-    if (isLossyMarkdown(source)) {
-      fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway"));
-      fireEvent.click(await screen.findByTestId("lossy-note-edit-anyway-confirm"));
-      await waitFor(() =>
-        expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledWith(
-          expect.objectContaining({ allowLossySourceSha256: sha(source) }),
-        ),
-      );
-    }
-    fireEvent.click(await screen.findByTestId("markdown-source-toggle"));
-    const sourceView = await screen.findByTestId("view-markdown-source");
-    await waitFor(() => expect(codeEditorText(sourceView)).toBe(yDocToMarkdown(doc)));
-    expect(sourceView.querySelector(".cm-content")?.getAttribute("contenteditable")).toBe("false");
-    expect(sourceView.querySelector("script, iframe, img")).toBeNull();
-    doc.destroy();
-  });
-
-  it("on a canvas page, Ctrl+/ answers once someone works in the page, until they work elsewhere", async () => {
-    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-    vi.stubGlobal("dohcDesktop", bridgeMock);
-    render(
-      <>
-        <button>Elsewhere</button>
-        <FileInspector workspaceId="ws-1" path="a.md" autoFocus={false} />
-      </>,
-    );
-    const toggle = await screen.findByTestId("markdown-source-toggle");
-    await waitFor(() => expect((toggle as HTMLButtonElement).disabled).toBe(false));
-    const press = () =>
-      fireEvent.keyDown(document.activeElement ?? document.body, { key: "/", ctrlKey: true });
-
-    screen.getByRole("button", { name: "Elsewhere" }).focus();
-    press();
-    expect(screen.queryByTestId("view-markdown-source")).toBeNull();
-
-    toggle.focus();
-    press();
-    expect(await screen.findByTestId("view-markdown-source")).toBeTruthy();
-
-    // Showing the source hides the editor, and focus falls to the body.
-    toggle.blur();
-    press();
-    await waitFor(() => expect(screen.queryByTestId("view-markdown-source")).toBeNull());
-
-    screen.getByRole("button", { name: "Elsewhere" }).focus();
-    toggle.blur();
-    press();
-    expect(screen.queryByTestId("view-markdown-source")).toBeNull();
   });
 
   it("does not recreate a live file that disappeared after the renderer read it", async () => {

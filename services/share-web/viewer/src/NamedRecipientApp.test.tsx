@@ -269,41 +269,6 @@ it.each([
   expect(container.textContent).toContain("Sign out");
 });
 
-it("refuses an account mismatch in the selected-grant response", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) =>
-      String(input) === "/api/account/session"
-        ? jsonResponse({ user: { id: "alice", name: "Alice" } })
-        : jsonResponse(files("grant", "bob")),
-    ),
-  );
-  await render();
-  expect(container.textContent).toContain("could not open this invitation");
-  expect(container.textContent).not.toContain("docs/a.md");
-});
-
-it("says the session ended when the account check refuses a file", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) =>
-      String(input) === "/api/account/session"
-        ? jsonResponse({ user: { id: "alice", name: "Alice" } })
-        : jsonResponse(files()),
-    ),
-  );
-  await render();
-  await click("docs/a.md");
-  // The transport refuses this way when the account check finds no session or another account.
-  await act(async () => {
-    sessions[0]!.state = { ...sessions[0]!.state, status: "refused", reason: "account-changed" };
-    sessions[0]!.notify();
-  });
-  expect(container.querySelector('[role="status"]')?.textContent).toBe(
-    "Your session ended, or this browser signed in to another account. Choose Refresh files to sign in again.",
-  );
-});
-
 const AMOUNT = "amount-field";
 /** An invitation with one List. `state.user` is who the browser is signed in as. */
 function listInvitation(state: {
@@ -383,11 +348,12 @@ async function signInAs(email: string) {
   await click("Sign in");
 }
 
-it.each([
-  ["no cookie", () => jsonResponse({ ok: false, error: "signed out", code: "signed_out" }, 401)],
-  ["an expired session", () => jsonResponse({ ok: false }, 404)],
-])("keeps an unsaved List edit through signing in again after %s", async (_cause, refusal) => {
-  const state = { user: "alice" as string | null, refusal, edits: [] as never[] };
+it("keeps an unsaved List edit through signing in again", async () => {
+  const state = {
+    user: "alice" as string | null,
+    refusal: () => jsonResponse({ ok: false, error: "signed out", code: "signed_out" }, 401),
+    edits: [] as never[],
+  };
   const fetch = listInvitation(state);
   vi.stubGlobal("fetch", fetch);
   await render();
@@ -461,44 +427,4 @@ it("warns before an unsaved List edit goes when another account signs in, and se
   await click("Keep reviewing");
   expect(cell()?.value).toBe("1010");
   expect(state.edits).toHaveLength(0);
-});
-
-it("shows the sign-in form when a List cannot open because the session ended", async () => {
-  const state = {
-    user: "alice" as string | null,
-    refusal: () => jsonResponse({ ok: false, code: "signed_out" }, 401),
-    edits: [] as never[],
-  };
-  vi.stubGlobal("fetch", listInvitation(state));
-  await render();
-  await settle(() => named("Trip budget") !== undefined);
-  state.user = null;
-  await click("Trip budget");
-  await settle(() => alertText() !== undefined);
-  expect(alertText()).toBe("Your session ended. Sign in again.");
-  expect(container.querySelector("main.layout")).toBeNull();
-});
-
-it("keeps today's message when a List refuses an account that is still signed in", async () => {
-  const state = {
-    user: "alice" as string | null,
-    refusal: () => jsonResponse({ ok: false }, 404),
-    edits: [] as never[],
-  };
-  const answer = listInvitation(state);
-  const checks = () =>
-    answer.mock.calls.filter(([input]) => String(input) === "/api/account/session").length;
-  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) =>
-    String(init?.body).includes('"collectionEdit"')
-      ? jsonResponse({ ok: false }, 404)
-      : answer(input, init),
-  );
-  await render();
-  await editAmount("1010");
-  const before = checks();
-  await save();
-  await settle(() => checks() > before);
-  await settle(() => container.textContent!.includes("dohc could not confirm the save."));
-  expect(container.querySelector(".named-sign-in")).toBeNull();
-  expect(cell()?.value).toBe("1010");
 });

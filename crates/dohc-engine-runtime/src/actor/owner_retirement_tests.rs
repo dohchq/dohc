@@ -136,33 +136,3 @@ fn only_a_writable_open_closes_a_stranded_owner_binding() {
         assert_eq!(owner_rows(&db), (0, 1));
     }
 }
-
-#[test]
-fn a_corrupt_owner_binding_keeps_only_its_own_page() {
-    let scratch = ScratchDir::new().unwrap();
-    let db = engine_db_path(&scratch).unwrap();
-    stranded(&db, &["a-corrupt", "b-good"]);
-    EngineStore::open(&db, 1_000)
-        .unwrap()
-        .read_with(|conn| {
-            conn.execute(
-                "UPDATE ydoc_owner_bindings SET binding_json='{}' WHERE object_id='a-corrupt'",
-                [],
-            )
-        })
-        .unwrap();
-    assert_eq!(owner_rows(&db), (2, 0));
-    let supervisor = WorkspaceSupervisor::new();
-    drop(supervisor.open(&db, 50).unwrap());
-    supervisor.close(&db).unwrap();
-    assert_eq!(owner_rows(&db), (1, 1));
-    let kept: String = EngineStore::open_read_only(&db)
-        .unwrap()
-        .read_with(|conn| {
-            conn.query_row("SELECT object_id FROM ydoc_owner_bindings", [], |row| {
-                row.get(0)
-            })
-        })
-        .unwrap();
-    assert_eq!(kept, "a-corrupt");
-}

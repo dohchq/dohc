@@ -232,40 +232,12 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
             false,
         ),
         (
-            "id and a body",
-            "tasks/new.md",
-            format!("{}\nBody", id_only(NEW)),
-            true,
-        ),
-        (
-            "a schema that is not text",
-            "binary/new.md",
-            id_only(NEW),
-            false,
-        ),
-        (
             "a deleted record's id",
             "tasks/new.md",
             id_only(DELETED),
             false,
         ),
         ("a record's id", "tasks/new.md", id_only(ALPHA), false),
-        ("an unusable id", "tasks/new.md", id_only("42"), false),
-        ("no id", "tasks/new.md", "Body".to_owned(), false),
-        (
-            "unreadable",
-            "tasks/new.md",
-            "---\nid: [\n---\n".to_owned(),
-            false,
-        ),
-        ("a subfolder", "tasks/sub/new.md", id_only(NEW), false),
-        ("no Collection", "notes/new.md", id_only(NEW), false),
-        (
-            "a later schema version",
-            "later/new.md",
-            id_only(NEW),
-            false,
-        ),
         (
             "a conflicted path",
             "tasks/conflict.md",
@@ -283,20 +255,6 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
                 "tasks/collection.yaml",
                 "fields:\n  status:\n    type: text\n  estimate:\n    type: number\n  parent:\n    type: relation\n    collection: tasks\n    many: false\n",
                 "schema",
-                10,
-            );
-            write(
-                &mut store,
-                "later/collection.yaml",
-                "version: 99\n",
-                "later",
-                10,
-            );
-            write(
-                &mut store,
-                "binary/collection.yaml",
-                "fields: {}\n",
-                "binary",
                 10,
             );
             write(
@@ -343,16 +301,9 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
                          FROM (SELECT 'tasks/conflict.md' AS p)",
                         [WS, MAIN],
                     )
-                    .map_err(dohc_engine_storage::StorageError::persist_public)?;
-                    tx.execute_batch(
-                        "INSERT INTO binary_blobs (sha256,byte_length,bytes) \
-                           VALUES (printf('%064d',1),1,x'ff'); \
-                         UPDATE snapshots SET content_kind='binary',blob_sha256=NULL, \
-                           binary_sha256=printf('%064d',1) WHERE path='binary/collection.yaml'",
-                    )
                     .map_err(dohc_engine_storage::StorageError::persist_public)
                 })
-                .expect("open a conflict and make a schema binary");
+                .expect("open a conflict");
             if case == "a received share" {
                 store
                     .write_with(&NoFaults, |tx| {

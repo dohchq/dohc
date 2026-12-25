@@ -1,4 +1,13 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { createPortal } from "react-dom";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { Clock, RefreshCw } from "lucide-react";
@@ -8,10 +17,12 @@ import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
+import { refuseWidget } from "../reducedMotion";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
+import { AccountGate } from "../AccountGate";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
 import type { MenuEntry } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -33,6 +44,9 @@ export type OpenAppRequest = {
   root: string;
   consume: (start?: (current: () => boolean) => Promise<void>) => void;
 };
+
+// How long a source check waits for an app's automatic live reload to start.
+const LIVE_RELOAD_START_MS = 10_000;
 
 type LiveProps = {
   ctx: CanvasContext;
@@ -198,12 +212,18 @@ function OpenApp({
   }, [appEdits, appRoot, retry]);
   const value = !error && inspection?.kind === "openingAccess" ? inspection : null;
   const repair = !error && inspection?.kind === "missingDoctype" ? inspection : null;
-  const edit = async (text: string, expectedContentHash: string, undo?: string) => {
+  const edit = async (
+    text: string,
+    expectedContentHash: string,
+    card: Element | null,
+    undo?: string,
+  ) => {
     if (!appEdits?.live.current || appEdits.pending.has(appRoot)) return;
     if (
       pendingEditorDraftPaths(workspaceId).includes(relativePath) ||
       retainedOrphanedDraftPaths(workspaceId).includes(relativePath)
     ) {
+      refuseWidget(card);
       ctx.report("Save or recover your edits to " + relativePath + " first.", null);
       return;
     }
@@ -219,11 +239,12 @@ function OpenApp({
       });
       if (!appEdits.live.current) return;
       if (saved.status !== "written") {
+        refuseWidget(card);
         ctx.report("The page changed. Check " + relativePath + " before trying again.", null);
       } else if (undo !== undefined) {
         ctx.notice(
           "Added the first line to " + relativePath + ".",
-          () => void edit(undo, saved.contentHash),
+          () => void edit(undo, saved.contentHash, card),
         );
       } else {
         ctx.notice("Removed the added line from " + relativePath + ".");
@@ -235,12 +256,12 @@ function OpenApp({
       if (appEdits.live.current) for (const update of appEdits.listeners) update(appRoot);
     }
   };
-  const addDoctype = () => {
+  const addDoctype = (event: MouseEvent<HTMLButtonElement>) => {
     if (!repair || busy) return;
     const { text, contentHash } = repair;
     const newline = text.match(/\r\n?|\n/)?.[0] ?? "\n";
     const fixed = text.replace(/^\uFEFF?/, (bom) => bom + "<!doctype html>" + newline);
-    void edit(fixed, contentHash, text);
+    void edit(fixed, contentHash, event.currentTarget.closest(".cv-card"), text);
   };
   const open = async () => {
     if (!value || busy) return;
@@ -420,18 +441,33 @@ function CanvasApp({
   ]);
   const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
-  const launch = view.state.status === "open" ? view.state.launch : undefined;
-  const started = useRef<number | undefined>(undefined);
+  const launch = view.state.status === "open" ? view.state.launch : 0;
+  const started = useRef(0);
+  // The latest launch whose automatic live reload has answered or run out of time, whether it turned on or not. An
+  // earlier launch can answer after a later one has run out of time.
+  const [answered, setAnswered] = useState(0);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
     if (!automatic || !framed || started.current === launch) return;
     started.current = launch;
-    if (!liveReload) void toggleLiveReload();
+    void (async () => {
+      if (!liveReload) await toggleLiveReload();
+      setAnswered((latest) => Math.max(latest, launch));
+    })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
+  // An app whose page never finishes loading never starts live reload, so its changes still need the check.
+  useEffect(() => {
+    if (!automatic) return;
+    const timer = setTimeout(() => setAnswered(launch), LIVE_RELOAD_START_MS);
+    return () => clearTimeout(timer);
+  }, [automatic, launch]);
+  // Live reload keeps its own watch on the source. A check while it starts would scan the whole home for nothing and
+  // hold up the other apps still opening.
+  const reloading = liveReload || (automatic && answered !== launch);
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && !liveReload && !temporary && view.state.status === "open",
+    visible && !review && !reloading && !temporary && view.state.status === "open",
     versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
@@ -645,6 +681,12 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
     [compact, placement.id, viewKey, changeView, props.offerHistory, props.claimFirstRow],
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
+  const report = ctx.report;
+  const onListError = useCallback(
+    (message: string, cause: unknown, retry?: (() => void) | null, identity?: string) =>
+      report(message, cause, retry, identity),
+    [report],
+  );
   const onFormCreated = useCallback((path: string) => open({ kind: "app", path }), [open]);
   const openSettings = ctx.openSettings;
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
@@ -661,24 +703,26 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">
-      <PreloadableFallback fallback={<p role="status">Loading…</p>}>
-        <LazyTransactionalCollection
-          workspaceId={ctx.workspaceId}
-          datasetPath={source.path}
-          expectedDatasetId={source.datasetId}
-          onKeepCollections={busy ? undefined : keep}
-          tableId={source.tableId}
-          placementView={placementView}
-          directFieldChanges
-          onError={ctx.report}
-          onTitle={onTitle}
-          onNotice={ctx.notice}
-          onLifecycleChanged={ctx.refresh}
-          onOpenFile={onOpenFile}
-          onFormCreated={onFormCreated}
-          onOpenScheduleSettings={onOpenScheduleSettings}
-        />
-      </PreloadableFallback>
+      <AccountGate pending={<p role="status">Loading…</p>}>
+        <PreloadableFallback fallback={<p role="status">Loading…</p>}>
+          <LazyTransactionalCollection
+            workspaceId={ctx.workspaceId}
+            datasetPath={source.path}
+            expectedDatasetId={source.datasetId}
+            onKeepCollections={busy ? undefined : keep}
+            tableId={source.tableId}
+            placementView={placementView}
+            directFieldChanges
+            onError={onListError}
+            onTitle={onTitle}
+            onNotice={ctx.notice}
+            onLifecycleChanged={ctx.refresh}
+            onOpenFile={onOpenFile}
+            onFormCreated={onFormCreated}
+            onOpenScheduleSettings={onOpenScheduleSettings}
+          />
+        </PreloadableFallback>
+      </AccountGate>
     </div>
   );
 }, sameLive);

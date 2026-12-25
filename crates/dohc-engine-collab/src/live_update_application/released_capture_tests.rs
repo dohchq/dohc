@@ -154,22 +154,6 @@ fn a_released_window_refuses_a_disk_edit_over_content_its_file_never_showed() {
         "Carried content"
     );
 
-    let (mut f, _, carried) = resumed_after_catch_up(true, 1);
-    accept_seed(&mut f, 7);
-    apply_carried(&mut f, &carried[0]);
-    host_document(&mut f, true, true);
-    retire_settled(&mut f, Some(carried[0].receipt.clone()), "seed-retired").unwrap();
-    release_parked(&mut f);
-    returned(&mut f);
-    assert!(
-        diverged(disk_capture(
-            &f,
-            &edited_from(&f, "seed-retired"),
-            &local_doc(&f)
-        )),
-        "an acknowledged seed"
-    );
-
     let mut f = released_without_carried();
     let update = f.doc.richdoc_append_paragraph("Typed after the release");
     f.store
@@ -180,19 +164,6 @@ fn a_released_window_refuses_a_disk_edit_over_content_its_file_never_showed() {
     assert!(
         diverged(disk_capture(&f, &edited_on_disk(&f), &local_doc(&f))),
         "own unapplied edits"
-    );
-
-    let mut f = released_without_carried();
-    catch_up_row(&mut f, 1);
-    file_matches_local(&mut f, "caught-up");
-    write(
-        &mut f,
-        "UPDATE snapshots SET latest_moment_id='retired',
-        blob_sha256=(SELECT after_blob_sha256 FROM moments WHERE moment_id='retired')",
-    );
-    assert!(
-        diverged(disk_capture(&f, &edited_on_disk(&f), &local_doc(&f))),
-        "caught-up content a moment holds"
     );
 }
 

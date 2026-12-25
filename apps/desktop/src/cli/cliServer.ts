@@ -9,7 +9,8 @@ import type {
   UndoAgentRunResult,
 } from "@dohc/workspace-contracts/agent-run-undo";
 import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-engine-client";
-import { ChatMessageWaiters } from "./chatMessageWaiters";
+import { CliWaiters } from "./cliWaiters";
+import { watchCollection } from "./collectionWatch";
 import { signalChatWrite, subscribeChatWrites } from "../workspaces/chatWriteSignals";
 import { SECRET_READ_DENIED_REASON } from "@dohc/security-contract/engine-path-floor";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
@@ -143,7 +144,6 @@ import {
   type WindowReadVerb,
   type VersionResolution,
 } from "@dohc/cli/protocol";
-import { versionNameRefusal } from "../ipc/errorWords";
 import { versionFilesWords } from "./versionFilesWords";
 import { nextStepWords } from "../ipc/bridgeContract";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
@@ -217,8 +217,10 @@ import {
   heldChangesUnavailable,
   isSecretPath,
   isEndedCopyRequest,
+  isPrivateCopyRequest,
   isUpdateRequest,
   type EndedCopyRequest,
+  type PrivateCopyRequest,
   keptCopiesUnavailable,
   keptEditsUnavailable,
   liveDocumentsUnavailable,
@@ -428,7 +430,6 @@ export interface CliVersionsPort {
   ): Promise<CliVersionPage<"versionConflicts"> | HistoryPolicyRefusal>;
   // The versions menu's changes. Each first has the windows showing the
   // workspace save their open edits, and throws their reason when one can't.
-  create(name: string): Promise<{ id: string; name: string }>;
   switch(versionId: string): Promise<{ changedFileCount: number }>;
   merge(
     versionId: string,
@@ -690,7 +691,7 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   };
   // `agent` is the agent this socket's write is, or null for the person.
   dataset?(
-    request: import("@dohc/cli/dataset").CliDatasetRequest,
+    request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `origin` is the agent this socket's removal is, or null for the person.
@@ -857,6 +858,8 @@ export interface CliServerOptions {
   >;
   // Copies of ended shares. Its verbs act on this computer's list and folders.
   endedCopies?: Pick<import("../workspaces/endedCopy").EndedCopies, "preview" | "trash" | "keep">;
+  // Private copies of this computer's workspaces.
+  privateCopies?: import("../workspaces/privateCopies").PrivateCopies;
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
   openWorkspace(
@@ -869,6 +872,7 @@ export interface CliServerOptions {
   ): Promise<CliResultByVerb["workspaceStatus"]>;
   // The signed-in person's Notices rows that open in this workspace.
   notices?(workspaceId: string): Promise<AgentNotice[]>;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   // Tells the person their agent commented on a file or replied in a comment.
   agentCommented?(comment: {
     workspaceId: string;
@@ -1318,7 +1322,7 @@ async function markShownThreadRead(
   context: CliWorkspaceContext,
   actor: CliActor,
   reader: ChatAgentReader,
-  { threadId, messageCount, latest }: ShownThreadRead,
+  { threadId, messageCount, latest, lastArrivedMessageId }: ShownThreadRead,
 ): Promise<void> {
   if (latest === null) return;
   if (actor === "agent") {
@@ -1327,6 +1331,7 @@ async function markShownThreadRead(
       reader,
       threadId,
       upTo: latest,
+      ...(lastArrivedMessageId !== null && { lastArrivedMessageId }),
     });
     return;
   }
@@ -1566,6 +1571,7 @@ function chatsHost(context: CliWorkspaceContext, options: CliServerOptions): Cha
     filePath: (objectId) => context.filePathForObjectId(objectId),
     dispatch: (threadId) =>
       readThreadDispatchState(context.dispatchStore, context.workspaceId, threadId),
+    ownerOnlyThreads: async (objectId) => options.ownerOnlyThreads?.(context.workspaceId, objectId),
     writable: !context.readOnly,
     provisioned: () => notifyWrite(options, context),
     errorDetail: "full",
@@ -2032,8 +2038,8 @@ function runMessageLinkRecoveryQueue(options: CliServerOptions): RunMessageLinkR
 }
 
 export function disposeCliServerRuntime(options: CliServerOptions): void {
-  chatWaiters.get(options)?.close();
-  chatWaiters.delete(options);
+  closeWaiters(options);
+  serverWaiters.delete(options);
   runMessageLinkRecoveryQueues.get(options)?.close();
   runMessageLinkRecoveryQueues.delete(options);
 }
@@ -2433,13 +2439,16 @@ async function makeLink(
 
 type WorkspaceWriteVerb = Exclude<
   DeclaredWriteVerb,
-  UpdateRequest["verb"] | EndedCopyRequest["verb"]
+  UpdateRequest["verb"] | EndedCopyRequest["verb"] | PrivateCopyRequest["verb"]
 >;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
   return (
-    isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request) && !isEndedCopyRequest(request)
+    isDeclaredWriteVerb(request.verb) &&
+    !isUpdateRequest(request) &&
+    !isEndedCopyRequest(request) &&
+    !isPrivateCopyRequest(request)
   );
 }
 
@@ -2461,6 +2470,44 @@ async function dispatchEndedCopy(
   return request.verb === "endedCopyTrash"
     ? options.endedCopies.trash(input)
     : options.endedCopies.keep(input);
+}
+
+async function dispatchPrivateCopy(
+  { workspace, runIn }: Extract<AdmittedCall, { at: "device" }>,
+  request: PrivateCopyRequest,
+  options: CliServerOptions,
+  signal: AbortSignal | undefined,
+): Promise<unknown> {
+  const copies = options.privateCopies;
+  if (!copies) return { ok: false, code: "failed", reason: "Private copies are unavailable here." };
+  // An agent working in someone's share must not see or change this person's copies.
+  if (workspace?.readOnly)
+    return {
+      ok: false,
+      code: "workspace",
+      reason: "Someone shared this workspace with you. Run this from your own workspace's folder.",
+    };
+  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null, runIn };
+  switch (request.verb) {
+    case "privateCopyCreate":
+      return copies.create({ name: request.args.name, empty: request.args.empty }, caller);
+    case "privateCopyList":
+      return copies.list(caller);
+    case "privateCopyUpdate":
+      return copies.update({ name: request.args.name }, caller);
+    case "privateCopyReview":
+      return copies.review({ name: request.args.name }, caller);
+    case "privateCopyResolve": {
+      const { name, file, keep } = request.args;
+      return copies.resolve({ name, file, keep }, caller);
+    }
+    case "privateCopyMerge":
+      return copies.merge({ name: request.args.name }, caller, signal);
+    case "privateCopyFinish": {
+      const { name, discard } = request.args;
+      return copies.finish({ name, discard }, caller);
+    }
+  }
 }
 
 // `workspace` is the caller's registry entry, or null outside every workspace.
@@ -2897,6 +2944,7 @@ async function dispatchWorkspace(
   context: CliWorkspaceContext,
   options: CliServerOptions,
   completion: { replayed: boolean },
+  connectionSignal?: AbortSignal,
 ): Promise<unknown> {
   if (
     request.verb === "reply" &&
@@ -3096,6 +3144,13 @@ async function dispatchWorkspace(
       }
       const dataset = context.dataset;
       const input = request.args.request;
+      if (input.action === "watch")
+        return watchCollection(
+          input,
+          (look) => dataset(look, datasetAgent(context.writer)),
+          waitersFor(options).collections,
+          whileAsked(context, connectionSignal),
+        );
       if (context.inRoomRun && context.run && input.action === "create")
         return withRoomLayout(context, options, async (_layout, _folder, check, build) => {
           const result = await dataset(input, datasetAgent(context.writer));
@@ -3795,7 +3850,6 @@ async function dispatchWorkspace(
     case "versionList":
     case "versionCompare":
     case "versionConflicts":
-    case "versionCreate":
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":
@@ -3837,36 +3891,6 @@ async function dispatchWorkspace(
             if ("status" in page) return historyPolicyUnreadable(page, "Version files are hidden");
             return { ok: true as const, version: { id: version.id, name: version.name }, ...page };
           }
-          case "versionCreate": {
-            const name = request.args.name;
-            try {
-              return { ok: true as const, version: await versions.create(name) };
-            } catch (error) {
-              // The menu's name field says the same.
-              const refusal = versionNameRefusal(error);
-              if (refusal === "taken")
-                return {
-                  ok: false as const,
-                  reason: `Another version is called ${name}. Choose another name.`,
-                };
-              if (refusal === "invalid")
-                return {
-                  ok: false as const,
-                  reason: "dohc can't use that name. Choose another name.",
-                };
-              if (error instanceof VersionFilesError) {
-                const { active } = await named(name);
-                const reason = versionFilesWords(
-                  error.outcome,
-                  error.versionMade ? "created" : "create",
-                  name,
-                  error.outcome.kind === "blocked" && active ? active.name : null,
-                );
-                return { ok: false as const, reason };
-              }
-              return pathFreeFailure(error, `dohc could not create the version ${name}.`);
-            }
-          }
           case "versionSwitch": {
             const { version, active } = await named(request.args.version);
             if (!version) return unknown(request.args.version);
@@ -3883,7 +3907,6 @@ async function dispatchWorkspace(
               if (!(error instanceof VersionFilesError)) throw error;
               const reason = versionFilesWords(
                 error.outcome,
-                "switch",
                 version.name,
                 active && active.id !== version.id ? active.name : null,
               );
@@ -5121,7 +5144,28 @@ async function dispatchAccount(
   return options.serverAccount.delete({ server, previewToken, password });
 }
 
-const chatWaiters = new WeakMap<CliServerOptions, ChatMessageWaiters>();
+interface ServerWaiters {
+  chat: CliWaiters;
+  collections: CliWaiters;
+}
+const serverWaiters = new WeakMap<CliServerOptions, ServerWaiters>();
+
+function waitersFor(options: CliServerOptions): ServerWaiters {
+  let waiters = serverWaiters.get(options);
+  if (!waiters) {
+    // Together below MAX_SOCKET_CONNECTIONS, since each wait holds its connection open.
+    waiters = { chat: new CliWaiters("Chat"), collections: new CliWaiters("Collection", 16) };
+    serverWaiters.set(options, waiters);
+  }
+  return waiters;
+}
+
+function closeWaiters(options: CliServerOptions): void {
+  const waiters = serverWaiters.get(options);
+  waiters?.chat.close();
+  waiters?.collections.close();
+}
+
 // A wait walks its reader's requests this many at a time, and returns at
 // most WATCH_BATCH of them.
 const WATCH_PAGE = 200;
@@ -5148,6 +5192,17 @@ type WatchSeen = [createdAtMs: number, messageId: string];
 
 function compareWatchSeen([leftAt, leftId]: WatchSeen, [rightAt, rightId]: WatchSeen): number {
   return leftAt - rightAt || (leftId < rightId ? -1 : leftId > rightId ? 1 : 0);
+}
+
+/** Aborts once the caller hangs up or the workspace closes. */
+function whileAsked(
+  context: CliWorkspaceContext,
+  connectionSignal: AbortSignal | undefined,
+): AbortSignal | undefined {
+  const signals = [connectionSignal, context.signal].filter(
+    (value): value is AbortSignal => value !== undefined,
+  );
+  return signals.length ? AbortSignal.any(signals) : undefined;
 }
 
 // A run dohc started waits as its run's reader: for the requests its agent
@@ -5212,11 +5267,6 @@ async function watchMessages(
   }
   const empty = { messages: [], cursor: request.args.cursor ?? encode([]) };
   const seenIds = new Set(seen.map(([, messageId]) => messageId));
-  let waiters = chatWaiters.get(options);
-  if (!waiters) chatWaiters.set(options, (waiters = new ChatMessageWaiters()));
-  const signals = [connectionSignal, context.signal].filter(
-    (value): value is AbortSignal => value !== undefined,
-  );
   // An agent you run reads as listening until the wait ends, aborts or times out.
   const endWait = context.connected ? options.agentWaiting?.(context.connected.agentId) : undefined;
   // What each answer's walk returned, with each request's thread, and the
@@ -5275,10 +5325,11 @@ async function watchMessages(
       roomWait = undefined;
     }
   };
-  const waited = waiters.wait<CliResultByVerb["watch"]>({
-    signal: signals.length ? AbortSignal.any(signals) : undefined,
+  const waited = waitersFor(options).chat.wait<CliResultByVerb["watch"]>({
+    signal: whileAsked(context, connectionSignal),
     timeoutMs: request.args.timeoutMs ?? CHAT_WATCH_TIMEOUT_MS,
     empty,
+    ready: ({ messages }) => messages.length > 0,
     subscribe: (listener) => subscribeChatWrites(context.workspaceId, listener),
     refresh: () => {
       void notifyRead(options, context, threadId ? { threadId } : undefined);
@@ -5533,6 +5584,8 @@ async function dispatchAdmitted(
         return dispatchUpdate(request, admitted.workspace, options, runSecret);
       if (isEndedCopyRequest(request))
         return dispatchEndedCopy(request, admitted.workspace, options);
+      if (isPrivateCopyRequest(request))
+        return dispatchPrivateCopy(admitted, request, options, signal);
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }
@@ -5558,7 +5611,7 @@ async function dispatchAdmitted(
       if (request.verb === "browser")
         return roomBrowser(request.args.request, context, options, signal);
       const answer = await withCallerPaths(request, context, (rebased) =>
-        dispatchWorkspace(rebased, context, options, completion),
+        dispatchWorkspace(rebased, context, options, completion, signal),
       );
       return namingKeptPages(answer, context.keptPages);
     }
@@ -5790,7 +5843,7 @@ export async function startCliServer(options: CliServerOptions): Promise<CliServ
     async close() {
       if (closed) return;
       closed = true;
-      chatWaiters.get(options)?.close();
+      closeWaiters(options);
       const serverClosed = closeServer(server);
       for (const socket of sockets) socket.destroy();
       await Promise.all([serverClosed, Promise.allSettled([...inFlight])]);

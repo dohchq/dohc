@@ -11,6 +11,7 @@ import {
   RelayWorkspaceUnavailableError,
   RelayIdentityMissingError,
   RelayClaimRefusedError,
+  SharedFileArrivingError,
   ShareUnavailableError,
   SharedChannelReadOnlyError,
   SharedFileReadOnlyError,
@@ -489,6 +490,10 @@ const SETUP_METHODS: ReadonlySet<string> = new Set(["sync.claim", "keys.upload",
 
 const MAX_PULL_REFETCHES = 5;
 
+// The engine answers a share's page after 15 seconds while a large file is on
+// its way, so a refresh waits 30 for it.
+const MAX_SHARED_FILE_WAITS = 2;
+
 // The engine takes a fetched page before it applies it, and an issued cursor
 // before it saves it. When the session sends either request again, after a
 // busy store or a missed deadline, its token is gone. The next fetch starts
@@ -899,6 +904,15 @@ export class EngineRelayClient {
           "sync.push",
           await request("sync.push", { workspaceId: workspace.workspaceId }),
         );
+        if ("fileSending" in result)
+          return {
+            pushed: 0,
+            hasMore: true,
+            originsPushed: [],
+            ownerAdmissionPending: [],
+            sharingDeclined: [],
+            fileSending: true,
+          };
         return {
           pushed: result.pushed,
           hasMore: result.hasMore,
@@ -1305,6 +1319,7 @@ export class EngineRelayClient {
             // leaves one the engine cannot read and refuses too.
             grantedSelector: engineGrantedSelector(grantedSelector, reach),
           });
+        let waits = 0;
         for (;;) {
           const page = await requestPage().catch(async (error: unknown) => {
             if (!(error instanceof ShareUnavailableError)) throw error;
@@ -1320,6 +1335,13 @@ export class EngineRelayClient {
             });
           });
           const result = resultRecord(page, "share.view.pull");
+          // A save waits for the refresh, so the refresh does not wait for the
+          // whole file.
+          if (result.filesArriving === true) {
+            if (++waits >= MAX_SHARED_FILE_WAITS) throw new SharedFileArrivingError();
+            continue;
+          }
+          waits = 0;
           // The engine closed the copy: the visibility changed, and the old
           // store answers only its rebuild now. Nothing applied and no cursor
           // commits.

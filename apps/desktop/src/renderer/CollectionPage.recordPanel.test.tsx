@@ -309,11 +309,8 @@ function open(name: string): HTMLElement {
   return control;
 }
 const property = (field: string) => within(panel()).getByRole("group", { name: field });
-const propertyValue = (field: string) => within(property(field)).getAllByRole("button")[0]!;
 const propertyEditor = (field: string) =>
   property(field).querySelector<HTMLElement>("[data-cell-editor]");
-const propertyInput = (field: string) =>
-  propertyEditor(field)!.querySelector<HTMLInputElement>("input")!;
 const nameButton = () => within(within(panel()).getByRole("heading")).getByRole("button");
 const nameInput = () => within(panel()).getByRole<HTMLInputElement>("textbox", { name: "title" });
 const cellInput = () => grid().querySelector<HTMLInputElement>("[data-cell-editor] input")!;
@@ -361,22 +358,19 @@ describe("a document record's panel", () => {
     expect(rowAt(0)).toBe(row);
   });
 
-  it.each([{ accessEnded: false }, { accessEnded: true }])(
-    "offers no edit in the panel of a read-only Collection, with access ended: $accessEnded",
-    async ({ accessEnded }) => {
-      const doc = liveDoc();
-      renderPage(makeBridge([task("rec-1", "Plan")]), { readOnly: true, accessEnded });
-      await screen.findByRole("button", { name: "Open Plan" });
-      open("Plan");
-      expect(
-        within(within(panel()).getByRole("heading", { name: "Plan" })).queryByRole("button"),
-      ).toBeNull();
-      fireEvent.click(property("notes").querySelector("[data-property-value]")!);
-      expect(propertyEditor("notes")).toBeNull();
-      fireEvent.click(within(property("done")).getByRole("checkbox"));
-      expect(doc.getMap("frontmatter").get("done")).toBeUndefined();
-    },
-  );
+  it("offers no edit in the panel of a read-only Collection", async () => {
+    const doc = liveDoc();
+    renderPage(makeBridge([task("rec-1", "Plan")]), { readOnly: true });
+    await screen.findByRole("button", { name: "Open Plan" });
+    open("Plan");
+    expect(
+      within(within(panel()).getByRole("heading", { name: "Plan" })).queryByRole("button"),
+    ).toBeNull();
+    fireEvent.click(property("notes").querySelector("[data-property-value]")!);
+    expect(propertyEditor("notes")).toBeNull();
+    fireEvent.click(within(property("done")).getByRole("checkbox"));
+    expect(doc.getMap("frontmatter").get("done")).toBeUndefined();
+  });
 });
 
 describe("text left in an editor that goes away with no press", () => {
@@ -390,11 +384,6 @@ describe("text left in an editor that goes away with no press", () => {
       fireEvent.click(cell("notes"));
       fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
       return cellInput();
-    },
-    "a field's row in the panel": () => {
-      open("Plan");
-      fireEvent.click(propertyValue("notes"));
-      return propertyInput("notes");
     },
     "the heading's name": () => {
       open("Plan");
@@ -428,15 +417,6 @@ describe("text left in an editor that goes away with no press", () => {
 describe("Undo last edit in a Document Collection", () => {
   const offered = () => screen.queryByRole("button", { name: "Undo last edit" });
   it.each([
-    [
-      "Undo last edit",
-      () => {
-        const button = offered();
-        if (!button) return false;
-        fireEvent.click(button);
-        return true;
-      },
-    ],
     ["Ctrl+Z", () => !fireEvent.keyDown(grid(), { key: "z", ctrlKey: true })],
     [
       "Edit > Undo",

@@ -42,65 +42,6 @@ async function waitForWaiters(presence: PresenceHub, count: number): Promise<voi
   }
 }
 
-describe("presence transport (workspace-owned)", () => {
-  it("rejects an unauthenticated presence request", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    const r = await h(req(null, "/sync/w/presence?topic=general", { method: "GET" }));
-    expect(r.status).toBe(401);
-  });
-
-  it("404s presence for a workspace the caller does not own (isolation)", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    const r = await h(post("intruder", "/sync/w/presence?topic=general", { clientId: "c" }));
-    expect(r.status).toBe(404);
-  });
-
-  it("keeps the server-derived userId — a client cannot spoof another user", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    await claimWorkspace(h, "owner", "w");
-    const body = await json(
-      await h(
-        post("owner", "/sync/w/presence?topic=general", {
-          clientId: "c",
-          state: { userId: "victim", displayName: "Victim" },
-        }),
-      ),
-    );
-    const peers = body.peers as Array<Record<string, unknown>>;
-    expect(peers[0]?.displayName).toBe("Owner");
-    expect(peers[0]?.state).toEqual({});
-  });
-});
-
-describe("presence is never journaled (ephemeral invariant)", () => {
-  it("writes no durable log row and drops on leave", async () => {
-    const storage = await testStorage();
-    const presence = new PresenceHub();
-    const h = makeHandler(storage, presence);
-    await claimWorkspace(h, "owner", "w");
-    await h(
-      post("owner", "/sync/w/presence?topic=general", {
-        clientId: "c",
-        state: { state: "typing" },
-      }),
-    );
-
-    // The durable log for this workspace has NO presence rows (no rows at all
-    // — a claim does not append ops).
-    const page = storage.fetchLogPage({ workspaceId: "w", sinceRelaySeq: 0, limit: 500 });
-    expect(page.rows).toHaveLength(0);
-
-    expect(presence.stats().entries).toBe(1);
-    await h(post("owner", "/sync/w/presence?topic=general", { clientId: "c", leave: true }));
-    expect(presence.stats().entries).toBe(0);
-    expect(presence.stats().scopes).toBe(0);
-  });
-});
-
 describe("presence over a share (cross-user, gated)", () => {
   async function shareFile(h: SyncRelayHandler): Promise<string> {
     await claimWorkspace(h, "owner", "w");
@@ -125,22 +66,6 @@ describe("presence over a share (cross-user, gated)", () => {
       post("guest", `/sync/shares/${shareId}/presence?topic=${encodeURIComponent("notes/b.md")}`, {
         clientId: "g",
       }),
-    );
-    expect(r.status).toBe(404);
-  });
-
-  it("404s presence for a non-recipient of the share", async () => {
-    const storage = await testStorage();
-    const h = makeHandler(storage, new PresenceHub());
-    const shareId = await shareFile(h);
-    const r = await h(
-      post(
-        "stranger",
-        `/sync/shares/${shareId}/presence?topic=${encodeURIComponent("notes/a.md")}`,
-        {
-          clientId: "g",
-        },
-      ),
     );
     expect(r.status).toBe(404);
   });

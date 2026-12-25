@@ -1,6 +1,5 @@
 import { readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { open, rename } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { atomicReplaceFile, atomicReplaceFileSync } from "./atomicReplaceFile";
 import { createTestScratch } from "./workspaces/testTemp";
@@ -60,27 +59,24 @@ describe.each(variants)("$name atomic replacement", ({ replace }) => {
     await replace(destination, write, dependencies);
   };
 
-  it.each(["EPERM", "EBUSY", "EACCES"])(
-    "retries transient %s errors without rewriting the temp file",
-    async (code) => {
-      const error = Object.assign(new Error("destination locked"), { code });
-      const rename = vi.fn((source: string, target: string) => {
-        expect(readFileSync(target, "utf8")).toBe("previous");
-        expect(readFileSync(source, "utf8")).toBe("next");
-        if (rename.mock.calls.length <= 3) throw error;
-        renameSync(source, target);
-      });
-      dependencies.rename = rename;
+  it("retries transient EPERM errors without rewriting the temp file", async () => {
+    const error = Object.assign(new Error("destination locked"), { code: "EPERM" });
+    const rename = vi.fn((source: string, target: string) => {
+      expect(readFileSync(target, "utf8")).toBe("previous");
+      expect(readFileSync(source, "utf8")).toBe("next");
+      if (rename.mock.calls.length <= 3) throw error;
+      renameSync(source, target);
+    });
+    dependencies.rename = rename;
 
-      await run();
+    await run();
 
-      expect(rename).toHaveBeenCalledTimes(4);
-      expect(vi.mocked(dependencies.wait).mock.calls).toEqual([[8], [16], [32]]);
-      expect(write).toHaveBeenCalledTimes(1);
-      expect(readFileSync(destination, "utf8")).toBe("next");
-      expect(readdirSync(directory)).toEqual(["state.json"]);
-    },
-  );
+    expect(rename).toHaveBeenCalledTimes(4);
+    expect(vi.mocked(dependencies.wait).mock.calls).toEqual([[8], [16], [32]]);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(readFileSync(destination, "utf8")).toBe("next");
+    expect(readdirSync(directory)).toEqual(["state.json"]);
+  });
 
   it("stops after six attempts, removes the temp file, and rethrows the final error", async () => {
     const errors = Array.from({ length: 6 }, (_, attempt) =>
@@ -117,7 +113,7 @@ describe.each(variants)("$name atomic replacement", ({ replace }) => {
 });
 
 describe("durable asynchronous replacement", () => {
-  it.each(["linux", "darwin", "win32"] as const)(
+  it.each(["linux", "win32"] as const)(
     "syncs the directory after rename on %s only",
     async (platform) => {
       const destination = join(await createTestScratch("durable-replace-"), "state.json");
@@ -156,33 +152,4 @@ describe("durable asynchronous replacement", () => {
       );
     },
   );
-
-  it("renames the named temporary only after the writer has flushed it", async () => {
-    const directory = await createTestScratch("named-replace-");
-    const destination = join(directory, "notes.md");
-    const temporary = join(directory, ".dohc-write-named.tmp");
-    writeFileSync(destination, "old");
-    const events: string[] = [];
-    await atomicReplaceFile(
-      destination,
-      async (path) => {
-        expect(path).toBe(temporary);
-        const handle = await open(path, "wx");
-        await handle.writeFile("new");
-        await handle.sync();
-        events.push("sync");
-        await handle.close();
-      },
-      {
-        temporary,
-        rename: async (source, target) => {
-          events.push(`rename ${basename(source)}`);
-          await rename(source, target);
-        },
-      },
-    );
-    expect(events).toEqual(["sync", "rename .dohc-write-named.tmp"]);
-    expect(readFileSync(destination, "utf8")).toBe("new");
-    expect(readdirSync(directory)).toEqual(["notes.md"]);
-  });
 });

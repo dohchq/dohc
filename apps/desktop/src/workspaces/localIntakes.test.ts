@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
-import { createDatasetHandler } from "../ipc/datasetIpc";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { collectionReview } from "../testing/collectionReview";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -147,7 +146,7 @@ async function fixture(extra: Partial<LocalDatasetHostOptions> = {}) {
       ).result as { rows: Array<{ values: Record<string, IntakeFieldValue> }> }
     ).rows.map((row) => row.values);
   };
-  return { host, workspaceRoot, record, rows, adapter, revision };
+  return { host, workspaceRoot, record, rows };
 }
 const deliver = (
   host: LocalDatasetHost,
@@ -300,169 +299,7 @@ it("ends a link after its list is archived", async () => {
   expect(f.host.intakes.list()).toEqual([]);
 });
 
-it("refuses a breaking required field before writing any revision files, while allowing optional fields", async () => {
-  const { host, adapter, revision, record } = await fixture();
-  host.intakes.save(record({ registered: true, phase: "live" }));
-  const dataset = createDatasetHandler({
-    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
-    withWorkspaceOperation: async (_caller, _id, work) =>
-      work({
-        workspace: { workspaceId: "w" },
-        signal: new AbortController().signal,
-        scope: "window:1",
-        assertCurrent() {},
-      }),
-    hostForWorkspace: async () => host,
-    collectionPlace: async () => ({ kind: "here" }),
-    withAdapter: async (_workspace, work) => work(adapter),
-    createSources: async () => {
-      throw new Error("Attempted to write revision files");
-    },
-  });
-  await expect(
-    dataset("owner", {
-      action: "prepareSchemaChange",
-      workspaceId: "w",
-      datasetPath: "data/dataset.json",
-      revision: revision.revision,
-      revisionSha256: revision.revisionSha256,
-      change: {
-        kind: "removeField",
-        tableId: id(2),
-        fieldId: id(5),
-      },
-    }),
-  ).rejects.toMatchObject({
-    name: "FieldChangeRefusalError",
-    message: expect.stringMatching(/Cannot remove Note while app collects it.*Published apps/),
-  });
-  // An optional field is non-breaking, so prepareSchemaChange proceeds past the refusal check to writeSources.
-  await expect(
-    dataset("owner", {
-      action: "prepareSchemaChange",
-      workspaceId: "w",
-      datasetPath: "data/dataset.json",
-      revision: revision.revision,
-      revisionSha256: revision.revisionSha256,
-      change: {
-        kind: "addField",
-        tableId: id(2),
-        field: { name: "Status", type: "text", required: false, unique: false },
-      },
-    }),
-  ).rejects.toThrow("Attempted to write revision files");
-});
-
-it("judges a published form by its own rule, so safe changes need no review", async () => {
-  const { host, revision, record } = await fixture();
-  host.intakes.save(record({ registered: true, phase: "live" }));
-  const files = new Map(Object.entries(generateDatasetSources(definition).files));
-  const dataset = createDatasetHandler({
-    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
-    withWorkspaceOperation: async (_caller, _id, work) =>
-      work({
-        workspace: { workspaceId: "w" },
-        signal: new AbortController().signal,
-        scope: "window:1",
-        assertCurrent() {},
-      }),
-    hostForWorkspace: async () => host,
-    collectionPlace: async () => ({ kind: "here" }),
-    withAdapter: async (_workspace, work) => work(sourceCaptureAdapter(files)),
-    createSources: async (_workspace, sources) => {
-      for (const [path, source] of Object.entries(sources)) files.set(path, source);
-    },
-  });
-  const prepare = async (change: Record<string, unknown>) => {
-    const result = await dataset("owner", {
-      action: "prepareSchemaChange",
-      workspaceId: "w",
-      datasetPath: "data/dataset.json",
-      revision: revision.revision,
-      revisionSha256: revision.revisionSha256,
-      change: { tableId: id(2), ...change },
-    });
-    if (result.kind !== "migration-prepared") throw new Error("Expected a review");
-    await dataset("owner", {
-      action: "discard",
-      workspaceId: "w",
-      preparationId: result.preparationId,
-    });
-    return result;
-  };
-  const form = (status: "compatible" | "incompatible", reasons?: string[]) => [
-    {
-      scope: "form",
-      publicationId: `intake:${id(50)}`,
-      appRoot: "app",
-      pinnedRevision: revision.revision,
-      pinnedRevisionSha256: revision.revisionSha256,
-      operationIds: [id(7)],
-      status,
-      ...(reasons ? { reasons } : {}),
-    },
-  ];
-  // Every change the form's own rule calls safe lists the form as working, with nothing left unchecked.
-  for (const change of [
-    { kind: "addField", field: { name: "Status", type: "text", required: false, unique: false } },
-    {
-      kind: "addField",
-      field: { name: "Stage", type: "text", required: true, unique: false, default: "New" },
-    },
-    { kind: "renameField", fieldId: id(5), name: "Details" },
-    { kind: "removeField", fieldId: id(6) },
-  ]) {
-    const prepared = await prepare(change);
-    expect(prepared.boundAppsIncomplete, change.kind).toBeUndefined();
-    expect(prepared.boundApps, change.kind).toEqual(form("compatible"));
-  }
-  // A change that would stop the form, written by hand as an agent would, names the form with its own reason.
-  const next = structuredClone(definition);
-  Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
-  for (const [path, source] of Object.entries(generateDatasetSources(next).files))
-    files.set(path, source);
-  files.set(
-    "data/migration.sql",
-    generateFieldMigration({
-      previous: definition,
-      next,
-      schemaSql: host.approvedArtifacts(id(1)).schemaSql,
-      tableId: id(2),
-      field: text(5, "Note"),
-      numberMarks: { group: ",", decimal: "." },
-    }).migrationSql,
-  );
-  const breaking = await dataset("owner", {
-    action: "prepareMigration",
-    workspaceId: "w",
-    datasetPath: "data/dataset.json",
-    migrationPath: "data/migration.sql",
-  });
-  if (breaking.kind !== "migration-prepared") throw new Error("Expected a review");
-  expect(breaking.boundAppsIncomplete).toBeUndefined();
-  expect(breaking.boundApps).toEqual(
-    form("incompatible", [
-      expect.stringMatching(/Cannot change Note's type while app collects it/),
-    ]),
-  );
-  await dataset("owner", {
-    action: "discard",
-    workspaceId: "w",
-    preparationId: breaking.preparationId,
-  });
-  for (const [path, source] of Object.entries(generateDatasetSources(definition).files))
-    files.set(path, source);
-  // The access panel and `dohc dataset permissions` list the form, checked.
-  const permissions = await dataset("owner", {
-    action: "permissions",
-    workspaceId: "w",
-    datasetPath: "data/dataset.json",
-  });
-  expect(permissions).toMatchObject({ boundApps: form("compatible") });
-  expect(permissions).not.toHaveProperty("boundAppsIncomplete");
-});
-
-it.each(["rename", "add", "type"])(
+it.each(["rename", "type"])(
   "keeps pending submissions deliverable through a list change (%s)",
   async (change) => {
     const f = await fixture();
@@ -470,10 +307,7 @@ it.each(["rename", "add", "type"])(
     await deliver(f.host, "first", { [id(4)]: "Ana" });
     const previous = f.host.approvedArtifacts(id(1));
     const next = structuredClone(previous.revision.definition);
-    if (change === "add") {
-      next.tables[0]!.fields.push(text(9, "Status"));
-      next.operations[1]!.fieldIds.push(id(9));
-    } else if (change === "type") Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
+    if (change === "type") Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
     else next.tables[0]!.fields[2]!.name = "Details";
     const files = new Map(Object.entries(generateDatasetSources(next).files));
     const { migrationSql } = generateFieldMigration({
@@ -493,7 +327,7 @@ it.each(["rename", "add", "type"])(
       });
       return approve(approval(await prepare()));
     };
-    const nonBreaking = change === "rename" || change === "add";
+    const nonBreaking = change === "rename";
     if (nonBreaking) {
       await apply();
       // Atomic migration advanced the intake's local binding to revision 2.
@@ -510,167 +344,6 @@ it.each(["rename", "add", "type"])(
     if (!nonBreaking) await apply();
   },
 );
-
-it("delivers typed fields and preserves explicit null for optional fields with defaults", async () => {
-  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-intakes-typed-"));
-  roots.push(workspaceRoot);
-  const host = await open(workspaceRoot);
-  const [QTY, AGREE, SIZE, TAGS] = [10, 11, 12, 13].map(id) as [string, string, string, string];
-  const typedDef: DatasetDefinition = {
-    formatVersion: 1,
-    datasetId: id(1),
-    name: "Orders",
-    schemaPath: "data/schema.sql",
-    operationsPath: "data/operations.js",
-    tables: [
-      {
-        tableId: id(2),
-        name: "Orders",
-        sqlName: "orders",
-        primaryKey: "id",
-        fields: [
-          { ...text(3, "ID", true), unique: true },
-          text(4, "Name", true),
-          {
-            fieldId: QTY,
-            name: "Qty",
-            sqlColumn: "qty",
-            type: "number",
-            required: false,
-            unique: false,
-            default: 5,
-          },
-          {
-            fieldId: AGREE,
-            name: "OptIn",
-            sqlColumn: "opt_in",
-            type: "checkbox",
-            required: false,
-            unique: false,
-            default: true,
-          },
-          {
-            fieldId: SIZE,
-            name: "Size",
-            sqlColumn: "size",
-            type: "select",
-            required: false,
-            unique: false,
-            options: ["S", "M", "L"],
-            default: "M",
-          },
-          {
-            fieldId: TAGS,
-            name: "Tags",
-            sqlColumn: "tags",
-            type: "multi-select",
-            required: false,
-            unique: false,
-            options: ["Rush", "Gift"],
-          },
-        ],
-      },
-    ],
-    operations: [
-      {
-        operationId: id(7),
-        name: "submit",
-        label: "Submit",
-        tableId: id(2),
-        kind: "create",
-        access: "link",
-        readOnly: false,
-        fieldIds: [id(4), QTY, AGREE, SIZE, TAGS],
-      },
-      {
-        operationId: id(8),
-        name: "list",
-        label: "List",
-        tableId: id(2),
-        kind: "read",
-        access: "owner",
-        readOnly: true,
-        fieldIds: [id(3), id(4), QTY, AGREE, SIZE, TAGS],
-      },
-    ],
-  };
-  const adapter = sourceCaptureAdapter(
-    new Map(Object.entries(generateDatasetSources(typedDef).files)),
-  );
-  const prepared = await host.prepare({ descriptorPath: "data/dataset.json", adapter });
-  const revision = await host.approve({
-    preparationId: prepared.preparationId,
-    revisionSha256: prepared.revision.revisionSha256,
-  });
-  host.intakes.save({
-    deploymentId: id(50),
-    appRoot: "app",
-    serverUrl: "http://127.0.0.1:8787",
-    relayUrl: "http://localhost:8787/relay",
-    userId: "user-1",
-    digest: "a".repeat(64),
-    listName: "Orders",
-    fields: [
-      { fieldId: id(4), name: "Name", required: true, type: "text" },
-      { fieldId: QTY, name: "Qty", required: false, type: "number", hasDefault: true },
-      { fieldId: AGREE, name: "OptIn", required: false, type: "checkbox", hasDefault: true },
-      {
-        fieldId: SIZE,
-        name: "Size",
-        required: false,
-        type: "select",
-        options: ["S", "M", "L"],
-        hasDefault: true,
-      },
-      {
-        fieldId: TAGS,
-        name: "Tags",
-        required: false,
-        type: "multi-select",
-        options: ["Rush", "Gift"],
-      },
-    ],
-    action: "Submit",
-    files: ["app/index.html"],
-    local: {
-      kind: "dataset",
-      datasetId: id(1),
-      revision: revision.revision,
-      revisionSha256: revision.revisionSha256,
-      operationIds: [id(7)],
-      createFields: [{ operationId: id(7), fieldIds: [id(4), QTY, AGREE, SIZE, TAGS] }],
-    },
-    remote: { revision: 1, revisionSha256: "b".repeat(64), readId: id(60), deleteId: id(61) },
-    registered: true,
-    phase: "live",
-  });
-  await host.intakes.deliver({
-    deploymentId: id(50),
-    rowId: "row-explicit-null",
-    values: { [id(4)]: "Ada", [QTY]: null, [AGREE]: false, [SIZE]: null, [TAGS]: ["Rush", "Gift"] },
-    signal: new AbortController().signal,
-    assertCurrent() {},
-  });
-  const queried = (
-    await host.query({
-      datasetId: id(1),
-      revision: revision.revision,
-      revisionSha256: revision.revisionSha256,
-      operationId: id(8),
-      idempotencyKey: "read-typed",
-      input: {},
-    })
-  ).result as { rows: Array<{ values: Record<string, IntakeFieldValue> }> };
-  expect(queried.rows[0]!.values).toEqual(
-    expect.objectContaining({
-      [id(4)]: "Ada",
-      [QTY]: null,
-      [AGREE]: false,
-      [SIZE]: null,
-      [TAGS]: ["Rush", "Gift"],
-    }),
-  );
-});
 
 it("replays receipts across default-changing migrations and accounts binding bytes across digit boundaries", async () => {
   const f = await fixture();

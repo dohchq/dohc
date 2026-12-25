@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { LayoutList, PanelsTopLeft, SlidersHorizontal, Undo2, Zap } from "lucide-react";
 import {
@@ -68,7 +69,7 @@ import {
 import { FieldsDialog } from "./collections/FieldsDialog";
 import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
 import { ViewsDialog } from "./collections/ViewsDialog";
-import { collectionChangeShell } from "./collectionChangeShells";
+import { collectionChangeShell, type CollectionChangeReports } from "./collectionChangeShells";
 import {
   collectionFieldWriteLandings,
   collectionWritesPaused,
@@ -117,6 +118,8 @@ import { findCollectionRecord, type RecordPlace } from "./collections/findCollec
 import { invalidateRelationPeekCache } from "./collections/relationPeekCache";
 import { RelationPeekCard, type SameCollectionPeekContext } from "./collections/RelationPeekCard";
 import { useRecordPanel } from "./collections/useRecordPanel";
+import { useRefusals } from "./collections/useRefusals";
+import { useRefused } from "./useRefused";
 
 // The collection surface behind a tab://collection/<path> tab uses the shared
 // @dohc/collection-views components bound to the desktop's collections.*
@@ -198,6 +201,10 @@ export interface NewRecordOptions {
     partial?: boolean;
     /** The record a failed resume belongs to. Its only retry is that resume. */
     recordId?: string;
+    /** No answer came, as with no connection, so nothing said no. */
+    unanswered?: boolean;
+    /** What makes records here went away with its page, so asking it again makes none. */
+    gone?: boolean;
   }): boolean;
 }
 
@@ -271,6 +278,34 @@ export interface CollectionPageProps {
   // The page reports when it has taken the ask.
   automationFocus: AutomationFocus | null;
   onAutomationFocused: () => void;
+}
+
+/**
+ * Files a notice that holds what a person typed and dohc did not save. Notices shows only the start of a long
+ * message, so each has an identity of its own: one that reads the same never replaces it.
+ */
+function noticeTyped(
+  reports: Pick<CollectionChangeReports, "onError">,
+  message: string,
+  typed: string,
+  retry: (() => void) | null = null,
+): void {
+  reports.onError(
+    message,
+    new TextNotSavedError(message, typed),
+    retry,
+    `collection-typed:${crypto.randomUUID()}`,
+  );
+}
+
+function DraftRow(props: { refused: boolean; children: ReactNode }) {
+  const row = useRef<HTMLDivElement>(null);
+  useRefused(row, props.refused);
+  return (
+    <div ref={row} className="flex items-center gap-2 text-[12px] text-muted">
+      {props.children}
+    </div>
+  );
 }
 
 export function CollectionPage({
@@ -739,6 +774,8 @@ export function CollectionPage({
     },
     [makeNewRecord, seen],
   );
+  const pageAnchor = useRef<HTMLDivElement | null>(null);
+  const refused = useRefusals(pageAnchor);
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
     (
@@ -795,10 +832,11 @@ export function CollectionPage({
         },
         opensNewRecord,
         undoing,
+        () => refused({ recordId: change.recordId, fields: [change.field] }),
       );
       return editId;
     },
-    [workspaceId, collectionPath, lineage, seen],
+    [workspaceId, collectionPath, lineage, seen, refused],
   );
   // File and version operations disable new edits until their paths settle.
   const writesPaused = useCollectionWritesPaused(workspaceId);
@@ -813,6 +851,7 @@ export function CollectionPage({
   const stopUndoKeys = useRef<(() => void) | null>(null);
   // The frame holds the record panel too, where an edit can leave focus.
   const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
+    pageAnchor.current = node;
     stopUndoKeys.current?.();
     const frame = node?.closest("section");
     stopUndoKeys.current = frame
@@ -896,10 +935,16 @@ export function CollectionPage({
           // The view reads its records first, so the panel finds the new one among them.
           if (pageOpen.current) void refreshStore().then(show, show);
         },
-        { open: false },
+        {
+          open: false,
+          onFailure: ({ unanswered }) => {
+            if (!unanswered) refused({});
+            return false;
+          },
+        },
       );
     },
-    [onNewRecord, collectionPath, enqueueCellChange, refreshStore],
+    [onNewRecord, collectionPath, enqueueCellChange, refreshStore, refused],
   );
   const newRecord = useCallback(
     () => (tableSide.current ? tableSide.current.start() : makeRecord()),
@@ -946,12 +991,15 @@ export function CollectionPage({
       retry: (() => void) | null,
       left?: { field: string; text: string },
       made = false,
+      unanswered = false,
     ) => {
-      if (collectionChangeShell(workspaceId)) {
+      if (!unanswered) refused({});
+      const shell = collectionChangeShell(workspaceId);
+      if (shell) {
         const message = made
           ? `${reason} You typed: ${typed}`
           : `dohc did not create a record in ${rowHost.current.collectionName}. ${reason} You typed: ${typed}`;
-        rowHost.current.onError(message, new TextNotSavedError(message, typed), retry);
+        noticeTyped(shell, message, typed, retry);
         // The kept row holds everything typed: its values, and text an editor held that its field cannot take, under that field.
       } else
         retainUnsavedCollectionRecord(
@@ -978,6 +1026,7 @@ export function CollectionPage({
           : null);
       if (refusal !== null) {
         if (typed !== "") keep(values, typed, refusal, null);
+        else refused({});
         return;
       }
       // The creation is out until the file is made or the creation fails. A resume that ends later is the same one.
@@ -1024,17 +1073,22 @@ export function CollectionPage({
           onFailure: (failure) => {
             ended();
             // A record with nothing typed in it has nothing to keep, so the shell reports it as it does any creation.
-            if (typed === "") return false;
+            if (typed === "") {
+              if (!failure.unanswered) refused({});
+              return false;
+            }
             // No row is left to say why, so what it held is kept with the failure. A file that exists and is not
             // finished keeps the shell's own resume, which writes these values when it finishes. Where nothing
-            // was made, Try again makes the record again.
+            // was made, Try again makes the record again, while there is something to make it.
             keep(
               values,
               typed,
               failure.reason,
-              failure.retry ?? (failure.partial ? null : () => void save(values, made)),
+              failure.retry ??
+                (failure.partial || failure.gone ? null : () => void save(values, made)),
               undefined,
               failure.partial,
+              failure.unanswered,
             );
             return true;
           },
@@ -1066,11 +1120,11 @@ export function CollectionPage({
           );
         const why = mayNotWrite.current() ?? "The field changed, or this view no longer shows it.";
         const message = `dohc did not save what you typed in the ${field} field of the new record. ${why} You typed: ${typed}`;
-        rowHost.current.onError(message, new TextNotSavedError(message, typed));
+        noticeTyped(collectionChangeShell(workspaceId) ?? rowHost.current, message, typed);
         return `The ${field} field changed, so its value left this row. A notice has what you typed.`;
       },
     };
-  }, [collectionPath, store, workspaceId, pageLineage]);
+  }, [collectionPath, store, workspaceId, pageLineage, refused]);
   // Why the page may not write now, read when the new row is saved or gives a value back.
   const mayNotWrite = useRef<() => string | null>(() => null);
   // A board column's New: the record starts with the column's value, written
@@ -1291,8 +1345,8 @@ export function CollectionPage({
     ])
       knownRecords.current.set(record.id, record);
   }, [state.records, state.groups]);
-  const leftWith = useRef({ enqueueCellChange, onError });
-  leftWith.current = { enqueueCellChange, onError };
+  const enqueueLeft = useRef(enqueueCellChange);
+  enqueueLeft.current = enqueueCellChange;
   /**
    * Text still in an editor that went away with no press, as with its tab or its record. It is saved as a press
    * away saves it. What its field cannot take, or this page may not write, is reported with the text and never sent.
@@ -1306,7 +1360,7 @@ export function CollectionPage({
           : null) ??
         (value === undefined ? `Enter a value ${field} can take.` : null);
       if (refusal === null && value !== undefined) {
-        leftWith.current.enqueueCellChange({
+        enqueueLeft.current({
           recordId: record.id,
           recordPath: record.path,
           field,
@@ -1314,10 +1368,12 @@ export function CollectionPage({
         });
         return;
       }
+      refused({ recordId: record.id, fields: [field] });
       const said = `dohc did not save what you typed in the ${field} field of ${recordLabel(record)}. ${refusal}`;
       // The window shows another workspace by now, so this workspace's shell takes no notice. The list of unsaved
       // changes outlives it, and keeps the text for its own workspace.
-      if (!collectionChangeShell(workspaceId)) {
+      const shell = collectionChangeShell(workspaceId);
+      if (!shell) {
         retainUnsavedFieldText(
           workspaceId,
           collectionPath,
@@ -1329,14 +1385,14 @@ export function CollectionPage({
       }
       // The text comes last, so a long one is all a cut takes from the message. Copy details has all of it.
       const message = `${said} You typed: ${text}`;
-      leftWith.current.onError(message, new TextNotSavedError(message, text));
+      noticeTyped(shell, message, text);
     },
     [workspaceId, collectionPath],
   );
   const saveLeftCell = useCallback(
     (draft: TableAbandonedDraft) => {
       const record = knownRecords.current.get(draft.recordId);
-      if (record) saveLeftText(record, draft.field, draft.text, draft.value);
+      if (record && !draft.picker) saveLeftText(record, draft.field, draft.text, draft.value);
     },
     [saveLeftText],
   );
@@ -1876,9 +1932,9 @@ export function CollectionPage({
               visibleFields={null}
               omitFields={nameField ? [nameField.name] : undefined}
               onCellChange={readOnly ? undefined : enqueueCellChange}
-              onDraftAbandoned={(draft) =>
-                saveLeftText(record, draft.field, draft.text, draft.value)
-              }
+              onDraftAbandoned={(draft) => {
+                if (!draft.picker) saveLeftText(record, draft.field, draft.text, draft.value);
+              }}
               editingDisabled={readOnly || writesPaused}
               cellStatuses={cells}
               acknowledgedWriteId={acknowledgedWriteId}
@@ -2053,7 +2109,7 @@ export function CollectionPage({
           data-testid="collection-record-drafts"
         >
           {recordDrafts.map((record) => (
-            <div key={record.path} className="flex items-center gap-2 text-[12px] text-muted">
+            <DraftRow key={record.path} refused={record.creationDelivery === "refused"}>
               <button
                 type="button"
                 className="truncate text-ink hover:underline"
@@ -2088,7 +2144,7 @@ export function CollectionPage({
                   Discard draft
                 </SecondaryButton>
               ) : null}
-            </div>
+            </DraftRow>
           ))}
         </div>
       ) : null}

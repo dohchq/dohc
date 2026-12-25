@@ -391,10 +391,10 @@ export const views = {
 
   /**
    * The latest change this person has seen on each placed file, by its opaque reference. Losing it only starts the
-   * comparison again. The canvas saves it.
+   * comparison again. The canvas saves it. The first ones could name a save the file never took, so these start afresh.
    */
   widgetsSeen: {
-    id: "widgetsSeen",
+    id: "widgetsSeen2",
     codec: z.record(z.string(), z.string()),
     read: () => Promise.reject(new ServerError("cancelled")),
     affectedBy: () => false,
@@ -488,6 +488,8 @@ export const views = {
   fileChats(path: string): View<FileChatsRead> {
     return {
       id: `fileChats:${path}`,
+      // It says which comments only the owner reads, which any change can end.
+      mustConfirm: true,
       codec: FileChatsRead,
       read: (client, workspaceId, signal) => readFileChats(client, workspaceId, path, signal),
       threads: (value) => value.threads.map((thread) => thread.id),
@@ -1184,7 +1186,12 @@ export interface WorkspaceData {
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
    * that read's answer or failure ends it. A failed mark shows the count again.
    */
-  markRead(threadId: string, messageId: string, clears: boolean): Promise<void>;
+  markRead(
+    threadId: string,
+    messageId: string,
+    clears: boolean,
+    shown?: readonly string[],
+  ): Promise<void>;
 }
 
 export const FEED_RETRY_MS = 1000;
@@ -1578,9 +1585,11 @@ export function createWorkspaceData(options: {
   }
 
   const live = () => !stopped && signIn.isCurrent();
-  // The message each thread's mark is on its way at, and the one the server last took, each with whether it cleared.
-  const sending = new Map<string, { messageId: string; cleared: boolean }>();
-  const marked = new Map<string, { messageId: string; cleared: boolean }>();
+  // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
+  // to it and whether it cleared.
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  const sending = new Map<string, SentMark>();
+  const marked = new Map<string, SentMark>();
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
   let hasGone = false;
 
@@ -1687,7 +1696,7 @@ export function createWorkspaceData(options: {
         loadedObjectId !== undefined ? loadedObjectId : (prevByPath!.get(path)?.objectId ?? null);
       if (nextObjectId === knownObjectId) continue;
       if (target.listeners.size > 0) {
-        markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, atCursor);
       } else {
         forget(target);
@@ -2085,7 +2094,13 @@ export function createWorkspaceData(options: {
 
   function markStale(target: Entry) {
     markCacheStale(target);
-    if (!target.state.stale) target.state = { ...target.state, stale: true };
+    if (!target.state.stale) set(target, { ...target.state, stale: true });
+  }
+
+  /** A view that must be confirmed says at once that it is in doubt. */
+  function markOpenStale(target: Entry) {
+    if (target.view.mustConfirm) markStale(target);
+    else markCacheStale(target);
   }
 
   /**
@@ -2199,8 +2214,7 @@ export function createWorkspaceData(options: {
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
       if (target.listeners.size > 0) {
-        if (target.view.mustConfirm) markStale(target);
-        else markCacheStale(target);
+        markOpenStale(target);
         reread(target, false, answer.cursor);
         continue;
       }
@@ -2371,10 +2385,10 @@ export function createWorkspaceData(options: {
       stopFeed();
       everything.abort();
     },
-    markRead(threadId, messageId, clears) {
+    markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
       const known = [marked.get(threadId), sending.get(threadId)].find(
-        (mark) => mark?.messageId === messageId,
+        (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
         if (clears && !known.cleared) {
@@ -2384,7 +2398,7 @@ export function createWorkspaceData(options: {
         }
         return Promise.resolve();
       }
-      const own = { messageId, cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears };
       sending.set(threadId, own);
       if (clears) clear(threadId, messageId);
       return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)

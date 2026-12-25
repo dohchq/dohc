@@ -5,10 +5,7 @@ use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::{
     collections::HashMap,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Mutex, OnceLock},
     time::Instant,
 };
 
@@ -31,7 +28,7 @@ pub(super) struct Turn {
 impl Turn {
     pub(super) fn start(ws: &str, phase: &'static str) -> Self {
         if phase != "plan" {
-            undo_probe::begin_turn(ws);
+            undo_probe::begin_turn();
         }
         Self {
             ws: ws.into(),
@@ -42,9 +39,6 @@ impl Turn {
 }
 impl Drop for Turn {
     fn drop(&mut self) {
-        if self.phase != "plan" {
-            undo_probe::record_phase(&self.ws, self.phase, None, self.start.elapsed(), true);
-        }
         if let Some(probe) = probes().lock().unwrap().get_mut(&self.ws) {
             probe
                 .turns
@@ -300,45 +294,6 @@ impl Fixture {
             .await
             .unwrap()
     }
-    async fn undo(
-        &self,
-    ) -> Result<super::super::history_operations::HistoryUndoResult, RuntimeError> {
-        self.actor
-            .history_undo_in_turns(
-                self.ws.clone(),
-                OP.into(),
-                format!("{}-undo", self.ws),
-                None,
-                self.root.to_path_buf(),
-                Arc::new(NoFaults),
-                10,
-                [Arc::default(), self.serial.clone()],
-                Arc::new(()),
-                None,
-                CancellationToken::new(),
-            )
-            .await
-    }
-    async fn publish(&self) {
-        let _capture = self.capture.clone().lock_owned().await;
-        let jobs = self
-            .actor
-            .history_operation_pending_jobs(self.ws.clone(), OP.into())
-            .await
-            .unwrap();
-        for job in jobs {
-            self.actor
-                .materialize_replay_selected_for_fence(
-                    self.root.to_path_buf(),
-                    self.ws.clone(),
-                    Arc::new(()),
-                    vec![job],
-                    9,
-                )
-                .await
-                .unwrap();
-        }
-    }
     async fn restart(&mut self) {
         let supervisor = self.supervisor.clone();
         tokio::task::spawn_blocking(move || supervisor.close_all())
@@ -430,11 +385,6 @@ async fn history_excluded_sources_and_received_mounts_are_never_written() {
     f.close().await;
 }
 
-struct CrashNth {
-    point: FaultPoint,
-    nth: usize,
-    seen: AtomicUsize,
-}
 struct CrashAfterDocuments {
     store: Mutex<EngineStore>,
     request: String,
@@ -460,15 +410,6 @@ impl FaultInjector for CrashAfterDocuments {
             ).optional()
         }).unwrap();
         if progress == Some((self.done, self.documents)) {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
-    }
-}
-impl FaultInjector for CrashNth {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == self.point && self.seen.fetch_add(1, Ordering::SeqCst) + 1 == self.nth {
             FaultAction::Crash
         } else {
             FaultAction::Continue

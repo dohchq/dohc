@@ -9,7 +9,11 @@ import {
   type DatasetDefinition,
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
 import { generateDatasetHistoryRestore } from "./datasetHistoryRestore";
@@ -288,21 +292,6 @@ it("refuses a reviewed reversal after a new registration and preserves every reg
   };
   expect(rows.rows[0]!.values[id(4)]).toBe("New submission");
 });
-it("rejects changed captured reversal source before approval", async () => {
-  const f = await fixture();
-  const renamed = await approve(
-    f,
-    await f.prepare({ kind: "renameField", tableId: id(2), fieldId: id(4), name: "Full name" }),
-  );
-  // A record saved after the change makes History write a reversing change instead of undoing it.
-  await f.host.action(call(renamed.revision, id(6), { values: { [id(4)]: "Ada" } }, "after"));
-  f.tamper((paths) => {
-    const path = paths.find((path) => path.endsWith("operations.js"))!;
-    f.files.set(path, f.files.get(path)! + "\n// changed after selection");
-  });
-  await expect(restore(f)).rejects.toThrow("changed while preparing this restore");
-  expect(f.host.describe(id(1)).revision).toBe(2);
-});
 it("undoes the latest change with its records until a record is saved after it", async () => {
   const f = await fixture();
   await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "42" } }, "before"));
@@ -371,7 +360,9 @@ it("keeps current access when restoring older operation source and refuses struc
   };
   const result = generateDatasetHistoryRestore(current, saved, current);
   expect(result.definition.operations.at(-1)!.access).toBe("owner");
-  expect(result.operationSource).toBe(operationSource);
+  // dohc's own code follows today's definition, as preparing it again does.
+  expect(result.operationSource).toBe(generateDatasetOperations(result.definition));
+  expect(operationSourceToApprove(result, current.revision)).toBe(result.operationSource);
   const changed = structuredClone(nextDefinition);
   changed.tables[0]!.fields[1]!.type = "number";
   const incompatible = {

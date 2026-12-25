@@ -278,8 +278,11 @@ export function createSketchDrafts({
       const onServer = saved.get(signIn)?.get(id)?.versions;
       const isUnsaved = (e: ElementSnapshot) => isNew(e, changed) && !onServer?.has(e.id);
       // Without room nothing can be set aside, so a change to a saved one is its own, as it is for any canvas.
+      // The page's base for a new stroke goes from null to "" once the server has it.
       const isAside = (e: ElementSnapshot) =>
-        borrowed.get(e.id) === changed.base[e.id] && (isUnsaved(e) || hasRoom());
+        borrowed.has(e.id) &&
+        (borrowed.get(e.id) || null) === (changed.base[e.id] || null) &&
+        (isUnsaved(e) || hasRoom());
       const own = pick(changed, (e) => !isAside(e));
       const aside = pick(changed, isAside);
       // One the server has is no old copy of a new stroke, but a change to a saved one, from a revision unknown here.

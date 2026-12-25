@@ -1,3 +1,4 @@
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import {
   isAutomationControlsTarget,
   SERVER_HOLD_NOTICE_PREFIX,
@@ -86,7 +87,9 @@ export function sentNoticePlace(
 // collaborator's notice never carries the owner's workspace name, so the
 // folder is what tells the person where it came from.
 export function sentNoticeFolder(notice: Pick<NoticeRow, "target">): string | null {
-  return notice.target?.path?.split("/").at(-2) ?? null;
+  const folder = notice.target?.path?.split("/").at(-2) ?? null;
+  // A canvas's folder is an id, which tells the person nothing.
+  return folder !== null && isCanvasFolder(folder) ? null : folder;
 }
 
 /**

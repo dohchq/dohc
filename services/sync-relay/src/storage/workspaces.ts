@@ -452,7 +452,9 @@ export function rotateWorkspaceIdentity(
       )
       .run(input.workspaceId);
     storage.db
-      .prepare("UPDATE sync_relay_object_paths SET path = NULL WHERE workspace_id = ?")
+      .prepare(
+        "UPDATE sync_relay_object_paths SET path = NULL, relay_seq = 0 WHERE workspace_id = ?",
+      )
       .run(input.workspaceId);
     // Enrollments belong to the old identity, so the workspace is no longer hosted.
     storage.db

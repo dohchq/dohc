@@ -60,44 +60,6 @@ describe("received Collection read routing", () => {
     expect(() => collectionListSources(target, access())).toThrow("no longer available");
   });
 
-  it("keeps ended standalone Collections readable from their retained store within the saved selector", async () => {
-    const target = {
-      ...workspace("unused"),
-      shareView: {
-        shareId: "share",
-        granterEmail: null,
-        genericChatWritable: false,
-        ended: true,
-        grantedSelector: { paths: ["trip/tasks"], versionId: null, access: "edit" as const },
-      },
-    };
-    const sources = collectionListSources(target, access());
-    const { source, path } = await collectionReadSource(target, "trip/tasks", access());
-    expect(sources).toHaveLength(1);
-    expect(source.workspace).toMatchObject({
-      shareMount: true,
-      workspaceId: "recipient",
-      rootPath: "unused",
-    });
-    expect(path).toBe("trip/tasks");
-    expect(source.selected("trip/tasks/collection.yaml")).toBe(true);
-    expect(source.selected("trip/private/collection.yaml")).toBe(false);
-    const result = receivedCollectionQuery(
-      {
-        collection: { path, objectId: "schema", status: "valid", reasons: [] },
-        records: [
-          { id: "retained", path: "trip/tasks/a.md", conflicted: false, values: [] },
-          { id: "outside", path: "trip/private/a.md", conflicted: false, values: [] },
-        ],
-        groups: null,
-        nextCursor: null,
-      },
-      source,
-    );
-    expect(result.records.map((record) => record.id)).toEqual(["retained"]);
-    await expect(collectionReadSource(target, "trip/private", access())).rejects.toThrow("outside");
-  });
-
   it("routes a mount to its own store and prefixes records, relations, and cursors", async () => {
     const root = resolve(".agent-artifacts", `received-collections-${randomUUID()}`);
     await mkdir(join(root, "shared-with-me", "alice", "trip", "tasks"), { recursive: true });

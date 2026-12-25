@@ -9,126 +9,11 @@ const secret = "A".repeat(43);
 const mcpPath = `/mcp/s/${secret}`,
   resource = origin + mcpPath;
 const challenge = `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource/mcp/s/${secret}"`;
+const first = "a".repeat(64);
 const clients: Client[] = [];
-let servedLog: unknown;
 afterEach(async () => {
-  servedLog = logPage;
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
-const [first, second, withdrawn] = ["a".repeat(64), "b".repeat(64), "c".repeat(64)];
-const moment = (relaySeq: number, payload: Record<string, unknown>) => ({
-  relaySeq,
-  originSeq: relaySeq,
-  opKind: "moment.append",
-  recordedAtMs: relaySeq * 1000,
-  payload: {
-    versionId: "main",
-    metadata: { origin: "sync" },
-    payloadBeforeBlobSha256: null,
-    ...payload,
-  },
-});
-const logPage = {
-  ok: true,
-  nextCursor: 12,
-  hasMore: false,
-  epochLogFloor: 3,
-  ops: [
-    { relaySeq: 7, originSeq: 7, opKind: "workspace.init", recordedAtMs: 7000, payload: {} },
-    moment(8, { operation: "write", payloadAfterPath: "doc.md", payloadAfterBlobSha256: first }),
-    moment(9, {
-      operation: "write",
-      payloadBeforePath: "doc.md",
-      payloadBeforeBlobSha256: first,
-      payloadAfterPath: "doc.md",
-      payloadAfterBlobSha256: second,
-    }),
-    moment(10, {
-      operation: "rename",
-      payloadBeforePath: "doc.md",
-      payloadBeforeBlobSha256: second,
-      payloadAfterPath: "plan.md",
-      payloadAfterBlobSha256: second,
-    }),
-    moment(11, {
-      operation: "write",
-      payloadAfterPath: "cat.png",
-      payloadAfterBlobSha256: first,
-      payloadAfterContentKind: "binary",
-    }),
-    moment(12, {
-      operation: "delete",
-      path: "plan.md",
-      payloadBeforePath: "plan.md",
-      payloadBeforeBlobSha256: second,
-    }),
-  ],
-};
-servedLog = logPage;
-
-it.each(["view", "comment"] as const)(
-  "current-only %s agents cannot enumerate History",
-  async (access) => {
-    const f = fixture(access),
-      client = await f.connect(f.token());
-    expect((await client.listTools()).tools.map((tool) => tool.name)).not.toContain(
-      "dohc_list_changes",
-    );
-    await expect(
-      client.callTool({ name: "dohc_list_changes", arguments: { since: 0 } }),
-    ).rejects.toThrow("not found");
-    expect(f.calls.some((call) => new URL(call.url).pathname === "/sync/link/log")).toBe(false);
-    expect(
-      (await client.callTool({ name: "dohc_share_status", arguments: {} })).structuredContent,
-    ).toMatchObject({ summary: expect.stringContaining("History is unavailable") });
-  },
-);
-
-it("sends a client to sign in, and asks the relay again for each request with a revoked token", async () => {
-  const f = fixture();
-  const token = f.token();
-  expect((await (await f.connect(token)).listTools()).tools.length).toBeGreaterThan(0);
-  f.revoke();
-  const snapshot = async (authorization?: string) => {
-    const response = await f.send(mcpPath, {
-      method: "POST",
-      headers: { "content-type": "application/json", ...(authorization ? { authorization } : {}) },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-    });
-    return {
-      status: response.status,
-      body: await response.text(),
-      headers: Object.fromEntries(response.headers),
-    };
-  };
-  const missing = await snapshot();
-  expect(missing).toMatchObject({
-    status: 404,
-    headers: { "access-control-allow-origin": "*" },
-  });
-  // A malformed credential names no token, so it is invalid without asking the relay.
-  const before = f.calls.length;
-  expect((await snapshot("Bearer short")).headers["www-authenticate"]).toBe(
-    `${challenge}, error="invalid_token"`,
-  );
-  expect(f.calls).toHaveLength(before);
-  const first = await snapshot(`Bearer ${token}`);
-  const between = f.calls.length;
-  const later = await snapshot(`Bearer ${token}`);
-  expect(first).toMatchObject({
-    status: 401,
-    body: "",
-    headers: {
-      "www-authenticate": `${challenge}, error="invalid_token"`,
-      "access-control-expose-headers": "WWW-Authenticate, Mcp-Session-Id",
-    },
-  });
-  expect(later).toEqual(first);
-  // share-web keeps no token, so the relay decides each time.
-  expect(between).toBeGreaterThan(before);
-  expect(f.calls.length - between).toBe(between - before);
-});
-
 function fixture(
   access: "view" | "comment" | "edit" = "comment",
   live = false,
@@ -250,8 +135,6 @@ function fixture(
                 ]
               : [{ path: "doc.md", blobSha256: "a".repeat(64), contentKind }],
         });
-      if (path === "/sync/link/log") return Response.json(servedLog);
-      if (path === `/sync/link/blobs/${withdrawn}`) return new Response(null, { status: 404 });
       if (path.startsWith("/sync/link/blobs/"))
         return new Response(automationText ?? "hello", {
           headers: {

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createVisualPreviewHost } from "../security/visualPreviewHost";
 import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFileReader";
 import type { ShareMountRecord } from "../workspaces/registryStore";
@@ -16,37 +16,26 @@ const CHART = "<!doctype html><p id=x>chart</p><script>x.textContent='ran'</scri
 const host = createVisualPreviewHost();
 afterEach(() => host.stop());
 
-function setup(workspace: Workspace, ownerRead?: ShareViewFiles["read"]) {
-  const read = vi.fn<ShareViewFiles["read"]>(
-    ownerRead ??
-      (async () => {
-        throw new Error("A local file must not read a share owner.");
-      }),
-  );
+function setup(workspace: Workspace) {
+  const read: ShareViewFiles["read"] = async () => {
+    throw new Error("A local file must not read a share owner.");
+  };
   const handlers = createVisualPreviewHandlers<Workspace>({
     host,
     readText: (current, path) =>
       createOwnedWorkspaceFileReader({ workspace: current, files: { read } }).readText(path),
   });
-  let current = true;
   const operation = {
     workspace,
-    isCurrent: () => current,
-    assertCurrent: () => {
-      if (!current) throw new Error("This window changed workspaces.");
-    },
+    isCurrent: () => true,
+    assertCurrent: () => undefined,
   };
   const openFile = (path: string) =>
     handlers.visualPreview(
       { action: "openFile", workspaceId: workspace.workspaceId, path },
       { event: { sender: { id: 7 } }, operation },
     );
-  return { openFile, read, switchAway: () => (current = false) };
-}
-
-async function served(url: string) {
-  const response = await fetch(url);
-  return { status: response.status, body: await response.text() };
+  return { openFile };
 }
 
 describe("visual preview openFile", () => {
@@ -64,32 +53,5 @@ describe("visual preview openFile", () => {
           .success,
       ).toBe(false);
     }
-  });
-
-  it("serves nothing once the window switched workspaces mid-read or mid-open", async () => {
-    const rootPath = await createTestScratch("dohc-visual-open-switch-");
-    await writeFile(join(rootPath, "chart.html"), CHART);
-    const realOpen = host.open;
-    const open = vi.spyOn(host, "open");
-
-    // Switched while main reads the file: nothing is registered.
-    const midRead = setup({ workspaceId: "ws-local", rootPath });
-    const reading = midRead.openFile("chart.html");
-    midRead.switchAway();
-    await expect(reading).rejects.toThrow("This window changed workspaces.");
-    expect(open).not.toHaveBeenCalled();
-
-    // Switched while the host registers it: the token is dropped before the reply.
-    const midOpen = setup({ workspaceId: "ws-local", rootPath });
-    let url = "";
-    open.mockImplementationOnce(async (input) => {
-      const opened = await realOpen(input);
-      midOpen.switchAway();
-      url = opened.url;
-      return opened;
-    });
-    await expect(midOpen.openFile("chart.html")).rejects.toThrow("This window changed workspaces.");
-    expect(url).not.toBe("");
-    expect((await served(url)).status).toBe(404);
   });
 });

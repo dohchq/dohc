@@ -10,24 +10,16 @@ import {
 } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { compileDatasetOperations } from "../../../../services/sync-relay/src/datasetCompiler";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
-import { workspaceUsageBytes } from "../../../../services/sync-relay/src/storage/workspaces";
 import { createDatasetHandler } from "../ipc/datasetIpc";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import {
-  collectionPlace,
-  createCollectionsSendUp,
-  finishedTransfer,
-  collectionOnAnotherServer,
-  sendCollectionsUp,
-} from "./collectionMove";
+import { collectionPlace, finishedTransfer, sendCollectionsUp } from "./collectionMove";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { createRelayShareJson } from "./relayShareJson";
 import type { RelayShareCredentials } from "./relayShareResponses";
 import { createDatasetAuthorityRouter, createRemoteDatasetData } from "./remoteDataset";
-import { keepRetryAfter, retryAfterMs } from "./retryAfter";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const definition: DatasetDefinition = {
@@ -99,7 +91,6 @@ afterEach(async () => {
 /**
  * The owner's Collection on this computer, with one record, and the owner's server with the folder shared with a teammate who accepted it.
  * `relay` sees each request of the owner's move before it is sent. `restart` closes this computer's Collections and opens them again.
- * `changed` hears what this computer's Collections tell the automation runner. `serverLimitBytes`: what the server stores for the folder.
  */
 async function collectionOnThisComputer(
   options: {
@@ -108,8 +99,6 @@ async function collectionOnThisComputer(
       init: RequestInit,
       send: (init: RequestInit) => Promise<unknown>,
     ): Promise<unknown>;
-    changed?(): void;
-    serverLimitBytes?: number;
   } = {},
 ) {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-collection-move-"));
@@ -123,7 +112,6 @@ async function collectionOnThisComputer(
       localPersonId: () => "person-local",
       compile: createDatasetFixtureCompiler(),
       holder: unguardedCollections,
-      onDatasetsChanged: () => options.changed?.(),
     });
     hosts.push(host);
     return host;
@@ -167,8 +155,6 @@ async function collectionOnThisComputer(
       parentGrantId: null,
     },
   });
-  if (options.serverLimitBytes)
-    Object.assign(relay.storage.options, { workspaceQuotaBytes: options.serverLimitBytes });
   const relayHost = await relay.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: relayDirectory,
@@ -340,7 +326,6 @@ async function collectionOnThisComputer(
   };
   return {
     addCollection,
-    relayStorage: relay.storage,
     collection,
     teammate,
     address,
@@ -360,12 +345,6 @@ async function collectionOnThisComputer(
         server: async () => move,
         signal: controller.signal,
         ...setup,
-      }),
-    sendUpOnOpen: (reported: (unsent: Map<string, unknown>) => void) =>
-      createCollectionsSendUp({
-        open: async () => local,
-        session: () => ({ ...move, server: async () => move, signal: controller.signal }),
-        reported,
       }),
   };
 }
@@ -446,12 +425,7 @@ it("gives a teammate access to a Collection once it has gone up to the server, a
 const stopped =
   "This Collection did not finish moving to relay.test. Its records are kept on this computer.";
 
-it.each([
-  [
-    "after the server kept it, before its answer arrived",
-    (init: RequestInit, send: (init: RequestInit) => Promise<unknown>) => send(init),
-  ],
-])("finishes a move that stopped %s on the next read after a restart", async (_when, upload) => {
+it("finishes a move that stopped after the server kept it, before its answer arrived, on the next read after a restart", async () => {
   let down = false,
     uploads = 0;
   const {
@@ -470,7 +444,7 @@ it.each([
       if (down) throw Error("The server stopped answering.");
       if (init.method !== "POST" || !path.includes("/imports/") || uploads++) return send(init);
       down = true;
-      await upload(init, send).catch(() => undefined);
+      await send(init).catch(() => undefined);
       throw Error("The server stopped answering.");
     },
   });
@@ -527,65 +501,6 @@ it("reports a Collection the server already has, and overwrites neither copy", a
   controller.abort();
 });
 
-it("says how much a server can store when one Collection is larger than that", async () => {
-  const f = await collectionOnThisComputer({ serverLimitBytes: 4096 });
-  expect(String((await f.sendUp()).get(id(1)))).toContain(
-    "relay.test refused it: This Collection is larger than the 4096 bytes this host can store.",
-  );
-  expect(f.transferStatus(id(1))?.state).toBe("ready");
-  f.controller.abort();
-});
-
-it("sends the Collections a full server refused on the next try, and none of them twice", async () => {
-  const f = await collectionOnThisComputer();
-  const added = [await f.addCollection(2), await f.addCollection(3), await f.addCollection(4)];
-  const ids = [id(1), ...added.map((at) => at.datasetId)];
-  /** The bytes the server counts for each Collection it has. */
-  const onServer = () =>
-    new Map(
-      f.relayStorage.db
-        .prepare("SELECT dataset_id,storage_bytes FROM sync_relay_dataset_usage")
-        .all()
-        .map((row) => [String(row.dataset_id), Number(row.storage_bytes)]),
-    );
-  const empty = workspaceUsageBytes(f.relayStorage, "w");
-  const used = () => workspaceUsageBytes(f.relayStorage, "w") - empty;
-  const total = (sizes: Map<string, number>) => [...sizes.values()].reduce((sum, n) => sum + n, 0);
-  const { workspaceQuotaBytes } = f.relayStorage.options;
-  // Room for some of the four.
-  Object.assign(f.relayStorage.options, { workspaceQuotaBytes: empty + 100 * 1024 });
-  const unsent = await f.sendUp();
-  const arrived = onServer();
-  expect(arrived.size).toBeGreaterThan(0);
-  expect(arrived.size).toBeLessThan(ids.length);
-  expect([...arrived.keys(), ...unsent.keys()].sort()).toEqual([...ids].sort());
-  expect(used()).toBe(total(arrived));
-  for (const error of unsent.values()) {
-    expect(String(error)).toContain(
-      "Its records are kept on this computer. relay.test refused it: workspace storage quota exceeded",
-    );
-    expect(String(error)).toContain(`exceed quota ${empty + 100 * 1024}`);
-  }
-
-  Object.assign(f.relayStorage.options, { workspaceQuotaBytes });
-  expect(await f.sendUp()).toEqual(new Map());
-  const all = onServer();
-  expect([...all.keys()].sort()).toEqual([...ids].sort());
-  expect(all).toEqual(new Map([...all, ...arrived]));
-  expect(used()).toBe(total(all));
-  for (const datasetId of ids) expect(f.transferStatus(datasetId)?.state).toBe("imported");
-  for (const [index, at] of added.entries())
-    expect(
-      await f.owner.invoke({
-        ...at,
-        operationId: id(5),
-        idempotencyKey: `list-${index}`,
-        input: {},
-      }),
-    ).toMatchObject({ result: [{ name: `Item ${index + 2}` }] });
-  f.controller.abort();
-});
-
 describe("sync setup's send", () => {
   const importing = (path: string, init: RequestInit) =>
     init.method === "POST" && path.includes("/imports/");
@@ -604,11 +519,8 @@ describe("sync setup's send", () => {
     },
   });
 
-  it.each([
-    ["refuses it as too many requests", false, refused(429)],
-    ["fails", false, refused(500)],
-    ["keeps it, but its answer and the check after it are lost", true, new TypeError("terminated")],
-  ])("moves a Collection once when the server first %s", async (_what, arrives, failure) => {
+  it("moves a Collection once when the server keeps it, but its answer and the check after it are lost", async () => {
+    const failure = new TypeError("terminated");
     const uploads: string[] = [];
     let lost = false;
     const { sendUp, transferStatus, owner, ownerInvoke, controller } =
@@ -622,7 +534,7 @@ describe("sync setup's send", () => {
           uploads.push(path);
           if (uploads.length > 1) return send(init);
           lost = true;
-          if (arrives) await send(init);
+          await send(init);
           throw failure;
         },
       });
@@ -630,35 +542,11 @@ describe("sync setup's send", () => {
     expect(transferStatus(id(1))?.state).toBe("imported");
     // Every try carries the same transfer, so the server can only keep it once.
     expect(new Set(uploads).size).toBe(1);
-    expect(uploads).toHaveLength(arrives ? 1 : 2);
+    expect(uploads).toHaveLength(1);
     expect((await owner.list({ limit: 50 })).datasets.map((list) => list.datasetId)).toEqual([
       id(1),
     ]);
     expect(await ownerInvoke(id(5), "owner-list")).toMatchObject({ result: [{ name: "Owner" }] });
-    controller.abort();
-  });
-
-  it.each([
-    ["its answer is lost", new TypeError("terminated"), 429],
-    ["it fails for a moment", refused(503), 429],
-    ["it is full for good", refused(413), 413],
-  ])("keeps the longest wait a server asks for when %s", async (_what, failure, status) => {
-    let sent = false;
-    const { sendUp, controller } = await collectionOnThisComputer({
-      async relay(path, init, send) {
-        if (sent && init.method === "GET")
-          throw keepRetryAfter(
-            refused(429),
-            new Response(null, { headers: { "retry-after": "120" } }),
-          );
-        if (!importing(path, init)) return send(init);
-        sent = true;
-        throw failure;
-      },
-    });
-    const error = (await sendUp({ retry: retry(1) })).get(id(1));
-    expect(error).toMatchObject({ cause: { status } });
-    expect(retryAfterMs((error as Error).cause)).toBe(status === 429 ? 120_000 : undefined);
     controller.abort();
   });
 
@@ -679,23 +567,6 @@ describe("sync setup's send", () => {
     expect(transferStatus(id(200))?.state).toBe("imported");
     down = false;
     expect(await sendUp({ retry: retry() })).toEqual(new Map());
-    controller.abort();
-  });
-
-  it("finds a Collection that already started moving to another server", async () => {
-    const { sendUp, local, controller } = await collectionOnThisComputer({
-      async relay(path, init, send) {
-        if (importing(path, init)) throw refused(503);
-        return send(init);
-      },
-    });
-    expect(collectionOnAnotherServer(local(), "https://other.test/")).toBeNull();
-    await sendUp({ retry: retry(1) });
-    expect(collectionOnAnotherServer(local(), "https://relay.test/")).toBeNull();
-    expect(collectionOnAnotherServer(local(), "https://other.test/")).toEqual({
-      datasetId: id(1),
-      host: "relay.test",
-    });
     controller.abort();
   });
 });

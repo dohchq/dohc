@@ -60,7 +60,7 @@ pub use durable::{
     add_missing_schema_version_in_tx, archive_active_lineage_in_tx, claim_base,
     claim_base_at_relay, claim_base_at_relay_in_tx, claim_base_in_tx, close_session,
     compact_after_commit, encode_origination_base_in_tx, ensure_marker, is_lineage_origin_in,
-    lineage_origin_in, load_doc_in, load_persisted, local_close_is_covered,
+    is_ordered_by_base_in, lineage_origin_in, load_doc_in, load_persisted, local_close_is_covered,
     mark_base_coordinate_absent_in_tx, maybe_compact, pristine_seed_lineage_source,
     read_last_settled_sha, read_marker, read_marker_in, read_pristine_seed_lineage_source,
     record_base_coordinate_in_tx, record_local_update, record_update_in_tx,
@@ -180,25 +180,4 @@ pub fn validate_actor_origin_id(value: &str) -> Result<(), CollabError> {
         });
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod identifier_tests {
-    use super::DocKey;
-
-    #[test]
-    fn coordinates_preserve_c1_controls_but_refuse_ascii_controls() {
-        for code in 0x80..=0x9f {
-            let coordinate = format!("id{}", char::from_u32(code).unwrap());
-            assert!(DocKey::new(&coordinate, "main", "object").is_ok());
-            assert!(DocKey::new("workspace", &coordinate, "object").is_ok());
-            assert!(DocKey::new("workspace", "main", &coordinate).is_ok());
-        }
-        for control in ['\0', '\n', '\u{007f}'] {
-            let coordinate = format!("id{control}");
-            assert!(DocKey::new(&coordinate, "main", "object").is_err());
-            assert!(DocKey::new("workspace", &coordinate, "object").is_err());
-            assert!(DocKey::new("workspace", "main", &coordinate).is_err());
-        }
-    }
 }

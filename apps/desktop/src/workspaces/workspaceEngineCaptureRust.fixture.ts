@@ -117,9 +117,12 @@ export async function listDaemonPathMoments(
 // with a sharing violation. An ACL cannot model this — the workspace folder
 // grants FILE_DELETE_CHILD, which lets the replace through a deny-write ACE on
 // the file itself.
-export async function holdWithoutShareDelete(absolute: string): Promise<() => Promise<void>> {
+export async function holdWithoutShareDelete(
+  absolute: string,
+  share: "Read" | "None" = "Read",
+): Promise<() => Promise<void>> {
   const script =
-    `$f=[System.IO.File]::Open('${absolute.replace(/'/g, "''")}','Open','ReadWrite','Read');` +
+    `$ErrorActionPreference='Stop';$f=[System.IO.File]::Open('${absolute.replace(/'/g, "''")}','Open','ReadWrite','${share}');` +
     "Write-Output 'held';[Console]::In.ReadLine()|Out-Null;$f.Close()";
   const child = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], {
     stdio: ["pipe", "pipe", "pipe"],
@@ -200,6 +203,7 @@ export async function openRealCapture(
     stop,
     withEngine,
     workspaceId,
+    attachmentId: workspace.attachmentId,
     stopEngine: () => lifecycle.stop(),
     // Kills the engine, so it cannot finish anything it still had to do. It
     // starts again when the capture allows restarts.

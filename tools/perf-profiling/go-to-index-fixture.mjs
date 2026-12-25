@@ -4,7 +4,8 @@ export const GO_TO_COUNTS = Object.freeze({
   folders: 50,
   collections: 20,
   apps: 20,
-  versions: 20,
+  // Main only. dohc makes no new Versions.
+  versions: 1,
   groups: 20,
   namedThreads: 40,
   dms: 7,

@@ -8,6 +8,7 @@ import type { NoticeShare } from "./useSentNoticeProps";
 export type ShellDialogPayloads = {
   conflictReview: true;
   proposalReview: string;
+  privateCopyReview: string;
   share: RelayShareTarget;
   openShare: NoticeShare | "blank";
   settings: {

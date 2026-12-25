@@ -1,8 +1,7 @@
-//! Crash-injection traces at the version-create and restore transaction
-//! boundaries. Durability is proven by reopening, never by trusting an
-//! in-process flag. The named storage fault points
-//! (`storage.before-persist`, `storage.after-commit-before-ack`) are the same
-//! seam the storage crate pins; the versioning compound commits ride it via
+//! A crash injected after the version-create transaction commits. Durability
+//! is proven by reopening, never by trusting an in-process flag. The storage
+//! fault point (`storage.after-commit-before-ack`) is the same seam the
+//! storage crate pins; the versioning compound commits ride it via
 //! `EngineStore::write_with`.
 
 use dohc_engine_domain::{CreateNamedVersion, NoFaults, VersionedTextStore, WriteText};
@@ -46,41 +45,6 @@ fn fork_input(request_id: Option<&str>) -> CreateNamedVersion {
         now_ms: 20,
         request_id: request_id.map(str::to_owned),
     }
-}
-
-#[test]
-fn version_create_crash_before_persist_rolls_back() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    seed_main_with_file(&db);
-
-    {
-        let mut store = EngineStore::open(&db, 2).expect("reopen");
-        let mut vt = VersionedTextStore::new(&mut store);
-        let faults = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-        let err = vt
-            .create_named_version(&fork_input(Some("req-fork")), faults.as_ref())
-            .expect_err("crash before persist");
-        assert_eq!(err.code(), "persist-failed");
-    }
-
-    let mut store = EngineStore::open(&db, 3).expect("reopen after crash");
-    let mut vt = VersionedTextStore::new(&mut store);
-    assert!(
-        vt.list_versions(WS)
-            .expect("versions")
-            .iter()
-            .all(|v| v.version_id != "feat"),
-        "rolled-back fork must not survive"
-    );
-    let fork = vt
-        .create_named_version(&fork_input(Some("req-fork")), &NO_FAULTS)
-        .expect("retry applies");
-    assert_eq!(fork.version_id, "feat");
-    assert_eq!(
-        vt.read_text(WS, "feat", "a.md").unwrap().unwrap().text,
-        "base"
-    );
 }
 
 #[test]

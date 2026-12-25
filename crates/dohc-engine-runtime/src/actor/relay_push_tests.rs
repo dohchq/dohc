@@ -12,6 +12,9 @@ pub(super) mod cache_tests;
 #[path = "relay_push_retention_tests.rs"]
 mod retention_tests;
 
+#[path = "relay_slow_upload_tests.rs"]
+mod slow_upload_tests;
+
 const WORKSPACE: &str = "ws";
 const ORIGIN: &str = "local";
 const PREFIX_OPS: usize = dohc_engine_sync::MAX_PUSH_OPS_PER_BATCH;

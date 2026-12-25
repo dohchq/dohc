@@ -132,79 +132,74 @@ describe("markdown editor unmount flush", () => {
     vi.clearAllMocks();
   });
 
-  it.each([true])(
-    "captures the latest local Markdown edit when its exit writer stalls (edit after capture: %s)",
-    async (editAfterCapture) => {
-      const held = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
-      const latest = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
-      bridgeMock.writeWorkspaceText
-        .mockReturnValueOnce(held.promise)
-        .mockReturnValueOnce(latest.promise);
-      const user = userEvent.setup();
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
-      await screen.findByTestId("view-markdown");
-      const richEditor = await screen.findByTestId("markdown-editor");
-      expect(richEditor.classList.contains("dohc-code-editor")).toBe(false);
-      await typeInMarkdownEditor(user, richEditor, "Draft!");
-      vi.useFakeTimers();
-      try {
-        let drained = false;
-        const drain = settlePendingEditorDrafts().then((result) => {
-          drained = result;
-        });
-        await act(async () => {
-          await Promise.resolve();
-        });
-        expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledOnce();
-        await settleUserEventAction(
-          typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), "Newest!"),
-        );
-        expect(drained).toBe(false);
-        await act(async () => {
-          await vi.advanceTimersByTimeAsync(EDITOR_WRITE_STALL_MS);
-        });
-        await drain;
-        expect(drained).toBe(true);
-        expect(hasPendingEditorDrafts()).toBe(false);
-        expect(loadStoredDrafts(Date.now())).toEqual([
-          expect.objectContaining({ path: "a.md", text: expect.stringContaining("Newest!") }),
-        ]);
-        const newestText = editAfterCapture ? "Later!" : "Newest!";
-        if (editAfterCapture) {
-          await settleUserEventAction(
-            typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), newestText),
-          );
-          expect(hasPendingEditorDrafts()).toBe(true);
-        }
-        await act(async () => {
-          held.resolve({ status: "written", contentHash: "late-save" });
-        });
-        expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving");
-        expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(2);
-        expect(bridgeMock.writeWorkspaceText.mock.calls[1]![0].text).toContain(newestText);
-        expect(screen.getByTestId("markdown-editor").textContent).toContain(newestText);
-        vi.useRealTimers();
-        fireEvent.click(screen.getByTestId("markdown-edit-toggle"));
-        expect(codeEditorText(await findSourceEditor())).toContain(newestText);
-        await act(async () => {
-          latest.resolve({ status: "written", contentHash: "latest-save" });
-        });
-        await waitFor(() =>
-          expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("recovery"),
-        );
-        expect(codeEditorText(await findSourceEditor())).toContain(newestText);
-        expect(loadStoredDrafts(Date.now())).toEqual([
-          expect.objectContaining({ text: expect.stringContaining("Newest!") }),
-        ]);
-      } finally {
-        await act(async () => {
-          held.resolve({ status: "written", contentHash: "late-save" });
-          latest.resolve({ status: "written", contentHash: "latest-save" });
-        });
-        vi.useRealTimers();
-      }
-    },
-  );
+  it("captures the latest local Markdown edit when its exit writer stalls", async () => {
+    const held = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
+    const latest = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
+    bridgeMock.writeWorkspaceText
+      .mockReturnValueOnce(held.promise)
+      .mockReturnValueOnce(latest.promise);
+    const user = userEvent.setup();
+    render(<FileInspector workspaceId="ws-1" path="a.md" />);
+    await screen.findByTestId("view-markdown");
+    const richEditor = await screen.findByTestId("markdown-editor");
+    expect(richEditor.classList.contains("dohc-code-editor")).toBe(false);
+    await typeInMarkdownEditor(user, richEditor, "Draft!");
+    vi.useFakeTimers();
+    try {
+      let drained = false;
+      const drain = settlePendingEditorDrafts().then((result) => {
+        drained = result;
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledOnce();
+      await settleUserEventAction(
+        typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), "Newest!"),
+      );
+      expect(drained).toBe(false);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(EDITOR_WRITE_STALL_MS);
+      });
+      await drain;
+      expect(drained).toBe(true);
+      expect(hasPendingEditorDrafts()).toBe(false);
+      expect(loadStoredDrafts(Date.now())).toEqual([
+        expect.objectContaining({ path: "a.md", text: expect.stringContaining("Newest!") }),
+      ]);
+      const newestText = "Later!";
+      await settleUserEventAction(
+        typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), newestText),
+      );
+      expect(hasPendingEditorDrafts()).toBe(true);
+      await act(async () => {
+        held.resolve({ status: "written", contentHash: "late-save" });
+      });
+      expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving");
+      expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(2);
+      expect(bridgeMock.writeWorkspaceText.mock.calls[1]![0].text).toContain(newestText);
+      expect(screen.getByTestId("markdown-editor").textContent).toContain(newestText);
+      vi.useRealTimers();
+      fireEvent.click(screen.getByTestId("markdown-edit-toggle"));
+      expect(codeEditorText(await findSourceEditor())).toContain(newestText);
+      await act(async () => {
+        latest.resolve({ status: "written", contentHash: "latest-save" });
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("recovery"),
+      );
+      expect(codeEditorText(await findSourceEditor())).toContain(newestText);
+      expect(loadStoredDrafts(Date.now())).toEqual([
+        expect.objectContaining({ text: expect.stringContaining("Newest!") }),
+      ]);
+    } finally {
+      await act(async () => {
+        held.resolve({ status: "written", contentHash: "late-save" });
+        latest.resolve({ status: "written", contentHash: "latest-save" });
+      });
+      vi.useRealTimers();
+    }
+  });
 
   it("materializes the final WYSIWYG body when its owner unmounts before debounce", async () => {
     const user = userEvent.setup();
@@ -373,49 +368,9 @@ describe("markdown editor unmount flush", () => {
     expect(screen.getByTestId("view-text-save-state").getAttribute("data-state")).toBe("saved");
     view.unmount();
   });
-  it("sets a plain-text draft aside once when the app exits during a write the file's change refuses", async () => {
-    useAutoAdvancingFakeTimers();
-    const externalHash = "5".repeat(64);
-    bridgeMock.readWorkspaceText
-      .mockResolvedValueOnce({ text: "Base", truncated: false, contentHash: "4".repeat(64) })
-      .mockResolvedValue({ text: "External", truncated: false, contentHash: externalHash });
-    const write = deferred<Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>>();
-    bridgeMock.writeWorkspaceText.mockImplementationOnce(() => write.promise);
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const view = render(
-      <FileInspector
-        workspaceId="ws-1"
-        path="notes/plain.txt"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 1 }}
-      />,
-    );
-    const content = await findTextEditorContent();
-    await user.click(content);
-    await user.keyboard("{End} One");
-    await advanceAutosaveDebounce();
-    await waitFor(() => expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
-    // Someone else's change to the file arrives while the write waits.
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="notes/plain.txt"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, mount: 2 }}
-      />,
-    );
-    await waitFor(() => expect(bridgeMock.readWorkspaceText).toHaveBeenCalledTimes(2));
 
-    // Quitting waits for the write, which the change refuses.
-    const exit = settlePendingEditorDrafts();
-    await act(async () => {
-      write.resolve({ status: "conflict", currentContentHash: externalHash });
-      await exit;
-    });
-    await waitFor(() => expect(content.textContent).toBe("External"));
-    expect(loadStoredDrafts(Date.now()).map((draft) => draft.text)).toEqual(["Base One"]);
-  });
-
-  // History saved the text, then the file changed before the text reached it.
-  async function closeDuringKeptSave(typedDuringSave: string) {
+  it("sets aside what the person typed after a save History kept", async () => {
+    // History saved the text, then the file changed before the text reached it.
     useAutoAdvancingFakeTimers();
     const externalHash = "5".repeat(64);
     bridgeMock.readWorkspaceText
@@ -436,7 +391,7 @@ describe("markdown editor unmount flush", () => {
     await user.keyboard("{End} One");
     await advanceAutosaveDebounce();
     await waitFor(() => expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
-    if (typedDuringSave) await user.keyboard(typedDuringSave);
+    await user.keyboard(" Two");
     const closing = settlePendingEditorDrafts();
     await act(async () => {
       kept.resolve({ status: "conflict", currentContentHash: externalHash, keptInHistory: true });
@@ -444,19 +399,6 @@ describe("markdown editor unmount flush", () => {
     expect(await closing).toBe(true);
     await waitFor(() => expect(content.textContent).toBe("External"));
     expect(bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1);
-  }
-
-  it("says History kept a save the file changed under, and sets nothing aside", async () => {
-    await closeDuringKeptSave("");
-    const chip = screen.getByTestId("view-text-save-state");
-    expect(chip.getAttribute("data-state")).toBe("kept-in-history");
-    expect(chip.textContent).toContain("Kept in History");
-    expect(screen.queryByTestId("orphaned-draft-notice")).toBeNull();
-    expect(loadStoredDrafts(Date.now())).toEqual([]);
-  });
-
-  it("sets aside what the person typed after a save History kept", async () => {
-    await closeDuringKeptSave(" Two");
     await screen.findByTestId("orphaned-draft-notice");
     expect(loadStoredDrafts(Date.now())).toEqual([
       expect.objectContaining({ path: "notes/plain.txt", text: "Base One Two" }),

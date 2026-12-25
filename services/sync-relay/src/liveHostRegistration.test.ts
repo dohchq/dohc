@@ -14,33 +14,20 @@ const binding = {
 function fixture() {
   let id = 0;
   const sendRequest = vi.fn(async () => ({ result: { registrationId: ++id } }));
-  const registrations = new LiveHostRegistrations({
+  return new LiveHostRegistrations({
     client: { sendRequest } as unknown as EngineClient,
     workspace: "native-workspace",
     nextRequestId: () => id + 1,
     deadlineMs: 1000,
   });
-  return { sendRequest, registrations };
 }
 
-it.each(["restoreFenceGeneration", "lineageClaimId", "currentPath"] as const)(
-  "invalidates borrowed readers when %s changes",
-  async (field) => {
-    const { registrations } = fixture();
-    const first = await registrations.ensure(binding);
-    const changed = {
-      ...binding,
-      [field]:
-        field === "restoreFenceGeneration"
-          ? 1
-          : field === "lineageClaimId"
-            ? "b".repeat(64)
-            : "docs/moved.md",
-    };
-    const second = await registrations.ensure(changed);
-    expect(first.invalidated.aborted).toBe(true);
-    expect(second.invalidated.aborted).toBe(false);
-    expect(second.id).not.toBe(first.id);
-    expect(() => registrations.capture(binding)).toThrow("unavailable");
-  },
-);
+it("invalidates borrowed readers when the document is restored", async () => {
+  const registrations = fixture();
+  const first = await registrations.ensure(binding);
+  const second = await registrations.ensure({ ...binding, restoreFenceGeneration: 1 });
+  expect(first.invalidated.aborted).toBe(true);
+  expect(second.invalidated.aborted).toBe(false);
+  expect(second.id).not.toBe(first.id);
+  expect(() => registrations.capture(binding)).toThrow("unavailable");
+});

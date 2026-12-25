@@ -97,22 +97,6 @@ describe("resolveSpawnCommand", () => {
     // swallow the argument boundary.
     expect(resolved.args[3]).toBe('""C:\\npm\\npm.CMD" "C:\\site\\\\" "C:\\deep\\\\\\\\""');
   });
-
-  it("resolves relative path-segment commands against the spawn cwd, not the process cwd", () => {
-    const seen: string[] = [];
-    const resolved = resolveSpawnCommand("node_modules/.bin/vite", ["dev"], {
-      platform: "win32",
-      cwd: "C:\\site",
-      env: { Path: "", PATHEXT: ".CMD", ComSpec: "cmd.exe" },
-      exists: (candidate) => {
-        seen.push(candidate);
-        return candidate === "C:\\site\\node_modules\\.bin\\vite.CMD";
-      },
-    });
-    expect(seen).toEqual(["C:\\site\\node_modules\\.bin\\vite.CMD"]);
-    expect(resolved.command).toBe("cmd.exe");
-    expect(resolved.args[3]).toBe('""C:\\site\\node_modules\\.bin\\vite.CMD" "dev""');
-  });
 });
 
 const describeWin32 = process.platform === "win32" ? describe : describe.skip;

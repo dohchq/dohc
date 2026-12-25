@@ -18,11 +18,14 @@ export function CanvasShareApps({
   workspaceId,
   canvasId,
   person,
+  focus,
   close,
 }: {
   workspaceId: string;
   canvasId: string;
   person: ListedPerson;
+  /** A Notice opened it, so the keyboard goes there too. */
+  focus?: boolean;
   close: () => void;
 }) {
   const { shareId, grantId } = person;
@@ -75,6 +78,13 @@ export function CanvasShareApps({
     },
   });
   const current = inventory.value;
+  // It opens under the invite form, which can fill the dialog.
+  const section = useRef<HTMLElement>(null);
+  const loaded = !!current;
+  useEffect(() => {
+    if (focus && loaded) section.current?.focus({ preventScroll: true });
+    section.current?.scrollIntoView?.({ block: "nearest" });
+  }, [focus, loaded]);
   const act = async (work: () => Promise<OwnerAppPublicationResult>) => {
     if (busy) return;
     const token = requests.next();
@@ -119,11 +129,13 @@ export function CanvasShareApps({
     );
   return (
     <section
+      ref={section}
+      tabIndex={-1}
       aria-label={`Apps for ${person.name}`}
       className="flex flex-col gap-2 py-2 text-[13px]"
     >
       <div className="flex items-center justify-between gap-2">
-        <SectionLabel as="h3" className="m-0">
+        <SectionLabel as="h3" className="m-0 min-w-0 break-words">
           Apps for {person.name}
         </SectionLabel>
         <SecondaryButton size="compact" disabled={busy} onClick={close}>

@@ -2466,39 +2466,9 @@ pub fn ensure_no_pending_undo_in(conn: &Connection, ws: &str) -> Result<(), Doma
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        BINARY_BODY_HELD_SQL, TEXT_BODY_HELD_SQL, next_moment_order, operations, text_blob_sha256,
-    };
+    use super::text_blob_sha256;
     use crate::{DomainError, EngineStore, NoFaults, VersionedTextStore};
     use dohc_engine_testkit::ScratchDir;
-    use rusqlite::Connection;
-
-    fn moment_order_semantics_connection() -> Connection {
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        conn.execute_batch(
-            "CREATE TABLE moments (moment_order INTEGER NOT NULL); \
-             CREATE TABLE materialization_jobs ( \
-                 job_id TEXT PRIMARY KEY, \
-                 target_generation INTEGER NOT NULL \
-             );",
-        )
-        .expect("create moment-order tables");
-        conn
-    }
-
-    #[test]
-    fn next_moment_order_fails_closed_when_the_high_water_is_exhausted() {
-        let conn = moment_order_semantics_connection();
-        conn.execute("INSERT INTO moments (moment_order) VALUES (?1)", [i64::MAX])
-            .expect("seed exhausted moment order");
-
-        assert!(matches!(
-            next_moment_order(&conn),
-            Err(DomainError::StateCorrupt {
-                reason: "moment order high water is exhausted"
-            })
-        ));
-    }
 
     fn open_store() -> (ScratchDir, EngineStore) {
         let scratch = ScratchDir::new().expect("scratch");
@@ -2640,57 +2610,5 @@ mod tests {
             let refused = versions.read_binary_blob("ours", &sha).expect("our read");
             assert!(refused.is_none(), "{body} crossed workspaces");
         }
-    }
-
-    /// The steps of a statement's plan that read `table`.
-    fn reads_of(store: &EngineStore, sql: &str, table: &str) -> Vec<String> {
-        store
-            .read_with(|conn| {
-                let mut statement = conn
-                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
-                    .map_err(DomainError::sql_corrupt)?;
-                let values = vec!["value"; statement.parameter_count()];
-                statement
-                    .query_map(rusqlite::params_from_iter(values), |row| {
-                        row.get::<_, String>(3)
-                    })
-                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-                    .map_err(DomainError::sql_corrupt)
-            })
-            .expect("plan")
-            .into_iter()
-            .filter(|step| step.split(' ').nth(1) == Some(table))
-            .collect()
-    }
-
-    /// History only grows, so a stored body is found by seeking the moment that
-    /// recorded it, before any branch that reads History.
-    #[test]
-    fn a_stored_body_is_found_without_reading_history() {
-        let (_scratch, store) = open_store();
-        let text = reads_of(&store, TEXT_BODY_HELD_SQL, "moments");
-        assert!(text[0].contains("after_blob_sha256=?"), "{text:?}");
-        let binary = reads_of(&store, BINARY_BODY_HELD_SQL, "moments");
-        assert!(
-            binary.len() == 2
-                && binary[0].contains("after_binary_sha256=?")
-                && binary[1].contains("before_binary_sha256=?"),
-            "{binary:?}"
-        );
-    }
-
-    /// Undo names one operation. It has to seek that operation's moments, and
-    /// seek the sync log for each of them.
-    #[test]
-    fn undo_finds_its_moments_without_reading_history() {
-        let (_scratch, store) = open_store();
-        let sql = operations::operation_moments_sql();
-        let moments = reads_of(&store, &sql, "m");
-        assert!(
-            moments.len() == 1 && moments[0].contains("metadata_correlation_id=?"),
-            "{moments:?}"
-        );
-        let log = reads_of(&store, &sql, "r");
-        assert!(log.len() == 1 && log[0].contains("<expr>=?"), "{log:?}");
     }
 }

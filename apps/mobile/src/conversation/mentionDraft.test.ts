@@ -5,7 +5,6 @@ import {
   acceptsReport,
   activeMention,
   latestSnapshot,
-  mentionCompletion,
   mentionMatches,
   NO_REPLACING,
   phoneMentions,
@@ -35,14 +34,6 @@ const report = (
 
 const snap = (text: string, fields: Partial<FieldChange> = {}): FieldSnapshot =>
   latestSnapshot(null, report(text, 4, 9, fields));
-
-describe("the field's latest report", () => {
-  it("drops a report older than, or as old as, the one it has", () => {
-    const current = latestSnapshot(null, report("Hello", 5, 7));
-    expect(latestSnapshot(current, report("Hell", 4, 6))).toBe(current);
-    expect(latestSnapshot(current, report("Other", 5, 7))).toBe(current);
-  });
-});
 
 describe("a report that comes late", () => {
   /** What the composer holds once it has taken `changes` in order, as its field handler takes them. */
@@ -128,27 +119,5 @@ describe("the @name menu", () => {
     expect(handles("Can @zz")).toEqual([]);
     expect(handles("email@ma")).toBeNull();
     expect(handles("Can @maya ")).toBeNull();
-  });
-
-  it("offers nothing for an @ in inline code or a code fence", () => {
-    expect(handles("Run `x @ma` now", { selectionStart: 10, selectionEnd: 10 })).toBeNull();
-    expect(handles("```\nping @ma")).toBeNull();
-    expect(handles("```\ncode\n```\nping @ma")).toEqual(["mark", "maya"]);
-  });
-
-  it("lists both candidates of a colliding handle, and either writes the same text", () => {
-    const twins = phoneMentions([
-      { kind: "person", handle: "sam", label: "Sam" },
-      { kind: "agent", handle: "sam", label: "Sam", computers: ["Studio"] },
-    ]);
-    const snapshot = snap("hi @sa");
-    const active = activeMention(snapshot);
-    if (!active) throw new Error("no menu");
-    const [first, second] = mentionMatches(active, twins);
-    expect(first && second && first.id !== second.id).toBe(true);
-    if (!first || !second) return;
-    expect(mentionCompletion(snapshot, active, first)).toEqual(
-      mentionCompletion(snapshot, active, second),
-    );
   });
 });

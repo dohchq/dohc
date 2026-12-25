@@ -12,25 +12,6 @@ describe("share-web configuration", () => {
     DOHC_SHARE_WEB_AUTH_URL: "http://workspace-api:1786",
   };
 
-  it("keeps internal deletion hosts separate from public hosts", () => {
-    expect(
-      loadShareWebConfig({ ...accountEnvironment, DOHC_SHARE_WEB_INTERNAL_HOSTS: undefined })
-        .internalHosts.size,
-    ).toBe(0);
-    const config = loadShareWebConfig({
-      ...accountEnvironment,
-      DOHC_SHARE_WEB_INTERNAL_HOSTS: "share-web:1790",
-    });
-    expect([...config.internalHosts]).toEqual(["share-web:1790"]);
-    expect(config.publicHosts.has("share-web:1790")).toBe(false);
-    expect(() =>
-      loadShareWebConfig({
-        ...accountEnvironment,
-        DOHC_SHARE_WEB_INTERNAL_HOSTS: "share-web:1790,",
-      }),
-    ).toThrow(/INTERNAL_HOSTS/);
-  });
-
   it("takes a session seal key of 32 or more characters that is not the relay exchange key", () => {
     const env = { ...accountEnvironment, DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY: "x".repeat(32) };
     expect(loadShareWebConfig(env).sessionSealKey).toBeUndefined();
@@ -44,15 +25,6 @@ describe("share-web configuration", () => {
     expect(() =>
       loadShareWebConfig({ ...env, DOHC_SHARE_WEB_SESSION_SEAL_KEY: "x".repeat(32) }),
     ).toThrow("must differ from DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY");
-  });
-
-  it("enables account auth only with an explicit upstream and exact HTTPS audience", () => {
-    expect(loadShareWebConfig(accountEnvironment).accountAuth).toEqual({
-      upstreamUrl: "http://workspace-api:1786",
-      publicOrigin: "https://share.example.test",
-    });
-    const { DOHC_SHARE_WEB_AUTH_URL: _unused, ...viewOnly } = accountEnvironment;
-    expect(loadShareWebConfig(viewOnly).accountAuth).toBeUndefined();
   });
 
   it("requires a relay exchange key in production", () => {

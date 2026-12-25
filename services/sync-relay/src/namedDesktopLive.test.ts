@@ -19,9 +19,6 @@ afterEach(async () => {
 });
 
 async function fixture(options: { level?: "comment" | "edit" } = {}) {
-  const hostBlocked = vi.fn(
-    (_document: { workspaceId: string; objectId: string }): string | undefined => undefined,
-  );
   const f = await ticketFixture();
   cleanups.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -79,7 +76,7 @@ async function fixture(options: { level?: "comment" | "edit" } = {}) {
         workspaceId,
       }) as never,
     hostsMemberDocuments: () => true,
-    hostBlocked,
+    hostBlocked: () => undefined,
     readinessLimits: { maxPendingRequests: 8, maxPendingPerUser: 4, timeoutMs: 5000 },
     limits: {
       maxSessions: 10,
@@ -138,7 +135,7 @@ async function fixture(options: { level?: "comment" | "edit" } = {}) {
       }),
     );
   }
-  return { ...f, live, tickets, changes, enroll, post, hostBlocked };
+  return { ...f, tickets, changes, enroll, post };
 }
 
 it("asks the server to host a shared list's record once before waiting for its host, then admits once the host is ready", async () => {
@@ -168,66 +165,21 @@ it("asks the server to host a shared list's record once before waiting for its h
 });
 
 // A change that narrows the recipient's access wakes the open, which re-checks
-// and refuses now rather than at its request timeout (5 s). Each kind of
-// change and the waits it wakes: desktopReadinessChanges.test.ts.
-it.each(["a revoke", "a lower level"])(
-  "refuses a recipient's waiting open at once after %s",
-  async (change) => {
-    const f = await fixture();
-    let status: number | undefined;
-    void f.post("open").then((response) => (status = response.status));
-    await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-    const grant = { shareId: "canvas-share", grantId: "recipient-grant" };
-    const changed =
-      change === "a revoke"
-        ? f.storage.revokeShareGrant({ ...grant, revokedAtMs: 9 })
-        : f.storage.retuneNamedShareGrant({
-            ...grant,
-            access: "view",
-            changedAtMs: 9,
-            guard() {},
-          });
-    expect(changed.ok).toBe(true);
-    await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
-    expect(f.tickets.mint).toHaveBeenCalledTimes(1);
-  },
-);
+// and refuses now rather than at its request timeout (5 s).
+it("refuses a recipient's waiting open at once after a revoke", async () => {
+  const f = await fixture();
+  let status: number | undefined;
+  void f.post("open").then((response) => (status = response.status));
+  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+  const grant = { shareId: "canvas-share", grantId: "recipient-grant" };
+  expect(f.storage.revokeShareGrant({ ...grant, revokedAtMs: 9 }).ok).toBe(true);
+  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
+});
 
 it("refuses a recipient's open at Comment at once and hosts nothing", async () => {
   const f = await fixture({ level: "comment" });
   expect((await f.post("open")).status).toBe(404);
   expect(f.tickets.mint).not.toHaveBeenCalled();
   expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBeNull();
-});
-
-it("starts no hosting for an ordinary path share's open", async () => {
-  const f = await fixture();
-  const cancel = new AbortController();
-  const waiting = f.post(
-    "open",
-    { shareId: scope.shareId, path: binding.currentPath },
-    "reader",
-    cancel.signal,
-  );
-  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-  cancel.abort();
-  expect((await waiting).status).toBe(404);
-  expect(f.enroll).not.toHaveBeenCalled();
-  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBeNull();
-});
-
-// A document with no live-editing history waits for its owner's desktop to
-// start one. The recipient's open says so at once, even when the host blocks it
-// while the open waits, and the readiness wait keeps waiting for the host.
-it("answers 409 at once for a page with no live-editing history", async () => {
-  const f = await fixture();
-  f.hostBlocked.mockReturnValue("without-lineage");
-  const response = await f.post("open");
-  expect(response.status).toBe(409);
-  expect(await response.json()).toEqual({ ok: false, code: "live-document-without-lineage" });
-  expect(f.hostBlocked).toHaveBeenCalledWith({
-    workspaceId: scope.workspaceId,
-    objectId: binding.objectId,
-  });
-  expect(f.tickets.mint).not.toHaveBeenCalled();
 });

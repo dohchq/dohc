@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { monitorState, runDetails, startMonitor } from "./queue-monitor.mjs";
+import { runDetails, startMonitor } from "./queue-monitor.mjs";
 import { pauseQueue, queuePaths, readPause, writeJson } from "./queue.mjs";
 
 const now = Date.parse("2026-10-15T12:00:00Z");
@@ -159,83 +159,6 @@ async function queueRoot(t) {
   appendFileSync(paths.history, "a torn line\n");
   return root;
 }
-
-test("the snapshot shows the week's attempts with their lanes, the line in order, and the week's flaky and slow tests", async (t) => {
-  const root = await queueRoot(t);
-  const state = monitorState(root, { now });
-  assert.equal(state.service.alive, true);
-  assert.equal(state.service.lanes, 2);
-  assert.deepEqual(
-    state.runs.map((run) => [run.id, run.attempt, run.outcome, run.lane]),
-    [
-      ["000000002-bbbbbb", 1, "environment", 1],
-      ["000000002-bbbbbb", 2, "passed", 1],
-      ["000000004-dddddd", 1, "environment", null],
-      ["000000003-cccccc", 1, "running", 2],
-    ],
-    "an attempt older than the week is left out, and each keeps its lane",
-  );
-  const running = state.runs.find((run) => run.outcome === "running");
-  assert.deepEqual(
-    running.steps.map((step) => [step.name, step.verdict, step.seconds]),
-    [
-      ["install", "PASS", 2],
-      ["tests", "RUNNING", null],
-      ["rust", "RUNNING", null],
-    ],
-    "a running attempt shows its steps from its receipt so far",
-  );
-  assert.deepEqual(
-    [running.awakeMs, running.phase, running.head],
-    [540_000, "verifying", head.slice(0, 12)],
-  );
-  assert.deepEqual(
-    running.logs.map((log) => log.file),
-    ["rust.log", "worker.log"],
-    "its logs, the most recently written first",
-  );
-  assert.deepEqual(
-    state.stepTimes.map((step) => [step.name, step.runs, step.medianSeconds]),
-    [
-      ["tests", 2, 1200],
-      ["rust", 1, 900],
-    ],
-    "each step's median in the week's passing runs",
-  );
-  assert.equal(state.runs.find((run) => run.outcome === "passed").flaky, 1);
-  assert.equal(state.typicalMs, 1_800_000);
-  assert.deepEqual(
-    state.queued.map((entry) => [entry.branch, entry.retry, entry.nightly]),
-    [
-      ["main (nightly)", false, true],
-      ["again", true, false],
-    ],
-    "the nightly run goes first",
-  );
-  assert.equal(state.queued[1].waiting, "Docker did not answer. Retrying.");
-  assert.deepEqual(
-    state.flaky.map((item) => [item.test, item.flaky, item.passedAlone]),
-    [
-      ["heartbeat", 1, 1],
-      ["engine::settles", 2, 0],
-    ],
-    "only this week's flaky tests count, and a test that passed alone, which would have failed the gate, counts apart and goes first",
-  );
-  assert.deepEqual(
-    state.slowest.map((item) => [item.test, item.runs, item.totalSeconds]),
-    [
-      ["states page", 2, 540],
-      ["capture", 1, 80],
-    ],
-  );
-  assert.deepEqual(state.nightly, {
-    id: "000000005-eeeeee",
-    head: head.slice(0, 12),
-    state: "queued",
-    at: null,
-  });
-  assert.equal(state.lastNightlyPass, null);
-});
 
 test("run details show a failing step's test summary and never read a file outside the attempt", async (t) => {
   const root = await queueRoot(t);

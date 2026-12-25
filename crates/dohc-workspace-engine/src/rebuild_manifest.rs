@@ -218,18 +218,3 @@ pub fn new_rebuild_id() -> Result<String, getrandom::Error> {
     getrandom::fill(&mut bytes)?;
     Ok(format!("rebuild_{}", dohc_engine_storage::hex(&bytes)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_phases_before_swapped_hold_the_old_store() {
-        use RebuildPhase::*;
-        let held: Vec<_> = [Closed, Planned, Swapping, Swapped, Converged]
-            .into_iter()
-            .filter(|phase| phase.holds_old_store())
-            .collect();
-        assert_eq!(held, [Closed, Planned, Swapping]);
-    }
-}

@@ -331,6 +331,14 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       );
       saved.revision += 1;
     },
+    // A message changes where it was sent, as when its delivery is answered.
+    change(threadId: string, messageId: string, next: Partial<ChatMessageRecord>) {
+      const saved = thread(threadId);
+      saved.messages = saved.messages.map((each) =>
+        each.id === messageId ? { ...each, ...next } : each,
+      );
+      saved.revision += 1;
+    },
     // A message is linked to the finished run it came from. No revision says so.
     linkRun(threadId: string, messageId: string) {
       at += 1;

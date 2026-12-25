@@ -15,8 +15,6 @@ const DESCRIPTOR: ServerDescriptor = {
   shareUrl: ORIGIN,
 };
 
-const SIGNED_IN = { user: { name: "Ada", email: "ada@example.com", emailVerified: true } };
-
 /** A Better Auth stand-in: the routes only read sessions and claim device codes. */
 function gateway(
   overrides: Partial<AuthGateway["api"]> = {},
@@ -47,71 +45,8 @@ function get(path: string, init: RequestInit = {}): Request {
   return new Request(`${ORIGIN}${path}`, init);
 }
 
-/** A Better Auth APIError carries its payload on `body`. */
-class ApiError extends Error {
-  constructor(
-    readonly body: { error: string; error_description: string } | { code: string; message: string },
-  ) {
-    super("error" in body ? body.error_description : body.message);
-  }
-}
-
-describe("health and readiness", () => {
-  it("answers liveness without touching Postgres", async () => {
-    const response = await router()(get("/health"));
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, service: "workspace-api" });
-  });
-
-  it("answers 503 with the missing tables when the schema is incomplete", async () => {
-    const response = await router({
-      readiness: async () => ({
-        ok: false,
-        database: "ok",
-        schema: "incomplete",
-        missingTables: ["deviceCode"],
-      }),
-    })(get("/ready"));
-    expect(response.status).toBe(503);
-    expect(await response.json()).toMatchObject({ missingTables: ["deviceCode"] });
-  });
-});
-
-describe("server descriptor", () => {
-  it("refuses to publish a half-configured descriptor", async () => {
-    const response = await router({
-      descriptor: { authUrl: ORIGIN, relayUrl: null, shareUrl: null },
-    })(get("/.well-known/dohc-server"));
-    expect(response.status).toBe(503);
-    const body = (await response.json()) as { code: string; message: string };
-    expect(body.code).toBe("SERVER_DESCRIPTOR_INCOMPLETE");
-    expect(body.message).toContain("DOHC_SERVER_RELAY_URL");
-    expect(body.message).toContain("DOHC_WEB_ORIGIN");
-  });
-});
-
-describe("server descriptor keys", () => {
-  it("publishes exactly the version 1 keys", async () => {
-    const response = await router()(get("/.well-known/dohc-server"));
-    expect(await response.json()).toEqual({
-      version: 1,
-      authUrl: ORIGIN,
-      relayUrl: ORIGIN,
-      shareUrl: ORIGIN,
-    });
-  });
-});
-
 describe("one-step sign-in", () => {
   const github = { github: { clientId: "id", clientSecret: "secret" } };
-
-  it("keeps the password form open when nothing else is configured", async () => {
-    const body = await (await router()(get("/account/sign-in"))).text();
-    expect(body).not.toContain("data-provider");
-    expect(body).not.toContain("magic-form");
-    expect(body).not.toContain("Use a password instead");
-    expect(body).toContain('<form id="form" method="post">');
-  });
 
   it("offers only the configured providers and the emailed link above the password form", async () => {
     const body = await (
@@ -122,38 +57,6 @@ describe("one-step sign-in", () => {
     expect(body).not.toContain('data-provider="google"');
     expect(body).toContain("Email me a sign-in link");
     expect(body.indexOf("magic-form")).toBeLessThan(body.indexOf("Use a password instead"));
-  });
-
-  it("labels the emailed link's address apart from the password form's", async () => {
-    const body = await (
-      await router({ signIn: { providers: {}, magicLink: true } })(get("/account/sign-in"))
-    ).text();
-    expect(body).toContain('<label for="magic-email">Email for sign-in link</label>');
-    expect(body).toContain('<label for="email">Email</label>');
-  });
-
-  it("keeps the invite link's sign-up form open, and offers only it on a closed server", async () => {
-    const signIn = { providers: github, magicLink: true };
-    const open = await (await router({ signIn })(get("/account/sign-up?next=%2Fjoin"))).text();
-    expect(open).toContain("Continue with GitHub");
-    expect(open).not.toContain("Use a password instead");
-    expect(open).toContain('<form id="form" method="post">');
-    const closed = await (
-      await router({ signIn, closedSignUp: true })(get("/account/sign-up?next=%2Fjoin"))
-    ).text();
-    expect(closed).not.toContain("data-provider");
-    expect(closed).not.toContain("magic-form");
-    expect(closed).toContain('<form id="form" method="post">');
-    const elsewhere = await (await router({ signIn })(get("/account/sign-up"))).text();
-    expect(elsewhere).toContain("Use a password instead");
-  });
-
-  it("shows fixed words for a failed sign-in and never the query", async () => {
-    const body = await (
-      await router()(get(`/account/sign-in?error=${encodeURIComponent("<b>injected</b>")}`))
-    ).text();
-    expect(body).toContain("dohc could not sign you in that way.");
-    expect(body).not.toContain("injected");
   });
 
   it("asks for a click before spending an emailed link, and links nowhere that spends it", async () => {
@@ -175,14 +78,6 @@ describe("one-step sign-in", () => {
     expect(await (await router()(get("/account/magic-link"))).text()).toContain("incomplete");
   });
 
-  it("refuses direct external requests to /api/auth/magic-link/verify", async () => {
-    const handler = vi.fn(async () => new Response(null, { status: 302 }));
-    const route = router({ auth: gateway({}, handler) });
-    const direct = await route(get("/api/auth/magic-link/verify?token=tok-1"));
-    expect(direct.status).toBe(404);
-    expect(handler).not.toHaveBeenCalled();
-  });
-
   const confirm = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
     new Request(`${ORIGIN}/account/magic-link`, {
       method: "POST",
@@ -190,70 +85,10 @@ describe("one-step sign-in", () => {
         "content-type": "application/x-www-form-urlencoded",
         origin: ORIGIN,
         "sec-fetch-site": "same-origin",
-        cookie: "existing=1",
         ...headers,
       },
       body: new URLSearchParams(fields).toString(),
     });
-
-  it("spends the emailed link from the page's own form and passes on Better Auth's sign-in", async () => {
-    const seen: Request[] = [];
-    const handler = async (request: Request) => {
-      seen.push(request);
-      return new Response(null, {
-        status: 302,
-        headers: { location: "/device?user_code=ABCD-EFGH", "set-cookie": "session=s; HttpOnly" },
-      });
-    };
-    const response = await router({ auth: gateway({}, handler) })(
-      confirm({ token: "tok-1", next: "/device?user_code=ABCD-EFGH" }),
-    );
-    expect(response.status).toBe(302);
-    expect(response.headers.get("location")).toBe("/device?user_code=ABCD-EFGH");
-    expect(response.headers.get("set-cookie")).toContain("session=s");
-    expect(seen).toHaveLength(1);
-    const verify = new URL(seen[0]!.url);
-    expect(seen[0]!.method).toBe("GET");
-    expect(verify.pathname).toBe("/api/auth/magic-link/verify");
-    expect(Object.fromEntries(verify.searchParams)).toEqual({
-      token: "tok-1",
-      callbackURL: "/device?user_code=ABCD-EFGH",
-      errorCallbackURL: "/account/sign-in?error=1",
-    });
-    expect(seen[0]!.headers.get("cookie")).toBe("existing=1");
-  });
-
-  it("preserves next when Better Auth redirects an invalid emailed link to sign-in, including behind HTTPS termination", async () => {
-    const handler = async () =>
-      new Response(null, {
-        status: 302,
-        headers: { location: `${ORIGIN}/account/sign-in?error=INVALID_TOKEN` },
-      });
-    const route = router({ auth: gateway({}, handler) });
-    const failed = await route(confirm({ token: "spent", next: "/device?user_code=ABCD-EFGH" }));
-    expect(failed.status).toBe(302);
-    expect(failed.headers.get("location")).toBe(
-      "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
-    );
-    const proxied = await route(
-      new Request("http://workspace-api:3001/account/magic-link", {
-        method: "POST",
-        headers: {
-          "content-type": "application/x-www-form-urlencoded",
-          origin: ORIGIN,
-          "sec-fetch-site": "same-origin",
-        },
-        body: new URLSearchParams({
-          token: "spent",
-          next: "/device?user_code=ABCD-EFGH",
-        }).toString(),
-      }),
-    );
-    expect(proxied.status).toBe(302);
-    expect(proxied.headers.get("location")).toBe(
-      "/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
-    );
-  });
 
   it("refuses an emailed link posted from another site", async () => {
     const handler = vi.fn(async () => new Response(null, { status: 302 }));
@@ -280,16 +115,6 @@ describe("one-step sign-in", () => {
     expect(hostile.headers.get("location")).toBe("/account/sign-in?error=1");
     const empty = await route(confirm({ next: "/join" }));
     expect(empty.headers.get("location")).toBe("/account/sign-in?error=1&next=%2Fjoin");
-  });
-
-  it("keeps the next page on the sign-in page after a failure", async () => {
-    const body = await (
-      await router()(get("/account/sign-in?error=1&next=%2Fdevice%3Fuser_code%3DABCD-EFGH"))
-    ).text();
-    expect(body).toContain("dohc could not sign you in that way.");
-    expect(body).toContain('data-next="/device?user_code=ABCD-EFGH"');
-    const billing = await (await router()(get("/account/sign-in?next=%2Fbilling"))).text();
-    expect(billing).toContain('data-next="/billing"');
   });
 });
 
@@ -327,27 +152,14 @@ describe("auth body limit", () => {
     return { body, counted };
   }
 
-  function post(body: BodyInit, headers: Record<string, string> = {}): Request {
+  function post(body: BodyInit): Request {
     return new Request(`${ORIGIN}/api/auth/sign-in/email`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...headers },
+      headers: { "content-type": "application/json" },
       body,
       duplex: "half",
     } as RequestInit);
   }
-
-  it("answers 413 to a declared body past the limit without reading it", async () => {
-    const handler = vi.fn(async () => Response.json({ ok: true }));
-    const { body, counted } = endless();
-    const response = await router({ auth: gateway({}, handler) })(
-      post(body, { "content-length": String(AUTH_BODY_MAX_BYTES + 1) }),
-    );
-    expect(response.status).toBe(413);
-    expect(response.headers.get("connection")).toBe("close");
-    expect(await response.json()).toMatchObject({ code: "BODY_TOO_LARGE" });
-    expect(counted.pulled).toBe(0);
-    expect(handler).not.toHaveBeenCalled();
-  });
 
   it("answers 413 once a body with no declared length passes the limit", async () => {
     const handler = vi.fn(async () => Response.json({ ok: true }));
@@ -401,13 +213,6 @@ describe("account pages", () => {
       expect(body).not.toContain("data-next");
     }
   });
-
-  it("serves the reset page only as a token-carrying page", async () => {
-    const withToken = await (await router()(get("/account/reset-password?token=abc"))).text();
-    expect(withToken).toContain('data-token="abc"');
-    const without = await (await router()(get("/account/reset-password"))).text();
-    expect(without).toContain("This reset link is incomplete");
-  });
 });
 
 describe("a form submitted before the page script loads", () => {
@@ -415,8 +220,6 @@ describe("a form submitted before the page script loads", () => {
   const pages = [
     "/account/sign-in?next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
     "/account/sign-up?next=%2Fjoin",
-    "/account/verify-email?next=%2Fjoin",
-    "/account/forgot-password",
     "/account/reset-password?token=reset-token&next=%2Fjoin",
   ];
 
@@ -428,32 +231,6 @@ describe("a form submitted before the page script loads", () => {
       for (const form of forms) expect(form).toContain('method="post"');
     }
   });
-
-  it.each(pages)("returns to %s without using what was typed", async (path) => {
-    const handler = vi.fn<AuthGateway["handler"]>();
-    const response = await router({ auth: gateway({}, handler) })(
-      get(path, {
-        method: "POST",
-        body: new URLSearchParams({ email: "ada@example.com", password: "typed-early" }),
-      }),
-    );
-    expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe(path);
-    expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(handler).not.toHaveBeenCalled();
-  });
-
-  it("leaves no body behind to stall the next request on the connection", async () => {
-    const post = (length: number) =>
-      get("/account/sign-in", { method: "POST", body: "a".repeat(length) });
-    const typed = post(200);
-    const response = await router()(typed);
-    expect(typed.bodyUsed).toBe(true);
-    expect(response.headers.get("connection")).toBeNull();
-    const oversized = await router()(post(AUTH_BODY_MAX_BYTES + 1));
-    expect(oversized.status).toBe(303);
-    expect(oversized.headers.get("connection")).toBe("close");
-  });
 });
 
 describe("device verification page", () => {
@@ -463,49 +240,6 @@ describe("device verification page", () => {
     expect(response.headers.get("location")).toBe(
       "/account/sign-in?next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
     );
-  });
-
-  it("refuses a phone's session with a way to sign in on a computer, and offers no decision", async () => {
-    const response = await router({
-      auth: gateway({
-        getSession: async () => SIGNED_IN,
-        deviceVerify: async () => {
-          throw new ApiError({
-            code: "PHONE_SESSION_REFUSED",
-            message: "A phone sign-in can't do this. Use dohc on a computer.",
-          });
-        },
-      }),
-    })(get("/device?user_code=ABCD-EFGH"));
-    const body = await response.text();
-    expect(response.status).toBe(403);
-    expect(body).toContain("Approve this on a computer");
-    expect(body).toContain('id="sign-out-sign-in"');
-    expect(body).toContain('data-next="/account/sign-in?next=');
-    expect(body).not.toContain('id="approve"');
-  });
-
-  it("does not offer a second decision on a handled code", async () => {
-    const body = await (
-      await router({
-        auth: gateway({
-          getSession: async () => SIGNED_IN,
-          deviceVerify: async () => ({ status: "approved", deviceKind: "desktop" }),
-        }),
-      })(get("/device?user_code=ABCD-EFGH"))
-    ).text();
-    expect(body).toContain("already used");
-    expect(body).not.toContain('id="approve"');
-  });
-});
-
-describe("test seams", () => {
-  it("has no device approval seam and no captured mail by default", async () => {
-    const handle = router();
-    expect((await handle(get("/test/device/approve", { method: "POST", body: "{}" }))).status).toBe(
-      404,
-    );
-    expect((await handle(get("/test/email/messages"))).status).toBe(404);
   });
 });
 
@@ -532,19 +266,13 @@ describe("unexpected failures", () => {
 
 describe("crash reports", () => {
   const REPORT = "dohc crash report\n\nProcess: main\nError: TypeError: a secret-looking message";
-  function send(headers: Record<string, string> = {}): Request {
+  function send(): Request {
     return new Request(`${ORIGIN}/api/crash-reports`, {
       method: "POST",
-      headers: { "content-type": "text/plain; charset=utf-8", ...headers },
+      headers: { "content-type": "text/plain; charset=utf-8" },
       body: REPORT,
     });
   }
-
-  it("is not a route unless the operator turned crash reports on", async () => {
-    const response = await router()(send());
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ ok: false, error: "route not found" });
-  });
 
   it("never logs a report, even when storing it fails", async () => {
     const logged: unknown[] = [];

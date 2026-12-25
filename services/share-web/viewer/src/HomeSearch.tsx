@@ -306,9 +306,9 @@ function words(state: State, query: string): string {
     case "failed":
       return workspaceWords.searchFailed;
     case "preparing":
-      return "Your server is still getting this home ready to search. A large home can take several minutes. Keep search open and it will search by itself.";
+      return workspaceWords.searchPreparing;
     case "unprepared":
-      return "Your server has not finished getting this home ready, so nothing was searched. Try again later.";
+      return workspaceWords.searchUnprepared;
     case "mismatch":
       return "This page does not match its server. Reload it, then search again.";
     case "off":

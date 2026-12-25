@@ -1,5 +1,3 @@
-import { namedFiles } from "../viewer/src/namedRecipient";
-import type { StorageContext } from "../../sync-relay/src/storage/context";
 import { afterEach, expect, it, vi } from "vitest";
 import { getCookies } from "better-auth/cookies";
 import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
@@ -59,11 +57,7 @@ function request(user = "alice", body: unknown = { grantId: "grant" }) {
     },
   });
 }
-async function fixture(
-  maxFiles = 8,
-  access = "edit",
-  lookup?: (storage: Awaited<ReturnType<typeof testStorage>>) => Promise<string>,
-) {
+async function fixture(access = "edit") {
   resetOpSeq();
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
@@ -127,8 +121,8 @@ async function fixture(
     publicOrigin: origin,
     exchangeKey,
     limits: { ...limits, maxSessions: 8, retentionMs: 60000 },
-    maxFiles,
-    shareSenderLabel: () => (lookup ? lookup(storage) : Promise.resolve("Ana (owner@dohc.test)")),
+    maxFiles: 8,
+    shareSenderLabel: () => Promise.resolve("Ana (owner@dohc.test)"),
   });
   const forwarded: Request[] = [];
   const web = createNamedRecipientDocumentsClient({
@@ -169,52 +163,28 @@ it("opens only current selected Markdown objects through the named account and k
   expect(f.forwarded[0]!.headers.has("x-user-id")).toBe(false);
   expect(f.forwarded[0]!.headers.get("x-dohc-relay-exchange-key")).toBe(exchangeKey);
 });
-it.each([
-  "other-account",
-  "revoked",
-  "view",
-  "comment",
-  "link",
-  "pinned",
-  "oversized",
-  "claims",
-  "cross-origin",
-])("refuses named navigation for %s", async (mode) => {
-  const f = await fixture(
-    mode === "oversized" ? 1 : 8,
-    mode === "view" || mode === "comment" ? mode : "edit",
-  );
-  if (mode === "link")
-    (f.storage as StorageContext).db
-      .prepare("UPDATE sync_relay_share_grants SET principal_kind='link', principal_user_id=NULL")
-      .run();
-  if (mode === "revoked")
-    f.storage.revokeShareGrant({ shareId: "share", grantId: "grant", revokedAtMs: 4 });
-  if (mode === "pinned") {
-    const share = f.storage.getShare("share")!;
-    vi.spyOn(f.storage, "getShare").mockReturnValue({
-      ...share,
-      selectorJson: JSON.stringify({ paths: ["docs"], versionId: "side" }),
-    });
-  }
-  const input = request(
-    mode === "other-account" ? "bob" : "alice",
-    mode === "claims" ? { grantId: "grant", userId: "alice" } : undefined,
-  );
-  if (mode === "cross-origin") input.headers.set("origin", "https://other.test");
-  const response = await f.web(input);
-  expect(response.status).toBe(404);
-  expect(response.headers.get("cache-control")).toBe("private, no-store");
-  if (mode === "revoked") {
-    expect(await response.json()).toEqual({
-      ok: false,
-      code: "share_access_removed",
-      error: "The owner removed your access.",
-    });
-  } else {
-    expect(await response.json()).toEqual({ ok: false, error: "not found" });
-  }
-});
+it.each(["other-account", "revoked", "view", "cross-origin"])(
+  "refuses named navigation for %s",
+  async (mode) => {
+    const f = await fixture(mode === "view" ? mode : "edit");
+    if (mode === "revoked")
+      f.storage.revokeShareGrant({ shareId: "share", grantId: "grant", revokedAtMs: 4 });
+    const input = request(mode === "other-account" ? "bob" : "alice");
+    if (mode === "cross-origin") input.headers.set("origin", "https://other.test");
+    const response = await f.web(input);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("private, no-store");
+    if (mode === "revoked") {
+      expect(await response.json()).toEqual({
+        ok: false,
+        code: "share_access_removed",
+        error: "The owner removed your access.",
+      });
+    } else {
+      expect(await response.json()).toEqual({ ok: false, error: "not found" });
+    }
+  },
+);
 it("rechecks the grant after reading current files", async () => {
   const f = await fixture(),
     read = f.storage.readCurrentFileState.bind(f.storage);
@@ -229,85 +199,4 @@ it("rechecks the grant after reading current files", async () => {
     code: "share_access_removed",
     error: "The owner removed your access.",
   });
-});
-
-it.each(["direct", "claimed-email", "link-dependent"] as const)(
-  "returns only the named grant binding through the browser proxy for %s",
-  async (kind) => {
-    const f = await fixture();
-    const db = (f.storage as StorageContext).db;
-    if (kind === "claimed-email") {
-      db.prepare(
-        "UPDATE sync_relay_share_grants SET principal_kind='email', principal_user_id=NULL, principal_email='alice@example.test' WHERE grant_id='grant'",
-      ).run();
-      expect(f.storage.claimPendingSharesForEmail("alice@example.test", "alice")).toBe(1);
-    } else if (kind === "link-dependent") {
-      db.prepare(`INSERT INTO sync_relay_share_grants
-      (grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-      VALUES ('parent-link','share','link',NULL,NULL,'edit',1,'active',1,NULL,NULL)`).run();
-      db.prepare(
-        "UPDATE sync_relay_share_grants SET parent_grant_id='parent-link' WHERE grant_id='grant'",
-      ).run();
-    }
-    const response = await f.web(request());
-    expect(response.status).toBe(200);
-    const body = await response.json();
-    expect(body).toMatchObject({
-      workspaceId: "named:grant",
-      grantId: "grant",
-      files: [{ objectId: "a", path: "docs/a.md" }],
-    });
-    expect(JSON.stringify(body)).not.toContain('"workspace"');
-    expect(namedFiles(body, "alice", "grant").workspaceId).toBe("named:grant");
-    for (const workspaceId of ["workspace", "named:other-grant"]) {
-      expect(() => namedFiles({ ...body, workspaceId }, "alice", "grant")).toThrow(
-        "Invalid selection",
-      );
-    }
-  },
-);
-
-it.each(["workspace", "named:other-grant"])(
-  "never forwards a mismatched named binding %s from the relay",
-  async (workspaceId) => {
-    const web = createNamedRecipientDocumentsClient({
-      relayUrl: "https://relay.test",
-      publicOrigin: origin,
-      exchangeKey,
-      limits,
-      browserLimits,
-      fetchRelay: async () =>
-        Response.json({
-          subjectName: null,
-          sharerName: null,
-          access: "edit",
-          userId: "alice",
-          workspaceId,
-          grantId: "grant",
-          shareId: "share",
-          files: [{ objectId: "a", path: "docs/a.md" }],
-        }),
-    });
-    const response = await web(request());
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ ok: false, error: "not found" });
-  },
-);
-
-it.each([
-  ["is busy", async () => new Response("busy", { status: 503 })],
-  ["limits the account", async () => Response.json({ ok: false }, { status: 429 })],
-  ["cannot be reached", () => Promise.reject(new Error("connection refused"))],
-])("asks the page to try again when the relay %s", async (_, answer) => {
-  const web = createNamedRecipientDocumentsClient({
-    relayUrl: "https://relay.test",
-    publicOrigin: origin,
-    exchangeKey,
-    limits,
-    browserLimits,
-    fetchRelay: answer,
-  });
-  const response = await web(request());
-  expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
 });

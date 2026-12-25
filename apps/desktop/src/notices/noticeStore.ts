@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename } from "node:fs/promises";
 import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { z } from "zod";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import {
@@ -23,6 +23,7 @@ import {
   type AutomationWake,
   isNoticeLine,
   isNoticeTarget,
+  NOTICE_BODY_MAX_CHARS,
   NOTICE_DISMISSED_RETENTION_MS,
   NOTICE_FROM_PREFIX,
   NOTICE_KINDS,
@@ -47,7 +48,10 @@ import {
   NoticeTargetShape,
   RefusalCoordinate,
   type NoticeRef,
+  type SharedAppWait,
 } from "../ipc/bridgeContract";
+import { APP_WAITS_KIND } from "../ipc/bridgeConstants";
+import type { AppWaits } from "../workspaces/appApproval";
 import { relayRequest } from "../workspaces/relayRequest";
 import { isRefusalNoticeKind, MARKDOWN_SAVE_PENDING } from "./refusalNoticeKind";
 
@@ -107,6 +111,9 @@ export interface PendingAutomationWake {
   wake: AutomationWake;
 }
 
+/** Whether a shared app waits no more. */
+export type SettledApps = (appRoot: string, wait: SharedAppWait) => boolean | Promise<boolean>;
+
 export interface NoticeStore {
   /** Relay-created personal steps in this signed-in owner's workspace. Main process only. */
   pendingAutomationWakes(): Promise<PendingAutomationWake[]>;
@@ -114,6 +121,15 @@ export interface NoticeStore {
   // Throws when the notice breaks the relay's rules, before keeping it.
   postNotice(input: PostNoticeInput): Promise<void>;
   setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void>;
+  // One row for each app and place that waits. The same request again changes nothing, also
+  // once dismissed. Answers whether anything changed.
+  setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<boolean>;
+  // Leaves what was asked after the answer that settles them started, as `early` tells.
+  settleSharedApps(
+    workspaceId: string,
+    settled: SettledApps,
+    early: (appRoot: string, wait: SharedAppWait) => boolean,
+  ): Promise<void>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.
   list(): Promise<{ account: string | null; notices: NoticeRow[] }>;
@@ -128,7 +144,7 @@ export interface NoticeStore {
   ): Promise<"first" | "not-first" | "unanswered">;
   // Takes back a notice this computer posted: an unsent post goes, and a
   // sent one is dismissed.
-  withdraw(noticeId: string): Promise<void>;
+  withdraw(noticeId: string, options?: { mayReturn: boolean }): Promise<void>;
   // Sends waiting posts and marks, then pulls changes. A scoped pass stops
   // when its caller is no longer current. Never rejects.
   sync(isCurrent?: () => boolean): Promise<void>;
@@ -208,6 +224,7 @@ const LocalRow = z.object({
   body: NoticeRow.shape.body,
   detail: NoticeRow.shape.detail,
   target: NoticeTargetShape,
+  sharedApp: NoticeRow.shape.sharedApp,
   createdAtMs: NoticeRow.shape.createdAtMs,
   readAtMs: NoticeRow.shape.readAtMs,
   // Kept as a tombstone until its retention ends, so the same notice is
@@ -1053,30 +1070,77 @@ export function createNoticeStore(deps: {
     if (changed) deps.onChanged();
   }
 
-  async function setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void> {
-    const kind = "share-move-failed";
-    const matches = (row: LocalRow) => row.kind === kind && row.workspaceId === workspaceId;
+  // Keeps the one local row of this kind and target, or none without words.
+  async function setLocalNotice(
+    { kind, workspaceId, target }: Pick<LocalRow, "kind" | "workspaceId" | "target">,
+    words: Pick<LocalRow, "title" | "body" | "detail" | "sharedApp"> | null,
+  ): Promise<boolean> {
+    const matches = (row: LocalRow) =>
+      row.kind === kind &&
+      row.workspaceId === workspaceId &&
+      row.target.path === target.path &&
+      row.target.share === target.share;
     const changed = await locked(async () => {
       const local = await loadLocal();
-      if (failed === local.rows.some(matches)) return false;
+      const held = local.rows.find(matches);
+      if (held ? words && held.detail === words.detail : !words) return false;
       const next = { ...local, rows: local.rows.filter((row) => !matches(row)) };
-      if (failed)
-        addLocal(
-          next,
-          {
-            noticeId: kind + ":" + randomUUID(),
-            kind,
-            workspaceId,
-            title: sharingWords.appLinkMoveFailed,
-            body: sharingWords.appLinkMoveFailedBody,
-            target: {},
-          },
-          nowMs(),
-        );
+      const noticeId = kind + ":" + randomUUID();
+      if (words) addLocal(next, { noticeId, kind, workspaceId, ...words, target }, nowMs());
+      // One row that can't be read back would cost the whole list.
+      if (!LocalFile.safeParse(next).success) return false;
       await saveLocal(next);
       return true;
     });
     if (changed) deps.onChanged();
+    return changed;
+  }
+
+  async function setShareMoveFailure(workspaceId: string, failed: boolean): Promise<void> {
+    await setLocalNotice(
+      { kind: "share-move-failed", workspaceId, target: {} },
+      failed
+        ? { title: sharingWords.appLinkMoveFailed, body: sharingWords.appLinkMoveFailedBody }
+        : null,
+    );
+  }
+
+  function setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null) {
+    const ends = " waits for you";
+    const name = cutText(basename(appRoot), NOTICE_TITLE_MAX_CHARS - ends.length);
+    const sharedApp = asks?.sharedApp;
+    // An app waits once for its links, and once for each person on a canvas.
+    const share = sharedApp && { share: (sharedApp.canvas && sharedApp.grantId) || "link" };
+    return setLocalNotice(
+      { kind: APP_WAITS_KIND, workspaceId, target: { path: appRoot, ...share } },
+      asks && {
+        title: name + ends,
+        body: cutText(asks.words, NOTICE_BODY_MAX_CHARS),
+        detail: asks.request,
+        sharedApp,
+      },
+    );
+  }
+
+  // `settled` may read files, so it runs outside the lock.
+  async function settleSharedApps(
+    workspaceId: string,
+    settled: SettledApps,
+    early: (appRoot: string, wait: SharedAppWait) => boolean,
+  ): Promise<void> {
+    const ids = new Set<string>();
+    for (const { workspaceId: home, noticeId, target, sharedApp } of (await locked(loadLocal)).rows)
+      if (home === workspaceId && sharedApp && (await settled(target.path!, sharedApp)))
+        ids.add(noticeId);
+    if (!ids.size) return;
+    await locked(async () => {
+      const local = await loadLocal();
+      // Read here, since an agent may ask for the same again until now.
+      const stays = ({ noticeId, target, sharedApp }: LocalRow) =>
+        !ids.has(noticeId) || !early(target.path!, sharedApp!);
+      await saveLocal({ ...local, rows: local.rows.filter(stays) });
+    });
+    deps.onChanged();
   }
 
   async function postNotice(input: PostNoticeInput): Promise<void> {
@@ -1237,6 +1301,7 @@ export function createNoticeStore(deps: {
       if (pruneLocal(local)) await saveLocal(local);
       const rows = local.rows
         .filter((row) => row.dismissedAtMs === null)
+        .filter(({ sharedApp }) => !sharedApp || sharedApp.account === account?.key)
         .map((row): NoticeRow => ({
           store: "local",
           noticeId: row.noticeId,
@@ -1254,6 +1319,7 @@ export function createNoticeStore(deps: {
             ? {}
             : { refusalCoordinates: row.refusalCoordinates }),
           target: row.target,
+          sharedApp: row.sharedApp,
           createdAtMs: row.createdAtMs,
           readAtMs: row.readAtMs,
           postedHere: true,
@@ -1481,16 +1547,21 @@ export function createNoticeStore(deps: {
 
   // Takes back a notice this computer posted, as a skipped schedule's notice
   // whose skip did not happen after all: an unsent post goes, and a sent
-  // one is dismissed.
-  async function withdraw(noticeId: string): Promise<void> {
+  // one is dismissed. With `mayReturn`, a notice kept on this computer goes
+  // without a trace unless the person dismissed it, so it can be posted again.
+  async function withdraw(noticeId: string, options?: { mayReturn: boolean }): Promise<void> {
     const session = await deps.session();
     const changed = await locked(async () => {
       let touched = false;
       const local = await loadLocal();
       const row = local.rows.find((candidate) => candidate.noticeId === noticeId);
       if (row && row.dismissedAtMs === null) {
-        row.dismissedAtMs = nowMs();
-        await saveLocal(local);
+        if (options?.mayReturn) {
+          await saveLocal({ ...local, rows: local.rows.filter((other) => other !== row) });
+        } else {
+          row.dismissedAtMs = nowMs();
+          await saveLocal(local);
+        }
         touched = true;
       }
       if (session?.isCurrent()) {
@@ -1629,6 +1700,8 @@ export function createNoticeStore(deps: {
   return {
     postNotice,
     setShareMoveFailure,
+    setAppWaits,
+    settleSharedApps,
     list,
     mark,
     sync,

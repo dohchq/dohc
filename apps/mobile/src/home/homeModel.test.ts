@@ -5,7 +5,14 @@ import { allSketchRows } from "../sketches/sketchList";
 import { isLifecycleManagedPath, buildTargetPath } from "../server/fileWrites";
 import { A, B, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
-import { appGroups, FILES_SHOWN, homeItems, homeRows, type HomeInput } from "./homeModel";
+import {
+  appGroups,
+  FILES_SHOWN,
+  homeItems,
+  homeRows,
+  withUnsent,
+  type HomeInput,
+} from "./homeModel";
 
 const file = (path: string): WorkspaceFile => ({
   path,
@@ -205,4 +212,17 @@ describe("Home's list", () => {
       ),
     ).toBe(false);
   });
+});
+
+it("lists a Collection the server no longer does while the phone holds an unsent change to it", () => {
+  const change = (datasetId: string, list: string) =>
+    ({ change: { request: { datasetId }, names: { list } } }) as unknown as Parameters<
+      typeof withUnsent
+    >[1][number];
+  const listed = [{ datasetId: "ds-1", name: "Guests" }];
+  expect(withUnsent(listed, [change("ds-1", "Guests, before")])).toBe(listed);
+  expect(withUnsent(listed, [change("ds-2", "Costs"), change("ds-2", "Costs")])).toEqual([
+    ...listed,
+    { datasetId: "ds-2", name: "Costs" },
+  ]);
 });

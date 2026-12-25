@@ -97,3 +97,14 @@
     padding: 14px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
   }
 }
+
+/* A submitted change the server hasn't confirmed, on its record, in its form or beside the page. */
+.named-kept { display: flex; flex-direction: column; gap: 4px; min-width: 200px; border: 1px solid var(--viewer-line); border-radius: 8px; padding: 8px 12px; background: var(--viewer-panel); color: var(--viewer-muted); font-size: 12px; text-wrap: pretty; }
+.named-kept p { margin: 0; overflow-wrap: anywhere; }
+.named-kept [role="alert"] { color: var(--viewer-danger); }
+.named-kept .named-kept-name { color: var(--viewer-ink); font-size: 13px; font-weight: 500; }
+.named-kept .named-kept-value { max-height: 96px; overflow-y: auto; color: var(--viewer-ink); font-size: 13px; white-space: pre-wrap; }
+.named-kept .unsent-actions { padding: 4px 0 0; }
+.named-collection > .named-kept { max-width: 520px; margin: 0 0 12px; }
+.named-cell-editor > .named-kept { flex-basis: 100%; }
+.list-question.link-page { display: contents; }

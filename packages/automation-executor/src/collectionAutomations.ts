@@ -6365,7 +6365,7 @@ export class CollectionAutomations {
    * Each automations file in each version, as the engine holds it, or only
    * the one in `folder`, read where it would be rather than found in each
    * version's list. A file that is not text, or text the engine did not give,
-   * is null. Null when the engine is not running.
+   * is null. Null when the engine is not running, or has no version yet.
    */
   private automationFiles(
     folder?: string,
@@ -6373,7 +6373,10 @@ export class CollectionAutomations {
     return this.withLiveEngine(async (engine) => {
       const { workspaceId } = engine;
       const files: Array<{ folder: string; collectionId: string | null; text: string | null }> = [];
-      for (const version of await engine.listVersions({ workspaceId, includeArchived: true })) {
+      const versions = await engine.listVersions({ workspaceId, includeArchived: true });
+      // A first import that has recorded nothing yet proves nothing about these files.
+      if (versions.length === 0) return null;
+      for (const version of versions) {
         const datasetId = async (path: string): Promise<string | null> => {
           const descriptor = await engine.readTextFile({
             workspaceId,

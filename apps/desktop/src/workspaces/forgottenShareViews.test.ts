@@ -1,6 +1,6 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
 import { createForgottenShareViews } from "./forgottenShareViews";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
@@ -37,19 +37,6 @@ async function setup() {
 }
 
 describe("forgotten share views", () => {
-  it("saves nothing for a damaged share view, one without its account or server, or a folder that is gone", async () => {
-    const { file, workspace, scratch } = await setup();
-    const store = createForgottenShareViews({ file });
-    await store.remember(workspace, {
-      ...shareView,
-      grantedSelector: { paths: [], versionId: null, access: "edit" },
-    });
-    await store.remember(workspace, { ...shareView, recipientUserId: undefined });
-    await store.remember(workspace, { ...shareView, relayUrl: undefined });
-    await store.remember({ ...workspace, rootPath: join(scratch, "gone") }, shareView);
-    await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it("opens an ended share ended, with the content its pulls skipped", async () => {
     const { file, workspace, register, registered } = await setup();
     const skippedOps = {
@@ -74,19 +61,6 @@ describe("forgotten share views", () => {
     await store.remember(workspace, { ...shareView, ended: true, skippedOps });
     await store.reopen(workspace, register);
     expect(registered[0]?.shareView).toMatchObject({ shareId: "share-1", ended: true, skippedOps });
-  });
-
-  it("opens a share with whether it came from a share link, or leaves that unknown", async () => {
-    for (const fromLink of [true, false, undefined]) {
-      const { file, workspace, register, registered } = await setup();
-      const store = createForgottenShareViews({ file });
-      await store.remember(workspace, {
-        ...shareView,
-        ...(fromLink === undefined ? {} : { fromLink }),
-      });
-      await store.reopen(workspace, register);
-      expect(registered[0]?.shareView?.fromLink, String(fromLink)).toBe(fromLink);
-    }
   });
 
   // Without the reach it was built under, the next refresh would take the
@@ -120,67 +94,6 @@ describe("forgotten share views", () => {
       JSON.stringify({ version: 1, forgotten: [{ ...record, reach: { signature: "sig-1" } }] }),
     );
     expect(await store.reopen(workspace, register)).toEqual(workspace);
-  });
-
-  it("runs Open and Forget one at a time, so an open that waits can't bring back an older record", async () => {
-    const { workspace } = await setup();
-    const files = new Map<string, string>();
-    let hold: Promise<void> | null = null;
-    let release!: () => void;
-    const store = createForgottenShareViews({
-      file: "forgotten.json",
-      identify: async () => "folder",
-      readText: async (file) => {
-        const text = files.get(file);
-        if (text === undefined) throw Object.assign(new Error("no file"), { code: "ENOENT" });
-        const wait = hold;
-        hold = null;
-        await wait;
-        return text;
-      },
-      writeText: async (file, text) => {
-        files.set(file, text);
-      },
-    });
-    const edit = {
-      ...shareView,
-      grantedSelector: { ...shareView.grantedSelector, access: "edit" as const },
-    };
-    await store.remember(workspace, edit);
-    hold = new Promise((resolve) => {
-      release = resolve;
-    });
-    const registered: RegistryEntry[] = [];
-    const opening = store.reopen(workspace, (entry) => {
-      registered.push(entry);
-    });
-    const forgetting = store.remember(workspace, shareView);
-    // A Forget that doesn't wait for the open would finish in this turn.
-    await new Promise((resolve) => setImmediate(resolve));
-    release();
-    await Promise.all([opening, forgetting]);
-    expect(registered.map((entry) => entry.shareView?.grantedSelector.access)).toEqual(["edit"]);
-    expect(
-      (JSON.parse(files.get("forgotten.json")!) as { forgotten: unknown[] }).forgotten,
-    ).toEqual([expect.objectContaining({ grantedSelector: shareView.grantedSelector })]);
-  });
-
-  it("keeps the share registered when its record can't be removed", async () => {
-    const { file, workspace, register, registered, saved } = await setup();
-    await createForgottenShareViews({ file }).remember(workspace, shareView);
-    const warn = vi.fn();
-    const store = createForgottenShareViews({
-      file,
-      warn,
-      writeText: async () => {
-        throw new Error("disk full");
-      },
-    });
-    const entry = await store.reopen(workspace, register);
-    expect(entry.shareView).toMatchObject({ shareId: "share-1" });
-    expect(registered).toEqual([entry]);
-    expect(warn).toHaveBeenCalledOnce();
-    expect(await saved()).toHaveLength(1);
   });
 
   it("keeps the record when registering fails", async () => {

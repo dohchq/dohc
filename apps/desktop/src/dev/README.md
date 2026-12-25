@@ -36,14 +36,29 @@ dohc-dev --help
 ```
 
 `my-app` holds an `app.publish.json`. Paths in it start at the workspace folder.
-dohc-dev takes that to be the folder that holds `my-app`. Use `--root` to choose one further up.
+dohc-dev looks for the dohc workspace around `my-app`. Without one, it uses the folder that holds `my-app`. Use `--root` to choose another.
 
 Add `--json` to get one JSON object per line: `ready` (with the link and the operations), `rebuilt`, `unchanged`, `failed`, `call`, `refused`, `crashed`, `warning` and `checked`.
 
+## Run it on real records
+
+Each run starts with empty Collections. In a private copy that `dohc copy create` made, it starts with the copy's records instead.
+dohc-dev reads them there and changes only its own temporary records, so you can run it as often as you like.
+Pass `--empty` to start without them.
+
+Changing a Collection's tables then needs SQL that fits the old records to the new tables, as it does in dohc. Put it in a file and pass it:
+
+```sh
+dohc-dev my-app --migration my-app/orders/dataset.json=my-app/orders/add-note.sql --call listOrders
+```
+
+Each time you save the tables or that file, the records start over from the copy, the SQL runs, and so does each `--call`.
+Keep the file. dohc needs it when you approve the change in your workspace.
+
 ## What to expect
 
-- Records are temporary. Each run starts with empty Collections and removes them when it stops. If it is killed instead, a `dohc-dev-` folder stays in your temp folder until you or your computer clears it. A change to a Collection's tables also starts them empty, then runs each `--call` again. Your files are only read.
-- The page can't reach the internet unless you pass `--allow-network`. The same operations run as in dohc.
+- Records are temporary. dohc-dev removes them when it stops, or on its next run if it was killed. A change to a Collection's tables starts them over, then runs each `--call` again. Your files are only read.
+- The page can't reach the internet unless you pass `--allow-network`. In a private copy with records, that also needs `--empty`. The same operations run as in dohc.
 - `--check` builds the app, loads its page and runs its operations. It does not run the page's own code.
 - An app that names its Collection's `revision` in `app.publish.json` is held to it. Remove `revision` and `revisionSha256` there to change the Collection's files.
 - Apps with Document Collections or calls to outside services need dohc, and dohc-dev refuses them. Sign-in, messages to your agent and the work summary are off.

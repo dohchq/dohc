@@ -156,10 +156,9 @@ it("pages without repeats and refuses another owner or workspace", () => {
 });
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), "app-collections-")),
-    path = join(directory, "relay.sqlite");
+  const directory = mkdtempSync(join(tmpdir(), "app-collections-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
-  let storage = openSyncRelayStorage(path);
+  const storage = openSyncRelayStorage(join(directory, "relay.sqlite"));
   cleanups.push(() => storage.close());
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
@@ -242,13 +241,14 @@ function fixture() {
     limits,
     nowMs: 10,
   });
-  const owner = {
+  storage.approveAppCollection({
     workspaceId: "w",
     publicationId: publication.publicationId,
     ownerUserId: "owner",
     limits,
-  };
-  storage.approveAppCollection({ ...owner, expectedAuthorityRevision: 1, capability });
+    expectedAuthorityRevision: 1,
+    capability,
+  });
   storage.mintLinkSession({
     session: {
       sessionId: "session",
@@ -271,23 +271,11 @@ function fixture() {
     fields: { destination: "Tokyo", name: "Sam" },
   };
   return {
-    directory,
-    path,
-    owner,
-    input,
     write,
-    get storage() {
-      return storage;
-    },
-    get raw() {
-      return (storage as StorageContext).db;
-    },
-    restart() {
-      storage.close();
-      storage = openSyncRelayStorage(path);
-    },
-    accept(patch: Partial<AcceptAppCollectionInput> = {}, maxCreatesPerGrant = 100) {
-      return storage.acceptAppCollection({ ...input, ...patch }, { maxCreatesPerGrant });
+    storage,
+    raw: (storage as StorageContext).db,
+    accept(patch: Partial<AcceptAppCollectionInput> = {}) {
+      return storage.acceptAppCollection({ ...input, ...patch }, { maxCreatesPerGrant: 100 });
     },
   };
 }

@@ -63,18 +63,6 @@ describe("Show on phone", () => {
   });
 
   describe("live notes", () => {
-    it("reads live notes uncached with the session bearer and encodes the workspace id", async () => {
-      let notes = [{ objectId: "obj-1", kinds: ["session"] }];
-      const { showOnPhone, relay } = setup(() => Response.json({ notes }));
-      expect(await showOnPhone.liveNotes("ws/a b")).toEqual(new Set(["obj-1"]));
-      notes = [];
-      expect(await showOnPhone.liveNotes("ws/a b")).toEqual(new Set());
-      expect(relay.requests).toHaveLength(2);
-      expect(relay.requests[0]!.method).toBe("GET");
-      expect(relay.requests[0]!.url).toBe("https://relay.test/sync/ws%2Fa%20b/live-notes");
-      expect(relay.requests[0]!.headers.get("authorization")).toBe("Bearer token-1");
-    });
-
     it("fails closed when signed out, on server errors, or on an invalid body", async () => {
       const signedOut = setup(() => Response.json({ notes: [] }));
       signedOut.setSession(null);

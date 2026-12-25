@@ -68,6 +68,8 @@ export interface PushWorkspaceToRelayResult {
   originsPushed: string[];
   // Every decline that stands when the push ends, not only the ones it found.
   sharingDeclined: SharingDeclined[];
+  // One file is still on its way, so this push says nothing else. The next goes on.
+  fileSending?: true;
 }
 
 export interface CommitRelayCursorResult {
@@ -295,6 +297,15 @@ export class ShareUnavailableError extends Error {
   constructor(message = "This share was ended, or the code does not match your account.") {
     super(message);
     this.name = "ShareUnavailableError";
+  }
+}
+
+// A refresh ended while a file too large for one is on its way. The download
+// goes on, and a refresh within ten minutes takes it from there.
+export class SharedFileArrivingError extends Error {
+  constructor() {
+    super("A large shared file is still downloading. It appears here once it has arrived.");
+    this.name = "SharedFileArrivingError";
   }
 }
 

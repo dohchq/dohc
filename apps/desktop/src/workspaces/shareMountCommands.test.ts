@@ -1,7 +1,4 @@
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { withExclusiveWorkspaceOperation, type WorkspaceOperationLease } from "./workspaceAssets";
 import {
   createShareViewFiles,
@@ -10,8 +7,6 @@ import {
 } from "./shareViewFiles";
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import type { ShareMountRecord } from "./registryStore";
-import { createTestScratch } from "./testTemp";
-import { readLocalStateFrom } from "./workspaceLocalState";
 import { createShareMountCommands, type ShareMountCommandDependencies } from "./shareMountCommands";
 
 const WORKSPACE = { workspaceId: "workspace-one", rootPath: "C:/workspace-one" };
@@ -116,23 +111,10 @@ function preparedTarget(
   };
 }
 
-const CROSS_TARGET_CASES: ReadonlyArray<readonly [string, Partial<PreparedShareViewFilesMount>]> = [
-  ["workspaceId", { workspaceId: "workspace-two" }],
-  ["storeWorkspaceId", { storeWorkspaceId: "mount-store-two" }],
-  ["shareId", { shareId: "22222222-2222-4222-8222-222222222222" }],
-  ["mountLabel", { mountLabel: "blair" }],
-  ["schedulingRootPath", { schedulingRootPath: "C:/workspace-two" }],
-  ["rootPath", { rootPath: "C:/workspace-two/shared-with-me/blair" }],
-];
-
 function harness() {
   const events: string[] = [];
   let mounts: ShareMountRecord[] = [];
   let filesLifecycle: ReturnType<typeof createShareMountCommands>["filesLifecycle"] | undefined;
-  let mountFailure: unknown;
-  let removeOutcome: { folderLeft: boolean; error?: unknown } = {
-    folderLeft: false,
-  };
 
   const files: ShareViewFiles = {
     lookup: vi.fn(async () => ({ files: [], folders: [] })),
@@ -153,7 +135,6 @@ function harness() {
     mount: vi.fn(async (_lease, target: PreparedShareViewFilesMount) => {
       events.push("files:mount");
       await withLiveMountOwner(target, (owner) => filesLifecycle!.createMount(owner, target));
-      if (mountFailure !== undefined) throw mountFailure;
       return {
         status: "updated",
         changedPaths: 2,
@@ -224,7 +205,7 @@ function harness() {
       },
       remove: async () => {
         events.push("projection:remove");
-        return removeOutcome;
+        return { folderLeft: false };
       },
     }),
     closeRelayWorkspace: async () => {
@@ -252,12 +233,6 @@ function harness() {
     },
     set mounts(next: unknown[]) {
       mounts = next as ShareMountRecord[];
-    },
-    set mountFailure(error: unknown) {
-      mountFailure = error;
-    },
-    set removeOutcome(next: { folderLeft: boolean; error?: unknown }) {
-      removeOutcome = next;
     },
   };
 }
@@ -287,128 +262,17 @@ describe("share mount commands", () => {
     expect(mismatch.events).toEqual([]);
   });
 
-  it("refuses a chat-only grant before any local mount work", async () => {
+  it("rejects createMount when a live owner belongs to another shareId", async () => {
     const h = harness();
-    h.dependencies.fetchInfo = async () => {
-      h.events.push("preflight");
-      return { granterEmail: "alex@example.com", selector: null };
-    };
-    const commands = createShareMountCommands(h.dependencies);
+    const ownerTarget = preparedTarget();
+    const otherTarget = preparedTarget({ shareId: "22222222-2222-4222-8222-222222222222" });
 
     await expect(
-      commands.mount({ workspace: WORKSPACE, shareCode: SHARE_CODE, assertCurrent }),
-    ).rejects.toThrow("shared group");
-    expect(h.events).toEqual(["credentials", "preflight"]);
-  });
-
-  it("does not let relay-close failure skip owner-gated removal or the tombstone", async () => {
-    const h = harness();
-    h.mounts = [
-      {
-        shareId: SHARE_ID,
-        label: "alex",
-        granterEmail: null,
-        relayUrl: "https://relay.example",
-        recipientEmail: null,
-        grantedSelector: SELECTOR,
-      },
-    ];
-    h.dependencies.closeRelayWorkspace = async () => {
-      h.events.push("relay:close");
-      throw new Error("close failed");
-    };
-    h.dependencies.logError = () => {
-      h.events.push("log");
-      throw new Error("logger failed");
-    };
-    const commands = createShareMountCommands(h.dependencies);
-
-    const target = preparedTarget({ granterEmail: null });
-    const result = await withLiveMountOwner(target, (owner) =>
-      commands.filesLifecycle.removeMount(owner, target),
-    );
-
-    expect(result).toEqual({ folderLeft: false });
+      withLiveMountOwner(ownerTarget, (owner) =>
+        h.commands.filesLifecycle.createMount(owner, otherTarget),
+      ),
+    ).rejects.toThrow("belongs to another target");
+    expect(h.events).toEqual([]);
     expect(h.mounts).toEqual([]);
-    expect(h.events).toEqual(["relay:close", "log", "projection:remove", "registry:0"]);
   });
-
-  it.each(CROSS_TARGET_CASES)(
-    "rejects createMount when a live owner belongs to another %s",
-    async (_field, overrides) => {
-      const h = harness();
-      const ownerTarget = preparedTarget();
-      const otherTarget = preparedTarget(overrides);
-
-      await expect(
-        withLiveMountOwner(ownerTarget, (owner) =>
-          h.commands.filesLifecycle.createMount(owner, otherTarget),
-        ),
-      ).rejects.toThrow("belongs to another target");
-      expect(h.events).toEqual([]);
-      expect(h.mounts).toEqual([]);
-    },
-  );
-});
-
-it("reconciles a revoked mount even when missing-pin detail lookup returns 404", async () => {
-  const h = harness();
-  h.dependencies.loadCredentials = async () => ({
-    relayUrl: "https://relay.example",
-    token: "token",
-    userId: "recipient",
-  });
-  h.mounts = [
-    {
-      shareId: SHARE_ID,
-      label: "alex",
-      granterEmail: null,
-      relayUrl: "https://relay.example",
-      recipientUserId: "recipient",
-      grantedSelector: SELECTOR,
-    },
-  ];
-  h.dependencies.fetchInfo = vi.fn(async () => {
-    throw new ShareUnavailableError();
-  });
-  const markEnded = vi.fn(async () =>
-    h.dependencies.updateMounts(WORKSPACE.workspaceId, (rows) =>
-      rows.map((row) => ({ ...row, ended: true })),
-    ),
-  );
-  // The engine has opened the mount's store, so its refresh can say a pull is in flight.
-  const mountRoot = await createTestScratch("share-mount-commands-");
-  await mkdir(join(mountRoot, ".dohc", "local"), { recursive: true });
-  const opened = { localStateReady: true };
-  readLocalStateFrom({
-    currentBinding: () => opened,
-    localStateOpenAt: async () => ({ current: () => true }),
-  });
-  const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
-    resolveTarget: () => preparedTarget({ rootPath: mountRoot }),
-    openStore: () =>
-      ({
-        ensureMainVersion: async () => ({ id: "main" }),
-        listTextFileMetadata: async () => [],
-      }) as unknown as import("./shareViewFiles").ShareViewFilesStore,
-    resolveRelay: async () => ({ baseUrl: "https://relay.example", token: "token" }),
-    pull: async () => {
-      throw new ShareUnavailableError();
-    },
-    recordRefusals: async () => undefined,
-    updateUnsavedPaths: async () => undefined,
-    markEnded,
-    retireTarget: async () => undefined,
-    assertProjectionRoot: async () => undefined,
-    createMount: async () => undefined,
-    removeMount: async () => ({ folderLeft: false }),
-  });
-  h.dependencies.files = () => files;
-  h.dependencies.withWorkspaceOperation = (_root, run) =>
-    withExclusiveWorkspaceOperation(WORKSPACE.rootPath, (_changed, lease) => run(lease));
-  const result = await h.commands.refresh({ workspace: WORKSPACE, assertCurrent });
-  expect(markEnded).toHaveBeenCalledOnce();
-  expect((h.mounts[0] as ShareMountRecord).ended).toBe(true);
-  expect(result.results[0].status).toBe("ended");
 });

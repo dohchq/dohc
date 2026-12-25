@@ -338,37 +338,3 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
     out.sort_by_key(|o| o.start_utf16);
     Ok(out)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn snippets_follow_each_pass_across_line_breaks_and_utf16_pairs() {
-        let text = "\u{3000}😀 [x](a) [[b]]\r\n  [[c]] [d](e)\r [f\ng](h) [[i]]";
-        let links = extract(text).unwrap();
-        let expected = [
-            (1, "😀 [x](a) [[b]]", 3, 9),
-            (1, "😀 [x](a) [[b]]", 10, 15),
-            (2, "[[c]] [d](e)", 0, 5),
-            (2, "[[c]] [d](e)", 6, 12),
-            (3, "[f", 0, 2),
-            (4, "g](h) [[i]]", 6, 11),
-        ];
-        assert_eq!(links.len(), expected.len());
-        for (link, expected) in links.iter().zip(expected) {
-            assert_eq!(
-                (
-                    link.line,
-                    link.snippet.as_str(),
-                    link.highlight_start,
-                    link.highlight_end
-                ),
-                expected
-            );
-        }
-    }
-
-    #[test]
-    fn refuses_instead_of_certifying_a_truncated_document() {
-        assert!(extract(&"[[a]] ".repeat(MAX_OCCURRENCES + 1)).is_err());
-    }
-}

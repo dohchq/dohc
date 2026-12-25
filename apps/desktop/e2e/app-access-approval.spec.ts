@@ -62,6 +62,13 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await expect(dialog).toBeHidden();
     };
     /** The widget reopens an approved app, which closes any menu, so each step waits for the version it approved. */
+    /** What dohc keeps about apps that wait, which a restart reads again. */
+    const appNotices = () =>
+      page.evaluate(async () =>
+        (await window.dohcDesktop!.listNotices({})).notices
+          .filter((notice) => notice.kind === "app-waits")
+          .map((notice) => notice.body),
+      );
     const waitForVersion = (title: string) =>
       expect
         .poll(
@@ -81,6 +88,19 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
           { timeout: 30_000 },
         )
         .toContain(title);
+    const waits = page.getByTestId("workspace-shell-notice").filter({ hasText: "waits for you" });
+    /** The whole window, for the notice in both themes. */
+    const shots = async (name: string) => {
+      for (const theme of ["dark", "light"]) {
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await page.screenshot({
+          path: info.outputPath(`${name}-${theme}.png`),
+          animations: "disabled",
+        });
+      }
+    };
     const shot = (name: string) => dialog.screenshot({ path: info.outputPath(`${name}.png`) });
 
     await test.step("The person approves the app", async () => {
@@ -99,7 +119,19 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       );
       expect(refusal).toContain("deleteExpense");
       expect(refusal).toContain("waiting for a person to approve it in dohc");
-      await openAccess();
+      // The person hears it too, once, and it opens the card.
+      await expect(waits).toContainText(`${APP} waits for you`);
+      await expect(waits).toContainText('It asks to run "deleteExpense" in Expenses.');
+      await shots("0-notice");
+      await waits.getByRole("button", { name: "Dismiss workspace notice" }).click();
+      await approveAsAgent().catch(() => undefined);
+      await page.getByTestId("notice-center-toggle").click();
+      const center = page.getByTestId("notice-center");
+      await expect(center.getByText("waits for you")).toHaveCount(1);
+      await expect(waits).toHaveCount(0);
+      await shots("0-notices");
+      await center.getByRole("button", { name: "App access" }).click();
+      await expect(dialog).toBeVisible();
       await expect(pending).toContainText("Delete expense", { timeout: 30_000 });
       await expect(active).not.toContainText("Delete expense");
       await expect(dialog.getByTestId("app-access-approver")).toContainText("You approved this");
@@ -116,6 +148,7 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await openAccess();
       await expect(active).not.toContainText("Delete expense");
       await expect(pending).toHaveCount(0);
+      expect(await appNotices()).toEqual([]);
       await expect(dialog.getByTestId("app-access-approver")).toContainText("You approved this");
       await shot("2-within");
       await closeAccess();
@@ -131,10 +164,15 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await closeAccess();
       await writeFile(file("index.tsx"), source.replace("Control Tower 2", "Control Tower 3"));
       await saveManifest(["listExpenses", "deleteExpense"]);
-      await openAccess();
+      await approveAsAgent().catch(() => undefined);
+      await expect(waits).toBeVisible();
+      await waits.getByRole("button", { name: "App access" }).click();
       await dialog.getByTestId("app-publication-approve").click();
       await expect(dialog).toBeHidden({ timeout: 30_000 });
       await waitForVersion("Control Tower 3");
+      // Approving clears it.
+      await expect(waits).toHaveCount(0);
+      expect(await appNotices()).toEqual([]);
       await openAccess();
       await expect(active).toContainText("Delete expense", { timeout: 30_000 });
       await shot("4-person-widened");

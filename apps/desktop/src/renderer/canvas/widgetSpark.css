@@ -1,0 +1,23 @@
+/* A save in one widget changed another. Both parts lie behind the widgets, and
+   only their opacity and place change. */
+.cv-spark,
+.cv-spark-edge {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.cv-spark {
+  border-radius: calc(2px * var(--cv-spark-scale));
+  background: linear-gradient(to right, transparent, var(--cv-accent));
+  filter: drop-shadow(0 0 calc(5px * var(--cv-spark-scale)) var(--cv-accent));
+}
+
+.cv-spark-edge {
+  border-radius: 19px;
+  opacity: 0;
+  box-shadow:
+    0 0 0 calc(2px * var(--cv-spark-scale)) var(--cv-accent),
+    0 0 calc(14px * var(--cv-spark-scale)) calc(2px * var(--cv-spark-scale))
+      color-mix(in srgb, var(--cv-accent) 45%, transparent);
+}

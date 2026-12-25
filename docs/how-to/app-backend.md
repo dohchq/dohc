@@ -145,6 +145,17 @@ History shows saved record operations and field or rule revisions to the owner.
 For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
 Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
 
+To act when records change, let a script or an agent wait for them instead of reading them again and again:
+
+```sh
+dohc dataset watch '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
+```
+
+It prints one line of JSON for each batch of changes until you stop it. Each change names its operation, and who made it and which tables it changed when History knows. A Collection on the workspace's server does not say which tables.
+Add `--once` to end at the first changes. Pass the last `afterRevision` it printed to continue from there without missing a change.
+An agent connected through MCP waits with `dohc_dataset` and the action `watch`, up to 25 seconds a call.
+For work that should run whether or not an agent is waiting, use an [automation](../../skills/dohc/references/automations.md).
+
 Manage explicit data grants through **Access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
 On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
@@ -256,6 +267,9 @@ globalThis.operations = {
 ```
 
 Declare those tables and operations in the dataset descriptor and schema.
+Write code only for actions and for reads, creates, edits, and deletes that need their own rules. When the descriptor declares one that the source leaves out, dohc adds its generated code as you prepare the source, and the source you approve includes it. Its table needs the column `"_record_version" INTEGER NOT NULL DEFAULT 1`.
+An operation you write always runs instead of dohc's. Name each one in the object you set `globalThis.operations` to, as above. When a spread or a loop hides names, dohc takes every operation your code mentions for yours and adds nothing for it. Calling one you left out then fails.
+An action that changes a row a generated edit or delete can change too adds 1 to `_record_version`. An edit based on the older row is then refused instead of overwriting the change.
 `ctx.db.query` returns rows; `ctx.db.execute` returns `{ changes }`.
 Operations read and write only their own Collection's tables. They cannot attach databases, run `PRAGMA`, change the schema, or call `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
 Name rows by the table's primary key, not `rowid`, unless that key is an `INTEGER PRIMARY KEY` that aliases `rowid`. Read affected rows from `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.

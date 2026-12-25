@@ -4,12 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { MentionComposer, type AddMessageFiles } from "./MentionComposer";
+import { recordShakes } from "../shakes.testSupport";
 
 function Harness(props: {
   onAddFiles?: AddMessageFiles;
   composerId?: string;
   initial?: string;
-  composerKey?: string;
   onSend?: () => void;
 }) {
   const [value, setValue] = useState(props.initial ?? "");
@@ -17,7 +17,6 @@ function Harness(props: {
     <>
       <output data-testid="draft">{value}</output>
       <MentionComposer
-        key={props.composerKey}
         testIdPrefix="chats"
         composerId={props.composerId ?? "chats-composer"}
         value={value}
@@ -37,11 +36,11 @@ const draft = () => screen.getByTestId("draft").textContent;
 const added = () =>
   screen.queryAllByTestId("chats-added-file").map((tile) => tile.getAttribute("data-path"));
 
-function transfer(files: File[], text = ""): DataTransfer {
+function transfer(files: File[]): DataTransfer {
   return {
     files,
     types: ["Files"],
-    getData: (type: string) => (type === "text/plain" ? text : ""),
+    getData: () => "",
     dropEffect: "none",
   } as unknown as DataTransfer;
 }
@@ -75,7 +74,7 @@ describe("MentionComposer files", () => {
 
     fireEvent.paste(composer, { clipboardData: transfer([picture]) });
 
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture]);
+    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture], expect.any(Function));
     expect(screen.getByTestId("chats-adding-files")).toBeTruthy();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
@@ -90,28 +89,6 @@ describe("MentionComposer files", () => {
     expect(draft()).toBe("look at this\n@[team/image-1.png] @[team/My notes.pdf]");
     expect(screen.queryByTestId("chats-adding-files")).toBeNull();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(false);
-  });
-
-  it("links nothing from a retry that ends after the message was sent", async () => {
-    const onSend = vi.fn();
-    let retryLink: Parameters<AddMessageFiles>[0] | null = null;
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
-      retryLink = link;
-    });
-    render(<Harness onAddFiles={onAddFiles} onSend={onSend} />);
-    const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
-    await userEvent.type(composer, "hi");
-    await act(async () => {
-      fireEvent.paste(composer, { clipboardData: transfer([picture]) });
-    });
-
-    fireEvent.keyDown(composer, { key: "Enter" });
-    expect(onSend).toHaveBeenCalledTimes(1);
-    act(() => {
-      retryLink!(["team/late.png"]);
-    });
-
-    expect(composer.value).toBe("hi");
   });
 
   it("links nothing into another chat's box", async () => {
@@ -137,11 +114,13 @@ describe("MentionComposer files", () => {
 
   it("links at most 20 files in a message and says how many it left out", async () => {
     let unlinked = -1;
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
+    const onAddFiles = vi.fn<AddMessageFiles>(async (link, _files, onRefused) => {
       unlinked = link(["c.png", "d.png", "e.png"]);
+      onRefused?.();
     });
     const initial = Array.from({ length: 18 }, (_, index) => `@[f${index}.md]`).join(" ");
     render(<Harness onAddFiles={onAddFiles} initial={`${initial} `} />);
+    const shaken = recordShakes();
     await act(async () => {
       fireEvent.paste(screen.getByTestId("chats-composer"), {
         clipboardData: transfer([picture]),
@@ -151,5 +130,6 @@ describe("MentionComposer files", () => {
     expect(added()).toEqual(["c.png", "d.png"]);
     expect(draft()).not.toContain("e.png");
     expect(unlinked).toBe(1);
+    expect(shaken).toEqual([screen.getByTestId("chats-composer").closest("form")]);
   });
 });

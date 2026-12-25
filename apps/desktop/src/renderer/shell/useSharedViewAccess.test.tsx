@@ -97,6 +97,15 @@ it("pauses a 401 until credentials change, including focus, online and explicit 
   expect(pull).toHaveBeenCalledTimes(2);
 });
 
+it("asks again every 30 seconds while a large file is arriving, and reports no failure", async () => {
+  pull.mockRejectedValue(Object.assign(new Error("arriving"), { errorKind: "file-arriving" }));
+  setup();
+  await flush();
+  await act(() => vi.advanceTimersByTimeAsync(300_000));
+  expect(pull.mock.calls.length).toBeGreaterThanOrEqual(10);
+  expect(persistent).not.toHaveBeenCalled();
+});
+
 it("returns unverified to a write caller when credentials change during access verification", async () => {
   const hook = setup();
   await flush();

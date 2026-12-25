@@ -1578,14 +1578,15 @@ fn capture_manifest_seed_in(
     // A pulled marker has no job, so one the desktop had yet to place counts
     // as placed and is retired too; the relay keeps its folder ruled while it
     // has files. SQL LIKE folds ASCII only, so is_access_marker picks the
-    // markers.
+    // markers. CROSS JOIN reads snapshots first, so a head's origin is known
+    // before its jobs are read; led by path_aliases, every file's jobs are.
     let mut markers = conn
         .prepare(
-            "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \
-             JOIN snapshots s ON s.workspace_id = a.workspace_id \
-               AND s.version_id = a.version_id AND s.object_id = a.object_id \
+            "SELECT a.path, s.blob_sha256, tb.byte_length FROM snapshots s \
+             CROSS JOIN path_aliases a ON a.workspace_id = s.workspace_id \
+               AND a.version_id = s.version_id AND a.object_id = s.object_id \
              JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 \
                AND COALESCE(s.content_kind, 'text') = 'text' \
                AND s.metadata_origin NOT IN ('capture', 'ydoc') \
                AND NOT EXISTS ( \
@@ -1677,6 +1678,7 @@ fn last_look_candidates_in(
     let families = HEAD_WRITE_JOBS
         .map(|prefix| format!("j.job_id GLOB '{prefix}*'"))
         .join(" OR ");
+    // CROSS JOIN reads snapshots first, as for the folder markers above.
     let mut stmt = conn
         .prepare(&format!(
             "SELECT a.path, COALESCE(s.content_kind, 'text'), \
@@ -1691,14 +1693,14 @@ fn last_look_candidates_in(
                           AND k.status <> 'cancelled' \
                           AND k.target_generation > j.target_generation \
                           AND k.job_id NOT LIKE 'version-switch-%') \
-             FROM path_aliases a \
-             JOIN snapshots s USING (workspace_id, version_id, object_id) \
+             FROM snapshots s \
+             CROSS JOIN path_aliases a USING (workspace_id, version_id, object_id) \
              JOIN moments m ON m.workspace_id = a.workspace_id \
                AND m.moment_id = s.latest_moment_id AND m.object_id = a.object_id \
              JOIN materialization_jobs j ON j.rowid = {newest} \
              LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
              LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND {only_seen} \
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND {only_seen} \
                AND j.status = 'complete' AND j.operation = 'write' \
                AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
                    WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END",

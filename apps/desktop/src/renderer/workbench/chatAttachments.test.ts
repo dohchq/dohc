@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { addChatFiles, chatFilesProblems } from "./chatAttachments";
+import { addChatFiles, chatFilesProblems, createChatFileAdder } from "./chatAttachments";
 
 function fakeBridge(paths: Map<File, string>) {
   return {
@@ -35,6 +35,31 @@ describe("addChatFiles", () => {
     await expect(addChatFiles(api, "ws", "team", [first])).rejects.toThrow("disk full");
   });
 
+  it("tells of a no, first time or when tried again, and not of a save that got no answer", async () => {
+    const picture = new File([bytes(4)], "a.png", { type: "image/png" });
+    const api = fakeBridge(new Map());
+    const report = vi.fn();
+    const refused = vi.fn();
+    const add = createChatFileAdder({ api: () => api, workspaceId: "ws", folder: "team", report });
+    const link = () => 0;
+    api.writeWorkspaceAsset
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error("The request timed out."));
+    await add(link, [picture, picture], refused);
+    expect(report).toHaveBeenCalledOnce();
+    api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("The request timed out."));
+    await add(link, [picture], refused);
+    expect(refused).not.toHaveBeenCalled();
+    api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("You cannot add files."));
+    report.mock.lastCall![2]();
+    await vi.waitFor(() => expect(refused).toHaveBeenCalledOnce());
+    // A video beside it was refused all the same.
+    api.writeWorkspaceAsset.mockRejectedValueOnce(new Error("The request timed out."));
+    const clip = new File([bytes(4)], "clip.mp4", { type: "video/mp4" });
+    await add(link, [clip, picture], refused);
+    expect(refused).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses a pasted video and an oversize pasted picture, and says how to bring each in", async () => {
     const clip = new File([bytes(4)], "clip.mp4", { type: "video/mp4" });
     const huge = new File([bytes(1)], "huge.png", { type: "image/png" });
@@ -52,6 +77,7 @@ describe("addChatFiles", () => {
         { name: "clip.mp4", reason: "not-on-disk" },
         { name: "huge.png", reason: "picture-too-large" },
       ],
+      unanswered: 0,
     });
     expect(chatFilesProblems({ ...added, refused: [added.refused[0]!] }, 0, "team")).toEqual([
       "dohc can only save a pasted picture, not clip.mp4. Drag the file in from a folder or select it from your computer.",

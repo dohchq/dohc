@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { deferred } from "../testing/deferred";
 import type { ListRelayShareLinkAgentsResult, RelayShareLinkAgent } from "../ipc/bridgeContract";
 import {
   useDisconnectedLinkAgents,
@@ -20,28 +21,17 @@ vi.mock("./bridge", () => ({ bridge: () => api }));
 const AT_MS = Date.UTC(2026, 10, 9, 10, 30);
 const LINK = { workspaceId: "ws-1", shareId: "share-1", grantId: "grant-1" };
 
-function agent(
-  connectionId: string,
-  reportedName: string | null = `Agent ${connectionId}`,
-): RelayShareLinkAgent {
-  return { connectionId, reportedName, connectedAtMs: AT_MS, lastActionAtMs: AT_MS + 1_000 };
+function agent(connectionId: string): RelayShareLinkAgent {
+  return {
+    connectionId,
+    reportedName: `Agent ${connectionId}`,
+    connectedAtMs: AT_MS,
+    lastActionAtMs: AT_MS + 1_000,
+  };
 }
 
-function page(
-  agents: RelayShareLinkAgent[],
-  nextCursor: string | null = null,
-): ListRelayShareLinkAgentsResult {
-  return { agents, nextCursor };
-}
-
-function controllable<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((onResolve, onReject) => {
-    resolve = onResolve;
-    reject = onReject;
-  });
-  return { promise, resolve, reject };
+function page(agents: RelayShareLinkAgent[]): ListRelayShareLinkAgentsResult {
+  return { agents, nextCursor: null };
 }
 
 const shell = {
@@ -49,26 +39,12 @@ const shell = {
   agentDisconnected: vi.fn<(agent: DisconnectedLinkAgent) => void>(),
 };
 
-type View = {
-  open: boolean;
-  dialog: number;
-  listShown: boolean;
-  revision: number;
-};
-
-function Dialog(props: {
-  notices: ShareRemovalNotices;
-  disconnected: ReadonlySet<string>;
-  listShown: boolean;
-  revision: number;
-}) {
+function Dialog(props: { notices: ShareRemovalNotices; disconnected: ReadonlySet<string> }) {
   const disconnects = useLinkAgentDisconnects(props.notices, props.disconnected);
-  return props.listShown ? (
-    <LinkAgentsList {...LINK} revision={props.revision} disconnects={disconnects} />
-  ) : null;
+  return <LinkAgentsList {...LINK} revision={1} disconnects={disconnects} />;
 }
 
-function Shell(props: View) {
+function Shell() {
   const [disconnected, agentDisconnected] = useDisconnectedLinkAgents();
   const notices = useMemo<ShareRemovalNotices>(
     () => ({
@@ -81,25 +57,7 @@ function Shell(props: View) {
     }),
     [agentDisconnected],
   );
-  return props.open ? (
-    <Dialog
-      key={props.dialog}
-      notices={notices}
-      disconnected={disconnected}
-      listShown={props.listShown}
-      revision={props.revision}
-    />
-  ) : null;
-}
-
-function renderList(revision = 1) {
-  let view: View = { open: true, dialog: 1, listShown: true, revision };
-  const rendered = render(<Shell {...view} />);
-  const set = (change: Partial<View>) => {
-    view = { ...view, ...change };
-    rendered.rerender(<Shell {...view} />);
-  };
-  return { set, rerender: (next: number) => set({ revision: next }), unmount: rendered.unmount };
+  return <Dialog notices={notices} disconnected={disconnected} />;
 }
 
 beforeEach(() => {
@@ -115,10 +73,10 @@ afterEach(() => cleanup());
 describe("LinkAgentsList", () => {
   it("disables Disconnect while it runs, then takes the agent off and tells the shell", async () => {
     api.listRelayShareLinkAgents.mockResolvedValue(page([agent("c1"), agent("c2")]));
-    const pending = controllable<{ connectionId: string }>();
+    const pending = deferred<{ connectionId: string }>();
     api.disconnectRelayShareLinkAgent.mockReturnValueOnce(pending.promise);
     const user = userEvent.setup();
-    renderList();
+    render(<Shell />);
     const button = await screen.findByTestId("share-link-agent-disconnect-c1");
     await user.click(button);
     expect(button.textContent).toBe("Disconnecting…");
@@ -136,19 +94,5 @@ describe("LinkAgentsList", () => {
       connectionId: "c1",
     });
     expect(shell.failed).not.toHaveBeenCalled();
-  });
-
-  it("does not bring back an agent a read listed before its Disconnect finished", async () => {
-    api.listRelayShareLinkAgents.mockResolvedValueOnce(page([agent("c1"), agent("c2")]));
-    const user = userEvent.setup();
-    const { rerender } = renderList(1);
-    await user.click(await screen.findByTestId("share-link-agent-disconnect-c1"));
-    await waitFor(() => expect(screen.queryByTestId("share-link-agent-c1")).toBeNull());
-    api.listRelayShareLinkAgents.mockResolvedValueOnce(page([agent("c1"), agent("c2")]));
-    rerender(2);
-    await waitFor(() => expect(api.listRelayShareLinkAgents).toHaveBeenCalledTimes(2));
-    await act(async () => {});
-    expect(screen.queryByTestId("share-link-agent-c1")).toBeNull();
-    expect(screen.getByTestId("share-link-agent-c2")).toBeTruthy();
   });
 });

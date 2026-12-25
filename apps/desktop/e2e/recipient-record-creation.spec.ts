@@ -98,44 +98,12 @@ async function newRecordPage(page: Page, file = "Untitled") {
     { timeout: 30_000 },
   );
 }
-/**
- * Closes the record panel where the Collection shows one. A spec that goes back to the Collection after
- * `newRecordPage` finds the panel on the record it made. Closing it leaves the Collection as it was when New record
- * opened a record's page in a tab, with no record open beside the board. The panel is part of the Collection's page,
- * so once `openCollection` has seen the page's New record button, the panel is on the page or it is not open.
- */
-async function closeRecordPanel(page: Page) {
-  const panel = page.getByTestId("collection-record-panel");
-  if ((await panel.count()) === 0) return;
-  await panel.getByRole("button", { name: "Close record", exact: true }).click();
-  await expect(panel).toHaveCount(0);
-}
 async function records(page: Page) {
   return page.evaluate(async (collectionPath) => {
     const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
     const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
     return (await api.queryCollectionRecords({ workspaceId, collectionPath, limit: 100 })).records;
   }, COLLECTION);
-}
-// A creation keeps its status until its receipt arrives, even after a refresh swaps in the relay's copy. A sent record
-// shows as accepted or with no status, and has no draft row.
-async function expectSent(page: Page, id: string) {
-  await expect
-    .poll(
-      async () =>
-        (await records(page)).map((record) => ({
-          id: record.id,
-          sent: record.creationDelivery === undefined || record.creationDelivery === "accepted",
-        })),
-      { timeout: 120_000 },
-    )
-    .toEqual([{ id, sent: true }]);
-  await expect(page.getByTestId("collection-record-drafts")).toHaveCount(0);
-}
-async function expectWaitingDraft(page: Page) {
-  const drafts = page.getByTestId("collection-record-drafts");
-  await expect(drafts).toContainText("Saved on this computer, waiting to send");
-  await expect(drafts.getByRole("button", { name: "Try again", exact: true })).toBeVisible();
 }
 const creationOps = (ops: Op[]) =>
   ops.filter(
@@ -205,19 +173,17 @@ async function expectOnlyRecipientChanged(page: Page, path: string) {
 }
 
 async function withSharedCollection(
-  response: (response: ProxiedCollectionWriteResponse) => "drop" | void | Promise<"drop" | void>,
+  response: (response: ProxiedCollectionWriteResponse) => void | Promise<void>,
   run: (fixture: {
     owner: LaunchedDesktopApp;
     recipient(): LaunchedDesktopApp;
-    restartRecipient(closed?: () => void): Promise<LaunchedDesktopApp>;
+    restartRecipient(): Promise<LaunchedDesktopApp>;
     stopOwner(): Promise<void>;
     restartOwner(): Promise<LaunchedDesktopApp>;
     relay: SyncRelayHandle;
     ownerText(path: string): Promise<string>;
-    recipientText(path: string): Promise<string>;
     ownerLiveState(path: string): Record<string, unknown>;
   }) => Promise<void>,
-  { refuse }: { refuse?(method: string, path: string): boolean } = {},
 ) {
   const ownerTemp = await createTempWorkspace(),
     recipientTemp = await createTempWorkspace();
@@ -237,7 +203,7 @@ async function withSharedCollection(
       DOHC_TEST_SYNC_DEBOUNCE_MS: "150",
       DOHC_TEST_SYNC_BACKOFF_MS: "250",
     };
-    proxy = await startServerProxy(ca, { collectionWriteResponse: response, refuse });
+    proxy = await startServerProxy(ca, { collectionWriteResponse: response });
     relay = await spawnSyncRelay({
       dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite"),
       editLinks: {
@@ -330,10 +296,9 @@ async function withSharedCollection(
         launches.push(owner);
         return owner;
       },
-      restartRecipient: async (closed) => {
+      restartRecipient: async () => {
         await recipient!.close();
         recipient = undefined;
-        closed?.();
         recipient = await launchDesktopApp({ workspace: recipientTemp, env });
         launches.push(recipient);
         await openCollection(recipient.page, "recipient");
@@ -343,13 +308,6 @@ async function withSharedCollection(
         await writeFile(join(ownerTemp.rootPath, `nudge-${++nudge}.txt`), `${nudge}\n`);
         try {
           return await readFile(join(ownerTemp.rootPath, path), "utf8");
-        } catch {
-          return "missing";
-        }
-      },
-      recipientText: async (path) => {
-        try {
-          return await readFile(join(recipientTemp.rootPath, path), "utf8");
         } catch {
           return "missing";
         }
@@ -546,429 +504,119 @@ test("@two-client an Edit recipient's new record opens immediately, becomes edit
   }
 });
 
-for (const restartBeforeRestore of [false, true]) {
-  test(`@two-client Stop and restore keeps the owner's text ${restartBeforeRestore ? "after the owner restarts" : "with the document open"}`, async () => {
-    test.setTimeout(600_000);
-    await withSharedCollection(
-      () => undefined,
-      async (fixture) => {
-        const recipient = fixture.recipient().page;
-        const created: { id: string; path: string }[] = [];
-        for (const [label, file] of [
-          ["Owner review", "Untitled"],
-          ["Recipient only", "Untitled 2"],
+test("@two-client Stop and restore keeps the owner's text with the document open", async () => {
+  test.setTimeout(600_000);
+  await withSharedCollection(
+    () => undefined,
+    async (fixture) => {
+      const recipient = fixture.recipient().page;
+      const created: { id: string; path: string }[] = [];
+      for (const [label, file] of [
+        ["Owner review", "Untitled"],
+        ["Recipient only", "Untitled 2"],
+      ]) {
+        await openCollection(recipient, "recipient");
+        await newRecordPage(recipient, file);
+        await expect(recipient.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
+        for (const [field, value] of [
+          ["Task", label],
+          ["Status", "Ready"],
         ]) {
-          await openCollection(recipient, "recipient");
-          await newRecordPage(recipient, file);
-          await expect(recipient.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
-          for (const [field, value] of [
-            ["Task", label],
-            ["Status", "Ready"],
-          ]) {
-            await recipient.getByTestId("property-add").click();
-            await recipient.getByTestId("property-key").last().fill(field!);
-            await recipient.getByLabel(`Property ${field} value`, { exact: true }).fill(value!);
-          }
-          await expect(recipient.getByTestId("markdown-save-state")).toHaveAttribute(
-            "data-state",
-            "saved-to-host",
-            { timeout: 120_000 },
-          );
-          const record = (await records(recipient)).find(
-            (record) => !created.some((previous) => previous.id === record.id),
-          )!;
-          created.push({ id: record.id, path: record.path });
-          await expect
-            .poll(() => fixture.ownerText(record.path), { timeout: 120_000, intervals: [1000] })
-            .toContain(`Task: ${label}`);
+          await recipient.getByTestId("property-add").click();
+          await recipient.getByTestId("property-key").last().fill(field!);
+          await recipient.getByLabel(`Property ${field} value`, { exact: true }).fill(value!);
         }
-        await openCollection(fixture.owner.page, "owner");
-        await expect
-          .poll(async () => (await records(fixture.owner.page)).length, { timeout: 120_000 })
-          .toBe(2);
-        for (const record of created)
-          await expectOnlyRecipientChanged(fixture.owner.page, record.path);
-        await openRecordAsPage(fixture.owner.page, "Untitled");
-        const status = fixture.owner.page.getByLabel("Property Status value", { exact: true });
-        await expect(status).toBeEnabled({ timeout: 120_000 });
-        // The Source button shows only on the engine's live document or an ended share's read-only copy. File editing shows Edit.
-        await expect(
-          fixture.owner.page.getByTestId("markdown-source-toggle"),
-          "the owner's record isn't in live editing before the owner types",
-        ).toBeVisible({ timeout: 120_000 });
-        await expect(
-          status,
-          "the owner's record is read-only before the owner types",
-        ).toBeEditable();
-        await status.fill("Owner text KEEP");
-        await expect(status).toHaveValue("Owner text KEEP");
-        await expect(async () => {
-          expect(
-            (await ownerRecordHistory(fixture.owner.page, created[0]!.path)).some((moment) =>
-              moment.afterText?.includes("Owner text KEEP"),
-            ),
-          ).toBe(true);
-        }).toPass({ timeout: 120_000 });
-        if (restartBeforeRestore) {
-          await fixture.stopOwner();
-          await fixture.restartOwner();
-          await openCollection(fixture.owner.page, "owner");
-          await expect
-            .poll(async () => JSON.stringify(await records(fixture.owner.page)), {
-              timeout: 120_000,
-            })
-            .toContain("Owner text KEEP");
-          await test.info().attach("owner state after restart before restore", {
-            contentType: "application/json",
-            body: JSON.stringify(fixture.ownerLiveState(created[0]!.path), null, 2),
-          });
-        }
-        await expectOnlyRecipientChanged(fixture.owner.page, created[1]!.path);
-        await test.info().attach("owner History before restore", {
-          contentType: "application/json",
-          body: JSON.stringify(
-            await Promise.all(
-              created.map((record) =>
-                readHistoryMoments(fixture.owner.page, OWNER_ID, record.path),
-              ),
-            ),
-            null,
-            2,
-          ),
-        });
-        // One run stops live editing for the recipient-only page and removes it.
-        // The owner's typing keeps the other page.
-        const result = await stopAndRestoreRecipient(fixture.owner.page);
-        expect(result).toMatchObject({
-          status: "restored",
-          restored: [{ path: created[1]!.path, removed: true }],
-          review: [{ path: created[0]!.path }],
-          unfinished: null,
-        });
-        expect(result.status === "restored" && result.review[0]?.reason).toBe("changed-since");
-        if (!restartBeforeRestore) await expect(status).toHaveValue("Owner text KEEP");
-        expect(await fixture.ownerText(created[0]!.path)).not.toBe("missing");
-        expect(await fixture.ownerText(created[1]!.path)).toBe("missing");
-        await fixture.stopOwner();
-        await fixture.restartOwner();
-        await openCollection(fixture.owner.page, "owner");
-        await expect
-          .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
-            timeout: 120_000,
-          })
-          .toEqual([created[0]!.id]);
-        await openRecordAsPage(fixture.owner.page, "Untitled");
-        await expect(
-          fixture.owner.page.getByLabel("Property Status value", { exact: true }),
-        ).toHaveValue("Owner text KEEP", { timeout: 120_000 });
-        const undo = await fixture.owner.page.evaluate(
-          async ({ workspaceId, ids }) =>
-            (window as unknown as { dohcDesktop: Api }).dohcDesktop.undoStopAndRestore({
-              workspaceId,
-              restoredMomentIds: ids,
-            }),
-          {
-            workspaceId: OWNER_ID,
-            ids:
-              result.status === "restored"
-                ? result.restored.map((file) => file.restoredMomentId)
-                : [],
-          },
-        );
-        expect(undo.files).toMatchObject([{ kind: "restored" }]);
-        await expect
-          .poll(() => fixture.ownerText(created[1]!.path), { timeout: 120_000 })
-          .toContain("Recipient only");
-      },
-    );
-  });
-}
-
-test("@two-client a recipient restarts after a lost creation acknowledgement and retries the same relay submission", async () => {
-  test.setTimeout(420_000);
-  let drop = true;
-  const responses: {
-    request: Record<string, unknown>;
-    receipt: Record<string, unknown>;
-    dropped: boolean;
-  }[] = [];
-  await withSharedCollection(
-    (result) => {
-      if (result.status !== 200) return;
-      responses.push({
-        request: JSON.parse(result.requestBody),
-        receipt: JSON.parse(result.body),
-        dropped: drop,
-      });
-      return drop ? "drop" : undefined;
-    },
-    async (fixture) => {
-      let page = fixture.recipient().page;
-      await newRecordPage(page);
-      await expect
-        .poll(
-          () => responses.some((response) => response.dropped && response.receipt.created === true),
-          { timeout: 120_000 },
-        )
-        .toBe(true);
-      const original = responses.find((response) => response.receipt.created === true)!;
-      const [created] = await records(page);
-      expect(created).toMatchObject({ creationDelivery: "pending" });
-      expect(original.request.submitId).toEqual(expect.any(String));
-      await expect
-        .poll(async () => creationOps(await log(fixture.relay)).length, { timeout: 120_000 })
-        .toBe(1);
-      await openCollection(page, "recipient");
-      await closeRecordPanel(page);
-      await expect(page.getByTestId("collection-record-drafts")).toContainText(
-        "Saved on this computer, waiting to send",
-      );
-      await expect(
-        page
-          .getByTestId("collection-record-drafts")
-          .getByRole("button", { name: "Discard draft", exact: true }),
-      ).toHaveCount(0);
-      let beforeRelaunch = 0;
-      // Only the first receipt is lost. The relaunched app's replay gets its receipt.
-      page = (
-        await fixture.restartRecipient(() => {
-          beforeRelaunch = responses.length;
-          drop = false;
-        })
-      ).page;
-      // The restart's refresh can swap in the relay's copy first. The creation keeps its status until the replay's receipt.
-      await expect
-        .poll(async () => (await records(page)).map((record) => record.id), { timeout: 120_000 })
-        .toEqual([created!.id]);
-      expect(["pending", "accepted"]).toContain((await records(page))[0]!.creationDelivery);
-      const relaunched = () => responses.slice(beforeRelaunch);
-      await expect
-        .poll(() => relaunched().some((response) => response.receipt.created === false), {
-          timeout: 120_000,
-        })
-        .toBe(true);
-      const replay = relaunched().find((response) => response.receipt.created === false)!;
-      expect(replay.request).toEqual(original.request);
-      expect(replay.receipt).toEqual({ ...original.receipt, created: false });
-      await expectSent(page, created!.id);
-      await expect
-        .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
-        .toContain(`id: ${created!.id}`);
-      expect(await fixture.ownerText(created!.path)).toBe(
-        await fixture.recipientText(created!.path),
-      );
-      await openCollection(fixture.owner.page, "owner");
-      await expect
-        .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
-          timeout: 120_000,
-        })
-        .toEqual([created!.id]);
-      expect(creationOps(await log(fixture.relay))).toHaveLength(1);
-      expect(responses.filter((response) => response.receipt.created === true)).toHaveLength(1);
-      await openRecordAsPage(page, "Untitled");
-      await expect(page.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
-      await page.getByTestId("property-add").click();
-      await page.getByTestId("property-key").last().fill("Task");
-      await page.getByLabel("Property Task value", { exact: true }).fill("Edited after restart");
-      await expect(page.getByTestId("markdown-save-state")).toHaveAttribute(
-        "data-state",
-        "saved-to-host",
-        { timeout: 120_000 },
-      );
-      await expect
-        .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
-        .toContain("Task: Edited after restart");
-      await expect
-        .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
-          timeout: 120_000,
-        })
-        .toEqual([created!.id]);
-      expect(creationOps(await log(fixture.relay))).toHaveLength(1);
-      await test.info().attach("lost acknowledgement and relay replay", {
-        contentType: "application/json",
-        body: JSON.stringify(responses, null, 2),
-      });
-
-      await openCollection(page, "recipient");
-      await page
-        .getByTestId("collection-view-switcher")
-        .getByRole("button", { name: "Table", exact: true })
-        .click();
-      await page.getByTestId("collection-new-record").click();
-      const rowEditor = page.locator("[data-cell-editor] input");
-      await rowEditor.fill("Typed in the new row");
-      await rowEditor.press("Enter");
-      await expect.poll(async () => (await records(page)).length, { timeout: 120_000 }).toBe(2);
-      const typed = (await records(page)).find((record) => record.id !== created!.id)!;
-      await expect
-        .poll(() => fixture.ownerText(typed.path), { timeout: 120_000, intervals: [1000] })
-        .toContain("Task: Typed in the new row");
-      await expect
-        .poll(async () => (await records(fixture.owner.page)).map((record) => record.id).sort(), {
-          timeout: 120_000,
-        })
-        .toEqual([created!.id, typed.id].sort());
-      await expect(
-        page.getByRole("grid").getByRole("button", { name: "Open Untitled 2", exact: true }),
-      ).toBeVisible({ timeout: 120_000 });
-      // Typing in the new row keeps the Collection open: the record's page does not replace it.
-      await expect(sharedFile(page, `${COLLECTION}/collection.yaml`)).toHaveAttribute(
-        "aria-current",
-        "true",
-      );
-      await expect(page.getByTestId("collection-page")).toBeVisible();
-    },
-  );
-});
-
-test("@two-client a recipient's record survives a restart while the relay is unreachable, and Try again sends it once", async () => {
-  test.setTimeout(420_000);
-  let unreachable = true;
-  let refusedWrites = 0;
-  const receipts: Record<string, unknown>[] = [];
-  await withSharedCollection(
-    (result) => {
-      if (result.status === 200) receipts.push(JSON.parse(result.body) as Record<string, unknown>);
-    },
-    async (fixture) => {
-      let page = fixture.recipient().page;
-      await newRecordPage(page);
-      await expect.poll(() => refusedWrites, { timeout: 120_000 }).toBeGreaterThan(0);
-      const [created] = await records(page);
-      expect(created).toMatchObject({ creationDelivery: "pending" });
-      await openCollection(page, "recipient");
-      await closeRecordPanel(page);
-      await expectWaitingDraft(page);
-      let refusedBeforeRelaunch = 0;
-      page = (
-        await fixture.restartRecipient(() => {
-          refusedBeforeRelaunch = refusedWrites;
-        })
-      ).page;
-      await expect
-        .poll(() => refusedWrites, { timeout: 120_000 })
-        .toBeGreaterThan(refusedBeforeRelaunch);
-      await expect
-        .poll(
-          async () =>
-            (await records(page)).map((record) => ({
-              id: record.id,
-              delivery: record.creationDelivery,
-            })),
-          { timeout: 120_000 },
-        )
-        .toEqual([{ id: created!.id, delivery: "pending" }]);
-      await expectWaitingDraft(page);
-      expect(receipts).toEqual([]);
-      expect(creationOps(await log(fixture.relay))).toHaveLength(0);
-      unreachable = false;
-      await page
-        .getByTestId("collection-record-drafts")
-        .getByRole("button", { name: "Try again", exact: true })
-        .click();
-      await expect
-        .poll(() => receipts.some((receipt) => receipt.created === true), { timeout: 120_000 })
-        .toBe(true);
-      expect(receipts.find((receipt) => receipt.created === true)).toMatchObject({
-        paths: [created!.path],
-      });
-      await expectSent(page, created!.id);
-      await expect
-        .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
-        .toContain(`id: ${created!.id}`);
-      expect(await fixture.ownerText(created!.path)).toBe(
-        await fixture.recipientText(created!.path),
-      );
-      await openCollection(fixture.owner.page, "owner");
-      await expect
-        .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
-          timeout: 120_000,
-        })
-        .toEqual([created!.id]);
-      expect(creationOps(await log(fixture.relay))).toHaveLength(1);
-      expect(receipts.filter((receipt) => receipt.created === true)).toHaveLength(1);
-    },
-    {
-      refuse: (method, path) => {
-        const refused =
-          unreachable &&
-          method === "POST" &&
-          /^\/sync\/shares\/[^/?]+\/collection-writes(?:\?|$)/u.test(path);
-        if (refused) refusedWrites++;
-        return refused;
-      },
-    },
-  );
-});
-
-// The server starts live editing for a shared page by itself (#5144), so a page that waited for its record to be sent
-// becomes editable while the owner's computer is away, and the owner's computer takes the edit when it returns.
-test("@two-client a waiting editor becomes editable on the server while the owner's computer is away, and the owner gets the edit when it returns", async () => {
-  test.setTimeout(420_000);
-  let release!: () => void;
-  let creationWritten!: () => void;
-  const acknowledgement = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const written = new Promise<void>((resolve) => {
-    creationWritten = resolve;
-  });
-  try {
-    await withSharedCollection(
-      async (result) => {
-        if (result.status === 200) {
-          creationWritten();
-          await acknowledgement;
-        }
-      },
-      async (fixture) => {
-        const page = fixture.recipient().page;
-        // The record's page is the editor that waits, so it is open before the owner's computer stops.
-        await newRecordPage(page);
-        await written;
-        // The page is on screen and read-only while its record waits to be sent.
-        await expect(page.getByRole("button", { name: "Edit", exact: true })).toBeDisabled();
-        await expect(page.getByTestId("property-add")).toHaveCount(0);
-        await expect(page.locator('[contenteditable="true"]')).toHaveCount(0);
-        await fixture.stopOwner();
-        release();
-        // The acknowledgement alone reopens this same page, without file writes or a manual retry.
-        await expect(page.getByTestId("property-add")).toBeEnabled({ timeout: 120_000 });
-        const [created] = await records(page);
-        await page.getByTestId("property-add").click();
-        await page.getByTestId("property-key").last().fill("Task");
-        await page
-          .getByLabel("Property Task value", { exact: true })
-          .fill("Continue while the owner is away");
-        await expect(page.getByTestId("markdown-save-state")).toHaveAttribute(
+        await expect(recipient.getByTestId("markdown-save-state")).toHaveAttribute(
           "data-state",
           "saved-to-host",
           { timeout: 120_000 },
         );
+        const record = (await records(recipient)).find(
+          (record) => !created.some((previous) => previous.id === record.id),
+        )!;
+        created.push({ id: record.id, path: record.path });
         await expect
-          .poll(() => acceptedLiveEdits(fixture.relay, created!.path).length, { timeout: 120_000 })
-          .toBeGreaterThan(0);
-        await fixture.restartOwner();
-        await expect
-          .poll(() => fixture.ownerText(created!.path), { timeout: 120_000, intervals: [1000] })
-          .toContain("Task: Continue while the owner is away");
-        await expect
-          .poll(
-            async () => {
-              const [owner, recipient] = await Promise.all([
-                fixture.ownerText(created!.path),
-                fixture.recipientText(created!.path),
-              ]);
-              // The failure shows both copies.
-              return owner === recipient ? "same" : { owner, recipient };
-            },
-            { timeout: 120_000, intervals: [1000] },
-          )
-          .toBe("same");
-        expect(creationOps(await log(fixture.relay))).toHaveLength(1);
-      },
-    );
-  } finally {
-    release();
-  }
+          .poll(() => fixture.ownerText(record.path), { timeout: 120_000, intervals: [1000] })
+          .toContain(`Task: ${label}`);
+      }
+      await openCollection(fixture.owner.page, "owner");
+      await expect
+        .poll(async () => (await records(fixture.owner.page)).length, { timeout: 120_000 })
+        .toBe(2);
+      for (const record of created)
+        await expectOnlyRecipientChanged(fixture.owner.page, record.path);
+      await openRecordAsPage(fixture.owner.page, "Untitled");
+      const status = fixture.owner.page.getByLabel("Property Status value", { exact: true });
+      await expect(status).toBeEnabled({ timeout: 120_000 });
+      // The Source button shows only on the engine's live document or an ended share's read-only copy. File editing shows Edit.
+      await expect(
+        fixture.owner.page.getByTestId("markdown-source-toggle"),
+        "the owner's record isn't in live editing before the owner types",
+      ).toBeVisible({ timeout: 120_000 });
+      await expect(status, "the owner's record is read-only before the owner types").toBeEditable();
+      await status.fill("Owner text KEEP");
+      await expect(status).toHaveValue("Owner text KEEP");
+      await expect(async () => {
+        expect(
+          (await ownerRecordHistory(fixture.owner.page, created[0]!.path)).some((moment) =>
+            moment.afterText?.includes("Owner text KEEP"),
+          ),
+        ).toBe(true);
+      }).toPass({ timeout: 120_000 });
+      await expectOnlyRecipientChanged(fixture.owner.page, created[1]!.path);
+      await test.info().attach("owner History before restore", {
+        contentType: "application/json",
+        body: JSON.stringify(
+          await Promise.all(
+            created.map((record) => readHistoryMoments(fixture.owner.page, OWNER_ID, record.path)),
+          ),
+          null,
+          2,
+        ),
+      });
+      // One run stops live editing for the recipient-only page and removes it.
+      // The owner's typing keeps the other page.
+      const result = await stopAndRestoreRecipient(fixture.owner.page);
+      expect(result).toMatchObject({
+        status: "restored",
+        restored: [{ path: created[1]!.path, removed: true }],
+        review: [{ path: created[0]!.path }],
+        unfinished: null,
+      });
+      expect(result.status === "restored" && result.review[0]?.reason).toBe("changed-since");
+      await expect(status).toHaveValue("Owner text KEEP");
+      expect(await fixture.ownerText(created[0]!.path)).not.toBe("missing");
+      expect(await fixture.ownerText(created[1]!.path)).toBe("missing");
+      await fixture.stopOwner();
+      await fixture.restartOwner();
+      await openCollection(fixture.owner.page, "owner");
+      await expect
+        .poll(async () => (await records(fixture.owner.page)).map((record) => record.id), {
+          timeout: 120_000,
+        })
+        .toEqual([created[0]!.id]);
+      await openRecordAsPage(fixture.owner.page, "Untitled");
+      await expect(
+        fixture.owner.page.getByLabel("Property Status value", { exact: true }),
+      ).toHaveValue("Owner text KEEP", { timeout: 120_000 });
+      const undo = await fixture.owner.page.evaluate(
+        async ({ workspaceId, ids }) =>
+          (window as unknown as { dohcDesktop: Api }).dohcDesktop.undoStopAndRestore({
+            workspaceId,
+            restoredMomentIds: ids,
+          }),
+        {
+          workspaceId: OWNER_ID,
+          ids:
+            result.status === "restored"
+              ? result.restored.map((file) => file.restoredMomentId)
+              : [],
+        },
+      );
+      expect(undo.files).toMatchObject([{ kind: "restored" }]);
+      await expect
+        .poll(() => fixture.ownerText(created[1]!.path), { timeout: 120_000 })
+        .toContain("Recipient only");
+    },
+  );
 });

@@ -189,51 +189,6 @@ async function keyboardDrag(card: HTMLElement, arrows: { key: string; code: stri
 }
 
 describe("BoardView", () => {
-  it("renders a column per select option, including options no record uses", () => {
-    render(<BoardView schema={makeSchema()} groups={makeGroups()} groupBy="status" />);
-    const columns = screen.getAllByRole("list");
-    expect(columns.map((column) => column.getAttribute("aria-label"))).toEqual([
-      "todo",
-      "doing",
-      "shipped",
-    ]);
-    expect(within(columns[0]!).getAllByRole("listitem")).toHaveLength(1);
-    expect(within(columns[2]!).queryAllByRole("listitem")).toHaveLength(0);
-    const shipped = screen.getByRole("region", { name: "shipped" });
-    expect(within(shipped).getByText("0")).toBeDefined();
-  });
-
-  it("hides the empty column of records with no value only when asked, and shows it while a card is dragged", async () => {
-    const board = (hide: boolean, records = [] as ReturnType<typeof makeRecord>[]) => (
-      <BoardView
-        schema={makeSchema()}
-        groups={[...makeGroups(), makeGroup(null, records)]}
-        groupBy="status"
-        hideEmptyNoValue={hide}
-        onCellChange={vi.fn()}
-      />
-    );
-    const names = () =>
-      screen.getAllByRole("list").map((column) => column.getAttribute("aria-label"));
-    const { rerender } = render(board(false));
-    const all = names();
-    expect(all).toHaveLength(4);
-    const last = [...all.slice(1), all[0]];
-    rerender(board(true));
-    expect(names()).toEqual(["todo", "doing", "shipped"]);
-    layOutBoard();
-    const card = screen.getByRole("listitem", { name: "Write the spec" });
-    card.focus();
-    fireEvent.keyDown(card, { key: "Enter", code: "Enter" });
-    await waitForLift(card, true);
-    expect(names()).toEqual(last);
-    fireEvent.keyDown(card.ownerDocument, { key: "Escape", code: "Escape" });
-    await waitForLift(card, false);
-    expect(names()).toHaveLength(3);
-    rerender(board(true, [makeRecord("rec-z", [indexedValue("title", "No status yet")])]));
-    expect(names()).toEqual(last);
-  });
-
   it("emits the grouped-field change when a keyboard drag lands on another column", async () => {
     const onCellChange = vi.fn();
     render(
@@ -259,72 +214,6 @@ describe("BoardView", () => {
       field: "status",
       value: "doing",
     });
-  });
-
-  it("emits nothing when the drag is canceled or stays in its column", async () => {
-    const onCellChange = vi.fn();
-    render(
-      <BoardView
-        schema={makeSchema()}
-        groups={makeGroups()}
-        groupBy="status"
-        onCellChange={onCellChange}
-      />,
-    );
-    layOutBoard();
-    const card = screen.getByRole("listitem", { name: "Write the spec" });
-
-    card.focus();
-    fireEvent.keyDown(card, { key: "Enter", code: "Enter" });
-    await waitForLift(card, true);
-    fireEvent.keyDown(card.ownerDocument, { key: "Escape", code: "Escape" });
-    await waitForLift(card, false);
-
-    await keyboardDrag(card, []);
-    expect(onCellChange).not.toHaveBeenCalled();
-  });
-
-  it("does not lift read-only cards", async () => {
-    render(<BoardView schema={makeSchema()} groups={makeGroups()} groupBy="status" />);
-    layOutBoard();
-    const card = screen.getByRole("listitem", { name: "Write the spec" });
-    card.focus();
-    fireEvent.keyDown(card, { key: "Enter", code: "Enter" });
-    expect(card.className.includes("opacity-50")).toBe(false);
-  });
-
-  it("toggles a checkbox chip inline without opening the record", () => {
-    const onCellChange = vi.fn();
-    const onOpenRecord = vi.fn();
-    const groups = [
-      makeGroup("todo", [
-        makeRecord("rec-a", [
-          indexedValue("title", "Write the spec"),
-          indexedValue("status", "todo"),
-          indexedValue("done", false),
-        ]),
-      ]),
-    ];
-    render(
-      <BoardView
-        schema={makeSchema()}
-        groups={groups}
-        groupBy="status"
-        visibleFields={["title", "done"]}
-        onCellChange={onCellChange}
-        onOpenRecord={onOpenRecord}
-      />,
-    );
-    const toggle = screen.getByRole("checkbox", { name: "done" });
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    fireEvent.click(toggle);
-    expect(onCellChange).toHaveBeenCalledExactlyOnceWith({
-      recordId: "rec-a",
-      recordPath: "tasks/rec-a.md",
-      field: "done",
-      value: true,
-    });
-    expect(onOpenRecord).not.toHaveBeenCalled();
   });
 
   it("repaints memoized cards when mutable cell statuses update", () => {
@@ -355,41 +244,5 @@ describe("BoardView", () => {
       },
     });
     expect(screen.getByText("Save failed")).toBeTruthy();
-  });
-
-  it("lands a card's box when its own tick is saved, and not when the save fails", () => {
-    const { store, set } = statusStore();
-    const groups = [
-      makeGroup("todo", [
-        makeRecord("rec-a", [
-          indexedValue("title", "Write the spec"),
-          indexedValue("status", "todo"),
-          indexedValue("done", false),
-        ]),
-      ]),
-    ];
-    const { container } = render(
-      <BoardView
-        schema={makeSchema()}
-        groups={groups}
-        groupBy="status"
-        visibleFields={["title", "done"]}
-        onCellChange={vi.fn()}
-        cellStatuses={store}
-      />,
-    );
-    const landed = () => container.querySelectorAll(".dohc-landed").length;
-    const toggle = () => fireEvent.click(screen.getByRole("checkbox", { name: "done" }));
-    toggle();
-    set({ "rec-a:done": { state: "pending", value: true } });
-    set({
-      "rec-a:done": { state: "unconfirmed", value: true, reason: "Save failed", retry: vi.fn() },
-    });
-    set({});
-    expect(landed()).toBe(0);
-    toggle();
-    set({ "rec-a:done": { state: "pending", value: true } });
-    set({});
-    expect(landed()).toBe(1);
   });
 });

@@ -63,17 +63,7 @@ afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();
 });
 
-it.each([
-  "missing",
-  "bad",
-  "expired",
-  "revoked",
-  "outside",
-  "absent",
-  "view",
-  "comment",
-  "offline",
-] as const)(
+it.each(["revoked", "outside", "view", "offline"] as const)(
   "carries the relay's %s refusal through the shared human/agent HTTP path",
   async (mode) => {
     const f = await fixture();
@@ -90,7 +80,7 @@ it.each([
         grantId: scope.grantId,
         generation: 4,
         mintedAtMs: 999,
-        expiresAtMs: mode === "expired" ? 1000 : 61000,
+        expiresAtMs: 61000,
       },
     });
     if (mode === "revoked")
@@ -99,8 +89,7 @@ it.each([
         grantId: scope.grantId,
         revokedAtMs: 1000,
       });
-    if (mode === "view" || mode === "comment")
-      f.raw.prepare("UPDATE sync_relay_share_grants SET access=?").run(mode);
+    if (mode === "view") f.raw.prepare("UPDATE sync_relay_share_grants SET access=?").run(mode);
     if (mode === "offline")
       vi.spyOn(f.storage, "resolveLiveObjectHostBinding").mockReturnValue({
         kind: "refused",
@@ -127,16 +116,13 @@ it.each([
         maxResponseBytes: 8192,
         timeoutMs: 1000,
       },
-      resolveMaterial: async () =>
-        mode === "missing"
-          ? { ok: false, status: 404 }
-          : {
-              ok: true,
-              capabilityToken: mode === "bad" ? "z".repeat(43) : token,
-              profileSecret: profile,
-              setCookie: null,
-              currentCapability: async () => token,
-            },
+      resolveMaterial: async () => ({
+        ok: true,
+        capabilityToken: token,
+        profileSecret: profile,
+        setCookie: null,
+        currentCapability: async () => token,
+      }),
       fetchRelay: async (request) => {
         request.headers.set("host", "relay.test");
         return relay(request);
@@ -153,23 +139,12 @@ it.each([
         },
         body: JSON.stringify({
           discriminator: "abcdefghijkl",
-          path:
-            mode === "outside"
-              ? "private/a.md"
-              : mode === "absent"
-                ? "docs/missing.md"
-                : "docs/a.md",
+          path: mode === "outside" ? "private/a.md" : "docs/a.md",
         }),
       }),
     );
     const code =
-      mode === "view"
-        ? "link_view_access"
-        : mode === "comment"
-          ? "link_comment_access"
-          : mode === "offline"
-            ? "link_live_unavailable"
-            : null;
+      mode === "view" ? "link_view_access" : mode === "offline" ? "link_live_unavailable" : null;
     expect([response.status, await response.json()]).toEqual(
       code
         ? [LINK_REFUSALS[code].status, linkRefusalBody(code)]

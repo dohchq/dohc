@@ -5,8 +5,9 @@ import {
   DatasetRequest,
   DatasetResult,
   DesktopDatasetRequest,
-  type DesktopDatasetResult,
+  DesktopDatasetResult,
   runDesktopDataset,
+  type AnsweredDatasetRequest,
 } from "./dataset";
 import { createHash } from "node:crypto";
 
@@ -381,10 +382,11 @@ describe("runDesktopDataset", () => {
     revision: 1,
     revisionSha256: digest,
   };
+  const ask = (request: object) => DatasetRequest.parse(request) as AnsweredDatasetRequest;
   it("hands the desktop a CLI upload's bytes, and returns a file's bytes to the CLI as base64", async () => {
     const bytes = Buffer.from("receipt");
     const seen: DesktopDatasetRequest[] = [];
-    const upload = DatasetRequest.parse({
+    const upload = ask({
       ...pinned,
       action: "upload",
       fieldId: "00000000-0000-4000-8000-000000000003",
@@ -406,12 +408,49 @@ describe("runDesktopDataset", () => {
     });
     expect(seen[0]).not.toHaveProperty("bytesBase64");
     expect(Buffer.from((seen[0] as { bytes: Uint8Array }).bytes)).toEqual(bytes);
-    const read = DatasetRequest.parse({ ...pinned, action: "file", fileId: file.fileId });
+    const read = ask({ ...pinned, action: "file", fileId: file.fileId });
     expect(
       await runDesktopDataset(read, async (request) => {
         expect(request).toEqual(read);
         return { kind: "file", file, bytes: new Uint8Array(bytes) };
       }),
     ).toEqual({ kind: "file", file, bytesBase64: bytes.toString("base64") });
+  });
+
+  it("gives a Collection's description without where it is, which only the window reads", async () => {
+    const dataset = {
+      datasetId: id(1),
+      name: "Equipment",
+      revision: 1,
+      revisionSha256: digest,
+      tables: [],
+      operations: [],
+      datasetPath: pinned.datasetPath,
+    };
+    const request = ask({
+      action: "describe",
+      workspaceId: "w",
+      datasetPath: pinned.datasetPath,
+    });
+    expect(
+      await runDesktopDataset(request, async () => {
+        const place = { kind: "server", host: "sync.example" };
+        const answer = DesktopDatasetResult.parse({ kind: "description", dataset, place });
+        expect(answer).toMatchObject({ place });
+        return answer;
+      }),
+    ).toEqual({ kind: "description", dataset });
+  });
+
+  it("gives a refusal without whether dohc sent anything, which only the window reads", async () => {
+    const request = ask({ ...pinned, action: "file", fileId: "f".repeat(32) }),
+      refusal = { kind: "refused", code: "offline", message: "dohc did not save this change." };
+    expect(
+      await runDesktopDataset(request, async () => {
+        const answer = DesktopDatasetResult.parse({ ...refusal, nothingSent: true });
+        expect(answer).toHaveProperty("nothingSent", true);
+        return answer;
+      }),
+    ).toEqual(refusal);
   });
 });

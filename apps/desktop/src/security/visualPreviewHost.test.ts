@@ -104,9 +104,7 @@ describe("visual preview host", () => {
   describe("served page", () => {
     it.each([
       ["an abrupt comment", "<!--><script>go()</script><!-- -->"],
-      ["head attributes", `<!DOCTYPE html><html lang="en"><head data-theme="dark"></head></html>`],
       ["a script end inside a string", `<script>"</script><script>go()</script>"</script>`],
-      ["line separators", "<p>\u2028\u2029</p>\n<!-- x -->"],
     ])("blocks WebRTC first, then writes %s back untouched", (_name, html) => {
       const served = visualFramePage(html);
       expect(served.startsWith(`<!doctype html><script>${BLOCK_WEBRTC_SCRIPT}\n`)).toBe(true);

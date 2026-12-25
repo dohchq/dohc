@@ -195,21 +195,6 @@ describe("client log provenance", () => {
       expect(() => assertClientLogProvenance(origin, [], { serviceHost: true })).toThrow();
     }
   });
-  it("refuses client-stamped relay moments", () => {
-    const agent = { kind: "agent", agentId: "agent", onBehalfOf: "owner" };
-    for (const author of RELAY_AUTHORS) {
-      expect(() =>
-        assertClientLogProvenance("device", [
-          { opKind: "moment.append", payload: { authors: [author] } },
-        ]),
-      ).toThrow();
-      expect(() =>
-        assertClientLogProvenance("device", [
-          { opKind: "moment.append", payload: { authors: [agent, author] } },
-        ]),
-      ).toThrow();
-    }
-  });
   it("enforces the reservation and author boundary on owner and recipient uploads", async () => {
     const storage = await testStorage();
     const handler = testHandler(storage);

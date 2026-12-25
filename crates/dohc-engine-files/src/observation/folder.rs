@@ -469,6 +469,7 @@ mod windows {
                     link: false,
                     size,
                     modified,
+                    id: None,
                 }),
                 facts: Facts {
                     symlink: false,
@@ -522,6 +523,7 @@ mod windows {
                 link: metadata.is_symlink(),
                 size: metadata.len(),
                 modified: metadata.modified().ok(),
+                id: None,
             });
             Ok((facts(&metadata), Some((folder, child))))
         }

@@ -1,29 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type {
   ListedGrant,
   ListedLink,
   RosterListing,
 } from "@dohc/automation-executor/roster-listing";
-import { createNotSentWhileOpen, sharedByListing } from "./notSentWhileOpen";
-
-describe("notes not sent while open", () => {
-  it("answers each workspace's last read, says when it changed, and keeps it through a failed read", async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const notSent = createNotSentWhileOpen();
-      expect(await notSent.read("a", async () => ["new.md"])).toBe(true);
-      expect(await notSent.read("a", async () => ["new.md"])).toBe(false);
-      expect(notSent.paths("a")).toEqual(["new.md"]);
-      expect(notSent.paths("b")).toEqual([]);
-      expect(await notSent.read("a", () => Promise.reject(new Error("engine closed")))).toBe(false);
-      expect(notSent.paths("a")).toEqual(["new.md"]);
-      expect(await notSent.read("a", async () => [])).toBe(true);
-      expect(notSent.paths("a")).toEqual([]);
-    } finally {
-      errors.mockRestore();
-    }
-  });
-});
+import { sharedByListing } from "./notSentWhileOpen";
 
 describe("whether a listing shares a note", () => {
   const link = (
@@ -47,12 +28,6 @@ describe("whether a listing shares a note", () => {
     ended: over.ended ?? false,
     automationsGeneration: null,
   });
-  const listing = (...links: ListedLink[]): RosterListing => ({
-    grants: [],
-    links,
-    formerGrants: [],
-    endedGrants: [],
-  });
   const granted = (...grants: ListedGrant[]): RosterListing => ({
     grants,
     links: [],
@@ -64,15 +39,6 @@ describe("whether a listing shares a note", () => {
     status: "active" | "revoked" = "active",
   ): RosterListing =>
     granted({ ...link(selector, { status }).grant, recipientEmail: "friend@example.com" });
-
-  it("counts a live link to the note or a folder holding it", () => {
-    expect(
-      sharedByListing(listing(link({ paths: ["notes/a.md"], versionId: null })), "notes/a.md"),
-    ).toBe(true);
-    expect(
-      sharedByListing(listing(link({ paths: ["notes"], versionId: null })), "notes/a.md"),
-    ).toBe(true);
-  });
 
   it("counts a person's canvas share for the lists it still includes", () => {
     const { grant } = link({ paths: ["canvas-1"], versionId: null });

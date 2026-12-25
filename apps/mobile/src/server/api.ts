@@ -121,6 +121,8 @@ export interface AccountWorkspace {
   readonly deletedFilesAvailable?: boolean;
   /** Whether the server lists and restores a page's earlier versions. An older one doesn't say. */
   readonly pageVersionsAvailable?: boolean;
+  /** Whether the server takes a photo with a capture. Absent from a saved list, as the server may have changed since. */
+  readonly photoCaptureAvailable?: boolean;
 }
 
 export function selectOpenWorkspace(
@@ -156,6 +158,7 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
         ...(item.pageVersionsAvailable !== undefined
           ? { pageVersionsAvailable: item.pageVersionsAvailable }
           : {}),
+        photoCaptureAvailable: item.photoCaptureAvailable === true,
       }
     : null;
 

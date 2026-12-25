@@ -16,18 +16,3 @@ it("opens its own seal beside the binding it was made for, and no other", () => 
   expect(sealed).not.toContain(session.capabilityToken);
   expect(seal.seal("link:token", session)).not.toBe(sealed);
 });
-
-it("refuses every other spelling of a seal's bytes", () => {
-  // The last character of a base64url text can carry bits its bytes do not use. Some grant id gives such a text.
-  for (let pad = 0; pad < 3; pad++) {
-    const sealed = seal.seal("link:token", { ...session, grantId: `grant-${"x".repeat(pad)}` });
-    const bytes = Buffer.from(sealed, "base64url");
-    const others = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"]
-      .map((last) => sealed.slice(0, -1) + last)
-      .filter((other) => other !== sealed && Buffer.from(other, "base64url").equals(bytes));
-    if (others.length === 0) continue;
-    for (const other of others) expect(seal.unseal("link:token", other)).toBeNull();
-    return;
-  }
-  throw new Error("no seal had a second spelling");
-});

@@ -9,6 +9,7 @@ import {
 import { CLI_COMMANDS, parseCliArguments } from "@dohc/cli/args";
 import {
   DATASET_CAPABILITIES,
+  DESKTOP_DATASET_CAPABILITIES,
   DesktopDatasetRequest,
   DesktopDatasetResult,
 } from "@dohc/cli/dataset";
@@ -103,6 +104,7 @@ describe("main inventories", () => {
         "create-file-chat",
         "get-chat-thread-revision",
         "list-chat-thread-decisions",
+        "list-open-questions",
         "list-chat-thread-attachments",
         "list-chat-follows",
         "set-chat-follow",
@@ -285,7 +287,7 @@ describe("capability identities and exposure", () => {
     expect(datasetRows).toHaveLength(1);
     const row = datasetRows[0]!;
     expect(row).toMatchObject({
-      capabilityIdsByAction: DATASET_CAPABILITIES,
+      capabilityIdsByAction: DESKTOP_DATASET_CAPABILITIES,
       payload: DesktopDatasetRequest,
       guard: "trusted-sender",
       scope: "workspace",
@@ -293,7 +295,7 @@ describe("capability identities and exposure", () => {
     });
     expect(row).not.toHaveProperty("capabilityId");
     expect(row).not.toHaveProperty("inactiveMessage");
-    expect(row.capabilityIdsByAction).toBe(DATASET_CAPABILITIES);
+    expect(row.capabilityIdsByAction).toBe(DESKTOP_DATASET_CAPABILITIES);
     expect(row.payload).toBe(DesktopDatasetRequest);
     expect(row.result).toBe(DesktopDatasetResult);
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(

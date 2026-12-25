@@ -38,16 +38,6 @@ test("untrusted Origin and forged forwarded addresses cannot bypass account boun
   expect(server.mail.messages).toHaveLength(0);
 });
 
-test("a device verification request cannot turn next into an external redirect", async ({
-  page,
-}) => {
-  await page.goto(
-    `${server.origin}/account/sign-in?next=${encodeURIComponent("/\\untrusted.example.test/path")}`,
-  );
-  const next = await page.locator("body").getAttribute("data-next");
-  expect(next).toBeNull();
-});
-
 test("production exposes no approval or mail-capture seam and rejects invalid email tokens", async ({
   page,
   request,

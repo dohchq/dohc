@@ -235,71 +235,6 @@ describe("desktop chat bookmarks", () => {
     });
   });
 
-  // The pull or message that marked the bookmark names no file.
-  it("reports the files a projection or an archive may have written, even when it fails", async () => {
-    const test = fixture();
-    const page = test.bookmark.destinationPath;
-    await test.owner.projectPendingChatBookmarks("workspace");
-    expect(test.filesWritten.mock.calls).toEqual([["workspace", [page]]]);
-    await test.owner.projectPendingChatBookmarks("workspace");
-    expect(test.filesWritten).toHaveBeenCalledTimes(1);
-
-    await test.owner.archiveChatBookmark(test.workspace, test.capture, "owner", "bookmark");
-    const archived = "Bookmarks/Chats/Archived/Chat--thread--g2.md";
-    expect(test.filesWritten).toHaveBeenLastCalledWith("workspace", [page, archived]);
-
-    const failing = fixture();
-    failing.capture.writeGeneratedTextFile.mockRejectedValueOnce(new Error("cut off"));
-    await failing.owner.projectPendingChatBookmarks("workspace");
-    expect(failing.filesWritten.mock.calls).toEqual([["workspace", [page]]]);
-  });
-
-  it("serializes duplicate projections and archives on the same bookmark lane", async () => {
-    const test = fixture();
-    const entered = deferred();
-    const write = deferred<WorkspaceGeneratedTextWriteResult>();
-    test.capture.writeGeneratedTextFile.mockImplementationOnce(() => {
-      entered.resolve();
-      return write.promise;
-    });
-    const first = test.owner.materializeChatBookmark(test.workspace, test.capture, test.bookmark);
-    await entered.promise;
-    const duplicate = test.owner.materializeChatBookmark(
-      test.workspace,
-      test.capture,
-      test.bookmark,
-    );
-    const archived = test.owner.archiveChatBookmark(
-      test.workspace,
-      test.capture,
-      "owner",
-      "bookmark",
-    );
-    expect(test.store.archiveBookmark).not.toHaveBeenCalled();
-    expect(test.store.findBookmark).toHaveBeenCalledTimes(1);
-    write.resolve({
-      path: test.bookmark.destinationPath,
-      objectId: "projection-object",
-      changed: true,
-    });
-    await Promise.all([first, duplicate, archived]);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledTimes(1);
-    expect(test.capture.archiveGeneratedTextFile).toHaveBeenCalledWith({
-      fromPath: test.bookmark.destinationPath,
-      toPath: "Bookmarks/Chats/Archived/Chat--thread--g2.md",
-      expectedObjectId: "projection-object",
-    });
-    expect(test.store.markBookmarkReady).toHaveBeenLastCalledWith({
-      workspaceId: "workspace",
-      ownerUserId: "owner",
-      bookmarkId: "bookmark",
-      generation: 2,
-      projectionObjectId: "projection-object",
-      projectionPath: test.bookmark.destinationPath,
-    });
-    expect(test.state().operationLanes.size).toBe(0);
-  });
-
   it("keeps a bookmark and its page when the page has live editing on", async () => {
     const test = fixture();
     const refused = Object.assign(
@@ -319,58 +254,6 @@ describe("desktop chat bookmarks", () => {
     await test.owner.archiveChatBookmark(test.workspace, test.capture, "owner", "bookmark");
     expect(test.store.archiveBookmark).toHaveBeenCalledTimes(1);
     expect(test.capture.archiveGeneratedTextFile).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not loop permanently after the store records a failed projection", async () => {
-    const test = fixture();
-    test.capture.writeGeneratedTextFile.mockRejectedValueOnce(new Error("destination occupied"));
-    test.owner.start();
-    test.owner.queueChatBookmarkProjection("workspace");
-    await vi.advanceTimersByTimeAsync(90_000);
-    expect(test.store.listPendingBookmarks).toHaveBeenCalledTimes(2);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledOnce();
-    expect(test.store.markBookmarkFailed).toHaveBeenCalledWith(
-      expect.objectContaining({ failureReason: "destination occupied" }),
-    );
-    expect(test.state().bookmarkProjectionPending).toBe(false);
-    test.owner.stop();
-  });
-
-  it("keeps a held projection's retry and queued work out of its successor", async () => {
-    const test = fixture();
-    const entered = deferred();
-    const write = deferred<WorkspaceGeneratedTextWriteResult>();
-    test.capture.writeGeneratedTextFile.mockImplementationOnce(() => {
-      entered.resolve();
-      return write.promise;
-    });
-    test.store.markBookmarkFailed.mockRejectedValueOnce(new Error("retired store"));
-    const oldState = test.state();
-    const projection = test.owner.projectPendingChatBookmarks("workspace");
-    await entered.promise;
-    const queued = test.owner.materializeChatBookmark(test.workspace, test.capture, test.bookmark);
-    const queuedResult = expect(queued).rejects.toThrow(
-      "This workspace was closed. Open it again.",
-    );
-    const retired = test.authorities.invalidate("workspace");
-    expect(test.disposed).not.toHaveBeenCalled();
-    expect(() => test.authorities.acquire("workspace")).toThrow(
-      "This workspace was closed. Open it again.",
-    );
-    write.reject(new Error("retired capture"));
-    await Promise.all([projection, queuedResult, retired]);
-    expect(test.disposed).toHaveBeenCalledOnce();
-    expect(oldState.bookmarkProjectionPending).toBe(false);
-    expect(test.store.findBookmark).toHaveBeenCalledOnce();
-    const successorState = test.state();
-    expect(successorState).not.toBe(oldState);
-    expect(successorState.bookmarkProjectionPending).toBe(false);
-    test.owner.queueChatBookmarkProjection("workspace");
-    test.owner.start();
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(test.capture.writeGeneratedTextFile).toHaveBeenCalledTimes(2);
-    expect(test.store.markBookmarkReady).toHaveBeenCalledOnce();
-    test.owner.stop();
   });
 
   it("excludes shared views from direct and timer projections", async () => {

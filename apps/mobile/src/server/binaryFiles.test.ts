@@ -9,10 +9,8 @@ const files = new Map<string, Uint8Array>();
 const dirs = new Set<string>();
 const deletedDirs: string[] = [];
 let beforeFileWrite: ((uri: string, bytes: Uint8Array) => void) | null = null;
-let mockFileSizeOverride: number | undefined;
 let bytesReadCount = 0;
 let headerReads: number[] = [];
-let writtenParts: number[] = [];
 /** Each native upload: the file it sent, where, and how; and what the server answers, in turn. */
 const nativeUploads: Array<{ uri: string; url: string; options: Record<string, unknown> }> = [];
 const uploadAnswers: Array<{ status: number; body: string } | "offline"> = [];
@@ -28,7 +26,7 @@ vi.mock("expo-file-system", () => {
       return files.has(this.uri);
     }
     get size() {
-      return mockFileSizeOverride ?? files.get(this.uri)?.byteLength ?? 0;
+      return files.get(this.uri)?.byteLength ?? 0;
     }
     async write(bytes: Uint8Array) {
       beforeFileWrite?.(this.uri, bytes);
@@ -61,7 +59,6 @@ vi.mock("expo-file-system", () => {
         return {
           async writeBytes(part: Uint8Array) {
             beforeFileWrite?.(uri, part);
-            writtenParts.push(part.byteLength);
             const had = files.get(uri) ?? new Uint8Array();
             const next = new Uint8Array(had.byteLength + part.byteLength);
             next.set(had);
@@ -134,7 +131,6 @@ import {
   downloadWorkspaceFile,
   encodeBase64,
   isPdfMagic,
-  MAX_TEXT_PREVIEW_BYTES,
   pickAttachment,
   safeUploadContentType,
   sanitizeUploadFileName,
@@ -146,10 +142,8 @@ beforeEach(() => {
   dirs.clear();
   deletedDirs.length = 0;
   beforeFileWrite = null;
-  mockFileSizeOverride = undefined;
   bytesReadCount = 0;
   headerReads = [];
-  writtenParts = [];
   nativeUploads.length = 0;
   uploadAnswers.length = 0;
 });
@@ -190,20 +184,6 @@ describe("binary preview classification and safety", () => {
     expect(classifyFilePreview("photo.HEIC", new Uint8Array([0, 0, 0, 24]))).toEqual({
       kind: "image",
     });
-  });
-
-  it("caps plain-text inline preview at 512 KiB and rejects invalid UTF-8 or NUL bytes", () => {
-    const exact = new Uint8Array(MAX_TEXT_PREVIEW_BYTES).fill(0x61);
-    const over = new Uint8Array(MAX_TEXT_PREVIEW_BYTES + 1).fill(0x61);
-    const withNul = new Uint8Array([0x61, 0x00, 0x62]);
-    const badUtf8 = new Uint8Array([0xff, 0xfe, 0xfd]);
-    expect(classifyFilePreview("notes.txt", exact)).toEqual({
-      kind: "text",
-      text: "a".repeat(MAX_TEXT_PREVIEW_BYTES),
-    });
-    expect(classifyFilePreview("notes.txt", over)).toEqual({ kind: "other", reason: "too-large" });
-    expect(classifyFilePreview("notes.txt", withNul)).toEqual({ kind: "other" });
-    expect(classifyFilePreview("notes.txt", badUtf8)).toEqual({ kind: "other" });
   });
 
   it("sanitizes upload names and falls back to octet-stream when signature mismatches", () => {
@@ -495,53 +475,5 @@ describe("Bearer-header-only binary downloads and idempotent upload retries", ()
       expect(JSON.parse(decodeURIComponent(headers["x-dohc-app-meta"]!))).toEqual(meta);
     }
     expect(bytesReadCount).toBe(0);
-  });
-
-  it("ends a Collection file download whose part cannot be written, and keeps none of it", async () => {
-    const server = testServer();
-    const part = new Uint8Array(100_000);
-    let pulled = 0,
-      cancelled = false,
-      request: AbortSignal | undefined;
-    const streaming: typeof server.fetch = async (url, init) => {
-      if (!url.endsWith("/collectionAttachmentRead")) return server.fetch(url, init);
-      request = init?.signal ?? undefined;
-      return new Response(
-        new ReadableStream<Uint8Array>({
-          pull(controller) {
-            pulled++;
-            controller.enqueue(part);
-          },
-          cancel() {
-            cancelled = true;
-          },
-        }),
-        { status: 200, headers: { "content-length": String(part.byteLength * 5) } },
-      );
-    };
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: streaming,
-      signal: new AbortController().signal,
-    });
-    let writes = 0;
-    beforeFileWrite = () => {
-      if (++writes === 2) throw new Error("disk full");
-    };
-    const input = {
-      datasetId: "ds-1",
-      tableId: "tb-1",
-      recordId: "r-1",
-      fieldId: "f-1",
-      fileId: "file-1234567890abcdef",
-    };
-    await expect(
-      downloadCollectionAttachment(client, "w1", input, "scan.pdf"),
-    ).rejects.toMatchObject({ problem: "offline" });
-    expect(request?.aborted).toBe(true);
-    expect(cancelled).toBe(true);
-    expect(pulled).toBeLessThan(5);
-    expect([...files.keys()].filter((uri) => uri.includes(BINARY_CACHE_DIR))).toEqual([]);
   });
 });

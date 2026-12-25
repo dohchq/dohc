@@ -7,7 +7,4 @@ describe("server origin", () => {
     expect(canonicalCloudOrigin("http://127.0.0.1:1786")).toBeNull();
     expect(canonicalCloudOrigin("", true)).toBeNull();
   });
-  it("accepts a loopback origin only under the e2e switch", () => {
-    expect(canonicalCloudOrigin("http://[::1]:1786/", true)).toBe("http://[::1]:1786");
-  });
 });

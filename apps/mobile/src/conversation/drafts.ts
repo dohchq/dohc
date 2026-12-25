@@ -174,6 +174,8 @@ export function createDraftStore(
     },
     /** Saves what's typed at once, as when the app leaves the front. */
     save,
+    /** Whether the place's row holds its draft now. Without a disk, the draft is as kept as it can be. */
+    saved: (place: Place) => !kept || (read.has(accountOf(place)) && !unsaved.has(place)),
     /** How many drafts Sign out would delete. */
     async count(signIn: SignIn): Promise<number> {
       await load(signIn);

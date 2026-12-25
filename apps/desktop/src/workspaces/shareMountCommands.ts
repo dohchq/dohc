@@ -540,7 +540,8 @@ export function createShareMountCommands<WorkspaceSummary>(
                 pushResult(mount, "failed", 0, setAsideRow);
                 return { results, abortMessage: verdict.message };
               }
-              reportFailure(`share-mount refresh failed for ${mount.label}:`, error);
+              if (verdict.status !== "arriving")
+                reportFailure(`share-mount refresh failed for ${mount.label}:`, error);
               pushResult(mount, verdict.status, 0, {
                 ...(verdict.status === "failed" && isCollisionRecordRefusal(error)
                   ? { errorKind: "collision-record" as const }

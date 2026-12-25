@@ -48,6 +48,7 @@ import {
   type MentionComposerHandle,
 } from "../../../../desktop/src/renderer/workbench/MentionComposer";
 import {
+  createTextDraft,
   TextDraftValue,
   useTextDraft,
   type TextDraft,
@@ -62,6 +63,7 @@ import { DecisionStatus } from "../../../../desktop/src/renderer/workbench/ChatP
 import {
   DECLINE_POLL_BODY,
   MultiPollDock,
+  takeAnswers,
   useBatchPolls,
 } from "../../../../desktop/src/renderer/workbench/MultiPollDock";
 import { COLLECTION_CHANGE_FILE } from "../../../../desktop/src/renderer/collections/collectionChangeFlow";
@@ -411,6 +413,7 @@ export function ChatsViewLane(props: {
     ],
   );
 
+  const answers = useMemo(() => createTextDraft(""), [channelId, workspaceId]);
   const sendPollAnswers = useCallback(
     async (input: {
       threadId: string;
@@ -424,6 +427,10 @@ export function ChatsViewLane(props: {
       if (input.resolves.length === 0 || sending || loading || props.locked) return false;
       const references = input.fileScanText ? extractChatFileReferences(input.fileScanText) : [];
       const current = token.current;
+      const sent = takeAnswers(
+        answers,
+        input.resolves.map(({ messageId }) => messageId),
+      );
       setSending(true);
       try {
         const saved = await answer(
@@ -436,6 +443,7 @@ export function ChatsViewLane(props: {
           },
           input.words,
         );
+        if (saved) sent();
         if (saved && current === token.current) {
           input.onSaved?.();
           listRef.current?.scrollToEnd();
@@ -445,7 +453,7 @@ export function ChatsViewLane(props: {
         if (current === token.current) setSending(false);
       }
     },
-    [answer, loading, props.locked, sending],
+    [answer, answers, loading, props.locked, sending],
   );
 
   const answerSinglePoll = useCallback(
@@ -640,6 +648,7 @@ export function ChatsViewLane(props: {
   );
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
+    answers,
     locked: props.locked,
     messages: messageDelete.shown(messages),
     decisionsByMessage,
@@ -658,7 +667,6 @@ export function ChatsViewLane(props: {
     if (!first) return;
     const formatted = formatBatch();
     if (!formatted) return;
-    const resolvedIds = new Set(formatted.resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
       threadId: first.message.threadId,
       body: formatted.body,
@@ -669,7 +677,7 @@ export function ChatsViewLane(props: {
         unshown: "Sent your answers. dohc could not show them yet.",
         failed: "dohc could not send your answers.",
       },
-      onSaved: () => clearBatch(resolvedIds),
+      onSaved: clearBatch,
     });
   }, [batchPolls, clearBatch, formatBatch, sendPollAnswers]);
 
@@ -677,7 +685,6 @@ export function ChatsViewLane(props: {
     const first = batchPolls[0];
     if (!first) return;
     const resolves = batchPolls.map((poll) => ({ messageId: poll.message.id }));
-    const resolvedIds = new Set(resolves.map((entry) => entry.messageId));
     void sendPollAnswers({
       threadId: first.message.threadId,
       body: DECLINE_POLL_BODY,
@@ -687,7 +694,7 @@ export function ChatsViewLane(props: {
         unshown: "Sent your reply. dohc could not show it yet.",
         failed: "dohc could not send that reply.",
       },
-      onSaved: () => clearBatch(resolvedIds),
+      onSaved: clearBatch,
     });
   }, [batchPolls, clearBatch, sendPollAnswers]);
 

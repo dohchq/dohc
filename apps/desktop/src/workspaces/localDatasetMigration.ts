@@ -4,7 +4,10 @@ import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { parseDatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import {
+  describeDatasetRevision,
+  operationSourceToApprove,
+} from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate, type DatasetHistoryRevision } from "@dohc/cli/dataset";
@@ -293,7 +296,10 @@ export async function prepareLocalDatasetMigration(
     throw new Error("The Collection definition changed. Prepare the change again.");
   const read = (path: string) => decode(captured.files.find((file) => file.path === path)!.bytes);
   const schemaSql = read(definition.schemaPath),
-    operationSource = read(definition.operationsPath);
+    operationSource = operationSourceToApprove(
+      { definition, schemaSql, operationSource: read(definition.operationsPath) },
+      previous.revision,
+    );
   const revision = describeDatasetRevision({
     definition,
     revision: previous.revision.revision + 1,

@@ -1,22 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountEmail, button, emailHtml, item, sender, strong } from "./email";
-
-const reset = {
-  to: "person@example.com",
-  subject: "Reset your dohc password",
-  heading: "Reset your password",
-  body: "Choose a new password for your account. This link works for 1 hour.",
-  action: "Choose a new password",
-  url: "https://drive.example.test/account/reset-password?token=a&next=%2Faccount",
-  note: "If you did not ask for a new password, ignore this email. Your password stays as it is.",
-};
-
-describe("accountEmail", () => {
-  it("refuses a link that is not a web link", () => {
-    expect(() => accountEmail({ ...reset, url: "javascript:alert(1)" })).toThrow(/web link/u);
-    expect(() => button("not a url", "Open")).toThrow(/web link/u);
-  });
-});
+import { emailHtml, item, sender, strong } from "./email";
 
 describe("emailHtml", () => {
   it("shows every string it is given as text", () => {

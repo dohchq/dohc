@@ -17,7 +17,7 @@ import type {
   SendChatMessageResult,
   StartChannelThreadResult,
 } from "../../ipc/bridgeContract";
-import { CHAT_SESSION_HELD, refusalCode } from "../../ipc/errorWords";
+import { CHAT_SESSION_HELD, isUnanswered, refusalCode } from "../../ipc/errorWords";
 import type { NoticeTarget } from "../../notices/noticeTarget";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -44,6 +44,8 @@ export interface PendingSend extends PendingSendInput {
   stamp?: string | null;
   state: "queued" | "sending" | "held" | "failed" | "lost";
   reason?: string;
+  // dohc or its server said no to the message, rather than not answering.
+  refused?: boolean;
   maySent?: boolean;
   lookFirst?: boolean;
 }
@@ -230,6 +232,7 @@ function createStore(workspaceId: string) {
       state: "failed",
       reason: ipcErrorMessage(error, "dohc could not send this message."),
       maySent: found === undefined,
+      refused: found === null && !isUnanswered(error),
     });
   };
 
@@ -298,6 +301,7 @@ function createStore(workspaceId: string) {
           lookFirst: true,
           state: session.changing ? "held" : "queued",
           reason: undefined,
+          refused: undefined,
           maySent: false,
         },
       ];

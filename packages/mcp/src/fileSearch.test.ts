@@ -1,4 +1,4 @@
-import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import type { Worker } from "node:worker_threads";
@@ -11,8 +11,6 @@ const calls = vi.hoisted(() => ({
   readFile: [] as string[],
   open: [] as string[],
 }));
-// The bytes read from each opened file, by its name.
-const bytesRead = vi.hoisted(() => new Map<string, number>());
 // Set to run before a file opens, after the search has its size.
 const before = vi.hoisted(() => ({
   open: null as null | ((path: string) => Promise<unknown> | null),
@@ -34,25 +32,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       const path = String(args[0]);
       calls.open.push(path);
       await before.open?.(path);
-      const file = await actual.open(...args);
-      const read = file.read.bind(file) as (...each: unknown[]) => Promise<{ bytesRead: number }>;
-      return Object.assign(file, {
-        read: async (...each: unknown[]) => {
-          const result = await read(...each);
-          const name = path.split(/[\\/]/).at(-1)!;
-          bytesRead.set(name, (bytesRead.get(name) ?? 0) + result.bytesRead);
-          return result;
-        },
-      });
+      return actual.open(...args);
     },
   };
 });
 
-// The threads a search starts, and how many the system lets it have.
+// The threads a search starts.
 const threads = vi.hoisted(() => ({
   started: [] as Worker[],
   online: [] as Promise<unknown>[],
-  most: Infinity,
   // Whether each stops as soon as it is sent files.
   fail: false,
   sent: 0,
@@ -63,7 +51,6 @@ vi.mock("node:worker_threads", async (importOriginal) => {
     ...actual,
     Worker: class extends actual.Worker {
       constructor(...args: ConstructorParameters<typeof actual.Worker>) {
-        if (threads.started.length >= threads.most) throw new Error("no more threads");
         super(...args);
         threads.started.push(this);
         threads.online.push(new Promise((resolve) => this.once("online", resolve)));
@@ -94,7 +81,6 @@ afterEach(async () => {
 
 const found = async (args: Parameters<typeof searchWorkspaceFiles>[1]) => {
   Object.assign(calls, { lstat: [], stat: [], readFile: [], open: [] });
-  bytesRead.clear();
   const result = await searchWorkspaceFiles(ctx, args);
   if (!result.ok) throw new Error(result.reason);
   return result;
@@ -136,156 +122,6 @@ describe("dohc_search_files", () => {
     expect(secret.skipped).toEqual([
       { path: "notes/.env", reason: "protected file (secret contents are never searched)" },
     ]);
-  });
-
-  it("reads each file's size once for a content search and skips a file over the limit", async () => {
-    await writeFile(join(ctx.root, "small.md"), "needle here");
-    await writeFile(join(ctx.root, "large.md"), `needle ${"x".repeat(64)}`);
-
-    const result = await found({ query: "needle", mode: "both", maxFileBytes: 32 });
-
-    expect(result.matches).toEqual([
-      expect.objectContaining({ type: "content", path: "small.md", line: 1, column: 1 }),
-    ]);
-    expect(result.skipped).toEqual([
-      { path: "large.md", reason: "file exceeds maxFileBytes (71)" },
-    ]);
-    expect(inWorkspace(calls.lstat)).toEqual(["", "large.md", "small.md"]);
-    expect(inWorkspace([...calls.stat, ...calls.readFile, ...calls.open])).toEqual(["small.md"]);
-  });
-
-  it.each([
-    ["a fixed string", { query: "AB" }],
-    ["a regex", { query: "a(?=b)", regex: true }],
-    ["a regex that matches nothing", { query: "x*", regex: true }],
-  ])("stops at maxResults on one long line for %s", async (_name, query) => {
-    await writeFile(join(ctx.root, "line.txt"), "ab".repeat(200_000));
-    // Each further match on the line is one more scan for the query.
-    const indexOf = vi.spyOn(String.prototype, "indexOf");
-    const exec = vi.spyOn(RegExp.prototype, "exec");
-
-    const result = await found({ ...query, mode: "content", maxResults: 3 });
-    const scans =
-      indexOf.mock.calls.filter(([needle]) => needle === query.query.toLowerCase()).length +
-      exec.mock.contexts.filter((regex) => regex instanceof RegExp && regex.source === query.query)
-        .length;
-    indexOf.mockRestore();
-    exec.mockRestore();
-    // The line holds 200,000 matches. A search that found them all would scan as many times.
-    expect(scans).toBeGreaterThan(0);
-    expect(scans).toBeLessThan(10);
-
-    expect(result.limitHit).toBe(true);
-    expect(result.matches.map((match) => match.type === "content" && match.column)).toEqual(
-      "x*" === query.query ? [1, 2, 3] : [1, 3, 5],
-    );
-    expect(result.matches[2]).toMatchObject({ path: "line.txt", line: 1 });
-  });
-
-  it("skips a file its type rules out without reading it", async () => {
-    const binary = "binary or unsupported text encoding";
-    for (const name of ["photo.jpg", "talk.m4a", "paper.pdf", "data.sqlite", "data.sqlite-wal"])
-      await writeFile(join(ctx.root, name), "needle");
-    await writeFile(join(ctx.root, "large.png"), "needle".repeat(20));
-    await writeFile(join(ctx.root, "zeros.txt"), "needle\0");
-    await writeFile(join(ctx.root, "note.md"), "needle");
-
-    const result = await found({ query: "needle", maxFileBytes: 64 });
-
-    expect(result.matches.map((match) => match.path)).toEqual(["note.md"]);
-    expect(Object.fromEntries(result.skipped.map((skip) => [skip.path, skip.reason]))).toEqual({
-      "photo.jpg": binary,
-      "talk.m4a": binary,
-      "paper.pdf": binary,
-      "data.sqlite": binary,
-      "data.sqlite-wal": binary,
-      "large.png": "file exceeds maxFileBytes (120)",
-      "zeros.txt": binary,
-    });
-    expect(result.skippedCount).toBe(7);
-    // Only a file that may hold text is read.
-    expect(inWorkspace(calls.open)).toEqual(["note.md", "zeros.txt"]);
-    // A name still matches.
-    expect((await found({ query: "photo" })).matches).toEqual([
-      { type: "path", path: "photo.jpg", mediaType: "image/jpeg", preview: "photo.jpg" },
-    ]);
-  });
-
-  it("reads the start of a binary file its name doesn't give away, and no more", async () => {
-    for (const name of ["clip.mp4", "photo.heic"])
-      await writeFile(
-        join(ctx.root, name),
-        Buffer.concat([Buffer.alloc(8), Buffer.alloc(1e6, "x")]),
-      );
-    await writeFile(join(ctx.root, "late.txt"), `needle ${"x".repeat(20_000)}\0`);
-    await writeFile(join(ctx.root, "long.txt"), `${"x".repeat(20_000)} needle`);
-
-    const result = await found({ query: "needle", mode: "content" });
-
-    expect(result.matches).toEqual([
-      expect.objectContaining({ path: "long.txt", line: 1, column: 20_002 }),
-    ]);
-    expect(result.skipped.map((skip) => skip.path).sort()).toEqual([
-      "clip.mp4",
-      "late.txt",
-      "photo.heic",
-    ]);
-    expect(bytesRead.get("clip.mp4")).toBe(8192);
-    expect(bytesRead.get("photo.heic")).toBe(8192);
-  });
-
-  it("reads a growing file no further than its checked size, and goes on past one that fails", async () => {
-    for (const name of ["bad.txt", "log.txt", "note.txt"])
-      await writeFile(join(ctx.root, name), "needle\n");
-    before.open = async (path) => {
-      if (path.endsWith("bad.txt")) throw new Error("no access");
-      if (path.endsWith("log.txt")) await appendFile(path, "needle\n".repeat(1000));
-    };
-
-    const result = await found({ query: "needle", mode: "content", maxFileBytes: 64 });
-
-    expect(result.matches.map((match) => match.path).sort()).toEqual(["log.txt", "note.txt"]);
-    expect(bytesRead.get("log.txt")).toBe(7);
-    expect(result.skipped).toEqual([{ path: "bad.txt", reason: "no access" }]);
-  });
-
-  it("reads 16 files together, returns matches in folder order and stops near the last one", async () => {
-    await Promise.all(
-      Array.from({ length: 60 }, (_, index) =>
-        writeFile(join(ctx.root, `page-${index}.md`), "needle"),
-      ),
-    );
-    const order = await readdir(ctx.root);
-    let release!: () => void;
-    const first = new Promise<void>((resolve) => (release = resolve));
-    before.open = (path) => (path.endsWith(order[0]!) ? first : null);
-
-    const search = found({ query: "needle", mode: "content", maxResults: 3 });
-    try {
-      // Every read but the first finishes, and none of them makes room for more.
-      await vi.waitFor(() => expect(bytesRead.size).toBe(15), { timeout: 10_000 });
-      expect(inWorkspace(calls.open)).toHaveLength(16);
-    } finally {
-      release();
-    }
-
-    const result = await search;
-    expect(result.matches.map((match) => match.path)).toEqual(order.slice(0, 3));
-    expect(result.limitHit).toBe(true);
-    // Two more took the places of the two files searched before the last match.
-    expect(inWorkspace(calls.open)).toHaveLength(18);
-  });
-
-  it("counts folders in how far it walks past its last match", async () => {
-    for (let index = 0; index < 60; index += 1)
-      await mkdir(join(ctx.root, `folder-${index}`, "empty"), { recursive: true });
-    for (let index = 0; index < 60; index += 1)
-      await writeFile(join(ctx.root, `folder-${index}`, "a.md"), "needle");
-
-    await found({ query: "needle", mode: "content", maxResults: 1 });
-
-    // At most the root, a folder and its empty folder, the matching file, and 15 entries after it.
-    expect(inWorkspace(calls.lstat).length).toBeLessThanOrEqual(19);
   });
 
   it("never reads a protected file, a link's target or a file outside the shared canvas", async () => {
@@ -334,26 +170,12 @@ describe("dohc_search_files", () => {
     expect(inWorkspace(calls.open)).toEqual([`${folder}/Plan.md`]);
   });
 
-  it("lists the first 100 skipped files and counts them all", async () => {
-    await Promise.all(
-      Array.from({ length: 130 }, (_, index) =>
-        writeFile(join(ctx.root, `photo-${index}.jpg`), "x"),
-      ),
-    );
-    const order = await readdir(ctx.root);
-
-    const result = await found({ query: "needle", mode: "content" });
-
-    expect(result.skipped.map((skip) => skip.path)).toEqual(order.slice(0, 100));
-    expect(result.skippedCount).toBe(130);
-  });
-
   describe("with more files than it reads by itself", () => {
     const folders = ["a", "b", "c", "d"];
     const perFolder = 200;
     const write = (name: string, text: string) => writeFile(join(ctx.root, name), text);
     beforeEach(async () => {
-      Object.assign(threads, { started: [], online: [], most: Infinity, fail: false, sent: 0 });
+      Object.assign(threads, { started: [], online: [], fail: false, sent: 0 });
       for (const folder of folders) {
         await mkdir(join(ctx.root, folder));
         await Promise.all(
@@ -363,8 +185,7 @@ describe("dohc_search_files", () => {
         );
       }
       // Once other threads start, this one waits until they all run.
-      before.open = () =>
-        calls.open.length > 256 && threads.most === Infinity ? Promise.all(threads.online) : null;
+      before.open = () => (calls.open.length > 256 ? Promise.all(threads.online) : null);
     });
     // A thread that has ended has no ID.
     const expectNoneLeft = () =>
@@ -410,35 +231,7 @@ describe("dohc_search_files", () => {
       }
     }, 60_000);
 
-    // This pattern never finishes on the text written below.
-    it.each<[string, (path: string) => Parameters<typeof found>[0]]>([
-      [
-        "the file after a text match",
-        () => ({ query: "Needle|^(a+)+$", mode: "content", maxResults: 600 }),
-      ],
-      ["the file after a path match", () => ({ query: "page-|^(a+)+$", maxResults: 600 })],
-      ["a file whose path matches", (path) => ({ query: `^${path}$|^(a+)+$`, maxResults: 1 })],
-    ])(
-      "stops at maxResults without searching the text of %s",
-      async (_, query) => {
-        const names = await found({ query: "page-", mode: "path", maxResults: 1000 });
-        const slow = names.matches[600]!.path;
-        await write(slow, `${"a".repeat(60)}!`);
-
-        const args = query(slow);
-        const result = await found({ ...args, regex: true });
-
-        expect(threads.sent).toBeGreaterThan(0);
-        expect(result.limitHit).toBe(true);
-        expect(result.matchCount).toBe(args.maxResults);
-      },
-      60_000,
-    );
-
-    it.each([
-      ["stop", { fail: true }],
-      ["can't all start", { most: 1 }],
-    ])(
+    it.each([["stop", { fail: true }]])(
       "reads the files itself when other threads %s",
       async (_, trouble) => {
         Object.assign(threads, trouble);

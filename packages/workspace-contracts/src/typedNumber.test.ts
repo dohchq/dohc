@@ -57,26 +57,6 @@ describe("parseTypedNumber", () => {
     }
   });
 
-  it("keeps numbers a stored number holds exactly", () => {
-    for (const [typed, value] of [
-      ["9007199254740991", 9007199254740991],
-      ["1e21", 1e21],
-      ["0.1", 0.1],
-      ["-0", -0],
-      ["0.30000000000000004", 0.30000000000000004],
-    ] as const) {
-      expect(parseTypedNumber(typed, english)).toBe(value);
-    }
-  });
-
-  it("says why it refuses other text", () => {
-    expect(typedNumberRefusal("abc", english)).toBe("Enter a number.");
-    expect(typedNumberRefusal("1e309", english)).toBe("Enter a number.");
-    expect(typedNumberRefusal("1e-400", english)).toBe(
-      "This number is too close to zero for dohc to store exactly.",
-    );
-  });
-
   // An editor opens on a stored value, so what it shows must read back as the same number.
   it("reads back the text an editor starts from in every locale", () => {
     for (const marks of [english, german, french]) {

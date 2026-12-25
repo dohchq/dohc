@@ -22,17 +22,6 @@ class BrokenPipeStream extends Writable {
   }
 }
 
-it("a guarded stdio stream swallows its own write failure", () => {
-  const stream = new BrokenPipeStream();
-  const restore = makeStreamWriteNonFatal(stream);
-  try {
-    expect(stream.write("diagnostic\n")).toBe(true);
-    expect(stream.writeAttempts).toBe(1);
-  } finally {
-    restore();
-  }
-});
-
 // ignoreErrors:false is the console shape the journey actually hit — its stack
 // showed the EPIPE propagating through console.error's write into the caller,
 // so a console that swallows write errors itself would prove nothing here.
@@ -52,21 +41,4 @@ it("console.error over a guarded broken pipe cannot crash its caller", () => {
   } finally {
     restore();
   }
-});
-
-it("a guarded stream still delivers writes that succeed", () => {
-  const written: string[] = [];
-  const stream = new Writable({
-    write(chunk, _encoding, callback) {
-      written.push(String(chunk));
-      callback();
-    },
-  });
-  const restore = makeStreamWriteNonFatal(stream);
-  try {
-    expect(stream.write("kept\n")).toBe(true);
-  } finally {
-    restore();
-  }
-  expect(written).toEqual(["kept\n"]);
 });

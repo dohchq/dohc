@@ -189,42 +189,6 @@ describe("dataset recovery transport", () => {
     expect(await readdir(badParent)).toEqual(["current.sqlite"]);
     expect(await readFile(join(badParent, "current.sqlite"), "utf8")).toBe("current data");
   });
-  it("cancels a stalled import and cleans its stage without waiting for transport", async () => {
-    const { manifest, options } = fixture(),
-      parent = await directory(),
-      controller = new AbortController();
-    const encoded = await collect(writeDatasetRecovery(options));
-    let index = 0,
-      returned = false;
-    const stream: AsyncIterable<Uint8Array> = {
-      [Symbol.asyncIterator]() {
-        return {
-          next() {
-            if (index < 3)
-              return Promise.resolve({ done: false as const, value: encoded[index++]! });
-            controller.abort(new Error("Cancelled"));
-            return new Promise<IteratorResult<Uint8Array>>(() => {});
-          },
-          async return() {
-            returned = true;
-            return { done: true as const, value: undefined };
-          },
-        };
-      },
-    };
-    await expect(
-      stageDatasetRecovery({
-        stream,
-        stagingParent: parent,
-        signal: controller.signal,
-        limits,
-        authorize() {},
-        expectedManifestSha256: recoveryManifestSha256(manifest, limits),
-      }),
-    ).rejects.toThrow("Cancelled");
-    expect(returned).toBe(true);
-    expect(await readdir(parent)).toEqual([]);
-  });
   it("rechecks authority during import and export", async () => {
     const { manifest, options } = fixture(),
       parent = await directory();

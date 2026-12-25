@@ -1,0 +1,71 @@
+/* An agent is at work in this widget. A shadow draws only outside its own box, so
+   this never covers the widget, a web page in it, or a click. */
+.cv-light {
+  position: absolute;
+  inset: 46px 0 0;
+  border-radius: var(--cv-radius);
+  pointer-events: none;
+  opacity: 0.8;
+  box-shadow:
+    0 0 0 calc(2px * var(--cv-light-scale, 1)) var(--dohc-agent),
+    0 0 calc(18px * var(--cv-light-scale, 1)) calc(3px * var(--cv-light-scale, 1))
+      color-mix(in srgb, var(--dohc-agent) 55%, transparent);
+
+  .cv-card[data-cv-expanded] > & {
+    inset: 0;
+  }
+}
+
+/* The part of the light that travels. A frame-shaped mask keeps it off the widget,
+   and only a turn moves it, so nothing is painted again on the way round. It turns
+   in 20 small steps a second: a smooth turn draws the window on every frame of the
+   screen for as long as the agent works, which costs about four times as much. */
+.cv-light-path {
+  --band: calc(5px * var(--cv-light-scale, 1));
+  position: absolute;
+  inset: calc(-1 * var(--band));
+  padding: var(--band);
+  border-radius: calc(var(--cv-radius) + var(--band));
+  overflow: hidden;
+  container-type: size;
+  /* Off screen, the turn stops. */
+  content-visibility: auto;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+
+  &::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 150cqmax;
+    height: 150cqmax;
+    translate: -50% -50%;
+    background: conic-gradient(transparent 50%, var(--dohc-agent) 80%, transparent);
+    animation: cv-light-turn 12s steps(240) infinite;
+  }
+}
+/* It holds still, and stays lit, between laps, while the window is out of focus, and
+   while the canvas moves, which needs every frame. A turn that waits inside its own
+   keyframes would still cost about half as much as one that moves. */
+:root:not([data-cv-light-lap]) .cv-light-path::before,
+:root[data-window-inactive] .cv-light-path::before,
+.cv-desk[data-cv-moving] .cv-light-path::before,
+.cv-card[inert] .cv-light-path::before {
+  animation-play-state: paused;
+}
+@keyframes cv-light-turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+/* Still, the light is an even ring. */
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-system-reduced-motion="false"]) .cv-light-path {
+    display: none;
+  }
+}
+:root[data-system-reduced-motion="true"] .cv-light-path {
+  display: none;
+}

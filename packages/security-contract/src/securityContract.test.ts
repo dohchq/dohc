@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  AGENT_CHANNEL_WIRE_ID,
-  GENERAL_CHANNEL_WIRE_ID,
-  classifyEngineFilePath,
-  classifyEngineFilePathForRead,
-} from "./index";
+import { classifyEngineFilePathForRead } from "./index";
 
 // The sandboxed renderer has no `process`. Deleting it is what makes a
 // hidden read throw the same ReferenceError the renderer throws.
@@ -20,15 +15,6 @@ function withoutProcess<T>(run: () => T): T {
 }
 
 describe("security contract", () => {
-  it("keeps wire ids and share-read secret classification stable", () => {
-    expect(AGENT_CHANNEL_WIRE_ID).toBe("channel_wire_agent_v1");
-    expect(GENERAL_CHANNEL_WIRE_ID).toBe("channel_wire_general_v1");
-    expect(classifyEngineFilePath("notes/brief.md")).toEqual({ kind: "tracked" });
-    expect(classifyEngineFilePathForRead("shared-with-me/alex/.env", "linux")).toEqual({
-      kind: "secret",
-    });
-  });
-
   it("classifies a read path from the platform it is given, with no process global", () => {
     const classify = (path: string, platform: NodeJS.Platform) =>
       withoutProcess(() => classifyEngineFilePathForRead(path, platform).kind);

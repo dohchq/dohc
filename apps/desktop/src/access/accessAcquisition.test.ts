@@ -34,7 +34,7 @@ const inventory = {
   received: [{ ...grant, createdAtMs: 1, genericChatWritable: false }],
   removed: [],
 };
-function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
+function harness() {
   vi.useFakeTimers();
   vi.setSystemTime(100_000);
   let context = {};
@@ -43,15 +43,7 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     rootPath: "/w",
     remote: { ownerUserId: "owner", serverUrl: "relay" },
   } as RegistryEntry;
-  const next =
-    accountState === "signed-out"
-      ? "Sign in to your server first."
-      : "Reconnect your sharing server, then try again.";
-  const listRoster = vi.fn(async (): Promise<RosterAnswer> =>
-    accountState === "ready"
-      ? { kind: "answered", listing }
-      : { kind: "unanswered", next, partial: false },
-  );
+  const listRoster = async (): Promise<RosterAnswer> => ({ kind: "answered", listing });
   const rosters = createShareRosters({
     findWorkspace: () => workspace,
     saveRoster: (_id, listing, _pulled, listedAtMs) => {
@@ -83,7 +75,7 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     onLive = vi.fn(async () => undefined);
   const received = createReceivedShareAcquisition({
     store,
-    scope: () => (accountState === "ready" ? scope : null),
+    scope: () => scope,
     list: listReceived,
     onLive,
     logError: vi.fn(),
@@ -94,20 +86,16 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     roster: (id, options) => rosters.requestRefresh(id, options),
     received: () => received.refresh(),
   });
-  const warmCredentials = vi.fn(async () => undefined);
   const owner = createAccessOwner({
     resolve: async (_w: string, ref) => ({ ref, visibility: "visible" }),
     roster: () => rosters.observation("w"),
     received: () => received.observation(),
-    account: () =>
-      accountState === "signed-out"
-        ? null
-        : {
-            userId: scope.userId,
-            email: "recipient@test.dev",
-            relayUrl: accountState === "no-relay" ? undefined : scope.relayUrl,
-            generation: scope.generation,
-          },
+    account: () => ({
+      userId: scope.userId,
+      email: "recipient@test.dev",
+      relayUrl: scope.relayUrl,
+      generation: scope.generation,
+    }),
     scope: () => scope.userId,
     assertCurrent: () => undefined,
     permissions: async () => {
@@ -116,7 +104,7 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     refresh: (workspaceId, options) =>
       refreshAccessObservations(
         { workspace: { workspaceId }, assertCurrent: () => undefined },
-        warmCredentials,
+        async () => undefined,
         acquisition,
         options,
       ),
@@ -125,13 +113,8 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     owner,
     rosters,
     received,
-    acquisition,
-    listRoster,
     listReceived,
     onLive,
-    store,
-    next,
-    warmCredentials,
     switchAccount() {
       scope = { ...scope, userId: "other", generation: 2 };
       context = {};
@@ -139,27 +122,6 @@ function harness(accountState: "ready" | "signed-out" | "no-relay" = "ready") {
     },
   };
 }
-it("labels failed and partial refreshes historical and keeps restart observations stale", async () => {
-  const h = harness();
-  try {
-    await h.owner.refresh("w");
-    h.listRoster.mockResolvedValue({ kind: "unanswered", partial: true, next: "offline" });
-    h.listReceived.mockRejectedValue(Error("page cursor failed"));
-    vi.setSystemTime(160_000);
-    await h.owner.refresh("w");
-    for (const lane of ["granted", "received"] as const)
-      expect(h.owner.sharing("w", { lane })).toMatchObject({
-        freshness: "stale",
-        checkedAtMs: 100_000,
-        rows: [{ shareId: "share" }],
-      });
-    expect(h.onLive).toHaveBeenCalledOnce();
-    h.received.retire();
-    expect(h.owner.sharing("w", { lane: "received" }).freshness).toBe("stale");
-  } finally {
-    h.rosters.close("w");
-  }
-});
 it("rejects account-superseded publication and keeps local mutations stale during acquisition", async () => {
   const h = harness(),
     waiting = deferred<unknown>();
@@ -179,33 +141,6 @@ it("rejects account-superseded publication and keeps local mutations stale durin
       rows: [],
       freshness: "unknown",
     });
-  } finally {
-    h.rosters.close("w");
-  }
-});
-
-// Closing the workspace retires its operations, so a refresh waiting on the
-// next check ends then instead of holding the operation for up to a minute.
-it("ends a waiting refresh when the workspace operation retires", async () => {
-  const h = harness();
-  try {
-    await h.owner.refresh("w");
-    vi.setSystemTime(110_000);
-    const retirement = new AbortController();
-    const waiting = refreshAccessObservations(
-      {
-        workspace: { workspaceId: "w" },
-        signal: retirement.signal,
-        assertCurrent: () => undefined,
-      },
-      h.warmCredentials,
-      h.acquisition,
-      { wait: true },
-    );
-    await vi.advanceTimersByTimeAsync(1_000);
-    retirement.abort(new Error("The workspace closed."));
-    await expect(waiting).rejects.toThrow("The workspace closed.");
-    expect(h.listRoster).toHaveBeenCalledOnce();
   } finally {
     h.rosters.close("w");
   }

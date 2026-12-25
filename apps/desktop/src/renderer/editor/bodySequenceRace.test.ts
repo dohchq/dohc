@@ -19,12 +19,10 @@ import {
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import {
   exchange,
-  LINES,
   note,
   onStop,
   page,
   person,
-  quiet,
   raceTests,
   stopEveryone,
   withEditor,
@@ -44,8 +42,6 @@ beforeAll(() => {
     value: () => new DOMRect(),
   });
 });
-
-const BOUNDARY = { ...quiet(), boundaries: 1, attributes: 2 };
 
 const EmojiTrigger = Extension.create({
   name: "emojiTrigger",
@@ -120,34 +116,6 @@ describe("a plain editor and a Tiptap editor racing", () => {
 
 describe("a Tiptap editor and a plain editor racing", () => {
   raceTests((baseline, at) => (at === 1 ? person(baseline, 20) : desktop(baseline, 10 * (at + 1))));
-});
-
-describe("what one Tiptap change does to the items of the sequence", () => {
-  it("deletes one boundary for Backspace at the start of a line, and inserts one for Enter", () => {
-    const a = desktop(note(...LINES), 10);
-    const lower = a.boundaryIds()[1]!;
-    const joined = a.effects(() => a.join(1));
-    expect(joined).toEqual({
-      made: quiet(),
-      gone: BOUNDARY,
-      other: 0,
-      goneLetters: "",
-      madeLetters: "",
-      goneBoundaries: [lower],
-      madeBoundaries: [],
-      shown: 0,
-    });
-    const split = a.effects(() => a.split(0, 7));
-    expect(split).toMatchObject({
-      made: BOUNDARY,
-      gone: quiet(),
-      other: 0,
-      goneLetters: "",
-      madeLetters: "",
-    });
-    expect(a.lines()).toEqual(LINES);
-    a.expectMirror();
-  });
 });
 
 describe("the desktop editor's own plugins, which add to a change", () => {

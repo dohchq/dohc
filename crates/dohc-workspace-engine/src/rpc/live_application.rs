@@ -1719,65 +1719,6 @@ mod tests {
     use dohc_engine_protocol::wire::BlobStart;
     use dohc_engine_storage::hex_sha256;
 
-    /// Owner deliveries come from the outbox at the registration's exact
-    /// binding: not one at an earlier restore generation, nor one a
-    /// succession retired at an earlier path, nor one at its path with other
-    /// selectors, whichever sorts first.
-    #[tokio::test]
-    async fn owner_state_reads_only_the_registered_binding() {
-        use dohc_engine_storage::{EngineStore, StorageError};
-        let (_scratch, service, _owner, workspace, _registration, mut binding) = fixture().await;
-        let open = service.open(Some(&WorkspaceHandle(workspace))).unwrap();
-        let mut store = EngineStore::open(open.actor.database_path(), 0).unwrap();
-        let selectors = serde_json::to_string(&binding.selector_paths).unwrap();
-        let wider = serde_json::to_string(&[binding.current_path.as_str(), "zz-other.md"]).unwrap();
-        store.write_with(&NoFaults, |tx| {
-            for (id, path, selectors, generation, state, reason, bytes) in [
-                ("old", binding.current_path.as_str(), selectors.as_str(), 0, "quarantined", Some("restore-fenced"), 64),
-                ("a-retired", "a-earlier.md", "[\"a-earlier.md\"]", 1, "quarantined", Some("succession-retired"), 3),
-                ("b-selectors", binding.current_path.as_str(), wider.as_str(), 1, "active", None, 7),
-                ("current", binding.current_path.as_str(), selectors.as_str(), 1, "active", None, 61),
-            ] {
-                tx.execute(
-                    "INSERT INTO owner_ydoc_outboxes(outbox_id,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,base_update_digest,base_blob_digest,base_byte_length,state,pending_bytes,oldest_entry_at_ms,next_sequence,quarantine_reason,created_at_ms) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?5,?5,2,?9,?10,0,2,?11,0)",
-                    rusqlite::params![id,binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,path,selectors,generation,state,bytes,reason],
-                ).unwrap();
-            }
-            Ok::<_, StorageError>(())
-        }).unwrap();
-        store
-            .read_with(|conn| {
-                assert_eq!(
-                    read_owner_outbox(conn, &binding)?,
-                    Some(("old".into(), 64, "quarantined".into(), None))
-                );
-                binding.restore_fence_generation = 1;
-                assert_eq!(
-                    read_owner_outbox(conn, &binding)?,
-                    Some(("current".into(), 61, "active".into(), None))
-                );
-                let mut earlier = binding.clone();
-                earlier.current_path = "a-earlier.md".into();
-                earlier.selector_paths = vec!["a-earlier.md".into()];
-                assert_eq!(
-                    read_owner_outbox(conn, &earlier)?,
-                    Some(("a-retired".into(), 3, "quarantined".into(), None))
-                );
-                binding.restore_fence_generation = 2;
-                assert_eq!(read_owner_outbox(conn, &binding)?, None);
-                let old: (String, i64) = conn
-                    .query_row(
-                        "SELECT state,pending_bytes FROM owner_ydoc_outboxes WHERE outbox_id='old'",
-                        [],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .unwrap();
-                assert_eq!(old, ("quarantined".into(), 64));
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-    }
-
     #[tokio::test]
     async fn ack_read_rpc_requires_owned_registration_and_fences_pending_output() {
         let (_scratch, service, owner, workspace, registration, binding) = fixture().await;

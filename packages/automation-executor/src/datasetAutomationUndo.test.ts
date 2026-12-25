@@ -277,22 +277,6 @@ const none = {
 };
 
 describe("undo of a dataset run", () => {
-  it("sees when the rules an edit or an added record ran under no longer resolve", () => {
-    expect(
-      datasetUndoRulesChanged({ resolves: () => false, revision: () => revision }, [run(EDIT)]),
-    ).toBe(true);
-    expect(
-      datasetUndoRulesChanged({ resolves: () => true, revision: () => revision }, [run(EDIT)]),
-    ).toBe(false);
-    const added = {
-      ...run(EDIT),
-      applied: [{ ordinal: 0, writes: [run(EDIT).applied[0]!.writes[1]!] }],
-    };
-    expect(
-      datasetUndoRulesChanged({ resolves: () => false, revision: () => revision }, [added]),
-    ).toBe(true);
-  });
-
   it("sends a reversible edit back with the values it replaced under the same key each time, and leaves an edit the rules do not let it undo", async () => {
     const sent: DatasetInvocation[] = [];
     const host = {

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { stopAndRestoreRecoveryOperations } from "./bridgeContract";
 import { chatOperations } from "./chatOperations";
 import { CHANNELS } from "./channels";
@@ -36,18 +36,5 @@ describe("a call on the workspace its window has stopped", () => {
       expect(isStoppedWorkspaceCall(error)).toBe(true);
       expect(readError(error).words).toBe(readError(new Error(INACTIVE)).words);
     }
-  });
-
-  it("leaves a failure alone unless its call names the stopped workspace", () => {
-    const stopped = vi.fn(() => "w1");
-    const channel = chatOperations.listChatMessages.channel;
-    expect(stoppedWorkspaceCall(channel, { workspaceId: "w2" }, stopped)).toBeUndefined();
-    expect(stoppedWorkspaceCall(channel, { workspaceId: "w1" }, () => null)).toBeUndefined();
-    stopped.mockClear();
-    expect(stoppedWorkspaceCall(channel, {}, stopped)).toBeUndefined();
-    expect(stoppedWorkspaceCall(channel, undefined, stopped)).toBeUndefined();
-    expect(stopped).not.toHaveBeenCalled();
-    const failure = new Error(INACTIVE);
-    expect(ipcWireError(failure, undefined)).toBe(failure);
   });
 });

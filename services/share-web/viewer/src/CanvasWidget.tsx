@@ -13,6 +13,7 @@ import {
 import { createPortal } from "react-dom";
 import type { Ended } from "./ChatChannel";
 import { fileIcon, type IconName } from "./icons";
+import { useKeptLists } from "./KeptListChanges";
 import type { LiveNote } from "./liveNote";
 import { MemberChats, useMemberListing } from "./MemberChats";
 import { isMarkdown, type SharedFile } from "./model";
@@ -104,6 +105,7 @@ export function WidgetBody(props: {
   leave(event: MouseEvent<HTMLAnchorElement>): void;
 }) {
   const { card, canvas, workspaceId } = props;
+  const lists = useKeptLists()?.lists;
   if (card.reference === "room")
     return canvas.room ? (
       <RoomBody
@@ -144,6 +146,8 @@ export function WidgetBody(props: {
           collection={{ datasetId: to.datasetId, name: to.name }}
           widget={{ tableId: to.tableId, ...(card.view ? { view: card.view } : {}) }}
           onDirty={(dirty) => props.onDirty(card.id, dirty)}
+          onRefused={lists?.refused}
+          onScreen={props.shown}
         />
       );
     case "documentCollection":

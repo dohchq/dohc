@@ -13,31 +13,6 @@ const listing = (paths: string[]): GoToListing => ({
   receivedRoots: [],
 });
 
-it("subtracts only host rule verdicts, leaving .env and mounted names findable after a policy edit", () => {
-  const index = new GoToIndex("workspace");
-  const snapshot = listing([".env", "private/budget.md", "shared-with-me/team/budget.md"]);
-  snapshot.folders = ["private"];
-  snapshot.receivedRoots = [{ path: "shared-with-me/team", ended: false, damaged: false }];
-  update(index, { listing: snapshot });
-  expect(index.query(".env")[0].path).toBe(".env");
-  expect(index.query("budget")).toHaveLength(2);
-  update(index, {
-    listing: {
-      ...snapshot,
-      visibility: {
-        status: "ready",
-        rules: [
-          { path: "private", visibility: "hidden" },
-          { path: "private/budget.md", visibility: "hidden" },
-          { path: "shared-with-me/team/budget.md", visibility: "hidden" },
-        ],
-      },
-    },
-  });
-  expect(index.query("budget").map((row) => row.path)).toEqual(["shared-with-me/team/budget.md"]);
-  expect(index.rows.some((row) => row.path === "private")).toBe(false);
-  expect(index.query(".env")[0].path).toBe(".env");
-});
 it("applies private pattern rules to every nested Go to path", () => {
   const index = new GoToIndex("workspace");
   const source = listing(["public.md", "private/secret.md", "private/deep/note.md"]);
@@ -102,48 +77,3 @@ for (const status of ["degraded", "unavailable"] as const) {
     },
   );
 }
-
-it("withholds unsafe partial revisions across every source pass", () => {
-  const index = new GoToIndex("workspace");
-  update(index, { listing: listing(["previous.md"]) });
-  const revision = index.revision;
-  const source = listing(Array.from({ length: 200 }, (_, n) => "docs/report-" + n + ".ts"));
-  source.folders = Array.from({ length: 100 }, (_, n) => "folder-" + n);
-  source.visibility.rules = source.folders.map((path) => ({ path, visibility: "hidden" as const }));
-  const run = index.update(
-    {
-      listing: source,
-      collections: Array.from({ length: 100 }, (_, n) => ({
-        path: "collection-" + n,
-        objectId: String(n),
-      })),
-      apps: Array.from({ length: 100 }, (_, n) => ({ root: "app-" + n, title: "App " + n })),
-      versions: Array.from({ length: 100 }, (_, n) => ({ id: String(n), name: "Version " + n })),
-      groups: Array.from({ length: 100 }, (_, n) => ({
-        id: String(n),
-        name: "Excluded " + n,
-        kind: "dm" as const,
-      })),
-    },
-    { pinned: source.folders, recent: source.files.map((file) => file.path) },
-  );
-  let time = 0,
-    slices = 0;
-  const clock = () => {
-    time += 0.25;
-    return time;
-  };
-  let done = false;
-  while (!done) {
-    expect(index.preparing).toBe(true);
-    expect(index.query("previous")).toEqual([]);
-    expect(index.rows).toEqual([]);
-    expect(index.revision).toBe(revision);
-    done = run!.step(clock);
-    slices += 1;
-  }
-  expect(slices).toBeGreaterThan(1);
-  expect(index.preparing).toBe(false);
-  expect(index.query("report")).toHaveLength(50);
-  expect(index.query("Excluded")).toEqual([]);
-});

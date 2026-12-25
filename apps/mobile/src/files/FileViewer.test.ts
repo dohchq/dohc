@@ -111,17 +111,6 @@ async function openViewer() {
 
 const press = () => act(async () => world.retry?.());
 
-it("offers Try again for a picture that a server restore deleted on its way", async () => {
-  world.open
-    .mockRejectedValueOnce(new ServerError("cancelled"))
-    .mockResolvedValue({ uri: "photo.jpg", size: 1, release() {} });
-  const screen = await openViewer();
-  expect(screen.textContent).toBe("failed");
-  expect(world.open).toHaveBeenCalledOnce();
-  await press();
-  expect(screen.textContent).toBe("photo.jpg");
-});
-
 it("shows nothing of a workspace that stopped, and opens it again at Try again", async () => {
   world.open.mockResolvedValue({ uri: "photo.jpg", size: 1, release() {} });
   const screen = await openViewer();

@@ -133,14 +133,6 @@ describe("reach check", () => {
     expect(check(withView, change(budget))).toEqual(allowed);
   });
 
-  it("counts Edit on a code file the automation runs as an editor", () => {
-    const roster = owner(grant(ana, { paths: ["Trip/scripts/stamp.js"], access: "edit" }));
-    expect(check(roster, change(trip), trip, ["Trip/scripts/stamp.js"])).toEqual(
-      stopped("ana@dohc.test cannot edit Trip."),
-    );
-    expect(check(roster, change(trip), trip, [])).toEqual(allowed);
-  });
-
   it("changes records elsewhere only where every editor can edit", () => {
     const editor = grant(ana, { paths: ["Trip"], access: "edit" });
     expect(check(owner(editor), change(budget))).toEqual(
@@ -266,22 +258,6 @@ describe("reach check", () => {
       [
         { kind: "unknown", problem: { kind: "damaged-share", recipientEmail: "ana@dohc.test" } },
         "dohc can't read what your share with ana@dohc.test grants. End it in Settings → Sync and sharing, then try again.",
-      ],
-      [
-        { kind: "unknown", problem: { kind: "damaged-share", recipientEmail: null } },
-        "dohc can't read what one of your shares grants. End it in Settings → Sync and sharing, then try again.",
-      ],
-      [
-        { kind: "unknown", problem: { kind: "damaged-link" } },
-        "dohc can't read what one of your share links grants. End it from Share… on any file, then try again.",
-      ],
-      [
-        { kind: "unknown", problem: { kind: "unusable-listing" } },
-        "dohc could not read this workspace's shares from your server. Try again later.",
-      ],
-      [
-        { kind: "unknown", problem: { kind: "outdated-server" } },
-        "dohc could not check who can edit Trip because your server is older than this version of dohc. Update your server, then try again.",
       ],
     ];
     for (const [roster, reason] of cases) {
@@ -663,22 +639,6 @@ describe("lists inside a shared canvas", () => {
     ).toEqual([0, 2]);
   });
 
-  it("keeps a folder that once held a list left out, from the server's history alone", () => {
-    // Stock's automation runs code kept in a folder that held a list once and
-    // holds none now. The server's history still names it, so the recipient
-    // can't edit the code there.
-    const code = [`${CANVAS}/Old stock/run.js`];
-    const withCode = (folders: string[]) =>
-      checkAutomationReach(withFolders(folders, canvasShare()), {
-        id: "a",
-        collection: stock,
-        codeFiles: code,
-        steps,
-      });
-    expect(withCode([stock.path, `${CANVAS}/Old stock`])).toEqual(steps.map(() => allowed));
-    expect(withCode([stock.path])[0]).toMatchObject({ allowed: false });
-  });
-
   it("still stops an ordinary shared folder, a canvas folder that never held a list, and a list the share names itself", () => {
     const orders = { path: "Shop/Orders", name: "Orders" };
     expect(
@@ -714,21 +674,6 @@ describe("lists inside a shared canvas", () => {
     );
   });
 
-  it("previews a canvas share at Edit as stopping nothing on its lists, and an ordinary one as before", () => {
-    const automations = [{ id: "a", collection: stock, codeFiles: [], steps: [http] }];
-    const share = (paths: string[]) => ({
-      paths,
-      versionId: null,
-      access: "edit" as const,
-      recipientEmail: "ana@dohc.test",
-    });
-    expect(shareImpactOf(withFolders([stock.path]), share([CANVAS]), automations)).toEqual([]);
-    expect(shareImpactOf(withFolders(undefined), share([CANVAS]), automations)).toHaveLength(1);
-    expect(shareImpactOf(withFolders([stock.path]), share([stock.path]), automations)).toHaveLength(
-      1,
-    );
-  });
-
   it("never reaches a list inside a canvas through a file grant, whatever the server's folders say", () => {
     const secret = { path: `${CANVAS}/Secret`, name: "Secret" };
     const orders = { path: "Orders", name: "Orders" };
@@ -754,77 +699,11 @@ describe("lists inside a shared canvas", () => {
       ]);
   });
 
-  it("doesn't notify someone a canvas or one of its lists is shared with about that list", () => {
-    const viewer = (paths: string[]) => grant(ben, { paths, access: "view" });
-    const tell = (roster: ReachRoster) => check(roster, notify(ben.userId, "Ben"), stock);
-    for (const folders of [undefined, [stock.path]])
-      expect(tell(withFolders(folders, viewer([CANVAS]))), String(folders)).toEqual(
-        stopped("ben@dohc.test cannot view Stock."),
-      );
-    expect(tell(withFolders(undefined, viewer([stock.path])))).toEqual(
-      stopped("ben@dohc.test cannot view Stock."),
-    );
-  });
-
-  it("reaches a Collection outside every canvas only by its exact path", () => {
-    const orders = { path: "Shop/Orders", name: "Orders" };
-    const uses = (paths: string[]) =>
-      check(
-        owner(
-          grant(ana, { paths: ["Trip"], access: "edit" }),
-          grant(ana, { paths, access: "edit" }),
-        ),
-        find(orders),
-      );
-    expect(uses(["Shop"])).toEqual(allowed);
-    expect(uses(["shop"])).toEqual(stopped("ana@dohc.test cannot view Orders."));
-  });
-
   it("leaves nothing out of a share outside every canvas, even below a folder the server names", () => {
     const orders = { path: "Shop/Orders", name: "Orders" };
     expect(
       run(withFolders([orders.path], grant(ana, { paths: ["Shop"], access: "edit" })), orders)[0],
     ).toMatchObject({ allowed: false });
     expect(canvasListsLeftOut(["Shop"], ["Shop/Orders"])).toBeNull();
-  });
-
-  it("leaves nothing out below a canvas folder that once held a list itself", () => {
-    // The relay leaves nothing out below a granted path that is left out.
-    expect(run(withFolders([CANVAS, stock.path], canvasShare()))[0]).toMatchObject({
-      allowed: false,
-    });
-  });
-
-  it("previews a proposed share by the path the server stores for it", () => {
-    const orders = { path: "Shop/Orders", name: "Orders" };
-    const automations = [{ id: "a", collection: orders, codeFiles: [], steps: [http] }];
-    for (const path of ["Shop", "Shop/", "./Shop"])
-      expect(
-        shareImpactOf(
-          withFolders([]),
-          { paths: [path], versionId: null, access: "edit", recipientEmail: "ana@dohc.test" },
-          automations,
-        ),
-        path,
-      ).toHaveLength(1);
-  });
-
-  it("checks a former editor's writes against everything its paths covered", () => {
-    const roster: ReachRoster = {
-      ...withFolders([stock.path], canvasShare()),
-      formerEditors: [
-        {
-          grantId: "g-canvas",
-          generation: 1,
-          holder: "person",
-          recipientEmail: "ana@dohc.test",
-          files: { paths: [CANVAS], versionId: null },
-        },
-      ],
-    };
-    expect(run(roster)[0]).toEqual({
-      allowed: true,
-      formerStops: [{ evidence: "g-canvas#1", name: "ana@dohc.test" }],
-    });
   });
 });

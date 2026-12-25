@@ -28,7 +28,7 @@ const Wake = Schema.Struct({ workspaceId: Schema.String, cursor: Cursor });
 export type FileObservationCursor = typeof Cursor.Type;
 export type FileObservationFact = typeof Fact.Type;
 export type FileObservationChanges = typeof Changes.Type;
-export const decodeFileObservationChanges = Schema.decodeUnknownSync(Changes);
+const decodeFileObservationChanges = Schema.decodeUnknownSync(Changes);
 export const decodeFileObservationWake = Schema.decodeUnknownSync(Wake);
 
 /** Cursor reads recover a missed wake. A resync requires a full consumer refresh. */

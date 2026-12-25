@@ -23,15 +23,6 @@ describe("desktop workspace data-key custody", () => {
     });
   });
 
-  it("leaves creating the engine's folder to the engine", async () => {
-    const root = await createTestScratch("dohc-desktop-data-key-");
-    await expect(installWorkspaceDataKey(root, randomBytes(32))).rejects.toMatchObject({
-      name: "SecretFileStoreError",
-      code: "key-corrupt",
-    });
-    await expect(access(join(root, ".dohc"))).rejects.toMatchObject({ code: "ENOENT" });
-  });
-
   it("reinstalls the same key and refuses to overwrite a different key", async () => {
     const root = await createTestScratch("dohc-desktop-data-key-");
     // The engine creates this folder when it opens the workspace.

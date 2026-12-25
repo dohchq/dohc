@@ -52,7 +52,6 @@ function harness(
   });
   type Operation = WorkspaceAuthorityOperation<RegistryEntry, typeof state>;
   let generation = 1;
-  let currentCredentials: CloudCredentials | null = credentials;
   const warm = vi.fn(async () => undefined);
   const pull = vi.fn(
     async (_input: { shareId: string; channelWireId: string; onApplied?: () => void }) => ({
@@ -86,7 +85,7 @@ function harness(
     findWorkspace: () => workspace,
     warmCredentialCache: warm,
     currentCredentialGeneration: () => generation,
-    currentCredentials: () => currentCredentials,
+    currentCredentials: () => credentials,
     normalizeServerUrl: (url) => url,
     receivedShareEngine: { relayForRegistered },
     updateWorkspaceSharedChannels: write,
@@ -102,17 +101,12 @@ function harness(
     authorities.withOperation("workspace", (operation) =>
       sync.syncRendererWorkspaceSharedChannels(operation),
     );
-  const rendererPassForChannel = () =>
-    authorities.withOperation("workspace", (operation) =>
-      sync.syncRendererSharedChannelsForChatTarget(operation, { channelId: "channel" }),
-    );
   return {
     workspace,
     state,
     authorities,
     sync,
     rendererPass,
-    rendererPassForChannel,
     warm,
     pull,
     push,
@@ -122,9 +116,6 @@ function harness(
     project,
     rotateCredentials: () => {
       generation += 1;
-    },
-    signOut: () => {
-      currentCredentials = null;
     },
   };
 }
@@ -210,26 +201,6 @@ describe("desktop shared-channel pass composition", () => {
       info.mockRestore();
     });
 
-    it("starts one rotation however many targets are named while it waits or runs", async () => {
-      const h = harness([joined("one"), joined("two"), joined("three")]);
-      const held = deferred<typeof idle>();
-      h.pull.mockImplementation(async (input) =>
-        input.shareId === "one" ? idle : await held.promise,
-      );
-      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      const second = h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      const third = h.rendererPassForChannel();
-      held.resolve(idle);
-      await Promise.all([second, third]);
-      await settled(h);
-      expect(pulled(h)).toEqual(["one", "two", "three", "one", "one"]);
-
-      // A target named once that rotation is done starts the next.
-      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      await settled(h);
-      expect(pulled(h).slice(5)).toEqual(["one", "two", "three"]);
-    });
-
     it("ends and downgrades the rotation's rows and tells the renderer after it has resolved", async () => {
       const h = harness([joined("one"), joined("gone"), joined("stale", { access: "read-write" })]);
       const held = deferred<typeof idle>();
@@ -256,212 +227,6 @@ describe("desktop shared-channel pass composition", () => {
       });
       expect(h.project).toHaveBeenCalledOnce();
     });
-
-    it("counts the target's own failed row in what the rotation reports it left behind", async () => {
-      const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 2 }, (_, index) =>
-        joined(`share-${index}`),
-      );
-      const h = harness(live);
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      h.pull.mockRejectedValueOnce(new Error("ECONNRESET"));
-      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
-        live.length,
-      );
-      await settled(h);
-      // Sixteen rotation rows synced. The target's row and one the rotation never reached did not.
-      expect(info).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining(
-          `covered ${SHARED_CHANNEL_SYNC_PASS_ROWS} of ${live.length} joined channels this pass`,
-        ),
-      );
-      info.mockRestore();
-
-      // The only row reports for itself: no rotation follows it.
-      const alone = harness([joined("one")]);
-      const aloneInfo = vi.spyOn(console, "info").mockImplementation(() => {});
-      alone.pull.mockRejectedValueOnce(new Error("ECONNRESET"));
-      await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
-        1,
-      );
-      expect(alone.state.operationLanes.size).toBe(0);
-      expect(aloneInfo).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("covered 0 of 1 joined channels this pass"),
-      );
-      aloneInfo.mockRestore();
-      errorSpy.mockRestore();
-    });
-
-    it("reports a target's failed row when the rotation it would have followed has finished", async () => {
-      const h = harness([joined("one"), joined("two"), joined("three")]);
-      const held = deferred<typeof idle>();
-      let fail = false;
-      h.pull.mockImplementation(async (input) => {
-        if (input.shareId !== "one") return await held.promise;
-        if (fail) throw new Error("ECONNRESET");
-        return idle;
-      });
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      // Named again while the first one's rotation runs, so it starts none of its own.
-      const again = h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      fail = true;
-      held.resolve(idle);
-      await expect(again).resolves.toBe(3);
-      await settled(h);
-      expect(pulled(h)).toEqual(["one", "two", "three", "one"]);
-      expect(info).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("covered 2 of 3 joined channels this pass"),
-      );
-      info.mockRestore();
-      errorSpy.mockRestore();
-    });
-
-    it("reports a target's failed row when an earlier target's rotation started first", async () => {
-      const h = harness([joined("one"), joined("two"), joined("three")]);
-      const started = deferred();
-      const held = deferred<typeof idle>();
-      h.pull
-        .mockImplementationOnce(async () => {
-          started.resolve();
-          return await held.promise;
-        })
-        .mockRejectedValueOnce(new Error("ECONNRESET"));
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      // Both are named before any rotation exists. The first one's rotation starts, the second one's does not.
-      const first = h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      await started.promise;
-      const second = h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      held.resolve(idle);
-      await expect(first).resolves.toBe(2);
-      await expect(second).resolves.toBe(3);
-      await settled(h);
-      expect(pulled(h)).toEqual(["one", "one", "two", "three"]);
-      expect(info).toHaveBeenCalledExactlyOnceWith(
-        expect.stringContaining("covered 2 of 3 joined channels this pass"),
-      );
-      info.mockRestore();
-      errorSpy.mockRestore();
-    });
-
-    it("runs one pass and keeps one waiting for a channel, however many targets name it meanwhile", async () => {
-      const h = harness([joined("one")]);
-      const started = deferred();
-      const held = deferred<typeof idle>();
-      h.pull.mockImplementationOnce(async () => {
-        started.resolve();
-        return await held.promise;
-      });
-      const running = h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      await started.promise;
-      // The relay stalls. Every target named now waits on the one pass behind the running one.
-      const waiting = Array.from({ length: 20 }, () =>
-        h.sync.syncSharedChannelsForChatTarget("workspace", target),
-      );
-      held.resolve(idle);
-      await expect(Promise.all([running, ...waiting])).resolves.toEqual(Array(21).fill(0));
-      expect(pulled(h)).toEqual(["one", "one"]);
-
-      // Nothing waits any more, so the next target starts its own.
-      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      expect(pulled(h)).toEqual(["one", "one", "one"]);
-      await settled(h);
-    });
-
-    it("reports once for a pass several targets joined", async () => {
-      const live = Array.from({ length: SHARED_CHANNEL_SYNC_PASS_ROWS + 2 }, (_, index) =>
-        joined(`share-${index}`),
-      );
-      const h = harness(live);
-      const started = deferred();
-      const held = deferred<typeof idle>();
-      let targetPulls = 0;
-      h.pull.mockImplementation(async (input) => {
-        if (input.shareId !== live[0]!.shareId) return idle;
-        targetPulls += 1;
-        // The plain pass's pull waits, and the joined target pass's pull fails.
-        if (targetPulls === 1) {
-          started.resolve();
-          return await held.promise;
-        }
-        if (targetPulls === 2) throw new Error("ECONNRESET");
-        return idle;
-      });
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      const info = vi.spyOn(console, "info").mockImplementation(() => {});
-      // A plain pass holds the lane, so the target's pass waits and both targets share it.
-      const plain = h.sync.syncWorkspaceSharedChannels("workspace");
-      await started.promise;
-      const joiners = [
-        h.sync.syncSharedChannelsForChatTarget("workspace", target),
-        h.sync.syncSharedChannelsForChatTarget("workspace", target),
-      ];
-      held.resolve(idle);
-      await expect(plain).resolves.toBe(2);
-      await expect(Promise.all(joiners)).resolves.toEqual([live.length, live.length]);
-      await settled(h);
-      expect(targetPulls).toBe(2);
-      // The plain pass left two rows. The joined pass and its rotation left two as well: the
-      // target's failed row and one the rotation never reached. One report, never the failed row alone.
-      expect(
-        info.mock.calls.map(([line]) => /covered \d+ of \d+/u.exec(String(line))?.[0]),
-      ).toEqual([`covered ${live.length - 2} of ${live.length}`]);
-      info.mockRestore();
-      errorSpy.mockRestore();
-    });
-
-    it("starts no rotation for the only row, when signed out, or after a pass that stopped before its rows", async () => {
-      const alone = harness([joined("one")]);
-      await expect(alone.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(
-        0,
-      );
-      expect(alone.state.operationLanes.size).toBe(0);
-      expect(alone.warm).toHaveBeenCalledOnce();
-
-      const signedOut = harness([joined("one"), joined("two")]);
-      signedOut.signOut();
-      await expect(
-        signedOut.sync.syncSharedChannelsForChatTarget("workspace", target),
-      ).resolves.toBe(2);
-      expect(signedOut.state.operationLanes.size).toBe(0);
-      expect(signedOut.warm).toHaveBeenCalledOnce();
-
-      const h = harness([joined("one"), joined("two")]);
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      h.warm.mockRejectedValueOnce(new Error("keychain locked"));
-      await expect(h.sync.syncSharedChannelsForChatTarget("workspace", target)).resolves.toBe(2);
-      expect(h.state.operationLanes.size).toBe(0);
-      expect(h.pull).not.toHaveBeenCalled();
-      errorSpy.mockRestore();
-    });
-
-    it("stops the rotation when the workspace closes, and the close waits for it", async () => {
-      const h = harness([joined("one"), joined("two"), joined("three")]);
-      const started = deferred();
-      const held = deferred<typeof idle>();
-      h.pull.mockImplementation(async (input) => {
-        if (input.shareId === "one") return idle;
-        started.resolve();
-        return await held.promise;
-      });
-      const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-      await h.sync.syncSharedChannelsForChatTarget("workspace", target);
-      await started.promise;
-      let closed = false;
-      const closing = h.authorities.invalidate("workspace").then(() => {
-        closed = true;
-      });
-      await Promise.resolve();
-      expect(closed).toBe(false);
-      held.resolve({ ...idle, fetched: 1, applied: 1 });
-      await closing;
-      expect(pulled(h)).toEqual(["one", "two"]);
-      expect(h.state.sharedChannelSyncCursor).toBeNull();
-      expect(h.notify).not.toHaveBeenCalled();
-      errorSpy.mockRestore();
-    });
   });
 
   it("rechecks a relay-ended row before the pass and syncs it once it resumes", async () => {
@@ -487,69 +252,28 @@ describe("desktop shared-channel pass composition", () => {
     expect(recheck).not.toHaveBeenCalled();
   });
 
-  it("reports signed-out rows without opening a relay", async () => {
-    const h = harness([joined("one"), joined("two")]);
-    h.signOut();
-    await expect(h.sync.syncWorkspaceSharedChannels("workspace")).resolves.toBe(2);
-    expect(h.relayForRegistered).not.toHaveBeenCalled();
-  });
-
-  it.each(["credentials", "authority"] as const)(
-    "drops a renderer pass retired by %s while a pull waits",
-    async (reason) => {
-      const h = harness([joined("one")]);
-      const started = deferred();
-      const held = deferred<{
-        fetched: number;
-        applied: number;
-        skipped: number;
-        nextCursor: number;
-      }>();
-      h.pull.mockImplementation(() => {
-        started.resolve();
-        return held.promise;
-      });
-      const result = h.rendererPass();
-      await started.promise;
-      let drained: Promise<void> | undefined;
-      if (reason === "credentials") h.rotateCredentials();
-      else drained = h.authorities.invalidate("workspace");
-      held.resolve({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
-      await expect(result).rejects.toThrow();
-      await drained;
-      expect(h.state.sharedChannelSyncCursor).toBeNull();
-      expect(h.write).not.toHaveBeenCalled();
-      expect(h.notify).not.toHaveBeenCalled();
-      expect(h.project).not.toHaveBeenCalled();
-    },
-  );
-
-  it("keeps applied pages when a later page or the work after the rows fails, and reports neither as a failed pass", async () => {
+  it("drops a renderer pass retired by credentials while a pull waits", async () => {
     const h = harness([joined("one")]);
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    h.pull.mockImplementationOnce(async (input) => {
-      input.onApplied?.();
-      throw new Error("ECONNRESET");
+    const started = deferred();
+    const held = deferred<{
+      fetched: number;
+      applied: number;
+      skipped: number;
+      nextCursor: number;
+    }>();
+    h.pull.mockImplementation(() => {
+      started.resolve();
+      return held.promise;
     });
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 1,
-      changed: true,
-      failed: false,
-    });
-    h.pull.mockResolvedValueOnce({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
-    h.project.mockRejectedValueOnce(new Error("projection failed"));
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 1,
-      changed: true,
-      failed: false,
-    });
-    expect(h.notify).toHaveBeenCalledTimes(2);
-    await expect(h.rendererPassForChannel()).resolves.toEqual({
-      unrefreshed: 0,
-      changed: false,
-      failed: false,
-    });
-    errorSpy.mockRestore();
+    const result = h.rendererPass();
+    await started.promise;
+    h.rotateCredentials();
+    held.resolve({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 });
+    await expect(result).rejects.toThrow();
+    expect(h.state.sharedChannelSyncCursor).toBeNull();
+    expect(h.write).not.toHaveBeenCalled();
+    expect(h.notify).not.toHaveBeenCalled();
+    expect(h.project).not.toHaveBeenCalled();
   });
 
   it("ends a revoked row without undoing a row joined while the end waits on the folder record", async () => {

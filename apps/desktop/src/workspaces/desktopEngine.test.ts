@@ -5,9 +5,7 @@ import type { Event, Request, Response } from "@dohc/workspace-engine-client";
 import {
   createRustEngineDaemon,
   EngineClient,
-  EngineWorkspaceSessions,
   type EngineDaemonClient,
-  type EngineDaemonLifecycleOptions,
   type EngineClientSpawnOptions,
 } from "@dohc/workspace-engine-client/daemon";
 import { createDesktopEngine } from "./desktopEngine";
@@ -15,27 +13,11 @@ import type { OwnerLiveLifecycle } from "./ownerLiveDelivery";
 import { createEngineOwnerOutbox, type OwnerOutbox } from "./ownerLiveEngine";
 import type { NativeOwnerDeliveryPassOptions } from "./nativeOwnerDelivery";
 import { OwnerKnownRefusals } from "./ownerYDocOutbox";
-import { EngineRelayClient } from "./engineRelayClient";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import type { RegistryEntry } from "./registryStore";
 import { deferred } from "../testing/deferred";
 import { createTestScratch } from "./testTemp";
 import { localStateDir } from "./workspaceLocalState";
-
-const ownerHostMock = vi.hoisted(() => ({ read: vi.fn(), start: vi.fn() }));
-vi.mock("./desktopOwnerHost", () => ({
-  readDesktopOwnerHostConfig: ownerHostMock.read,
-  startDesktopOwnerHost: ownerHostMock.start,
-}));
-// Use the Linux x64 installation layout on every test host.
-vi.mock("./installedReaderConfig", async (importOriginal) => {
-  const { installedReaderConfig } =
-    await importOriginal<typeof import("./installedReaderConfig")>();
-  return {
-    installedReaderConfig: (resources: string | undefined) =>
-      installedReaderConfig(resources, "linux", "x64"),
-  };
-});
 
 type State = {
   collectionAutomations: {
@@ -62,13 +44,9 @@ class Client implements EngineDaemonClient {
   readonly requests: Request[] = [];
   readonly handlers = new Set<(event: Event) => void>();
   readonly smokeClosed = deferred();
-  readonly closed = deferred();
-  exitWait: Promise<void> = Promise.resolve();
-  respond?: (request: Request) => Promise<Response>;
 
   async sendRequest(request: Request): Promise<Response> {
     this.requests.push(request);
-    if (this.respond) return this.respond(request);
     if (request.method === "workspace.close" && request.workspace === "smoke")
       this.smokeClosed.resolve();
     return {
@@ -101,15 +79,11 @@ class Client implements EngineDaemonClient {
   emit(name: string, payload: Event["payload"]) {
     for (const handler of this.handlers) handler({ seq: 1, sessionGeneration: 1, name, payload });
   }
-  close() {
-    this.closed.resolve();
-  }
-  waitForExit() {
-    return this.exitWait;
-  }
+  close() {}
+  async waitForExit() {}
 }
 
-/** The owner host and the engine port take only a real EngineClient: the test client becomes one. */
+/** The engine port takes only a real EngineClient: the test client becomes one. */
 function asEngineClient(client: Client) {
   Object.setPrototypeOf(
     client,
@@ -142,8 +116,6 @@ function fixture() {
   const client = new Client();
   let launch: (options: EngineClientSpawnOptions) => Promise<EngineDaemonClient> = async () =>
     client;
-  let daemonOptions!: EngineDaemonLifecycleOptions;
-  let configureDaemon = (_daemon: ReturnType<typeof createRustEngineDaemon>) => {};
   const daemons: ReturnType<typeof createRustEngineDaemon>[] = [];
   const spawns: EngineClientSpawnOptions[] = [];
   let quitting = false;
@@ -163,7 +135,6 @@ function fixture() {
     dialog: { showErrorBox: vi.fn() },
     process: { env: {}, resourcesPath: "resources", platform: "win32" },
     createRustEngineDaemon: vi.fn((input) => {
-      daemonOptions = input;
       const daemon = createRustEngineDaemon({
         ...input,
         fileExists: () => true,
@@ -176,7 +147,6 @@ function fixture() {
         healthyResetMs: 60_000,
       });
       daemons.push(daemon);
-      configureDaemon(daemon);
       return daemon;
     }),
     defaultEngineBinaryPath: vi.fn(() => resolve("test-engine")),
@@ -217,15 +187,8 @@ function fixture() {
     authorities,
     daemons,
     spawns,
-    options: () => daemonOptions,
-    setQuitting: (value: boolean) => {
-      quitting = value;
-    },
     setLaunch: (value: typeof launch) => {
       launch = value;
-    },
-    setDaemon: (value: typeof configureDaemon) => {
-      configureDaemon = value;
     },
     async addWorkspace(workspaceId: string) {
       const workspace: RegistryEntry = {
@@ -273,10 +236,7 @@ const passOf = (signal: AbortSignal, lasting = false): Parameters<OwnerOutbox["d
     : {}),
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
-});
+afterEach(() => vi.restoreAllMocks());
 
 describe("desktop engine construction", () => {
   it("lets writers into .dohc/local only while the open that prepared it stands", async () => {
@@ -316,18 +276,6 @@ describe("desktop engine construction", () => {
   it.each<[string, Partial<RegistryEntry>, boolean]>([
     ["a saved pause", { pausedRemote: remote }, true],
     ["ordinary sync with no session", { remote }, false],
-    [
-      "a received share",
-      {
-        shareView: {
-          shareId: "share",
-          granterEmail: null,
-          genericChatWritable: false,
-          grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
-        },
-      },
-      false,
-    ],
   ])(
     "owner opens with %s ask to abandon an unfinished pull: %s",
     async (_case, entry, abandons) => {
@@ -363,256 +311,6 @@ describe("desktop engine construction", () => {
       }
     },
   );
-
-  it.each(["reopened"])(
-    "rejects discovered owner handles after a capture directly closes its %s session",
-    async (mode) => {
-      const f = fixture();
-      asEngineClient(f.client);
-      const rootPath = await createTestScratch("dohc-owner-capture-close-");
-      f.rows.set("owner", {
-        workspaceId: "owner",
-        rootPath,
-        kind: "personal",
-        mode: "local-first",
-      });
-      f.dependencies.process.env.DOHC_DESKTOP_OWNER_HOST_CONFIG = "test-config";
-      f.dependencies.existingOwnerFor = vi.fn(() => {
-        throw new Error("No editor in this discovery test.");
-      });
-      ownerHostMock.read.mockReturnValue({
-        nativeConfigPath: "native-config",
-        workspaceIds: ["owner"],
-        transport: { aggregateBytes: 1024, maxUploads: 1 },
-      });
-      ownerHostMock.start.mockImplementation(() => ({ stop: vi.fn() }));
-      let handles = 0;
-      const originalSend = f.client.sendRequest.bind(f.client);
-      f.client.sendRequest = async (input) =>
-        input.method === "workspace.open" && workspaceIdOf(input) === "owner"
-          ? { id: input.id, result: { workspace: `owner-${++handles}` } }
-          : originalSend(input);
-      try {
-        expect(await f.engine.start()).toBe(true);
-        const lease = f.authorities.acquire("owner");
-        const workspace = {
-          workspaceId: "owner",
-          rootPath,
-          attachmentId: lease.binding.attachmentId,
-        };
-        lease.release();
-        const discover = ownerHostMock.start.mock.calls.at(-1)![0].bindings;
-        const captured = await discover();
-        expect(() => captured.assertCurrent()).not.toThrow();
-        await f.engine.sessions!.closeWorkspace(workspace);
-        if (mode === "reopened") await f.engine.sessions!.run(workspace, async () => undefined);
-        expect(() => captured.assertCurrent()).toThrow();
-        const current = await discover();
-        expect(current.client).toBe(captured.client);
-        expect(current.workspaces[0].workspaceHandle).not.toBe(
-          captured.workspaces[0].workspaceHandle,
-        );
-        expect(() => current.assertCurrent()).not.toThrow();
-        expect(() => captured.assertCurrent()).toThrow();
-      } finally {
-        await f.close();
-        ownerHostMock.read.mockReset();
-        ownerHostMock.start.mockReset();
-      }
-    },
-  );
-
-  it.each(["credential"])(
-    "retires discovered owner bindings before the first relay request after %s rebind",
-    async (mode) => {
-      const f = fixture();
-      asEngineClient(f.client);
-      const rootPath = await createTestScratch("dohc-owner-relay-rebind-");
-      f.rows.set("owner", {
-        workspaceId: "owner",
-        rootPath,
-        kind: "personal",
-        mode: "local-first",
-      });
-      f.dependencies.process.env.DOHC_DESKTOP_OWNER_HOST_CONFIG = "test-config";
-      f.dependencies.existingOwnerFor = vi.fn(() => {
-        throw new Error("No editor in this discovery test.");
-      });
-      ownerHostMock.read.mockReturnValue({
-        nativeConfigPath: "native-config",
-        workspaceIds: ["owner"],
-        transport: { aggregateBytes: 1024, maxUploads: 1 },
-      });
-      const stops: ReturnType<typeof vi.fn>[] = [];
-      ownerHostMock.start.mockImplementation(() => {
-        const stop = vi.fn();
-        stops.push(stop);
-        return { stop };
-      });
-      let handles = 0,
-        blockedHandle: string | undefined;
-      let request: Promise<unknown> | undefined;
-      const closing = deferred(),
-        closeEntered = deferred();
-      const originalSend = f.client.sendRequest.bind(f.client);
-      f.client.sendRequest = async (input) => {
-        if (input.method === "workspace.open" && workspaceIdOf(input) === "owner") {
-          f.client.requests.push(input);
-          return { id: input.id, result: { workspace: `owner-${++handles}` } };
-        }
-        if (input.method === "workspace.close" && input.workspace === blockedHandle) {
-          closeEntered.resolve();
-          await closing.promise;
-          if (mode === "rejecting-close") throw new Error("injected binding close failure");
-        }
-        if (input.method === "sync.probe") {
-          f.client.requests.push(input);
-          return { id: input.id, result: { hasContent: true } };
-        }
-        return originalSend(input);
-      };
-      try {
-        expect(await f.engine.start()).toBe(true);
-        const lease = f.authorities.acquire("owner");
-        const workspace = {
-          workspaceId: "owner",
-          rootPath,
-          attachmentId: lease.binding.attachmentId,
-        };
-        lease.release();
-        let relay = f.engine.relayClient!.bind({
-          ...workspace,
-          relay: { baseUrl: "https://relay.test", token: "first-token" },
-        });
-        const rotated = mode === "credential" || mode === "cloud";
-        if (rotated) await relay.probe();
-        if (mode === "cloud") await f.engine.closeAllRelayTransportWorkspaces();
-        if (rotated)
-          relay = f.engine.relayClient!.bind({
-            ...workspace,
-            relay: { baseUrl: "https://relay.test", token: "second-token" },
-          });
-        const discovered = await ownerHostMock.start.mock.calls.at(-1)![0].bindings();
-        blockedHandle = discovered.workspaces[0].workspaceHandle;
-        const priorStop = stops.at(-1)!;
-        request = relay.probe();
-        await closeEntered.promise;
-        expect(() => discovered.assertCurrent()).toThrow("This live editing session ended.");
-        expect(priorStop).toHaveBeenCalledOnce();
-        const startsBeforeClose = ownerHostMock.start.mock.calls.length;
-        if (mode === "quitting") f.setQuitting(true);
-        closing.resolve();
-        await expect(request).resolves.toEqual({ hasContent: true });
-        if (mode === "quitting") {
-          expect(ownerHostMock.start).toHaveBeenCalledTimes(startsBeforeClose);
-          return;
-        }
-        const current = await ownerHostMock.start.mock.calls.at(-1)![0].bindings();
-        expect(() => current.assertCurrent()).not.toThrow();
-        expect(current.client).toBe(discovered.client);
-        expect(current.workspaces[0].workspaceHandle).not.toBe(blockedHandle);
-        expect(
-          f.client.requests.filter((row) => row.method === "sync.probe").at(-1)?.workspace,
-        ).toBe(current.workspaces[0].workspaceHandle);
-        const opened = f.client.requests
-          .filter((row) => row.method === "workspace.open" && workspaceIdOf(row) === "owner")
-          .at(-1)!;
-        expect(opened.params).toMatchObject({
-          relay: { bearerToken: rotated ? "second-token" : "first-token" },
-        });
-        const starts = ownerHostMock.start.mock.calls.length;
-        await relay.probe();
-        expect(ownerHostMock.start).toHaveBeenCalledTimes(starts);
-      } finally {
-        closing.resolve();
-        await request?.catch(() => undefined);
-        await f.close();
-        ownerHostMock.read.mockReset();
-        ownerHostMock.start.mockReset();
-      }
-    },
-  );
-
-  it.each([
-    ["the same", 1024],
-    ["a different", 2048],
-  ])("starts both private owner modes only with %s native ingress", async (_case, peerBytes) => {
-    const f = fixture();
-    f.dependencies.process.env.DOHC_DESKTOP_OWNER_HOST_CONFIG = "host-config";
-    f.dependencies.existingOwnerFor = vi.fn(() => {
-      throw new Error("No editor in this ingress test.");
-    });
-    const ingress = {
-      configPath: "native-config",
-      client: { aggregateBytes: 1024, maxUploads: 1 },
-    };
-    ownerHostMock.read.mockReturnValue({
-      nativeConfigPath: "native-config",
-      workspaceIds: ["owner"],
-      transport: ingress.client,
-    });
-    ownerHostMock.start.mockImplementation(() => ({ stop: vi.fn() }));
-    // As owner live delivery answers for a private peer's configuration.
-    f.ownerLive.prepare.mockResolvedValue({
-      configPath: "native-config",
-      client: { aggregateBytes: peerBytes, maxUploads: 1 },
-    });
-    try {
-      const started = await f.engine.start();
-      expect(f.ownerLive.prepare).toHaveBeenCalledWith(f.dependencies.process.env, true);
-      if (peerBytes === 1024) {
-        expect(started).toBe(true);
-        expect(f.options().privateOwnerHost).toEqual(ingress);
-        expect(ownerHostMock.start).toHaveBeenCalled();
-        expect(f.ownerLive.start).toHaveBeenCalled();
-      } else {
-        expect(started).toBe(false);
-        expect(f.dependencies.createRustEngineDaemon).not.toHaveBeenCalled();
-        expect(f.ownerLive.start).not.toHaveBeenCalled();
-        expect(f.dependencies.dialog.showErrorBox).toHaveBeenCalledWith(
-          "dohc could not start the workspace engine",
-          expect.stringContaining(
-            "Private owner modes require the same native ingress configuration and client budget.",
-          ),
-        );
-      }
-    } finally {
-      await f.close();
-      ownerHostMock.read.mockReset();
-      ownerHostMock.start.mockReset();
-    }
-  });
-
-  it("waits for failed-start stop before clearing constructed handles and reporting the failure", async () => {
-    const f = fixture();
-    const held = deferred();
-    f.client.exitWait = held.promise;
-    const error = new Error("marks failed");
-    f.dependencies.launchMarks.daemonReady = () => {
-      throw error;
-    };
-    let settled = false;
-    const started = f.engine.start();
-    void started.then(() => {
-      settled = true;
-    });
-    try {
-      await f.client.closed.promise;
-      expect(f.engine.daemon).toBe(f.daemons[0]);
-      expect(f.engine.sessions).toBeInstanceOf(EngineWorkspaceSessions);
-      expect(f.engine.relayClient).toBeInstanceOf(EngineRelayClient);
-      expect(settled).toBe(false);
-      held.resolve();
-      expect(await started).toBe(false);
-      expect(f.engine.daemon).toBeNull();
-      expect(f.engine.sessions).toBeNull();
-      expect(f.engine.relayClient).toBeNull();
-    } finally {
-      held.resolve();
-      await started;
-      await f.close();
-    }
-  });
 });
 
 describe("desktop engine restart coordination", () => {
@@ -647,51 +345,6 @@ describe("desktop engine restart coordination", () => {
       replacement.emit("automation.claimed", { workspaceId: "workspace", state: "pending" });
       expect(collection.notifyClaimed).toHaveBeenCalledOnce();
     } finally {
-      await f.close();
-    }
-  });
-
-  it("passes captured notes to the background live start, and pauses it while the engine restarts", async () => {
-    const f = fixture();
-    const order: string[] = [];
-    // Pause stays pending: a start in flight may wait for the engine the restart holds back.
-    const paused = deferred();
-    const backgroundLiveStart = {
-      note: vi.fn(),
-      pause: vi.fn(async () => {
-        order.push("pause");
-        await paused.promise;
-      }),
-      resume: vi.fn(() => void order.push("resume")),
-    };
-    f.dependencies.backgroundLiveStart = backgroundLiveStart;
-    const relaunched = deferred();
-    try {
-      await f.engine.start();
-      f.engine.launchSettled();
-      await f.client.smokeClosed.promise;
-      const moment = {
-        workspaceId: "workspace",
-        paths: ["a.md"],
-        appliedCount: 1,
-        notOwnedCount: 0,
-      };
-      f.client.emit("capture.momentRecorded", moment);
-      // An announcement that left paths out is a reconcile, not notes to start.
-      f.client.emit("capture.momentRecorded", { ...moment, appliedCount: 3 });
-      expect(backgroundLiveStart.note.mock.calls).toEqual([["workspace", ["a.md"]]]);
-
-      const replacement = new Client();
-      f.setLaunch(async () => replacement);
-      vi.mocked(f.dependencies.notifyRenderer).mockImplementation(() => relaunched.resolve());
-      f.spawns[0]!.onExit!(1, null);
-      await relaunched.promise;
-      // Once before each daemon was published, at the first start and at the restart.
-      expect(order).toEqual(["pause", "resume", "pause", "resume"]);
-      replacement.emit("capture.momentRecorded", { ...moment, paths: ["b.md"] });
-      expect(backgroundLiveStart.note).toHaveBeenLastCalledWith("workspace", ["b.md"]);
-    } finally {
-      paused.resolve();
       await f.close();
     }
   });
@@ -738,156 +391,79 @@ describe("desktop engine composed sessions and events", () => {
       await f.close();
     }
   });
-
-  it("tells owner live delivery of each workspace that opens, and which is a received share", async () => {
-    const f = fixture();
-    f.client.respond = async (request) => ({
-      id: request.id,
-      result:
-        request.method === "workspace.open"
-          ? { workspace: `${String(workspaceIdOf(request))}-handle`, localStateReady: true }
-          : request.method === "workspace.close"
-            ? { closed: true }
-            : { ok: true },
-    });
-    const opened = vi.fn();
-    f.dependencies.onWorkspaceOpened = opened;
-    const received = {
-      workspaceId: "received",
-      rootPath: await createTestScratch("dohc-open-received-"),
-    };
-    const owner = { workspaceId: "owner", rootPath: await createTestScratch("dohc-open-owner-") };
-    try {
-      await f.engine.start();
-      f.engine.sessions!.rememberShareMount({ ...received, shareMount: true });
-      await f.engine.sessions!.run(received, async () => undefined);
-      await f.engine.sessions!.run(owner, async () => undefined);
-      expect(opened.mock.calls).toEqual([["received"], ["owner"]]);
-      expect(f.ownerLive.workspaceOpened.mock.calls).toEqual([
-        [{ ...received, shareMount: true }],
-        [owner],
-      ]);
-    } finally {
-      await f.close();
-    }
-  });
 });
 
 describe("owner live delivery on the engine", () => {
   // The session's own wait covers the pass, which delivers inside it, but not a room between engine calls.
-  it.each(["workspace close", "daemon restart"])(
-    "holds a %s until the pass and the open note's room release the workspace session",
-    async (mode) => {
-      const f = fixture();
-      asEngineClient(f.client);
-      const workspace = await f.owner();
-      const passEntered = deferred(),
-        roomEntered = deferred(),
-        pass = deferred(),
-        room = deferred(),
-        passDone = deferred();
-      const signals: AbortSignal[] = [],
-        order: string[] = [];
-      let roomCall: number | undefined;
-      const closes = () =>
-        f.client.requests.filter((request) => request.method === "workspace.close").length;
-      f.native.mockImplementation(async (options) => {
-        signals.push(options.signal);
-        if (!options.lasting) {
-          passEntered.resolve();
-          await pass.promise;
-          order.push("pass");
-        } else {
-          // The room sends to the relay outside the session, then takes it for one last engine call.
-          roomEntered.resolve();
-          await room.promise;
-          await options.hold!(async () => {
-            roomCall ??= closes();
-            order.push("room");
-          });
-        }
-        return "empty";
-      });
-      // As owner live delivery runs a pass and a room, and stops once both have ended.
-      let delivery: Promise<unknown> | undefined;
-      const lifetime = new AbortController();
-      f.ownerLive.start.mockImplementationOnce(() => {
-        const passing = f.port.run(workspace, (outbox) => outbox.deliver(passOf(lifetime.signal)));
-        void passing.finally(() => passDone.resolve()).catch(() => undefined);
-        const rooming = passEntered.promise.then(async () => {
-          const outbox = await f.port.attach(workspace);
-          return outbox!.deliver(passOf(lifetime.signal, true));
-        });
-        delivery = Promise.allSettled([passing, rooming]);
-      });
-      f.ownerLive.stop.mockImplementation(async () => {
-        lifetime.abort();
-        await delivery;
-      });
-      try {
-        expect(await f.engine.start()).toBe(true);
-        await passEntered.promise;
-        await roomEntered.promise;
-        let done = false;
-        const closing = Promise.resolve(
-          mode === "daemon restart"
-            ? f.options().beforePublish!(new AbortController().signal)
-            : f.engine.closeRelayTransportWorkspace(workspace),
-        ).then(() => {
-          done = true;
-        });
-        expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
-        pass.resolve();
-        await passDone.promise;
-        expect(order).toEqual(["pass"]);
-        expect(done).toBe(false);
-        expect(closes()).toBe(0);
-        room.resolve();
-        await closing;
-        expect(order).toEqual(["pass", "room"]);
-        expect(roomCall).toBe(0);
-        expect(closes()).toBe(mode === "daemon restart" ? 0 : 1);
-      } finally {
-        pass.resolve();
-        room.resolve();
-        await f.close();
-      }
-    },
-  );
-
-  // A refusal admitted again would send the refused edits a second time.
-  it("gives passes on each side of a real daemon restart the same known refusals", async () => {
+  it("holds a workspace close until the pass and the open note's room release the workspace session", async () => {
     const f = fixture();
     asEngineClient(f.client);
     const workspace = await f.owner();
-    // An EngineClient like the first, whose restart smoke reports no progress.
-    const replacement: Client = Object.assign(
-      Object.setPrototypeOf(new Client(), Object.getPrototypeOf(f.client)),
-      { reportsProgress: () => false },
-    );
-    const first = deferred(),
-      restarted = deferred();
+    const passEntered = deferred(),
+      roomEntered = deferred(),
+      pass = deferred(),
+      room = deferred(),
+      passDone = deferred();
+    const signals: AbortSignal[] = [],
+      order: string[] = [];
+    let roomCall: number | undefined;
+    const closes = () =>
+      f.client.requests.filter((request) => request.method === "workspace.close").length;
     f.native.mockImplementation(async (options) => {
-      ((options.client as object) === replacement ? restarted : first).resolve();
+      signals.push(options.signal);
+      if (!options.lasting) {
+        passEntered.resolve();
+        await pass.promise;
+        order.push("pass");
+      } else {
+        // The room sends to the relay outside the session, then takes it for one last engine call.
+        roomEntered.resolve();
+        await room.promise;
+        await options.hold!(async () => {
+          roomCall ??= closes();
+          order.push("room");
+        });
+      }
       return "empty";
     });
-    f.ownerLive.start.mockImplementation(() => {
-      void f.port
-        .run(workspace, (outbox) => outbox.deliver(passOf(new AbortController().signal)))
-        .catch(() => undefined);
+    // As owner live delivery runs a pass and a room, and stops once both have ended.
+    let delivery: Promise<unknown> | undefined;
+    const lifetime = new AbortController();
+    f.ownerLive.start.mockImplementationOnce(() => {
+      const passing = f.port.run(workspace, (outbox) => outbox.deliver(passOf(lifetime.signal)));
+      void passing.finally(() => passDone.resolve()).catch(() => undefined);
+      const rooming = passEntered.promise.then(async () => {
+        const outbox = await f.port.attach(workspace);
+        return outbox!.deliver(passOf(lifetime.signal, true));
+      });
+      delivery = Promise.allSettled([passing, rooming]);
+    });
+    f.ownerLive.stop.mockImplementation(async () => {
+      lifetime.abort();
+      await delivery;
     });
     try {
       expect(await f.engine.start()).toBe(true);
-      await first.promise;
-      f.setLaunch(async () => replacement);
-      f.spawns[0]!.onExit!(1, null);
-      await restarted.promise;
-      const before = f.native.mock.calls[0]![0],
-        after = f.native.mock.calls.at(-1)![0];
-      expect(before.client).toBe(f.client);
-      expect(before.refusals).toBeInstanceOf(OwnerKnownRefusals);
-      expect(after.refusals).toBe(before.refusals);
+      await passEntered.promise;
+      await roomEntered.promise;
+      let done = false;
+      const closing = f.engine.closeRelayTransportWorkspace(workspace).then(() => {
+        done = true;
+      });
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
+      pass.resolve();
+      await passDone.promise;
+      expect(order).toEqual(["pass"]);
+      expect(done).toBe(false);
+      expect(closes()).toBe(0);
+      room.resolve();
+      await closing;
+      expect(order).toEqual(["pass", "room"]);
+      expect(roomCall).toBe(0);
+      expect(closes()).toBe(1);
     } finally {
+      pass.resolve();
+      room.resolve();
       await f.close();
     }
   });

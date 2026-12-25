@@ -6,6 +6,7 @@ import type { StorageContext } from "./context";
 import { assertRestoredPublicationLimit } from "./accountPlans";
 import { nextShareDiscussionRevision } from "./discussion";
 import { insertSharedCollections } from "./sharedCollections";
+import { startSharing } from "./sharedComments";
 import { createShareInTransaction, revokeShareInTransaction } from "./shares";
 import type { SqliteDb, SyncRelayShareGrantRow, SyncRelayShareRow } from "./types";
 
@@ -65,6 +66,7 @@ export function createCanvasShareInTransaction(
   });
   // Before the Room's share, whose creation pauses webhooks into what is now shared.
   insertSharedCollections(storage, input.canvas.share, input.collections);
+  startSharing(storage, input.canvas.grant.grantId);
   if (!createShareInTransaction(storage, input.room)) return false;
   // One arrival notice for the canvas share, not a second for its Room.
   storage.db

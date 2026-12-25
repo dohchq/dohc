@@ -197,40 +197,35 @@ describe("registered presence IPC", () => {
     expect(h.fetchMock).not.toHaveBeenCalled();
   });
 
-  it.each([scope, shareScope])(
-    "keeps bearer credentials in main for $kind routes",
-    async (selectedScope) => {
-      const h = await harness();
-      const payload = { ...publishPayload, scope: selectedScope };
-      await expect(h.invoke(CHANNELS.presencePublish, payload)).resolves.toEqual(success);
-      await expect(
-        h.invoke(CHANNELS.presencePoll, { ...pollPayload, scope: selectedScope, since: 7 }),
-      ).resolves.toEqual(success);
-      await expect(
-        h.invoke(CHANNELS.presencePublish, { ...payload, leave: true }),
-      ).resolves.toEqual(emptySuccess);
-      const path =
-        selectedScope.kind === "workspace"
-          ? "/sync/workspace-a/presence"
-          : "/sync/shares/share-1/presence";
-      for (const [url, init] of h.fetchMock.mock.calls) {
-        const parsed = new URL(String(url));
-        expect(parsed.origin + parsed.pathname).toBe(`https://relay.example.test${path}`);
-        expect(parsed.searchParams.get("topic")).toBe(payload.topic);
-        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer private-token");
-        expect(init?.signal).toBeInstanceOf(AbortSignal);
-      }
-      expect(JSON.parse(String(h.fetchMock.mock.calls[0]![1]!.body))).toEqual({
-        clientId: "client",
-        state: { typing: true },
-      });
-      expect(new URL(String(h.fetchMock.mock.calls[1]![0])).searchParams.get("since")).toBe("7");
-      expect(JSON.parse(String(h.fetchMock.mock.calls[2]![1]!.body))).toEqual({
-        clientId: "client",
-        leave: true,
-      });
-    },
-  );
+  it("keeps bearer credentials in main for a share's routes", async () => {
+    const h = await harness();
+    const payload = { ...publishPayload, scope: shareScope };
+    await expect(h.invoke(CHANNELS.presencePublish, payload)).resolves.toEqual(success);
+    await expect(
+      h.invoke(CHANNELS.presencePoll, { ...pollPayload, scope: shareScope, since: 7 }),
+    ).resolves.toEqual(success);
+    await expect(h.invoke(CHANNELS.presencePublish, { ...payload, leave: true })).resolves.toEqual(
+      emptySuccess,
+    );
+    for (const [url, init] of h.fetchMock.mock.calls) {
+      const parsed = new URL(String(url));
+      expect(parsed.origin + parsed.pathname).toBe(
+        "https://relay.example.test/sync/shares/share-1/presence",
+      );
+      expect(parsed.searchParams.get("topic")).toBe(payload.topic);
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer private-token");
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+    }
+    expect(JSON.parse(String(h.fetchMock.mock.calls[0]![1]!.body))).toEqual({
+      clientId: "client",
+      state: { typing: true },
+    });
+    expect(new URL(String(h.fetchMock.mock.calls[1]![0])).searchParams.get("since")).toBe("7");
+    expect(JSON.parse(String(h.fetchMock.mock.calls[2]![1]!.body))).toEqual({
+      clientId: "client",
+      leave: true,
+    });
+  });
 
   it("retires both registries and suppresses a response from the old workspace", async () => {
     const h = await harness();

@@ -195,8 +195,9 @@ it("sets aside changes to saved strokes, with what they were changed from", asyn
   const changed = [
     { ...stroke("saved"), version: 2 },
     { ...stroke("erased"), version: 2, isDeleted: true },
+    { ...stroke("unheard"), version: 2 },
   ];
-  const aside = { elements: changed, base: { saved: "1", erased: "1" } };
+  const aside = { elements: changed, base: { saved: "1", erased: "1", unheard: "" } };
   upper(aside);
   await row();
   lower(draft("x"));
@@ -275,10 +276,14 @@ it("keeps changes to a stroke it was given set aside, so they never replace anot
   drafts.write(me, "home", "sketch", moved(5), lower);
   const aside = { ...moved(5), base: { given: "" } };
   expect(await home(drafts, me)).toEqual({ ...edit, aside });
+  // The page says so too, once it has been shown that the server has it.
+  const heard = { ...moved(6), base: { given: "" } };
+  drafts.write(me, "home", "sketch", heard, lower);
+  expect(await home(drafts, me)).toEqual({ ...edit, aside: heard });
   // Without room to set it aside, it's kept as any canvas's own change is.
   room = false;
-  drafts.write(me, "home", "sketch", moved(6), lower);
-  expect(await home(drafts, me)).toEqual(moved(6));
+  drafts.write(me, "home", "sketch", moved(7), lower);
+  expect(await home(drafts, me)).toEqual(moved(7));
 });
 
 it("drops every revision its canvas had of a change set aside once a Save has it", async () => {

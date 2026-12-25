@@ -14,6 +14,7 @@ const DEGRADED_LIMIT_MS = 60_000;
 export async function indexFolder(
   adapter: Pick<VersionedLiveAdapter, "reconcileCapture" | "flushCapture">,
   signal?: AbortSignal,
+  folder = "the new folder",
 ): Promise<void> {
   const deadline = performance.now() + INDEX_LIMIT_MS;
   let degradedSince: number | null = null;
@@ -31,7 +32,9 @@ export async function indexFolder(
     }
     const now = performance.now();
     if (now > deadline || (degradedSince !== null && now - degradedSince > DEGRADED_LIMIT_MS))
-      throw new Error("dohc could not finish reading the new folder.");
+      throw new Error(
+        `dohc could not finish reading ${folder}. Check it for a folder that is now a link, or files dohc can't open, then try again.`,
+      );
     await delay(250, undefined, signal ? { signal } : {});
   }
 }

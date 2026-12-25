@@ -56,11 +56,10 @@ function drawingWith(id: string): string {
   return exportPortableScene(doc);
 }
 
-// Whether History takes in the deletion before the drawing closes, or after.
-it.skipIf(engine.missing).each([true, false])(
-  "starts a new drawing where an unedited one was deleted while open (seen before its close: %s)",
-  async (seen) => {
-    const { root, capture, health, stop } = await openRealCapture(`deleted-drawing-${seen}`);
+it.skipIf(engine.missing)(
+  "starts a new drawing where an unedited one was deleted while open",
+  async () => {
+    const { root, capture, health, stop } = await openRealCapture("deleted-drawing");
     const path = "Drawing.excalidraw";
     const absolute = join(root, path);
     const states: string[] = [];
@@ -75,14 +74,11 @@ it.skipIf(engine.missing).each([true, false])(
       await writeFile(absolute, drawingWith("old"), "utf8");
       await waitForPathMoments(capture, path, 1);
       const session = await open();
-      const seeDelete = async () => {
-        capture.observeFileEvents([{ path, operation: "delete" }]);
-        await health();
-      };
       await rm(absolute);
-      if (seen) await seeDelete();
+      // History takes in the deletion before the drawing closes.
+      capture.observeFileEvents([{ path, operation: "delete" }]);
+      await health();
       await session.close();
-      if (!seen) await seeDelete();
       expect(states).not.toContain("error");
       expect(existsSync(absolute)).toBe(false);
 

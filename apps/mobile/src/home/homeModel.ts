@@ -1,6 +1,7 @@
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { folderName } from "../canvas/connected/model";
+import type { KeptChange } from "../collections/keptChanges";
 import { sameFields } from "../sameFields";
 import type { QueuedCapture } from "../server/captureQueue";
 import type { PhoneApp } from "../server/phoneApps";
@@ -363,6 +364,25 @@ export type HomeItem =
       readonly datasetId: string | null;
       readonly path: string | null;
     };
+
+type ListedCollection = { readonly datasetId: string; readonly name: string };
+
+/**
+ * The server's Collections, then those it no longer lists that hold a change the phone hasn't saved, as after someone
+ * archived one, so the change can still be copied or discarded.
+ */
+export function withUnsent(
+  listed: readonly ListedCollection[],
+  unsent: readonly Pick<KeptChange, "change">[],
+): readonly ListedCollection[] {
+  const names = new Map(listed.map((each) => [each.datasetId, each.name]));
+  for (const { change } of unsent)
+    if (!names.has(change.request.datasetId))
+      names.set(change.request.datasetId, change.names.list);
+  return names.size === listed.length
+    ? listed
+    : [...names].map(([datasetId, name]) => ({ datasetId, name }));
+}
 
 /** What Home shows, as read, from which `homeItems` makes its rows. */
 export interface HomeInput {

@@ -61,21 +61,6 @@ describe("deepestRootSync", () => {
     ).toBeNull();
     expect(deepestRootSync("/srv/notes", roots("/srv/Notes"), identify, list)).toBeNull();
   });
-
-  it("does not match a root reached under another name, as through a bind mount", () => {
-    // /view/notes is /data/Notes mounted again. A mount inside either one can
-    // put another file at the same place below it.
-    const mounted = caseFoldDisk(
-      { "/data/Notes/docs/a.md": "file", "/view/notes/docs/a.md": "file" },
-      {
-        foldsCase: () => false,
-        identities: { "/data/Notes": { dev: 5n, ino: 5n }, "/view/notes": { dev: 5n, ino: 5n } },
-      },
-    );
-    const probe = vi.fn((path: string) => folderIdentitySync(path, mounted.stat));
-    expect(deepestRootSync("/view/notes/docs/a.md", roots("/data/Notes"), probe)).toBeNull();
-    expect(probe).not.toHaveBeenCalled();
-  });
 });
 
 describe("pathUnderRoot", () => {

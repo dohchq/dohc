@@ -172,16 +172,6 @@ describe("CollectionMigrationReviewDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore Receipt" }));
     await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
   });
-  it("explains why restoring a field will bring back no values on an empty list", () => {
-    const review = prep();
-    review.preservesAccess = true;
-    review.candidate.restoredField = id(4);
-    review.candidate.preview = { tables: [], firstPage: { changes: [], nextCursor: null } };
-    setup({ initialPreparation: review });
-    expect(
-      screen.getByText("This list has no records. Only the field will be restored."),
-    ).toBeTruthy();
-  });
   it("requires fresh preparation after an uncertain approval instead of replaying migration SQL", async () => {
     const onApprove = vi
       .fn<CollectionMigrationReviewDialogProps["onApprove"]>()
@@ -207,43 +197,6 @@ describe("CollectionMigrationReviewDialog", () => {
         .disabled,
     ).toBe(true);
   });
-  it.each(["owner", "admin"] as const)(
-    "shows %s the loss and recovery limits before the technical details",
-    (reviewer) => {
-      const removal = prep();
-      removal.previousRevision.definition.tables[0]!.fields =
-        removal.revision.definition.tables[0]!.fields;
-      removal.revision.definition.tables[0]!.fields =
-        removal.revision.definition.tables[0]!.fields.slice(0, 1);
-      removal.preservesAccess = false;
-      const table = removal.candidate.preview.tables[0]!;
-      table.beforeValues = { receipt: 2 };
-      table.clearedValues = { receipt: 2 };
-      setup({ initialPreparation: removal, canvas: true, generatedChange: true, reviewer });
-      const warning = screen.getByTestId("migration-destructive-warning");
-      expect(warning.textContent).toContain(
-        "This change clears 2 existing values and removes the Receipt field.",
-      );
-      expect(warning.textContent).toContain("Saved views and automations");
-      if (reviewer === "owner") {
-        expect(warning.textContent).toContain("Restoring the field may not restore access");
-        expect(warning.textContent).toContain(
-          "before anyone saves a record or changes the list again",
-        );
-        expect(warning.textContent).not.toContain("removed records");
-      } else {
-        expect(warning.textContent).toContain("Apps or collaborators may lose access");
-        expect(warning.textContent).not.toMatch(/Undo|History|Export recovery/);
-      }
-      expect(
-        warning.compareDocumentPosition(screen.getByText("Show migration SQL")) &
-          Node.DOCUMENT_POSITION_FOLLOWING,
-      ).toBeTruthy();
-      expect(
-        screen.getByRole<HTMLButtonElement>("button", { name: "Approve change" }).disabled,
-      ).toBe(true);
-    },
-  );
 
   it("warns clearly, uses DangerButton, and names Export recovery on confirmed data loss even when another column is added", () => {
     const destructive = prep();

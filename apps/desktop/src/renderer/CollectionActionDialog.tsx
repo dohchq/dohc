@@ -27,21 +27,25 @@ export interface CollectionActionDialogProps {
 export function CollectionActionDialog(props: CollectionActionDialogProps) {
   return (
     <ScopedAction
-      key={JSON.stringify([props.workspaceId, props.dataset, props.operationId])}
+      // Not the whole description: it can change while an action runs, and one that may have run stays on screen.
+      key={JSON.stringify([props.workspaceId, props.dataset.datasetId, props.operationId])}
       {...props}
     />
   );
 }
 function ScopedAction(props: CollectionActionDialogProps) {
-  const operation = props.dataset.operations.find(
-    (candidate) => candidate.operationId === props.operationId && candidate.kind === "action",
-  );
-  const profile = operation?.profile;
+  const offered = props.dataset.operations.find(
+      (candidate) => candidate.operationId === props.operationId && candidate.kind === "action",
+    ),
+    [ran, setRan] = useState(offered);
   const [input, setInput] = useState("{}"),
     [invalid, setInvalid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false),
     [pending, setPending] = useState<TransactionalInvoke | null>(null),
     [result, setResult] = useState<{ result: AppBackendJson } | null>(null);
+  // Someone can rename or remove the action while it runs. The window still shows how that run ended.
+  const operation = pending || result ? ran : offered,
+    profile = operation?.profile;
   const [cancelled, setCancelled] = useState(false),
     [cancelling, setCancelling] = useState(false),
     [completedAfterCancel, setCompletedAfterCancel] = useState(false);
@@ -61,6 +65,7 @@ function ScopedAction(props: CollectionActionDialogProps) {
   async function execute(request: TransactionalInvoke): Promise<void> {
     if (!alive.current || locked.current || (uncertain.current && uncertain.current !== request))
       return;
+    const again = uncertain.current === request;
     locked.current = true;
     uncertain.current = request;
     setPending(request);
@@ -90,7 +95,9 @@ function ScopedAction(props: CollectionActionDialogProps) {
         cause !== null &&
         typeof cause === "object" &&
         "code" in cause &&
-        cause.code === "operation_refused";
+        cause.code === "operation_refused" &&
+        // dohc sent nothing this time, but an earlier try may have run. Only the same request can tell.
+        !(again && "nothingSent" in cause && cause.nothingSent === true);
       if (refused) {
         uncertain.current = null;
         setPending(null);
@@ -126,6 +133,7 @@ function ScopedAction(props: CollectionActionDialogProps) {
       setInvalid(error instanceof AppBackendLimitError ? error.message : "Enter valid JSON.");
       return;
     }
+    setRan(operation);
     void execute({
       workspaceId: props.workspaceId,
       datasetId: props.dataset.datasetId,

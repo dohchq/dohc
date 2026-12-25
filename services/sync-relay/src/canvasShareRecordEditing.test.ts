@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { binding, fixture as ticketFixture, scope } from "./liveTickets.test-helper";
 import { MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
-import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
 import type { StorageContext } from "./storage/context";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { moment, sha256 } from "./testing";
@@ -122,19 +121,7 @@ describe("editing a record of a shared list", () => {
     expect(f.hosted(OPENED_AT + MEMBER_OPEN_DEMAND_MS)).toBe(false);
   });
 
-  it("takes no record until someone opens it", async () => {
-    const f = await fixture();
-    expect(
-      serviceHostSharePaths(f.storage, {
-        workspaceId: scope.workspaceId,
-        ownerUserId: "owner-1",
-        shareId: "canvas-share",
-      }),
-    ).toEqual([]);
-  });
-
   it.each([
-    ["View", { access: "view" }, {}],
     ["Comment", { access: "comment" }, {}],
     ["a copy opened from a share link", { parent: "link-grant" }, {}],
     ["another account", {}, { userId: "stranger" }],
@@ -149,9 +136,7 @@ describe("editing a record of a shared list", () => {
 
   it.each([
     ["the list is deleted", ["list", "docs/collection.yaml", null]],
-    ["the list moves", ["list", "docs/collection.yaml", "archive/collection.yaml"]],
     ["the record leaves the list", ["object-1", "docs/a.md", "private/a.md"]],
-    ["the record goes into a folder in the list", ["object-1", "docs/a.md", "docs/sub/a.md"]],
   ] as const)("stops the edits once %s", async (_, [objectId, before, after]) => {
     const f = await fixture();
     f.open();

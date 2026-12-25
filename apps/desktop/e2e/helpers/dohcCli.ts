@@ -57,7 +57,7 @@ export function runDohcCli(
         if (error) {
           rejectRun(
             new DohcCliFailure(
-              `dohc ${args.join(" ")} failed: ${stderr.trim() || error.message}`,
+              `dohc ${args.join(" ")} failed: ${stderr.trim() || stdout.trim() || error.message}`,
               error.code,
               stdout,
               stderr,

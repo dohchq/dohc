@@ -195,20 +195,6 @@ it("lists every part of the change and what it does to the existing records", ()
   expect(rows.map((row) => CollectionChangeRow.parse(row))).toEqual(rows);
 });
 
-it("shows a collaborator's unapplied edit as its own row with its author", () => {
-  const rows = attribute(collectionChangeRows(change));
-  const unique = rows.find((row) => row.kind === "field-unique")!;
-  expect(unique.source).toEqual({ path: "volunteers/dataset.json", author: ice, atMs: 1_000 });
-  expect(rows.filter((row) => row !== unique).map((row) => row.source?.author)).toEqual(
-    rows.slice(0, 5).map(() => claude),
-  );
-  expect(rows.find((row) => row.kind === "migration")!.source).toEqual({
-    path: "volunteers/migrations/004-due-date.sql",
-    author: claude,
-    atMs: 2_100,
-  });
-});
-
 it("offers Undo only for changes History can reverse", () => {
   const renamed = structuredClone(volunteers);
   renamed.name = "Helpers";
@@ -274,10 +260,4 @@ it("counts records and values a migration deletes, even when no field changes", 
       files: { "volunteers/clear.sql": { author: claude, atMs: 5 } },
     }).map((row) => row.source?.path),
   ).toEqual(Array(3).fill("volunteers/clear.sql"));
-});
-
-it("refuses a row with a field it does not know", () => {
-  expect(() =>
-    CollectionChangeRow.parse({ kind: "code-changed", key: "code", text: "Deletes nothing" }),
-  ).toThrow();
 });

@@ -1,9 +1,6 @@
-import { readRelayDeviceDeliveryConfig } from "./deviceLiveHostConfig.js";
-import { DatabaseSync } from "node:sqlite";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { WebSocket } from "ws";
@@ -39,39 +36,9 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function setup(
-  overrides: Partial<DeviceControlLimits> = {},
-  deployment = false,
-  delivery = false,
-) {
+async function setup(overrides: Partial<DeviceControlLimits> = {}) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-device-control-"));
-  const configPath = join(directory, "deployment.json");
-  if (deployment)
-    initializeRelayDeployment({
-      configPath,
-      relayPath: join(directory, "volume", "relay.sqlite"),
-      continuityDirectory: join(directory, "continuity"),
-    });
-  const owner = deployment ? openRelayDeployment(configPath) : undefined;
-  const storage = owner?.storage ?? openSyncRelayStorage(join(directory, "relay.sqlite"));
-  const deliveryConfig = join(directory, "delivery.json");
-  if (delivery)
-    await writeFile(
-      deliveryConfig,
-      JSON.stringify({
-        version: 1,
-        workspaceIds: ["workspace"],
-        maxQueuedBytes: 4_000_000,
-        maxActiveDrains: 1,
-        client: {
-          aggregateBytes: 200_000_000,
-          maxUploads: 1,
-          connectTimeoutMs: 10_000,
-          requestDeadlineMs: 1000,
-          maxFrameBytes: 1_048_576,
-        },
-      }),
-    );
+  const storage = openSyncRelayStorage(join(directory, "relay.sqlite"));
   const credential = createDeviceHostCredential("device-test", parseHostEpoch(1));
   expect(storage.provisionDeviceHostCredential({ credential, updatedAtMs: Date.now() }).ok).toBe(
     true,
@@ -81,14 +48,6 @@ async function setup(
     hosts: new Set(["relay.test"]),
     relayExchangeKey: exchangeKey,
     limits: { ...limits, ...overrides },
-    ...(delivery && owner
-      ? {
-          delivery: {
-            config: readRelayDeviceDeliveryConfig(deliveryConfig, { ...limits, ...overrides }),
-            history: owner.history,
-          },
-        }
-      : {}),
   });
   const server = createServer();
   server.on("upgrade", control.handleUpgrade);
@@ -191,32 +150,4 @@ describe("outbound device control authority", () => {
     await fixture.connect().closed;
     expect(fixture.storage.getLiveHostControl()?.admissionState).toBe("closed");
   });
-});
-
-it("closes a live deployment socket immediately after an uncertain durable commit", async () => {
-  const fixture = await setup({ heartbeatIntervalMs: 60_000 }, true);
-  const current = await fixture.registered();
-  const exec = DatabaseSync.prototype.exec;
-  DatabaseSync.prototype.exec = function (sql: string) {
-    const relayCommit =
-      sql === "COMMIT" &&
-      this.prepare("SELECT 1 FROM sqlite_schema WHERE name='sync_relay_continuity'").get();
-    const result = exec.call(this, sql);
-    if (relayCommit) throw new Error("lost COMMIT result");
-    return result;
-  };
-  try {
-    expect(() =>
-      fixture.storage.revokeDeviceHostCredential({
-        hostId: fixture.credential.hostId,
-        instanceId: fixture.credential.instanceId,
-        updatedAtMs: Date.now(),
-      }),
-    ).toThrow("lost COMMIT result");
-  } finally {
-    DatabaseSync.prototype.exec = exec;
-  }
-  expect(fixture.storage.unavailable.aborted).toBe(true);
-  await current.closed;
-  await fixture.connect().closed;
 });

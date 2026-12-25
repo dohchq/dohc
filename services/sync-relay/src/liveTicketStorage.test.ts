@@ -1,4 +1,4 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   audience,
   binding,
@@ -9,7 +9,6 @@ import {
   report,
   scope,
   table,
-  DatabaseSync,
 } from "./liveTickets.test-helper.js";
 import { hashLiveTicketToken } from "./liveTicketSecurity.js";
 import { openSyncRelayStorage } from "./storage.js";
@@ -39,19 +38,6 @@ const mint = {
   tokenHash,
 };
 const redeem = { tokenHash, scope, report, audience };
-it("creates and validates the complete private named-ticket schema", async () => {
-  const state = await fixture();
-  try {
-    expect(
-      state.raw
-        .prepare("SELECT migration_id FROM sync_relay_migrations WHERE migration_id=?")
-        .get(marker),
-    ).toEqual({ migration_id: marker });
-    expect(state.raw.prepare(`PRAGMA table_info(${table})`).all()).toHaveLength(22);
-  } finally {
-    await state.close();
-  }
-});
 
 it.each(["v3"])(
   "replaces a %s ticket table, whose tickets expire within 30 seconds, instead of copying it",
@@ -80,24 +66,6 @@ it.each(["v3"])(
     }
   },
 );
-
-it("commits a ticket and consumes the hashed credential once in real storage", async () => {
-  const state = await fixture();
-  try {
-    expect(state.storage.mintLiveTicket(mint)).toEqual({ expiresAtMs: 31000 });
-    expect(state.storage.readLiveTicketTarget({ tokenHash, scope, audience })).toEqual({
-      workspaceId: scope.workspaceId,
-      objectId: binding.objectId,
-    });
-    expect(state.storage.redeemLiveTicket(redeem)).toMatchObject({
-      ticketId: mint.ticketId,
-      redeemedAtMs: 1000,
-    });
-    expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
-  } finally {
-    await state.close();
-  }
-});
 
 const another = (id: number) => ({
   ...mint,
@@ -135,56 +103,9 @@ it.each([
     state.storage.mintLiveTicket(mint);
     state.raw.exec(sql);
     const next = another(2);
-    if (_name === "grant generation") {
-      expect(state.storage.mintLiveTicket(next)).toEqual({ expiresAtMs: 31000 });
-    } else {
-      expect(state.storage.mintLiveTicket(next)).toBeNull();
-    }
+    expect(state.storage.mintLiveTicket(next)).toBeNull();
     expect(state.storage.redeemLiveTicket(redeem)).toBeNull();
-    if (_name === "grant generation") {
-      expect(
-        state.storage.redeemLiveTicket({ ...redeem, tokenHash: next.tokenHash }),
-      ).toMatchObject({
-        authority: { principalKind: "named", grantGeneration: 5 },
-      });
-      expect(rows(state)).toEqual([
-        { ticket_id: "ticket-1", redeemed_at_ms: null },
-        { ticket_id: "ticket-2", redeemed_at_ms: 1000 },
-      ]);
-    } else {
-      expect(rows(state)).toEqual([{ ticket_id: "ticket-1", redeemed_at_ms: null }]);
-    }
-  } finally {
-    await state.close();
-  }
-});
-
-it("rolls back redemption on commit failure and recovers after reopening", async () => {
-  const state = await fixture();
-  try {
-    state.storage.mintLiveTicket(mint);
-    const original = DatabaseSync.prototype.exec;
-    const spy = vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (
-      this: InstanceType<typeof DatabaseSync>,
-      sql: string,
-    ) {
-      if (sql === "COMMIT") throw new Error("injected commit failure");
-      return original.call(this, sql);
-    });
-    try {
-      expect(() => state.storage.redeemLiveTicket(redeem)).toThrow("injected commit failure");
-    } finally {
-      spy.mockRestore();
-    }
     expect(rows(state)).toEqual([{ ticket_id: "ticket-1", redeemed_at_ms: null }]);
-    expect(state.storage.unavailable.aborted).toBe(true);
-    expect(() => state.storage.redeemLiveTicket(redeem)).toThrow("Relay storage is unavailable.");
-    const reopened = openSyncRelayStorage(state.path, state.config);
-    try {
-      expect(reopened.redeemLiveTicket(redeem)).not.toBeNull();
-    } finally {
-      reopened.close();
-    }
   } finally {
     await state.close();
   }

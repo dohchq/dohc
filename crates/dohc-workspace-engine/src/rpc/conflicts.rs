@@ -172,6 +172,7 @@ struct LocalResolveDto {
     conflict_id: String,
     resolution: String,
     merged_text: Option<String>,
+    review_id: Option<String>,
     object_id: String,
     write_moment_id: String,
     delete_moment_id: String,
@@ -460,6 +461,10 @@ fn listed_conflict_json(listed: &ListedTextConflict, body: TextBody) -> Value {
                 "originSeq": waiting.origin_seq,
             })
         });
+    row["review"] = listed
+        .review_id
+        .as_ref()
+        .map_or(Value::Null, |id| json!({ "id": id }));
     row
 }
 
@@ -858,6 +863,7 @@ impl EngineService {
                     request_id,
                     conflict_answer_budget_bytes,
                 },
+                local.review_id,
                 scoped_leases,
                 open.root.clone(),
                 Arc::new(self.self_writes.scoped(&open.root)),

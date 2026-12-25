@@ -22,7 +22,7 @@ import {
   type WorkspaceSiteSource,
 } from "@dohc/workspace-core/sites";
 import { grantedIndex } from "../access/accessQuery";
-import type { CanvasFile, CanvasFileStay } from "../ipc/canvasFileMoveOperations";
+import type { CanvasFile, CanvasFileStay, CanvasPerson } from "../ipc/canvasFileMoveOperations";
 import { absentAsNull } from "./diskSpelling";
 import { moveAccessWarning } from "./moveAccessWarning";
 import { appIsBuiltFrom } from "./ownerAppPublication";
@@ -111,39 +111,60 @@ async function placeStays(
     : null;
 }
 
-/** What one listing says about moving a file: why it stays, or null. */
+/** Why a file stays, or null, and the people who can open it in the canvas's folder. */
+type Said = { why: CanvasFileStay | null; people: CanvasPerson[] };
+const staysFor = (why: CanvasFileStay): Said => ({ why, people: [] });
+
+/** What one listing says about moving a file. */
 function serverSays(
   listing: RosterListing | null,
   canvasId: string,
-): (file: CanvasFile, place: Place) => CanvasFileStay | null {
-  if (!listing || listing.grants === null) return () => "unchecked";
+): (file: CanvasFile, place: Place) => Said {
+  if (!listing || listing.grants === null) return () => staysFor("unchecked");
   const folders = listing.canvasListFolders;
   let index: ReturnType<typeof grantedIndex>;
   try {
     index = grantedIndex(listing);
   } catch {
     // A share dohc can't read could be anyone's.
-    return () => "unchecked";
+    return () => staysFor("unchecked");
   }
   // By the selectors alone, so a share of a path that holds nothing counts.
-  const opens = (path: string) => index.forPath({ versionId: null, path }).length > 0;
-  const canvasOpens = opens(marker(canvasId));
+  const sharesOf = (path: string) => index.forPath({ versionId: null, path });
+  const ofCanvas = sharesOf(marker(canvasId));
+  const canvasGrants = new Set(ofCanvas.map((share) => share.grantId));
+  // A link or a Group opens the canvas for people the dialog can't name.
+  const unnamed = ofCanvas.some((share) => share.via === "link")
+    ? "canvas-linked"
+    : ofCanvas.some((share) => share.selector?.kind)
+      ? "canvas-group"
+      : null;
   return ({ backTo }, { from, to }) => {
-    if (canvasOpens) return "canvas-shared";
-    if (opens(from)) return "shared";
-    if (opens(to)) return "shared-there";
-    if (backTo !== undefined) return null;
+    if (unnamed) return staysFor(unnamed);
+    // Outside the canvas nobody may open the file, and in it only those who have the canvas.
+    const back = backTo !== undefined;
+    const inside = sharesOf(back ? from : to);
+    const others = inside.some((share) => !canvasGrants.has(share.grantId));
+    const opensOutside = sharesOf(back ? to : from).length > 0;
+    if (back ? others : opensOutside) return staysFor("shared");
+    if (back ? opensOutside : others) return staysFor("shared-there");
     // The server leaves a folder that ever held a list out of a canvas share, files and all.
-    if (!folders) return "unchecked";
-    return folders.some((folder) => within(to, folder)) ? "was-list" : null;
+    if (!back && !folders) return staysFor("unchecked");
+    if (!back && folders!.some((folder) => within(to, folder))) return staysFor("was-list");
+    const people = new Map<string, CanvasPerson>();
+    for (const { recipientUserId: account, recipientEmail: email } of inside) {
+      const id = account === null ? `invited:${email}` : `account:${account}`;
+      people.set(id, { id, name: email ?? account! });
+    }
+    return { why: null, people: [...people.values()].sort((a, b) => (a.name < b.name ? -1 : 1)) };
   };
 }
 
 /**
- * Moves a file with a widget on a canvas into the canvas's folder before the owner shares it, and
- * back. One rule answers the Share dialog's buttons and the click: the canvas still shows this
- * file, and a listing made for this request says nobody else can open the canvas, the file or the
- * path it lands on. The click checks this computer again with the workspace's lock held, right
+ * Moves a file with a widget on a canvas into the canvas's folder, and back. One rule answers the
+ * Share dialog's buttons and the click: the canvas still shows this file, and a listing made for
+ * this request says nobody can open the file or the path it lands on but the people the dialog
+ * named, who have the canvas. The click checks this computer again with the workspace's lock held, right
  * before the file moves. Anything unknown means it stays.
  */
 export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: {
@@ -249,20 +270,29 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
 
   const stops = new Map<string, () => void>();
   return {
-    /** For each file, null when it can move now, or why it stays. */
+    /** For each file, null when it can move now, or why it stays, and who has the canvas. */
     async check(
       workspace: W,
       { canvasId, files }: { canvasId: string; files: readonly CanvasFile[] },
-    ): Promise<(CanvasFileStay | null)[]> {
+    ): Promise<{ stays: (CanvasFileStay | null)[]; people: CanvasPerson[][] }> {
       const found = await places(workspace, canvasId, files);
-      if (found.every((place) => typeof place === "string")) return found;
-      const { says } = await askServer(workspace.workspaceId, canvasId);
-      return found.map((place, n) => (typeof place === "string" ? place : says(files[n]!, place)));
+      const asks = found.some((place) => typeof place !== "string");
+      const server = asks ? await askServer(workspace.workspaceId, canvasId) : null;
+      const said = found.map((place, n) =>
+        typeof place === "string" ? staysFor(place) : server!.says(files[n]!, place),
+      );
+      return { stays: said.map(({ why }) => why), people: said.map(({ people }) => people) };
     },
 
     async move(
       event: Event,
-      input: { workspaceId: string; canvasId: string; moveId: string; file: CanvasFile },
+      input: {
+        workspaceId: string;
+        canvasId: string;
+        moveId: string;
+        file: CanvasFile;
+        people: readonly string[];
+      },
     ): Promise<{ path: string } | { stays: CanvasFileStay }> {
       const { workspaceId, canvasId, moveId, file } = input;
       let why: CanvasFileStay | null = null;
@@ -296,7 +326,11 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
                 const now = await place(workspace as W);
                 await saved(true);
                 const { says, fresh } = await askServer(workspaceId, canvasId);
-                refuse(says(file, now));
+                const { why: stays, people } = says(file, now);
+                const named = new Set(input.people);
+                const same =
+                  people.length === named.size && people.every(({ id }) => named.has(id));
+                refuse(stays ?? (same ? null : "people-changed"));
                 cleared = { ...now, fresh };
               },
               admit: async (workspace) => {

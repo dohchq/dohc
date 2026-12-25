@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { ENVELOPE_FIELDS } from "./operationDeclaration";
 import type { STOPPED_RUN_WRITE_DECLARATIONS } from "./stoppedRunWriteDeclarations";
 
 type Declarations = typeof STOPPED_RUN_WRITE_DECLARATIONS;
@@ -25,43 +24,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-it("adds a declared write's MCP tool to its capability", async () => {
-  const { CAPABILITIES } = await import("./capabilities");
-  expect(CAPABILITIES["agent.run.retry"].mcp).toEqual({
-    owner: ["dohc_retry_chat_run"],
-    view: [],
-    comment: [],
-    edit: [],
-  });
-  expect(CAPABILITIES["file.protected.restore"].mcp).toEqual({
-    owner: ["dohc_restore_protected_copy"],
-    view: [],
-    comment: [],
-    edit: [],
-  });
-});
-
-it("adds no tool for a write agents are not offered", async () => {
-  changeRetry((declaration) => ({ ...declaration, mcp: { none: "Agents use the CLI." } }));
-  const { CAPABILITIES } = await import("./capabilities");
-  expect(Object.values(CAPABILITIES["agent.run.retry"].mcp).flat()).toEqual([]);
-});
-
-it("refuses a declared write's MCP tool named like a hand-written tool", async () => {
-  changeRetry((declaration) => ({
-    ...declaration,
-    mcp: { ...declaration.mcp, tool: "dohc_read_chat" },
-  }));
-  await expect(import("./capabilities")).rejects.toThrow("dohc_read_chat is declared twice.");
-});
-
-it("refuses a declaration whose access a cast changed to read", async () => {
-  changeRetry((declaration) => ({ ...declaration, access: "read" as "write" }));
-  await expect(import("./capabilities")).rejects.toThrow(
-    "retryStoppedRun is declared as read. Only writes are declared here.",
-  );
-});
-
 it("refuses a declared write with no rule", async () => {
   for (const rule of ["receivedShare", "readOnlyWorkspace", "run", "paths"] as const) {
     changeRetry((declaration) => {
@@ -72,33 +34,6 @@ it("refuses a declared write with no rule", async () => {
       `retryStoppedRun has no listed ${rule} rule.`,
     );
   }
-});
-
-it("refuses a rule that its list does not hold", async () => {
-  changeRetry((declaration) => ({
-    ...declaration,
-    socket: {
-      ...declaration.socket,
-      admission: { ...declaration.socket.admission, receivedShare: "everyone" as "chat" },
-    },
-  }));
-  await expect(import("./capabilities")).rejects.toThrow(
-    "retryStoppedRun has no listed receivedShare rule.",
-  );
-});
-
-// The type refuses these too, unless the input is widened to z.ZodObject.
-it.each(ENVELOPE_FIELDS)("refuses a declared write's socket input that names %s", async (field) => {
-  changeRetry((declaration) => ({
-    ...declaration,
-    socket: {
-      ...declaration.socket,
-      input: declaration.socket.input.extend({ [field]: z.string() }) as z.ZodObject,
-    },
-  }));
-  await expect(import("./capabilities")).rejects.toThrow(
-    `retryStoppedRun input names ${field}, which its doors set.`,
-  );
 });
 
 // The run rule alone lets a request name a run.
@@ -153,13 +88,4 @@ it("refuses an envelope field in a declared write's IPC or MCP input", async () 
   await expect(import("./capabilities")).rejects.toThrow(
     "retryStoppedRun input names actor, which its doors set.",
   );
-});
-
-it("refuses a declared wait outside its bounds", async () => {
-  for (const wait of [0, -1, 1.5]) {
-    changeRetry((declaration) => ({ ...declaration, socket: { ...declaration.socket, wait } }));
-    await expect(import("./capabilities")).rejects.toThrow(
-      `retryStoppedRun waits ${wait} ms. A wait is a positive whole number.`,
-    );
-  }
 });

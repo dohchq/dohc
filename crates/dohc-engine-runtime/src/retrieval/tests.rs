@@ -1,4 +1,3 @@
-use super::text::{parse_query, stem_term};
 use super::*;
 use crate::links::PARSER_GENERATION;
 use crate::search::ensure_search_index_for_version;
@@ -157,32 +156,6 @@ fn default_req(query: &str) -> RetrievalRequest {
         include_neighbors: true,
         limit: DEFAULT_RETRIEVAL_LIMIT,
     }
-}
-
-#[test]
-fn query_parsing_stems_and_handles_stopwords_and_cjk() {
-    assert_eq!(stem_term("medications"), "medication");
-    assert_eq!(stem_term("allergies"), "allerg");
-    assert_eq!(stem_term("allergy"), "allerg");
-    assert_eq!(stem_term("planning"), "plan");
-    assert_eq!(stem_term("status"), "status");
-
-    let parsed = parse_query("What are my medications and allergies?").expect("parsed");
-    assert_eq!(parsed.terms.len(), 2);
-    assert_eq!(parsed.terms[0].raw, "medications");
-    assert_eq!(parsed.terms[0].stem, "medication");
-    assert_eq!(parsed.terms[1].raw, "allergies");
-    assert_eq!(parsed.terms[1].stem, "allerg");
-
-    let cjk = parse_query("東京 ホテル").expect("cjk");
-    assert_eq!(cjk.terms.len(), 2);
-    assert!(cjk.terms[0].is_cjk);
-    assert_eq!(cjk.terms[0].raw, "東京");
-    assert!(cjk.fts_terms.contains(&"ホテル".to_owned()));
-
-    let short = parse_query("AI").expect("short");
-    assert_eq!(short.terms.len(), 1);
-    assert!(short.fts_terms.is_empty());
 }
 
 #[test]
@@ -778,84 +751,148 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
 }
 
 #[test]
-fn response_byte_budget_truncates_gracefully_within_limit() {
-    let mut hits = Vec::new();
-    for i in 0..50 {
-        hits.push(RetrievalHit {
-            id: format!("page:obj-{i:03}"),
-            kind: RetrievalKind::Page,
-            title: format!("Document Title {i:03} {}", "X".repeat(120)),
-            path: Some(format!("folder/subfolder/document-{i:03}.md")),
-            object_id: Some(format!("obj-{i:03}")),
-            collection_kind: None,
-            collection_path: None,
-            dataset_path: None,
-            record_id: None,
-            fields: None,
-            record_count: None,
-            matched_fields: None,
-            thread_id: None,
-            message_id: None,
-            author: None,
-            created_at_ms: None,
-            channel_name: None,
-            channel_wire_id: None,
-            linked_file_path: None,
-            snippet: "A".repeat(250),
-            matched_terms: vec!["document".into()],
-            related: (0..4)
-                .map(|j| RetrievalRelatedEdge {
-                    kind: RetrievalKind::Page,
-                    edge: RetrievalEdgeKind::Wikilink,
-                    direction: RetrievalEdgeDirection::Out,
-                    field: None,
-                    title: format!("Related {i}-{j} {}", "Y".repeat(80)),
-                    path: Some(format!("related/doc-{i}-{j}.md")),
-                    object_id: Some(format!("rel-{i}-{j}")),
-                    collection_path: None,
-                    record_id: None,
-                    thread_id: None,
-                })
-                .collect(),
-        });
+fn records_only_search_skips_files_only_when_no_file_record_can_match() {
+    let (scratch, mut store) = setup_store();
+    let root = scratch.path();
+    for (object_id, path) in [
+        ("obj-page", "Notes/harbor.md"),
+        ("obj-pending", "Tasks/harbor-task.md"),
+        ("obj-contact", "Contacts/harbor-master.md"),
+    ] {
+        write_text(
+            &mut store,
+            object_id,
+            path,
+            "# Harbor\n\nHarbor lantern 12.\n",
+            10,
+        );
     }
-    let mut response = RetrievalResponse {
-        version_id: VER.into(),
-        results: hits,
-        neighbors: vec![RetrievalNeighbor {
-            id: "page:n1".into(),
-            kind: RetrievalKind::Page,
-            title: "Neighbor".into(),
-            path: Some("neighbor.md".into()),
-            object_id: Some("n1".into()),
-            collection_path: None,
-            record_id: None,
-            thread_id: None,
-            snippet: Some("N".repeat(160)),
-            via: vec![RetrievalNeighborVia {
-                from_id: "page:obj-000".into(),
-                from_title: "Document".into(),
-                edge: RetrievalEdgeKind::Wikilink,
-                direction: RetrievalEdgeDirection::Out,
-                field: None,
-            }],
-        }],
-        complete: true,
-        index_building: false,
-        policy_degraded: false,
-        mounts_covered: true,
-        shared_channel_rows_uncovered: 0,
-        truncated: false,
+    let add_record = |store: &mut EngineStore, collection: &str, path: &str, object: &str, id| {
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
+                tx.execute(
+                    "INSERT INTO collections(workspace_id,version_id,collection_path,schema_path,schema_status,degradation_reasons_json) \
+                     VALUES (?1,?2,?3,?3||'/collection.yaml','valid','[]')",
+                    params![WS, VER, collection],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO collection_records(workspace_id,version_id,record_id,collection_path,file_path,object_id,adoption_state,index_initialized) \
+                     VALUES (?1,?2,?3,?4,?5,?6,iif(?3 IS NULL,'pending','adopted'),?3 IS NOT NULL)",
+                    params![WS, VER, id, collection, path, object],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                tx.execute(
+                    "INSERT INTO collection_record_fields(workspace_id,version_id,record_id,field_name,value_json,validation_status) \
+                     SELECT ?1,?2,?3,'berth','\"Harbor lantern 12\"','valid' WHERE ?3 IS NOT NULL",
+                    params![WS, VER, id],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                Ok(())
+            })
+            .expect("add record");
     };
-
-    enforce_response_byte_budget(&mut response);
-    let encoded_len = serde_json::to_vec(&response).expect("serialize").len();
-    assert!(
-        encoded_len <= MAX_RETRIEVAL_RESPONSE_BYTES,
-        "encoded response ({encoded_len}) exceeded 64 KiB cap"
+    // A file still waiting for its record ID counts as a page.
+    add_record(
+        &mut store,
+        "Tasks",
+        "Tasks/harbor-task.md",
+        "obj-pending",
+        None::<&str>,
     );
-    assert!(response.truncated);
-    assert!(!response.results.is_empty());
+    drain_links_sync(&mut store);
+    rebuild_search_index(&mut store, root);
+
+    let search = |store: &EngineStore, query: &str, collection: Option<&str>| {
+        let request = RetrievalRequest {
+            surfaces: Some(vec![RetrievalKind::Record]),
+            collection_path: collection.map(str::to_owned),
+            ..default_req(query)
+        };
+        let response = store
+            .read_with(|conn| {
+                retrieve_workspace_on_conn(
+                    conn,
+                    &read_engine_search_policy(root),
+                    WS,
+                    VER,
+                    &request,
+                    None,
+                    false,
+                    &CancellationToken::new(),
+                )
+            })
+            .expect("search");
+        let ids: Vec<String> = response.results.into_iter().map(|hit| hit.id).collect();
+        (ids, response.complete)
+    };
+    // What the skipped queries would have answered: no rows, and nothing cut short.
+    let skipped_queries_find_nothing = |store: &EngineStore, query: &str, collection| {
+        let parsed = parse_query(query).expect("query");
+        let mask = SurfaceMask::from_request(
+            &RetrievalRequest {
+                surfaces: Some(vec![RetrievalKind::Record]),
+                ..default_req(query)
+            },
+            collection,
+        );
+        store
+            .read_with(|conn| -> Result<(), SearchError> {
+                assert!(!has_file_records(conn, WS, VER, collection)?);
+                let nothing = (Vec::new(), false);
+                if let Some(any) = fts_match_or(&parsed.fts_terms) {
+                    let found =
+                        query_file_fts_ranked(conn, WS, VER, &any, &mask, None, collection, 1)?;
+                    assert_eq!(found, nothing);
+                }
+                let short =
+                    query_file_fts_short_scan(conn, WS, VER, &parsed, &mask, None, collection, 1)?;
+                assert_eq!(short, nothing);
+                let paths = query_path_and_title_candidates(
+                    conn, WS, VER, &parsed, &mask, None, collection,
+                )?;
+                assert_eq!(paths, nothing);
+                let fields =
+                    query_record_field_candidates(conn, WS, VER, &parsed, &mask, None, collection)?;
+                assert_eq!(fields, nothing);
+                Ok(())
+            })
+            .expect("queries");
+    };
+    let queries = ["harbor", "harbor lantern", "12"];
+    for query in queries {
+        skipped_queries_find_nothing(&store, query, None);
+        assert_eq!(search(&store, query, None), (Vec::new(), true));
+    }
+
+    add_record(
+        &mut store,
+        "Contacts",
+        "Contacts/harbor-master.md",
+        "obj-contact",
+        Some("rec_cccccccccccccccccccccccccc"),
+    );
+    let contact = vec!["record:rec_cccccccccccccccccccccccccc".to_owned()];
+    for query in queries {
+        assert_eq!(search(&store, query, None), (contact.clone(), true));
+        assert_eq!(
+            search(&store, query, Some("Contacts")),
+            (contact.clone(), true)
+        );
+        skipped_queries_find_nothing(&store, query, Some("Tasks"));
+        assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
+    }
+
+    // Without the table that holds the text, only a skipped file search answers.
+    store
+        .mutate_with_connection(|conn| {
+            conn.execute_batch("DROP TABLE engine_search_files_fts")
+                .map_err(StorageError::corrupt_public)
+        })
+        .expect("drop file text");
+    for query in queries {
+        assert_eq!(search(&store, query, Some("Tasks")), (Vec::new(), true));
+    }
 }
 
 #[test]

@@ -92,13 +92,13 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
     view.setBackgroundColor(Color.TRANSPARENT)
     CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
     view.webViewClient = object : WebViewClient() {
-      // Every load is refused. The bootstrap's own page loading /open-collection or /ended on its host asks the phone
-      // to show a table or open the app again, which src/apps/appNavigation.ts reads; the app's sandboxed frame can't
-      // load the page.
+      // Every load is refused. The bootstrap's own page loading /open-collection, /ended or /shown on its host asks the
+      // phone to show a table or open the app again, or says the app is on screen, which src/apps/appNavigation.ts
+      // reads; the app's sandboxed frame can't load the page.
       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
         val url = request.url
         if (request.isForMainFrame && url.scheme == "https" && url.authority == Uri.parse(bootstrap).authority &&
-          (url.path == "/open-collection" || url.path == "/ended")
+          (url.path == "/open-collection" || url.path == "/ended" || url.path == "/shown")
         ) onAsk(mapOf("url" to url.toString()))
         return true
       }

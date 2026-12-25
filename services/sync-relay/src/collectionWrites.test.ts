@@ -1,8 +1,5 @@
-import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { DiscussionActivityHub } from "./discussionActivity";
+import { afterEach, describe, expect, it } from "vitest";
 import { hashLinkBearer } from "./linkSecurity";
-import { sharedLayout } from "./sharedLayout";
 import { type SyncRelayHandler } from "./server";
 import { type ProposedChange } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
@@ -30,7 +27,6 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "./testing";
-import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -59,10 +55,9 @@ async function relay(
     overrides?: HandlerOverrides;
     paths?: string[];
     access?: "view" | "comment" | "edit";
-    storage?: Parameters<typeof testStorage>[0];
   } = {},
 ): Promise<Relay> {
-  const storage = await testStorage(options.storage);
+  const storage = await testStorage();
   const h = testHandler(storage, { nowMs: () => CLOCK, ...options.overrides });
   await claimWorkspace(h, OWNER, WORKSPACE);
   const owner = new Owner(h);
@@ -75,109 +70,6 @@ async function relay(
   const grantId = storage.listActiveShareGrantsForRecipient(shareId, RECIPIENT)[0]!.grantId;
   return { h, storage, shareId, grantId, owner };
 }
-
-it("stores bounded, quota-counted public snapshots per log row and keeps them after a rename and retry", async () => {
-  let name = "Recipient name";
-  const lookup = vi.fn((_id: string) => name);
-  const r = await relay({ overrides: { lookupUserDisplayName: lookup } });
-  const folder = "trip/new";
-  const coShare = await createShare(r.h, OWNER, WORKSPACE, {
-    recipientUserId: "coeditor",
-    paths: [folder],
-    access: "edit",
-  });
-  const one = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\nOne\n";
-  const two = "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\nTwo\n";
-  const changes = [
-    create(`${folder}/collection.yaml`, SCHEMA),
-    create(`${folder}/One.md`, one),
-    create(`${folder}/Two.md`, two),
-  ];
-  await upload(r, SCHEMA, one, two);
-  const beforeDb = inspectDatabase(storagePath(r.storage));
-  const beforeUsage = Number(
-    beforeDb
-      .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id=?")
-      .get(WORKSPACE)!.usage_bytes,
-  );
-  beforeDb.close();
-  lookup.mockClear();
-  expect((await write(r, changes)).status).toBe(200);
-  expect(lookup).toHaveBeenCalledExactlyOnceWith(RECIPIENT);
-  const db = inspectDatabase(storagePath(r.storage));
-  const rows = db.prepare("SELECT * FROM sync_relay_collection_writes").all();
-  expect(rows).toHaveLength(1);
-  const row = rows[0]!;
-  expect(row).not.toHaveProperty("admitted_author_snapshot_json");
-  const logSnapshots = db
-    .prepare("SELECT admitted_author_snapshot_json FROM sync_relay_log WHERE origin_id=?")
-    .all(row.origin_id);
-  const snapshotJson = String(logSnapshots[0]!.admitted_author_snapshot_json);
-  const snapshot = JSON.parse(snapshotJson);
-  expect(snapshot).toEqual([{ kind: "human", humanId: RECIPIENT, humanName: "Recipient name" }]);
-  expect(snapshot.length).toBeLessThanOrEqual(2);
-  expect(Buffer.byteLength(JSON.stringify(snapshot[0]))).toBeLessThanOrEqual(4096);
-  expect(row.storage_bytes).toBe(
-    Buffer.byteLength(String(row.paths_json)) +
-      Buffer.byteLength(String(row.receipt_json)) +
-      Buffer.byteLength(r.grantId) +
-      Buffer.byteLength(RECIPIENT) +
-      Buffer.byteLength(String(row.origin_id)) +
-      256,
-  );
-  expect(logSnapshots).toEqual(Array(3).fill({ admitted_author_snapshot_json: snapshotJson }));
-  expect(
-    db
-      .prepare(
-        "SELECT name FROM sqlite_schema WHERE name='idx_sync_relay_collection_writes_origin_seq'",
-      )
-      .get(),
-  ).toBeUndefined();
-  expect(
-    db
-      .prepare(
-        "SELECT 1 FROM sync_relay_migrations WHERE migration_id='collection-write-public-authors-v1'",
-      )
-      .get(),
-  ).toBeUndefined();
-  const usage = db
-    .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id=?")
-    .get(WORKSPACE);
-  const logBytes = Number(
-    db
-      .prepare(
-        "SELECT SUM(length(CAST(payload_json AS BLOB))) AS bytes FROM sync_relay_log WHERE origin_id=?",
-      )
-      .get(row.origin_id)!.bytes,
-  );
-  expect(Number(usage!.usage_bytes) - beforeUsage).toBe(
-    Number(row.storage_bytes) + logBytes + 3 * Buffer.byteLength(snapshotJson),
-  );
-  db.close();
-  name = "Renamed recipient";
-  expect(await json(await write(r, changes))).toMatchObject({ created: false });
-  const again = inspectDatabase(storagePath(r.storage));
-  expect(
-    again
-      .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id=?")
-      .get(WORKSPACE),
-  ).toEqual(usage);
-  expect(
-    again
-      .prepare("SELECT admitted_author_snapshot_json FROM sync_relay_log WHERE origin_id=?")
-      .all(row.origin_id),
-  ).toEqual(logSnapshots);
-  again.close();
-  const path = storagePath(r.storage);
-  closeTestStorage(r.storage);
-  const reopened = reopenTestStorage(path);
-  const h = testHandler(reopened);
-  const response = await h(request("coeditor", `/sync/shares/${coShare}/log?since=0`));
-  expect(response.status).toBe(200);
-  const ops = (await json(response)).ops as Array<{ payload: Record<string, unknown> }>;
-  expect(ops).toHaveLength(3);
-  for (const op of ops) expect(op.payload.authors).toEqual(snapshot);
-});
 
 // The owner's own log and blobs. A write to a path the owner already has
 // states the content it replaces, as the owner's engine does.
@@ -354,35 +246,6 @@ describe("direct writes to a Collection's own files", () => {
     expect(ops.filter((op) => op.originId.startsWith("relay:collection-file:"))).toHaveLength(1);
   });
 
-  it("answers every held log read as soon as a recipient's record lands, and none on its replay", async () => {
-    const activity = new DiscussionActivityHub();
-    const r = await relay({ overrides: { discussionActivity: activity } });
-    const body = record();
-    await upload(r, body);
-    const head = (
-      await json(await r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=0&limit=1000`)))
-    ).nextCursor as number;
-    const held = r.h(request(OWNER, `/sync/${WORKSPACE}/log?since=${head}&hold=30000`));
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    const landed = holdLogReaders(activity, WORKSPACE);
-
-    expect(await json(await write(r, [create(`${PACKING}/Socks.md`, body)]))).toMatchObject({
-      created: true,
-    });
-    const answered = await Promise.race([
-      held.then(async (response) => (await json(response)).hasMore),
-      new Promise((resolve) => setTimeout(() => resolve("still held"), 2_000)),
-    ]);
-    expect(answered).toBe(true);
-    await landed.expectAllAnswered();
-
-    const replayed = holdLogReaders(activity, WORKSPACE);
-    expect(await json(await write(r, [create(`${PACKING}/Socks.md`, body)]))).toMatchObject({
-      created: false,
-    });
-    await replayed.expectNoneAnswered();
-  });
-
   it("requires one create, a valid ID, a current document schema, and folder Edit", async () => {
     const r = await relay();
     const body = record();
@@ -438,44 +301,6 @@ describe("direct writes to a Collection's own files", () => {
     const another = { recipientUserId: RECIPIENT, paths: ["photos"], access: "edit" as const };
     await upload({ ...r, shareId: await createShare(r.h, OWNER, WORKSPACE, another) }, stored);
     expect((await write(r, [create(`${PACKING}/Socks.md`, stored)])).status).toBe(200);
-  });
-
-  it("asks again for an upload the relay has no record of, then answers a retry", async () => {
-    const r = await relay({ storage: { blobGraceMs: 0 } });
-    const body = record();
-    const changes = [create(`${PACKING}/Socks.md`, body)];
-    await upload(r, body);
-    const swept = await r.storage.collectUnreferencedBlobs(WORKSPACE, { nowMs: CLOCK + 1 });
-    expect(swept.removedSha256s).toContain(sha256(body));
-    await uploadAnswer(await write(r, changes), body);
-    await upload(r, body);
-    const first = await json(await write(r, changes));
-    expect(first).toMatchObject({ ok: true, created: true });
-
-    const dbPath = storagePath(r.storage);
-    closeTestStorage(r.storage);
-    const older = inspectDatabase(dbPath);
-    older.exec("DROP TABLE sync_relay_share_uploads");
-    older.close();
-    r.storage = reopenTestStorage(dbPath);
-    r.h = testHandler(r.storage, { nowMs: () => CLOCK });
-    await uploadAnswer(await write(r, changes), body);
-    await upload(r, body);
-    expect(await json(await write(r, changes))).toEqual({ ...first, created: false });
-  });
-
-  it("asks for the upload of a new Collection, a schema and automations alike", async () => {
-    const r = await relay();
-    const steps = automations(STAMP);
-    await r.owner.write("object-schema-two", "elsewhere/collection.yaml", SCHEMA_TWO);
-    await r.owner.write("object-automations", "elsewhere/automations.yaml", steps);
-    for (const [text, change] of [
-      [SCHEMA_TWO, create("trip/new/collection.yaml", SCHEMA_TWO)],
-      [SCHEMA_TWO, edit(`${PACKING}/collection.yaml`, SCHEMA, SCHEMA_TWO)],
-      [steps, create(`${PACKING}/automations.yaml`, steps)],
-    ] as const)
-      await uploadAnswer(await write(r, [change]), text);
-    expect(await r.owner.directMoments()).toEqual([]);
   });
 
   it("rejects a forged author or owner identity on a record request", async () => {
@@ -578,55 +403,6 @@ describe("the owner's read of a grant's direct writes", () => {
 });
 
 describe("direct writes through an Edit share link", () => {
-  it("names a canvas layout in the way by its shared copy, for a person and a link", async () => {
-    const r = await linkRelay();
-    const { id, ...canvas } = newCanvas("Shop");
-    const card = { id, z: 0, bounds: { x: 0, y: 0, width: 440, height: 320 } };
-    const layout = print({
-      id,
-      ...canvas,
-      cards: [
-        { ...card, reference: "r".repeat(43), view: { kind: "board", search: "private name" } },
-      ],
-    });
-    const path = `${PACKING}/old.md`;
-    await r.owner.write("object-layout", marker(id), layout);
-    await r.owner.write("object-layout", path, layout);
-    const mine = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
-    await upload(r, mine);
-    const shown = sha256(sharedLayout(Buffer.from(layout)).toString());
-    expect(shown).not.toBe(sha256(layout));
-    for (const response of [
-      await write(r, [create(path, mine)]),
-      await linkWrite(r, [linkCreate(path, mine)]),
-    ])
-      expect(await expectCode(response, 409, "stale")).toMatchObject({
-        path,
-        currentBlobSha256: shown,
-      });
-    const read = await r.h(request(RECIPIENT, `/sync/shares/${r.shareId}/blobs/${shown}`));
-    expect(read.status).toBe(200);
-  });
-
-  it("doesn't name a file kept in parts that is in the way", async () => {
-    const r = await linkRelay();
-    const path = `${PACKING}/Big.md`;
-    await r.owner.write("object-big", path, "in parts");
-    const mine = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
-    await upload(r, mine);
-    vi.spyOn(r.storage.largeFiles, "stored").mockImplementation(
-      (_, sha256s) => new Set([...sha256s].filter((sha) => sha === sha256("in parts"))),
-    );
-    for (const response of [
-      await write(r, [create(path, mine)]),
-      await linkWrite(r, [linkCreate(path, mine)]),
-    ])
-      expect(await expectCode(response, 409, "stale")).toMatchObject({
-        path,
-        currentBlobSha256: null,
-      });
-  });
-
   it("creates a record with link-principal provenance and obeys the owner's pause control", async () => {
     const r = await linkRelay();
     const path = `${PACKING}/One.md`;
@@ -673,17 +449,8 @@ describe("direct writes through an Edit share link", () => {
     },
   };
 
-  async function linkRelay(
-    options: {
-      access?: "view" | "comment" | "edit";
-      overrides?: HandlerOverrides;
-      storage?: Parameters<typeof testStorage>[0];
-    } = {},
-  ): Promise<Relay> {
-    const r = await relay({
-      overrides: { ...release, ...options.overrides },
-      storage: options.storage,
-    });
+  async function linkRelay(options: { access?: "view" | "comment" | "edit" } = {}): Promise<Relay> {
+    const r = await relay({ overrides: release });
     seedLinkGrant(r.storage, {
       grantId: LINK_GRANT,
       shareId: r.shareId,

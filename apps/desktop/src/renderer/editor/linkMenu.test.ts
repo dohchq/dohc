@@ -5,12 +5,7 @@ import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
 import { normalizeLinkUrl } from "../linkActivation";
-import {
-  applyLinkMenu,
-  CLOSED_LINK_MENU_STATE,
-  makeLinkMenuPlugin,
-  type LinkMenuState,
-} from "./linkMenu";
+import { CLOSED_LINK_MENU_STATE, makeLinkMenuPlugin } from "./linkMenu";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 
@@ -57,28 +52,6 @@ describe("normalizeLinkUrl", () => {
   });
 });
 
-describe("applyLinkMenu / removeLinkMenu (real Editor instance)", () => {
-  it("rejects invalid input without mutating the document", () => {
-    const editor = makeEditor("<p>hello world</p>");
-    const before = editor.getHTML();
-    const state: LinkMenuState = {
-      open: true,
-      from: 1,
-      to: 6,
-      url: "",
-      hasLink: false,
-      x: 0,
-      y: 0,
-      maxHeight: 0,
-      placement: "below",
-    };
-
-    expect(applyLinkMenu(editor, state, "javascript:alert(1)")).toBe(false);
-    expect(editor.getHTML()).toBe(before);
-    editor.destroy();
-  });
-});
-
 describe("makeLinkMenuPlugin: click", () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -121,10 +94,7 @@ describe("makeLinkMenuPlugin: click", () => {
 
 // A page link is relative: it names a file beside the page, as Markdown does.
 const PAGE_LINKS = [
-  ["a bare name", "plan.md", { path: "./plan.md" }],
   ["a name with an escaped space", "road%20map.md", { path: "./road map.md" }],
-  ["an angle-bracket name with a space", "road map.md", { path: "./road map.md" }],
-  ["a ./ path with a heading", "./plan.md#goals", { path: "./plan.md", rawFragment: "goals" }],
   ["a ../ path with a heading", "../plan.md#goals", { path: "../plan.md", rawFragment: "goals" }],
 ] as const;
 

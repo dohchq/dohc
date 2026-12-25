@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  listT3CodeThreadActivity,
   t3CodeThreadLink,
   type T3CodeSignIn,
   openT3CodeSession,
@@ -103,6 +104,20 @@ describe("T3 Code's thread tools", () => {
       openT3CodeSession({ origin: t3.origin, signIn: signInAt(t3.origin) }),
     ).rejects.toMatchObject({ problem: "unexpected" });
     expect(t3.ended).toBe(1);
+  });
+
+  it("lists the threads at work and the ones that wait, or the ones that moved last", async () => {
+    const t3 = await fakeT3Code();
+    t3.tools.t3_thread_list = () => ({ threads: [], nextCursor: null });
+    const session = await openT3CodeSession({ origin: t3.origin, signIn: signInAt(t3.origin) });
+    await listT3CodeThreadActivity(session, { projectId: "shop", open: true });
+    await listT3CodeThreadActivity(session, { projectId: "shop", open: false });
+    const [open, moved] = t3.calls.filter(({ tool }) => tool === "t3_thread_list");
+    expect(open!.args).toMatchObject({
+      includeSubagents: true,
+      statuses: ["preparing", "starting", "running", "waiting"],
+    });
+    expect(moved!.args).not.toHaveProperty("statuses");
   });
 });
 

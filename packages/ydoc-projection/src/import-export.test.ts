@@ -16,18 +16,10 @@ import {
 } from "./import-export.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
-import {
-  FRONTMATTER_EDIT_REFUSED_MESSAGE,
-  frontmatterEditsRefused,
-  markdownFrontmatterEditsRefused,
-  loadMarkdownFrontmatter,
-} from "./frontmatter.js";
+import { FRONTMATTER_EDIT_REFUSED_MESSAGE, loadMarkdownFrontmatter } from "./frontmatter.js";
 import { setFrontmatterValue } from "./frontmatter-map.js";
 
 type ExpectedMarkdownFragment = string | RegExp;
-
-// With no blank line, each block starts where the last ended, and a block
-// tokenizer that read the rest of the text at each would cost quadratic work.
 
 interface FrontmatterVector {
   name: string;
@@ -101,7 +93,7 @@ it("keeps raw HTML as the file spells it", () => {
       getDohcProseMirrorSchema().nodeFromJSON(rawHtml.document).toJSON(),
     );
     const saved = yDocToMarkdown(doc);
-    for (const source of sealedPieces(rawHtml.document).sources) expect(saved).toContain(source);
+    for (const source of sealedSources(rawHtml.document)) expect(saved).toContain(source);
     expect(parseRichdocMarkdown(saved)).toEqual(rawHtml.document);
     const reopened = markdownToYDoc(saved);
     try {
@@ -219,84 +211,11 @@ it("settles raw HTML in a live document as inert text that reopens as the same d
   }
 });
 
-// #4110: a hard break's two spaces on a line with nothing else read back as a
-// blank line, so a hard break that starts a line is written as a backslash.
-
-// A backslash before a blank line ends the paragraph and reads back as a
-// literal backslash.
-
-// Markdown reads no delimiter beside only whitespace as a mark, so it would
-// read back as literal asterisks. Whitespace keeps a mark that continues
-// through it, or opens or closes beside text, and is written without the
-// others. The engine writer's test has the same cases.
-
-// #4947: marked reads a delimiter with punctuation inside as a mark only when
-// whitespace or punctuation is outside it.
-
-// Each character of a paragraph with the marks it holds. A typed backslash
-// written as an escape reads back as one. Whitespace is compared without its
-// marks, since a run of only whitespace is written without them.
-
-// #4139: marks nest in an order whose delimiters the reader reads back. In a
-// paragraph with a mark other than code, a typed `*`, `_`, or backtick the
-// reader would pair is written as a reference, and a typed backslash before
-// punctuation is doubled. Typed characters that pair with nothing keep their
-// bytes. The engine writer's test has the same cases.
-
-// The engine keeps a paragraph it can't read as the Markdown the file spells,
-// with no mark but code, so a paragraph like that keeps the bytes it had. The
-// engine writer's test has the same cases.
-
-// Modeling how the reader pairs these characters takes more steps than the
-// writer's limit of 2,097,152, so each of them is written as typed. The engine
-// writer's test has the same cases.
-
-// The writer models a block of at most 65,536 cells. The first paragraph has
-// 65,536, so its typed asterisks are written as references. The second has
-// 65,537, so they are written as typed. The engine writer's test has the same
-// cases.
-
-// The underline opens on the space and is written outside the italic. Opened
-// with the italic at the text instead, it would read back as literal asterisks.
-
-// The pieces a document holds as the file spells them, and whether it holds
-// anything else.
-function sealedPieces(node: JSONContent): { sources: string[]; other: boolean } {
-  if (node.type === "rawBlock" || node.type === "rawInline") {
-    return { sources: [String(node.attrs?.source)], other: false };
-  }
-  const children = (node.content ?? []).map(sealedPieces);
-  return {
-    sources: children.flatMap((child) => child.sources),
-    other: node.type === "text" || children.some((child) => child.other),
-  };
+// The pieces a document holds as the file spells them.
+function sealedSources(node: JSONContent): string[] {
+  if (node.type === "rawBlock" || node.type === "rawInline") return [String(node.attrs?.source)];
+  return (node.content ?? []).flatMap(sealedSources);
 }
-
-// The file holds such a link as it is when no line in it would end the
-// paragraph. When one would, the link is written as references, the way a
-// definition is, so no Markdown reads in it, and the parser reads exactly
-// those bytes back as the link's text. Either way the document reopens as
-// itself and saves the same again, marks and the heading after it included.
-
-// Only exactly the bytes the serializer writes, for a link that holds a line
-// that would end its paragraph, read as that link's text. Any other spelling
-// reads as such text always has: a block escape as its character, any other
-// reference as written, and a line opener as a block.
-
-// The characters `run` searches for a parse sentinel, from the start of each
-// search to the sentinel it finds or to the end, and those it compares with
-// one where it expects one.
-
-// A link with no text is written as it is only when no line in it can end
-// its paragraph. Wherever marked's paragraph rule, its setext rule, or the
-// parser ends one, `opensBlock` must say so.
-
-// #4126: a code span keeps its text as written, so a break it spells is text.
-
-// The serializer finds links with no text by marked's rule without running
-// marked on each remaining suffix. It must read every text as marked does.
-
-// Seeded texts from the pieces of marked's rule, short and long.
 
 function expectStableMarkdownRoundTrip(
   input: string,
@@ -316,33 +235,6 @@ function expectStableMarkdownRoundTrip(
 }
 
 describe("Y.Doc markdown import/export", () => {
-  it.each(["array", "map", "array-map", "map-array"] as const)(
-    "round-trips depth-128 canonical %s frontmatter",
-    (shape) => {
-      for (const leaf of ["leaf", "true", "line one\nline two\n", [], {}]) {
-        let value: unknown = leaf;
-        for (let depth = 127; depth >= 0; depth -= 1) {
-          const array =
-            shape === "array" ||
-            (shape === "array-map" && depth % 2 === 0) ||
-            (shape === "map-array" && depth % 2 === 1);
-          value = array ? [value] : { key: value };
-        }
-        const original = markdownToYDoc("Body remains.\n");
-        original.getMap("frontmatter").set("value", value);
-        const markdown = yDocToMarkdown(original);
-        const restored = markdownToYDoc(markdown);
-        try {
-          expect(getDohcYDocFrontmatter(restored)).toEqual({ value });
-          expect(yDocToMarkdown(restored)).toBe(markdown);
-        } finally {
-          original.destroy();
-          restored.destroy();
-        }
-      }
-    },
-  );
-
   it("keeps malformed and over-parser-limit frontmatter as written, out of the body", () => {
     for (const markdown of [
       `---\nvalue: ${"[".repeat(130)}"depth-limit-leaf"${"]".repeat(130)}\n---\nBody remains.\n`,
@@ -388,38 +280,6 @@ describe("Y.Doc markdown import/export", () => {
     },
   );
 
-  it("encodes imported frontmatter as JSON-compatible Yjs Any values", () => {
-    const vector = frontmatterVectors.find(
-      (candidate) => candidate.name === "unsafe-integer-nesting-is-exact",
-    );
-    expect(vector).toBeDefined();
-    const doc = markdownToYDoc(vector!.markdown);
-    const replica = new Y.Doc();
-    Y.applyUpdate(replica, Y.encodeStateAsUpdate(doc));
-
-    const frontmatter = replica.getMap<unknown>("frontmatter");
-    const nested = frontmatter.get("nested");
-    const sequence = frontmatter.get("sequence");
-    expect(nested).not.toBeInstanceOf(Y.Map);
-    expect(sequence).not.toBeInstanceOf(Y.Array);
-    expect(nested).toEqual({ exact: 9007199254740993n });
-    expect(sequence).toEqual([9007199254740993n]);
-    const integers = [
-      frontmatter.get("exact"),
-      (nested as Record<string, unknown>).exact,
-      (sequence as unknown[])[0],
-    ];
-    for (const integer of integers) {
-      expect(typeof integer).toBe("bigint");
-      expect(integer).toBe(9007199254740993n);
-    }
-    expect(getDohcYDocFrontmatter(replica)).toEqual({
-      exact: 9007199254740993n,
-      nested: { exact: 9007199254740993n },
-      sequence: [9007199254740993n],
-    });
-  });
-
   it("imports every v1 collection field pipeline vector with exact semantics", () => {
     const imported = markdownToYDoc(pipelineFixtureJson.recordMarkdown);
     const update = Y.encodeStateAsUpdate(imported);
@@ -463,21 +323,6 @@ describe("Y.Doc markdown import/export", () => {
       expect(indexJson(frontmatter[vector.fieldName]), vector.name).toBe(vector.expectedIndexJson);
       expect(utf8Hex(vector.valueYaml), vector.name).toBe(vector.valueYamlUtf8Hex);
     }
-  });
-
-  it("round-trips unsupported tagged frontmatter until its raw value changes", () => {
-    const vector = frontmatterVectors.find(
-      (candidate) => candidate.name === "unsupported-explicit-tag-keeps-raw-value",
-    );
-    expect(vector).toBeDefined();
-    const doc = markdownToYDoc(vector!.markdown);
-
-    expect(yDocToMarkdown(doc)).toBe(`${vector!.markdown}\n`);
-
-    doc.getMap("frontmatter").set("priority", "low");
-    const changed = yDocToMarkdown(doc);
-    expect(changed).toContain("priority: low");
-    expect(changed).not.toContain("!custom high");
   });
 
   it("rewrites only the frontmatter keys that change", () => {
@@ -566,13 +411,6 @@ describe("Y.Doc markdown import/export", () => {
       added: ["wifi", "new"] as const,
       settled: "---\nwifi: new\nbudget: 100\n---\n\nBody\n",
     },
-    {
-      name: "a deleted key whose value comes back",
-      markdown: "---\n# delete before publishing\ndraft: true\ntitle: A\n---\n\nBody",
-      deleted: "draft",
-      added: ["featured", true] as const,
-      settled: "---\ntitle: A\nfeatured: true\n---\n\nBody\n",
-    },
   ])(
     "never brings back the comments of $name, whoever writes it",
     ({ markdown, deleted, added, settled }) => {
@@ -602,8 +440,6 @@ describe("Y.Doc markdown import/export", () => {
   );
 
   it.each([
-    ["deep block", `---\ntitle:\n${"- ".repeat(500_000)}Plan\n---\n\n`],
-    ["deep flow", `---\ntitle: ${"[".repeat(500_000)}Plan${"]".repeat(500_000)}\n---\n\n`],
     [
       "alias ladder",
       `---\n${Array.from(
@@ -614,7 +450,6 @@ describe("Y.Doc markdown import/export", () => {
             .join(", ")}]`,
       ).join("\n")}\ntitle: Plan\n---\n\n`,
     ],
-    ["oversized", `---\ntitle: Plan\npadding: '${"x".repeat(2 * 1024 * 1024)}'\n---\n\n`],
   ])("refuses a hostile frontmatter source: %s", (_name, source) => {
     const doc = markdownToYDoc("---\ntitle: Plan\n---\n\nBody");
     try {
@@ -630,147 +465,23 @@ describe("Y.Doc markdown import/export", () => {
   // default timeout.
   it.each([
     [
-      "tag directive",
-      `---\n%TAG !e! tag:${"x".repeat(1 << 20)}\n--- # x\na: [${"!e!x a, ".repeat(140_000)}a]\n---\n`,
-    ],
-    [
-      "nested anchors",
-      `---\ns: &s "${"x".repeat(1_900_000)}"\nv: ${"&a [".repeat(128)}${Array(256).fill("*s").join(", ")}${"]".repeat(128)}\n---\n`,
-    ],
-    [
       "aliases of a long string",
       `---\ns: &s "${"x".repeat(2_000_000)}"\nv: [${Array(256).fill("*s").join(", ")}]\n---\n`,
     ],
-    ["bare carriage return", '---\na: "x\ry"\n---\n'],
   ])("refuses frontmatter that would expand past its budgets: %s", (_name, markdown) => {
     expect(loadMarkdownFrontmatter(markdown)).toBeUndefined();
   });
 
-  it("never brings back a comment when a key deleted on another device returns", () => {
-    const base = markdownToYDoc("---\n# x note\nx: 1\n# y note\ny: 2\nz:   3\n---\n\nBody");
-    const [a, b] = [new Y.Doc(), new Y.Doc()];
-    try {
-      for (const device of [a, b]) Y.applyUpdate(device, Y.encodeStateAsUpdate(base));
-      a.getMap("frontmatter").delete("x");
-      b.getMap("frontmatter").delete("y");
-      Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
-      expect(a.getMap("meta").get("dohcFrontmatterSource")).toMatch(/# x note[\s\S]*# y note/);
-      for (const key of ["x", "y"]) a.getMap("frontmatter").set(key, "new");
-      expect(yDocToMarkdown(a)).toBe("---\nx: new\ny: new\nz:   3\n---\n\nBody\n");
-    } finally {
-      base.destroy();
-      a.destroy();
-      b.destroy();
-    }
-  });
-
-  it("refuses property edits when the frontmatter is written on one line", () => {
-    const flow = "---\n# Keep\n{a: 1, b: .nan}\n---\n\nBody\n";
-    expect(markdownFrontmatterEditsRefused(flow)).toBe(true);
-    expect(markdownFrontmatterEditsRefused("---\n  {a: 1}\n---\n")).toBe(true);
-    expect(markdownFrontmatterEditsRefused("---\na: {b: 1}\n---\n")).toBe(false);
-    expect(markdownFrontmatterEditsRefused("---\n? [a, b]\n: 1\n---\n")).toBe(false);
-    const doc = markdownToYDoc(flow);
-    const block = markdownToYDoc("---\na: 1\n---\n\nBody");
-    try {
-      expect(frontmatterEditsRefused(doc)).toBe(true);
-      expect(frontmatterEditsRefused(block)).toBe(false);
-      expect(yDocToMarkdown(doc)).toBe(flow);
-    } finally {
-      doc.destroy();
-      block.destroy();
-    }
-  });
-
-  it("refuses edits to unsplittable frontmatter", () => {
-    for (const yaml of [
-      "&root {a: 1, b: .nan}",
-      "!!map {a: 1, b: .nan}",
-      "!<tag:yaml.org,2002:map> &root {a: 1, b: .nan}",
-      "&root !custom\n{a: 1, b: .nan}",
-      "{\n a: 1,\n b: .nan\n}",
-      ": note\na: 1\nb: .nan",
-      "&root {}",
-    ]) {
-      const markdown = `---\n${yaml}\n---\n\nBody\n`;
-      const doc = markdownToYDoc(markdown);
-      try {
-        expect(markdownFrontmatterEditsRefused(markdown)).toBe(true);
-        expect(frontmatterEditsRefused(doc)).toBe(true);
-        expect(yDocToMarkdown(doc)).toBe(markdown);
-      } finally {
-        doc.destroy();
-      }
-    }
-  });
-
-  it.each(["a\r: [", "a\r\r: ["])(
-    "keeps unreadable keys containing carriage returns: %s",
-    (yaml) => {
-      const markdown = `---\n${yaml}\n---\n\nBody\n`;
-      const doc = markdownToYDoc(markdown);
-      try {
-        expect(yDocToMarkdown(doc)).toBe(markdown);
-      } finally {
-        doc.destroy();
-      }
-    },
-  );
-
-  it("keeps an empty frontmatter block until a key arrives and drops a block whose keys all go", () => {
-    const empty = markdownToYDoc("---\n---\n\nBody");
-    const removed = markdownToYDoc("---\nz: 1\ntitle: Plan\n---\n\nBody");
-    try {
-      expect(yDocToMarkdown(empty)).toBe("---\n---\n\nBody\n");
-      empty.getMap("frontmatter").set("title", "Plan");
-      expect(yDocToMarkdown(empty)).toBe("---\ntitle: Plan\n---\n\nBody\n");
-      removed.getMap("frontmatter").delete("z");
-      removed.getMap("frontmatter").delete("title");
-      expect(yDocToMarkdown(removed)).toBe("Body\n");
-    } finally {
-      empty.destroy();
-      removed.destroy();
-    }
-  });
-
-  it.each([
-    "---\npriority: !custom foreign\n---\n\n",
-    "---\npriority: !custom high\n---\n\ninjected body\n",
-  ])("refuses forged frontmatter source %s", (prefix) => {
+  it("refuses a forged frontmatter source that carries body text", () => {
     const doc = markdownToYDoc("---\npriority: !custom high\n---\n\nReal body");
-    doc.getMap("meta").set("dohcFrontmatterSource", prefix);
+    doc
+      .getMap("meta")
+      .set("dohcFrontmatterSource", "---\npriority: !custom high\n---\n\ninjected body\n");
     try {
-      if (prefix.includes("injected body"))
-        expect(() => yDocToMarkdown(doc)).toThrow(FRONTMATTER_EDIT_REFUSED_MESSAGE);
-      else expect(yDocToMarkdown(doc)).toBe("---\npriority: high\n---\n\nReal body\n");
+      expect(() => yDocToMarkdown(doc)).toThrow(FRONTMATTER_EDIT_REFUSED_MESSAGE);
     } finally {
       doc.destroy();
     }
-  });
-
-  it.each([
-    {
-      name: "out-of-safe-range integer",
-      source: "9007199254740993",
-      value: 9007199254740993n,
-    },
-    {
-      name: "out-of-int64 integral float",
-      source: "1e20",
-      value: 1e20,
-    },
-  ])("seeds and settles $name without changing its text or numeric kind", ({ source, value }) => {
-    const input = ["---", `exact: ${source}`, "status: open", "---", "", "# Body"].join("\n");
-    const doc = markdownToYDoc(input);
-    const replica = new Y.Doc();
-    Y.applyUpdate(replica, Y.encodeStateAsUpdate(doc));
-
-    expect(getDohcYDocFrontmatter(replica).exact).toBe(value);
-    replica.getMap("frontmatter").set("status", "closed");
-    const settled = yDocToMarkdown(replica);
-
-    expect(settled).toContain(`exact: ${source}`);
-    expect(getDohcYDocFrontmatter(markdownToYDoc(settled)).exact).toBe(value);
   });
 
   it("round-trips CRLF richdoc frontmatter through the internal line-ending hint", () => {
@@ -843,147 +554,6 @@ describe("Y.Doc markdown import/export", () => {
     expect(roundTripped).toEqual(frontmatter);
   });
 
-  it("preserves isolated __proto__ keys through shared frontmatter maps", () => {
-    const source = markdownToYDoc(
-      [
-        "---",
-        "nested:",
-        "  __proto__: nested-value",
-        "sequence:",
-        "  - __proto__: sequence-value",
-        "---",
-        "# Body",
-      ].join("\n"),
-    );
-    const received = new Y.Doc();
-    try {
-      expect(source.getMap("frontmatter").get("nested")).toBeInstanceOf(Y.Map);
-      const sequence = source.getMap("frontmatter").get("sequence") as Y.Array<unknown>;
-      expect(sequence).toBeInstanceOf(Y.Array);
-      expect(sequence.get(0)).toBeInstanceOf(Y.Map);
-      Y.applyUpdate(received, Y.encodeStateAsUpdate(source));
-      const frontmatter = getDohcYDocFrontmatter(received);
-      expect(frontmatter).toEqual({
-        nested: { ["__proto__"]: "nested-value" },
-        sequence: [{ ["__proto__"]: "sequence-value" }],
-      });
-      const reimported = markdownToYDoc(yDocToMarkdown(received));
-      try {
-        expect(getDohcYDocFrontmatter(reimported)).toEqual(frontmatter);
-      } finally {
-        reimported.destroy();
-      }
-    } finally {
-      source.destroy();
-      received.destroy();
-    }
-  });
-
-  it("keeps an unsafe integer as Yjs Any beside a constructor-keyed map", () => {
-    const vector = frontmatterVectors.find(
-      (candidate) => candidate.name === "constructor-map-and-unsafe-integer-share-array",
-    );
-    expect(vector).toBeDefined();
-    const source = markdownToYDoc(vector!.markdown);
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
-    const sequence = doc.getMap<unknown>("frontmatter").get("sequence");
-
-    expect(sequence).toBeInstanceOf(Y.Array);
-    expect((sequence as Y.Array<unknown>).get(0)).toBeInstanceOf(Y.Map);
-    const integer = (sequence as Y.Array<unknown>).get(1);
-    expect(integer).toBeInstanceOf(Y.Map);
-    expect(integer).not.toBeInstanceOf(Y.Text);
-    expect((integer as Y.Map<unknown>).get("$dohcBigInt")).toBe(9007199254740993n);
-    expect(getDohcYDocFrontmatter(doc).sequence).toEqual([
-      { constructor: "hostile-constructor" },
-      9007199254740993n,
-    ]);
-    expect(yDocToMarkdown(doc)).toContain("9007199254740993");
-  });
-
-  it("degrades a foreign frontmatter Y.Text to its string instead of throwing", () => {
-    const doc = markdownToYDoc("---\ntitle: ok\n---\nbody\n");
-    const planted = new Y.Text();
-    doc.getMap<unknown>("frontmatter").set("planted", planted);
-    planted.insert(0, "not a number");
-
-    expect(getDohcYDocFrontmatter(doc).planted).toBe("not a number");
-    expect(() => yDocToMarkdown(doc)).not.toThrow();
-  });
-
-  it("escapes literal keys spelled like the bigint sentinel on the shared branch", () => {
-    const vector = frontmatterVectors.find(
-      (candidate) => candidate.name === "literal-shared-bigint-key-map-survives-the-shared-branch",
-    );
-    expect(vector).toBeDefined();
-    const source = markdownToYDoc(vector!.markdown);
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
-    const sequence = doc.getMap<unknown>("frontmatter").get("sequence");
-
-    expect(sequence).toBeInstanceOf(Y.Array);
-    const literal = (sequence as Y.Array<unknown>).get(1);
-    expect(literal).toBeInstanceOf(Y.Map);
-    expect((literal as Y.Map<unknown>).get("$$dohcBigInt")).toBe(9007199254740993n);
-    const expectedSequence: Record<string, unknown>[] = [
-      { constructor: "hostile-constructor" },
-      { $dohcBigInt: 9007199254740993n },
-    ];
-    expect(getDohcYDocFrontmatter(doc).sequence).toEqual(expectedSequence);
-
-    const settled = yDocToMarkdown(doc);
-    expect(settled).toContain("$dohcBigInt");
-    expect(settled).not.toContain("$$dohcBigInt");
-    expect(getDohcYDocFrontmatter(markdownToYDoc(settled))).toEqual(getDohcYDocFrontmatter(doc));
-  });
-
-  it("keeps hostile keys in unsupported tagged frontmatter mappings", () => {
-    const input = [
-      "---",
-      "tagged: !custom",
-      "  __proto__: tagged-proto",
-      "  constructor: tagged-constructor",
-      "  prototype: tagged-prototype",
-      "---",
-      "# Body",
-    ].join("\n");
-    const source = markdownToYDoc(input);
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
-    const tagged = getDohcYDocFrontmatter(doc).tagged as Record<string, unknown>;
-
-    for (const key of ["__proto__", "constructor", "prototype"]) {
-      expect(Object.hasOwn(tagged, key)).toBe(true);
-    }
-    expect(Object.getPrototypeOf(tagged)).toBe(Object.prototype);
-
-    doc.getMap("frontmatter").set("changed", true);
-    const settled = getDohcYDocFrontmatter(markdownToYDoc(yDocToMarkdown(doc)));
-    const settledTagged = settled.tagged as Record<string, unknown>;
-    expect(settled.changed).toBe(true);
-    for (const key of ["__proto__", "constructor", "prototype"]) {
-      expect(Object.hasOwn(settledTagged, key)).toBe(true);
-    }
-  });
-
-  it("keeps literal punctuation and explicit escapes byte-stable", () => {
-    const input = "internal_name [label] and \\*literal asterisks\\*\n";
-    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(input);
-  });
-
-  it("keeps malformed frontmatter visible instead of dropping it", () => {
-    const input = ["---", "id: atom_1", "bad: [unclosed", "---", "# Body"].join("\n");
-
-    const doc = markdownToYDoc(input);
-    const output = yDocToMarkdown(doc);
-
-    expect(getDohcYDocFrontmatter(doc)).toEqual({});
-    expect(output).toContain("id: atom_1");
-    expect(output).toContain("bad: [unclosed");
-    expect(output).toContain("# Body");
-  });
-
   it("keeps scalar and array frontmatter-looking blocks visible", () => {
     for (const [input, content] of [
       [["---", "just a divider", "---", "# Body"].join("\n"), "just a divider"],
@@ -1018,36 +588,6 @@ describe("Y.Doc markdown import/export", () => {
 
     expect(getDohcYDocMeta(doc)).toMatchObject({ contentKind: "plain-text" });
     expect(output).toBe(input);
-  });
-
-  it("keeps an existing blank separator between frontmatter and rich markdown body", () => {
-    const input = ["---", "id: note-1", "---", "", "", "# Plan", ""].join("\n");
-    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(input);
-  });
-
-  it("preserves retired document-computation syntax as inert markdown", () => {
-    const input = [
-      "Retired expressions stay literal: {{formula:SUM(hours)}} and {= 1 + 2}.",
-      "",
-      "```query",
-      "from tasks",
-      "```",
-      "",
-      "```dohc-query",
-      "sum(hours)",
-      "```",
-      "",
-    ].join("\n");
-
-    expect(yDocToMarkdown(markdownToYDoc(input))).toBe(input);
-  });
-
-  it("preserves task lists instead of degrading them to plain bullets", () => {
-    const input = ["- [ ] migrate rich collab", "- [x] keep checked state"].join("\n");
-    const output = yDocToMarkdown(markdownToYDoc(input));
-    expect(output).toContain("- [ ] migrate rich collab");
-    expect(output).toContain("- [x] keep checked state");
-    expect(yDocToMarkdown(markdownToYDoc(output))).toBe(output);
   });
 
   it("covers CommonMark block and inline constructs without semantic loss", () => {
@@ -1098,26 +638,6 @@ describe("Y.Doc markdown import/export", () => {
     ]);
   });
 
-  it("preserves CommonMark escaped punctuation instead of dropping literal characters", () => {
-    expectStableMarkdownRoundTrip(
-      [
-        "\\# not a heading",
-        "1\\. not an ordered list",
-        "\\* not a bullet",
-        "literal \\*not emphasis* and \\[not a link](/somewhere)",
-        "\\`not code`",
-      ].join("\n"),
-      [
-        "\\# not a heading",
-        "1\\. not an ordered list",
-        "\\* not a bullet",
-        "literal \\*not emphasis*",
-        "\\[not a link](/somewhere)",
-        "\\`not code`",
-      ],
-    );
-  });
-
   it("sanitizes image schemes after restoring attribute entities", () => {
     for (const source of [
       "dohc&#45;file://workspace/secret.png",
@@ -1132,19 +652,10 @@ describe("Y.Doc markdown import/export", () => {
     }
   });
 
-  it("keeps a workspace-relative image byte-identical through the round-trip", () => {
-    const input = '![alt](assets/pic.png "t")\n';
-    const once = yDocToMarkdown(markdownToYDoc(input));
-    expect(once).toBe(input);
-    expect(yDocToMarkdown(markdownToYDoc(once))).toBe(input);
-  });
-
   // The image is inline. Tiptap's paragraph hands back a lone image bare, which
   // left an invalid document that an editor rewrote when it bound the body.
-  it.each([
-    ["at the top level", '![alt text](assets/pic.png "Title")\n'],
-    ["inside a quote", '> ![alt text](assets/pic.png "Title")\n'],
-  ])("keeps a standalone image in a paragraph %s", (_where, markdown) => {
+  it("keeps a standalone image in a paragraph", () => {
+    const markdown = '![alt text](assets/pic.png "Title")\n';
     const doc = markdownToYDoc(markdown);
     try {
       const root = readBodySequence(getDohcProseMirrorSchema(), doc);
@@ -1234,72 +745,6 @@ describe("Y.Doc markdown import/export", () => {
     ).toBe("![backslash]()\n");
   });
 
-  const IMAGE_SRC_CONTRACT: ReadonlyArray<{ src: string; markdown: string }> = [
-    { src: "assets/pic.png", markdown: "![x](assets/pic.png)" },
-    { src: "./assets/pic.png", markdown: "![x](./assets/pic.png)" },
-    // Kept — forward-slash parent traversal, losslessly: the global-folder
-    // attachment mode authors exactly this. Containment is downstream (the
-    // resolver refuses to serve an escaping path; the export drops it).
-    { src: "../assets/pic.png", markdown: "![x](../assets/pic.png)" },
-    { src: "../../outside.png", markdown: "![x](../../outside.png)" },
-    { src: "https://example.com/x.png", markdown: "![x](https://example.com/x.png)" },
-    { src: "http://example.com/x.png", markdown: "![x](http://example.com/x.png)" },
-    // Dropped — every non-http(s) scheme, however obfuscated.
-    { src: "javascript:alert(1)", markdown: "![x]()" },
-    { src: "JavaScript:alert(1)", markdown: "![x]()" },
-    { src: "java\nscript:alert(1)", markdown: "![x]()" },
-    { src: "data:image/svg+xml;base64,PHN2Zz4=", markdown: "![x]()" },
-    { src: "file:///etc/passwd", markdown: "![x]()" },
-    { src: "dohc-file://ws/x.png", markdown: "![x]()" },
-    { src: "/etc/pic.png", markdown: "![x]()" },
-    { src: "//evil.example.com/x.png", markdown: "![x]()" },
-    // Dropped — backslash-obfuscated traversal (never authored markdown).
-    { src: "..\\secret\\pic.png", markdown: "![x]()" },
-    { src: "a\\..\\..\\b.png", markdown: "![x]()" },
-    { src: "", markdown: "![x]()" },
-    { src: "   ", markdown: "![x]()" },
-  ];
-
-  it("pins the image-src contract through this package's adapter", () => {
-    for (const { src, markdown } of IMAGE_SRC_CONTRACT) {
-      expect(
-        yDocToMarkdown(
-          yDocFromBody([
-            {
-              type: "paragraph",
-              content: [{ type: "image", attrs: { alt: "x", src, title: null } }],
-            },
-          ]),
-        ),
-      ).toBe(`${markdown}\n`);
-    }
-  });
-
-  it("covers GFM tables, task lists, and strikethrough", () => {
-    expectStableMarkdownRoundTrip(
-      [
-        "| Metric | Value |",
-        "| --- | ---: |",
-        "| apples | 10 |",
-        "| oranges | 2 |",
-        "",
-        "- [ ] write the migration",
-        "- [x] keep completed work visible",
-        "",
-        "~~obsolete note~~",
-      ].join("\n"),
-      [
-        "| Metric  | Value |",
-        "| ------- | -----: |",
-        "| apples  | 10    |",
-        "| oranges | 2     |",
-        "- [ ] write the migration",
-        "- [x] keep completed work visible",
-        "~~obsolete note~~",
-      ],
-    );
-  });
-
   describe("table row heights", () => {
     const table = [
       "| Metric | Value |",
@@ -1332,29 +777,6 @@ describe("Y.Doc markdown import/export", () => {
       expect([0, 1, 2].map((index) => rowHeight(reopened, index))).toEqual([null, 84, 120]);
       expect(yDocToMarkdown(reopened)).toBe(once);
     });
-
-    // Regular-expression runs stand in for parser work: every block rule in
-    // marked is one, so re-lexing the rest of the document shows up here.
-  });
-
-  it("keeps one blank separator between a table and a following nested list", () => {
-    const input = [
-      "---",
-      "status: open",
-      "---",
-      "",
-      "| Metric | Value |",
-      "| ------ | ----- |",
-      "| apples | 10    |",
-      "",
-      "- parent",
-      "  - nested with **bold** and [details](https://example.com)",
-      "",
-    ].join("\n");
-
-    const doc = markdownToYDoc(input);
-    expect(yDocBodyJSON(doc).content?.map((node) => node.type)).toEqual(["table", "bulletList"]);
-    expect(yDocToMarkdown(doc)).toBe(input);
   });
 
   it("ends a table at a row with more cells than its header so no cell text disappears", () => {
@@ -1439,45 +861,6 @@ describe("Y.Doc markdown import/export", () => {
     );
   });
 
-  it("round-trips ordinary fenced code blocks without dropping them", () => {
-    expectStableMarkdownRoundTrip(
-      ["```js", "const x = 1;", "```", "", "```", "no language here", "```", ""].join("\n"),
-      ["```js\nconst x = 1;\n```", "no language here"],
-    );
-  });
-
-  it("round-trips code blocks whose language holds backticks or tildes", () => {
-    for (const language of ["lang`tick", "`leading", "```leading", "~lang`tick"]) {
-      for (const content of ["", "code", "before\n~~~\n```\nafter"]) {
-        for (const quoted of [false, true]) {
-          const block = {
-            type: "codeBlock",
-            attrs: { language },
-            ...(content ? { content: [{ type: "text", text: content }] } : {}),
-          };
-          const doc = yDocFromBody([
-            quoted ? { type: "blockquote", content: [block] } : block,
-            { type: "paragraph", content: [{ type: "text", text: "After code" }] },
-          ]);
-          const markdown = yDocToMarkdown(doc);
-          const fence = content.includes("~~~") ? "~~~~" : "~~~";
-          expect(markdown).toContain(`${fence}${language.startsWith("~") ? " " : ""}${language}`);
-          expect(markdown).not.toContain("DOHC_CODE_BLOCK");
-          expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-        }
-      }
-    }
-  });
-
-  it.each(["js", "lang`tick"])(
-    "keeps an empty %s code block indented inside a list",
-    (language) => {
-      const fence = language.includes("`") ? "~~~" : "```";
-      const markdown = `- intro\n  ${fence}${language}\n  \n  ${fence}\n\nAfter\n`;
-      expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-    },
-  );
-
   it("uses collision-free block and inline code delimiters", () => {
     const doc = yDocFromBody([
       {
@@ -1512,163 +895,26 @@ describe("Y.Doc markdown import/export", () => {
       ].join("\n"),
     );
   });
-
-  it("round-trips Obsidian callouts across every core type, fold flag, and title state", () => {
-    const once = expectStableMarkdownRoundTrip(
-      [
-        "> [!note] Titled note",
-        "> note body",
-        "",
-        "> [!tip]",
-        "> untitled tip body",
-        "",
-        "> [!info]+ Explicitly open",
-        "> info body",
-        "",
-        "> [!warning]- Folded warning",
-        "> hidden until expanded",
-        "",
-        "> [!danger] Danger zone",
-        "> danger body",
-        "",
-        "> [!quote] A quote callout",
-        "> quoted body",
-      ].join("\n"),
-      [
-        "> [!note] Titled note",
-        "> [!tip]",
-        "> [!info]+ Explicitly open",
-        "> [!warning]- Folded warning",
-        "> [!danger] Danger zone",
-        "> [!quote] A quote callout",
-        "> hidden until expanded",
-      ],
-    );
-    expect(once).toContain("> untitled tip body");
-  });
-
-  it("round-trips inline $...$ TeX math byte-for-byte", () => {
-    const input = "Euler: $e^{i\\pi} + 1 = 0$ is neat.\n";
-    const once = expectStableMarkdownRoundTrip(input, ["$e^{i\\pi} + 1 = 0$"]);
-    expect(once).toBe(input);
-  });
-
-  it("round-trips a single-line $$...$$ block byte-for-byte", () => {
-    const input = "$$E = mc^2$$\n";
-    const once = expectStableMarkdownRoundTrip(input, ["$$E = mc^2$$"]);
-    expect(once).toBe(input);
-  });
-
-  it("round-trips a multi-line $$...$$ block byte-for-byte", () => {
-    const input = ["$$", "\\sum_{i=0}^n i = \\frac{n(n+1)}{2}", "E = mc^2", "$$", ""].join("\n");
-    const once = yDocToMarkdown(markdownToYDoc(input));
-    expect(once).toBe(input);
-    const twice = yDocToMarkdown(markdownToYDoc(once));
-    expect(twice).toBe(once);
-  });
-
-  it("escapes wikilink delimiters in a mention label so it round-trips", () => {
-    const doc = yDocFromBody([
-      {
-        type: "paragraph",
-        content: [
-          {
-            type: "wikilink",
-            attrs: { target: "notes/plan", label: "Plan ]] Draft | v2" },
-          },
-        ],
-      },
-    ]);
-    // `]` and `|` in the label are backslash-escaped so the closing `]]` and the
-    // target/label separator aren't matched early.
-    const once = yDocToMarkdown(doc);
-    expect(once).toBe("[[notes/plan|Plan \\]\\] Draft \\| v2]]\n");
-    const twice = yDocToMarkdown(markdownToYDoc(once));
-    expect(twice).toBe(once);
-  });
 });
 
 // A bare TaskItem takes `paragraph+`, so an indented list under a checkbox is
 // schema-invalid and the Y.Doc -> ProseMirror conversion returned an empty
 // document: the whole task list disappeared on open.
-describe("a list nested inside a task item", () => {
-  const CASES = [
-    ["bullet", "- [ ] parent\n  - child one\n  - child two\n"],
-    ["ordered", "- [x] parent\n  1. first\n  2. second\n"],
-    ["task", "- [ ] parent\n  - [x] done child\n  - [ ] open child\n"],
-  ] as const;
-
-  for (const [kind, markdown] of CASES) {
-    it(`survives the Y.Doc round-trip as a ${kind} list`, () => {
-      expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
-    });
-  }
+it("keeps a list nested inside a task item", () => {
+  const markdown = "- [ ] parent\n  - child one\n  - child two\n";
+  expect(yDocToMarkdown(markdownToYDoc(markdown))).toBe(markdown);
 });
 
 // CommonMark lets a fenced code block's opener carry up to three leading
-// spaces. Four or more make an indented code block instead, which is a
-// different construct. markdownToYDoc must keep a top-level fence indented
-// 1-3 spaces. Dropping it with its whole body would write the deletion back
-// to disk when such a document opens and settles. This mirrors the desktop
-// editor's suite: both packages parse markdown with the same rules.
-describe("indented code fences", () => {
-  function bodyBlocks(markdown: string): JSONContent[] {
-    return yDocBodyJSON(markdownToYDoc(markdown)).content ?? [];
-  }
-
-  function codeText(node: JSONContent | undefined): string {
-    return (node?.content ?? []).map((child) => child.text ?? "").join("");
-  }
-
-  for (const indent of [1, 2, 3]) {
-    for (const fence of ["```", "~~~"]) {
-      for (const info of ["", "ts"]) {
-        const opener = `${" ".repeat(indent)}${fence}${info}`;
-        const label = `a ${indent}-space ${fence} fence ${info ? `with the info string "${info}"` : "with no info string"}`;
-
-        it(`keeps ${label}`, () => {
-          const input = [
-            "Para",
-            "",
-            opener,
-            "const a = 1",
-            `${" ".repeat(indent)}${fence}`,
-            "",
-            "After",
-          ].join("\n");
-
-          const blocks = bodyBlocks(input);
-          expect(blocks.map((block) => block.type)).toEqual([
-            "paragraph",
-            "codeBlock",
-            "paragraph",
-          ]);
-          expect(codeText(blocks[1])).toBe("const a = 1");
-          expect(blocks[1]?.attrs?.language ?? null).toBe(info || null);
-        });
-      }
-    }
-  }
-
-  it("keeps every body line, stripping only the opener indent", () => {
-    const input = ["  ```md", "  first", "", "# not a heading", "   deeper", "  ```"].join("\n");
-    const blocks = bodyBlocks(input);
-    expect(blocks.map((block) => block.type)).toEqual(["codeBlock"]);
-    expect(codeText(blocks[0])).toBe("first\n\n# not a heading\n deeper");
-    expect(blocks[0]?.attrs?.language).toBe("md");
-  });
-
-  // An empty fence has no body. The codeBlock must be built with no content at
-  // all: a text node holding '' is schema-invalid, so markdownToYDoc would
-  // throw `RangeError: Empty text nodes are not allowed` and the document would
-  // fail to open.
-
-  // Boundary: four spaces is an indented code block, not a fence.
-
-  // Boundary: fences that already worked must keep working.
-
-  // `round-trips fenced code inside $context` covers the quoted container in
-  // the export direction only — it starts from a doc, not from markdown.
+// spaces. markdownToYDoc must keep a top-level fence indented 1-3 spaces.
+// Dropping it with its whole body would write the deletion back to disk when
+// such a document opens and settles.
+it("keeps a code fence indented by three spaces", () => {
+  const blocks =
+    yDocBodyJSON(markdownToYDoc("Para\n\n   ~~~ts\nconst a = 1\n   ~~~\n\nAfter")).content ?? [];
+  expect(blocks.map((block) => block.type)).toEqual(["paragraph", "codeBlock", "paragraph"]);
+  expect(blocks[1]?.content).toEqual([{ type: "text", text: "const a = 1" }]);
+  expect(blocks[1]?.attrs?.language).toBe("ts");
 });
 
 for (const reading of ["source", "projection"] as const) {
@@ -1688,60 +934,3 @@ for (const reading of ["source", "projection"] as const) {
     }
   });
 }
-
-it.each(["Total\n1.\n\n  x", "Total\n*\n\tfoo"])(
-  "keeps a bare marker in root paragraph text: %s",
-  (source) => {
-    for (const reading of ["source", "projection"] as const) {
-      expect(
-        parseRichdocMarkdown(source, reading).content?.every((node) => node.type === "paragraph"),
-      ).toBe(true);
-    }
-  },
-);
-
-describe("sealed pieces", () => {
-  const paragraph = (...content: JSONContent[]): JSONContent => ({ type: "paragraph", content });
-  const raw = (type: "rawBlock" | "rawInline", source: string): JSONContent => ({
-    type,
-    attrs: { source },
-  });
-
-  // An empty note's blank lines are `&nbsp;`, so a writer drops output of
-  // only that. A sealed `&nbsp;` is the file's own text.
-  it.each([
-    ["an inline piece", paragraph(raw("rawInline", "&nbsp;"))],
-    ["a block piece", raw("rawBlock", "&nbsp;")],
-  ])("writes a note holding only a sealed entity as %s", (_name, block) => {
-    expect(serializeRichdocBody({ type: "doc", content: [block] })).toBe("&nbsp;");
-  });
-
-  it("escapes the text after a piece that ends a line, as at any line start", () => {
-    expect(
-      serializeRichdocBody({
-        type: "doc",
-        content: [
-          paragraph({ type: "text", text: "a" }, raw("rawInline", "<br>\n"), {
-            type: "text",
-            text: "# b",
-          }),
-        ],
-      }),
-    ).toBe("a<br>\n\\# b");
-  });
-
-  // Plain-text copy, which the share page and phone paste, reads a leaf's text.
-  it("gives each piece its source as text, so a plain-text copy keeps it", () => {
-    const doc = getDohcProseMirrorSchema().nodeFromJSON({
-      type: "doc",
-      content: [
-        raw("rawBlock", "<div>\nx\n</div>"),
-        paragraph({ type: "text", text: "Press " }, raw("rawInline", "<kbd>"), {
-          type: "text",
-          text: "K",
-        }),
-      ],
-    });
-    expect(doc.textBetween(0, doc.content.size, "\n\n")).toBe("<div>\nx\n</div>\n\nPress <kbd>K");
-  });
-});

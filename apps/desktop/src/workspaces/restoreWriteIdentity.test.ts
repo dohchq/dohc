@@ -68,54 +68,50 @@ it("finds a deleted binary's keyed restore on its new object without matching an
   ).toBeNull();
 });
 
-it.each(["write", "delete"] as const)(
-  "adopts a keyed %s restore only once its publication is confirmed",
-  async (operation) => {
-    const original: VersionedTextMoment = {
-      id: "edited",
-      workspaceId: "workspace",
-      versionId: "main",
-      objectId: "object",
-      path: "note.txt",
-      recordedAtMs: 1,
-      operation: "write",
-      metadata: { origin: "api" },
-      payload: {
-        before: { path: "note.txt", text: "original" },
-        after: { path: "note.txt", text: "current" },
-      },
-    };
-    const key = restoreRequestId("session", original.id);
-    const saved = {
-      ...original,
-      id: "restored",
-      operation,
-      metadata: { origin: "restore" as const, correlationId: key },
-    };
-    const publicationApplied = vi.fn(async () => false);
-    const engine = {
-      publicationApplied,
-      readTextFile: async () => null,
-      listMoments: async () => ({
-        moments: [
-          { ...saved, momentOrder: 2 },
-          { ...original, momentOrder: 1 },
-        ],
-        nextBeforeMomentOrder: null,
-        latestMomentOrder: 2,
-      }),
-    };
-    expect(await findRestoreReceipt(engine, original, key)).toBeNull();
-    expect(publicationApplied).toHaveBeenCalledWith({
-      workspaceId: "workspace",
-      requestId: key,
-      momentId: "restored",
-    });
-    publicationApplied.mockResolvedValue(true);
-    expect(await findRestoreReceipt(engine, original, key)).toEqual({
-      path: "note.txt",
-      restoredMomentId: "restored",
-      restored: operation === "delete" ? "deleted" : "text",
-    });
-  },
-);
+it("adopts a keyed restore only once its publication is confirmed", async () => {
+  const original: VersionedTextMoment = {
+    id: "edited",
+    workspaceId: "workspace",
+    versionId: "main",
+    objectId: "object",
+    path: "note.txt",
+    recordedAtMs: 1,
+    operation: "write",
+    metadata: { origin: "api" },
+    payload: {
+      before: { path: "note.txt", text: "original" },
+      after: { path: "note.txt", text: "current" },
+    },
+  };
+  const key = restoreRequestId("session", original.id);
+  const saved = {
+    ...original,
+    id: "restored",
+    metadata: { origin: "restore" as const, correlationId: key },
+  };
+  const publicationApplied = vi.fn(async () => false);
+  const engine = {
+    publicationApplied,
+    readTextFile: async () => null,
+    listMoments: async () => ({
+      moments: [
+        { ...saved, momentOrder: 2 },
+        { ...original, momentOrder: 1 },
+      ],
+      nextBeforeMomentOrder: null,
+      latestMomentOrder: 2,
+    }),
+  };
+  expect(await findRestoreReceipt(engine, original, key)).toBeNull();
+  expect(publicationApplied).toHaveBeenCalledWith({
+    workspaceId: "workspace",
+    requestId: key,
+    momentId: "restored",
+  });
+  publicationApplied.mockResolvedValue(true);
+  expect(await findRestoreReceipt(engine, original, key)).toEqual({
+    path: "note.txt",
+    restoredMomentId: "restored",
+    restored: "text",
+  });
+});

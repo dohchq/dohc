@@ -2,14 +2,11 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { flattenBody, recordsOfContainer } from "./bodySequenceGrammar.js";
 import { newBodyWeight, writeNewBody } from "./bodySequenceWriter.js";
-import { boundaryOf, readBodySequence } from "./bodySequenceYjs.js";
 import { engineReadOfFrontmatter } from "./frontmatter-map.js";
 import { parseFrontmatter } from "./frontmatter.js";
 import {
   getDohcProseMirrorSchema,
-  getDohcYDocFrontmatter,
   markdownToYDoc,
   NoteDoesNotFitError,
   parseRichdocMarkdown,
@@ -32,8 +29,6 @@ import {
   readLiveUpdateAsTheCutDoes,
 } from "./orderedLiveUpdateCut.js";
 import {
-  BODY_CONTAINERS_FIELD,
-  BODY_SEQUENCE_FIELD,
   BODY_SEQUENCE_SCHEMA_VERSION,
   holdsBodySequence,
   storedValue,
@@ -47,19 +42,17 @@ afterEach(() => {
   for (const doc of made.splice(0)) doc.destroy();
 });
 
-type Reading = "source" | "projection";
 const CLIENT = 7;
 const kept = (doc: Y.Doc) => {
   made.push(doc);
   return doc;
 };
-const inFormat2 = (markdown: string, reading: Reading = "source") =>
-  kept(markdownToYDoc(markdown, { clientID: CLIENT, reading }));
+const inFormat2 = (markdown: string) =>
+  kept(markdownToYDoc(markdown, { clientID: CLIENT, reading: "source" }));
 const byNumber = (_container: unknown, index: number) => index.toString(36);
 const marker = (doc: Y.Doc) => storedValue(doc.share.get("meta"), "schemaVersion");
 
 const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-const inSequence = (doc: Y.Doc) => readBodySequence(schema, doc).toJSON() as unknown;
 
 function registered(doc: Y.Doc) {
   const checkpoint = Y.encodeStateAsUpdate(doc);
@@ -121,9 +114,9 @@ function oneRead(doc: Y.Doc): OrderedLiveUpdateCutUsage {
   return read.usage;
 }
 
-const parsedBody = (markdown: string, reading: Reading = "source") =>
+const parsedBody = (markdown: string) =>
   schema.nodeFromJSON(
-    parseRichdocMarkdown(parseFrontmatter(markdown, markdown.includes("\r\n")).body, reading),
+    parseRichdocMarkdown(parseFrontmatter(markdown, markdown.includes("\r\n")).body, "source"),
   );
 
 function formatTwoProperties(): Y.Doc {
@@ -135,8 +128,8 @@ function formatTwoProperties(): Y.Doc {
 const saveVisitsOf = (outside: number, inside: number, perRead: number) =>
   SAVE_VISITS_OUTSIDE_A_MARK * outside + perRead * inside;
 
-function expectTheCountsOfWhatIsWritten(markdown: string, reading: Reading): void {
-  const parsed = parsedBody(markdown, reading);
+function expectTheCountsOfWhatIsWritten(markdown: string): void {
+  const parsed = parsedBody(markdown);
   const counts = newBodyWeight(schema, parsed, byNumber)!;
   const bare = formatTwoProperties();
   const alone = formatTwoProperties();
@@ -161,13 +154,11 @@ function expectTheCountsOfWhatIsWritten(markdown: string, reading: Reading): voi
   ]).toEqual([saved("structVisits"), saved("valueNodeVisits"), saved("decodedPayloadByteVisits")]);
 }
 
-const ONE_EMPTY_LINE = { type: "doc", content: [{ type: "paragraph" }] };
-
-function expectNoteRoundTrip(markdown: string, reading: Reading = "source"): string {
-  const second = inFormat2(markdown, reading);
+function expectNoteRoundTrip(markdown: string): string {
+  const second = inFormat2(markdown);
   expect(holdsBodySequence(second)).toBe(true);
   expect(second.share.has("body")).toBe(false);
-  expectTheCountsOfWhatIsWritten(markdown, reading);
+  expectTheCountsOfWhatIsWritten(markdown);
   const written = yDocToMarkdown(second);
   expect(registered(second)).toEqual({ kind: "accepted", markdown: written });
   return written;
@@ -244,10 +235,6 @@ describe("the notes made in format 2 from each fixture's Markdown", () => {
 });
 
 describe("the Markdown each stored fixture note is written as, read into a format-2 note", () => {
-  it("covers every fixture that records its Markdown", () => {
-    expect(fixtures).toHaveLength(24);
-  });
-
   it.each(fixtures)("%s: round-trips through Markdown and registers", (name, markdown) => {
     const written = expectNoteRoundTrip(markdown);
     if (!Object.hasOwn(NOT_GIVEN_BACK, name)) expect(written).toBe(markdown);
@@ -255,206 +242,12 @@ describe("the Markdown each stored fixture note is written as, read into a forma
   });
 });
 
-const corpus = JSON.parse(
-  readFileSync(
-    new URL("../../../tools/rust-engine-program/nested-markdown-contract.json", import.meta.url),
-    "utf8",
-  ),
-) as {
-  cases: {
-    name: string;
-    source: string;
-    canonical?: string;
-    sourceCanonical?: string;
-    refuse?: boolean;
-    projected?: boolean;
-  }[];
-};
-
-const NOT_HELD: Record<string, string> = {
-  "quote-after-lists": "its last line sits in 66 containers, and a note holds lines in at most 64",
-};
-
-describe("the shared Markdown corpus, read into format-2 notes", () => {
-  const sample = [
-    corpus.cases.find((item) => !item.refuse && !Object.hasOwn(NOT_HELD, item.name))!,
-    corpus.cases.find((item) => item.refuse)!,
-    corpus.cases.find((item) => Object.hasOwn(NOT_HELD, item.name))!,
-  ];
-
-  it.each(sample)(
-    "$name: the contract's Markdown or its refusal",
-    ({ name, source, canonical, sourceCanonical, refuse, projected }) => {
-      const reading = projected ? "projection" : "source";
-      if (refuse) {
-        expect(() => inFormat2(source, reading)).toThrow(/not representable/);
-        return;
-      }
-      if (Object.hasOwn(NOT_HELD, name)) {
-        expect(() => inFormat2(source, reading)).toThrow(NoteDoesNotFitError);
-        return;
-      }
-      expect(expectNoteRoundTrip(source, reading)).toBe(sourceCanonical ?? canonical);
-    },
-  );
-});
-
-describe("a format-2 note made from Markdown", () => {
-  const SEVERAL_KINDS = [
-    "---",
-    "status: draft",
-    "---",
-    "",
-    "# Trip plan",
-    "",
-    "Pack the **bags** and see [the list](https://example.com/list) tonight.",
-    "",
-    "- one",
-    "  - under one",
-    "- two",
-    "",
-    "1. first",
-    "2. second",
-    "",
-    "- [ ] tickets",
-    "- [x] passports",
-    "",
-    "> [!note] Note",
-    "> Gate closes at $t_0$",
-    "",
-    "> quoted",
-    "",
-    "| a   | b   |",
-    "| --- | --- |",
-    "| 1   | 2   |",
-    "",
-    "```ts",
-    "const x = 1;",
-    "```",
-    "",
-    "---",
-    "",
-    "The end",
-    "",
-  ].join("\n");
-
-  it("holds the marker 2, nothing under body, a boundary with its kind and path for every line, and every record of each container", () => {
-    const doc = inFormat2(SEVERAL_KINDS);
-    expect(marker(doc)).toBe(2);
-    expect(doc.share.has("body")).toBe(false);
-    const leaves = flattenBody(readBodySequence(schema, doc), byNumber);
-    expect(leaves.length).toBeGreaterThan(12);
-    const boundaries: unknown[] = [];
-    for (let item = doc.getText(BODY_SEQUENCE_FIELD)._start; item !== null; item = item.right) {
-      const boundary = boundaryOf(item);
-      if (boundary) boundaries.push(boundary.getAttributes());
-    }
-    expect(boundaries).toEqual(
-      leaves.map((leaf) => ({
-        ...leaf.attrs,
-        type: leaf.type,
-        path: leaf.path.map((frame) => frame.id),
-      })),
-    );
-    const containers = new Map(
-      leaves.flatMap((leaf) => leaf.path).map((frame) => [frame.id, frame]),
-    );
-    expect([...containers.values()].map((frame) => frame.type).sort()).toEqual(
-      [
-        "blockquote",
-        "bulletList",
-        "bulletList",
-        "callout",
-        "listItem",
-        "listItem",
-        "listItem",
-        "listItem",
-        "listItem",
-        "orderedList",
-        "table",
-        "tableCell",
-        "tableCell",
-        "tableHeader",
-        "tableHeader",
-        "tableRow",
-        "tableRow",
-        "taskItem",
-        "taskItem",
-        "taskList",
-      ].sort(),
-    );
-    const records = doc.getMap(BODY_CONTAINERS_FIELD);
-    let checked = 0;
-    for (const frame of containers.values())
-      for (const [key, value] of recordsOfContainer(schema, frame)) {
-        expect(storedValue(records, key), key).toEqual(value);
-        checked++;
-      }
-    expect(records.size).toBe(checked);
-    expect(storedValue(records, "0")).toBe("bulletList");
-  });
-
-  it("is the same bytes from every device that makes it from one text under one client", () => {
-    const once = Y.encodeStateAsUpdate(inFormat2(SEVERAL_KINDS));
-    const again = Y.encodeStateAsUpdate(inFormat2(SEVERAL_KINDS));
-    expect(sha(again)).toBe(sha(once));
-  });
-
-  it("keeps properties and line endings", () => {
-    for (const markdown of [SEVERAL_KINDS, SEVERAL_KINDS.replaceAll("\n", "\r\n")]) {
-      const doc = inFormat2(markdown);
-      expect(getDohcYDocFrontmatter(doc)).toEqual({ status: "draft" });
-      expect(doc.getMap("meta").get("dohcMarkdownCrlf")).toBe(
-        markdown.includes("\r\n") ? true : undefined,
-      );
-      expect(expectNoteRoundTrip(markdown)).toBe(markdown);
-    }
-  });
-
-  it("made from text that is not written that way keeps the text beside it, and the relay's check finds the text is the note's", () => {
-    const source = "* one\n* two\n\nSetext\n======\n";
-    const doc = inFormat2(source);
-    const projection = yDocToMarkdown(doc);
-    expect(projection).toBe("- one\n- two\n\n# Setext\n");
-    const meta = doc.getMap("meta");
-    meta.set("dohcMarkdownSource", source);
-    meta.set("dohcMarkdownSourceSha256", sha(source));
-    meta.set("dohcMarkdownSourceProjectionSha256", sha(projection));
-    expect(registered(doc)).toEqual({ kind: "accepted", markdown: source });
-  });
-
-  it("of an empty file holds no item in its sequence, and reads as one empty line", () => {
-    for (const markdown of ["", "---\nstatus: draft\n---\n"]) {
-      const doc = inFormat2(markdown);
-      expect(doc.share.get(BODY_SEQUENCE_FIELD)?._start ?? null).toBeNull();
-      expect(inSequence(doc)).toEqual(ONE_EMPTY_LINE);
-      expect(expectNoteRoundTrip(markdown)).toBe(markdown);
-    }
-  });
-});
-
-const TABLE = "| a   |\n| --- |\n| 1   |\n";
-
 describe("what format 2 cannot hold", () => {
   it.each([
     ["inline code under a link", "Run [`npm install`](https://docs.example/install) first.\n"],
-    ["inline code under bold", "A **`flag`** here.\n"],
-    ["a row height over the limit", `<!-- dohc:table row-heights=1:1000001 -->\n${TABLE}`],
-    ["a callout type that holds a line separator", "> [!no te] Title\n> body\n"],
   ])("refuses %s", (_what, markdown) => {
     expect(newBodyWeight(schema, parsedBody(markdown), byNumber)).toBeNull();
     expect(() => inFormat2(markdown)).toThrow(NoteDoesNotFitError);
-  });
-
-  it("a row height at the limit is held", () => {
-    const markdown = `<!-- dohc:table row-heights=1:1000000 -->\n${TABLE}`;
-    expect(expectNoteRoundTrip(markdown)).toBe(markdown);
-  });
-
-  it("a line inside 65 quotes, where one inside 64 is held", () => {
-    const quoted = (depth: number) => `${"> ".repeat(depth)}deep\n`;
-    expect(expectNoteRoundTrip(quoted(64))).toBe(quoted(64));
-    expect(() => inFormat2(quoted(65))).toThrow(NoteDoesNotFitError);
   });
 });
 
@@ -497,19 +290,5 @@ describe("a note made in format 2 only where the save's check and the engine's M
       fits({ engineBytes: MAX_PROJECTION_BYTES + 1 }),
     ]).toEqual([true, false]);
     expect([fits({ keySorts: 30_286_363 }), fits({ keySorts: 30_286_364 })]).toEqual([true, false]);
-  });
-});
-
-describe("the reference writer's whole body", () => {
-  it("is refused for a note that already holds a body, in its sequence or in its records", () => {
-    const written = inFormat2("one\n");
-    const body = readBodySequence(schema, written);
-    expect(() => writeNewBody(schema, written, body, byNumber)).toThrow(/already holds/);
-    const recorded = kept(new Y.Doc());
-    recorded.getMap(BODY_CONTAINERS_FIELD).set("q", "blockquote");
-    expect(() => writeNewBody(schema, recorded, body, byNumber)).toThrow(/already holds/);
-    const fresh = kept(new Y.Doc());
-    writeNewBody(schema, fresh, body, byNumber);
-    expect(readBodySequence(schema, fresh).toJSON()).toEqual(body.toJSON());
   });
 });

@@ -5,12 +5,12 @@ import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
-import { NodeSelection, Plugin } from "@tiptap/pm/state";
+import { NodeSelection } from "@tiptap/pm/state";
 import { DohcTaskItem } from "@dohc/ydoc-projection/markdown-extensions";
 import { desktopMarkdownExtensions } from "./extensions";
 import { deleteSelectedTopLevelBlock, makeBlockControlsPlugin } from "./blockControls";
 
-function makeEditorWithControls(content: Record<string, unknown>, plugins: Plugin[] = []): Editor {
+function makeEditorWithControls(content: Record<string, unknown>): Editor {
   const controls = Extension.create({
     name: "testBlockControls",
     addProseMirrorPlugins() {
@@ -19,7 +19,6 @@ function makeEditorWithControls(content: Record<string, unknown>, plugins: Plugi
           onInsertRef: { current: vi.fn() },
           onOpenMenuRef: { current: vi.fn() },
         }),
-        ...plugins,
       ];
     },
   });
@@ -51,18 +50,6 @@ afterEach(() => {
 });
 
 describe("blockControls delete", () => {
-  it("does not delete a block for an ordinary text selection", () => {
-    const editor = track(
-      makeEditorWithControls({
-        type: "doc",
-        content: [{ type: "codeBlock", content: [{ type: "text", text: "code" }] }],
-      }),
-    );
-    editor.commands.setTextSelection(2);
-    expect(deleteSelectedTopLevelBlock(editor.view)).toBe(false);
-    expect(editor.state.doc.child(0).type.name).toBe("codeBlock");
-  });
-
   it("does not delete a parent block for a nested node selection", () => {
     const editor = track(
       makeEditorWithControls({

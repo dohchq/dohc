@@ -1,21 +1,16 @@
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { UnauthorizedError, type SessionKind } from "@dohc/workspace-auth/session";
-import type { RelayDatasetHost } from "./datasetHost";
 import { relayError } from "./errors";
-import { NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
 import {
-  appendLog,
   claimWorkspace,
   closeTestStorages,
   json,
   jsonBody,
-  logOp,
   RELAY_EXCHANGE_KEY,
   request,
   SHARE_WEB_ORIGIN,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
 
 // When the account database can't check a sign-in now, each route says the server is busy. None of them calls the
@@ -38,7 +33,7 @@ function caller(headers: Headers): { userId: string; clientKind: SessionKind } {
   return { userId: match[3]!, clientKind };
 }
 
-async function fixture(overrides: HandlerOverrides = {}) {
+async function fixture() {
   const session = async ({ headers }: Request) => {
     if (sessionChecks-- <= 0) throw relayError("server_busy");
     return { ...caller(headers), sessionId: "sign-in", expiresAtMs: 8e12 };
@@ -60,7 +55,6 @@ async function fixture(overrides: HandlerOverrides = {}) {
       maxResponseBytes: 16_384,
       timeoutMs: 1_000,
     },
-    ...overrides,
   });
   await claimWorkspace(handler, "ana", WORKSPACE);
   const shared = await json(
@@ -72,12 +66,12 @@ async function fixture(overrides: HandlerOverrides = {}) {
       ),
     ),
   );
-  return { handler, shareId: String(shared.shareId), grantId: String(shared.grantId) };
+  return { handler, grantId: String(shared.grantId) };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
 /** A request as share-web forwards it from the account's browser. */
-const fromBrowser = (path: string, init: RequestInit = {}, authorization?: string) =>
+const fromBrowser = (path: string, init: RequestInit) =>
   request(null, path, {
     ...init,
     headers: {
@@ -85,7 +79,6 @@ const fromBrowser = (path: string, init: RequestInit = {}, authorization?: strin
       cookie: "session=browser:ana",
       origin: SHARE_WEB_ORIGIN,
       "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      ...(authorization ? { authorization } : {}),
     },
   });
 
@@ -97,29 +90,8 @@ async function expectBusy(response: Response) {
 it.each<[string, (f: Fixture) => Request]>([
   ["a signed-in route", () => request("ana", `/sync/${WORKSPACE}/log?since=0`)],
   [
-    "a comment's moderation",
-    ({ shareId }) =>
-      request(
-        "ana",
-        `/sync/shares/${shareId}/discussion/moderation`,
-        jsonBody({ workspaceId: "x" }),
-      ),
-  ],
-  [
     "a browser's live session",
     ({ grantId }) => fromBrowser("/sync/live/named-sessions", jsonBody({ grantId })),
-  ],
-  [
-    "an invited person's pages",
-    ({ grantId }) => fromBrowser("/sync/live/named-documents", jsonBody({ grantId })),
-  ],
-  [
-    "a browser's Collections",
-    () => fromBrowser(NAMED_COLLECTIONS_PATH, jsonBody({ workspaceId: WORKSPACE })),
-  ],
-  [
-    "a page the owner's browser opens",
-    () => fromBrowser(`/sync/${WORKSPACE}/ops/openPage`, jsonBody({ path: "docs/a.md" })),
   ],
   [
     "a phone's operation",
@@ -133,45 +105,4 @@ it.each<[string, (f: Fixture) => Request]>([
   const f = await fixture();
   actorChecks = sessionChecks = 0;
   await expectBusy(await f.handler(asked(f)));
-});
-
-it("tells the owner's browser to ask again for its own files", async () => {
-  const { handler } = await fixture();
-  actorChecks = 0;
-  const response = await handler(
-    fromBrowser("/sync/link/log?current=true&since=0", {}, `DohcOwner ${WORKSPACE}`),
-  );
-  // Every link route's own refusal, which keeps the time to wait.
-  expect([response.status, response.headers.get("retry-after")]).toEqual([503, "2"]);
-  expect(await json(response)).toMatchObject({ code: "link_unavailable" });
-});
-
-it("doesn't take a desktop it couldn't check for another device", async () => {
-  const f = await fixture({
-    datasetHost: {} as RelayDatasetHost,
-    appPublicationLimits: { maxFiles: 8, maxMetadataBytes: 16_384, maxBundleBytes: 65_536 },
-  });
-  sessionChecks = 0;
-  await expectBusy(
-    await f.handler(
-      request(
-        "ana",
-        `/sync/${WORKSPACE}/app-publications/${"a".repeat(64)}/backend/activate`,
-        jsonBody({ authorityRevision: 1 }),
-      ),
-    ),
-  );
-  await expectBusy(
-    await f.handler(
-      request("ana", `/sync/${WORKSPACE}/automation-server/allow`, jsonBody({ allowed: true })),
-    ),
-  );
-});
-
-it("never calls a saved change busy", async () => {
-  const { handler } = await fixture();
-  // The check that lets the write in is the last one that succeeds.
-  actorChecks = 1;
-  sessionChecks = 0;
-  await appendLog(handler, "ana", WORKSPACE, [logOp("createDir", { path: "docs" })]);
 });

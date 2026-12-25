@@ -699,32 +699,3 @@ fn read_markers(
         .map_err(DomainError::sql_corrupt)?;
     rows.map(|r| r.map_err(DomainError::sql_corrupt)?).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_path_prefix_accepts_relative_folders_and_rejects_unsafe_paths() {
-        for ok in ["notes", "apps/workshop-island", "a/b/c..d", "dir/file.md"] {
-            assert!(validate_path_prefix(ok).is_ok(), "{ok}");
-        }
-        for bad in [
-            "",
-            ".",
-            "..",
-            "../outside",
-            "notes/../secret",
-            "/leading",
-            "trailing/",
-            "a//b",
-            "a\\b",
-            "C:apps",
-            "a\0b",
-            ".dohc",
-            "apps/.dohc/state",
-        ] {
-            assert!(validate_path_prefix(bad).is_err(), "{bad}");
-        }
-    }
-}

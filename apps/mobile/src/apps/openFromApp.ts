@@ -2,7 +2,8 @@ import { useNavigation, useRouter } from "expo-router";
 import { useCallback, useRef } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { currentApp } from "../home/homeModel";
-import { collectionRequest, sessionEnded, type LoadRequest } from "./appNavigation";
+import type { OnShown } from "./Arrival";
+import { bootstrapSays, collectionRequest, type LoadRequest } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 
 // A session that ended sooner than this after it opened isn't opened again, so a launch that fails at once can't loop.
@@ -15,8 +16,9 @@ const REOPEN_AFTER_MS = 60_000;
  *   while the app is on top.
  * - its session ended with the app still there: the app opens again while it's still the running app and approved, as
  *   a tap on Open would. Each launch keeps its own time and the server's checks.
+ * - its app is on screen, which `onShown` hears.
  */
-export function useAppRequests(app: RunningApp, leaving: AbortSignal) {
+export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: OnShown) {
   const router = useRouter();
   const navigation = useNavigation();
   const { apps, collections, runner } = useAccountStores();
@@ -24,9 +26,11 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal) {
   return useCallback(
     async (request: LoadRequest) => {
       const current = () => runner.state()?.key === app.key;
+      if (bootstrapSays("/shown", request, app.action))
+        return current() ? onShown(navigation.isFocused()) : undefined;
       const here = () => current() && navigation.isFocused();
       const asked = collectionRequest(request, app.action);
-      const ended = !asked && sessionEnded(request, app.action);
+      const ended = !asked && bootstrapSays("/ended", request, app.action);
       if (busy.current || !apps || !(asked ? here() : ended && current())) return;
       busy.current = true;
       try {
@@ -73,6 +77,6 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal) {
         busy.current = false;
       }
     },
-    [app, apps, collections, runner, router, navigation, leaving],
+    [app, apps, collections, runner, router, navigation, leaving, onShown],
   );
 }

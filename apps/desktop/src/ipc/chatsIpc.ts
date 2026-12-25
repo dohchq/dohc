@@ -1,4 +1,5 @@
 import type { AgentModel } from "../agents/agentToolCatalog";
+import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { othersAuthorName } from "../workspaces/shareAuthorName";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -21,9 +22,11 @@ import {
   SendChatMessageResult,
   ResolveChatDecisionResult,
   ListChatThreadDecisionsResult,
+  ListOpenQuestionsResult,
   ListChatThreadAttachmentsResult,
   ListChatChannelsResult,
   ListChatUnreadResult,
+  type ChatUnreadRow,
   ListChatFollowsResult,
   SetChatFollowResult,
   ListPersonalChatFeedResult,
@@ -239,6 +242,7 @@ export function registerChatsIpcHandlers<
   roomPostDelivery?(workspaceId: string, messageId: string): RoomPostDelivery | undefined;
   // How many times where those posts stand has changed, which no thread revision counts.
   roomDeliveryChanges?(workspaceId: string): number;
+  ownerOnlyThreads?(workspaceId: string, objectId: string): Promise<ReadonlySet<string> | null>;
   currentCredentials(): CloudCredentials | null;
   currentCredentialGeneration(): number;
   chatRelayIdentityFor(
@@ -288,7 +292,12 @@ export function registerChatsIpcHandlers<
     model: AgentModel,
     agentId: string,
   ): Promise<void>;
-  liveThreadIdForWorkspace(workspaceId: string): string | null;
+  liveRunForWorkspace(workspaceId: string): { runId: string; threadId: string } | null;
+  recentAgentWork(workspaceId: string): readonly RecentThreadWork[];
+  // The chat threads whose forwarded message an agent's own thread is working on.
+  forwardedThreadIds(workspaceId: string): readonly string[];
+  // The chat threads whose forwarded message is in an agent's own thread that waits on its person.
+  waitingThreadIds(workspaceId: string): readonly string[];
 }) {
   const {
     registerHandler,
@@ -313,7 +322,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     rememberRunModel,
-    liveThreadIdForWorkspace,
+    liveRunForWorkspace,
     subscribeChatWrites,
   } = dependencies;
   const { requireChatScope, chatFileObjectId, resolveChatFileReferences } = dependencies.chatScope;
@@ -489,6 +498,13 @@ export function registerChatsIpcHandlers<
         ),
       };
     });
+
+  const listOwnerOnlyComments: ChatHandler<"listOwnerOnlyComments"> = async (input) => {
+    const scope = await requireChatScope(input.workspaceId);
+    const objectId = await chatFileObjectId(scope, input.path);
+    const only = objectId && (await dependencies.ownerOnlyThreads?.(input.workspaceId, objectId));
+    return { threadIds: only ? [...only] : null };
+  };
 
   const chatFileMentionsPage: ChatHandler<"chatFileMentionsPage"> = async (
     { workspaceId, ...input },
@@ -781,6 +797,19 @@ export function registerChatsIpcHandlers<
     return ListChatThreadDecisionsResult.parse({ decisions: decisions.map(chatDecisionForIpc) });
   };
 
+  const listOpenQuestions: ChatHandler<"listOpenQuestions"> = async (input) => {
+    const { kind, workspace, store } = await requireChatScope(input.workspaceId);
+    // Another person's relay vouches for the authors in what they shared, and
+    // an empty list would claim nothing waits there.
+    if (kind === "share") throw new Error("Open questions are listed only in your own workspaces.");
+    return ListOpenQuestionsResult.parse(
+      await store.listOpenQuestions({
+        workspaceId: workspace.workspaceId,
+        ownerUserId: (workspace.remote ?? workspace.pausedRemote)?.ownerUserId ?? null,
+      }),
+    );
+  };
+
   const listChatThreadAttachments: ChatHandler<"listChatThreadAttachments"> = async (input) => {
     const { workspace, store } = await requireChatScope(input.workspaceId);
     const attachments = await store.listThreadAttachments(workspace.workspaceId, input.threadId);
@@ -1066,16 +1095,41 @@ export function registerChatsIpcHandlers<
   // Local rows only, without the shared-channel pass or General's creation:
   // the tab strip asks after every workspace change.
   const listChatUnread: ChatHandler<"listChatUnread"> = async (input, { operation }) => {
-    const { workspace, store } = await requireChatScope(operation.workspace.workspaceId);
+    const { workspace, store, kind } = await requireChatScope(operation.workspace.workspaceId);
     operation.assertCurrent();
     const { workspaceId } = workspace;
     const channels = await store.listChannels({ workspaceId });
     operation.assertCurrent();
-    const threadId = liveThreadIdForWorkspace(workspaceId);
+    const live = liveRunForWorkspace(workspaceId);
     let activeChannelId: string | null = null;
-    if (threadId !== null) {
-      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
+    if (live) {
+      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId: live.threadId });
       operation.assertCurrent();
+    }
+    const agentWork = new Map<string, NonNullable<ChatUnreadRow["agentWork"]>>();
+    if (kind === "workspace") {
+      const forwarded = new Set(dependencies.forwardedThreadIds(workspaceId));
+      const waiting = new Set(dependencies.waitingThreadIds(workspaceId));
+      const recent = new Map(
+        dependencies.recentAgentWork(workspaceId).map((work) => [work.threadId, work]),
+      );
+      if (live && activeChannelId !== null)
+        agentWork.set(activeChannelId, { runId: live.runId, forwarded: false });
+      for (const id of new Set([...forwarded, ...waiting, ...recent.keys()])) {
+        const channelId = await store.findThreadChannelId({ workspaceId, threadId: id });
+        operation.assertCurrent();
+        if (channelId === null) continue;
+        const { lastRun, lastPost } = recent.get(id) ?? {};
+        const was = agentWork.get(channelId);
+        agentWork.set(channelId, {
+          ...was,
+          forwarded: was?.forwarded || forwarded.has(id),
+          ...(waiting.has(id) ? { waiting: true } : {}),
+          lastRun:
+            (was?.lastRun?.endedAtMs ?? 0) > (lastRun?.endedAtMs ?? 0) ? was?.lastRun : lastRun,
+          lastPost: (was?.lastPost?.atMs ?? 0) > (lastPost?.atMs ?? 0) ? was?.lastPost : lastPost,
+        });
+      }
     }
     return ListChatUnreadResult.parse({
       chats: channels
@@ -1088,6 +1142,7 @@ export function registerChatsIpcHandlers<
           title: channel.name,
           ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
+          ...(agentWork.has(channel.id) ? { agentWork: agentWork.get(channel.id) } : {}),
         })),
     });
   };
@@ -1592,12 +1647,14 @@ export function registerChatsIpcHandlers<
     {
       listFileChats,
       listFileComments,
+      listOwnerOnlyComments,
       listChatBookmarks,
       saveChatBookmark,
       archiveChatBookmark,
       createFileChat,
       getChatThreadRevision,
       listChatThreadDecisions,
+      listOpenQuestions,
       listChatThreadAttachments,
       listChatChannels,
       listChatUnread,

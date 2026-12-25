@@ -85,7 +85,7 @@ fn json_encoded_len(text: &str) -> usize {
 /// removes. Enum-valued fields (`status`, `chosenFrom`, `resolution`,
 /// `contentKind`) are fixed strings and numbers are bounded by their type, so
 /// neither can grow a row.
-fn non_withheld_encoded_bytes(conflict: &TextConflict) -> usize {
+pub fn non_withheld_encoded_bytes(conflict: &TextConflict) -> usize {
     fn optional(value: &Option<String>) -> usize {
         value.as_deref().map_or(0, json_encoded_len)
     }
@@ -378,6 +378,8 @@ pub struct WaitingVersion {
 pub struct ListedTextConflict {
     pub conflict: TextConflict,
     pub waiting_version: Option<WaitingVersion>,
+    /// Names what a question from sync shows, for an answer to it.
+    pub review_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -422,6 +424,11 @@ pub enum ResolveConflictKind {
     KeepCurrent,
     ApplyMerged { text: String },
 }
+
+/// Checks that a question still shows what an answer was given to, in the
+/// transaction that resolves it, and points the question at the file as it is.
+pub type ReviewedAnswer<'a> =
+    dyn Fn(&Transaction<'_>, &mut TextConflict, &str) -> Result<(), DomainError> + 'a;
 
 #[derive(Debug, Clone)]
 pub struct ResolveTextConflict {
@@ -746,11 +753,34 @@ impl VersionedTextStore<'_> {
         })
     }
 
-    /// Resolve a conflict with caller-supplied same-transaction checks and
-    /// side effects.
+    /// Resolve a conflict exactly as it was asked. See
+    /// [`Self::resolve_reviewed_text_conflict_with`].
     pub fn resolve_text_conflict_with<T, B, A>(
         &mut self,
         input: &ResolveTextConflict,
+        faults: &dyn FaultInjector,
+        before: B,
+        after: A,
+    ) -> Result<ResolveTextConflictResult, DomainError>
+    where
+        B: FnOnce(
+            &Transaction<'_>,
+            &mut TextConflict,
+            &ConflictFileState,
+        ) -> Result<T, DomainError>,
+        A: FnOnce(&Transaction<'_>, &ResolveTextConflictResult, T) -> Result<(), DomainError>,
+    {
+        self.resolve_reviewed_text_conflict_with(input, None, faults, before, after)
+    }
+
+    /// Resolve a conflict with caller-supplied same-transaction checks and
+    /// side effects. `review` is the id of the review the answer was given to,
+    /// and what checks it. Without one, the file must be exactly as it was
+    /// when the conflict was recorded.
+    pub fn resolve_reviewed_text_conflict_with<T, B, A>(
+        &mut self,
+        input: &ResolveTextConflict,
+        review: Option<(&str, &ReviewedAnswer<'_>)>,
         faults: &dyn FaultInjector,
         before: B,
         after: A,
@@ -781,7 +811,7 @@ impl VersionedTextStore<'_> {
         let (correlation_kind, correlation_id) =
             hash_optional_text_fields(input.metadata_correlation_id.as_deref());
         let (author_kind, author_json) = hash_author_fields(input.author_json.as_deref());
-        let payload_hash = hash_fields(&[
+        let mut sent = vec![
             input.workspace_id.as_bytes(),
             input.conflict_id.as_bytes(),
             resolution_kind.as_bytes(),
@@ -796,7 +826,9 @@ impl VersionedTextStore<'_> {
             correlation_id,
             author_kind,
             author_json,
-        ]);
+        ];
+        sent.extend(review.map(|(id, _)| id.as_bytes()));
+        let payload_hash = hash_fields(&sent);
         let outcome = self.store.write_with(faults, |tx| {
             if let Some(request_id) = &input.request_id
                 && let Some(recorded) = lookup_request(tx, request_id)?
@@ -830,7 +862,10 @@ impl VersionedTextStore<'_> {
                     reason: "version-archived",
                 });
             }
-            // Before any write. The caller's answer carries this conflict, one
+            if let Some((id, still_shows)) = review {
+                still_shows(tx, &mut conflict, id)?;
+            }
+            // Before any file changes. The caller's answer carries this conflict, one
             // control frame has to hold that answer, and withholding removes
             // only bodies — so a conflict whose remaining strings cannot fit
             // beside the rest of the answer can only be refused here. Refusing

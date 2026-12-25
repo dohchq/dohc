@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendFile } from "@dohc/security-contract/app-backend";
 import { CollectionAttachmentInput } from "./CollectionResourceInputs";
 import { type CollectionResources } from "./transactionalCollectionResources";
-import { DeleteCollectionRecordDialog } from "./DeleteCollectionRecordDialog";
 
 const scope = {
   workspaceId: "workspace-a",
@@ -63,21 +62,4 @@ describe("Collection file controls", () => {
     expect(onChange).toHaveBeenCalledWith(stored.fileId);
     expect(onBusy.mock.calls.map((call) => call[0])).toEqual([true, false, true, false]);
   });
-});
-
-it("requires a visible delete confirmation without promising record restoration", () => {
-  const onConfirm = vi.fn(),
-    onCancel = vi.fn();
-  render(
-    <DeleteCollectionRecordDialog
-      collectionName="Registrations"
-      recordId={1}
-      onConfirm={onConfirm}
-      onCancel={onCancel}
-    />,
-  );
-  expect(screen.getByRole("dialog").textContent).toContain("This cannot be undone.");
-  expect(onConfirm).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Delete record" }));
-  expect(onConfirm).toHaveBeenCalledOnce();
 });

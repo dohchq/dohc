@@ -349,10 +349,10 @@ export class ServiceHostedReplication {
   }
   async #push(signal: AbortSignal) {
     this.#pushedAll = false;
-    const result = decodeHostedSyncResult(
-      "sync.push",
-      await this.#request("sync.push", {}, signal),
-    );
+    let result;
+    do {
+      result = decodeHostedSyncResult("sync.push", await this.#request("sync.push", {}, signal));
+    } while ("fileSending" in result);
     const pending = result.ownerAdmissionPending,
       before = this.#historyHeld,
       held = new Map(result.hasMore ? before : []);

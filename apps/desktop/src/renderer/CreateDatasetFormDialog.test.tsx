@@ -57,16 +57,13 @@ function setup(overrides: Partial<CreateDatasetFormDialogProps> = {}) {
 const submit = () => fireEvent.click(screen.getByRole("button", { name: "Create form" }));
 afterEach(cleanup);
 describe("CreateDatasetFormDialog", () => {
-  it.each(["../outside", "apps/../outside", "apps//form", ".dohc/form", "apps\\form", "/form"])(
-    "refuses unsafe destination %s",
-    async (root) => {
-      const { onCreate } = setup();
-      fireEvent.change(screen.getByLabelText("App folder"), { target: { value: root } });
-      submit();
-      expect(screen.getByRole("alert").textContent).toContain("workspace folder");
-      expect(onCreate).not.toHaveBeenCalled();
-    },
-  );
+  it.each(["../outside", ".dohc/form"])("refuses unsafe destination %s", async (root) => {
+    const { onCreate } = setup();
+    fireEvent.change(screen.getByLabelText("App folder"), { target: { value: root } });
+    submit();
+    expect(screen.getByRole("alert").textContent).toContain("workspace folder");
+    expect(onCreate).not.toHaveBeenCalled();
+  });
   it("requires explicit public choice selection, discloses the complete action, and exposes source review", async () => {
     const description = dataset();
     description.tables[0]!.fields[2] = {

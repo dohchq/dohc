@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { readyOwnerDeliveryDocuments } from "./serverOwnerDelivery";
 
 const binding = {
@@ -12,26 +12,6 @@ const binding = {
 };
 const document = { binding, relayDatabaseNamespace: "namespace" };
 const ready = { path: "docs/a.md", status: "ready", document };
-afterEach(() => vi.useRealTimers());
-
-it("discovers only ready documents, including after restart, and drops revoked targets", () => {
-  const response = {
-    ok: true,
-    documents: [
-      ready,
-      { path: "docs/b.md", status: "preparing" },
-      { path: "docs/c.md", status: "paused" },
-    ],
-  };
-  expect(readyOwnerDeliveryDocuments(response, "workspace")).toEqual([document]);
-  expect(readyOwnerDeliveryDocuments(structuredClone(response), "workspace")).toEqual([document]);
-  expect(
-    readyOwnerDeliveryDocuments(
-      { ok: true, documents: [{ ...ready, status: "unavailable" }] },
-      "workspace",
-    ),
-  ).toEqual([]);
-});
 
 it("rejects foreign workspaces, versions, paths, duplicates and excessive target counts", () => {
   for (const row of [

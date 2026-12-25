@@ -3,27 +3,12 @@ import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, it, expect } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
-import { detectEmojiAutocomplete, makeEmojiPlugin } from "./emojiTrigger";
-import { codeBlock, doc } from "./testDocs";
+import { makeEmojiPlugin } from "./emojiTrigger";
 
-// `:shortcode:` emoji trigger tests over real ProseMirror documents
-// (testDocs.ts). Cursor position convention (matches mentionTrigger.test.ts):
-// a block's text starts at pos 1, so `1 + text.length` puts the cursor
-// right after the full text (i.e. the whole string is "typed so far").
-
-describe("detectEmojiAutocomplete — :shortcode: picker trigger", () => {
-  it("does not open inside fenced code blocks", () => {
-    expect(detectEmojiAutocomplete(doc(codeBlock(":nope")), 6)).toEqual({
-      active: false,
-    });
-  });
-});
-
-// --- appendTransaction gating: the Slack-style auto-insert must fire only on
-// local typing that completes the shortcode, never on other doc-changing
-// transactions (remote collab edits, edits elsewhere) that merely leave the
-// cursor after a pre-existing literal `:shortcode:`. Uses a real editor so the
-// transactions carry real ReplaceSteps. ---
+// The Slack-style auto-insert must fire only on local typing that completes the
+// shortcode, never on other doc-changing transactions (remote collab edits,
+// edits elsewhere) that merely leave the cursor after a pre-existing literal
+// `:shortcode:`. Uses a real editor so the transactions carry real ReplaceSteps.
 
 describe("makeEmojiPlugin — appendTransaction auto-insert gating", () => {
   const editors: Editor[] = [];

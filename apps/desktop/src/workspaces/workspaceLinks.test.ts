@@ -60,20 +60,6 @@ it("uses share authority and marks separate mount engines uncovered", async () =
   );
 });
 
-it("throws when the owner engine session is unavailable, without confusing an absent subject", async () => {
-  const reader = createWorkspaceLinksReader(
-    async () => null,
-    () => ({}) as ShareViewFiles,
-  );
-  const workspace = { workspaceId: "ws", rootPath: "root" } as RegistryEntry;
-  await expect(reader.incoming(workspace, { subject: { path: "a.md" } })).rejects.toThrow(
-    "unavailable",
-  );
-  await expect(reader.resolve(workspace, { source: "a.md", literals: [] })).rejects.toThrow(
-    "unavailable",
-  );
-});
-
 it("resolves a mounted source through its store and projects found and creation paths", async () => {
   const target = { kind: "mount" as const, workspaceId: "ws", shareId: "share" };
   vi.mocked(resolveOwnedWorkspaceSharePath).mockResolvedValue({ target, path: "notes/source.md" });

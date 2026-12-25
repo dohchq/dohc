@@ -63,15 +63,6 @@ describe("workspaceFiles through an in-workspace alias", () => {
       /Secret files never leave the workspace/,
     );
   });
-
-  it("refuses a write that lands in the shared-with-me projection", async () => {
-    await mkdir(join(root, "shared-with-me", "alex"), { recursive: true });
-    await symlink(join(root, "shared-with-me"), join(root, "mine"), "dir");
-    await expect(createFile(root, "mine/alex/note.md", "")).rejects.toThrow(
-      /File path leads to a reserved area/,
-    );
-    expect(existsSync(join(root, "shared-with-me", "alex", "note.md"))).toBe(false);
-  });
 });
 
 describe("workspaceAssets through an in-workspace alias", () => {

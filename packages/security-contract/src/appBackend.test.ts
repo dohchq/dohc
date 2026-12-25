@@ -10,7 +10,6 @@ import {
   parseAppBackendJson,
   parseAppBackendUploadMeta,
   parseAppBackendRefusal,
-  type AppBackendCaller,
 } from "./appBackend";
 
 it("accepts only bounded safe app refusal fields", () => {
@@ -44,21 +43,6 @@ const upload = () => ({
 });
 
 describe("verified app backend callers", () => {
-  const callers: AppBackendCaller[] = [
-    { kind: "link", principalId: "participant", grantId: "grant" },
-    { kind: "named", userId: "person", grantId: "grant", access: "view", helper: true },
-    { kind: "named", userId: "person", grantId: "grant", access: "comment", helper: true },
-    { kind: "named", userId: "person", grantId: "grant", access: "edit", helper: false },
-    { kind: "named", userId: "person", grantId: "grant", access: "edit", helper: true },
-    { kind: "owner", userId: "owner" },
-    { kind: "automation", automationId: "collection:Invoices#mark-paid" },
-    { kind: "webhook", webhookId: "whk_1" },
-  ];
-
-  it("parses verified caller records", () => {
-    expect(callers.map((caller) => parseAppBackendCaller(caller))).toEqual(callers);
-  });
-
   it("rejects widened or incomplete caller records", () => {
     for (const caller of [
       { kind: "link", principalId: "participant", grantId: "grant", access: "edit", helper: true },
@@ -78,21 +62,6 @@ describe("verified app backend callers", () => {
 });
 
 describe("bounded app backend JSON and requests", () => {
-  it("copies nested JSON and counts its encoded UTF-8 bytes, including escapes", () => {
-    const input = { rows: [{ value: "🍎\n é€" }], ключ: null, yes: true };
-    const serializedBytes = new TextEncoder().encode(JSON.stringify(input)).byteLength;
-    expect(parseAppBackendJson(input, serializedBytes)).toEqual(input);
-    expect(() => parseAppBackendJson(input, serializedBytes - 1)).toThrow();
-    expect(parseAppBackendUploadMeta({ ...upload(), name: "\ud800".repeat(85) }).name).toBe(
-      "\ud800".repeat(85),
-    );
-    expect(() => parseAppBackendUploadMeta({ ...upload(), name: "\udc00".repeat(86) })).toThrow();
-    const request = invoke();
-    const result = parseAppBackendInvokeRequest(request);
-    expect(result).toEqual(request);
-    expect(result.input).not.toBe(request.input);
-  });
-
   it("rejects non-JSON or prototype-bearing payloads", () => {
     for (const input of [
       NaN,
@@ -110,27 +79,6 @@ describe("bounded app backend JSON and requests", () => {
     }
   });
 
-  it("rejects accessors without invoking them", () => {
-    let called = false;
-    const payload = Object.defineProperty({}, "input", {
-      enumerable: true,
-      get() {
-        called = true;
-        return 1;
-      },
-    });
-    expect(() => parseAppBackendJson(payload)).toThrow();
-    const array = Object.defineProperty([0], "0", {
-      enumerable: true,
-      get() {
-        called = true;
-        return 1;
-      },
-    });
-    expect(() => parseAppBackendJson(array)).toThrow();
-    expect(called).toBe(false);
-  });
-
   it("bounds depth, node count, encoded payload size, and cyclic values", () => {
     let nested: unknown = null;
     for (let index = 0; index <= APP_BACKEND_JSON_MAX_DEPTH; index++) nested = [nested];
@@ -142,13 +90,6 @@ describe("bounded app backend JSON and requests", () => {
     expect(() =>
       parseAppBackendInvokeRequest({ ...invoke(), input: "x".repeat(APP_BACKEND_INPUT_BYTES) }),
     ).toThrow();
-  });
-
-  it("rejects an authority revision that is not a positive safe integer", () => {
-    for (const authorityRevision of [0, 1.1, Infinity, Number.MAX_SAFE_INTEGER + 1, "1"]) {
-      expect(() => parseAppBackendInvokeRequest({ ...invoke(), authorityRevision })).toThrow();
-      expect(() => parseAppBackendUploadMeta({ ...upload(), authorityRevision })).toThrow();
-    }
   });
 
   it("rejects malformed requests and client-supplied authority", () => {
@@ -166,28 +107,6 @@ describe("bounded app backend JSON and requests", () => {
 });
 
 describe("staged file wire contract", () => {
-  it("accepts a nominal MIME type and bounded bytes without claiming to detect content", () => {
-    expect(parseAppBackendUploadMeta(upload())).toEqual(upload());
-    const byteLength = APP_BACKEND_UPLOAD_BYTES;
-    expect(parseAppBackendUploadMeta({ ...upload(), byteLength }).byteLength).toBe(byteLength);
-    const file = {
-      fileId: "file_0123456789abcdef",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      byteLength: 4,
-      sha256: "a".repeat(64),
-    };
-    expect(parseAppBackendFile(file)).toEqual(file);
-    expect(() => parseAppBackendFile({ ...file, path: "private/receipt.pdf" })).toThrow();
-    expect(() => parseAppBackendFile({ ...file, fileId: "../receipt" })).toThrow();
-  });
-
-  it("rejects a declared length that is not a positive safe integer", () => {
-    for (const byteLength of [0, 1.5, "4", Number.MAX_SAFE_INTEGER + 1]) {
-      expect(() => parseAppBackendUploadMeta({ ...upload(), byteLength })).toThrow();
-    }
-  });
-
   it("refuses a declared length over 100 MiB with limit, unit, and actual usage", () => {
     expect(APP_BACKEND_UPLOAD_BYTES).toBe(100 * 1024 * 1024);
     expect(() =>

@@ -8,6 +8,7 @@ import {
   type CliGrepMatch,
   type CliResultByVerb,
 } from "./protocol";
+import type { PrivateCopyLastMerge } from "@dohc/workspace-contracts/private-copy";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
   formatStreamPosition,
@@ -45,6 +46,9 @@ function conflictLines(
   return [
     ...page.conflicts.flatMap((conflict) => [
       `${conflict.conflictId} · ${conflict.origin} · ${lineSafe(conflict.path)}${conflict.contentKind === "binary" ? " · binary" : ""}`,
+      ...(conflict.incomingPath
+        ? [`  The incoming side is at ${lineSafe(conflict.incomingPath)}`]
+        : []),
       ...(conflict.waiting
         ? [
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",
@@ -119,6 +123,143 @@ function renderEndedCopyPreview(
     "    moves the whole folder to the trash",
     `  dohc ended-copy keep ${preview.copyId} --preview-token ${preview.previewToken}`,
     "    keeps the files as yours, and moves the copy's History, chats and recovery copies to the trash",
+  ].join("\n");
+}
+
+type CopyAnswer<
+  Verb extends
+    | "privateCopyCreate"
+    | "privateCopyList"
+    | "privateCopyUpdate"
+    | "privateCopyReview"
+    | "privateCopyResolve"
+    | "privateCopyMerge"
+    | "privateCopyFinish",
+> = Extract<CliResultByVerb[Verb], { ok: true }>;
+
+function listOf(paths: readonly string[], total = paths.length): string[] {
+  return [
+    ...paths.map((path) => `  ${lineSafe(path)}`),
+    ...(total > paths.length ? [`  and ${total - paths.length} more`] : []),
+  ];
+}
+
+function copyChanges({
+  changes,
+  changesTotal,
+}: Pick<CopyAnswer<"privateCopyReview">, "changes" | "changesTotal">): string[] {
+  return listOf(
+    changes.map(({ change, path, from, edited }) =>
+      from === undefined
+        ? `${change} ${path}`
+        : `${change}${edited ? " and edited" : ""} ${from} to ${path}`,
+    ),
+    changesTotal,
+  );
+}
+
+const copyConflicts = (conflicts: readonly string[]): string[] =>
+  conflicts.length === 0
+    ? []
+    : [
+        `${counted(conflicts.length, "file", "files")} changed in both. The copy keeps its own until you choose:`,
+        ...listOf(conflicts),
+        "  Settle each with dohc copy resolve <path> --keep copy or --keep workspace.",
+      ];
+
+// What a person said to the last merge, or that they still can.
+function lastMergeLine({ lastMerge }: { lastMerge?: PrivateCopyLastMerge }): string[] {
+  if (!lastMerge) return [];
+  const { askedAtMs, state, files = 0, leftOut = 0, reason } = lastMerge;
+  const asked = `Last asked to merge ${dateTime(askedAtMs)}:`;
+  switch (state) {
+    case "waiting":
+      return [`${asked} waiting for a person in dohc.`];
+    case "unknown":
+      return [`${asked} the question ended, and dohc kept no answer.`];
+    case "merged":
+      return [
+        `${asked} merged ${counted(files, "file", "files")}${leftOut > 0 ? `, left ${leftOut} out` : ""}.`,
+      ];
+    case "declined":
+    case "changed":
+    case "stopped":
+    case "failed":
+      return [`${asked} ${lineSafe(reason ?? "not merged.")}`];
+  }
+}
+
+const notMerged = (paths: readonly string[], intro: string, total?: number): string[] =>
+  paths.length === 0 ? [] : [intro, ...listOf(paths, total)];
+
+// Each database's path, which any SQLite tool opens.
+const copyRecords = ({
+  records,
+  recordsLeftOut,
+}: Pick<CopyAnswer<"privateCopyCreate">, "records" | "recordsLeftOut">): string[] => [
+  ...(records.length === 0
+    ? []
+    : [
+        "Records in the copy, each a SQLite database:",
+        ...listOf(
+          records.map(
+            ({ name, file, savedAtMs }) =>
+              `${name}, as of ${new Date(savedAtMs).toISOString()}: ${file}`,
+          ),
+        ),
+      ]),
+  ...(recordsLeftOut.length === 0
+    ? []
+    : [
+        "Records that didn't come:",
+        ...listOf(recordsLeftOut.map(({ name, reason }) => `${name}: ${reason}`)),
+      ]),
+];
+
+function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
+  return [
+    `Copied ${counted(made.files, "file", "files")} from ${lineSafe(made.workspace)} to:`,
+    `  ${lineSafe(made.folder)}`,
+    ...copyRecords(made),
+    ...(made.leftOutTotal > 0
+      ? ["These stay out of the copy and its merges:", ...listOf(made.leftOut, made.leftOutTotal)]
+      : []),
+    "Work in that folder. Then run dohc copy merge there to ask for approval.",
+  ].join("\n");
+}
+
+const COPY_STATES = {
+  ready: "",
+  incomplete: ". dohc stopped while making it. Finish it with --discard, then create it again",
+  missing: ". Its folder is gone. Finish it to take it off this list",
+} as const;
+
+function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
+  if (copies.length === 0) return "No private copies. Make one with dohc copy create <name>.";
+  return copies
+    .flatMap((copy) => [
+      `${lineSafe(copy.name)}, from ${lineSafe(copy.workspace)}, made ${dateTime(copy.createdAtMs)}${COPY_STATES[copy.state]}`,
+      `  ${lineSafe(copy.folder)}`,
+      ...(copy.mergeStopped ? ["  A merge stopped partway. Merge again to finish it."] : []),
+      ...lastMergeLine(copy).map((line) => `  ${line}`),
+    ])
+    .join("\n");
+}
+
+function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
+  return [
+    ...(review.mergeStopped ? ["A merge stopped partway. Merge again to finish it."] : []),
+    ...lastMergeLine(review),
+    ...(review.changesTotal === 0
+      ? [`${lineSafe(review.name)} changed nothing since its last update.`]
+      : [
+          `${lineSafe(review.name)} changed ${counted(review.changesTotal, "file", "files")} since its last update:`,
+          ...copyChanges(review),
+        ]),
+    ...copyConflicts(review.conflicts),
+    ...notMerged(review.notMerged, "A merge leaves these behind:"),
+    `The copy:      ${lineSafe(review.folder)}`,
+    `The workspace: ${lineSafe(review.workspaceFolder)}`,
   ].join("\n");
 }
 
@@ -625,6 +766,65 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
         ...(done.warning ? [lineSafe(done.warning)] : []),
       ].join("\n");
     }
+    case "privateCopyCreate":
+      return renderCopyCreate(result as CopyAnswer<"privateCopyCreate">);
+    case "privateCopyList":
+      return renderCopyList(result as CopyAnswer<"privateCopyList">);
+    case "privateCopyUpdate": {
+      const done = result as CopyAnswer<"privateCopyUpdate">;
+      return [
+        done.updated === 0
+          ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length + done.notUpdated.length > 0 ? "other " : ""}changes.`
+          : `Brought ${counted(done.updated, "changed file", "changed files")} into ${lineSafe(done.name)}.`,
+        ...copyConflicts(done.conflicts),
+        ...(done.notUpdated.length > 0
+          ? [
+              "These changed into files a copy can't hold, so it keeps the ones it has:",
+              ...listOf(done.notUpdated),
+            ]
+          : []),
+        ...copyRecords(done),
+      ].join("\n");
+    }
+    case "privateCopyReview":
+      return renderCopyReview(result as CopyAnswer<"privateCopyReview">);
+    case "privateCopyResolve": {
+      const done = result as CopyAnswer<"privateCopyResolve">;
+      return [
+        `Settled ${lineSafe(done.path)}.`,
+        ...(done.conflicts.length > 0 ? copyConflicts(done.conflicts) : ["No conflicts left."]),
+      ].join("\n");
+    }
+    case "privateCopyMerge": {
+      const done = result as CopyAnswer<"privateCopyMerge">;
+      if (done.outcome === "asked")
+        return [
+          lineSafe(done.message),
+          ...copyChanges({ changes: done.asked, changesTotal: done.askedTotal }),
+          ...notMerged(done.notMerged, "A merge leaves these behind:"),
+        ].join("\n");
+      if (done.outcome === "nothing")
+        return [
+          `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
+          ...notMerged(done.notMerged, "A merge leaves these behind:"),
+        ].join("\n");
+      return [
+        `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
+        ...copyChanges(done),
+        ...notMerged(
+          done.notApproved,
+          "The person left these out, so they stay in the copy:",
+          done.notApprovedTotal,
+        ),
+        ...notMerged(done.notMerged, "The merge left these behind:"),
+      ].join("\n");
+    }
+    case "privateCopyFinish": {
+      const done = result as CopyAnswer<"privateCopyFinish">;
+      return done.trashed
+        ? `Finished ${lineSafe(done.name)}. Its folder is in the trash: ${lineSafe(done.folder)}`
+        : `Took ${lineSafe(done.name)} off the list. dohc left ${lineSafe(done.folder)} alone.`;
+    }
     case "updateCheck":
     case "updateDownload":
     case "updateRestart": {
@@ -882,15 +1082,6 @@ ${rotated.endpointUrl}`;
       const page = result as CliResultByVerb["versionResolve"];
       if (!page.ok) return page.reason;
       return [...conflictLines(page), ...keptPageLines(page.keptPages)].join("\n");
-    }
-    case "versionCreate": {
-      const created = result as CliResultByVerb["versionCreate"];
-      return created.ok
-        ? [
-            `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`,
-            ...keptPageLines(created.keptPages),
-          ].join("\n")
-        : created.reason;
     }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];

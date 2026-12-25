@@ -35,7 +35,7 @@
 /* Toasts land at the window's bottom right, one above another. */
 .workspace-corner { position: fixed; right: 16px; bottom: 16px; z-index: 30; display: flex; width: 380px; max-width: calc(100% - 32px); flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none; }
 /* Beside the workspace, the corner sits left of the side panel, so it never covers a Group's or a file's composer. */
-.workspace-page ~ .workspace-corner { right: calc(344px + 16px); max-width: calc(100% - 344px - 32px); }
+.workspace-lock:has(> .workspace-page) ~ .workspace-corner { right: calc(344px + 16px); max-width: calc(100% - 344px - 32px); }
 .workspace-corner .handoff-button { display: inline-flex; height: 28px; align-items: center; justify-content: center; border-radius: 6px; padding: 0 8px; font-size: 12px; font-weight: 500; text-decoration: none; white-space: nowrap; }
 .toast-slot { display: flex; width: 360px; max-width: 100%; flex-direction: column; gap: 8px; }
 .toast-slot:empty { display: none; }
@@ -53,6 +53,8 @@
 .toast-slot .edit-notice .tile { width: auto; height: 18px; background: none; }
 @keyframes workspace-toast { from { opacity: 0; transform: translateY(8px); } }
 /* Unsent live text sits in the page's flow, under the band, one compact row per page that opens in place. */
+/* Holds the whole page, to take its input away while signing out. It lays nothing out. */
+.workspace-lock { display: contents; }
 .workspace-kept { display: flex; flex: none; flex-direction: column; gap: 8px; width: 100%; max-width: 720px; box-sizing: border-box; margin: 0 auto; padding: 8px 16px 0; text-align: start; }
 .state-page .workspace-kept { margin-top: 16px; padding: 0; }
 .workspace-kept:empty { display: none; }
@@ -114,7 +116,7 @@
   .narrow-mark { display: grid; }
   /* Above the tabs. */
   .workspace-corner { right: 8px; bottom: 8px; left: 8px; width: auto; max-width: none; }
-  .workspace-page ~ .workspace-corner { right: 8px; max-width: none; bottom: calc(56px + env(safe-area-inset-bottom)); }
+  .workspace-lock:has(> .workspace-page) ~ .workspace-corner { right: 8px; max-width: none; bottom: calc(56px + env(safe-area-inset-bottom)); }
   .toast-slot { width: 100%; }
   .workspace-kept { padding: 8px 8px 0; }
   .unsent-edits textarea { height: 96px; }

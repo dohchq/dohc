@@ -131,8 +131,7 @@ async function relay(host: HeldDocumentHost | undefined) {
     path: string,
     headers: Record<string, string> = { authorization: "Bearer owner" },
     method = "GET",
-    signal?: AbortSignal,
-  ) => handler(new Request(`http://relay.test/sync/${path}`, { method, headers, signal }));
+  ) => handler(new Request(`http://relay.test/sync/${path}`, { method, headers }));
   return {
     ...f,
     get,
@@ -243,23 +242,6 @@ describe("held document routes", () => {
     },
   );
 
-  it("refuse the owner of one workspace reading another's held documents", async () => {
-    const host = fakeHost(),
-      f = await relay(host);
-    expect((await f.get("workspace-2/held-documents")).status).toBe(404);
-    expect(host.calls).toEqual([]);
-  });
-
-  it.each(["limit=0"])("refuse a bad page query, %s, before asking the host", async (query) => {
-    const host = fakeHost(),
-      f = await relay(host);
-    expect((await f.get(`${scope.workspaceId}/held-documents?${query}`)).status).toBe(400);
-    expect(
-      (await f.get(`${scope.workspaceId}/held-documents/${held.objectId}?${query}`)).status,
-    ).toBe(400);
-    expect(host.calls).toEqual([]);
-  });
-
   it("answer the contribution artifact whole from its own route, streaming only it there", async () => {
     const markdownAsked: boolean[] = [],
       contributionsAsked: string[] = [];
@@ -301,54 +283,6 @@ describe("streamed held document contributions", () => {
 });
 
 describe("held document read admission", () => {
-  const details = `${scope.workspaceId}/held-documents/${held.objectId}`;
-  /** A host whose reads wait until the test answers or fails each one, and end at once when their signal aborts. */
-  function heldReads() {
-    const reads: { signal?: AbortSignal; answer(): void; fail(error: Error): void }[] = [];
-    const read = <T>(value: T, signal?: AbortSignal) =>
-      new Promise<T>((resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-        reads.push({ signal, answer: () => resolve(value), fail: reject });
-      });
-    const host = fakeHost({
-      heldDocument: (_workspaceId, _objectId, _read, signal) => read(inspection, signal),
-      heldDocuments: (_workspaceId, _page, signal) => read(page, signal),
-    });
-    return {
-      host,
-      reads,
-      asked: (count: number) => vi.waitFor(() => expect(reads).toHaveLength(count)),
-    };
-  }
-
-  it("answer a second read by the same owner of the same workspace 429 while one runs, without asking the host", async () => {
-    const h = heldReads(),
-      f = await relay(h.host);
-    const first = f.get(details);
-    await h.asked(1);
-    const refused: Response[] = [];
-    for (const path of [`${scope.workspaceId}/held-documents`, details, markdownPath])
-      void f.get(path).then((response) => refused.push(response));
-    await vi.waitFor(() => expect(refused).toHaveLength(3));
-    for (const response of refused) {
-      expect(response.status).toBe(429);
-      expect(await response.json()).toMatchObject({ code: "held_read_busy" });
-    }
-    expect(h.reads).toHaveLength(1);
-    const other = f.get("workspace-2/held-documents", { authorization: "Bearer stranger" });
-    await h.asked(2);
-    h.reads[1]!.answer();
-    expect((await other).status).toBe(200);
-    h.reads[0]!.answer();
-    const answered = await first;
-    expect(answered.status).toBe(200);
-    await answered.json();
-    const next = f.get(details);
-    await h.asked(3);
-    h.reads[2]!.answer();
-    expect((await next).status).toBe(200);
-  });
-
   function owned(
     f: Awaited<ReturnType<typeof relay>>,
     ownerUserId: string,

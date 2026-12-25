@@ -4,6 +4,8 @@ import { z } from "zod";
 
 export const MAX_OFFLINE_WRITES_PER_TABLE = 200;
 export const MAX_OFFLINE_WRITES_BYTES = 512 * 1024;
+/** The most a kept change can still grow the file to, as when it takes its request. The limit above is for new ones. */
+export const MAX_OFFLINE_WRITES_FILE_BYTES = 4 * 1024 * 1024;
 
 const AppBackendJsonSchema: z.ZodType<AppBackendJson> = z.unknown().transform((value, ctx) => {
   try {
@@ -63,7 +65,8 @@ const PersistedSentRequestSchema = z
   })
   .strict();
 
-export const PersistedOfflineWriteSchema = z
+/** A change as the older file kept it: no order of its own. */
+export const PersistedOfflineWriteV1Schema = z
   .object({
     key: z.string().uuid(),
     kind: z.enum(["edit", "create", "delete"]),
@@ -94,13 +97,67 @@ export const PersistedOfflineWriteSchema = z
   })
   .strict();
 
+const OrderedWriteSchema = PersistedOfflineWriteV1Schema.extend({
+  /** Rises with each change the person made, so a restart keeps their order. */
+  order: z.number().int().positive(),
+});
+const sameKey = (write: { key: string; sentRequest?: { idempotencyKey: string } | undefined }) =>
+  !write.sentRequest || write.sentRequest.idempotencyKey === write.key;
+
+export const PersistedOfflineWriteSchema = OrderedWriteSchema.refine(sameKey, {
+  message: "A change's request must carry its key.",
+});
+
 export type PersistedOfflineWrite = z.infer<typeof PersistedOfflineWriteSchema>;
 
+/** A change as main keeps it, with the server's epoch when main first heard of it, or null when it knew none. */
+export const KeptOfflineWriteSchema = OrderedWriteSchema.extend({
+  hostEpoch: z.string().nullable(),
+}).refine(sameKey, { message: "A change's request must carry its key." });
+
+export type KeptOfflineWrite = z.infer<typeof KeptOfflineWriteSchema>;
+
+/** The most changes a window asks main to forget, or says it is done with, at once. */
+export const MAX_LET_GO_AT_ONCE = 5000;
+export const LetGoOfListChanges = z
+  .object({ keys: z.array(z.string().uuid()).min(1).max(MAX_LET_GO_AT_ONCE) })
+  .strict();
+
+/** What changed since the window last told main. */
+export const OfflineCollectionWritesDelta = z
+  .object({
+    put: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
+    remove: z.array(z.string().uuid()).max(MAX_LET_GO_AT_ONCE),
+  })
+  .strict();
+
+export type OfflineCollectionWritesChange = z.infer<typeof OfflineCollectionWritesDelta>;
+
+/** `notKept`: changes that don't fit, with why. `gone`: changes a window settled or discarded, which nothing may send again. */
+export const OfflineCollectionWritesSaveResult = z
+  .object({
+    notKept: z.array(z.object({ key: z.string().uuid(), reason: z.string() }).strict()),
+    gone: z.array(z.string().uuid()),
+  })
+  .strict();
+
+export type OfflineCollectionWritesSaved = z.infer<typeof OfflineCollectionWritesSaveResult>;
+
+/**
+ * The saved changes, or, for a question about `verifyKeys`, whether the server answered it just now, which
+ * of those changes were made under another server epoch than the one it has, or under an unknown one, and
+ * which are `gone`: settled or discarded in another window.
+ */
 export const OfflineCollectionWritesReadResult = z
   .object({
-    writes: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
-    hostEpochMismatch: z.boolean(),
+    writes: z.array(KeptOfflineWriteSchema),
     serverOnline: z.boolean(),
+    otherEpoch: z.array(z.string().uuid()),
+    gone: z.array(z.string().uuid()),
+    /** Read with nobody signed in: what the page sends to discard one of these changes. */
+    copyToken: z.string().optional(),
+    /** The account whose file that was, which alone may let go of a change in it once someone signs in. */
+    copyOf: z.string().optional(),
   })
   .strict();
 

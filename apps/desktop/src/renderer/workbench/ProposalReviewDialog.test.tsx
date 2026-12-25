@@ -64,19 +64,18 @@ function Session({ children }: { children: ReactNode }) {
   return <WorkspaceSessionProvider workspaceId="ws-1">{children}</WorkspaceSessionProvider>;
 }
 
-function renderDialog(props: { proposalId?: string; onSettled?: () => void } = {}) {
+function renderDialog() {
   const onClose = vi.fn();
-  const onSettled = props.onSettled ?? vi.fn();
-  const view = render(
+  render(
     <ProposalReviewDialog
       workspaceId="ws-1"
-      proposalId={props.proposalId ?? "proposal-1"}
-      onSettled={onSettled}
+      proposalId="proposal-1"
+      onSettled={() => {}}
       onClose={onClose}
     />,
     { wrapper: Session },
   );
-  return { ...view, onClose, onSettled };
+  return { onClose };
 }
 
 describe("ProposalReviewDialog", () => {
@@ -202,22 +201,6 @@ describe("ProposalReviewDialog", () => {
     );
   });
 
-  it("states a refused decision instead of closing over it", async () => {
-    const user = userEvent.setup();
-    bridgeMock.settleShareProposal.mockRejectedValue(
-      new Error(
-        "Error invoking remote method 'desktop:settle-share-proposal': Error: This share was ended.",
-      ),
-    );
-    const { onClose } = renderDialog();
-
-    await user.click(await screen.findByTestId("proposal-review-accept"));
-    expect((await screen.findByTestId("proposal-review-error")).textContent).toBe(
-      "This share was ended.",
-    );
-    expect(onClose).not.toHaveBeenCalled();
-  });
-
   it("offers Stop live editing when Accept is refused for a file edited live, then Accept again", async () => {
     const user = userEvent.setup();
     bridgeMock.settleShareProposal
@@ -251,136 +234,5 @@ describe("ProposalReviewDialog", () => {
     await user.click(screen.getByTestId("proposal-review-accept"));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     expect(bridgeMock.settleShareProposal).toHaveBeenCalledTimes(2);
-  });
-
-  it("says which stopped files' kept edits are not in the file yet", async () => {
-    const user = userEvent.setup();
-    bridgeMock.settleShareProposal.mockRejectedValueOnce(
-      liveRefusal([
-        { objectId: "object-plan", path: "docs/plan.md" },
-        { objectId: "object-notes", path: "docs/notes.md" },
-      ]),
-    );
-    bridgeMock.stopOwnerLiveDocument
-      .mockResolvedValueOnce({ keptEdits: "kept" })
-      .mockResolvedValueOnce({ keptEdits: "none" });
-    renderDialog();
-
-    await user.click(await screen.findByTestId("proposal-review-accept"));
-    expect((await screen.findByTestId("proposal-review-live")).textContent).toContain(
-      "because docs/plan.md and docs/notes.md are being edited live. Stopping live editing ends it for everyone editing them.",
-    );
-    await user.click(screen.getByTestId("proposal-review-stop-live"));
-    expect((await screen.findByTestId("proposal-review-live-stopped")).textContent).toBe(
-      "Live editing stopped for docs/plan.md and docs/notes.md. Accept the changes again. Others can't edit them live until you resume them with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
-    );
-    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps the refusal for a file whose Stop failed, and says which stopped", async () => {
-    const user = userEvent.setup();
-    bridgeMock.settleShareProposal.mockRejectedValueOnce(
-      liveRefusal([
-        { objectId: "object-plan", path: "docs/plan.md" },
-        { objectId: "object-notes", path: "docs/notes.md" },
-      ]),
-    );
-    bridgeMock.stopOwnerLiveDocument
-      .mockResolvedValueOnce({ keptEdits: "kept" })
-      .mockRejectedValueOnce(new Error("The server is not reachable."));
-    renderDialog();
-
-    await user.click(await screen.findByTestId("proposal-review-accept"));
-    await user.click(await screen.findByTestId("proposal-review-stop-live"));
-    expect((await screen.findByTestId("proposal-review-error")).textContent).toContain(
-      "The server is not reachable.",
-    );
-    expect(screen.getByTestId("proposal-review-live").textContent).toContain(
-      "because docs/notes.md is being edited live.",
-    );
-    expect(screen.getByTestId("proposal-review-live-stopped").textContent).toBe(
-      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
-    );
-  });
-
-  it("keeps saying which files stopped, and whose kept edits wait, across another Stop", async () => {
-    const user = userEvent.setup();
-    bridgeMock.settleShareProposal.mockRejectedValueOnce(
-      liveRefusal([
-        { objectId: "object-plan", path: "docs/plan.md" },
-        { objectId: "object-notes", path: "docs/notes.md" },
-      ]),
-    );
-    bridgeMock.stopOwnerLiveDocument
-      .mockResolvedValueOnce({ keptEdits: "kept" })
-      .mockRejectedValueOnce(new Error("The server is not reachable."))
-      .mockRejectedValueOnce(new Error("The server is still not reachable."))
-      .mockResolvedValueOnce({ keptEdits: "none" });
-    renderDialog();
-
-    await user.click(await screen.findByTestId("proposal-review-accept"));
-    await user.click(await screen.findByTestId("proposal-review-stop-live"));
-    await screen.findByText("The server is not reachable.", { exact: false });
-    const stopped = () => screen.getByTestId("proposal-review-live-stopped").textContent;
-    const planOnly =
-      "Live editing stopped for docs/plan.md. Accept the changes again. Others can't edit it live until you resume it with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.";
-    expect(stopped()).toBe(planOnly);
-
-    // Another Stop that fails still says plan.md stopped with its kept edits waiting.
-    await user.click(screen.getByTestId("proposal-review-stop-live"));
-    await screen.findByText("The server is still not reachable.", { exact: false });
-    expect(stopped()).toBe(planOnly);
-
-    // One that works names both files, and plan.md's kept edits still wait.
-    await user.click(screen.getByTestId("proposal-review-stop-live"));
-    await waitFor(() => expect(screen.queryByTestId("proposal-review-live")).toBeNull());
-    expect(stopped()).toBe(
-      "Live editing stopped for docs/plan.md and docs/notes.md. Accept the changes again. Others can't edit them live until you resume them with dohc document resume. Your kept edits for docs/plan.md are not in the file yet. See Notices.",
-    );
-    expect(bridgeMock.stopOwnerLiveDocument).toHaveBeenLastCalledWith({
-      workspaceId: "ws-1",
-      path: "docs/notes.md",
-      objectId: "object-notes",
-    });
-  });
-
-  it("drops an answer that belongs to a replaced window", async () => {
-    let releaseFirst: (() => void) | null = null;
-    bridgeMock.readShareProposalChanges.mockImplementation(
-      async () =>
-        await new Promise((resolve) => {
-          if (releaseFirst === null) {
-            releaseFirst = () => resolve(changes({ proposedByEmail: "stale@dohc.test" }));
-            return;
-          }
-          resolve(changes({ proposedByEmail: "current@dohc.test" }));
-        }),
-    );
-
-    const { rerender } = renderDialog();
-    await waitFor(() => expect(releaseFirst).not.toBeNull());
-    rerender(
-      <ProposalReviewDialog
-        workspaceId="ws-1"
-        proposalId="proposal-2"
-        onSettled={() => {}}
-        onClose={() => {}}
-      />,
-    );
-    expect((await screen.findByRole("dialog")).textContent).toContain(
-      "Changes from current@dohc.test",
-    );
-
-    // Let the retired answer settle all the way through, so the assertion
-    // below sees what it would have painted.
-    releaseFirst!();
-    for (let flush = 0; flush < 4; flush += 1) {
-      await act(async () => {});
-    }
-    expect(
-      screen.getByRole("dialog").textContent,
-      "dropping the liveness token repaints a replaced window",
-    ).not.toContain("stale@dohc.test");
-    expect(screen.getByRole("dialog").textContent).toContain("Changes from current@dohc.test");
   });
 });

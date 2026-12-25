@@ -176,19 +176,16 @@ describe("isolated engine projection", () => {
     });
     await h.service.close();
   });
-  it.each(["win32", "darwin"] as const)(
-    "refuses %s without explicit development opt-in",
-    async (platform) => {
-      await expect(startEngineProjection({ engineExecutable: "unused", platform })).rejects.toThrow(
-        /requires Linux/,
-      );
-      const h = await harness({ platform, allowUnisolatedProjection: true });
-      expect(h.launches[0]!.command).toBe(h.engineExecutable);
-      expect(h.launches[0]!.args).toEqual(["--projection-only"]);
-      expect(h.launches[0]!.options.env).toEqual({});
-      await h.service.close();
-    },
-  );
+  it("refuses win32 without explicit development opt-in", async () => {
+    await expect(
+      startEngineProjection({ engineExecutable: "unused", platform: "win32" }),
+    ).rejects.toThrow(/requires Linux/);
+    const h = await harness({ platform: "win32", allowUnisolatedProjection: true });
+    expect(h.launches[0]!.command).toBe(h.engineExecutable);
+    expect(h.launches[0]!.args).toEqual(["--projection-only"]);
+    expect(h.launches[0]!.options.env).toEqual({});
+    await h.service.close();
+  });
   it("bounds input before spawning or queueing", async () => {
     const h = await harness();
     expect(

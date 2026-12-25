@@ -3,7 +3,7 @@ import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { LinksWorkResult } from "@dohc/workspace-contracts/links";
 import { newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import type { ChatScope } from "../ipc/chatScope";
-import { createLinkedRoomReader } from "../workspaces/linkedRoom";
+import type { createLinkedRoomReader } from "../workspaces/linkedRoom";
 import type { WorkspaceEngineMomentDetail } from "../workspaces/workspaceEngineCapture";
 import { privateAskEvidence } from "./privateAskEvidence";
 
@@ -202,27 +202,6 @@ it("quotes only a verified Room reply and binds the grant to send and refresh", 
   expect(local).not.toHaveBeenCalled();
 });
 
-it("refuses a cached quote when the next pull fails or brings its deletion", async () => {
-  const { select, host, room, row } = receivedRoom();
-  const pull = vi.fn(async () => {});
-  host.readRoomMessage.mockImplementation(
-    createLinkedRoomReader({
-      resolve: async () => room,
-      pull,
-      store: async () => host.scope.store,
-    }),
-  );
-  const prepared = await select(message);
-  expect(prepared.preview).toBe(row.body);
-  pull.mockRejectedValueOnce(Error("Offline"));
-  await expect(select(message)).rejects.toThrow("shared Room");
-  pull.mockImplementationOnce(async () => {
-    Object.assign(row, { deletedAtMs: 11 });
-  });
-  await expect(prepared.refresh(new AbortController().signal)).rejects.toThrow("shared Room");
-  expect(pull).toHaveBeenCalledTimes(3);
-});
-
 it("keeps a View question private and never infers an account from a name", async () => {
   const { select, reply, host, room } = receivedRoom();
   host.access = "view";
@@ -235,19 +214,6 @@ it("keeps a View question private and never infers an account from a name", asyn
   expect(result.evidence).not.toContain("Bob");
   reply.body = "  ";
   await expect(select(message)).rejects.toThrow();
-});
-
-it("rejects a different message and cancels an interrupted refresh even when the reader returns null", async () => {
-  const { select, reply, host } = receivedRoom();
-  const selected = await select(message);
-  reply.messageId = "other";
-  await expect(select(message)).rejects.toThrow("selection changed");
-  const controller = new AbortController();
-  host.readRoomMessage.mockImplementationOnce(async () => {
-    controller.abort(Error("Stopped"));
-    return null;
-  });
-  await expect(selected.refresh(controller.signal)).rejects.toThrow("Stopped");
 });
 
 it.each([

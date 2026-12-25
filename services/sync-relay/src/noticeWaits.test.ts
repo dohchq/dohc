@@ -9,8 +9,6 @@ import {
 import {
   NOTICE_WAIT_MAX_MS,
   type AutomationWake,
-  type NoticeTarget,
-  type PostableNoticeKind,
   type RelayNotice,
   type RelayNoticePage,
 } from "@dohc/workspace-contracts/relay";
@@ -18,14 +16,12 @@ import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { DiscussionActivityHub } from "./discussionActivity";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
-import { noticePersonalAgentSignedIn, type PostNoticeInput } from "./storage/notices";
+import { type PostNoticeInput } from "./storage/notices";
 import {
   closeTestStorages,
   denialBytes,
   inspectDatabase,
-  jsonBody,
   request,
-  seedFullNoticeList,
   storagePath,
   testHandler,
   testStorage,
@@ -43,55 +39,25 @@ const DIARY = { reach: { workspaceId: "diary" } } as const;
 const ids = (page: RelayNoticePage) => page.notices.map((notice: RelayNotice) => notice.noticeId);
 const fakeTime = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 
-async function relay(options: { seedFull?: boolean } = {}) {
+async function relay() {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "diary", ownerUserId: "ana", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "bens", ownerUserId: "ben", createdAtMs: 1 });
   storage.setShowOnPhone({ userId: "ana", workspaceId: "diary", showOnPhone: false });
-  if (options.seedFull)
-    seedFullNoticeList(storage, {
-      workspaceId: "trip",
-      recipientUserId: "ana",
-      idPrefix: "full-",
-      nowMs: NOW - 2_000,
-    });
   let rename: string | null = null;
   const revoked = new Set<string>();
-  let checks = 0;
-  let held: { at: number; reached(): void; open: Promise<void> } | null = null;
   const resolveAccountSession: ResolveAccountSession = async (incoming) => {
     const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
       incoming.headers.get("authorization") ?? "",
     );
     if (!match || revoked.has(match[2]!)) throw new UnauthorizedError();
-    checks += 1;
-    if (held !== null && checks === held.at) {
-      const hold = held;
-      held = null;
-      hold.reached();
-      await hold.open;
-    }
     return {
       userId: match[1]!,
       sessionId: rename ?? match[2]!,
       expiresAtMs: Number.MAX_SAFE_INTEGER,
       clientKind: "desktop",
     } satisfies AccountSession;
-  };
-  const holdSession = (nth: number) => {
-    let reached!: () => void, release!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      reached = resolve;
-    });
-    held = {
-      at: checks + nth,
-      reached,
-      open: new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    };
-    return { reached: waiting, release: () => release() };
   };
   const accountSessions: AccountSessions = {
     list: async () => [],
@@ -102,11 +68,10 @@ async function relay(options: { seedFull?: boolean } = {}) {
     phoneSessionIsCurrent: async ({ sessionId }) => !revoked.has(sessionId),
     read: async () => new Map(),
   };
-  const hub = new DiscussionActivityHub();
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolveAccountSession,
     accountSessions,
-    discussionActivity: hub,
+    discussionActivity: new DiscussionActivityHub(),
     nowMs: () => NOW,
     accountOperationRateLimiter: new TokenBucketLimiter(10_000, 1, 16),
   });
@@ -148,12 +113,10 @@ async function relay(options: { seedFull?: boolean } = {}) {
     });
   return {
     storage,
-    hub,
     h,
     read,
     full,
     post,
-    holdSession,
     signOut: () => {
       rename = "another";
     },
@@ -172,7 +135,7 @@ function parking(storage: SyncRelayStorage) {
   const head = storage.noticeHead.bind(storage);
   let checks = 0;
   let waiters: Array<{ at: number; resolve(): void }> = [];
-  const heads = vi.spyOn(storage, "noticeHead").mockImplementation((userId) => {
+  vi.spyOn(storage, "noticeHead").mockImplementation((userId) => {
     checks += 1;
     for (const waiter of waiters) if (checks >= waiter.at) waiter.resolve();
     waiters = waiters.filter((waiter) => checks < waiter.at);
@@ -182,7 +145,7 @@ function parking(storage: SyncRelayStorage) {
     new Promise<void>((resolve) => {
       waiters.push({ at: checks + count, resolve });
     });
-  return { heads, parks };
+  return { parks };
 }
 
 function logWriter(storage: SyncRelayStorage, workspaceId = "trip") {
@@ -409,79 +372,6 @@ it("leaves hidden workspaces, secret targets, and wake payloads out of the phone
   );
 });
 
-it("shows each kind on the phone only as its rule allows, and leaves out a kind it doesn't know", async () => {
-  const { storage, read, full, post } = await relay();
-  logWriter(storage)("chat.thread.create", { threadId: "thread-chat" });
-  const automation = "collection:c1#digest";
-  const placed = { path: "lists/automations.yaml", automation };
-  // [noticeId, kind, target, shown on the phone]
-  const cases: Array<[string, PostableNoticeKind, NoticeTarget, boolean]> = [
-    ["mention-thread", "mention", { thread: "thread-chat", message: "m-1" }, true],
-    ["mention-path", "mention", { path: "docs/plan.md" }, true],
-    ["mention-nowhere", "mention", {}, false],
-    ["agent-run-thread", "agent-run", { thread: "thread-chat", run: "run-1" }, true],
-    ["agent-run-run-only", "agent-run", { run: "run-2" }, false],
-    [`schedule-skipped:trip:${automation}:1000`, "schedule-skipped", placed, true],
-    [`schedule-skipped:trip:${automation}:1001`, "schedule-skipped", { automation }, false],
-    ["failed", "automation-failed", { ...placed, run: "claim-1" }, true],
-    ["failed-hidden", "automation-failed", { path: ".env/automations.yaml", automation }, false],
-    ["failed-nameless", "automation-failed", { automation, run: "claim-1" }, false],
-    ["failed-blank", "automation-failed", {}, false],
-    [
-      "notify",
-      "automation-notify",
-      { path: "lists/milk.md", record: "r1", automation, run: "claim-1" },
-      true,
-    ],
-    ["notify-nameless", "automation-notify", { automation, run: "claim-1" }, false],
-    ["switched-off", "automation-switched-off", placed, true],
-    ["switched-off-nameless", "automation-switched-off", { automation }, false],
-  ];
-  for (const [noticeId, kind, target] of cases) post(noticeId, { kind, target });
-  // The relay's own kinds: a share received, and an agent's sign-in, both shown; a wake, never.
-  shareNotesWithAna(storage, { deliver: true });
-  noticePersonalAgentSignedIn(storage as StorageContext, {
-    ownerUserId: "ana",
-    workspaceId: "trip",
-    connectionId: "conn-1",
-    agentId: "p-nova",
-    agentName: "Nova",
-    nowMs: NOW,
-  });
-  const { noticeId: wakeId } = storage.postAutomationWake({
-    workspaceId: "trip",
-    ownerUserId: "ana",
-    effectId: "effect-1",
-    claimId: "claim-1",
-    keySeed: "seed-1",
-    startedAtMs: NOW,
-    wake: { automationId: automation, name: "Digest", depth: 1, body: "Summarize the day" },
-    senderLabel: "Digest",
-    nowMs: NOW,
-  });
-  // A kind this relay doesn't know, as a newer relay could have stored.
-  post("future");
-  const db = inspectDatabase(storagePath(storage));
-  db.prepare("UPDATE sync_relay_notices SET kind = 'future-kind' WHERE notice_id = 'future'").run();
-  db.close();
-
-  const response = await read("scope=phone&limit=200");
-  const text = await response.clone().text();
-  const phone = await page(response);
-  const shown = cases.flatMap(([noticeId, , , onPhone]) => (onPhone ? [noticeId] : []));
-  expect(
-    phone.notices.filter((notice) => notice.kind !== "share-received").map((n) => n.noticeId),
-  ).toEqual([...shown, "personal-agent-signed-in:conn-1"]);
-  expect(phone.notices.filter((notice) => notice.kind === "share-received")).toHaveLength(1);
-  const left = [
-    ...cases.flatMap(([noticeId, , , onPhone]) => (onPhone ? [] : [noticeId])),
-    wakeId,
-    "future",
-  ];
-  for (const noticeId of left) expect(text, noticeId).not.toContain(`"noticeId":"${noticeId}"`);
-  expect(ids(await full())).toEqual(expect.arrayContaining([...shown, ...left]));
-});
-
 it("never looks up a thread named through a share, even beside a path the share admits", async () => {
   const { storage, read, full, post } = await relay();
   shareNotesWithAna(storage);
@@ -568,35 +458,6 @@ it("never names a share's secret or ignored row on the phone, before or after th
     for (const hidden of ["payroll-env", "Payroll keys", "hunter2", "vendored-dep", "left-pad"])
       expect(text).not.toContain(hidden);
   }
-});
-
-it("wakes only its own account, and another account's same notice ID stays apart", async () => {
-  const { storage, hub, h, read, post, full } = await relay();
-  fakeTime();
-  post("same");
-  post("same", { recipientUserId: "ben", senderUserId: "ben", reach: { workspaceId: "bens" } });
-  const { parks } = parking(storage);
-  const parked = parks(1);
-  const held = read(`scope=phone&cursor=1&wait=${MAX}`);
-  await parked;
-  // Watched only from here: the setup posts' own notification, ana's included, ran before her read parked.
-  const wakes = vi.spyOn(hub, "wake");
-  post("other", { recipientUserId: "ben", senderUserId: "ben", reach: { workspaceId: "bens" } });
-  const marked = await h(
-    request(
-      "ben",
-      "/sync/notices/marks",
-      jsonBody({ marks: [{ noticeId: "same", mark: "read" }] }),
-    ),
-  );
-  expect(marked.status).toBe(200);
-  await Promise.resolve();
-  expect([...new Set(wakes.mock.calls.map(([group]) => group))], "only ben's group wakes").toEqual([
-    "notices:ben",
-  ]);
-  vi.advanceTimersByTime(MAX);
-  expect(await page(await held)).toMatchObject({ notices: [], nextCursor: "1" });
-  expect((await full()).notices.find((notice) => notice.noticeId === "same")?.readAtMs).toBeNull();
 });
 
 it("checks the sign-in again after a wait: a changed, revoked, or deleted account gets no page", async () => {

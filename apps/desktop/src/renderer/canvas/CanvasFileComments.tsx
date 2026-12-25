@@ -1,11 +1,12 @@
 import { COMMENT_RESOLVED_EMOJI } from "@dohc/workspace-contracts/engine";
-import { Check, MessageSquare, MessageSquarePlus, X } from "lucide-react";
+import { Check, Lock, MessageSquare, MessageSquarePlus, X } from "lucide-react";
 import {
   type MouseEvent,
   type ReactNode,
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -14,11 +15,14 @@ import type {
   ChatThreadRecord,
   CommentBlockedBy,
 } from "../../ipc/bridgeContract";
+import { isUnanswered } from "../../ipc/errorWords";
 import { joinedByAnother } from "../../ipc/joinedAccountWords";
 import { bridge } from "../bridge";
 import { nextLinkNavigation, type HeadingTarget } from "../MarkdownView";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
+import { refuse } from "../reducedMotion";
 import { relativeTime } from "../relativeTime";
+import { useWindowShown } from "../ui/useWindowShown";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
 import {
   chatAuthorLabel,
@@ -146,6 +150,36 @@ export function useFileCommentThreads(props: {
   return { ready, error: read.error, retry };
 }
 
+// The comments that nobody but this owner reads. After a change, `sure` is false until the server
+// answers, and the last answer only keeps each label's place. No event tells of another device's share.
+function useOwnerOnlyComments(workspaceId: string, path: string, ask: boolean) {
+  const [change, changed] = useReducer((count: number) => count + 1, 0);
+  const { value, retry } = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([workspaceId, path, ask, change]),
+    load: async () => {
+      const asked = ask && bridge().listOwnerOnlyComments({ workspaceId, path });
+      return asked ? asked.catch(() => null) : null;
+    },
+  });
+  useEffect(() => {
+    if (!ask) return;
+    const timer = window.setInterval(() => void retry(), 30_000);
+    const stops = [
+      bridge().onCloudSessionChanged(changed),
+      bridge().onWorkspaceActivity((event) => {
+        if (event.workspaceId === undefined || event.workspaceId === workspaceId) changed();
+      }),
+      () => window.clearInterval(timer),
+      () => window.removeEventListener("focus", changed),
+    ];
+    window.addEventListener("focus", changed);
+    return () => stops.forEach((stop) => stop());
+  }, [ask, retry, workspaceId]);
+  const last = useRef<readonly string[]>([]);
+  last.current = value?.threadIds ?? last.current;
+  return { ids: last.current, sure: !!value?.threadIds };
+}
+
 export type FileCommentThreads = ReturnType<typeof useFileCommentThreads>;
 
 export function unresolvedOf(comments: Comment[]): Comment[] {
@@ -226,16 +260,20 @@ export function FileCommentsBeside(props: {
   path: string;
   threads: FileCommentThreads;
   panel: FileCommentsPanel;
+  own?: boolean;
   report: Report;
   onOpenPath: (path: string, heading?: HeadingTarget) => void;
 }) {
   const { panel } = props;
+  const seen = useWindowShown() && panel.shown && !!props.threads.ready?.comments.length;
+  const ownerOnly = useOwnerOnlyComments(props.workspaceId, props.path, !!props.own && seen);
   return (
     <div hidden={!panel.shown} className={panel.shown ? "contents" : "hidden"}>
       <FileCommentsColumn
         workspaceId={props.workspaceId}
         path={props.path}
         threads={props.threads}
+        ownerOnly={ownerOnly}
         report={props.report}
         onOpenPath={props.onOpenPath}
         onOpen={panel.show}
@@ -254,6 +292,7 @@ export function FileCommentsColumn(props: {
   workspaceId: string;
   path: string;
   threads: FileCommentThreads;
+  ownerOnly: ReturnType<typeof useOwnerOnlyComments>;
   report: Report;
   onOpenPath: (path: string, heading?: HeadingTarget) => void;
   onOpen: () => void;
@@ -310,6 +349,7 @@ export function FileCommentsColumn(props: {
 
   // A new draft takes the typing at once, as the Page's Comment button promises.
   const drafting = draft !== null;
+  const draftBox = useRef<HTMLElement>(null);
   useEffect(() => {
     if (drafting)
       requestAnimationFrame(() => document.getElementById("file-comment-draft")?.focus());
@@ -342,6 +382,7 @@ export function FileCommentsColumn(props: {
       setSelected(threadId);
       void threads.retry();
     } catch (error) {
+      if (!isUnanswered(error)) refuse(draftBox.current);
       report("dohc could not post the comment.", error);
     } finally {
       setPosting(false);
@@ -355,6 +396,7 @@ export function FileCommentsColumn(props: {
       key={comment.thread.id}
       comment={comment}
       canComment={canComment}
+      ownerOnly={props.ownerOnly.ids.includes(comment.thread.id) && props.ownerOnly}
       lost={comment.thread.quote !== undefined && places?.get(comment.thread.id) === null}
       selected={selected === comment.thread.id}
       reply={replies[comment.thread.id] ?? ""}
@@ -410,6 +452,7 @@ export function FileCommentsColumn(props: {
         {draft ? (
           // Escape drops the draft, not the whole file window.
           <section
+            ref={draftBox}
             data-testid="file-comment-draft"
             data-edit-in-place
             className="rounded-lg border border-accent/50 bg-bg shadow-sm"
@@ -513,6 +556,7 @@ function CommentCard(props: {
   comment: Comment;
   // False where this viewer only reads: no reply, Resolve or Open again.
   canComment: boolean;
+  ownerOnly: false | { sure: boolean };
   lost: boolean;
   selected: boolean;
   reply: string;
@@ -533,6 +577,11 @@ function CommentCard(props: {
   const title = words.replace(/\s+/g, " ").startsWith(named) ? null : thread.title;
   const last = messages.at(-1)!;
   const resolved = props.comment.resolvedBy.length > 0;
+  const card = useRef<HTMLElement>(null);
+  const refused = (words: string, error: unknown) => {
+    if (!isUnanswered(error)) refuse(card.current);
+    props.report(words, error);
+  };
   const mark = async (event: MouseEvent, state: "added" | "removed") => {
     // Resolving doesn't select the card, so the Page stays put.
     event.stopPropagation();
@@ -546,7 +595,7 @@ function CommentCard(props: {
       });
       props.onRead();
     } catch (error) {
-      props.report("dohc could not change the comment.", error);
+      refused("dohc could not change the comment.", error);
     }
   };
   // Taking back your ✅ opens the comment only when no one else's is there.
@@ -565,7 +614,7 @@ function CommentCard(props: {
       });
       props.onRead();
     } catch (error) {
-      props.report("dohc could not open the comment again.", error);
+      refused("dohc could not open the comment again.", error);
     } finally {
       setSending(false);
     }
@@ -579,13 +628,14 @@ function CommentCard(props: {
       setReply("");
       props.onRead();
     } catch (error) {
-      props.report("dohc could not post the reply.", error);
+      refused("dohc could not post the reply.", error);
     } finally {
       setSending(false);
     }
   };
   return (
     <section
+      ref={card}
       data-testid="file-comment"
       data-thread-id={thread.id}
       aria-current={props.selected ? "true" : undefined}
@@ -619,6 +669,16 @@ function CommentCard(props: {
         >
           <Check size={14} aria-hidden />
         </button>
+      ) : null}
+      {props.ownerOnly ? (
+        <p
+          title="Nobody you share this file with can read this comment."
+          className={`m-0 flex w-fit items-center gap-1 px-3 pt-2 text-[11px] text-subtle ${props.ownerOnly.sure ? "" : "invisible"}`}
+        >
+          <Lock size={11} aria-hidden />
+          Only you
+          <span className="sr-only">. Nobody you share this file with can read this comment.</span>
+        </p>
       ) : null}
       {props.lost && !resolved ? (
         <p className="m-0 px-3 pt-2 text-[11px] text-subtle">Can’t find this text in the page.</p>

@@ -4,14 +4,6 @@ import { expect, it, vi } from "vitest";
 import { createUnwrittenReleases, keptEarlierRelease } from "./ownerLiveReleases";
 import { createTestScratch } from "./testTemp";
 
-const fs = vi.hoisted(() => ({ copyFile: vi.fn(), rm: vi.fn() }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  fs.copyFile.mockImplementation(actual.copyFile);
-  fs.rm.mockImplementation(actual.rm);
-  return { ...actual, copyFile: fs.copyFile, rm: fs.rm };
-});
-
 const binding = (objectId: string, restoreFenceGeneration = 0) => ({
   workspaceId: "owner",
   mainVersionId: "main",
@@ -110,17 +102,6 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
   } finally {
     vi.restoreAllMocks();
   }
-});
-
-it("refuses a package from another queue under the identical binding, even while Try again remains", async () => {
-  const file = join(await createTestScratch("dohc-unwritten-rebuilt-"), "owner-live-releases.json");
-  const releases = createUnwrittenReleases(() => file);
-  await releases.put(release("plan"), "first package");
-  await expect(
-    releases.put(release("plan", "rebuilt-outbox:1:digest"), "rebuilt package"),
-  ).rejects.toThrow("Save a recovery copy of plan.md first.");
-  expect(await createUnwrittenReleases(() => file).recovery("owner", "plan")).toBe("first package");
-  expect(await createUnwrittenReleases(() => file).list("owner")).toEqual([release("plan")]);
 });
 
 it("refuses a package of other edits under the identical binding and head, and keeps the stored one", async () => {

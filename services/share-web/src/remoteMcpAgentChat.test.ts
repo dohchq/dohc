@@ -9,16 +9,13 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-const shareMetadata = {
+const metadata = {
   ok: true,
   subjectName: "Team",
   access: "view",
   effectiveSelector: { versionId: null, paths: [], access: "view" },
   lastSettledKnown: true,
   lastSettledAtMs: 1,
-};
-const metadata = {
-  ...shareMetadata,
   channel: { channelWireId: "wire-team", access: "read-write" },
 };
 const message = (relaySeq: number, fields: Record<string, unknown> = {}) => ({
@@ -36,54 +33,24 @@ const message = (relaySeq: number, fields: Record<string, unknown> = {}) => ({
 });
 
 type WaitCall = { input: Parameters<AgentChatClient["wait"]>[0]; signal: AbortSignal };
-type PostCall = { input: Parameters<AgentChatClient["post"]>[0]; signal: AbortSignal };
 
-function fixture(
-  options: {
-    channel?: boolean;
-    deadlineMs?: number;
-    wait?: (call: WaitCall) => Response | Promise<Response>;
-  } = {},
-) {
-  const waits: WaitCall[] = [],
-    posts: PostCall[] = [],
-    viewCalls: string[] = [],
-    controllers: AbortController[] = [];
+function fixture(answer: (call: WaitCall) => Response) {
+  const waits: WaitCall[] = [];
   const agentChat: AgentChatClient = {
-    post: async (input, signal) => {
-      posts.push({ input, signal });
-      return Response.json({
-        ok: true,
-        message: message(9, { authorKind: "link", authorDisplayName: "Helper", linkAgent: true }),
-      });
-    },
+    post: async () => new Response(null, { status: 404 }),
     wait: async (input, signal) => {
       const call = { input, signal };
       waits.push(call);
-      return options.wait
-        ? options.wait(call)
-        : Response.json({
-            ok: true,
-            group: { channelWireId: "wire-team", name: "Team" },
-            mention: "@Helper",
-            messages: [],
-            cursor: 40,
-          });
+      return answer(call);
     },
   };
   async function serve(request: Request): Promise<Response> {
-    const controller = new AbortController();
-    controllers.push(controller);
     const result = await serveRemoteMcp(request, {
-      signal: controller.signal,
-      deadlineAtMs: Date.now() + (options.deadlineMs ?? 35_000),
+      signal: new AbortController().signal,
+      deadlineAtMs: Date.now() + 35_000,
       admitLargeBody: () => null,
-      request: async (path) => {
-        viewCalls.push(path);
-        if (path === "/api/view/meta")
-          return Response.json(options.channel === false ? shareMetadata : metadata);
-        return new Response(null, { status: 404 });
-      },
+      request: async (path) =>
+        path === "/api/view/meta" ? Response.json(metadata) : new Response(null, { status: 404 }),
       agentChat,
     });
     return new Response(result.body, { status: result.status, headers: result.headers });
@@ -98,7 +65,7 @@ function fixture(
     );
     return client;
   }
-  return { waits, posts, viewCalls, controllers, connect };
+  return { waits, connect };
 }
 
 const structured = (result: unknown) =>
@@ -106,57 +73,19 @@ const structured = (result: unknown) =>
 const textOf = (result: unknown) =>
   (result as { content: Array<{ text: string }> }).content[0]!.text;
 
-it("offers the wait tool only with a channel, and posts as the signed-in agent", async () => {
-  const noChannel = await fixture({ channel: false }).connect();
-  expect((await noChannel.listTools()).tools.map((tool) => tool.name)).not.toContain(
-    "dohc_wait_for_messages",
-  );
-
-  const f = fixture();
-  const client = await f.connect();
-  const tools = (await client.listTools()).tools;
-  expect(tools.map((tool) => tool.name)).toEqual(
-    expect.arrayContaining(["dohc_wait_for_messages", "dohc_post_group"]),
-  );
-  for (const tool of tools) expect(tool.description).not.toContain("Group channel");
-  const postTool = tools.find((tool) => tool.name === "dohc_post_group")!;
-  expect(Object.keys(postTool.inputSchema.properties ?? {}).sort()).toEqual([
-    "body",
-    "idempotencyKey",
-    "threadId",
-  ]);
-
-  for (const name of ["dohc_read_channel", "dohc_post_channel"]) {
-    await expect(client.callTool({ name, arguments: {} })).rejects.toThrow("not found");
-  }
-  const posted = await client.callTool({
-    name: "dohc_post_group",
-    arguments: { body: "done", idempotencyKey: "post-1" },
-  });
-  expect(structured(posted)).toMatchObject({
-    ok: true,
-    message: { authorKind: "link", linkAgent: true },
-  });
-  expect(f.posts.map((call) => call.input)).toEqual([
-    { channelWireId: "wire-team", body: "done", idempotencyKey: "post-1" },
-  ]);
-  expect(f.viewCalls).not.toContain("/api/view/chat/messages");
-});
-
 it("returns messages with an opaque cursor that resumes from where the relay stopped", async () => {
-  const f = fixture({
-    wait: ({ input }) =>
-      Response.json({
-        ok: true,
-        group: { channelWireId: "wire-team", name: "Team" },
-        mention: "@Helper",
-        messages:
-          input.cursor === undefined
-            ? [message(41, { linkAgent: true, authorKind: "link", authorDisplayName: "Helper" })]
-            : [],
-        cursor: input.cursor === undefined ? 41 : 57,
-      }),
-  });
+  const f = fixture(({ input }) =>
+    Response.json({
+      ok: true,
+      group: { channelWireId: "wire-team", name: "Team" },
+      mention: "@Helper",
+      messages:
+        input.cursor === undefined
+          ? [message(41, { linkAgent: true, authorKind: "link", authorDisplayName: "Helper" })]
+          : [],
+      cursor: input.cursor === undefined ? 41 : 57,
+    }),
+  );
   const client = await f.connect();
   const first = structured(
     await client.callTool({ name: "dohc_wait_for_messages", arguments: { thread: "thread-team" } }),

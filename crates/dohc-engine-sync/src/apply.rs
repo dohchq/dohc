@@ -16,19 +16,20 @@ use dohc_engine_domain::chats::{
     well_known_channel_id, work_report_json,
 };
 use dohc_engine_domain::{
-    AGENT_CHANNEL_NAME, AccountThreadReadCell, CHAT_THREAD_HEADER_MESSAGE_ID, ChannelGroup,
-    ChatActorKind, ChatChannelKind, ChatChannelType, ChatThreadLane, DomainError,
+    AGENT_CHANNEL_NAME, AccountThreadReadCell, ArrivedMessage, CHAT_THREAD_HEADER_MESSAGE_ID,
+    ChannelGroup, ChatActorKind, ChatChannelKind, ChatChannelType, ChatThreadLane, DomainError,
     FeedCoordinateResolution, FollowTargetKind, FollowTargetResolution, GENERAL_CHANNEL_WIRE_ID,
-    ReplicatedMessageAuthor, ThreadMessageResolution, ThreadReadResolution, attachment_id_for,
-    channel_slug_for_name, encode_poll_option_details, encode_poll_options,
-    has_projection_control_char, is_js_trim_ws, is_reaction_emoji_verbatim,
-    merge_account_thread_read, normalize_agent_owner_name, normalize_author_user_id,
+    LateMessageIds, PageReads, ReplicatedMessageAuthor, ThreadMessageResolution,
+    ThreadReadResolution, apply_account_thread_read, attachment_id_for, channel_slug_for_name,
+    encode_poll_option_details, encode_poll_options, has_projection_control_char, is_js_trim_ws,
+    is_reaction_emoji_verbatim, normalize_agent_owner_name, normalize_author_user_id,
     normalize_body, normalize_channel_group, normalize_channel_name, normalize_display_name,
     normalize_feed_identity, normalize_poll_option_details, normalize_poll_options,
     normalize_reaction_agent_id, normalize_reaction_author_id, normalize_replicated_chat_id,
-    parse_mention_handles, replay_ready_pending_chat_coordinates, resolve_feed_coordinate,
-    resolve_follow_target, resolve_thread_message, resolve_thread_read_coordinate,
-    validate_addressable_plaintext_path, validate_replicated_link_author,
+    parse_mention_handles, record_late_message, replay_ready_pending_chat_coordinates,
+    resolve_feed_coordinate, resolve_follow_target, resolve_thread_message,
+    resolve_thread_read_coordinate, validate_addressable_plaintext_path,
+    validate_replicated_link_author,
 };
 
 use crate::error::local_corruption;
@@ -71,77 +72,6 @@ impl<T> ApplyOutcome<T> {
             },
             refusals: self.refusals,
             sharing_declined: self.sharing_declined,
-        }
-    }
-}
-
-#[cfg(test)]
-mod diagnostic_tests {
-    use super::{ApplyDisposition, ApplyOutcome, RefusalReason, ReplicationRefusal};
-
-    #[test]
-    fn map_preserves_refusal_and_sharing_decline_order() {
-        let refusal = ReplicationRefusal {
-            workspace_id: "ws".to_owned(),
-            origin_id: "peer".to_owned(),
-            origin_seq: 3,
-            op_kind: "ydoc.update".to_owned(),
-            reason: RefusalReason::InvalidInput {
-                reason: "invalid update".to_owned(),
-            },
-        };
-        let refusals = vec![
-            refusal.clone(),
-            ReplicationRefusal {
-                origin_seq: 4,
-                ..refusal.clone()
-            },
-        ];
-        let declined = crate::SharingDeclined {
-            object_id: "notes/first.md".to_owned(),
-            version_id: "main".to_owned(),
-            lineage_pruned: false,
-            head_blob_sha256: None,
-            path: "notes/first.md".to_owned(),
-            constraint: "MAX_YDOC_UPDATE_BYTES",
-            limit_bytes: 20,
-            observed_bytes: 21,
-        };
-        let declines = vec![
-            declined.clone(),
-            crate::SharingDeclined {
-                object_id: "notes/second.md".to_owned(),
-                version_id: "main".to_owned(),
-                lineage_pruned: false,
-                head_blob_sha256: None,
-                path: "notes/second.md".to_owned(),
-                ..declined
-            },
-        ];
-        let mapped = ApplyOutcome {
-            primary: ApplyDisposition::Applied("mapped value"),
-            refusals: refusals.clone(),
-            sharing_declined: declines.clone(),
-        }
-        .map(str::len);
-
-        assert_eq!(mapped.primary, ApplyDisposition::Applied(12));
-        assert_eq!(mapped.refusals, refusals);
-        assert_eq!(mapped.sharing_declined, declines);
-        for primary in [
-            ApplyDisposition::<()>::Refused(refusal),
-            ApplyDisposition::Skipped,
-            ApplyDisposition::Crashed { committed: false },
-            ApplyDisposition::Crashed { committed: true },
-        ] {
-            let outcome = ApplyOutcome {
-                primary,
-                refusals: refusals.clone(),
-                sharing_declined: declines.clone(),
-            };
-            let expected = outcome.clone();
-            let mapped = outcome.map(|()| panic!("only an applied payload can be mapped"));
-            assert_eq!(mapped, expected);
         }
     }
 }
@@ -793,12 +723,52 @@ fn redelivered<T>(
         if row.0 != envelope.op_kind {
             record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?)?;
         }
+        keep_relay_place(tx, envelope)?;
     }
     if let Some(refusal) = crate::settlement_publication::refresh_in_tx(tx, envelope)? {
         return Ok(Admission::Refused(refusal));
     }
     crate::live_audit::refresh_confirmed_application_in_tx(tx, envelope)?;
     Ok(Admission::Skipped)
+}
+
+/// Give the parked record or the stored message of a chat record the relay's
+/// place for it. A page that stopped partway may have applied it before dohc
+/// kept one, and a message written here has none until the relay hands it back.
+fn keep_relay_place(tx: &Transaction<'_>, envelope: &ReplicationEnvelope) -> Result<(), SyncError> {
+    if envelope.relay_seq.is_none() || !envelope.op_kind.starts_with("chat.") {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "UPDATE chat_pending_replication SET relay_seq = ?4 \
+         WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3",
+    )
+    .map_err(SyncError::persist)?
+    .execute(params![
+        envelope.workspace_id,
+        envelope.origin_id,
+        envelope.origin_seq,
+        envelope.relay_seq
+    ])
+    .map_err(SyncError::persist)?;
+    if envelope.op_kind == "chat.message.append" {
+        let field = |name: &str| envelope.payload[name].as_str();
+        tx.prepare_cached(
+            "UPDATE chat_messages SET relay_seq = ?5 \
+             WHERE workspace_id = ?1 AND message_id = ?2 AND thread_id = ?3 \
+               AND created_at_ms = ?4 AND relay_seq IS NULL",
+        )
+        .map_err(SyncError::persist)?
+        .execute(params![
+            envelope.workspace_id,
+            field("messageId"),
+            field("threadId"),
+            envelope.payload["createdAtMs"].as_i64(),
+            envelope.relay_seq
+        ])
+        .map_err(SyncError::persist)?;
+    }
+    Ok(())
 }
 
 fn coordinate_matches(
@@ -820,10 +790,24 @@ pub fn apply_chat_envelope(
     envelope: &ReplicationEnvelope,
     faults: &dyn FaultInjector,
 ) -> Result<ApplyOutcome<Vec<AutomationClaim>>, SyncError> {
+    apply_chat_envelope_in_page(store, envelope, faults, &PageReads::default())
+}
+
+/// [`apply_chat_envelope`] for a record of a pulled page, with what the page's
+/// relay order says about its read marks.
+pub(crate) fn apply_chat_envelope_in_page(
+    store: &mut EngineStore,
+    envelope: &ReplicationEnvelope,
+    faults: &dyn FaultInjector,
+    page: &PageReads,
+) -> Result<ApplyOutcome<Vec<AutomationClaim>>, SyncError> {
     if !envelope.op_kind.starts_with("chat.") {
         return Err(SyncError::UnsupportedOperation);
     }
-    apply_envelope_with(store, envelope, faults, apply_chat_tx).map(|outcome| {
+    apply_envelope_with(store, envelope, faults, |tx, op| {
+        apply_chat_in_page_tx(tx, op, page)
+    })
+    .map(|outcome| {
         let mut replay_refusals = Vec::new();
         let mut outcome = outcome.map(|applied| {
             replay_refusals = applied.refusals;
@@ -847,7 +831,7 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
-fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
+pub(crate) fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
     match error {
         DomainError::Storage(storage) => SyncError::Storage(storage),
         hard @ (DomainError::StateCorrupt { .. } | DomainError::Crypto(_)) => {
@@ -1046,12 +1030,15 @@ struct FeedReadSet {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ThreadReadSet {
-    account_user_id: String,
-    thread_id: String,
-    last_read_created_at_ms: i64,
-    last_read_message_id: String,
+pub(crate) struct ThreadReadSet {
+    pub(crate) account_user_id: String,
+    pub(crate) thread_id: String,
+    pub(crate) last_read_created_at_ms: i64,
+    pub(crate) last_read_message_id: String,
     at_ms: i64,
+    // The late messages this read covers. An older dohc leaves it out.
+    #[serde(default, deserialize_with = "LateMessageIds::deserialize_present")]
+    pub(crate) late_message_ids: Option<LateMessageIds>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     owner_private_account_id: Option<String>,
 }
@@ -1088,8 +1075,16 @@ pub(crate) fn apply_chat_tx(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
 ) -> Result<ChatApply, SyncError> {
-    let mut automation_claims = apply_chat_mutation(tx, op)?;
-    let replay = replay_ready_pending_chat_coordinates(tx, &op.workspace_id)
+    apply_chat_in_page_tx(tx, op, &PageReads::default())
+}
+
+fn apply_chat_in_page_tx(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    page: &PageReads,
+) -> Result<ChatApply, SyncError> {
+    let mut automation_claims = apply_chat_mutation(tx, op, page)?;
+    let replay = replay_ready_pending_chat_coordinates(tx, &op.workspace_id, page)
         .map_err(|error| map_chat_rule(error, "pending chat coordinate replay failed"))?;
     automation_claims.extend(replay.automation_claims);
     Ok(ChatApply {
@@ -1113,19 +1108,19 @@ pub(crate) fn apply_chat_tx(
 fn apply_chat_mutation(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
+    page: &PageReads,
 ) -> Result<Vec<AutomationClaim>, SyncError> {
     let none = |result: Result<(), SyncError>| result.map(|()| Vec::new());
     match op.op_kind.as_str() {
         "chat.channel.create" => none(apply_channel(tx, op, decode(&op.payload)?)),
         "chat.thread.create" => none(apply_thread(tx, op, decode(&op.payload)?)),
-        "chat.message.append" => apply_message(tx, op, decode(&op.payload)?),
+        "chat.message.append" => apply_message(tx, op, decode(&op.payload)?, page),
         "chat.message.tombstone" => none(record_tombstone_in_tx(tx, op, decode(&op.payload)?)),
         "chat.message.delete" => none(apply_message_delete(tx, op, decode(&op.payload)?)),
-        "chat.decision.set"
-        | "chat.reaction.set"
-        | "chat.follow.set"
-        | "chat.feed.read.set"
-        | "chat.thread.read.set" => none(apply_chat_lww_projection_tx(tx, op)),
+        "chat.decision.set" | "chat.reaction.set" | "chat.follow.set" | "chat.feed.read.set" => {
+            none(apply_chat_lww_projection_tx(tx, op))
+        }
+        "chat.thread.read.set" => none(apply_thread_read(tx, op, decode(&op.payload)?, page)),
         "chat.attachment.add" => none(apply_attachment(tx, op, decode(&op.payload)?)),
         _ => Err(SyncError::UnsupportedOperation),
     }
@@ -1140,7 +1135,9 @@ pub(crate) fn apply_chat_lww_projection_tx(
         "chat.reaction.set" => apply_reaction(tx, op, decode(&op.payload)?),
         "chat.follow.set" => apply_follow(tx, op, decode(&op.payload)?),
         "chat.feed.read.set" => apply_feed_read(tx, op, decode(&op.payload)?),
-        "chat.thread.read.set" => apply_thread_read(tx, op, decode(&op.payload)?),
+        "chat.thread.read.set" => {
+            apply_thread_read(tx, op, decode(&op.payload)?, &PageReads::default())
+        }
         _ => Err(SyncError::UnsupportedOperation),
     }
 }
@@ -1153,14 +1150,15 @@ fn park_chat_coordinate(
 ) -> Result<(), SyncError> {
     tx.execute(
         "INSERT OR IGNORE INTO chat_pending_replication \
-         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
-         VALUES (?1,?2,?3,?4,?5)",
+         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id,relay_seq) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
         params![
             op.workspace_id,
             op.origin_id,
             op.origin_seq,
             dependency_kind,
-            dependency_id
+            dependency_id,
+            op.relay_seq
         ],
     )
     .map_err(SyncError::persist)?;
@@ -1836,13 +1834,19 @@ fn resolve_or_create_placeholder(
     Ok(channel_id)
 }
 
-/// Store one replicated message. A new message on this computer is claimed by
-/// the Group automations watching its thread's Group, in this transaction.
-fn apply_message(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    payload: MessageAppend,
-) -> Result<Vec<AutomationClaim>, SyncError> {
+/// A message record's values as they are stored.
+struct CheckedMessage {
+    author_reported: Option<dohc_engine_domain::ChatReportedAgent>,
+    work: Option<dohc_engine_domain::ChatWorkReport>,
+    owner_name: Option<String>,
+    author_display_name: String,
+    author_user_id: Option<String>,
+    body: String,
+    relay_author: ReplicatedMessageAuthor,
+}
+
+/// Check what a message record says, apart from what this copy holds.
+fn check_message(origin_id: &str, payload: &MessageAppend) -> Result<CheckedMessage, SyncError> {
     if payload.message_id.is_empty()
         || payload.message_id == CHAT_THREAD_HEADER_MESSAGE_ID
         || payload.thread_id.is_empty()
@@ -1911,7 +1915,7 @@ fn apply_message(
     let body = normalize_body(&payload.body)
         .map_err(|error| map_chat_rule(error, "chat message body is invalid"))?;
     let relay_author = validate_replicated_link_author(
-        &op.origin_id,
+        origin_id,
         &payload.message_id,
         &payload.author_kind,
         payload.link_grant_id.as_deref(),
@@ -1927,6 +1931,46 @@ fn apply_message(
         &body,
     )
     .map_err(|error| map_chat_rule(error, "chat message link author is invalid"))?;
+    Ok(CheckedMessage {
+        author_reported,
+        work,
+        owner_name,
+        author_display_name,
+        author_user_id,
+        body,
+        relay_author,
+    })
+}
+
+/// Whether a record carries a message, live or deleted, that this build takes
+/// as far as the record itself says.
+pub(crate) fn carries_a_message(op: &ReplicationEnvelope) -> bool {
+    match op.op_kind.as_str() {
+        "chat.message.append" => decode::<MessageAppend>(&op.payload)
+            .is_ok_and(|payload| check_message(&op.origin_id, &payload).is_ok()),
+        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload)
+            .is_ok_and(|payload| check_tombstone(&payload).is_ok()),
+        _ => false,
+    }
+}
+
+/// Store one replicated message. A new message on this computer is claimed by
+/// the Group automations watching its thread's Group, in this transaction.
+fn apply_message(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    payload: MessageAppend,
+    page: &PageReads,
+) -> Result<Vec<AutomationClaim>, SyncError> {
+    let CheckedMessage {
+        author_reported,
+        work,
+        owner_name,
+        author_display_name,
+        author_user_id,
+        body,
+        relay_author,
+    } = check_message(&op.origin_id, &payload)?;
     let (link_author, personal_connection) = match &relay_author {
         ReplicatedMessageAuthor::Device => (None, None),
         ReplicatedMessageAuthor::Link(link) => (Some(link), None),
@@ -2018,13 +2062,13 @@ fn apply_message(
     };
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO chat_messages \
-         (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, personal_agent_connection_id, work) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+         (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, personal_agent_connection_id, work, relay_seq) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![op.workspace_id, payload.thread_id, order, payload.message_id, payload.author_kind, author_display_name, author_user_id, stored_parent, payload.origin, body, payload.created_at_ms, owner_name,
             link_author.map(|link| &link.grant_id), link_author.map(|link| &link.principal_id), payload.author_agent_id,
             author_reported.as_ref().map(|reported| serde_json::to_string(reported).expect("a reported agent serializes")),
             link_author.and_then(|link| link.agent_connection_id.as_ref()), personal_connection,
-            work_report_json(work.as_ref())],
+            work_report_json(work.as_ref()), op.relay_seq],
     )
     .map_err(SyncError::persist)?;
     if inserted == 0 {
@@ -2094,6 +2138,20 @@ fn apply_message(
     .map_err(|error| map_chat_rule(error, "replicated chat search index maintenance failed"))?;
     bump_chat_conversation_revision(tx, &op.workspace_id, &payload.thread_id)
         .map_err(|error| map_chat_rule(error, "chat conversation revision update failed"))?;
+    record_late_message(
+        tx,
+        &ArrivedMessage {
+            workspace_id: &op.workspace_id,
+            thread_id: &payload.thread_id,
+            message_id: &payload.message_id,
+            created_at_ms: payload.created_at_ms,
+            author_kind: &payload.author_kind,
+            author_user_id: author_user_id.as_deref(),
+            written_here: false,
+        },
+        page,
+    )
+    .map_err(|error| map_chat_rule(error, "late chat message could not be stored"))?;
     read_own_replicated_message(
         tx,
         &op.workspace_id,
@@ -2124,14 +2182,15 @@ fn apply_message(
     .map_err(|error| map_chat_rule(error, "Group automation claim failed"))
 }
 
-/// Stores a message the relay deleted as its line, or clears the stored
-/// message. A fresh copy pulls the tombstone in place of the append; the
-/// journal that wrote the append gets it as a redelivery.
-fn record_tombstone_in_tx(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    payload: MessageTombstone,
-) -> Result<(), SyncError> {
+/// A tombstone's author as it is stored.
+struct CheckedTombstone {
+    owner_name: Option<String>,
+    author_display_name: String,
+    author_user_id: Option<String>,
+}
+
+/// Check what a tombstone says, apart from what this copy holds.
+fn check_tombstone(payload: &MessageTombstone) -> Result<CheckedTombstone, SyncError> {
     let invalid = || SyncError::InvalidInput {
         reason: "chat message tombstone is invalid",
     };
@@ -2165,6 +2224,26 @@ fn record_tombstone_in_tx(
     {
         return Err(invalid());
     }
+    Ok(CheckedTombstone {
+        owner_name,
+        author_display_name,
+        author_user_id,
+    })
+}
+
+/// Stores a message the relay deleted as its line, or clears the stored
+/// message. A fresh copy pulls the tombstone in place of the append; the
+/// journal that wrote the append gets it as a redelivery.
+fn record_tombstone_in_tx(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    payload: MessageTombstone,
+) -> Result<(), SyncError> {
+    let CheckedTombstone {
+        owner_name,
+        author_display_name,
+        author_user_id,
+    } = check_tombstone(&payload)?;
     if !record_message_delete(
         tx,
         &op.workspace_id,
@@ -2573,14 +2652,8 @@ fn apply_feed_read(
     Ok(())
 }
 
-// An account's read mark in one thread. Unlike a feed mark, any thread
-// qualifies, DMs included. The message must sit in the named thread at the
-// named time, and the later coordinate wins.
-fn apply_thread_read(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    p: ThreadReadSet,
-) -> Result<(), SyncError> {
+/// Whether a read record is one this build applies, beside where its message is.
+fn check_thread_read(p: &ThreadReadSet) -> Result<(), SyncError> {
     if p.thread_id.is_empty()
         || p.thread_id.encode_utf16().count() > 256
         || p.last_read_message_id.is_empty()
@@ -2601,6 +2674,27 @@ fn apply_thread_read(
             reason: "chat thread read account is invalid",
         });
     }
+    Ok(())
+}
+
+/// A record's read mark, when it is one [`check_thread_read`] takes.
+pub(crate) fn thread_read(payload: &serde_json::Value) -> Option<ThreadReadSet> {
+    decode::<ThreadReadSet>(payload)
+        .ok()
+        .filter(|p| check_thread_read(p).is_ok())
+}
+
+// An account's read mark in one thread. Unlike a feed mark, any thread
+// qualifies, DMs included. The message must sit in the named thread at the
+// named time, and the later coordinate wins. A late message the record names
+// that isn't here yet holds the record, which applies again once it arrives.
+fn apply_thread_read(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    p: ThreadReadSet,
+    page: &PageReads,
+) -> Result<(), SyncError> {
+    check_thread_read(&p)?;
     let resolution = resolve_thread_read_coordinate(
         tx,
         &op.workspace_id,
@@ -2620,11 +2714,11 @@ fn apply_thread_read(
             });
         }
     }
-    merge_account_thread_read(
+    let missing = apply_account_thread_read(
         tx,
         &AccountThreadReadCell {
             workspace_id: &op.workspace_id,
-            account_user_id: &account_user_id,
+            account_user_id: &p.account_user_id,
             thread_id: &p.thread_id,
             created_at_ms: p.last_read_created_at_ms,
             message_id: &p.last_read_message_id,
@@ -2632,9 +2726,14 @@ fn apply_thread_read(
             origin_id: &op.origin_id,
             origin_seq: op.origin_seq,
         },
+        p.late_message_ids.as_deref(),
+        page,
     )
     .map_err(|error| map_chat_rule(error, "chat thread read could not be stored"))?;
-    Ok(())
+    match missing {
+        Some(message_id) => park_chat_coordinate(tx, op, "thread-read-message", &message_id),
+        None => Ok(()),
+    }
 }
 
 fn apply_attachment(

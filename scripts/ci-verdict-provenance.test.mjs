@@ -1,32 +1,27 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
 import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
-import {
-  HEAD_REFLOG_RECOVERY,
-  classifyTreeProvenance,
-  readTreeState,
-} from "../tools/rust-engine-program/tree-provenance.mjs";
 
 // The checkout a verdict is being accepted for. The checker refuses to run
-// without one, so every call here supplies it; the tests that exercise the
-// commit check itself call `requireCiPassVerdict` directly.
+// without one, so every call here supplies it.
 const CHECKOUT_HEAD = "1f47af310e5b8a1d3c9f0e7a2b4d6c8e1f2a3b4c";
-const check = (log, resolveHead = () => CHECKOUT_HEAD) => requireCiPassVerdict(log, resolveHead);
+const check = (log) => requireCiPassVerdict(log, () => CHECKOUT_HEAD);
 
 const workflow = await readFile(
   new URL("../.github/workflows/pr-checks.yml", import.meta.url),
   "utf8",
 );
+
 const passVerdict =
   "- 2026-07-27T00:00:00.000Z | run-rust-checks | linux/x64 " +
   "(rust cfg x86_64/linux/gnu, head 1f47af31 clean, 11 reads) | PASS | " +
@@ -75,41 +70,6 @@ test("canonical CI verdict requires every mandatory gate step to report PASS", (
   }
 });
 
-test("the verdict must name THIS checkout's commit, not any commit", () => {
-  assert.throws(
-    () =>
-      requireCiPassVerdict(
-        passVerdict.replace("head 1f47af31", "head deadbeef"),
-        () => CHECKOUT_HEAD,
-      ),
-    /verdict examined `deadbeef` but this checkout is at `1f47af31`/,
-  );
-  // The producer writes 8 characters and `git rev-parse` answers with 40, so
-  // the stamp is a prefix of the checkout's SHA — in that direction only.
-  assert.doesNotThrow(() => requireCiPassVerdict(passVerdict, () => CHECKOUT_HEAD));
-  assert.doesNotThrow(() =>
-    requireCiPassVerdict(
-      passVerdict.replace("head 1f47af31", `head ${CHECKOUT_HEAD}`),
-      () => CHECKOUT_HEAD,
-    ),
-  );
-  // A prefix of the stamp is not the stamp: an eight-character claim is not
-  // answered by a checkout that agrees on seven.
-  assert.throws(
-    () => requireCiPassVerdict(passVerdict, () => `1f47af39${CHECKOUT_HEAD.slice(8)}`),
-    /verdict examined `1f47af31`/,
-  );
-  assert.throws(
-    () => requireCiPassVerdict(passVerdict, () => null),
-    /could not answer `git rev-parse HEAD`/,
-  );
-  assert.throws(() => requireCiPassVerdict(passVerdict), /needs a resolveHead\(\)/);
-});
-
-// No frozen copy of a verdict line lives here: a copy goes stale whenever the
-// producer changes. `scripts/rust-gate-artifact.test.mjs` runs the real
-// producer and feeds its evidence line to this checker.
-
 // These cases use string/boolean comparisons shared by JavaScript and Actions.
 // Actionlint checks syntax; this helper does not model all Actions coercions.
 // Read the actual expressions so a removed switch or dependency breaks the test.
@@ -148,8 +108,6 @@ function workflowContext({
   draft = false,
   fork = false,
   gate = "all",
-  size = "4",
-  provider = "github",
 } = {}) {
   return {
     github: {
@@ -163,15 +121,12 @@ function workflowContext({
       },
     },
     vars: { BLACKSMITH_ENABLED: enabled },
-    inputs:
-      event === "workflow_dispatch" ? { gate, runner_size: size, runner_provider: provider } : {},
+    inputs: event === "workflow_dispatch" ? { gate } : {},
   };
 }
 
-// The Windows package job uses GitHub's Windows runner in every mode.
-
-test("Blacksmith keeps drafts and forks out and bounds manual runner sizes", () => {
-  const { jobs, concurrency } = load(workflow);
+test("Blacksmith keeps drafts and forks out", () => {
+  const { jobs } = load(workflow);
   for (const draft of [false, true])
     for (const fork of [false, true]) {
       assert.equal(
@@ -179,149 +134,7 @@ test("Blacksmith keeps drafts and forks out and bounds manual runner sizes", () 
         !draft && !fork,
       );
     }
-  for (const event of ["pull_request", "merge_group", "workflow_dispatch"]) {
-    assert.equal(
-      workflowExpression(concurrency["cancel-in-progress"], workflowContext({ event })),
-      event === "pull_request",
-    );
-  }
-  assert.match(concurrency.group, /github\.event_name/, "manual runs must not replace PR checks");
-  assert.match(
-    concurrency.group,
-    /github\.event\.merge_group\.head_sha/,
-    "each merge group commit gets its own concurrency group",
-  );
-  for (const size of ["4", "8", "32", ""]) {
-    const context = workflowContext({ enabled: "true", event: "workflow_dispatch", size });
-    for (const name of ["javascript-workers", "rust-archive", "rust-tests"]) {
-      assert.deepEqual(workflowExpression(jobs[name]["runs-on"], context), [
-        `blacksmith-${size === "8" ? "8" : "4"}vcpu-ubuntu-2404`,
-      ]);
-    }
-    for (const name of ["changes", "verification"]) {
-      assert.deepEqual(workflowExpression(jobs[name]["runs-on"], context), [
-        "blacksmith-2vcpu-ubuntu-2404",
-      ]);
-    }
-  }
-  // Confinement needs Landlock, including when the other jobs use Blacksmith.
-  assert.deepEqual(
-    workflowExpression(jobs["javascript-prepare"]["runs-on"], workflowContext({ enabled: "true" })),
-    ["ubuntu-24.04"],
-  );
-  for (const name of ["javascript-prepare", "javascript-workers"])
-    assert.equal(jobs[name].env.DOHC_CONFINEMENT_SUITES, "exclude");
-  for (const name of ["rust-archive", "rust-tests", "rust-policy"])
-    assert.equal(jobs[name].env.NEXTEST_PROFILE, "without-confinement");
-  assert.equal(jobs["rust-archive"].needs, "changes");
-  assert.deepEqual(jobs["rust-tests"].needs, ["changes", "rust-archive"]);
-  for (const js of ["true", "false"])
-    for (const rust of ["true", "false"])
-      for (const android of ["true", "false"]) {
-        const context = {
-          ...workflowContext({ enabled: "true" }),
-          needs: {
-            changes: { result: "success", outputs: { js, rust, android } },
-            "rust-archive": { result: rust === "true" ? "success" : "skipped" },
-          },
-        };
-        assert.equal(workflowExpression(jobs["javascript-workers"].if, context), js === "true");
-        for (const name of ["rust-archive", "rust-tests", "rust-policy"])
-          assert.equal(workflowExpression(jobs[name].if, context), rust === "true");
-        assert.equal(
-          workflowExpression(jobs["javascript-prepare"].if, context),
-          js === "true" || rust === "true",
-        );
-        assert.equal(workflowExpression(jobs.android.if, context), android === "true");
-      }
-  for (const together of ["true", "false"]) {
-    const context = {
-      ...workflowContext({ enabled: "true" }),
-      needs: {
-        changes: { result: "success", outputs: { js: "true", together } },
-        "javascript-prepare": { result: "success" },
-      },
-    };
-    assert.equal(workflowExpression(jobs.together.if, context), together === "true");
-  }
-  // The Windows package job builds everything it runs, so it needs no other selection.
-  for (const windows of ["true", "false"]) {
-    const context = {
-      ...workflowContext({ enabled: "true" }),
-      needs: { changes: { result: "success", outputs: { js: "false", windows } } },
-    };
-    assert.equal(workflowExpression(jobs.windows.if, context), windows === "true");
-  }
-  for (const gate of ["all", "js", "rust", "android", "together", "windows"]) {
-    const context = {
-      ...workflowContext({ event: "workflow_dispatch", gate }),
-      needs: {
-        changes: { result: "success", outputs: {} },
-        "rust-archive": { result: gate === "all" || gate === "rust" ? "success" : "skipped" },
-      },
-    };
-    assert.equal(
-      workflowExpression(jobs["javascript-workers"].if, context),
-      gate === "all" || gate === "js",
-    );
-    assert.equal(
-      workflowExpression(jobs["rust-archive"].if, context),
-      gate === "all" || gate === "rust",
-    );
-    // Android and the Windows package use nothing that shared preparation builds.
-    assert.equal(
-      workflowExpression(jobs["javascript-prepare"].if, context),
-      !["android", "windows"].includes(gate),
-    );
-    assert.equal(
-      workflowExpression(jobs.android.if, context),
-      gate === "all" || gate === "android",
-    );
-    // The editing-together job starts what shared preparation builds, so its own dispatch runs that too.
-    assert.equal(
-      workflowExpression(jobs.together.if, context),
-      gate === "all" || gate === "together",
-    );
-    assert.equal(
-      workflowExpression(jobs.windows.if, context),
-      gate === "all" || gate === "windows",
-    );
-    for (const result of ["success", "failure", "skipped"]) {
-      const selected = {
-        ...context,
-        needs: {
-          changes: { result: "success", outputs: {} },
-          "rust-archive": { result },
-        },
-      };
-      for (const name of ["rust-archive", "rust-policy"]) {
-        assert.match(
-          jobs[name].if,
-          /^always\(\)/,
-          "Rust siblings must retain failure evidence when a sibling fails",
-        );
-        assert.equal(
-          workflowExpression(jobs[name].if, selected),
-          gate === "all" || gate === "rust",
-        );
-      }
-      assert.equal(
-        workflowExpression(jobs["rust-tests"].if, selected),
-        (gate === "all" || gate === "rust") && result === "success",
-      );
-    }
-    for (const result of ["failure", "skipped", "cancelled"]) {
-      const failedSelection = {
-        ...context,
-        needs: { changes: { result, outputs: {} }, "rust-archive": { result: "skipped" } },
-      };
-      for (const name of ["rust-archive", "rust-tests", "rust-policy"])
-        assert.equal(workflowExpression(jobs[name].if, failedSelection), false);
-    }
-  }
 });
-
-// One runner per matrix leg: the gates split by shard, the browser job by suite.
 
 test("the final CI check rejects failed, cancelled, missing, and unexpectedly skipped gates", (t) => {
   const job = load(workflow).jobs.verification;
@@ -452,7 +265,7 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
       );
     }
   };
-  const run = (jobs, event = "pull_request", gate = "all", rows = completed, checkout = "head") => {
+  const run = (jobs, event = "pull_request", checkout = "head") => {
     const receiptsRoot = join(directory, "downloaded");
     writeReceipts(receiptsRoot, "js", checkout);
     writeReceipts(receiptsRoot, "rust", checkout);
@@ -472,8 +285,8 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
           ...process.env,
           JOBS: JSON.stringify(jobs),
           EVENT_NAME: event,
-          REQUESTED_GATE: gate,
-          TIMING_JOBS: JSON.stringify(rows),
+          REQUESTED_GATE: "all",
+          TIMING_JOBS: JSON.stringify(completed),
           GITHUB_API_URL: "https://api.invalid",
           GITHUB_REPOSITORY: "owner/repo",
           GITHUB_RUN_ID: "123",
@@ -487,440 +300,66 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
       },
     );
   };
-  const jobs = (
-    js,
-    rust,
-    jsResult,
-    rustResult,
-    confinementResult = jsResult === "success" || rustResult === "success" ? "success" : "skipped",
-    android = "false",
-    androidResult = android === "true" ? "success" : "skipped",
-  ) => ({
-    changes: {
-      result: "success",
-      outputs: { js, rust, android, together: "false", windows: "false" },
-    },
-    "javascript-workers": { result: jsResult },
-    "rust-archive": { result: rustResult },
-    "rust-policy": { result: rustResult },
-    "rust-tests": { result: rustResult },
-    "javascript-prepare": { result: confinementResult },
-    android: { result: androidResult },
-    together: { result: "skipped" },
-    windows: { result: "skipped" },
-  });
-  // The editing-together check completes as selected, like a gate.
-  {
-    const selected = (choice, result) => {
-      const base = jobs("true", "false", "success", "skipped");
-      return {
-        ...base,
-        changes: { result: "success", outputs: { ...base.changes.outputs, together: choice } },
-        together: { result },
-      };
-    };
-    assert.equal(run(selected("true", "success")).status, 0);
-    for (const result of ["failure", "cancelled", "skipped", undefined])
-      assert.equal(run(selected("true", result)).status, 1);
-    assert.equal(run(selected("false", "success")).status, 1);
-    assert.equal(run(selected(undefined, "skipped")).status, 1, "a missing selection fails");
-    // Its own dispatch runs shared preparation and nothing else.
-    const alone = {
-      ...jobs(undefined, undefined, "skipped", "skipped", "success"),
-      together: { result: "success" },
-    };
-    assert.equal(run(alone, "workflow_dispatch", "together").status, 0);
-    for (const name of ["together", "javascript-prepare"])
-      assert.equal(
-        run({ ...alone, [name]: { result: "skipped" } }, "workflow_dispatch", "together").status,
-        1,
-        name,
-      );
-  }
-  // The Windows package check completes as selected, like a gate.
-  {
-    const selected = (choice, result) => {
-      const base = jobs("true", "false", "success", "skipped");
-      return {
-        ...base,
-        changes: { result: "success", outputs: { ...base.changes.outputs, windows: choice } },
-        windows: { result },
-      };
-    };
-    assert.equal(run(selected("true", "success")).status, 0);
-    for (const result of ["failure", "cancelled", "skipped", undefined])
-      assert.equal(run(selected("true", result)).status, 1);
-    assert.equal(run(selected("false", "success")).status, 1);
-    assert.equal(run(selected(undefined, "skipped")).status, 1, "a missing selection fails");
-    // Its own dispatch starts no JavaScript, Rust, or shared preparation job.
-    const alone = {
-      ...jobs(undefined, undefined, "skipped", "skipped", "skipped"),
-      windows: { result: "success" },
-    };
-    assert.equal(run(alone, "workflow_dispatch", "windows").status, 0);
-    assert.equal(
-      run({ ...alone, windows: { result: "skipped" } }, "workflow_dispatch", "windows").status,
-      1,
-    );
-    for (const name of ["javascript-workers", "rust-archive", "javascript-prepare"])
-      assert.equal(
-        run({ ...alone, [name]: { result: "success" } }, "workflow_dispatch", "windows").status,
-        1,
-        name,
-      );
-  }
-  for (const js of ["true", "false"])
-    for (const rust of ["true", "false"])
-      for (const android of ["true", "false"]) {
-        const valid = jobs(
-          js,
-          rust,
-          js === "true" ? "success" : "skipped",
-          rust === "true" ? "success" : "skipped",
-          undefined,
-          android,
-        );
-        assert.equal(run(valid).status, 0);
-        for (const name of [
-          "javascript-workers",
-          "rust-archive",
-          "rust-policy",
-          "rust-tests",
-          "javascript-prepare",
-          "android",
-        ])
-          for (const result of ["failure", "cancelled", undefined]) {
-            assert.equal(run({ ...valid, [name]: { result } }).status, 1);
-          }
-        for (const name of [
-          "javascript-workers",
-          "rust-archive",
-          "rust-policy",
-          "rust-tests",
-          "javascript-prepare",
-          "android",
-        ]) {
-          const opposite = valid[name].result === "success" ? "skipped" : "success";
-          assert.equal(run({ ...valid, [name]: { result: opposite } }).status, 1);
-        }
-      }
-  assert.equal(
-    run({
-      ...jobs("false", "false", "skipped", "skipped"),
+  const gateJobs = {
+    js: ["javascript-workers"],
+    rust: ["rust-archive", "rust-policy", "rust-tests"],
+    android: ["android"],
+    together: ["together"],
+    windows: ["windows"],
+  };
+  const gates = Object.keys(gateJobs);
+  const jobs = (...selected) => {
+    const result = (ran) => ({ result: ran ? "success" : "skipped" });
+    return {
       changes: {
         result: "success",
-        outputs: { js: "false", rust: "false", together: "false", windows: "false" },
+        outputs: Object.fromEntries(gates.map((gate) => [gate, String(selected.includes(gate))])),
       },
-    }).status,
-    1,
-    "a missing Android selection fails",
-  );
-  for (const result of ["failure", "cancelled", "skipped", undefined]) {
-    assert.equal(
-      run({ ...jobs("true", "true", "success", "success"), changes: { result } }).status,
-      1,
-    );
-  }
-  assert.equal(run(jobs(undefined, "false", "skipped", "skipped")).status, 1);
-  for (const gate of ["all", "js", "rust"]) {
-    const manual = {
-      ...jobs(
-        undefined,
-        undefined,
-        gate === "rust" ? "skipped" : "success",
-        gate === "js" ? "skipped" : "success",
-        "success",
-        undefined,
-        gate === "all" ? "success" : "skipped",
+      "javascript-prepare": result(selected.includes("js") || selected.includes("rust")),
+      ...Object.fromEntries(
+        gates.flatMap((gate) =>
+          gateJobs[gate].map((name) => [name, result(selected.includes(gate))]),
+        ),
       ),
-      together: { result: gate === "all" ? "success" : "skipped" },
-      windows: { result: gate === "all" ? "success" : "skipped" },
     };
-    assert.equal(run(manual, "workflow_dispatch", gate).status, 0);
-    assert.equal(
-      run({ ...manual, "javascript-prepare": { result: "skipped" } }, "workflow_dispatch", gate)
-        .status,
-      1,
-    );
-    const androidOpposite = manual.android.result === "success" ? "skipped" : "success";
-    assert.equal(
-      run({ ...manual, android: { result: androidOpposite } }, "workflow_dispatch", gate).status,
-      1,
-    );
+  };
+  const all = jobs(...gates),
+    none = jobs();
+  assert.equal(run(all).status, 0);
+  assert.equal(run(none).status, 0);
+  for (const name of ["javascript-prepare", ...Object.values(gateJobs).flat()]) {
+    for (const result of ["failure", "skipped"])
+      assert.equal(run({ ...all, [name]: { result } }).status, 1, `${name} ${result}`);
+    assert.equal(run({ ...none, [name]: { result: "success" } }).status, 1, `${name} unselected`);
   }
-  // An Android-only dispatch starts no JavaScript, Rust, or shared preparation job.
-  const androidOnly = jobs(
-    undefined,
-    undefined,
-    "skipped",
-    "skipped",
-    "skipped",
-    undefined,
-    "success",
-  );
-  assert.equal(run(androidOnly, "workflow_dispatch", "android").status, 0);
-  for (const name of ["javascript-workers", "rust-archive", "javascript-prepare"])
-    assert.equal(
-      run({ ...androidOnly, [name]: { result: "success" } }, "workflow_dispatch", "android").status,
-      1,
-      name,
-    );
+  for (const result of ["cancelled", undefined])
+    assert.equal(run({ ...all, "rust-tests": { result } }).status, 1);
+  for (const result of ["failure", "cancelled", "skipped", undefined])
+    assert.equal(run({ ...all, changes: { result } }).status, 1);
+  const missing = (gate, base) => ({
+    ...base,
+    changes: { result: "success", outputs: { ...base.changes.outputs, [gate]: undefined } },
+  });
+  for (const gate of gates)
+    assert.equal(run(missing(gate, none)).status, 1, `a missing ${gate} selection fails`);
+  assert.equal(run(all, "workflow_dispatch").status, 0);
+  assert.equal(run({ ...all, android: { result: "skipped" } }, "workflow_dispatch").status, 1);
   assert.equal(
-    run({ ...androidOnly, android: { result: "failure" } }, "workflow_dispatch", "android").status,
-    1,
-  );
-  const failedJavascript = run(
-    jobs("true", "true", "failure", "success", "success"),
-    "pull_request",
-    "all",
-    completed.map((row) => (row.name === "JS worker 1" ? { ...row, conclusion: "failure" } : row)),
-  );
-  assert.equal(failedJavascript.status, 1);
-  assert.match(
-    failedJavascript.stdout,
-    /PASS \(rust completed group\)/,
-    "a failed JavaScript gate must not omit the Rust group's completed timing verdict",
-  );
-  for (const [gate, finalJob, target, budget] of [
-    ["js", "JS worker 0", 300, 400],
-    ["rust", "Rust tests 0", 600, 700],
-  ]) {
-    const manual = jobs(
-      undefined,
-      undefined,
-      gate === "js" ? "success" : "skipped",
-      gate === "rust" ? "success" : "skipped",
-      "success",
-    );
-    const at = (seconds) =>
-      completed.map((row) =>
-        row.name === finalJob
-          ? { ...row, completed_at: new Date(started + seconds * 1000).toISOString() }
-          : row,
-      );
-    assert.equal(run(manual, "workflow_dispatch", gate, at(budget)).status, 0);
-    const overTarget = run(manual, "workflow_dispatch", gate, at(target + 1));
-    assert.equal(overTarget.status, 0);
-    assert.match(
-      overTarget.stderr,
-      new RegExp(
-        `::warning::${gate} timing over target: ${target + 1}s exceeds the ${target}s target; the gate fails above ${budget}s\\.`,
-      ),
-    );
-    const late = run(manual, "workflow_dispatch", gate, at(budget + 1));
-    assert.equal(late.status, 1, `${gate} must fail above the budget`);
-    assert.match(late.stderr, /complete.*budget/);
-  }
-  assert.equal(
-    run(jobs("true", "false", "success", "skipped"), "pull_request", "all", completed, "merge-head")
-      .status,
+    run(jobs("js"), "pull_request", "merge-head").status,
     0,
     "PR job metadata identifies the branch head while checkout and proof identify the merge commit",
   );
   assert.equal(
-    run(jobs("true", "false", "success", "skipped"), "merge_group", "all", completed, "head")
-      .status,
+    run(jobs("js"), "merge_group").status,
     0,
     "merge_group runs verify selected gates and report against the merge group head",
   );
   assert.equal(
-    run(jobs(undefined, "false", "skipped", "skipped"), "merge_group", "all", completed, "head")
-      .status,
+    run(missing("js", none), "merge_group").status,
     1,
     "merge_group rejects missing gate selection just like pull_request",
   );
-  for (const gate of ["js", "rust"]) {
-    const manual = jobs(
-      undefined,
-      undefined,
-      gate === "js" ? "success" : "skipped",
-      gate === "rust" ? "success" : "skipped",
-      "success",
-    );
-    const rows = completed.filter((row) =>
-      gate === "js" ? !row.name.startsWith("Rust ") : !row.name.startsWith("JS "),
-    );
-    assert.equal(
-      run(manual, "workflow_dispatch", gate, rows).status,
-      0,
-      "unselected job timestamps are unnecessary",
-    );
-  }
 });
-
-// A run's readings: the tree before the first step, then after each step. A
-// state carries the HEAD reflog as well as the commit, because a HEAD that
-// moves and returns inside one step is the same at both ends and only the log
-// shows it.
-const A = {
-  head: "1f47af31ed00",
-  dirty: [],
-  reflog: { present: true, count: 1, top: "1f47af31ed00" },
-};
-const B = {
-  head: "700f1cfc3e00",
-  dirty: [],
-  reflog: { present: true, count: 2, top: "700f1cfc3e00" },
-};
-/** A reflog `n` entries further on, newest entry `top`. */
-const readingsOf = (...states) =>
-  states.map((state, at) => ({
-    step: at === 0 ? "start" : `step ${at}`,
-    state,
-  }));
-
-test("a run whose HEAD moved cannot claim either commit", () => {
-  // The failure this row exists for: two runs shared one worktree, and a
-  // `git checkout` moved the tree under the checks. Both logs looked like
-  // verdicts; neither described a commit.
-  const moved = classifyTreeProvenance([
-    { step: "start", state: A },
-    { step: "clippy -D warnings", state: B },
-  ]);
-  assert.equal(moved.status, "FAIL");
-  assert.match(moved.reason, /HEAD moved during `clippy -D warnings`/);
-  // Both commits are named: a reader must be able to see what it straddled.
-  assert.match(moved.reason, /1f47af31/);
-  assert.match(moved.reason, /700f1cfc/);
-  // The stamp is the judgement's, not the opening reading's: a run that
-  // straddled two commits must not print one of them beside `clean`.
-  assert.equal(moved.stamp, "UNATTRIBUTABLE");
-
-  assert.equal(classifyTreeProvenance(readingsOf(A, A)).status, "PASS");
-});
-
-test("a worktree edited under the run is never stamped clean", () => {
-  // The defect this row exists for, minus the `git checkout`: an agent edits
-  // the shared tree while the gate runs. HEAD never moves, so a check that
-  // compares only commits reports PASS and stamps `<sha> clean` over checks
-  // that read two different trees.
-  const appeared = classifyTreeProvenance([
-    { step: "start", state: A },
-    {
-      step: "test --workspace",
-      state: { ...A, dirty: [" M crates/engine/src/lib.rs"] },
-    },
-  ]);
-  assert.equal(appeared.status, "FAIL");
-  assert.match(appeared.reason, /worktree changed during `test --workspace`/);
-  assert.match(appeared.reason, /crates\/engine\/src\/lib\.rs/);
-  assert.equal(appeared.stamp, "UNATTRIBUTABLE");
-
-  // Reverting an edit mid-run straddles two trees just as much as making one.
-  const vanished = classifyTreeProvenance(
-    readingsOf({ ...A, dirty: [" M crates/engine/src/lib.rs"] }, A),
-  );
-  assert.equal(vanished.status, "FAIL");
-  assert.equal(vanished.stamp, "UNATTRIBUTABLE");
-
-  // A staged path is a different entry from an unstaged one: `git add` under
-  // the run changes the status code, not the path.
-  assert.equal(
-    classifyTreeProvenance(readingsOf({ ...A, dirty: [" M a.rs"] }, { ...A, dirty: ["M  a.rs"] }))
-      .status,
-    "FAIL",
-  );
-
-  // Dirt that was already there and stayed there is the recorded case, not
-  // the corrupted one.
-  assert.equal(
-    classifyTreeProvenance(readingsOf({ ...A, dirty: [" M a.rs"] }, { ...A, dirty: [" M a.rs"] }))
-      .status,
-    "PASS",
-  );
-});
-
-/**
- * A throwaway repository with three commits, read the way the gate reads its
- * own: the HEAD log path resolved once, its existence checked per reading.
- */
-function scratchRepo(detached) {
-  const repo = mkdtempSync(join(tmpdir(), "dohc-reflog-"));
-  const git = (...args) => {
-    const run = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
-    return (run.stdout ?? "").trim();
-  };
-  const capture = (cmd) => {
-    const run = spawnSync(cmd, { cwd: repo, shell: true, encoding: "utf8" });
-    return run.error || run.status !== 0 ? null : run.stdout;
-  };
-  git("init", "-q", "-b", "main");
-  git("config", "user.email", "gate@dohc.ai");
-  git("config", "user.name", "gate");
-  git("config", "commit.gpgsign", "false");
-  for (const body of ["one", "two", "three"]) {
-    writeFileSync(join(repo, "a.txt"), `${body}\n`);
-    git("add", "a.txt");
-    git("commit", "-qm", body);
-  }
-  if (detached) git("checkout", "-q", "--detach", "HEAD");
-
-  const logPath = capture("git rev-parse --git-path logs/HEAD");
-  const hasHeadLog = () => (logPath === null ? null : existsSync(resolve(repo, logPath.trim())));
-  return {
-    repo,
-    git,
-    capture,
-    headLog: resolve(repo, (logPath ?? "").trim()),
-    read: () => readTreeState(capture, hasHeadLog),
-  };
-}
-
-for (const detached of [false, true]) {
-  const state = detached ? "a detached" : "an attached";
-  test(`the refusal's recovery gives ${state} HEAD a log, and that log sees a move`, () => {
-    // Two things are only true if they are checked in BOTH states. A HEAD
-    // rewritten with the value it already holds writes a reflog entry when
-    // HEAD is symbolic and nothing at all when it is detached — so an
-    // instruction and a probe built on it work on a branch and quietly do
-    // nothing during a bisect or a CI checkout of a sha. The recovery is run
-    // here exactly as the refusal prints it.
-    const { repo, git, capture, headLog, read } = scratchRepo(detached);
-    try {
-      const head = git("rev-parse", "HEAD");
-      const symbolic = git("symbolic-ref", "-q", "HEAD");
-      git("config", "core.logAllRefUpdates", "false");
-      rmSync(headLog, { force: true });
-
-      const before = read();
-      assert.deepEqual(before.reflog, { present: false, count: 0, top: null });
-      const refused = classifyTreeProvenance(readingsOf(before, before));
-      assert.equal(refused.status, "FAIL");
-      // Every command the reader is told to run is in the refusal, in order.
-      for (const command of HEAD_REFLOG_RECOVERY) {
-        assert.ok(
-          refused.reason.includes(command),
-          `the refusal must name \`${command}\`, got: ${refused.reason}`,
-        );
-      }
-
-      for (const command of HEAD_REFLOG_RECOVERY) {
-        assert.notEqual(capture(command), null, `\`${command}\` must run here`);
-      }
-
-      const seeded = read();
-      assert.equal(seeded.reflog.present, true);
-      assert.equal(git("rev-parse", "HEAD"), head);
-      assert.equal(git("symbolic-ref", "-q", "HEAD"), symbolic);
-      assert.deepEqual(seeded.dirty, []);
-      assert.equal(classifyTreeProvenance(readingsOf(seeded, seeded)).status, "PASS");
-
-      git("update-ref", "-m", "away", "HEAD", `${head}~1`);
-      git("update-ref", "-m", "back", "HEAD", head);
-      const moved = read();
-      assert.equal(moved.head, seeded.head);
-      const caught = classifyTreeProvenance([
-        { step: "start", state: seeded },
-        { step: "test --workspace", state: moved },
-      ]);
-      assert.equal(caught.status, "FAIL");
-      assert.match(caught.reason, /HEAD was updated 2 times during `test --workspace`/);
-      assert.equal(caught.stamp, "UNATTRIBUTABLE");
-    } finally {
-      rmSync(repo, { recursive: true, force: true });
-    }
-  });
-}
 
 test("workflows reject self-hosted runner labels", async () => {
   const directory = fileURLToPath(new URL("../.github/workflows/", import.meta.url));

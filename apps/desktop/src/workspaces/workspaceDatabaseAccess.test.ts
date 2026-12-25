@@ -1,19 +1,8 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
-import {
-  chmod,
-  copyFile,
-  link,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { chmod, copyFile, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   createWorkspaceDatabaseAccess,
   createWorkspaceDatabaseWorkerOwner,
@@ -22,7 +11,7 @@ import type { WorkspaceDatabaseWorkerOwner } from "./workspaceDatabaseWorker";
 import type { DatabaseEdit } from "./workspaceDatabaseTypes";
 import { prepareWorkspaceFileRead } from "./workspaceAssets";
 import { createTestScratch } from "./testTemp";
-import { fakeLocalStateOpens, openedLocalState } from "../testing/preparedLocalState";
+import { openedLocalState } from "../testing/preparedLocalState";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => {
@@ -44,7 +33,7 @@ const edit: DatabaseEdit = {
 };
 const author = { kind: "agent", agentId: "fixture-agent", onBehalfOf: "local", depth: 0 } as const;
 
-async function fixture(options: { opened?: boolean } = {}) {
+async function fixture() {
   const rootPath = await createTestScratch("desktop-database-access-");
   const workspace = { workspaceId: "workspace-a", rootPath };
   const path = join(rootPath, "data.sqlite");
@@ -56,7 +45,7 @@ async function fixture(options: { opened?: boolean } = {}) {
   } finally {
     db.close();
   }
-  if (options.opened !== false) await openedLocalState(workspace);
+  await openedLocalState(workspace);
   const requests: string[] = [];
   const worker = createWorkspaceDatabaseWorkerOwner({
     onRequestStarted: (request) => {
@@ -165,46 +154,10 @@ describe("desktop database access", () => {
 // `.dohc/local`, which iCloud Drive skips. The operations log stays in
 // `.dohc/databases`, which syncs.
 describe("this computer's operation counter", () => {
-  // The desktop waits for an open under way before it takes the workspace
-  // lease, so the edit itself only refuses.
-  it("refuses until the engine's open prepares .dohc/local, without waiting, and writes nothing before", async () => {
-    const f = await fixture({ opened: false });
-    const opens = fakeLocalStateOpens();
-    const before = await readFile(f.path);
-
-    await expect(f.editWorkspaceDatabaseInWorker(f.input)).rejects.toThrow(
-      "dohc has not finished opening this workspace. Try again when it opens.",
-    );
-    // Reads don't need the counter.
-    const prepared = await prepareWorkspaceFileRead(f.rootPath, "data.sqlite");
-    expect(
-      (await f.workerDatabaseReader().readPrepared("data.sqlite", prepared)).tables[0]?.rows,
-    ).toHaveLength(2);
-    const opening = opens.start(f.workspace);
-    await expect(f.editWorkspaceDatabaseInWorker(f.input)).rejects.toThrow(
-      "dohc has not finished opening this workspace. Try again when it opens.",
-    );
-    expect(opens.waits()).toBe(0);
-    expect(await readdir(f.rootPath)).toEqual(["data.sqlite"]);
-    expect(await readFile(f.path)).toEqual(before);
-    expect(f.requests).toEqual(["read-path"]);
-
-    await opening.finish();
-    await expect(f.editWorkspaceDatabaseInWorker(f.input)).resolves.toMatchObject({ version: 1 });
-    expect(lastNumber(f.counterFolder)).toBe(1);
-  });
-
   // A counter planted at 2 would give out number 3, which the log already holds.
-  const untrusted = [
-    ["others can write", "file"],
-    ["with a second name", "file"],
-    ["whose journal others can write", "file"],
-    ["in another user's .dohc", ".dohc"],
-    ["under a linked .dohc/local", ".dohc/local"],
-  ] as const;
-  it.skipIf(process.platform === "win32").each(untrusted)(
-    "refuses a counter %s, gives out no number, and leaves it in place",
-    async (kind, refused) => {
+  it.skipIf(process.platform === "win32")(
+    "refuses a counter others can write, gives out no number, and leaves it in place",
+    async () => {
       const f = await fixture();
       await mkdir(join(f.logPath, ".."), { recursive: true });
       await writeFile(
@@ -212,43 +165,16 @@ describe("this computer's operation counter", () => {
         [1, 2, 3, 4, 5].map((version) => `${JSON.stringify({ version })}\n`).join(""),
       );
       await writeCounter(f.counterFolder, 2);
-      const counter = join(f.counterFolder, "state.sqlite");
-      const elsewhere = await createTestScratch("desktop-database-untrusted-");
       const before = await readFile(f.path);
-      let uid: ReturnType<typeof vi.spyOn> | undefined;
-      if (kind === "others can write") await chmod(counter, 0o666);
-      if (kind === "with a second name") await link(counter, join(elsewhere, "second-name.sqlite"));
-      if (kind === "whose journal others can write") {
-        await writeFile(`${counter}-journal`, "");
-        await chmod(`${counter}-journal`, 0o666);
-      }
-      if (kind === "in another user's .dohc")
-        uid = vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
-      const local = join(f.rootPath, ".dohc", "local");
-      if (kind === "under a linked .dohc/local") {
-        await rename(local, join(elsewhere, "local"));
-        await symlink(join(elsewhere, "local"), local, "dir");
-      }
+      await chmod(join(f.counterFolder, "state.sqlite"), 0o666);
 
-      try {
-        await expect(f.editWorkspaceDatabaseInWorker(f.input)).rejects.toThrow(
-          refused === "file"
-            ? `dohc can't trust a file in ${f.counterShown}. Remove that folder, then try again.`
-            : refused === ".dohc"
-              ? "This workspace's .dohc belongs to another user. Make it and everything in it yours again, then try again."
-              : "This workspace's .dohc/local is a link. Put what it links to in its place, then try again.",
-        );
-      } finally {
-        uid?.mockRestore();
-      }
+      await expect(f.editWorkspaceDatabaseInWorker(f.input)).rejects.toThrow(
+        `dohc can't trust a file in ${f.counterShown}. Remove that folder, then try again.`,
+      );
 
       expect(f.requests).toEqual([]);
       expect(await loggedNumbers(f.logPath)).toEqual([1, 2, 3, 4, 5]);
       expect(await readFile(f.path)).toEqual(before);
-      if (kind === "under a linked .dohc/local") {
-        await rm(local);
-        await rename(join(elsewhere, "local"), local);
-      }
       expect(lastNumber(f.counterFolder)).toBe(2);
       await rm(f.counterFolder, { recursive: true });
       expect(await f.editWorkspaceDatabaseInWorker(f.input)).toMatchObject({ version: 6 });

@@ -15,6 +15,8 @@ export const CAPABILITY_WAYS = [
 ] as const;
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 export const RETIRED_CAPABILITY_IDS: readonly string[] = [
+  // Private copies replaced new Versions.
+  "version.create",
   "version.try",
   "version.try.read",
   "version.try.dismiss",
@@ -307,9 +309,6 @@ const LISTED_CAPABILITIES = {
   "version.list": capability("List workspace versions.", {
     mcp: { owner: ["dohc_list_versions"] },
   }),
-  "version.create": capability("Create a workspace version.", {
-    mcp: { owner: ["dohc_create_version"] },
-  }),
   "version.switch": capability("Switch workspace versions.", {
     mcp: { owner: ["dohc_switch_version"] },
   }),
@@ -465,6 +464,7 @@ const LISTED_CAPABILITIES = {
   "chat.bookmark.archive": capability("Archive a saved chat bookmark."),
   "chat.thread.revision.read": capability("Read a thread's revision without marking it read."),
   "chat.decisions.list": capability("List the decisions in a thread."),
+  "chat.questions.list": capability("List the open questions your agents asked in your home."),
   "chat.decision.resolve": capability("Resolve a question or poll in a thread."),
   "chat.attachments.list": capability("List file attachments in a thread."),
   "chat.navigation.list": capability("List Groups and file-linked threads for chat navigation."),
@@ -782,6 +782,9 @@ const LISTED_CAPABILITIES = {
   "dataset.holder.keep": capability(
     "Keep a workspace's Collections on this computer, after confirming when another computer may have them.",
   ),
+  "dataset.offline.writes.settle": capability(
+    "Stop this computer from sending list changes that a window settled or discarded.",
+  ),
   "dataset.offline.writes.read": capability(
     "Read queued offline changes saved for an owner's Collection on this computer.",
   ),
@@ -1041,6 +1044,32 @@ const LISTED_CAPABILITIES = {
   ),
   "device.ended.copy.keep": capability(
     "Keep the files of a received copy whose share or membership ended as the person's own folder.",
+  ),
+  "device.private.copy.create": capability(
+    "Copy a workspace's files into a private folder on this computer.",
+  ),
+  "device.private.copy.list": capability("List the private copies on this computer."),
+  "device.private.copy.update": capability("Bring a workspace's changes into its private copy."),
+  "device.private.copy.review": capability("List what a private copy changed."),
+  "device.private.copy.resolve": capability(
+    "Settle a file that a workspace and its private copy both changed.",
+  ),
+  "device.private.copy.merge": capability(
+    "Ask a person to approve a private copy's changes, then merge them into the workspace.",
+  ),
+  "device.private.copy.finish": capability("Move a private copy to this computer's trash."),
+  "device.private.copy.reviews.list": capability(
+    "List the merges of private copies that wait for a person.",
+  ),
+  "device.private.copy.review.read": capability("Read which files a waiting merge would change."),
+  "device.private.copy.review.file.read": capability(
+    "Read one file of a waiting merge, as it is and as it would be.",
+  ),
+  "device.private.copy.review.settle": capability(
+    "Approve a waiting merge, leave out some of its files, or decline it.",
+  ),
+  "device.private.copy.folder.show": capability(
+    "Show a private copy's folder in this computer's file manager.",
   ),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders."),
   "account.delete.preview": capability(

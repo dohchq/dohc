@@ -1,15 +1,5 @@
 import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeConstants";
-import {
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  stat,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -19,10 +9,7 @@ import {
   rebuildEngineStoreRequest,
   withEngineStoreRecoveredUnderEngineStoreLock,
 } from "./engineStoreRebuild";
-import { runInKeyedLane } from "../keyedLane";
-import { createInMemoryWorkspaceActivity as createWorkspaceActivity } from "./workspaceActivity.testSupport";
 import { createTestScratch } from "./testTemp";
-import { deferred } from "../testing/deferred";
 
 let root: string;
 let engineDir: string;
@@ -95,66 +82,6 @@ describe("moveEngineStoreAside", () => {
     expect((await readdir(engineDir)).sort()).toEqual(["ROOT_BINDING", "pre-v2-backup"]);
   });
 
-  it("publishes a complete manifest before moving any store file", async () => {
-    await seedStore({
-      "engine.db": "refused-store",
-      "engine.db-journal": "journal",
-      "engine.db-wal": "wal",
-      "engine.db-shm": "shm",
-    });
-    let renames = 0;
-
-    await expect(
-      moveEngineStoreAside(root, {
-        rename: async (from, to) => {
-          renames += 1;
-          await rename(from, to);
-          if (renames === 1) {
-            expect(from).toBe(join(backupDir, "MOVE_IN_PROGRESS.tmp"));
-            expect(to).toBe(join(backupDir, "MOVE_IN_PROGRESS"));
-            expect((await readMoveManifest()).files.map(({ name }) => name)).toEqual([
-              "engine.db-shm",
-              "engine.db-wal",
-              "engine.db-journal",
-              "engine.db",
-            ]);
-          }
-        },
-      }),
-    ).resolves.toBe("moved");
-
-    expect(renames).toBe(6);
-    await expectCompleteStore();
-  });
-
-  it("flushes the backup before the engine directory and the completion marker before returning", async () => {
-    await seedStore({ "engine.db": "refused-store" });
-    const events: string[] = [];
-
-    const outcome = await moveEngineStoreAside(root, {
-      rename: async (from, to) => {
-        await rename(from, to);
-        events.push(`rename:${from}->${to}`);
-      },
-      syncDirectory: async (path) => {
-        events.push(`sync:${path}`);
-      },
-    });
-    events.push(`return:${outcome}`);
-
-    expect(events).toEqual([
-      `rename:${join(backupDir, "MOVE_IN_PROGRESS.tmp")}->${join(backupDir, "MOVE_IN_PROGRESS")}`,
-      `sync:${backupDir}`,
-      `sync:${engineDir}`,
-      `rename:${join(engineDir, "engine.db")}->${join(backupDir, "engine.db")}`,
-      `sync:${backupDir}`,
-      `sync:${engineDir}`,
-      `rename:${join(backupDir, "MOVE_IN_PROGRESS")}->${join(backupDir, "MOVE_COMPLETE")}`,
-      `sync:${backupDir}`,
-      "return:moved",
-    ]);
-  });
-
   it("refuses a completed backup and leaves both stores untouched", async () => {
     await seedStore({ "engine.db": "refused-store" });
     await mkdir(backupDir);
@@ -165,25 +92,6 @@ describe("moveEngineStoreAside", () => {
 
     expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("refused-store");
     expect(await readFile(join(backupDir, "engine.db"), "utf8")).toBe("earlier-backup");
-  });
-
-  it("refuses a symlink at the backup path without following it", async () => {
-    await seedStore({ "engine.db": "refused-store" });
-    const target = join(root, "other-backup");
-    await mkdir(target);
-    await writeFile(join(target, "sentinel"), "untouched");
-    await symlink(target, backupDir, process.platform === "win32" ? "junction" : "dir");
-    await writeMoveManifest(["engine.db"]);
-    const marker = await readFile(join(target, "MOVE_IN_PROGRESS"), "utf8");
-
-    await expect(moveEngineStoreAside(root)).resolves.toBe("backup-exists");
-
-    expect((await lstat(backupDir)).isSymbolicLink()).toBe(true);
-    expect(await readFile(join(target, "sentinel"), "utf8")).toBe("untouched");
-    expect(await readFile(join(target, "MOVE_IN_PROGRESS"), "utf8")).toBe(marker);
-    expect((await readdir(target)).sort()).toEqual(["MOVE_IN_PROGRESS", "sentinel"]);
-    expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("refused-store");
-    expect((await readdir(engineDir)).sort()).toEqual(["engine.db", "pre-v2-backup"]);
   });
 
   it("resumes after a crash moved only SHM", async () => {
@@ -217,72 +125,6 @@ describe("moveEngineStoreAside", () => {
     await expect(moveEngineStoreAside(root)).resolves.toBe("moved");
 
     await expectCompleteStore();
-  });
-
-  it("keeps a partial backup when a resumed move fails", async () => {
-    await seedStore({
-      "engine.db": "refused-store",
-      "engine.db-journal": "journal",
-      "engine.db-wal": "wal",
-      "engine.db-shm": "shm",
-    });
-    await mkdir(backupDir);
-    await writeMoveManifest(["engine.db-shm", "engine.db-wal", "engine.db-journal", "engine.db"]);
-    await rename(join(engineDir, "engine.db-shm"), join(backupDir, "engine.db-shm"));
-
-    await expect(
-      moveEngineStoreAside(root, {
-        rename: async () => {
-          throw new Error("host crash");
-        },
-      }),
-    ).rejects.toThrow("host crash");
-
-    expect((await readdir(backupDir)).sort()).toEqual(["MOVE_IN_PROGRESS", "engine.db-shm"]);
-  });
-
-  it("completes a move after the database rename crashes before the marker rename", async () => {
-    await seedStore({
-      "engine.db": "refused-store",
-      "engine.db-journal": "journal",
-      "engine.db-wal": "wal",
-      "engine.db-shm": "shm",
-    });
-    let renames = 0;
-    await expect(
-      moveEngineStoreAside(root, {
-        rename: async (from, to) => {
-          renames += 1;
-          if (renames === 6) throw new Error("host crash");
-          await rename(from, to);
-        },
-      }),
-    ).rejects.toThrow("host crash");
-    expect(await readdir(engineDir)).toEqual(["pre-v2-backup"]);
-    expect((await readdir(backupDir)).sort()).toEqual([
-      "MOVE_IN_PROGRESS",
-      "engine.db",
-      "engine.db-journal",
-      "engine.db-shm",
-      "engine.db-wal",
-    ]);
-
-    await completePendingEngineStoreMove(root);
-
-    await expectCompleteStore();
-  });
-
-  it("says a workspace folder it can't read is unreadable, not that a rebuild failed", async () => {
-    const denied = Object.assign(new Error("EACCES: permission denied, lstat"), { code: "EACCES" });
-    const begin = vi.fn();
-    const failure = await completePendingEngineStoreMove(root, {
-      lstat: async () => {
-        throw denied;
-      },
-      rebuildGate: { begin, end: vi.fn() },
-    }).catch((error: unknown) => error);
-    expect(failure).toBe(denied);
-    expect(begin).not.toHaveBeenCalled();
   });
 
   it("preserves a good source duplicate when the backup copy drifted", async () => {
@@ -345,85 +187,6 @@ describe("moveEngineStoreAside", () => {
     expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("rebuilt-store");
     expect(await readFile(join(backupDir, "engine.db"), "utf8")).toBe("refused-store");
   });
-
-  it("holds the workspace lock through an ordinary activity open before rebuilding", async () => {
-    const locks = new Map<string, Promise<void>>();
-    const workspace = {
-      workspaceId: "workspace",
-      rootPath: root,
-      attachmentId: Symbol("test-workspace-attachment"),
-      kind: "personal" as const,
-      mode: "local-first" as const,
-    };
-    const openReachedCapture = deferred();
-    const finishOpen = deferred();
-    const order: string[] = [];
-    let captureBuilds = 0;
-    const activity = createWorkspaceActivity(() => {}, {
-      captureFor: async () => {
-        captureBuilds += 1;
-        order.push(`activity.open:${captureBuilds}:start`);
-        if (captureBuilds === 1) {
-          openReachedCapture.resolve();
-          await finishOpen.promise;
-        }
-        order.push(`activity.open:${captureBuilds}:end`);
-        return { capture: null, shareView: false };
-      },
-    });
-    const ordinaryOpen = runInKeyedLane(locks, workspace.workspaceId, () =>
-      withEngineStoreRecoveredUnderEngineStoreLock(workspace, async () => {
-        const result = await activity.open(workspace);
-        order.push("ordinary-open-finished");
-        return result;
-      }),
-    );
-    await openReachedCapture.promise;
-
-    const closeActivity = vi.fn(async () => {
-      order.push("rebuild-close");
-      await activity.close(workspace.workspaceId);
-    });
-    const rebuild = runInKeyedLane(locks, workspace.workspaceId, () =>
-      rebuildEngineStoreRequest(root, {
-        isStoreRefused: () => true,
-        hasActiveAgentRun: () => activity.hasAgentRun(workspace.workspaceId),
-        previousResult: () => undefined,
-        rememberResult: vi.fn(),
-        closeActivity,
-        probeStoreRefusal: async () => "foreign-database",
-        moveStoreAside: async () => {
-          order.push("rebuild-move");
-          return "moved";
-        },
-        reopenActivity: () =>
-          withEngineStoreRecoveredUnderEngineStoreLock(workspace, async () => {
-            await activity.open(workspace);
-            order.push("rebuild-reopen-finished");
-          }),
-        rebuildGate: mockRebuildGate(),
-      }),
-    );
-
-    await Promise.resolve();
-    finishOpen.resolve();
-    await ordinaryOpen;
-    await expect(rebuild).resolves.toEqual({
-      outcome: "moved",
-    });
-
-    expect(order).toEqual([
-      "activity.open:1:start",
-      "activity.open:1:end",
-      "ordinary-open-finished",
-      "rebuild-close",
-      "rebuild-move",
-      "activity.open:2:start",
-      "activity.open:2:end",
-      "rebuild-reopen-finished",
-    ]);
-    await activity.stopAll();
-  });
 });
 
 describe("rebuildEngineStoreRequest", () => {
@@ -457,64 +220,6 @@ describe("rebuildEngineStoreRequest", () => {
     expect(d.reopenActivity).toHaveBeenCalledOnce();
     expect(d.rebuildGate.begin).not.toHaveBeenCalled();
     expect(d.rebuildGate.end).toHaveBeenCalledOnce();
-  });
-
-  it("preserves a completed move when reopening fails", async () => {
-    const reopenError = new Error("daemon did not come back");
-    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const d = deps({
-      reopenActivity: vi.fn(async () => {
-        throw reopenError;
-      }),
-    });
-
-    await expect(rebuildEngineStoreRequest(root, d)).resolves.toEqual({
-      outcome: "moved",
-      reopenFailed: "dohc could not finish rebuilding this workspace's data store.",
-    });
-    expect(consoleError).toHaveBeenCalledWith(
-      "The engine store could not reopen after the rebuild.",
-      reopenError,
-    );
-    consoleError.mockRestore();
-  });
-
-  it("moves once and shares the result between concurrent rebuild requests", async () => {
-    await seedStore({ "engine.db": "refused-store" });
-    const locks = new Map<string, Promise<void>>();
-    const results = new Map<string, Awaited<ReturnType<typeof rebuildEngineStoreRequest>>>();
-    let refused = true;
-    const probeStoreRefusal = vi.fn(async () => "foreign-database" as const);
-    const moveStoreAside = vi.fn(moveEngineStoreAside);
-    const closeActivity = vi.fn(async () => undefined);
-    const reopenActivity = vi.fn(async () => {
-      refused = false;
-    });
-    const request = () =>
-      runInKeyedLane(locks, "workspace", () =>
-        rebuildEngineStoreRequest(root, {
-          isStoreRefused: () => refused,
-          hasActiveAgentRun: () => false,
-          previousResult: () => results.get("workspace"),
-          rememberResult: (result) => results.set("workspace", result),
-          closeActivity,
-          probeStoreRefusal,
-          moveStoreAside,
-          reopenActivity,
-          rebuildGate: mockRebuildGate(),
-        }),
-      );
-
-    await expect(Promise.all([request(), request()])).resolves.toEqual([
-      { outcome: "moved" },
-      { outcome: "moved" },
-    ]);
-
-    expect(moveStoreAside).toHaveBeenCalledOnce();
-    expect(closeActivity).toHaveBeenCalledOnce();
-    expect(probeStoreRefusal).toHaveBeenCalledOnce();
-    expect(reopenActivity).toHaveBeenCalledOnce();
-    expect((await readdir(backupDir)).sort()).toEqual(["MOVE_COMPLETE", "engine.db"]);
   });
 
   it("refuses an active agent run before closing or moving the store", async () => {

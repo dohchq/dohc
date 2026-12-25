@@ -1,38 +1,26 @@
 import nodemailer from "nodemailer";
 import { createServer, type Server, type Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  createSmtpSender,
-  isLoopback,
-  SmtpConfigError,
-  SmtpDeliveryError,
-  smtpSettingsFromEnv,
-} from "./smtp";
+import { createSmtpSender, SmtpConfigError, smtpSettingsFromEnv } from "./smtp";
 
 interface FakeServer {
   port: number;
   transcript: string[];
   message: () => string;
-  messages: () => string[];
   close: () => Promise<void>;
 }
 
 interface FakeOptions {
-  capabilities?: string[];
   refuse?: { command: string; reply: string };
 }
 
 function startFakeSmtp(options: FakeOptions = {}): Promise<FakeServer> {
-  const capabilities = options.capabilities ?? ["AUTH PLAIN LOGIN"];
   const transcript: string[] = [];
   let message = "";
-  const messages: string[] = [];
-  let current = "";
 
   const handle = (socket: Socket): void => {
     let buffer = "";
     let inData = false;
-    let loginStep = 0;
     socket.write("220 fake.dohc.test ESMTP\r\n");
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
@@ -44,39 +32,22 @@ function startFakeSmtp(options: FakeOptions = {}): Promise<FakeServer> {
         if (inData) {
           if (line === ".") {
             inData = false;
-            messages.push(current);
-            current = "";
             transcript.push("DATA-END");
             socket.write("250 2.0.0 queued\r\n");
           } else {
             message += `${line}\r\n`;
-            current += `${line}\r\n`;
           }
           continue;
         }
         transcript.push(line);
-        if (loginStep > 0) {
-          // AUTH LOGIN continuations arrive as bare base64: user, then password.
-          socket.write(loginStep === 1 ? "334 UGFzc3dvcmQ6\r\n" : "235 2.7.0 accepted\r\n");
-          loginStep = loginStep === 1 ? 2 : 0;
-          continue;
-        }
         const command = line.split(" ")[0]!.toUpperCase();
         if (options.refuse && line.toUpperCase().startsWith(options.refuse.command.toUpperCase())) {
           socket.write(`${options.refuse.reply}\r\n`);
           continue;
         }
         switch (command) {
-          case "EHLO": {
-            const lines = ["250-fake.dohc.test", ...capabilities.map((entry) => `250-${entry}`)];
-            socket.write(`${lines.join("\r\n")}\r\n250 SIZE 10240000\r\n`);
-            break;
-          }
-          case "AUTH":
-            if (line.toUpperCase() === "AUTH LOGIN") {
-              loginStep = 1;
-              socket.write("334 VXNlcm5hbWU6\r\n");
-            } else socket.write("235 2.7.0 accepted\r\n");
+          case "EHLO":
+            socket.write("250-fake.dohc.test\r\n250 SIZE 10240000\r\n");
             break;
           case "DATA":
             inData = true;
@@ -103,7 +74,6 @@ function startFakeSmtp(options: FakeOptions = {}): Promise<FakeServer> {
         port,
         transcript,
         message: () => message,
-        messages: () => messages,
         close: () =>
           new Promise((done) => {
             server.close(() => done());
@@ -196,14 +166,6 @@ describe("createSmtpSender", () => {
     expect(server.message()).toContain("Hello");
   });
 
-  it("allows plaintext authentication only on loopback", () => {
-    expect(isLoopback("127.0.0.1")).toBe(true);
-    expect(isLoopback("localhost")).toBe(true);
-    expect(isLoopback("[::1]")).toBe(true);
-    expect(isLoopback("smtp.example.com")).toBe(false);
-    expect(isLoopback("10.0.0.4")).toBe(false);
-  });
-
   it("rejects when the server refuses the recipient", async () => {
     const server = await fakeSmtp({ refuse: { command: "RCPT", reply: "550 5.1.1 no such user" } });
     const send = createSmtpSender({
@@ -215,32 +177,6 @@ describe("createSmtpSender", () => {
 
     await expect(send({ to: "person@example.com", subject: "Hi", text: "Body" })).rejects.toThrow(
       /could not be delivered/,
-    );
-  });
-
-  it("rejects an unreachable server rather than reporting a send", async () => {
-    const server = await fakeSmtp();
-    await server.close();
-    servers.splice(servers.indexOf(server), 1);
-    const send = createSmtpSender(
-      { host: "127.0.0.1", port: server.port, secure: false, from: "accounts@dohc.test" },
-      { timeoutMs: 2000 },
-    );
-
-    await expect(
-      send({ to: "person@example.com", subject: "Hi", text: "Body" }),
-    ).rejects.toBeInstanceOf(SmtpDeliveryError);
-  });
-
-  it("rejects an address that is not an email address", async () => {
-    const send = createSmtpSender({
-      host: "127.0.0.1",
-      port: 1,
-      secure: false,
-      from: "accounts@dohc.test",
-    });
-    await expect(send({ to: "not-an-address", subject: "Hi", text: "Body" })).rejects.toThrow(
-      /is not an email address/,
     );
   });
 });

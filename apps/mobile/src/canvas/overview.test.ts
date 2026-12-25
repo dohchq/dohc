@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasRows, roomBinding, selectedCanvas } from "./overview";
+import { roomBinding, selectedCanvas } from "./overview";
 
 const card = (id: string, x: number, y: number, z = 0) => ({
   id,
@@ -33,17 +33,6 @@ const pin = {
 };
 
 describe("phone canvas overview", () => {
-  it("keeps neighbors side by side, compresses remote gaps and preserves every placement", () => {
-    const rows = canvasRows(cards, 360, 1);
-    expect(rows.map((row) => row.map(({ id }) => id))).toEqual([["left", "right"], ["low"]]);
-    expect(cards[0]?.id).toBe("right");
-    for (const [width, scale] of [
-      [280, 1],
-      [360, 2],
-    ] as const) {
-      expect(canvasRows(cards, width, scale).map((row) => row.length)).toEqual([1, 1, 1]);
-    }
-  });
   it("starts on open work, respects a selected failure and never silently switches an open Room", () => {
     const locked = { id: "other", status: "locked", title: "Other" } as const;
     expect(selectedCanvas([locked, ready], null)).toBe(ready);

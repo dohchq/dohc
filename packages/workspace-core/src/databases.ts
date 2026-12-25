@@ -22,7 +22,7 @@ function inDohc(path: string): boolean {
   return isDohcMetadataPath(path);
 }
 
-export function classifyDatabaseFile(path: string): DatabaseFileKind {
+function classifyDatabaseFile(path: string): DatabaseFileKind {
   if (SIDECAR.test(path)) return "sidecar";
   if (!DB_EXT.test(path)) return "not-a-database";
   return inDohc(path) ? "hidden-internal" : "visible-user";

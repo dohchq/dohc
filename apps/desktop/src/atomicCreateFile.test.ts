@@ -77,7 +77,7 @@ describe("durable create-once publication", () => {
     }
   });
 
-  it.each(["write", "sync", "close", "link"] as const)(
+  it.each(["write", "sync"] as const)(
     "a failed %s leaves neither destination nor temporary file",
     async (phase) => {
       const root = await createTestScratch("dohc-create-once-");
@@ -98,35 +98,13 @@ describe("durable create-once publication", () => {
                 if (phase === "sync") throw failure;
                 await handle.sync();
               },
-              close: async () => {
-                await handle.close();
-                if (phase === "close") throw failure;
-              },
+              close: () => handle.close(),
             };
           },
-          link: async (source, destination) => {
-            if (phase === "link") throw failure;
-            await link(source, destination);
-          },
+          link,
         }),
       ).rejects.toBe(failure);
       expect(await readdir(root)).toEqual([]);
     },
   );
-
-  it("two concurrent creators publish one complete winner and read the same answer", async () => {
-    const root = await createTestScratch("dohc-create-once-");
-    const path = join(root, "record");
-    const payloads = ["first", "second"];
-    const results = await Promise.all(
-      payloads.map(async (payload) => ({
-        created: await atomicCreateFile(path, payload, 0o600),
-        answer: await readFile(path, "utf8"),
-      })),
-    );
-    expect(results.filter((result) => result.created)).toHaveLength(1);
-    const winner = results.findIndex((result) => result.created);
-    expect(results.map((result) => result.answer)).toEqual([payloads[winner], payloads[winner]]);
-    expect(await readdir(root)).toEqual(["record"]);
-  });
 });

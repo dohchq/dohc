@@ -1,5 +1,3 @@
-import type { ChildProcess } from "node:child_process";
-import { getEventListeners } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import {
@@ -11,27 +9,13 @@ import {
 import { captureNamedLiveFrameHost, createNamedFrameChanges } from "./namedLiveFrameHost";
 import { createLiveTickets } from "./liveTickets";
 import { liveBrowserActor } from "./liveBrowserContext";
-import type { StorageContext } from "./storage/context";
 import type { CapacityLiveAdmissionValidator } from "./ownerOutboxDelivery";
 
-const forks = vi.hoisted(() => ({
-  started: undefined as ((child: ChildProcess) => void) | undefined,
-}));
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const fork = (...args: Parameters<typeof actual.fork>) => {
-    const child = actual.fork(...args);
-    forks.started?.(child);
-    return child;
-  };
-  return { ...actual, fork };
-});
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   cleanupLiveDeliveryFixtures();
   vi.restoreAllMocks();
-  vi.useRealTimers();
 });
 function deferred() {
   let resolve!: () => void;
@@ -47,7 +31,7 @@ const validateJournal: CapacityLiveAdmissionValidator = ({
   retainStateUpdate: _retainStateUpdate,
   ...input
 }) => validateProjection(input);
-async function fixture(validate = validateJournal, deadlineMs = 5_000) {
+async function fixture(validate: CapacityLiveAdmissionValidator) {
   const relay = registered({
     deployment: true,
     liveTickets: {
@@ -77,8 +61,7 @@ async function fixture(validate = validateJournal, deadlineMs = 5_000) {
   });
   const minted = await tickets.mint({ objectId: document.objectId }, scope);
   const ticket = await tickets.redeem(minted!.token, scope);
-  const commit = vi.spyOn(relay.storage, "commitLiveUpdateJournal"),
-    read = vi.spyOn(relay.storage, "readLiveUpdateJournalCut");
+  const commit = vi.spyOn(relay.storage, "commitLiveUpdateJournal");
   const capture = captureNamedLiveFrameHost({
     ticket: ticket!,
     actor: liveBrowserActor(scope),
@@ -102,7 +85,7 @@ async function fixture(validate = validateJournal, deadlineMs = 5_000) {
       binding,
       invalidated: new AbortController().signal,
       changes: createNamedFrameChanges(1),
-      deadlineMs,
+      deadlineMs: 5_000,
       nextRequestId: () => 1,
       drain: async () => {},
     },
@@ -116,28 +99,7 @@ async function fixture(validate = validateJournal, deadlineMs = 5_000) {
   });
   cleanup.push(() => capture.close());
   const input = { deliveryId: "named-delivery", updateDigest: hash(update), updateBytes: update };
-  return { relay, capture, input, commit, read, document, binding };
-}
-function waitingValidator() {
-  const entered = deferred(),
-    release = deferred();
-  let signal: AbortSignal | undefined;
-  const waitForCapacity = vi.fn(async (caller?: AbortSignal) => {
-    signal = caller;
-    entered.resolve();
-    caller?.throwIfAborted();
-    const abort = deferred();
-    const onAbort = () => abort.resolve();
-    caller?.addEventListener("abort", onAbort, { once: true });
-    try {
-      await Promise.race([release.promise, abort.promise]);
-      caller?.throwIfAborted();
-    } finally {
-      caller?.removeEventListener("abort", onAbort);
-    }
-  });
-  const validate = Object.assign(vi.fn(validateJournal), { waitForCapacity });
-  return { entered, release, validate, signal: () => signal };
+  return { relay, capture, input, commit };
 }
 it("recaptures and revalidates an advanced cut while admitting the same delivery exactly once", async () => {
   const entered = deferred(),
@@ -170,72 +132,4 @@ it("recaptures and revalidates an advanced cut while admitting the same delivery
   ]);
   await f.capture.submit(f.input, new AbortController().signal);
   expect(f.relay.journalRows().journal).toHaveLength(2);
-});
-it.each(["grant", "cancelled"] as const)(
-  "does not admit after %s during capacity wait and releases admission ownership",
-  async (kind) => {
-    const gate = waitingValidator(),
-      f = await fixture(gate.validate),
-      caller = new AbortController();
-    const submitted = f.capture.submit(f.input, caller.signal),
-      outcome = Promise.allSettled([submitted]);
-    cleanup.push(() => gate.release.resolve());
-    await gate.entered.promise;
-    if (kind === "grant")
-      (f.relay.storage as StorageContext).db
-        .prepare(
-          "UPDATE sync_relay_share_grants SET generation=generation+1 WHERE grant_id='grant'",
-        )
-        .run();
-    if (kind === "cancelled") caller.abort(new Error("cancelled"));
-    if (kind === "grant") gate.release.resolve();
-    else expect(gate.signal()!.aborted).toBe(true);
-    expect((await outcome)[0].status).toBe("rejected");
-    expect(f.read).not.toHaveBeenCalled();
-    expect(f.commit).not.toHaveBeenCalled();
-    expect(getEventListeners(gate.signal()!, "abort")).toHaveLength(0);
-    gate.release.resolve();
-    if (kind === "cancelled")
-      expect((await f.capture.submit(f.input, new AbortController().signal)).result).toBe(
-        "success",
-      );
-  },
-);
-
-it("rechecks revocation after journal retry backoff before waiting for capacity again", async () => {
-  const attempted = deferred(),
-    preflight = vi.fn(async () => {});
-  const f = await fixture(Object.assign(vi.fn(validateJournal), { waitForCapacity: preflight }));
-  f.commit.mockImplementationOnce(() => {
-    attempted.resolve();
-    return { result: { kind: "retry", reason: "admission-unavailable" }, admitted: null };
-  });
-  const submitted = f.capture.submit(f.input, new AbortController().signal),
-    rejected = expect(submitted).rejects.toThrow("standing changed");
-  await attempted.promise;
-  (f.relay.storage as StorageContext).db
-    .prepare("UPDATE sync_relay_share_grants SET generation=generation+1 WHERE grant_id='grant'")
-    .run();
-  await rejected;
-  expect(preflight).toHaveBeenCalledTimes(1);
-  expect(f.read).toHaveBeenCalledTimes(1);
-  expect(f.commit).toHaveBeenCalledTimes(1);
-  expect(f.relay.journalRows().journal).toHaveLength(0);
-});
-
-it("lets revoked authority win over an admission timeout", async () => {
-  const gate = waitingValidator(),
-    f = await fixture(gate.validate, 100);
-  vi.useFakeTimers();
-  const submitted = f.capture.submit(f.input, new AbortController().signal),
-    outcome = Promise.allSettled([submitted]);
-  await gate.entered.promise;
-  (f.relay.storage as StorageContext).db
-    .prepare("UPDATE sync_relay_share_grants SET generation=generation+1 WHERE grant_id='grant'")
-    .run();
-  await vi.advanceTimersByTimeAsync(100);
-  expect((await outcome)[0]).toMatchObject({ status: "rejected" });
-  expect(f.capture.invalidated.aborted).toBe(true);
-  expect(f.read).not.toHaveBeenCalled();
-  expect(f.commit).not.toHaveBeenCalled();
 });

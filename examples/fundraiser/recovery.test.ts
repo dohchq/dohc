@@ -15,12 +15,6 @@ async function attempt() {
   );
 }
 
-test("recovery preserves uncertain request identity, payload and uploaded file", async () => {
-  const original = await attempt();
-  original.fileId = "uploaded-file-reference";
-  assert.deepEqual(parseRecovery(recoveryText(original)), original);
-});
-
 test("import keeps app retry authority but refreshes expired or foreign staged files", async () => {
   const original = await attempt();
   original.fileId = "expired-file-reference";

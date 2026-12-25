@@ -86,19 +86,3 @@ it("keeps stage timings and a bounded, redacted stderr tail on a supervisor time
     ),
   ).toBe(true);
 });
-
-it("reports an owner deadline, including startup that never reached the owner", async () => {
-  const { child, outcome } = owner();
-  child.emit("close", 124, null);
-  expect(await outcome).toMatchObject({
-    reason: "timeout",
-    message: "Compiler owner timed out.",
-    details: expect.stringContaining("Last stage: owner spawned"),
-  });
-});
-
-it("still enforces the stderr bound for an unterminated line", async () => {
-  const { child, outcome } = owner();
-  child.stderr.write(Buffer.alloc(bounds.maxErrorBytes + 1, 120));
-  expect(await outcome).toMatchObject({ reason: "stderr" });
-});

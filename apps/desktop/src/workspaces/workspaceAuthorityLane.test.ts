@@ -29,27 +29,4 @@ describe("workspace authority lanes", () => {
     expect(queuedWork).not.toHaveBeenCalled();
     expect(authority.state.operationLanes.size).toBe(0);
   });
-
-  it("keeps a replacement attachment's work independent of the retired attachment", async () => {
-    const oldAttachment = {
-      state: { operationLanes: new Map<string, Promise<void>>() },
-      assertCurrent: () => undefined,
-    };
-    const replacement = {
-      state: { operationLanes: new Map<string, Promise<void>>() },
-      assertCurrent: () => undefined,
-    };
-    const finishOld = deferred();
-    const oldRun = runInWorkspaceAuthorityLane(
-      oldAttachment,
-      "engine-store",
-      () => finishOld.promise,
-    );
-
-    await expect(
-      runInWorkspaceAuthorityLane(replacement, "engine-store", async () => "new result"),
-    ).resolves.toBe("new result");
-    finishOld.resolve();
-    await oldRun;
-  });
 });

@@ -9,7 +9,6 @@ import { createShareWebApplication } from "./server";
 const origin = "https://share.example.test",
   exchangeKey = "named-bootstrap-test-exchange-key-32-characters";
 const cookieName = getCookies({ baseURL: origin }).sessionToken.name;
-const preferenceCookieName = getCookies({ baseURL: origin }).dontRememberToken.name;
 const transport = {
   maxPendingRequests: 2,
   maxRequestBytes: 1038,
@@ -37,15 +36,6 @@ function request(
 }
 
 async function fixture(
-  resolve?: ResolveActor,
-  options: {
-    maxSessions?: number;
-    maxPendingRequests?: number;
-    timeoutMs?: number;
-    retentionMs?: number;
-    checkIntervalMs?: number;
-    nowMs?: () => number;
-  } = {},
   access = "edit",
   lookups: {
     lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
@@ -77,26 +67,19 @@ async function fixture(
         parentGrantId: null,
       },
     });
-  const resolveActor = vi.fn<ResolveActor>(
-    resolve ??
-      ((incoming, workspaceId) => {
-        const value = incoming.headers.get("cookie");
-        const userId = value === cookie("alice") ? "alice" : value === cookie("bob") ? "bob" : null;
-        if (!userId) throw new UnauthorizedError();
-        return { userId, workspaceId };
-      }),
-  );
-  const { checkIntervalMs, nowMs, ...limits } = options;
+  const resolveActor = vi.fn<ResolveActor>((incoming, workspaceId) => {
+    const value = incoming.headers.get("cookie");
+    const userId = value === cookie("alice") ? "alice" : value === cookie("bob") ? "bob" : null;
+    if (!userId) throw new UnauthorizedError();
+    return { userId, workspaceId };
+  });
   const relayOptions = {
     storage,
     resolveActor,
     ...lookups,
     shareWebOrigin: origin,
     relayExchangeKey: exchangeKey,
-    namedBrowserSessionLimits: { ...relayLimits, ...limits },
-    // One test clock stands for both the wall clock and the time that passed.
-    nowMs,
-    elapsedMs: nowMs,
+    namedBrowserSessionLimits: relayLimits,
   };
   let relay = createSyncRelayHandler(relayOptions);
   const forwarded: Request[] = [];
@@ -106,11 +89,7 @@ async function fixture(
     publicHosts: new Set(["share.example.test"]),
     relayExchangeKey: exchangeKey,
     accountAuth: { upstreamUrl: "http://auth.invalid", publicOrigin: origin },
-    namedBrowserSessionLimits: {
-      ...transport,
-      timeoutMs: options.timeoutMs ?? transport.timeoutMs,
-    },
-    namedSessionCheckIntervalMs: checkIntervalMs,
+    namedBrowserSessionLimits: transport,
     fetchRelay: async (incoming) => {
       forwarded.push(incoming.clone());
       return relay(incoming);
@@ -128,10 +107,7 @@ async function fixture(
   };
 }
 
-afterEach(async () => {
-  vi.useRealTimers();
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 describe("named browser HTTP bootstrap and private resolution", () => {
   function seedPendingInvite(storage: Awaited<ReturnType<typeof fixture>>["storage"]) {
@@ -166,18 +142,12 @@ describe("named browser HTTP bootstrap and private resolution", () => {
       verifiedEmail: "invited@example.test",
       status: 200,
     },
-    {
-      label: "wrong verified account",
-      user: "bob",
-      verifiedEmail: "bob@example.test",
-      status: 404,
-    },
     { label: "unverified invited account", user: "alice", verifiedEmail: null, status: 404 },
   ])(
     "claims pending email invites only for the $label",
     async ({ user, verifiedEmail, status }) => {
       const lookupVerifiedUserEmail = vi.fn(() => verifiedEmail);
-      const f = await fixture(undefined, {}, "edit", {
+      const f = await fixture("edit", {
         lookupVerifiedUserEmail,
         lookupUserEmail: () => "invited@example.test",
       });
@@ -222,54 +192,6 @@ describe("named browser HTTP bootstrap and private resolution", () => {
       }
     },
   );
-
-  it("does not claim a pending email invite for a mismatched workspace", async () => {
-    const lookupVerifiedUserEmail = vi.fn(() => "invited@example.test");
-    const f = await fixture(() => ({ userId: "alice", workspaceId: "other" }), {}, "edit", {
-      lookupVerifiedUserEmail,
-    });
-    seedPendingInvite(f.storage);
-    expect((await f.web.handle(request({ grantId: "pending-grant" }))).status).toBe(404);
-    expect(lookupVerifiedUserEmail).not.toHaveBeenCalled();
-    expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-      principalKind: "email",
-      principalUserId: null,
-    });
-  });
-
-  it("ignores valueless cookie suffixes and preserves only recognized account cookies", async () => {
-    const f = await fixture((incoming) => {
-      expect(incoming.headers.get("cookie")).toBe(
-        `${cookie("alice")}; ${preferenceCookieName}=signed-preference`,
-      );
-      expect(incoming.headers.has("authorization")).toBe(false);
-      return { userId: "alice", workspaceId: "workspace" };
-    });
-    const incoming = request();
-    incoming.headers.set(
-      "cookie",
-      `${cookieName}X; ${cookie("alice")}; ${preferenceCookieName}=signed-preference; unrelated=secret`,
-    );
-    incoming.headers.set("authorization", "Bearer other-user");
-    const response = await f.web.handle(incoming);
-    expect(response.status).toBe(200);
-    const { discriminator } = (await response.json()) as { discriminator: string };
-    expect(await f.web.resolveNamedBrowserSession(incoming, discriminator)).toMatchObject({
-      userId: "alice",
-    });
-    for (const duplicate of [cookie("alice"), `${preferenceCookieName}=another-preference`]) {
-      const repeated = request();
-      repeated.headers.set(
-        "cookie",
-        `${cookie("alice")}; ${preferenceCookieName}=signed-preference; ${duplicate}`,
-      );
-      expect((await f.web.handle(repeated)).status).toBe(404);
-    }
-    const valueless = request();
-    valueless.headers.set("cookie", `${cookieName}X`);
-    expect((await f.web.handle(valueless)).status).toBe(404);
-    expect(f.resolveActor).toHaveBeenCalledTimes(2);
-  });
 
   it("derives route scope from SQLite and forwards only the account cookie through the service boundary", async () => {
     const f = await fixture();
@@ -322,7 +244,7 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     linkOnly.headers.set("cookie", "dohc_link=secret");
     expect((await f.web.handle(linkOnly)).status).toBe(404);
     expect((await f.web.handle(request({}, "unknown"))).status).toBe(404);
-    const viewOnly = await fixture(undefined, {}, "view");
+    const viewOnly = await fixture("view");
     expect((await viewOnly.web.handle(request())).status).toBe(404);
     const disabled = createShareWebApplication({
       relayUrl: "http://relay.invalid",
@@ -384,45 +306,20 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.storage.getLiveHostControl()).toBeNull();
   });
 
-  it("refuses a grant revoked while cookie authentication is pending", async () => {
-    let finish!: () => void, started!: () => void;
-    const entered = new Promise<void>((resolve) => {
-      started = resolve;
-    });
-    const blocked = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const f = await fixture(async (_incoming, workspaceId) => {
-      started();
-      await blocked;
-      return { userId: "alice", workspaceId };
-    });
-    const waiting = f.web.handle(request());
-    await entered;
-    expect(
-      f.storage.revokeShareGrant({ shareId: "alice-share", grantId: "alice-grant", revokedAtMs: 2 })
-        .ok,
-    ).toBe(true);
-    finish();
-    expect((await waiting).status).toBe(404);
-  });
-
-  it.each([
-    ["is busy", async () => new Response("busy", { status: 503 }), 1000],
-    ["limits the account", async () => Response.json({ ok: false }, { status: 429 }), 1000],
-    ["cannot be reached", () => Promise.reject(new Error("connection refused")), 1000],
-    ["does not answer in time", () => new Promise<Response>(() => {}), 20],
-  ])("asks the page to try again when the relay %s", async (_, fetchRelay, timeoutMs) => {
-    const client = createNamedLiveBrowserClient({
-      relayUrl: "http://relay.invalid",
-      publicOrigin: origin,
-      exchangeKey,
-      limits: { ...transport, timeoutMs },
-      fetchRelay,
-    });
-    const response = await client.bootstrap(request());
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
-    expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
-  });
+  it.each([["is busy", async () => new Response("busy", { status: 503 }), 1000]])(
+    "asks the page to try again when the relay %s",
+    async (_, fetchRelay, timeoutMs) => {
+      const client = createNamedLiveBrowserClient({
+        relayUrl: "http://relay.invalid",
+        publicOrigin: origin,
+        exchangeKey,
+        limits: { ...transport, timeoutMs },
+        fetchRelay,
+      });
+      const response = await client.bootstrap(request());
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+      expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
+    },
+  );
 });

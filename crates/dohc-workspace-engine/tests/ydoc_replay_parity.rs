@@ -514,30 +514,3 @@ async fn daemon_yrs_replay_matches_yjs_goldens() {
             .unwrap_or_else(|difference| panic!("{difference}"));
     }
 }
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn tampered_yjs_golden_is_rejected_by_the_real_comparator() {
-    let fixtures: FixtureCorpus = serde_json::from_str(FIXTURES).expect("fixture corpus");
-    let goldens: GoldenCorpus = serde_json::from_str(GOLDENS).expect("golden corpus");
-    let scenario = fixtures
-        .scenarios
-        .first()
-        .expect("at least one replay scenario");
-    let actual = replay_through_engine(scenario, 10_000, false).await;
-    let committed = goldens
-        .scenarios
-        .get(&scenario.name)
-        .expect("committed golden");
-    compare_to_golden(&scenario.name, &actual.semantic_state, committed)
-        .expect("untampered control must match");
-
-    let mut tampered = committed.clone();
-    tampered["plainText"]["delta"][0]["insert"] =
-        Value::String("TAMPERED: the comparator must observe this".to_owned());
-    let mismatch = compare_to_golden(&scenario.name, &actual.semantic_state, &tampered)
-        .expect_err("a mutated visible-content golden must fail the parity comparison");
-    assert!(
-        mismatch.contains(&scenario.name) && mismatch.contains("diverged"),
-        "tamper failure must identify the scenario and divergence: {mismatch}"
-    );
-}

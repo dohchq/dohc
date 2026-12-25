@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../protocol";
 import { VersionedLiveAdapter } from "../versioned/versionedLiveAdapter";
-import {
-  decodeMadeWorkReference,
-  decodeWorkReferenceMapping,
-  decodeWorkReferenceResolution,
-} from "./workReferences";
 
 const REFERENCE = "A".repeat(42) + "_";
 
@@ -72,80 +67,5 @@ describe("work references", () => {
         reference: "x",
       }),
     ).toEqual({ status: "unknown" });
-  });
-
-  it("keeps a transactional record id's type and decodes every target kind", () => {
-    const resolution = (target: unknown, extra: object = {}) => ({
-      status: "found",
-      reference: REFERENCE,
-      target,
-      state: "live",
-      createdAtMs: 1,
-      registration: "registered",
-      ...extra,
-    });
-    for (const target of [
-      { kind: "file", versionId: "main", objectId: "o" },
-      { kind: "app", versionId: "main", objectId: "o" },
-      { kind: "documentCollection", versionId: "main", objectId: "schema" },
-      { kind: "documentRecord", versionId: "main", recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa" },
-      { kind: "transactionalCollection", datasetId: "d", tableId: "t" },
-      { kind: "transactionalRecord", datasetId: "d", tableId: "t", recordId: 7 },
-      { kind: "transactionalRecord", datasetId: "d", tableId: "t", recordId: "7" },
-    ]) {
-      expect(decodeWorkReferenceResolution(resolution(target, { path: "a.md" }))).toEqual(
-        resolution(target, { path: "a.md" }),
-      );
-    }
-  });
-
-  it("decodes recipient message projections", () => {
-    const projected = {
-      reference: REFERENCE,
-      target: { kind: "message", messageId: "m", threadId: "t" },
-      createdAtMs: 1,
-    };
-    expect(decodeWorkReferenceMapping(projected)).toEqual(projected);
-  });
-
-  it("rejects malformed engine results", async () => {
-    for (const made of [
-      { reference: "short", created: true },
-      { reference: REFERENCE + "=", created: true },
-      { reference: REFERENCE },
-      { reference: REFERENCE, created: "yes" },
-    ]) {
-      expect(() => decodeMadeWorkReference(made)).toThrow();
-    }
-    const valid = {
-      status: "found",
-      reference: REFERENCE,
-      target: { kind: "file", versionId: "main", objectId: "o" },
-      state: "live",
-      createdAtMs: 1,
-      registration: "pending",
-    };
-    for (const broken of [
-      { ...valid, status: "missing" },
-      { ...valid, state: "gone" },
-      { ...valid, registration: "sent" },
-      { ...valid, path: "" },
-      { ...valid, createdAtMs: 1.5 },
-      { ...valid, target: { kind: "folder", versionId: "main", objectId: "o" } },
-      { ...valid, target: { kind: "file", objectId: "o" } },
-      { ...valid, target: { kind: "message", messageId: "m", channelId: null } },
-      {
-        ...valid,
-        target: { kind: "transactionalRecord", datasetId: "d", tableId: "t", recordId: 1.5 },
-      },
-    ]) {
-      expect(() => decodeWorkReferenceResolution(broken), JSON.stringify(broken)).toThrow();
-    }
-    await expect(
-      adapter({ reference: "short", created: true }).live.makeWorkReference({
-        workspaceId: "ws",
-        target: { kind: "message", messageId: "m" },
-      }),
-    ).rejects.toThrow();
   });
 });

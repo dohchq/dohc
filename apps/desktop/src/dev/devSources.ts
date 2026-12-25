@@ -21,6 +21,8 @@ export interface DevSources {
   changed(): Promise<boolean>;
   /** The folders whose files decide the next build. */
   folders(): Promise<string[]>;
+  /** The same for the same files with the same content. */
+  digest(paths: readonly string[]): Promise<string>;
 }
 
 const MAX_FILES = 5_000;
@@ -71,7 +73,7 @@ export function createDevSources(input: {
       throw new Error(
         path === manifestPath
           ? `There is no app.publish.json in ${appRoot}. Add one that names the app's first file and its Collections.`
-          : `${path} does not exist in ${root}. Paths in app.publish.json start at that folder. Use --root to choose another.`,
+          : `${path} does not exist in ${root}. Paths in app.publish.json and --migration start at that folder. Use --root to choose another.`,
       );
     return found;
   }
@@ -211,6 +213,10 @@ export function createDevSources(input: {
       // The folder that holds the app says when the app's own folder is replaced.
       const above = [appRoot, ...[...seen.keys()].filter((path) => !inApp(path))].map(folderAbove);
       return [...new Set([root, ...(await Promise.all(above)), ...(await walk()).folders])];
+    },
+    async digest(paths) {
+      const found = await Promise.all(paths.map(async (path) => [path, (await read(path)).sha256]));
+      return sha256(JSON.stringify(found));
     },
     async stale() {
       for (const [path, stamp] of seen) if ((await stampOf(path)).stamp !== stamp) return true;

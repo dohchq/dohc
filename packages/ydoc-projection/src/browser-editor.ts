@@ -45,6 +45,7 @@ import {
   parseMarkdownListClipboard,
   type OutlineAction,
 } from "./outlineEditing.js";
+import { arrivalCue } from "./arrivalCue.js";
 import { caretBeforeRemoteChanges } from "./caretBeforeRemoteChanges.js";
 import { literalPunctuationPlugin } from "./literalPunctuationPlugin.js";
 import {
@@ -726,6 +727,8 @@ export function mountLiveBodyEditor(
     unwritten?: (why: BodySequenceUnwritten) => void;
     phone?: boolean;
     onLinkTap?: LinkTap;
+    /** Whether a change with this Yjs origin arrived from elsewhere, so its blocks take a class (arrivalCue.ts). */
+    arrived?: (origin: unknown) => boolean;
   } & ImageSource,
 ) {
   if (!readsBodySequence(input.doc))
@@ -810,6 +813,7 @@ export function mountLiveBodyEditor(
           ...(input.unwritten ? { unwritten: input.unwritten } : {}),
         }),
         caretBeforeRemoteChanges(input.doc),
+        ...(input.arrived ? [arrivalCue(input.doc, input.arrived)] : []),
         literalPunctuationPlugin(),
         buildMarkdownInputRules(schema, input.canEdit),
         keymap(formattingKeymap),

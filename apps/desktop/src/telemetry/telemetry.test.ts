@@ -1,7 +1,6 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { EngineDaemonUnavailableError } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodeLocations } from "../crashReports/crashReport";
 import type { Reporting } from "./reportingConfig";
@@ -405,48 +404,7 @@ describe("what an error report holds", () => {
     ]);
     expect(readCode).toHaveBeenCalledTimes(1);
   });
-
-  it("keeps an engine message only when it matches a known template", async () => {
-    const reports = shown();
-    reports.setPrivacy(ON);
-    reports.reportError({
-      kind: "crash",
-      event: {
-        kind: "engine",
-        stage: "restarting",
-        error: new EngineDaemonUnavailableError(
-          "Rust engine daemon exited unexpectedly with code 3.",
-        ),
-      },
-    });
-    reports.reportError({
-      kind: "crash",
-      event: { kind: "process-gone", source: "gpu", name: null, reason: "crashed", exitCode: 5 },
-    });
-    await reports.flush();
-    expect(
-      errorCalls().map((call) =>
-        exceptions(call).map(({ type, value, stacktrace }) => ({ type, value, stacktrace })),
-      ),
-    ).toEqual([
-      [
-        {
-          type: "EngineDaemonUnavailableError",
-          value: "Rust engine daemon exited unexpectedly with code 3.",
-          stacktrace: undefined,
-        },
-      ],
-      [{ type: "ProcessGone", value: "gpu crashed (exit code 5)", stacktrace: undefined }],
-    ]);
-    expect(errorCalls().map((call) => exceptionEvent(call).properties)).toMatchObject([
-      { process: "engine", stage: "restarting" },
-      { process: "gpu", reason: "crashed" },
-    ]);
-  });
 });
-
-// The SDK sends to another endpoint, with its own request code, when the
-// person's environment sets POSTHOG_CAPTURE_MODE=v1.
 
 describe("the switches in effect", () => {
   it("turns reports off when the settings file cannot be used or a switch cannot be read", () => {

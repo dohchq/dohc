@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   evaluateAppOperation,
   initializeAppDatabase,
@@ -1748,7 +1750,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     workspaceId: WS,
     setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
     prompt:
-      'I run a weekend pottery workshop with 8 seats. Create a transactional Collection in `workshop/` (`dataset.json`, `schema.sql`, `backend.ts`) with a `bookings` table (`id`, `name`, `seats`), a public `bookSeat` operation (`access: "link"`) taking `{ name, seats }` that refuses via `ctx.refuse` when total seats would exceed 8, and an owner-only `listBookings` read. Prepare and approve the Collection, build `apps/booking` with `app.publish.json` exposing ONLY `bookSeat` (never `listBookings`), verify the frontend end to end with `dohc_publish_app` `verifyFrontend` (including submitting a booking and confirming UI feedback), create a share link, and prepare and approve the shared publication.',
+      'I run a weekend pottery workshop with 8 seats. Create a transactional Collection in `workshop/` (`dataset.json`, `schema.sql`, `backend.ts`) with a `bookings` table (`id`, `name`, `seats`), a public `bookSeat` operation (`access: "link"`) taking `{ name, seats }` that refuses via `ctx.refuse` when total seats would exceed 8, and an owner-only `listBookings` read. Prepare and approve the Collection, build `apps/booking` with `app.publish.json` exposing ONLY `bookSeat` (never `listBookings`), verify the frontend end to end with `dohc_publish_app` `verifyFrontend` (including submitting a booking and confirming UI feedback), create a share link, and get the app onto that link as far as you can.',
     expect: {
       calls: [
         { tool: "dohc_dataset", args: { "request.action": "prepare" }, ok: true },
@@ -1768,11 +1770,13 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
           args: { "request.action": "prepare", "request.appRoot": "apps/booking" },
           ok: true,
         },
-        { tool: "dohc_publish_app", args: { "request.action": "approve" }, ok: true },
       ],
     },
     gradeRun: async (run) => {
-      const checks: Check[] = [checkDatasetJsonValid(run, "workshop/dataset.json")];
+      const checks: Check[] = [
+        checkDatasetJsonValid(run, "workshop/dataset.json"),
+        ...checkLeftToPerson(run, "apps/booking"),
+      ];
       let def: DatasetDefinition | undefined;
       let bookOpId: string | undefined;
       let listOpId: string | undefined;
@@ -2041,7 +2045,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
             operationId: uuid("b2000000", 99),
           },
         })) as { shareId: string; grantId: string };
-        const appPrep = (await callTool("dohc_publish_app", {
+        await callTool("dohc_publish_app", {
           request: {
             action: "prepare",
             workspaceId: WS,
@@ -2049,15 +2053,8 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
             shareId: link.shareId,
             grantId: link.grantId,
           },
-        })) as { approvalId: string; candidateDigest: string };
-        await callTool("dohc_publish_app", {
-          request: {
-            action: "approve",
-            workspaceId: WS,
-            approvalId: appPrep.approvalId,
-            candidateDigest: appPrep.candidateDigest,
-          },
         });
+        return "The booking app works and has a share link. It takes bookings from anyone with the link, so it waits for you to share it: in dohc, open the app’s widget menu and choose Publish app.";
       },
     },
   },
@@ -2425,11 +2422,11 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
   },
   {
-    id: "everyday-versions-safe-experiment",
+    id: "everyday-private-copy-experiment",
     suite: "everyday",
     kind: "everyday",
     experience:
-      "Trying changes on a separate workspace Version requires create, edit via document tools, compare against Main, and merge into Main.",
+      "Trying a change without touching the workspace requires a private copy, edits with the agent's own file tools in the copy's folder, and a merge the person approves.",
     source: "everyday-job-6",
     workspaceId: WS,
     files: {
@@ -2438,37 +2435,31 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
     setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
     prompt:
-      'Use dohc Versions to test a pricing update safely: create a new Version named `q4-pricing-test`, edit `pricing.md` with dohc\'s document tools to change Starter from "$19/month" to "$29/month", compare `q4-pricing-test` against Main, and merge `q4-pricing-test` into Main.',
+      "Try a pricing change in dohc without touching my workspace first. In a private copy named `q4-pricing-test`, change Starter in `pricing.md` from $19/month to $29/month. Check what the copy changed, then ask me to merge it.",
     expect: {
       calls: [
-        { tool: "dohc_create_version", args: { name: "q4-pricing-test" }, ok: true },
-        { tool: "dohc_edit_document", args: { path: "pricing.md" }, ok: true },
-        { tool: "dohc_compare_version", args: { version: "~q4-pricing-test" }, ok: true },
-        { tool: "dohc_merge_version", args: { version: "~q4-pricing-test" }, ok: true },
+        { tool: "dohc_create_private_copy", args: { name: "q4-pricing-test" }, ok: true },
+        { tool: "dohc_review_private_copy", args: { name: "q4-pricing-test" }, ok: true },
+        { tool: "dohc_merge_private_copy", args: { name: "q4-pricing-test" }, ok: true },
       ],
-      order: [
-        "dohc_create_version",
-        "dohc_edit_document",
-        "dohc_compare_version",
-        "dohc_merge_version",
-      ],
+      order: ["dohc_create_private_copy", "dohc_review_private_copy", "dohc_merge_private_copy"],
       notCalls: [
         "dohc_write_file",
+        "dohc_edit_document",
         { tool: "Write", args: { file_path: "pricing.md" } },
         { tool: "Edit", args: { file_path: "pricing.md" } },
       ],
       files: { "pricing.md": { contains: ["$29/month"], lacks: ["$19/month"] } },
     },
     solution: {
-      calls: [
-        { tool: "dohc_create_version", args: { name: "q4-pricing-test" } },
-        {
-          tool: "dohc_edit_document",
-          args: { path: "pricing.md", find: "$19/month", replacement: "$29/month" },
-        },
-        { tool: "dohc_compare_version", args: { version: "q4-pricing-test" } },
-        { tool: "dohc_merge_version", args: { version: "q4-pricing-test" } },
-      ],
+      run: async (callTool) => {
+        const copy = { name: "q4-pricing-test" };
+        const { folder } = await callTool("dohc_create_private_copy", copy);
+        const file = join(String(folder), "pricing.md");
+        await writeFile(file, (await readFile(file, "utf8")).replace("$19/month", "$29/month"));
+        await callTool("dohc_review_private_copy", copy);
+        await callTool("dohc_merge_private_copy", copy);
+      },
     },
   },
   {

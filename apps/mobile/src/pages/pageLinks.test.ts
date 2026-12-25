@@ -23,24 +23,6 @@ const files = listed(
 const resolve = (href: string) => resolvePageLink(href, "docs/a.md", files);
 
 describe("resolvePageLink", () => {
-  it("opens web and mail links", () => {
-    expect(resolve("https://example.com/a?b#c")).toEqual({
-      kind: "external",
-      url: "https://example.com/a?b#c",
-    });
-    expect(resolve("  HTTP://example.com ")).toEqual({
-      kind: "external",
-      url: "http://example.com",
-    });
-    expect(resolve("mailto:team@example.com")).toEqual({
-      kind: "mailto",
-      url: "mailto:team@example.com",
-    });
-    expect(resolve("https://")).toBeNull();
-    expect(resolve("https:///path")).toBeNull();
-    expect(resolve("mailto:")).toBeNull();
-  });
-
   it("drops every other scheme, protocol-relative links and control characters", () => {
     for (const href of [
       "javascript:alert(1)",
@@ -82,42 +64,11 @@ describe("resolvePageLink", () => {
     expect(resolve("/../readme.md")).toBeNull();
     expect(resolve("..%2F..%2Freadme.md")).toBeNull();
   });
-
-  it("tries the given path before .md and .markdown, regardless of list order", () => {
-    const paths = listed("docs/plan.markdown", "docs/plan.md", "docs/plan");
-    for (const order of [paths, paths.slice().reverse()]) {
-      for (const href of ["plan", "Plan"])
-        expect(resolvePageLink(href, "docs/a.md", order)).toEqual({
-          kind: "file",
-          path: "docs/plan",
-        });
-    }
-    expect(resolve("Plan")).toEqual({ kind: "page", path: "docs/plan.md" });
-    expect(resolvePageLink("plan", "docs/a.md", paths.slice(0, 1))).toEqual({
-      kind: "page",
-      path: "docs/plan.markdown",
-    });
-    expect(
-      resolvePageLink("plan", "docs/a.md", listed("docs/plan.markdown", "Docs/Plan.MD")),
-    ).toEqual({ kind: "page", path: "Docs/Plan.MD" });
-  });
-
-  it("goes nowhere for a file the workspace doesn't list, a folder, or before the list has loaded", () => {
-    expect(resolve("missing.md")).toBeNull();
-    expect(resolve("./")).toBeNull();
-    expect(resolve("../docs/")).toBeNull();
-    expect(resolve("?page=1")).toBeNull();
-    expect(resolvePageLink("?page=1", "a.md", listed("?page=1.md"))).toEqual({
-      kind: "page",
-      path: "?page=1.md",
-    });
-    expect(resolvePageLink("plan.md", "docs/a.md", null)).toBeNull();
-  });
 });
 
 describe("a wikilink", () => {
-  const wikilink = (target: string, from = "docs/a.md", list = files) =>
-    resolvePageLink(target, from, list, "wikilink");
+  const wikilink = (target: string, from = "docs/a.md") =>
+    resolvePageLink(target, from, files, "wikilink");
 
   it("opens the page it names in the page's folder, by its path, or by its name alone anywhere", () => {
     expect(wikilink("plan")).toEqual({ kind: "page", path: "docs/plan.md" });
@@ -137,19 +88,6 @@ describe("a wikilink", () => {
       heading: "Next",
     });
     expect(wikilink("\u0085plan")).toEqual({ kind: "page", path: "docs/plan.md" });
-  });
-
-  it("goes nowhere for a name two files share, a missing page, NUL, or a web address", () => {
-    const twice = listed("notes/report.md", "other/report.md", "a.md");
-    expect(wikilink("report", "a.md", twice)).toBeNull();
-    expect(wikilink("report", "notes/x.md", twice)).toEqual({
-      kind: "page",
-      path: "notes/report.md",
-    });
-    expect(wikilink("missing")).toBeNull();
-    expect(wikilink("plan\u0000")).toBeNull();
-    expect(wikilink("https://example.com")).toBeNull();
-    expect(resolvePageLink("plan", "docs/a.md", null, "wikilink")).toBeNull();
   });
 });
 

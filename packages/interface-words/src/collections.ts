@@ -21,6 +21,49 @@ export const collectionWords = {
   refused: (reason: string) => `The Collection refused this change. ${reason}`,
   rulesChanged:
     "The Collection's rules changed before dohc confirmed this change. Check the record, then make the change again.",
+  // The phone's, for a change it keeps until it saves.
+  /** Under a new record that may have saved, before the person enters it again. */
+  mayBeInList: "This may already be in the list. Check before adding it again.",
+  mayHaveSaved: "It may have saved. Check the record before you enter this again.",
+  rulesReplaced: "The Collection's rules changed before dohc confirmed this change.",
+  historyChanged:
+    "This Collection was restored, or its server changed, before dohc confirmed this change, so dohc can't check whether it saved.",
+  correctionNotKept:
+    "dohc could not save your correction on this phone, so it didn't send it. Try again.",
+  otherVersionKept: "This is the version of the change this phone kept. dohc hasn't sent it again.",
+  changeCopyUnread:
+    "dohc could not check this phone's copy of this change, so it didn't send it. Try again.",
+  notSentSigningOut:
+    "dohc didn't finish signing out, so it didn't send this change. Copy it before you sign out again.",
+  changeNotDeleted: "dohc could not delete this change from this phone. Try again.",
+  keepOpen: "This phone hasn't kept this change. Keep dohc open until it saves.",
+  keepOpenFile: "This phone doesn't keep changes with files. Keep dohc open until it saves.",
+  keptUnread: "dohc could not read the changes to Collections kept on this phone.",
+  sendUncheckedTitle: "Send this change again?",
+  sendUncheckedBody:
+    "dohc can't check whether this Collection was restored since you made this change. If it was, the change could be made twice.",
+  earlierChange:
+    "This phone still holds an earlier change to this record. Copy what you entered, then go back and finish or discard that one first.",
+  changedRecordGone:
+    "This record is no longer in the list. You can still copy or discard your change.",
+  changeSettled:
+    "The unsent change you were editing was saved or discarded, so nothing was sent. Go back and open the field again.",
+  recordDiscarded:
+    "This unsent record was discarded, so nothing was sent. Start a new record to add it.",
+  otherRecordSaving: "dohc is still saving another new record. Try again in a moment.",
+  saveRestoredTitle: "Save this change?",
+  saveRestoredBody:
+    "This Collection was restored, or its server changed, since you made this change. Check that it still belongs on this record.",
+  addRestoredTitle: "Add this record?",
+  addRestoredBody:
+    "This Collection was restored, or its server changed, since you started this record. Check that the record still belongs in it.",
+  saveUncheckedBody:
+    "dohc can't check whether this Collection was restored since you made this change. Check that the change still belongs on this record.",
+  addUncheckedBody:
+    "dohc can't check whether this Collection was restored since you started this record. Check that the record still belongs in it.",
+  addAgain: "Add again",
+  copy: "Copy",
+  openRecordOf: "Open record",
   undoLastEdit: "Undo last edit",
   // TransactionalCollectionPage.tsx
   clearValue: "Clear value",

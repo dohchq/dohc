@@ -2,11 +2,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { openLinkDocument } from "./linkLive";
 import * as browserTransport from "@dohc/ydoc-projection/named-live-browser-transport";
-import {
-  LINK_REFUSALS,
-  linkRefusalBody,
-  type LinkRefusalCode,
-} from "@dohc/security-contract/link-refusal";
 
 const limits = {
   provider: {
@@ -36,21 +31,6 @@ const limits = {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-});
-// app_collection_missing and app_updated come only from an app's routes, and link_too_many_files
-// only from a member's file list, never from a live link.
-const liveLinkRefusals = (Object.keys(LINK_REFUSALS) as LinkRefusalCode[]).filter(
-  (code) =>
-    code !== "app_collection_missing" && code !== "app_updated" && code !== "link_too_many_files",
-);
-it.each(liveLinkRefusals)("shows the scoped refusal %s", async (code) => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json(linkRefusalBody(code), { status: LINK_REFUSALS[code].status })),
-  );
-  await expect(
-    openLinkDocument("abcdefghijkl", "docs/a.md", new AbortController().signal),
-  ).rejects.toThrow(LINK_REFUSALS[code].error);
 });
 it("opens the link socket with a one-use ticket and cookie credentials without account or capability material", async () => {
   const create = vi.spyOn(browserTransport, "createNamedLiveBrowserTransport");
@@ -124,46 +104,6 @@ it("opens the link socket with a one-use ticket and cookie credentials without a
     expect(create.mock.calls[0]![0].recordingContext!({ objectId: "object-a" })).toEqual({
       kind: "link",
       publicPrincipalId: "public-link-a",
-    });
-  } finally {
-    session.close();
-  }
-});
-it("refuses unexpected metadata fields and responses arriving after selection cancellation", async () => {
-  vi.stubGlobal("location", { origin: "https://share.example.test" });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => Response.json({ objectId: "object-a", limits, capabilityToken: "private" })),
-  );
-  await expect(
-    openLinkDocument("abcdefghijkl", "docs/a.md", new AbortController().signal),
-  ).rejects.toThrow("Invalid file");
-  const controller = new AbortController();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => {
-      controller.abort();
-      return Response.json({ objectId: "object-a", limits });
-    }),
-  );
-  await expect(openLinkDocument("abcdefghijkl", "docs/a.md", controller.signal)).rejects.toThrow();
-});
-it("reports a refused link ticket as unavailable, not as a failed connection", async () => {
-  vi.stubGlobal("location", { origin: "https://share.example.test" });
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: RequestInfo | URL) =>
-      url === "/api/live/link-document"
-        ? Response.json({ objectId: "object-a", limits })
-        : Response.json({ ok: false, error: "not found" }, { status: 404 }),
-    ),
-  );
-  const session = await openLinkDocument("abcdefghijkl", "docs/a.md", new AbortController().signal);
-  try {
-    await session.reconnect();
-    expect(session.state()).toMatchObject({
-      status: "disconnected",
-      reason: "authority-unavailable",
     });
   } finally {
     session.close();

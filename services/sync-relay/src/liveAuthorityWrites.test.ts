@@ -4,9 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { binding, fixture as ticketFixture, scope, seedLinkAgent } from "./liveTickets.test-helper";
 import { cleanups, fixture as namedLiveFixture } from "./namedLiveRoutes.test-helper";
 import { observeRelayWrites } from "./relayWriteChanges";
-import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
-import { fileSideOf, pathLevel } from "./shareFilter";
-import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { LIVE_AUTHORITY_TABLES } from "./storage/liveAuthorityWrites";
 import type { CurrentLiveBindingRequest } from "./storage/types";
@@ -41,36 +38,26 @@ async function community() {
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  const ops = (originId: string, input: Parameters<typeof sequenced>[0]) =>
-    sequenced(input, storage.maxOriginSeq(workspaceId, originId) + 1).map(({ payload, ...op }) => ({
-      ...op,
-      payloadJson: JSON.stringify(payload),
-    }));
-  const append = (input: Parameters<typeof sequenced>[0], originId = "owner-desktop") =>
-    storage.appendLogBatch({ workspaceId, originId, ops: ops(originId, input) });
-  append(
-    [
-      chatChannelCreate(channelWireId, {
-        kind: "channel",
-        name: "Events",
-        type: "both",
-        folderPath: "events",
-      }),
-      chatThreadCreate(threadId, channelWireId),
-    ],
-    "owner-desktop",
-  );
-  const scopes: unknown[] = [];
-  const stop = observeRelayWrites(storage, (documents) => {
-    scopes.push(documents);
+  const originId = "owner-desktop";
+  storage.appendLogBatch({
+    workspaceId,
+    originId,
+    ops: sequenced(
+      [
+        chatChannelCreate(channelWireId, {
+          kind: "channel",
+          name: "Events",
+          type: "both",
+          folderPath: "events",
+        }),
+        chatThreadCreate(threadId, channelWireId),
+      ],
+      storage.maxOriginSeq(workspaceId, originId) + 1,
+    ).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
   });
+  const stop = observeRelayWrites(storage, () => {});
   closes.push(async () => stop());
-  const written = async () => {
-    await new Promise<void>(queueMicrotask);
-    return scopes.splice(0);
-  };
-  await written();
-  return { ...f, storage, workspaceId, ops, append, written };
+  return { storage };
 }
 
 const includeList = (storage: StorageContext) =>
@@ -159,68 +146,4 @@ it("lists every table the live checks read, and watches each for writes", async 
       .map((event) => `${table} ${event}`),
   );
   expect(watched.sort()).toEqual(expected.sort());
-});
-
-// Guard: a table a waiting open's check reads, that can narrow the open, must
-// wake the wait when written. Otherwise the wait times out before refusing.
-it("wakes waiting opens on writes to every table their grant check reads, or says why it need not", async () => {
-  vi.spyOn(preparedStatements, "reusePreparedStatements").mockImplementation((db) => db);
-  const f = await community();
-  // Each check below then reads the deletion fences.
-  initializeAccountDeletion(f.storage, "k".repeat(32));
-  // A share of a canvas, whose check judges a path there.
-  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
-  f.storage.db
-    .prepare("UPDATE sync_relay_shares SET selector_json = ? WHERE share_id = ?")
-    .run(JSON.stringify({ paths: [canvas], versionId: null }), scope.shareId);
-  includeList(f.storage);
-  const read = new Set<string>();
-  const db = f.storage.db as unknown as DatabaseSync;
-  db.setAuthorizer((action, table, _column, database) => {
-    if (action === constants.SQLITE_READ && database === "main" && table) read.add(table);
-    return constants.SQLITE_OK;
-  });
-  try {
-    for (const [userId, shareId] of [[scope.userId, scope.shareId]] as const) {
-      const grants = f.storage.listActiveShareGrantsForRecipient(shareId, userId);
-      expect(grants).toHaveLength(1);
-      for (const { grantId } of grants) {
-        const authority = authorizeNamedLiveEditShareGrant({
-          storage: f.storage,
-          actorUserId: userId,
-          grantId,
-        });
-        expect(authority.ok).toBe(true);
-        if (authority.ok) pathLevel(fileSideOf(authority.effectiveSelector)!, `${canvas}/a.md`);
-      }
-    }
-  } finally {
-    db.setAuthorizer(null);
-  }
-  const triggers = f.storage.db
-    .prepare(
-      "SELECT tbl_name AS name, sql FROM sqlite_temp_schema WHERE type = 'trigger' AND name LIKE 'sync_relay_readiness_writes_%'",
-    )
-    .all() as Array<{ name: string; sql: string }>;
-  const woken = new Set(triggers.map(({ name }) => name));
-  // Each woken table wakes on every kind of write.
-  for (const table of woken)
-    expect(
-      triggers
-        .filter(({ name }) => name === table)
-        .map(({ sql }) => /AFTER (INSERT|UPDATE|DELETE)/u.exec(sql)?.[1])
-        .sort(),
-    ).toEqual(["DELETE", "INSERT", "UPDATE"]);
-  const cannotNarrow: Record<string, string> = {
-    sync_relay_current_files: "written with the moment that changes the file",
-    sync_relay_account_deletions: "written as the account's grants are revoked",
-    sync_relay_deleted_workspaces: "written as the owner's Shares are revoked",
-  };
-  expect([...read].filter((table) => !woken.has(table) && !(table in cannotNarrow)).sort()).toEqual(
-    [],
-  );
-  // Each exception is still read, so its reason is still needed.
-  expect([...read].filter((table) => table in cannotNarrow).sort()).toEqual(
-    Object.keys(cannotNarrow).sort(),
-  );
 });

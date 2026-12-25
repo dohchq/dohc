@@ -25,6 +25,12 @@ export async function readRegistration(store: KeptStore, owner: Owner) {
   } as const;
 }
 
+/** The generation this phone's alerts carry, or null when it has none or is signing out. */
+export async function readGeneration(store: KeptStore, owner: Owner): Promise<number | null> {
+  const row = await readRegistration(store, owner);
+  return row && !row.signingOut ? row.generation : null;
+}
+
 export const saveRegistration = (
   store: KeptStore,
   owner: Owner,

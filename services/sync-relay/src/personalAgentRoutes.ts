@@ -423,8 +423,9 @@ export function createPersonalAgentToolRoutes(input: {
     page: ReturnType<SyncRelayStorage["fetchChatMessages"]>,
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
-  ): { messages: LinkChatMessage[]; olderCursor: number | null } {
-    const messages: LinkChatMessage[] = [];
+    ownerOnly: string[] = [],
+  ) {
+    const messages: (LinkChatMessage & { ownerOnly?: true })[] = [];
     let olderCursor = page.hasMore ? page.nextCursor : null;
     let room =
       maxResponseBytes -
@@ -443,7 +444,9 @@ export function createPersonalAgentToolRoutes(input: {
       const { threadId } = read.message;
       if (!keeps.has(threadId)) keeps.set(threadId, kept(threadId));
       if (!keeps.get(threadId)) continue;
-      const next = fitted(linkChatMessage(read.message), room, messages.length === 0);
+      const mark = ownerOnly.includes(threadId) ? { ownerOnly: true as const } : {};
+      const message = { ...linkChatMessage(read.message), ...mark };
+      const next = fitted(message, room, messages.length === 0);
       if (!next) {
         olderCursor = messages[messages.length - 1]!.relaySeq;
         break;
@@ -517,6 +520,7 @@ export function createPersonalAgentToolRoutes(input: {
       page,
       { workspaceId, filePath },
       (threadId) => commentFileOf(storage, workspaceId, threadId)?.objectId === objectId,
+      storage.ownerOnlyThreads(workspaceId, objectId),
     );
     return jsonResponse({ ok: true, workspaceId, filePath, messages, olderCursor });
   }
@@ -530,13 +534,15 @@ export function createPersonalAgentToolRoutes(input: {
     request: ReturnType<typeof pageOf>,
   ): Response {
     const reach = reachIn(authority, workspaceId);
-    const { filePath } = reachedFile(reach, commentFileOf(storage, workspaceId, threadId));
+    const file = reachedFile(reach, commentFileOf(storage, workspaceId, threadId));
+    const { objectId, filePath } = file;
     const page = storage.fetchThreadMessages({ workspaceId, threadId, ...request });
     const { messages, olderCursor } = fittedPage(
       reach,
       page,
       { workspaceId, threadId, filePath },
       () => true,
+      storage.ownerOnlyThreads(workspaceId, objectId),
     );
     return jsonResponse({ ok: true, workspaceId, threadId, filePath, messages, olderCursor });
   }

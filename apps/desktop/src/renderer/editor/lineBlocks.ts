@@ -6,8 +6,8 @@
 // The answer is approximate by construction. Blocks are split on blank lines,
 // except where a block ends at its own last line, starts without a blank line
 // above it, or runs through a blank line. The comment at each rule below
-// states it. Every rule follows the real parse as measured in
-// lineBlocks.test.ts, not CommonMark: several of these blocks are this
+// states it. Every rule follows the editor's real
+// parse, not CommonMark: several of these blocks are this
 // editor's own, and the tokenizer disagrees with the spec in places. That is
 // the top-level shape of an ordinary document, so a jump can land a block
 // off. It still shows the reader the passage they searched for.

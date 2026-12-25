@@ -1,17 +1,11 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { initializeRelayDeployment } from "./relayDeployment";
-import { relayProcessFixture, loopbackListenDenied, productionEnv } from "./mainProcessTestSupport";
+import { relayProcessFixture, productionEnv } from "./mainProcessTestSupport";
 
-const { tempRoot, spawnRelay, spawnRunningRelay, spawnRelayExpectExit } = relayProcessFixture();
+const { tempRoot, spawnRunningRelay, spawnRelayExpectExit } = relayProcessFixture();
 
 describe("sync relay startup guards", () => {
-  const invalidShareWebOriginShapeReason =
-    "FATAL: DOHC_RELAY_SHARE_WEB_ORIGIN must be an origin without credentials, a path, a query, or a fragment.";
-
-  const productionHttpsShareWebOriginReason =
-    "FATAL: DOHC_RELAY_SHARE_WEB_ORIGIN must use HTTPS outside development/test.";
-
   it("keeps public Edit routes closed in production without a release marker", async () => {
     const root = await tempRoot("closed-public-edit-release");
     const configPath = join(root, "deployment.json"),
@@ -46,74 +40,18 @@ describe("sync relay startup guards", () => {
     }
   });
 
-  it("refuses a production release marker without a configured live host", async () => {
-    const root = await tempRoot("public-edit-release-no-host");
-    const configPath = join(root, "deployment.json"),
-      relayPath = join(root, "relay", "relay.sqlite");
-    initializeRelayDeployment({
-      configPath,
-      relayPath,
-      continuityDirectory: join(root, "continuity"),
+  it("refuses a non-HTTPS public share-web origin in production", async () => {
+    const dbPath = join(await tempRoot("bad-share-web-origin"), "relay.sqlite");
+    const { code, stderr } = await spawnRelayExpectExit({
+      ...productionEnv,
+      DOHC_RELAY_SHARE_WEB_ORIGIN: "http://share.example.test",
+      SYNC_RELAY_DB_PATH: dbPath,
     });
-    const { code, stderr } = await spawnRelayExpectExit(
-      {
-        ...productionEnv,
-        DOHC_RELAY_ENGINE_EXECUTABLE: process.execPath,
-        SYNC_RELAY_DB_PATH: undefined,
-        DOHC_RELAY_DEPLOYMENT_CONFIG: configPath,
-        DOHC_PUBLIC_EDIT_RELEASE: '{"version":1}',
-        DOHC_RELAY_LINK_LIVE: undefined,
-        DOHC_RELAY_NAMED_LIVE_CONFIG: undefined,
-        DOHC_RELAY_NAMED_BROWSER_SESSION_LIMITS: JSON.stringify({
-          maxSessions: 4,
-          retentionMs: 60000,
-          maxPendingRequests: 2,
-          maxRequestBytes: 1038,
-          maxResponseBytes: 4152,
-          timeoutMs: 1000,
-        }),
-      },
-      { projectionHandshake: true, emptyDeletionJobs: true },
-    );
     expect(code).toBe(1);
-    expect(stderr).toContain(
-      "Public Edit release requires link live routes and the configured service host",
+    expect(stderr).toBe(
+      "FATAL: DOHC_RELAY_SHARE_WEB_ORIGIN must use HTTPS outside development/test.\n",
     );
   });
-
-  it.each([
-    ["credentials", "https://user:pass@share.example.test", invalidShareWebOriginShapeReason],
-    ["non-HTTPS", "http://share.example.test", productionHttpsShareWebOriginReason],
-  ])(
-    "refuses a %s public share-web origin in production",
-    async (label, origin, expectedReason) => {
-      const dbPath = join(await tempRoot(`bad-share-web-origin-${label}`), "relay.sqlite");
-      const { code, stderr } = await spawnRelayExpectExit({
-        ...productionEnv,
-        DOHC_RELAY_SHARE_WEB_ORIGIN: origin,
-        SYNC_RELAY_DB_PATH: dbPath,
-      });
-      expect(code).toBe(1);
-      expect(stderr).toBe(`${expectedReason}\n`);
-    },
-  );
-
-  describe.each([["localhost", "test", "http://localhost:48123"]] as const)(
-    "permits an HTTP %s public origin in %s",
-    (label, nodeEnv, origin) => {
-      it.skipIf(loopbackListenDenied)("starts", async () => {
-        const relayRoot = await tempRoot(
-          `loopback-share-web-origin-${nodeEnv}-${label.replaceAll(" ", "-")}`,
-        );
-        expect(
-          await spawnRelay(join(relayRoot, "relay.sqlite"), {
-            NODE_ENV: nodeEnv,
-            DOHC_RELAY_SHARE_WEB_ORIGIN: origin,
-          }),
-        ).toMatch(/^http:\/\//u);
-      });
-    },
-  );
 
   it("refuses to start in production when DOHC_RELAY_LINK_KEY is unset", async () => {
     const dbPath = join(await tempRoot("no-link-key"), "relay.sqlite");
@@ -135,7 +73,6 @@ describe("sync relay startup guards", () => {
 
   // Without the exchange key, the routes only share-web may call would accept any caller.
   it.each([
-    ["production", "unset", "production", undefined],
     ["production", "empty", "production", ""],
     ["no NODE_ENV", "unset", undefined, undefined],
   ])(

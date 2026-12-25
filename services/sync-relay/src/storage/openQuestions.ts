@@ -11,6 +11,7 @@ import type { StorageContext } from "./context";
 import { earliestAppend } from "./objectIndex";
 import type { SqliteDb } from "./types";
 import { ownsWorkspace } from "./workspaceOwner";
+import { getEpochLogFloor } from "./workspaces";
 
 export { decisionApplies };
 
@@ -99,18 +100,23 @@ export const alertsOwnQuestion = (alert: string) =>
     SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
     WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
       AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id
-      AND json_extract(q.payload_json, '$.threadId') = +${alert}.thread_id AND q.relay_seq > ${alert}.relay_seq))`;
+      AND json_extract(q.payload_json, '$.threadId') = +${alert}.thread_id
+      AND q.relay_seq > COALESCE((SELECT w.epoch_log_floor FROM sync_relay_workspaces w
+        WHERE w.workspace_id = ${alert}.workspace_id), 0))
+    AND EXISTS (SELECT 1 FROM sync_relay_log m WHERE m.relay_seq = ${alert}.relay_seq
+      AND json_extract(m.payload_json, '$.authorKind') = 'agent'))`;
 
 /**
- * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision
- * reaches the log after its message. Null too for one with more decisions than anyone's use makes, which then alerts as
- * any other message does.
+ * Where the question this message asks stands in every copy, and whether it offers choices, or null when it asks none
+ * in its thread. It reads the decisions since the last restore, as every copy does, wherever they sit beside the
+ * message. Null too for one with more decisions than anyone's use makes, which then alerts as any other message does.
  */
-export function questionIsOpen(
+export function readQuestion(
   storage: StorageContext,
-  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
-): boolean | null {
+  message: { workspaceId: string; threadId: string; messageId: string },
+): { readonly open: boolean; readonly poll: boolean } | null {
   let standing: Decision | null = null;
+  let poll = false;
   let used = 0;
   for (const row of storage.db
     .prepare(
@@ -118,13 +124,20 @@ export function questionIsOpen(
        WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND json_valid(payload_json)
          AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?`,
     )
-    .iterate(message.workspaceId, message.messageId, message.relaySeq)) {
+    .iterate(
+      message.workspaceId,
+      message.messageId,
+      getEpochLogFloor(storage, message.workspaceId),
+    )) {
     used += cost(row.payload_json, DECISION_BYTES);
     if (used > QUESTION_DECISIONS) return null;
     const decision = readDecision(row);
-    if (decision && (!standing || standsOver(decision, standing))) standing = decision;
+    if (!decision || (standing && !standsOver(decision, standing))) continue;
+    standing = decision;
+    const options = parsed(row.payload_json)?.options;
+    poll = Array.isArray(options) && options.length > 0;
   }
-  return standing?.threadId === message.threadId ? standing.open : null;
+  return standing?.threadId === message.threadId ? { open: standing.open, poll } : null;
 }
 
 /**

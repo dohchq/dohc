@@ -305,11 +305,12 @@ interface DesktopCliServerDependencies<State> {
   onToolInvoked?: CliServerOptions["onToolInvoked"];
   serverAccount?: CliServerOptions["serverAccount"];
   endedCopies?: CliServerOptions["endedCopies"];
+  privateCopies?: CliServerOptions["privateCopies"];
   // Collections, app responses and app publication run in the operation the
   // call was admitted to.
   dataset?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-    request: import("@dohc/cli/dataset").CliDatasetRequest,
+    request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
     agent: LocalDatasetAgent | null,
   ): Promise<import("@dohc/cli/dataset").DatasetResult>;
   // `author` is the agent a removal is, or undefined for the person.
@@ -441,6 +442,7 @@ interface DesktopCliServerDependencies<State> {
   // The signed-in person's Notices rows that open in one workspace.
   notices(workspaceId: string): Promise<AgentNotice[]>;
   agentCommented?: CliServerOptions["agentCommented"];
+  ownerOnlyThreads?: CliServerOptions["ownerOnlyThreads"];
   /** Whether an agent run is active in any workspace (main.ts). */
   anyAgentRun(): boolean;
   /** Whether a Room run or an automation-chained run is active in any workspace (main.ts). */
@@ -828,7 +830,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.dataset
         ? {
             dataset: (
-              request: import("@dohc/cli/dataset").CliDatasetRequest,
+              request: import("@dohc/cli/dataset").AnsweredDatasetRequest,
               agent: LocalDatasetAgent | null,
             ) =>
               withAttachment(async (operation) => {
@@ -1237,7 +1239,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                     conflict.incoming.path,
                   ].every((path) => admitted(path));
                 const forAgents = (conflict: (typeof page.conflicts)[number]) => {
-                  const { waitingVersion, ...listed } = versionConflictForIpc(conflict);
+                  const { waitingVersion, review, incomingPath, ...sides } =
+                    versionConflictForIpc(conflict);
+                  const listed = {
+                    ...sides,
+                    ...(incomingPath === null ? {} : { incomingPath }),
+                    ...(review === null ? {} : { review }),
+                  };
                   if (waitingVersion === null) return listed;
                   // The conflict's own path, which a waiting move does not change.
                   const message = `A newer version of ${conflict.path} from another computer is waiting. It comes in after this conflict is resolved.`;
@@ -1248,13 +1256,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   conflicts: page.conflicts.filter(shown).map(forAgents),
                   nextAfterConflictId: page.nextAfterConflictId,
                 };
-              },
-              create: async (name) => {
-                const snapshot = await asAgent(versions.create)({ name });
-                const created = snapshot.versions.find(
-                  (version) => version.id === snapshot.activeVersionId,
-                )!;
-                return { id: created.id, name: created.name };
               },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
@@ -1281,6 +1282,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               resolve: async (conflictId, resolution) => {
                 await asAgent(versions.resolve)({
                   conflictId,
+                  reviewId: resolution.review,
                   resolution:
                     resolution.keep === "combined"
                       ? { kind: "apply-merged", text: resolution.text }
@@ -1646,6 +1648,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       onToolInvoked: dependencies.onToolInvoked,
       serverAccount: dependencies.serverAccount,
       endedCopies: dependencies.endedCopies,
+      privateCopies: dependencies.privateCopies,
       stateDir: stateDir(),
       listWorkspaces: () =>
         listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({
@@ -1659,6 +1662,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       readWorkspaceStatus,
       notices: dependencies.notices,
       ...(dependencies.agentCommented ? { agentCommented: dependencies.agentCommented } : {}),
+      ownerOnlyThreads: dependencies.ownerOnlyThreads,
       anyAgentRun: dependencies.anyAgentRun,
       anyRoomOrAutomationRun: dependencies.anyRoomOrAutomationRun,
       anyPrivateQuestion: dependencies.anyPrivateQuestion,

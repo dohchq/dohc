@@ -162,6 +162,42 @@ export const sampleCanvasOps: SampleOps = (name, args) => {
   };
 };
 
+const at = (minute: number) => Date.UTC(2026, 9, 3, 8, minute);
+
+/** What changed in the two pages `changingCanvasOps` marks, as a server answers it. */
+function sampleFileChanges(objectId: unknown, nova: object) {
+  if (objectId === "sample-budget")
+    return {
+      ok: true,
+      path: "trip/budget.md",
+      since: { atMs: at(0) },
+      changes: [
+        { id: "2", atMs: at(42), by: [nova] },
+        { id: "1b", atMs: at(20), by: [{ kind: "you" }] },
+        { id: "1a", atMs: at(12), by: [nova] },
+      ],
+      more: false,
+      clashed: false,
+      comparison: {
+        kind: "text",
+        before: "# Budget\n\nFlights are booked.\n\n- Hotel: 480\n- Food: 200\n- Trams: 30\n",
+        after:
+          "# Budget\n\nFlights are booked.\n\n- Hotel: 520\n- Food: 200\n- Trams: 30\n- Museum passes: 45\n",
+      },
+    };
+  return objectId === "sample-journal"
+    ? {
+        ok: true,
+        path: "trip/journal.md",
+        since: { atMs: at(0) },
+        changes: [{ id: "2", atMs: at(42), by: [] }],
+        more: false,
+        clashed: false,
+        comparison: { kind: "too-large", limitBytes: 512 * 1024, actualBytes: 2_400_000 },
+      }
+    : { ok: false, refusal: "missing" };
+}
+
 /**
  * Design review and UI tests only: `sampleCanvasOps` where Nova edits the budget, and something unrecorded the journal,
  * three seconds after the canvas first asks. The next look at the canvas shows both.
@@ -170,6 +206,7 @@ export function changingCanvasOps(nowMs: () => number): SampleOps {
   let first: number | null = null;
   const by = { kind: "agent", name: "Nova", yours: true };
   return (name, args) => {
+    if (name === "fileChanges") return sampleFileChanges(args.objectId, by);
     const answer = sampleCanvasOps(name, args) as
       | { ok: true; references: Record<string, object | null> }
       | undefined;
@@ -180,7 +217,7 @@ export function changingCanvasOps(nowMs: () => number): SampleOps {
       Object.entries(answer.references).map(([ref, file]) => {
         const edited = later && (ref === budget || ref === journal);
         const change = edited ? { id: "2", ...(ref === budget ? { by } : {}) } : { id: "1" };
-        return [ref, file && { ...file, change }];
+        return [ref, file && { ...file, currentChange: change }];
       }),
     );
     return { ...answer, references };

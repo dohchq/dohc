@@ -739,7 +739,7 @@ const hmac = (key: Buffer | string, value: string) =>
   createHmac("sha256", key).update(value).digest();
 
 /** SigV4 canonical query, which is also how the request URL carries it. Keys are unique. */
-const canonicalQuery = (query: Record<string, string>) =>
+export const canonicalQuery = (query: Record<string, string>) =>
   Object.entries(query)
     .map(([key, value]) => [encodeSegment(key), encodeSegment(value)] as const)
     .sort(([a], [b]) => (a < b ? -1 : 1))

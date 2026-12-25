@@ -12,6 +12,7 @@ import type { StorageContext } from "./context";
 import { readCurrentShareGrant } from "./currentShareGrant";
 import {
   assertPublishingNotHeld,
+  hasActiveDatasetBinding,
   putPublicationBlob,
   recordApproval,
   retirePublication,
@@ -142,6 +143,8 @@ export function prepareCanvasApproval(input: CanvasApproval) {
           candidate.capabilities.some(
             (cap) =>
               cap.kind !== "dataset" ||
+              // The manifest keeps a list whose access the owner ended.
+              !hasActiveDatasetBinding(storage, workspaceId, cap.datasetId, previous) ||
               !before.capabilities.some(
                 (old) =>
                   old.kind === "dataset" &&

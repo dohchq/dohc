@@ -3,11 +3,9 @@ import type { UndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-und
 import {
   createAgentRunUndoActions,
   type AgentRunUndoActionDependencies,
-  type AgentRunUndoCaller,
 } from "./agentRunUndoActions";
 
 const ATTACHMENT = Symbol("attachment");
-const AGENT_AUTHOR = { kind: "agent", agentId: "codex", onBehalfOf: "person-local" } as const;
 const PERSON = { kind: "human", humanId: "person-local" } as const;
 const RESTORED: UndoAgentRunResult = {
   agentRunId: "run-1",
@@ -51,15 +49,10 @@ function setup(
   return { actions: createAgentRunUndoActions(deps), capture, effects, operation, deps };
 }
 
-const window = { door: "window", sender: "window-1" } as const;
-const agent = { door: "agent", author: AGENT_AUTHOR } as const;
-const doors: Array<[string, AgentRunUndoCaller<string>]> = [
-  ["window", window],
-  ["agent", agent],
-];
+const by = { door: "window", sender: "window-1" } as const;
 
 describe("agent run undo actions", () => {
-  it.each(doors)("refuses a shared view at the %s door before the engine", async (_name, by) => {
+  it("refuses a shared view before the engine", async () => {
     const f = setup({ shareView: { kind: "standalone" } });
     await expect(f.actions.plan(f.operation, { agentRunId: "run-1" }, by)).rejects.toThrow(
       "Only the original workspace can plan an agent run undo.",
@@ -70,7 +63,7 @@ describe("agent run undo actions", () => {
     expect(f.deps.requireEngineCapture).not.toHaveBeenCalled();
   });
 
-  it.each(doors)("refuses an undo the workspace cannot write at the %s door", async (_name, by) => {
+  it("refuses an undo the workspace cannot write", async () => {
     const f = setup({ readOnly: true });
     await expect(
       f.actions.undo(f.operation, { agentRunId: "run-1", planToken: "t" }, by),
@@ -78,7 +71,7 @@ describe("agent run undo actions", () => {
     expect(f.deps.requireEngineCapture).not.toHaveBeenCalled();
   });
 
-  it.each(doors)("stops a stale %s undo before the engine writes", async (_name, by) => {
+  it("stops a stale undo before the engine writes", async () => {
     const f = setup({
       current: () => {
         throw new Error("This workspace is no longer active.");

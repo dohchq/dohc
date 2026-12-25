@@ -287,6 +287,8 @@ describe("an alert to an Android phone", () => {
     expect(second!.tag).toBe(first!.tag);
     expect(Number(second!.seq)).toBeGreaterThan(Number(first!.seq));
     expect(question!.tag).not.toBe(first!.tag);
+    // Only an iPhone's alert takes a reply, so a question's holds nothing any other alert doesn't.
+    expect(Object.keys(question!).toSorted()).toEqual(Object.keys(first!).toSorted());
     f.say("answered", "And this?");
     f.decide("answered", "open", 20);
     f.decide("answered", "resolved", 30);

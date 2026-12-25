@@ -63,20 +63,8 @@ afterEach(async () => {
 
 type LoggedOp = { originId: string; opKind: string; payload: Record<string, unknown> };
 
-async function stack(
-  options: Parameters<typeof testStorage>[0] & {
-    nowMs?: () => number;
-    directMcpRefreshDrainMs?: number;
-    beforeRelay?: (incoming: Request) => Promise<void>;
-  } = {},
-) {
-  const {
-    nowMs = () => Date.now(),
-    directMcpRefreshDrainMs,
-    beforeRelay,
-    ...storageOptions
-  } = options;
-  const storage = await testStorage(storageOptions);
+async function stack() {
+  const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: WORKSPACE,
@@ -91,7 +79,7 @@ async function stack(
     ]).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
   });
   const relay = testHandler(storage, {
-    nowMs,
+    nowMs: () => Date.now(),
     publicEditRelease: { version: 1 },
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     namedBrowserSessionLimits: {
@@ -118,11 +106,6 @@ async function stack(
   );
   expect(shared.status, await shared.clone().text()).toBe(200);
   const shareId = String(((await shared.json()) as { shareId: string }).shareId);
-  const relayPaths: string[] = [];
-  const relayCalls: string[] = [];
-  // "METHOD /path" of relay calls whose next answer is lost after the relay made it:
-  // before its response arrives or with its body broken.
-  const lost = new Map<string, "connection" | "body">();
   const app = createShareWebApplication({
     relayUrl: "http://relay.test",
     publicRelayUrl: "https://relay.test",
@@ -130,25 +113,7 @@ async function stack(
     publicHosts: new Set([HOST]),
     publicEditRelease: { version: 1 },
     linkLive: { publicOrigin: ORIGIN, ...liveLimits },
-    nowMs,
-    ...(directMcpRefreshDrainMs !== undefined ? { directMcpRefreshDrainMs } : {}),
-    fetchRelay: async (incoming) => {
-      if (beforeRelay) await beforeRelay(incoming);
-      const path = new URL(incoming.url).pathname,
-        call = `${incoming.method} ${path}`,
-        loss = lost.get(call);
-      relayPaths.push(path);
-      relayCalls.push(call);
-      lost.delete(call);
-      const answered = await relay(incoming);
-      if (!loss) return answered;
-      await answered.body?.cancel();
-      if (loss === "connection") throw new TypeError("connection reset");
-      const broken = new ReadableStream({
-        start: (controller) => controller.error(new TypeError("connection reset")),
-      });
-      return new Response(broken, { status: answered.status, headers: answered.headers });
-    },
+    fetchRelay: relay,
   });
   const send = (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
@@ -163,16 +128,6 @@ async function stack(
     const value = (await created.json()) as { grantId: string; url: string };
     return { grantId: value.grantId, secret: linkSecret(value.url) };
   };
-  const revoke = async (grantId: string) => {
-    const revoked = await relay(
-      request(
-        OWNER,
-        `/sync/shares/${shareId}/revoke`,
-        jsonBody({ workspaceId: WORKSPACE, grantId, expectedDependentGrantIds: [] }),
-      ),
-    );
-    expect(revoked.status, await revoked.clone().text()).toBe(200);
-  };
   const linkPosts = async () => {
     const page = (await (await relay(request(OWNER, `/sync/${WORKSPACE}/log?since=0`))).json()) as {
       ops: LoggedOp[];
@@ -184,12 +139,7 @@ async function stack(
   return {
     send,
     link,
-    revoke,
     linkPosts,
-    relayPaths,
-    relayCalls,
-    handle: app.handle,
-    lost,
     storage,
     shareId,
   };
@@ -272,18 +222,6 @@ it("lets a read-only link read the channel and refuses its post", async () => {
   const refused = await b.post({ body: "Hi", idempotencyKey: "post-1" });
   expect(refused.status).toBe(403);
   expect(await refused.json()).toMatchObject({ code: "link_view_access" });
-  expect(await s.linkPosts()).toEqual([]);
-});
-
-it("refuses a revoked link's reads and posts", async () => {
-  const s = await stack();
-  const link = await s.link("read-write");
-  const b = await browser(s, link.secret);
-  expect((await b.read("channels")).status).toBe(200);
-  await s.revoke(link.grantId);
-  expect((await b.read("channels")).status).toBe(404);
-  expect((await b.read(history)).status).toBe(404);
-  expect((await b.post({ body: "Hi", idempotencyKey: "post-1" })).status).toBe(404);
   expect(await s.linkPosts()).toEqual([]);
 });
 

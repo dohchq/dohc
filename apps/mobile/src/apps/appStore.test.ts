@@ -70,6 +70,15 @@ function holdGrant(server: ReturnType<typeof testServer>) {
 }
 
 describe("a launch", () => {
+  it("knows the one that followed an approval, and only that one", async () => {
+    const { server, runner, apps } = setup();
+    answerLaunch(server);
+    for (const approved of [false, true, false]) {
+      expect(await apps.open(app, still, approved)).toBe(true);
+      expect(runner.state()?.approved).toBe(approved);
+    }
+  });
+
   it("remounts for each launch, and a superseded launch never shows", async () => {
     const { server, runner, apps } = setup();
     const release = holdGrant(server);

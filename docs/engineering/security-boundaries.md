@@ -181,6 +181,27 @@ List operations must match the table, approved revision and current access.
 Received work also needs a live grant. Stopping, leaving the workspace or
 losing access ends the request. Changes already made remain in the work.
 
+## Agent runs in private copies
+
+A run the owner starts in a chat may write in its workspace and in that workspace's
+[private copies](../how-to/build-with-agents.md#let-an-agent-work-on-a-copy), which are in one folder,
+`~/dohc-copies/<workspace>-<ID>`. A run in a Room, one an automation started, and one in a
+workspace someone shared get no access to it. dohc reads the workspace from the run's
+secret, so its copy commands reach only that workspace's copies, whatever folder they
+start in.
+
+- Only the desktop window can answer a merge. A run hears that dohc asked and ends. A merge
+  writes the files a person saw, checked by their hashes, so a file that changes later stops it.
+- dohc fills a new copy outside that folder, then moves it in whole, only where nothing is yet.
+  A link a run leaves in the folder can't lead dohc to write anywhere else.
+- Each program's own rules keep the run's edits in those folders. If the path has a character those
+  rules could read as a pattern, the run starts without the copies.
+- Claude Code and OpenCode can't edit any copy's `.dohc` folder. Codex can't write in the
+  `.dohc` of a copy that is there when it starts, but it can in one made during the run.
+  That can break that copy, and changes nothing in the workspace. A Codex run of a workspace
+  with more than 40 copies starts without them.
+- With Commands on, Claude Code and OpenCode run commands as the person, in any folder.
+
 ## Agents act with their link's access
 
 An agent connection holds no authority beyond its link grant. The relay keeps
@@ -422,10 +443,34 @@ who gave the access: an update within it leaves that unchanged.
 This limits apps, not agents. An agent you run still reads your Collections
 directly, and a process running as the same OS user can bypass dohc.
 
-The rule covers approvals for this computer and the owner's phones. Published
-links and canvas recipients keep their own review. Personal apps on a canvas
-shared with you don't follow it yet: an agent can approve one. It runs only the
-actions your own access allows, and stays on this computer.
+Sharing follows the same rule, against the version its audience has now. Outside
+the window, a link or a canvas recipient gets no more than their live version may
+still use, so access its owner ended doesn't come back. A first version that uses
+data waits for a person, and so does a link whose app was unpublished. An app
+that moved keeps the access its links had.
+
+Personal apps on a canvas shared with you follow the rule too. The person allows
+what one reaches in the window, under Your apps on that canvas. The share doesn't
+include its lists' rules, so any changed rules wait for the person. A Personal app
+runs only the actions their own access allows, and stays on this computer.
+
+An app refused on this computer, or a Personal app, leaves one row in that
+workspace's Notices with what the comparison found. The row approves nothing, and
+agents can't read it. If an agent takes the request back, the row stays until the
+person opens the app's access card, which then finds that nothing waits. A refused
+earlier version leaves none.
+
+An app that an agent can't publish on a link or include for a person on a canvas
+leaves such a row too: one for the app's links and one for each person. It goes when
+a person publishes, includes, unpublishes or removes the app here, or when Publish
+app or Manage apps reads the server's list and finds that people have another version
+or none. It also goes when dohc lists the shares and the link or the person's access
+has ended. An answer never removes what an agent asked for after it started.
+
+Only the account that was signed in sees the row, and the window hides it as soon as
+that account goes. The person's address comes from the shares this computer has
+saved. If those don't hold the share yet, dohc lists them once more, and leaves no
+row if that finds no canvas for the person.
 
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
@@ -548,12 +593,13 @@ they can run.
 
 `dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
 Whoever runs the command approves the app by running it, so nothing asks again.
-That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+That approval lives in a private temporary folder. Its Collections start empty, or with the records a [private copy](../how-to/build-with-agents.md#let-an-agent-work-on-a-copy) already holds in its own folder. It never reaches a workspace, its records or its approvals.
 
 - The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
 - The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
-- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused, and so is one that would start with a private copy's records.
 - An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The temporary folder is private to the person and goes when the command stops. If the command is killed, the next run removes it.
 - The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build
@@ -691,7 +737,9 @@ request itself; its own load of the address does nothing. The phone has no
 History, so the bootstrap answers a History request false. The same way, when a
 phone launch's session ends with its app still there, the bootstrap loads
 `/ended`, and the phone launches the app again if it's still the running app and
-still launchable, as a tap on Open would. Active phone launches slide their
+still launchable, as a tap on Open would. Once the app's own document loads in
+its frame, the bootstrap loads `/shown`, which only plays the moment an app just
+approved has as it arrives. Active phone launches slide their
 thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 `/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
@@ -776,6 +824,88 @@ the request and its original key in memory until the person retries, discards
 it or leaves the session. It never queues a retry on disk. After the app
 quits, check the list before creating the same record again.
 
+## A phone keeps unconfirmed changes to the owner's lists
+
+In a home the account owns, the phone stores an edit or a new record in its own
+database, with the account, server and workspace it belongs to, and then sends
+it. If the first save fails or takes longer than two seconds, the phone sends
+the change anyway and says to keep dohc open. A stored change stays until the
+server confirms it or the person discards it, and shows only in that account's
+workspace. Sign out says how many there are and deletes them. The phone never
+sends one again by itself: Try again repeats the identical request and key. A
+change with a file isn't stored, and the phone says so. Neither are deletions,
+Undo, or text that hasn't been submitted.
+
+A server names each list's history, and restoring the list starts another. A
+change names the history it was made in, and the server refuses it under any
+other. When the phone holds a change from another history, or an earlier server
+stops naming one, it sends nothing. The person checks the list, then enters the
+change again or discards it. An editor or new-record form also remembers the
+history it opened under, and asks before sending to a list restored since. When
+a change names no history, Try again asks first. Entering an unsent change again
+asks when the change or its server names none. Once an unsent change is gone, an
+editor or form that opened on it or sent it sends nothing more, and Discard
+inside a new-record form closes the form.
+
+An unsent change shows on its own list and record. Home keeps a row for a list
+the server no longer names while the phone holds an unsent change to it.
+
+One case is an accepted limit. If a form opens against a server that doesn't
+name histories, and the server is upgraded and the list restored while the form
+is open, its first send goes without asking.
+
+See the [kept change tests](../../apps/mobile/src/collections/keptChanges.test.ts)
+and the [phone Collection tests](../../services/sync-relay/src/phoneCollections.test.ts).
+
+## A browser page keeps unconfirmed changes to the owner's lists
+
+In a home the account owns, share-web keeps a submitted edit or new record in
+the open page's memory until the server confirms it or the person discards it.
+It stays when the person moves to another canvas or list on that page. It never
+sends itself again: Try again repeats the identical request and key, after
+reading the list's description. List histories work as on the phone, above,
+with the same words and the same accepted limit.
+
+Nothing is written to browser storage, since a browser may be shared and its
+storage can be cleared or blocked. So a reload, leaving the page, signing out,
+or a browser that drops the tab loses the change. Each kept change says so, or
+says it after two seconds while it is still sending, and the browser warns
+before a reload or a close where it can. A phone browser that drops a tab gives
+no warning.
+
+Each change names the account and home it belongs to. A page that goes out of
+view hides its changes. When the page comes back or gets focus while it holds a
+change, it asks the server who is signed in before it shows or sends any, and
+before it signs out. If another account is signed in, the page deletes the
+changes and shows nothing about them. If nobody is, it deletes them and says
+only that unsent list changes were deleted, also when the canvas's or the
+files' own read is what found out. A check that gets no answer deletes nothing,
+and hides the changes until one does. An answer from before the page went out of
+view counts for nothing. An open question about the changes closes when they are
+hidden or the account changes. The server still decides what each request may do
+from its cookie.
+
+After the person agrees to sign out, the canvas or Files page takes no typing or
+presses until signing out finishes, fails or needs another question, so nothing
+new is typed into a list. Notices and the search shortcut still work. A change
+they weren't told about makes it ask again.
+
+Two cases are decided and accepted:
+
+- Sign out counts only the changes its own tab holds, and says that other tabs
+  aren't checked. Those tabs delete theirs at their next check.
+- If the same account signs out and in again while a tab is out of view, the
+  tab still holds its changes. Another account that signs in during that gap can
+  neither see nor send them.
+
+A list opened through an invitation or a joined workspace keeps nothing this
+way, because that access can end while a change waits. An open editor there
+still asks before the person leaves it. Deletions, Undo, file uploads still
+running and text that hasn't been submitted aren't kept either.
+
+See the [kept change tests](../../services/share-web/viewer/src/KeptListChanges.test.tsx)
+and the [browser test](../../services/share-web/e2e/owner-canvas.spec.ts).
+
 ## A phone lists only the workspaces its account owns
 
 The phone lists the workspaces its account owns (`GET /sync/account/workspaces`).
@@ -810,6 +940,23 @@ other accounts and received canvases don't.
   phone asks again only about a file that changed since.
 - The phone keeps the last change ID it showed for each reference in its cache,
   which sign-out deletes. It decides only what is marked, never what opens.
+
+`POST /sync/:workspaceId/ops/fileChanges` tells the same phone what changed in
+one file since a change it names: who, when, and the file's text then and now.
+Only a phone sign-in of the workspace's owner reads it, while the workspace shows
+on the phone. Everyone else gets the answer for a workspace that isn't there.
+
+- The file is named by its object ID and has to be the one at its path on `main`
+  now. The change it starts from has to be that object's own, so an ID from
+  another file or workspace compares nothing.
+- A file at a hidden path reads as missing. If it was at one before, neither that
+  path nor the text it held there is sent, and the list says it leaves some out.
+- Authors follow the rules above, but everyone a change records is listed.
+- It lists every save since the change it starts from. The log doesn't record
+  which ones the relay refused, so the answer says when one may have been. A save
+  from before the workspace was last restored isn't listed.
+- Each text is at most 512 KiB, and the relay checks a version's size before it
+  reads any of it. The answer isn't kept on the phone.
 
 The phone's page edits name its signed-in account as their author, as the
 owner's browser's do. The relay records it only when it matches the account that
@@ -847,10 +994,52 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
+## A home lists its own agents' questions on this computer
+
+The desktop's `listOpenQuestions` reads one home from the engine on this
+computer, with no account and no network. The window names only the workspace.
+The main process reads the account that owns it from its own records, and
+refuses a received share or a joined workspace.
+
+A question counts only when an agent wrote it, and its message has the owner's
+account or none. The relay admits an agent message's author account from the
+signed-in sender and refuses one without it. The engine never sends a message
+with no account, so an agent's was written on this computer. The home trusts its own relay
+for this: the engine doesn't check a pulled message again, so an unattributed
+one from a relay that skipped the rule would count as the owner's agent's. A
+display name never counts.
+So a question asked by a recipient of a share, or by that person's agent, is
+left out.
+
+Also left out are deleted and answered questions, chats on hidden files, direct
+messages, and Groups joined from another person's share, whose own relay vouches
+for their authors. A file counts as hidden by its paths in any version, and once
+deleted from the active one, also by its last path and the paths its chats
+recorded. The answer doesn't say what a rule left out.
+
+The answer holds IDs, the time asked and the thread's place, and none of the
+question's words. It authorizes nothing. As on the phone, a share recipient who
+can write to a Room can send a valid decision that marks a question open or
+resolved.
+
+Each read walks at most 100,000 of the workspace's decisions, looks up at most
+10,000 open ones, reads 50,000 rows of file paths and lists 200. Past any of these it
+says its list is cut short, as it does when it leaves out a question whose IDs
+the desktop can't open (over 200 characters) or whose time the answer can't hold.
+
+The CLI and MCP don't offer this list. Their chat reads already show the open
+questions in the chats an agent reads, and a list across a home would tell any
+agent run what every other agent is waiting for.
+
+See the [engine tests](../../crates/dohc-engine-domain/tests/chats_open_questions.rs)
+and the [bridge tests](../../apps/desktop/src/ipc/chatsIpc.test.ts).
+
 ## A phone answers an agent's question from its alert
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
 unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The relay offers Reply only in an alert that shows the words of an open question without choices, asked
+by the account's own agent. That mark only shows the field.
 The phone sends the reply only when the alert names its current sign-in's registration, and fresh
 reads show that the account still shows that workspace on its phone and that the exact message is
 still an open text question the account's own agent asks, which this phone hasn't answered. It then
@@ -863,7 +1052,9 @@ reply is still sending after that, so it is true whenever the app ends. It never
 person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
 them, and only from an alert the phone made itself, never from a field in one a server sent.
 
-The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. While
+the phone can't read its sign-in, or whether a Sign out is pending, the alerts stay, and no reply is
+sent and no words are shown. A Sign out
 deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
 session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
 alert without the words says the reply may not have been sent.
@@ -1304,7 +1495,7 @@ and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.t
 A canvas share can include lists whose records are Markdown files. Their folders aren't paths of the grant. The relay keeps each folder with the share, pinned to the object that was its `collection.yaml` when the owner shared, and checks it on every read, comment, proposal and live edit.
 
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
-- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that its comments come with it, including any written while it was elsewhere.
+- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that all its comments [come with the share](#sharing-a-place-shares-its-comments).
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
 - The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
@@ -1314,9 +1505,9 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
-## Share canvas moves a file in only when nobody's access changes
+## Share canvas moves a file in only for the people it names
 
-A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. While nobody has the canvas, a move grants nothing: the invitation the owner sends next does. Once people have it, they get the file at their level, so the dialog names them beside it. The click sends the account or invitation behind each name, and main moves the file only if the server still lists exactly these. While a link, a Group or the whole workspace has the canvas, nothing moves, since the dialog can't name who would see it. The file's earlier comments [stay with the owner](#sharing-a-place-shares-its-comments), except threads these people had on the canvas before, which come back with the replies written since.
 
 The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
 
@@ -1324,7 +1515,7 @@ The window asks and shows the answer. Main decides, with one rule for the button
 - The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
 - No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
 - The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
-- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+- A listing of the home's shares that started after the click shows no link or Group that has the canvas, the same people on it as the dialog named, and nobody else who can open the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
 
 A share this computer sends in that home meanwhile waits until the file has moved, and a move waits up to five seconds for one already sent ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). Ending someone's access never waits. A share made on another computer after the listing can't be seen, so the listing counts for five seconds from when it was asked. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
 
@@ -1383,7 +1574,7 @@ A named person reads and answers the comments on a file only while the share
 covers the file's place on Main. That place is where Main's last accepted change
 put the file. A change in another version, or one the relay refused, doesn't
 move it. A share of a named version carries no comments. The owner reads every
-comment. See the [shared file comment tests](../../services/sync-relay/src/sharedFileComments.test.ts).
+comment. Which threads the person reads is [its own rule](#sharing-a-place-shares-its-comments).
 
 A named person's direct write or proposal names each file's content by its hash. The
 relay takes only hashes that person uploaded to the workspace through a share, and asks
@@ -1397,6 +1588,32 @@ sensitive text from an Edit share requires withdrawing the file or revoking the 
 Every read rechecks current authority and uses bounded history scans.
 See [share reads](../../services/sync-relay/src/shareReadQueries.ts) and the
 [named recipient tests](../../services/sync-relay/src/namedShareHistory.test.ts).
+
+## Sharing a place shares its comments
+
+Sharing a file, folder, canvas or list with someone by name shares the comments on it, also when the file was renamed, moved or merged there before. Moving a file into a place that is already shared leaves its earlier threads with the owner. dohc asks nothing at either step.
+
+- A thread is read whole or not at all. The file must be in the share now, and must have been in it when the thread started, or when the place was first shared if that is later. The order of the server's log decides, never a client's clock.
+- A place stays shared from the first person the owner names until the last one is removed. Everyone invited there by name reads the same threads, whoever came first. Undo of a removal goes on from there. Once nobody is left, sharing the place again brings every comment on it.
+- A folder shared inside a shared one, or around one, doesn't bring out a thread that people already named on any of those folders can't read.
+- A file that leaves and returns shows the threads its people had. A thread started while it was away stays with the owner.
+- Only a move the server accepted on Main counts, whoever made it. A merge from a version is one.
+- A link carries no comments, and neither does the copy someone opened from one. Once the owner names that person, the copy reads the threads that start from then on. Replies on an older thread stay out of it too. To give them the earlier threads, the owner removes them and invites them by name.
+- A list in a canvas share counts until it ends. Sharing its folder again then brings the comments there.
+- A person can't reply to a thread they can't read, and gets no alert or work link for it.
+- The server tells the owner's app, phone and agents which threads on a shared file nobody else reads, by asking the filter that serves each share. dohc marks them "Only you", and marks none while the server can't say, a change here is still to be sent, or something changed since its last answer. Nobody else can ask, and what a recipient gets doesn't mention these threads.
+
+The app sends its recorded changes before it shares files or names a link's person, and waits at most 10 seconds. If they arrive later, a file moved in just before counts as moved into a shared place.
+
+Limits:
+
+- A link's copy may miss a thread that starts between the removal of its person's name and Undo.
+- When a home gets a new stream after a restore, no file counts as anywhere until the server has it again.
+- A thread that reaches the server before its file counts where the file first arrived on Main and where the thread says it was. Both must be in the share.
+- A copy that asks the server while a file is away from the share may never get the comments it hadn't received by then, though its person may read them: replies written meanwhile, and a whole thread that started before the file left. The same goes for a reply between a rename and a save at View or Comment.
+- People named before the server had this rule start at its update and keep the comments they showed. Comments already on a person's computer stay there.
+
+See the [rule](../../services/sync-relay/src/storage/sharedComments.ts) and its [tests](../../services/sync-relay/src/sharedFileComments.test.ts).
 
 ## Protected `.env` files
 

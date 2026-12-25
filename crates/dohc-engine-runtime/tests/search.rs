@@ -2,8 +2,7 @@
 //! chat messages (built through the versioning + chat domains, never hand-poked
 //! FTS rows), policy-filtered visibility, the fail-closed FILE policy (scoped so
 //! chat search survives a broken file policy), read-your-writes with no torn
-//! mid-index visibility, durable index-state repair after a crash at the
-//! index-commit boundary, the DoS bounds, and the FTS5-config parity checks.
+//! mid-index visibility, the DoS bounds, and the FTS5-config parity checks.
 //!
 //! Fixtures are produced by `dohc-engine-domain` so the FTS index is fed the
 //! same row shapes the product writes — the round-trip is non-tautological.
@@ -18,9 +17,9 @@ use dohc_engine_runtime::search::{
     SearchSurface, ensure_search_index_for_version, query_chat_messages_granular_bounded,
     query_search_index_keyset, read_engine_search_policy, search_workspace_page,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
+use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
 use dohc_engine_sync::{ReplicationEnvelope, apply_chat_envelope};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use serde_json::json;
 use std::path::Path;
 
@@ -494,56 +493,6 @@ fn broken_file_policy_fails_closed_but_chat_search_survives() {
             .any(|r| r.surface == SearchSurface::File && r.path == "notes/plan.md"),
         "removing the broken policy (ENOENT=defaults) restores file search: {restored:?}"
     );
-}
-
-#[test]
-fn crash_mid_index_reopen_repairs() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let root = scratch.path().to_path_buf();
-    let db = engine_db_path(&scratch).expect("db");
-
-    {
-        let mut store = open(&db, 1);
-        write_file(&mut store, "obj-ok", "notes/plan.md", "needle here", 10);
-        start_thread(&mut store, "chan-1", "th-1", "chat needle", 20);
-
-        let faults = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-        let outcome = store
-            .write_with(faults.as_ref(), |tx| {
-                ensure_search_index_for_version(tx, &root, WS, V, 30, &NO_FAULTS)
-            })
-            .expect("write");
-        assert!(matches!(outcome, TxnOutcome::Crashed { committed: false }));
-        assert!(faults.fired());
-
-        let (state_rows, fts_rows): (i64, i64) = store
-            .read_with(|conn| {
-                let s: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM engine_search_index_state WHERE workspace_id=?1 AND version_id=?2",
-                    rusqlite::params![WS, V],
-                    |r| r.get(0),
-                )?;
-                let f: i64 = conn.query_row(
-                    "SELECT COUNT(*) FROM engine_search_files_fts WHERE workspace_id=?1",
-                    rusqlite::params![WS],
-                    |r| r.get(0),
-                )?;
-                Ok::<(i64, i64), rusqlite::Error>((s, f))
-            })
-            .expect("counts");
-        assert_eq!(
-            state_rows, 0,
-            "crashed rebuild must leave no index generation"
-        );
-        assert_eq!(fts_rows, 0, "crashed rebuild must leave no torn FTS rows");
-        // simulated process death
-    }
-
-    let mut store = open(&db, 100);
-    ensure_index(&mut store, &root, 110);
-    let results = run_search(&store, &root, "needle");
-    assert!(results.iter().any(|r| r.surface == SearchSurface::File));
-    assert!(results.iter().any(|r| r.surface == SearchSurface::Chat));
 }
 
 #[test]

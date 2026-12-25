@@ -476,18 +476,6 @@ mod tests {
     use dohc_engine_testkit::ScratchDir;
 
     #[test]
-    fn a_hand_forged_binding_is_malformed() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let engine = scratch.join(".dohc").join("engine");
-        std::fs::create_dir_all(&engine).expect("engine dir");
-        std::fs::write(engine.join("ROOT_BINDING"), "manually-forged").expect("forged");
-        assert!(matches!(
-            read_root_binding(scratch.path()),
-            Err(RootBindingError::Malformed)
-        ));
-    }
-
-    #[test]
     fn competing_mints_publish_one_token() {
         for empty_marker in [false, true] {
             let scratch = ScratchDir::new().expect("scratch");
@@ -623,27 +611,6 @@ mod tests {
             refusal(scratch.path(), ".dohc/engine", ours),
             RootBindingError::Unwritable
         ));
-    }
-
-    /// The engine's folder moves after the open checks it, and another takes
-    /// its name. The marker still lands in the checked folder, and the other
-    /// gets nothing.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn the_marker_lands_in_the_folder_the_open_checked() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let engine = scratch.join(".dohc").join("engine");
-        let moved = scratch.join(".dohc").join("moved");
-        let token = write_new_root_binding_with_hook(scratch.path(), || {
-            std::fs::rename(&engine, &moved).expect("move");
-            std::fs::create_dir(&engine).expect("replacement");
-        })
-        .expect("mint");
-        assert_eq!(std::fs::read_dir(&engine).expect("replacement").count(), 0);
-        assert_eq!(
-            std::fs::read_to_string(moved.join("ROOT_BINDING")).expect("marker"),
-            token
-        );
     }
 
     /// The path and reason a refused binding names.

@@ -11,7 +11,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type Props = { onClose?: () => void; visible?: boolean };
+type Props = { onClose?: () => void };
 const loadsOnSecondTry = () =>
   vi
     .fn<() => Promise<(props: Props) => React.ReactNode>>()
@@ -40,20 +40,4 @@ it("shows a dialog that failed to load as a dialog to close or try again", async
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Loaded")).toBeTruthy();
   expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("shows no note for a hidden dialog, and a plain one where there is no way to close", async () => {
-  const Dialog = preloadableDialog(loadsOnSecondTry());
-  const Content = preloadableDialog(loadsOnSecondTry());
-  const onClose = vi.fn();
-  const view = render(
-    <>
-      <Dialog onClose={onClose} visible={false} />
-      <Content />
-    </>,
-  );
-  expect(await screen.findAllByRole("alert")).toHaveLength(1);
-  expect(screen.queryByRole("dialog")).toBeNull();
-  view.rerender(<Dialog onClose={onClose} visible />);
-  expect(await screen.findByRole("dialog")).toBeTruthy();
 });

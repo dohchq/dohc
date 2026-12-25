@@ -926,8 +926,10 @@ impl EngineService {
                     )
                     .await?
                 {
-                    // The update the pull held back can run now.
+                    // The update the pull held back can run now, and capture
+                    // can record the files it was to delete.
                     self.collections_changed(ctx, &open).await;
+                    super::relay::keep_files_of_abandoned_pull(&open);
                 }
                 return Ok(open_result(&handle, Some(local_state_ready)));
             }

@@ -9,6 +9,7 @@ import {
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { NAMED_LIVE_REMOTE } from "@dohc/ydoc-projection/named-live-provider";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createLiveAdapter, type LiveProvider } from "../../editor/liveAdapter";
@@ -206,6 +207,20 @@ describe("the page's live connection", () => {
     expect(t.reported(2)).toMatchObject({
       facts: { status: "live", pendingUpdates: 0, unsent: false },
     });
+  });
+
+  it("takes what it missed while disconnected before it is live again, so the editor never marks it as arriving", async () => {
+    const live = page(),
+      doc = document("Shared line.\n");
+    await live.connect().sync(doc);
+    const statuses: string[] = [];
+    live.provider().doc.on("beforeTransaction", ({ origin }) => {
+      if (origin === NAMED_LIVE_REMOTE) statuses.push(live.provider().state().status);
+    });
+    doc.getText("sequence").insert(doc.getText("sequence").length, " Changed meanwhile.");
+    await live.connect(2).sync(doc);
+    expect(yDocToMarkdown(live.provider().doc)).toContain("Changed meanwhile.");
+    expect(statuses).toEqual(["syncing"]);
   });
 
   it("never reconnects a quarantined provider", async () => {

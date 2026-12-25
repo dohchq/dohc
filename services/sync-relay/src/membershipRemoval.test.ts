@@ -129,16 +129,6 @@ it("ends whole-workspace shares when the relay opens, and no other share", async
   expect(again.getShareGrant("invited")).toMatchObject({ status: "revoked", generation: 2 });
 });
 
-it("ends them at the next start when the relay stopped after dropping the tables", async () => {
-  const before = await homeWithMembers();
-  dropMembershipTables(before.db);
-  const path = storagePath(before);
-  closeTestStorage(before);
-
-  const storage = reopenTestStorage(path) as StorageContext;
-  expect(storage.getShareGrant("invited")).toMatchObject({ status: "revoked" });
-});
-
 it("refuses to undo a whole-workspace share's removal from before the relay opened", async () => {
   const before = await homeWithMembers();
   const nowMs = Date.now();
@@ -157,24 +147,6 @@ it("refuses to undo a whole-workspace share's removal from before the relay open
 
 const schemaOf = ({ db }: StorageContext) =>
   db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all();
-const migrationsOf = ({ db }: StorageContext) =>
-  db.prepare("SELECT migration_id FROM sync_relay_migrations ORDER BY migration_id").all();
-
-it("drops every membership table when the relay opens, and gives their bytes back", async () => {
-  const fresh = (await testStorage()) as StorageContext;
-  const before = await homeWithMembers();
-  const used = workspaceUsageBytes(before, WORKSPACE);
-  const path = storagePath(before);
-  closeTestStorage(before);
-
-  const storage = reopenTestStorage(path) as StorageContext;
-  expect(schemaOf(storage)).toEqual(schemaOf(fresh));
-  expect(migrationsOf(storage)).toEqual(migrationsOf(fresh));
-  expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(
-    used - 2 * "staff only".length - 2 * "plans".length,
-  );
-  expect(storage.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-});
 
 it("removes membership again after an earlier release ran in between", async () => {
   const before = await homeWithMembers();

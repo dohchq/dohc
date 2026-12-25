@@ -74,7 +74,7 @@ export function renderThreadMarkdown(result: ThreadMarkdownInput): string {
   const { thread, messages } = result;
   const lines = [
     `# ${thread.title}`,
-    `thread: ${formatThreadHandle(thread.id)} · #${thread.group.slug} · ${thread.commentCount} comments · open decisions: ${decisionCount(thread.openDecisionCount)}`,
+    `thread: ${formatThreadHandle(thread.id)} · #${thread.group.slug} · ${thread.commentCount} comments · open decisions: ${decisionCount(thread.openDecisionCount)}${thread.ownerOnly ? " · only its owner can read it" : ""}`,
     ...(result.dispatch ? [`dispatch: ${JSON.stringify(result.dispatch)}`] : []),
   ];
   for (const message of messages) {

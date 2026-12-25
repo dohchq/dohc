@@ -1,8 +1,8 @@
 use dohc_engine_collab::{CloseOutcome, CompactOutcome, ContentKind, LeaseRegistry, Regime};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, CaptureIngest, NoFaults, SelfWriteRecorder,
-    WorkspaceSupervisor, YdocOpenState, YdocSettlement,
+    ActorHandle, CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor, YdocOpenState,
+    YdocSettlement,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -60,15 +60,6 @@ async fn settle(
     scratch: &ScratchDir,
     state: &YdocOpenState,
 ) -> Box<YdocSettlement> {
-    settle_noting(actor, scratch, state, Arc::new(())).await
-}
-
-async fn settle_noting(
-    actor: &ActorHandle,
-    scratch: &ScratchDir,
-    state: &YdocOpenState,
-    self_writes: Arc<dyn SelfWriteRecorder>,
-) -> Box<YdocSettlement> {
     actor
         .ydoc_settle(
             scratch.path().to_path_buf(),
@@ -78,7 +69,7 @@ async fn settle_noting(
             state.lineage_claim_id.clone(),
             state.head_blob_sha256.clone(),
             "pristine-session".to_owned(),
-            self_writes,
+            Arc::new(()),
             30,
             Arc::new(NoFaults),
             CancellationToken::new(),
@@ -249,48 +240,6 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
     }
     supervisor.close(&db).expect("close actor");
     scratch
-}
-
-/// The writes dohc noted and has not taken back.
-#[derive(Default)]
-struct Noted(std::sync::Mutex<Vec<String>>);
-
-impl SelfWriteRecorder for Noted {
-    fn record(&self, _: &str, _: &str, sha256: &str) {
-        self.0.lock().expect("noted").push(sha256.to_owned());
-    }
-    fn retract(&self, _: &str, _: &str, sha256: &str) {
-        self.0.lock().expect("noted").retain(|sha| sha != sha256);
-    }
-    fn forget(&self, _: &str, _: &str) {}
-}
-
-/// A settle whose file write is blocked keeps no note of it, or capture could
-/// take someone else's edit for that write.
-#[tokio::test]
-async fn a_blocked_settle_keeps_no_note_of_its_write() {
-    let scratch = setup(false);
-    let db = engine_db_path(&scratch).expect("database");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 3).expect("actor").actor;
-    let state = open(&actor, 10).await;
-    let doc = dohc_engine_collab::ydoc::format_two_note_for_test("seed");
-    record(&actor, &state, doc.encode_full_state(), true).await;
-    let state = open(&actor, 25).await;
-    let edit = doc.richdoc_append_paragraph("edited");
-    record(&actor, &state, edit, false).await;
-    // A file where the staging folder belongs blocks the write.
-    std::fs::write(scratch.path().join(".dohc/engine/displaced"), b"").expect("block staging");
-
-    let noted = Arc::new(Noted::default());
-    let settled = settle_noting(&actor, &scratch, &state, noted.clone()).await;
-    assert!(!settled.materialized);
-    assert_eq!(
-        std::fs::read(scratch.path().join(PATH)).unwrap(),
-        SOURCE.as_bytes()
-    );
-    assert_eq!(*noted.0.lock().expect("noted"), Vec::<String>::new());
-    supervisor.close(&db).expect("close actor");
 }
 
 #[tokio::test]

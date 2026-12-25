@@ -5,6 +5,7 @@ import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentio
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
+import { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { documentSearchTooLong } from "@dohc/workspace-contracts/document-views";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
@@ -369,6 +370,8 @@ export const WorkspaceSummary = z.object({
       // (including folder-level rules on a joined workspace), and the view is
       // healthy, active, and not rebuilding.
       canSendChanges: z.boolean().optional(),
+      // The person can build apps of their own here, at any level, until the share ends.
+      personalApps: z.literal(true).optional(),
       // The person can offer the canvas's owner an app they built: the canvas
       // was shared with them by name, at Edit.
       canOfferApps: z.literal(true).optional(),
@@ -797,7 +800,15 @@ export type ListWorkspaceFilesPayload = z.infer<typeof ListWorkspaceFilesPayload
 
 export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
-  listChangesWaiting: z.literal(true).optional(),
+  /** A table here has changes this computer keeps for its server. `attention`: they won't go by themselves. */
+  listChangesWaiting: z
+    .object({
+      datasetId: z.string().min(1).max(200),
+      tableId: z.string().min(1).max(200),
+      attention: z.boolean(),
+    })
+    .strict()
+    .optional(),
   kind: z.enum(["file", "database"]),
 });
 export type WorkspaceFileEntry = z.infer<typeof WorkspaceFileEntry>;
@@ -1841,6 +1852,7 @@ const SYNC_STATUS_BASE_FIELDS = {
         "limit-reached",
         "claim-refused",
         "workspace-unavailable",
+        "files-blocked",
         "unknown",
       ]),
       detail: z.string(),
@@ -3044,6 +3056,19 @@ export const ListChatThreadDecisionsResult = z.object({
 });
 export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisionsResult>;
 
+// The open questions this person's own agents asked in their own home, newest
+// first. It works with no account and no network, and refuses a workspace
+// received from someone else. It holds none of a question's words, so read each
+// thread before showing one. Read it again on every WorkspaceActivityEvent for
+// the workspace, and on one that names no workspace. An event that only names
+// `paths` counts too: a moved file can hide or show its threads, and the engine
+// can take the move in after the event that first reports it.
+export const ListOpenQuestionsPayload = z.object({ workspaceId: WORKSPACE_ID });
+export type ListOpenQuestionsPayload = z.infer<typeof ListOpenQuestionsPayload>;
+
+export const ListOpenQuestionsResult = HomeOpenQuestions;
+export type ListOpenQuestionsResult = z.infer<typeof ListOpenQuestionsResult>;
+
 export const ListChatThreadAttachmentsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
@@ -3243,6 +3268,20 @@ export const ListChatUnreadResult = z.object({
       title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
       folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
+      // What agents did in it in the last minute, and whether a thread the
+      // person linked is working on its message or waits on them. Absent in a
+      // received share.
+      agentWork: z
+        .object({
+          runId: z.string().min(1).optional(),
+          forwarded: z.boolean(),
+          waiting: z.literal(true).optional(),
+          lastRun: z
+            .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
+            .optional(),
+          lastPost: z.object({ id: z.string().min(1), atMs: z.number() }).optional(),
+        })
+        .optional(),
     }),
   ),
 });
@@ -3654,7 +3693,6 @@ export type PresenceResult = z.infer<typeof PresenceResult>;
 // a Version is a live parallel line of work; Main is the default one. All of
 // these handlers are gated in main on the workspace's engine capture being
 // attached.
-const WORKSPACE_VERSION_NAME_MAX = 80;
 // Conflict and compare sides are the hydrated stored bodies the timeline
 // carries, passed through verbatim, so the bound is the engine's storage
 // contract, not a transport ceiling. A side at that size does arrive:
@@ -3697,18 +3735,6 @@ export const ListWorkspaceVersionsResult = z.object({
   activeVersionId: OPAQUE_ID,
 });
 export type ListWorkspaceVersionsResult = z.infer<typeof ListWorkspaceVersionsResult>;
-
-export const CreateWorkspaceVersionPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  name: z
-    .string()
-    .min(1)
-    .max(WORKSPACE_VERSION_NAME_MAX)
-    .refine((value) => value.trim() === value && value.length > 0, {
-      message: "version name must not start or end with spaces",
-    }),
-});
-export type CreateWorkspaceVersionPayload = z.infer<typeof CreateWorkspaceVersionPayload>;
 
 export const SwitchWorkspaceVersionPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3762,6 +3788,11 @@ export const WorkspaceVersionConflict = z.object({
     .strict()
     .nullable()
     .default(null),
+  // Where the incoming side has the file, when that is not `path`. Null when
+  // either side has no file.
+  incomingPath: PATH_STRING.nullable().default(null),
+  // Names what a sync conflict shows, for the answer to it.
+  review: z.object({ id: OPAQUE_ID }).nullable().default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
@@ -3795,6 +3826,7 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
     z.object({ kind: z.literal("keep-incoming") }),
     z.object({ kind: z.literal("keep-combined"), text: VERSION_TEXT }),
   ]),
+  reviewId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
 export type ResolveWorkspaceVersionConflictPayload = z.infer<
@@ -3936,13 +3968,6 @@ export const workspaceVersionOperations = {
     channel: "desktop:list-workspace-versions",
     reads: true,
     payload: WorkspaceIdPayload,
-    result: ListWorkspaceVersionsResult,
-    ...versionGuard,
-  },
-  createWorkspaceVersion: {
-    capabilityId: "version.create",
-    channel: "desktop:create-workspace-version",
-    payload: CreateWorkspaceVersionPayload,
     result: ListWorkspaceVersionsResult,
     ...versionGuard,
   },
@@ -4251,7 +4276,13 @@ const CanvasInputEvent = z.strictObject({
   delta: z.number(),
 });
 const DownloadBlockedEvent = z
-  .object({ viewId: AppViewId, kind: z.literal("download-blocked"), filename: z.string() })
+  .object({
+    viewId: AppViewId,
+    kind: z.literal("download-blocked"),
+    filename: z.string(),
+    // The person's own click began it, rather than the page.
+    asked: z.boolean().optional(),
+  })
   .strict();
 const ExternalLinkEvent = z
   .object({ viewId: AppViewId, kind: z.literal("external-link"), url: z.string() })
@@ -4740,7 +4771,19 @@ export const CloudStatusPayload = z.object({
 });
 export type CloudStatusPayload = z.infer<typeof CloudStatusPayload>;
 
+/** Whose work the window shows, as main decides it: see workspaces/windowAccount.ts. */
+export const WindowAccountAnswer = z.object({
+  account: z.string().nullable(),
+  expired: z.boolean(),
+  relay: z.string().nullable(),
+  changes: z.number().int().nonnegative(),
+  answer: z.number().int().positive(),
+});
+
+export type WindowAccountAnswer = z.infer<typeof WindowAccountAnswer>;
+
 export const CloudStatusResult = z.object({
+  account: WindowAccountAnswer.optional(),
   ownPresentation: ActorPresentation.optional(),
   connected: z.boolean(),
   // The signed-in account (server and user id), as onCloudSessionChanged names it. Read from this computer.
@@ -7252,7 +7295,9 @@ const RefreshSharedViewFailureResult = z.object({
   // have replaced some.
   keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
-  errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
+  // "file-arriving": a large file is still downloading, and the next refresh
+  // goes on with it.
+  errorKind: z.enum(["unauthorized", "transient", "collision-record", "file-arriving"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired
   // projection files that the renderer must repaint.
   changedPaths: z.number().int().nonnegative(),
@@ -7432,7 +7477,8 @@ export const ShareMountStatusRow = z.object({
   // one damaged record cannot stop the other mounts refreshing — which it
   // could not do at all until this schema carried the word.
   // "failed": this refresh stopped for this mount. The next one tries again.
-  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed"]),
+  // "arriving": a large file is still downloading, and the next one goes on.
+  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed", "arriving"]),
   changedPaths: z.number().int().nonnegative(),
   // With "failed": dohc could not read this share's record of the person's
   // files with the same path as a shared file, so it changed nothing.
@@ -8481,6 +8527,16 @@ export const RefusalCoordinate = z.union([
   }),
 ]);
 export type RefusalCoordinate = z.infer<typeof RefusalCoordinate>;
+// An app that waits for Publish app, or with a canvas for Manage apps. `live` is what people had when the agent asked.
+export const SharedAppWait = z.object({
+  // The only account that sees it.
+  account: z.string().min(1).max(8_192),
+  grantId: z.string().max(128).nullable(),
+  live: z.string().max(128).nullable(),
+  reference: z.string().max(128).optional(),
+  canvas: z.string().max(128).optional(),
+});
+export type SharedAppWait = z.infer<typeof SharedAppWait>;
 export const NoticeRow = z.object({
   store: NoticeStoreName,
   refusalCoordinates: z.array(RefusalCoordinate).optional(),
@@ -8497,6 +8553,7 @@ export const NoticeRow = z.object({
   detail: z.string().max(262_144).optional(),
   // Null once the person can no longer open what the notice pointed at.
   target: NoticeTargetShape.nullable(),
+  sharedApp: SharedAppWait.optional(),
   createdAtMs: z.number().int().nonnegative(),
   readAtMs: z.number().int().nonnegative().nullable(),
   // This person posted it from this computer. Try again on a failed run
@@ -8644,6 +8701,10 @@ export const phoneAppOperations = {
 // wait while it is paused. The pause lasts until it is resumed or dohc quits.
 export const ChatDispatchPausedEvent = z.strictObject({ paused: z.boolean() });
 export type ChatDispatchPausedEvent = z.infer<typeof ChatDispatchPausedEvent>;
+const AgentRunFinishedEvent = z.strictObject({
+  workspaceId: z.string().min(1),
+  channelId: z.string().min(1),
+});
 export const chatDispatchPauseOperations = {
   readChatDispatchPaused: {
     capabilityId: "chat.dispatch.pause.read",
@@ -8842,8 +8903,63 @@ export const CanvasThreadView = z.strictObject({
     z.strictObject({ id: z.string(), title: z.string(), status: z.string(), waiting: z.boolean() }),
   ),
   more: z.boolean(),
+  // When each recent run of the main thread, and of the child shown, did what it was asked.
+  finishedAtMs: z.strictObject({ main: z.array(z.number()), child: z.array(z.number()) }),
 });
 export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
+// What agents do in a linked thread, and in the subagents under it.
+export const CanvasThreadWork = z.strictObject({
+  linkId: z.uuid(),
+  canvasId: z.uuid(),
+  working: z.boolean(),
+  // One of them waits on the person, for an answer or an approval.
+  waiting: z.literal(true).optional(),
+  runIds: z.array(z.string()),
+  // The newest run seen to end since dohc began to look.
+  lastRun: z
+    .strictObject({ id: z.string(), finished: z.boolean(), endedAtMs: z.number() })
+    .optional(),
+});
+export type CanvasThreadWork = z.infer<typeof CanvasThreadWork>;
+// One thing in T3 Code that waits on this computer's person, with where to answer it.
+// The question itself travels only when the person asks to see it.
+export const WaitingAgentQuestion = z.strictObject({
+  // The same for as long as this wait lasts, also after a restart. Another wait gets another.
+  id: z.string().min(1),
+  source: z.discriminatedUnion("from", [
+    // A thread linked to a canvas, settled or not. A thread linked to several is given once.
+    z.strictObject({
+      from: z.literal("widget"),
+      canvasId: z.uuid(),
+      linkId: z.uuid(),
+      // The child thread that asks, when it is one the widget can show.
+      childId: AgentThread.shape.id.optional(),
+    }),
+    // An agent dohc forwards a Room's messages to.
+    z.strictObject({
+      from: z.literal("room"),
+      chatThreadId: z.string().min(1),
+      agentId: z.string().min(1),
+    }),
+  ]),
+  // The thread's title, or the Room agent's name.
+  title: z.string(),
+  // Null when it can only be handled in T3 Code, such as an approval or a private prompt.
+  requestId: AgentThreadQuestionTarget.requestId.nullable(),
+  // When dohc first saw it wait.
+  sinceMs: z.number().int().nonnegative(),
+});
+export type WaitingAgentQuestion = z.infer<typeof WaitingAgentQuestion>;
+// Everything in T3 Code that waits on the person in one home, longest wait first.
+export const WaitingAgentQuestions = z.strictObject({
+  workspaceId: z.string().min(1),
+  // A later answer has a higher number, whether it was read or sent.
+  revision: z.number().int().nonnegative(),
+  waiting: z.array(WaitingAgentQuestion),
+  // False while dohc has not heard from T3 Code about every thread, so more may wait than is listed.
+  complete: z.boolean(),
+});
+export type WaitingAgentQuestions = z.infer<typeof WaitingAgentQuestions>;
 export const canvasThreadOperations = {
   listCanvasThreads: {
     capabilityId: "agent.thread.canvas.read",
@@ -8852,6 +8968,17 @@ export const canvasThreadOperations = {
     payload: z.strictObject(CanvasThreadScope),
     // null means this account cannot use private threads here. An owner with none gets [].
     result: z.array(CanvasThreadLink).nullable(),
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  readCanvasThreadWork: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-canvas-thread-work",
+    // `fresh` shares no answer that another read got just before.
+    payload: z.strictObject({ workspaceId: z.string().min(1), fresh: z.boolean().optional() }),
+    // Every thread linked to a canvas of this home.
+    result: z.array(CanvasThreadWork),
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
   },
@@ -8985,6 +9112,16 @@ export const agentThreadOperations = {
     result: AgentThreadLinesEvent,
     guard: "active-workspace",
     inactiveMessage: "Open this workspace to see what its agents' threads are doing.",
+  },
+  readWaitingAgentQuestions: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-waiting-agent-questions",
+    payload: z.strictObject({ workspaceId: z.string().min(1) }),
+    // A received share or a joined workspace has none, and is complete.
+    result: WaitingAgentQuestions,
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to see which agents wait for you.",
   },
   readT3CodeConnection: {
     capabilityId: "agent.thread.t3code.read",
@@ -9505,7 +9642,7 @@ export const noticeOperations = {
     handlerCheck: {
       check: "main.retryShareMove",
       reason:
-        "The handler only replays this workspace's own pending link moves, and only when it syncs and is not a received share view.",
+        "The handler only replays this workspace's own pending link moves. A received share view records none.",
     },
     channel: "desktop:retry-share-move",
     payload: z.object({ workspaceId: RelayWorkspaceId }),
@@ -9906,7 +10043,10 @@ export const EngineYDocSaveStateEvent = z.object({
   // A settle failed to write the file, and why when a check can tell. Absent
   // for an edit refusal, an author-capacity refusal, and an error no settle
   // reported.
-  saveFailure: z.object({ reason: SaveFailureReason }).optional(),
+  // `unanswered` when nothing refused it: the engine stopped or ran out of time.
+  saveFailure: z
+    .object({ reason: SaveFailureReason, unanswered: z.literal(true).optional() })
+    .optional(),
   // Sent while the session closes, after its editor has gone.
   closing: z.literal(true).optional(),
   seq: z.number().int().nonnegative(),
@@ -10100,6 +10240,7 @@ export const CloudSessionChangedEvent = z
     sessionKey: z.string().nullable().catch(null),
     phase: z.enum(["changing", "ready"]).catch("changing"),
     settled: z.boolean().catch(false),
+    account: WindowAccountAnswer.optional().catch(undefined),
   })
   .catch({ sessionKey: null, phase: "changing", settled: false });
 export type CloudSessionChangedEvent = z.infer<typeof CloudSessionChangedEvent>;
@@ -10186,6 +10327,12 @@ export const windowEvents = {
     payload: ChatDispatchPausedEvent,
     audience: "every-window",
   },
+  // An agent's run in this chat did its work and replied.
+  agentRunFinished: {
+    channel: "desktop:agent-run-finished",
+    payload: AgentRunFinishedEvent,
+    audience: "workspace",
+  },
   // An agent you run started or stopped waiting for messages on this computer.
   agentsListening: {
     channel: "desktop:agents-listening",
@@ -10213,6 +10360,12 @@ export const windowEvents = {
     payload: WorkspaceIdPayload,
     audience: "workspace",
   },
+  // An agent's edit reached an open page or drawing, before History has it.
+  agentEditShown: {
+    channel: "desktop:agent-edit-shown",
+    payload: z.strictObject({ workspaceId: WORKSPACE_ID, path: PATH_STRING }),
+    audience: "workspace",
+  },
   // A change to a Collection's fields or rules applied, from any window or
   // the CLI: a page that shows that Collection reads it again.
   collectionRulesChanged: {
@@ -10235,6 +10388,12 @@ export const windowEvents = {
     payload: CollectionCopyChangedEvent,
     audience: "workspace",
   },
+  // A private copy's merge started or stopped waiting for a person's answer.
+  privateCopyReviewsChanged: {
+    channel: "desktop:private-copy-reviews-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
   localAppsChanged: {
     channel: "desktop:local-apps-changed",
     payload: WorkspaceIdPayload,
@@ -10248,6 +10407,12 @@ export const windowEvents = {
   agentThreadLines: {
     channel: "desktop:agent-thread-lines",
     payload: AgentThreadLinesEvent,
+    audience: "workspace",
+  },
+  // What waits on the person in T3 Code changed, or whether dohc knows all of it.
+  waitingAgentQuestions: {
+    channel: "desktop:waiting-agent-questions",
+    payload: WaitingAgentQuestions,
     audience: "workspace",
   },
   // Main wrote or removed a draft it set aside for this workspace, so

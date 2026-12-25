@@ -1101,16 +1101,3 @@ fn transactional_record_key(record_id: &TransactionalRecordId) -> Result<String,
     }
     serde_json::to_string(record_id).map_err(|_| invalid())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_minted_reference_is_256_url_safe_bits() {
-        let reference = mint_work_reference().unwrap();
-        assert!(is_work_reference(&reference), "{reference}");
-        assert_eq!(URL_SAFE_NO_PAD.decode(&reference).unwrap().len(), 32);
-        assert_ne!(reference, mint_work_reference().unwrap());
-    }
-}

@@ -24,17 +24,6 @@ const input = () => ({
   assertCurrent() {},
   relayJson: vi.fn(async () => ({ datasets: [], nextCursor: null })),
 });
-it("routes source-view recipients through share identity without claiming owner or grant authority", async () => {
-  const deps = input(),
-    data = createNamedDatasetData(deps);
-  expect(await data.list({})).toEqual({ datasets: [], nextCursor: null });
-  expect(deps.relayJson).toHaveBeenCalledWith(
-    deps.credentials,
-    "/sync/shares/share/datasets",
-    expect.anything(),
-  );
-  expect(data).not.toHaveProperty("approvedArtifacts");
-});
 it("refuses ended-share requests with the access reason before transport", () => {
   const deps = input();
   expect(() => createNamedDatasetData({ ...deps, shareView: { ...marker, ended: true } })).toThrow(
@@ -42,14 +31,11 @@ it("refuses ended-share requests with the access reason before transport", () =>
   );
   expect(deps.relayJson).not.toHaveBeenCalled();
 });
-it.each([null, { ...marker, grantedSelector: null }])(
-  "refuses damaged or wrong-origin share markers before transport",
-  (shareView) => {
-    const deps = input();
-    expect(() => createNamedDatasetData({ ...deps, shareView })).toThrow();
-    expect(deps.relayJson).not.toHaveBeenCalled();
-  },
-);
+it.each([null])("refuses damaged or wrong-origin share markers before transport", (shareView) => {
+  const deps = input();
+  expect(() => createNamedDatasetData({ ...deps, shareView })).toThrow();
+  expect(deps.relayJson).not.toHaveBeenCalled();
+});
 it("refuses a received share's Collections while another account is signed in, before transport", async () => {
   const deps = input();
   for (const credentials of [

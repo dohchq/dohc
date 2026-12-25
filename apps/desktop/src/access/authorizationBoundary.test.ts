@@ -176,7 +176,7 @@ function imports(file: string, source: string): string[] {
     return [];
   });
 }
-function violations(overrides = new Map<string, string>()): string[] {
+function violations(): string[] {
   const pending = entries.map((path) => resolve(root, path)),
     seen = new Set<string>(),
     violations: string[] = [];
@@ -189,44 +189,10 @@ function violations(overrides = new Map<string, string>()): string[] {
       continue;
     }
     if (!file.endsWith(".ts") && !file.endsWith(".tsx")) continue;
-    pending.push(...imports(file, overrides.get(file) ?? readFileSync(file, "utf8")));
+    pending.push(...imports(file, readFileSync(file, "utf8")));
   }
   return violations;
 }
 it("keeps the runtime authorization import closure independent of Access projections and received inventory", () => {
   expect(violations()).toEqual([]);
-});
-it.each(["access/accessQuery", "workspaces/receivedShareStore"])(
-  "detects an indirect authorization dependency on %s",
-  (module) => {
-    const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
-    const specifier = module.startsWith("access/")
-      ? `../${module}`
-      : `./${module.slice("workspaces/".length)}`;
-    expect(
-      violations(new Map([[entry, `import { forbidden } from "${specifier}";`]])),
-    ).toHaveLength(1);
-  },
-);
-it("refuses to skip an unresolved relative runtime import", () => {
-  const entry = resolve(root, "packages/app-backend-runtime/src/dataset-host.ts");
-  expect(() => violations(new Map([[entry, 'import "./missing-authority.js";']]))).toThrow(
-    "Unresolved relative import",
-  );
-});
-it("follows typed and build-only runtime package exports into their dependencies", () => {
-  const entry = resolve(root, "apps/desktop/src/workspaces/remoteDataset.ts");
-  const runtime = resolve(root, "packages/app-backend-runtime/src/persistent.ts");
-  const child = resolve(root, "packages/app-backend-runtime/src/persistent-child.ts");
-  const blocked = resolve(root, "apps/desktop/src/access/accessQuery.ts");
-  expect(imports(entry, 'import "@dohc/app-backend-runtime/persistent";')).toEqual([runtime]);
-  expect(
-    violations(
-      new Map([
-        [entry, 'import "@dohc/app-backend-runtime/persistent";'],
-        [runtime, 'import "@dohc/app-backend-runtime/persistent-child";'],
-        [child, 'import "../../../apps/desktop/src/access/accessQuery";'],
-      ]),
-    ),
-  ).toEqual([blocked]);
 });

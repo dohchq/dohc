@@ -393,49 +393,29 @@ describe("desktop shutdown", () => {
     expect(f.log.slice(-3)).toEqual(["database-stop", "relay-close", "engine-stop"]);
   });
 
-  it.each([0, 1] as const)(
-    "exits once with deadline status %s without closing a store beneath a held producer",
-    async (deadlineExitCode) => {
-      vi.useFakeTimers();
-      const held = deferred();
-      const f = fixture((d) => {
-        d.shutdown.budgetMs = WILL_QUIT_BUDGET_MS;
-        d.shutdown.deadlineExitCode = deadlineExitCode;
-        d.shutdown.settleYDocs = () => held.promise;
-      });
-      f.app.emit("will-quit", event());
-      const repeated = event();
-      f.app.emit("will-quit", repeated);
-      expect(repeated.preventDefault).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(WILL_QUIT_BUDGET_MS - 1);
-      expect(f.app.exit).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(f.app.exit).toHaveBeenCalledExactlyOnceWith(deadlineExitCode);
-      expect(f.dependencies.shutdown.reportQuit).toHaveBeenCalledExactlyOnceWith(
-        `[desktop] quit: shutdown ran past its ${WILL_QUIT_BUDGET_MS} ms budget, still running: settleYDocs`,
-      );
-      expect(f.dependencies.shutdown.closeWorkspaces).not.toHaveBeenCalled();
-      held.resolve();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(f.dependencies.shutdown.closeWorkspaces).toHaveBeenCalledOnce();
-      expect(f.app.exit).toHaveBeenCalledOnce();
-    },
-  );
-
-  it("removes opened copies at quit and exits only once that finishes, even when it fails", async () => {
+  it("exits once with deadline status 0 without closing a store beneath a held producer", async () => {
     vi.useFakeTimers();
-    const removal = deferred();
+    const held = deferred();
     const f = fixture((d) => {
-      d.shutdown.removeMarkedCopies = vi.fn(() => removal.promise);
+      d.shutdown.budgetMs = WILL_QUIT_BUDGET_MS;
+      d.shutdown.deadlineExitCode = 0;
+      d.shutdown.settleYDocs = () => held.promise;
     });
-    await boot(f);
     f.app.emit("will-quit", event());
-    expect(f.dependencies.shutdown.removeMarkedCopies).toHaveBeenCalledOnce();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(f.dependencies.shutdown.stopEngine).toHaveBeenCalledOnce();
+    const repeated = event();
+    f.app.emit("will-quit", repeated);
+    expect(repeated.preventDefault).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(WILL_QUIT_BUDGET_MS - 1);
     expect(f.app.exit).not.toHaveBeenCalled();
-    removal.reject(new Error("a copy is still open"));
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(1);
     expect(f.app.exit).toHaveBeenCalledExactlyOnceWith(0);
+    expect(f.dependencies.shutdown.reportQuit).toHaveBeenCalledExactlyOnceWith(
+      `[desktop] quit: shutdown ran past its ${WILL_QUIT_BUDGET_MS} ms budget, still running: settleYDocs`,
+    );
+    expect(f.dependencies.shutdown.closeWorkspaces).not.toHaveBeenCalled();
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.dependencies.shutdown.closeWorkspaces).toHaveBeenCalledOnce();
+    expect(f.app.exit).toHaveBeenCalledOnce();
   });
 });

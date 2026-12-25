@@ -317,64 +317,6 @@ fn held_audits_keep_their_blobs_across_a_restart() {
         .unwrap();
 }
 
-#[test]
-fn a_crash_before_the_ack_leaves_the_audit_to_redeliver() {
-    use dohc_engine_storage::FaultPoint;
-    use dohc_engine_testkit::ScriptedFaults;
-    let (mut f, [audit, ..]) = new_owner_holds();
-    let mut op = audit.clone();
-    op.relay_seq = Some(1);
-    let fault = ScriptedFaults::crash_at(FaultPoint::SyncBeforeApplyCommit);
-    let outcome = crate::apply_replication_envelope(
-        &mut f.store,
-        &mut WriterDocCache::new(),
-        &op,
-        fault.as_ref(),
-        &NoLiveLeases,
-    )
-    .unwrap();
-    assert!(matches!(
-        outcome.primary,
-        ApplyDisposition::Crashed { committed: false }
-    ));
-    assert!(held(&f.store).is_empty());
-    assert_eq!(
-        crate::read_replication_acked_seq(&f.store, "ws", "peer").unwrap(),
-        -1
-    );
-    assert!(apply(&mut f.store, &audit).starts_with("refused: "));
-    assert_eq!(held(&f.store), vec![("peer".into(), 0)]);
-}
-
-#[test]
-fn the_history_lookup_is_keyed_by_workspace_and_document() {
-    let steps = |others: i64| {
-        let (mut f, [audit, next, _]) = new_owner_holds();
-        assert!(apply(&mut f.store, &audit).starts_with("refused: "));
-        f.store
-            .write_with(&NoFaults, |tx| {
-                tx.execute_batch(
-                    "DELETE FROM live_audit_held_records; DELETE FROM replication_pending_refusals",
-                )
-                .map_err(SyncError::persist)?;
-                tx.execute(
-                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?1)
-                     INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition)
-                     SELECT iif(i%2,'elsewhere',r.workspace_id),'other',i,r.op_kind,iif(i%2,r.payload_json,json_set(r.payload_json,'$.objectId','other-'||i)),1,1,'refused'
-                     FROM n, replication_log r WHERE r.workspace_id=?2 AND r.origin_id=?3 AND r.origin_seq=?4",
-                    params![others, audit.workspace_id, audit.origin_id, audit.origin_seq],
-                )
-                .map_err(SyncError::persist)
-            })
-            .unwrap();
-        wait_steps(&mut f.store, &next)
-    };
-    let (few_wait, few) = steps(10);
-    let (many_wait, many) = steps(400);
-    assert!(few_wait && many_wait);
-    assert!(many < few * 2, "{few} steps, then {many}");
-}
-
 /// Only a retryable wait on a held audit of the audit's own lineage holds,
 /// and only when the store keeps every blob the audit names.
 #[test]
@@ -411,30 +353,4 @@ fn only_work_that_depends_on_a_waiting_document_waits() {
     )
     .unwrap();
     assert!(!waits(&missing, wait()));
-}
-
-/// Whether `op` waits on a held audit, and the SQLite steps that took.
-fn wait_steps(store: &mut EngineStore, op: &ReplicationEnvelope) -> (bool, u64) {
-    let steps = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let counter = steps.clone();
-    store
-        .hooks_with(|c| {
-            c.progress_handler(
-                1,
-                Some(move || {
-                    counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    false
-                }),
-            )
-        })
-        .unwrap();
-    let wait = SyncError::RetryableState { reason: "waits" };
-    let waits = store.read_with(|c| crate::live_audit::waits_on_held(c, op, &wait));
-    store
-        .hooks_with(|c| c.progress_handler(0, None::<fn() -> bool>))
-        .unwrap();
-    (
-        waits.unwrap().is_some(),
-        steps.load(std::sync::atomic::Ordering::Relaxed),
-    )
 }

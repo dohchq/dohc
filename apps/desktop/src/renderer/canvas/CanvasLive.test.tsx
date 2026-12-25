@@ -10,6 +10,7 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasAdd } from "./CanvasAdd";
 import { CanvasLive, openStandaloneApp } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
+import { recordShakes } from "../shakes.testSupport";
 
 // A probe that stands in for the table only in the render-count test.
 const probe = vi.hoisted(() => ({
@@ -570,10 +571,14 @@ it("adds a doctype to the inspected file, checks again and undoes only that edit
   };
   const canvas = (visible: boolean) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible={visible} />
+      <article className="cv-card">
+        <div className="cv-head" />
+        <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible={visible} />
+      </article>
     </WorkspaceSessionProvider>
   );
   const { rerender } = render(canvas(true));
+  const shaken = recordShakes();
   const fix = await screen.findByRole("button", { name: "Add missing line" });
   const file = { workspaceId: "home", relativePath: "garden/index.html" };
   expect(readWorkspaceText).toHaveBeenCalledWith({ ...file, expectedVersionId: "main" });
@@ -587,6 +592,7 @@ it("adds a doctype to the inspected file, checks again and undoes only that edit
   try {
     fireEvent.click(fix);
     await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+    expect(shaken).toEqual([document.querySelector(".cv-head")]);
     expect(writeWorkspaceText).not.toHaveBeenCalled();
   } finally {
     dirty = false;

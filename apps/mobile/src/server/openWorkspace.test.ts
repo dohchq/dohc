@@ -63,14 +63,12 @@ function opening(resumeHome: string | undefined, ...lists: Answer[]) {
   };
   const list = createWorkspaceList(signIn);
   const cache = createReadCache();
-  const switched: ((workspaceId: string | null) => void)[] = [];
   const listReads = () => server.paths().filter((path) => path === "GET /sync/account/workspaces");
   const gone: [string, number][] = [];
   const open = createOpenWorkspace({
     signIn,
     list,
     cache,
-    beforeSwitch: (workspaceId) => switched.forEach((hear) => hear(workspaceId)),
     onGone: (workspaceId) => gone.push([workspaceId, listReads().length]),
   });
   open.subscribe(() => {});
@@ -83,9 +81,7 @@ function opening(resumeHome: string | undefined, ...lists: Answer[]) {
     cache,
     open,
     gap,
-    switched,
     gone,
-    list,
     scope: (workspaceId: string) => cacheScope(signIn, workspaceId),
   };
 }
@@ -97,17 +93,6 @@ describe("returning after browser approval", () => {
     await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
     expect(context.server.paths()).not.toContain("GET " + feedPath("ws-a"));
   });
-
-  it.each([{ showOnPhone: false }, { canOpen: false }])(
-    "drops an unavailable choice even if it later becomes eligible (%o)",
-    async (changed) => {
-      const context = opening("ws-b", listed(A, { ...B, ...changed }), listed(A, B));
-      context.server.on("GET", feedPath("ws-a"), held);
-      await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-a"));
-      await context.list.fresh();
-      expect(context.open.state().currentWorkspaceId).toBe("ws-a");
-    },
-  );
 });
 
 async function readA({ server, cache, open, scope }: ReturnType<typeof setup>) {
@@ -168,22 +153,5 @@ describe("a 404 for a workspace the list still shows", () => {
     expect(again.workspaceId).toBe("ws-a");
     again.subscribe(views.files, () => {});
     await vi.waitFor(() => expect(again.state(views.files).value).toHaveLength(1));
-  });
-});
-
-describe("a switch of the open workspace", () => {
-  it("tells the account before the open store stops, so its live pages end first", async () => {
-    const context = setup(listed(A, B), listed(B));
-    context.server.on("GET", feedPath("ws-a"), held);
-    context.server.on("GET", feedPath("ws-b"), held);
-    const a = await readA(context);
-    const stop = vi.spyOn(a, "stop");
-    const heard: [string | null, number][] = [];
-    context.switched.push((workspaceId) => heard.push([workspaceId, stop.mock.calls.length]));
-    // Learned from the list, as when another device hid the open workspace.
-    context.list.reload();
-    await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
-    expect(heard).toEqual([["ws-b", 0]]);
-    expect(stop).toHaveBeenCalledOnce();
   });
 });

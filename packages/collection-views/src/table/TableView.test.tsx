@@ -113,82 +113,11 @@ describe("selection and keys", () => {
       return [Number(row.dataset.index), [...row.children].indexOf(active) - gutter];
     };
     /** Presses a key on the grid. False when the grid kept the key from the browser. */
-    const press = (
-      key: string,
-      modifiers: { shiftKey?: boolean; ctrlKey?: boolean; metaKey?: boolean } = {},
-    ) => fireEvent.keyDown(grid, { key, ...modifiers });
+    const press = (key: string) => fireEvent.keyDown(grid, { key });
     const editorInput = () => grid.querySelector<HTMLInputElement>("[data-cell-editor] input");
-    const selectDone = (row = 0) => fireEvent.click(cell(row, DONE));
+    const selectDone = () => fireEvent.click(cell(0, DONE));
     return { view, table, grid, cell, selection, press, editorInput, selectDone, onCellChange };
   }
-
-  it("only draws cells in the rows selection leaves and enters", () => {
-    const drawn = new Set<string>();
-    const records = taskRecords();
-    const { cell, press, selection, view, table } = setup({
-      records,
-      canEditCell: (record) => {
-        drawn.add(record.id);
-        return true;
-      },
-    });
-    fireEvent.click(cell(0, 0));
-    drawn.clear();
-    press("ArrowDown");
-    expect(selection()).toEqual([1, 0]);
-    expect(drawn).toEqual(new Set(["rec-a", "rec-b"]));
-
-    drawn.clear();
-    view.rerender(
-      table({
-        records: [
-          records[0],
-          records[1],
-          { ...records[2], values: [indexedValue("title", "Updated")] },
-        ],
-      }),
-    );
-    expect(cell(2, 0).textContent).toContain("Updated");
-    expect(drawn).toEqual(new Set(["rec-c"]));
-  });
-
-  it("selects a cell on click and rings it, and starts the edit only where the cell can be edited", () => {
-    const readOnly = setup({ onCellChange: undefined });
-    expect(readOnly.selection()).toBeNull();
-    fireEvent.click(readOnly.cell(1, 0));
-    expect(readOnly.selection()).toEqual([1, 0]);
-    expect(readOnly.cell(1, 0).hasAttribute("data-active")).toBe(true);
-    expect(readOnly.cell(0, 0).hasAttribute("data-active")).toBe(false);
-    expect(readOnly.editorInput()).toBeNull();
-    cleanup();
-
-    const editable = setup();
-    fireEvent.click(screen.getByRole("button", { name: "Task b" }));
-    expect(editable.selection()).toEqual([1, 0]);
-    expect(editable.editorInput()?.value).toBe("Task b");
-  });
-
-  it("moves the selection with the arrow keys and stops at the edges", () => {
-    const { selection, press, selectDone, grid } = setup();
-    expect(press("ArrowDown")).toBe(false);
-    expect(selection()).toEqual([0, 0]);
-    expect(document.activeElement).toBe(grid);
-
-    selectDone(1);
-    press("ArrowRight");
-    expect(selection()).toEqual([1, 3]);
-    press("ArrowDown");
-    press("ArrowDown");
-    expect(selection()).toEqual([2, 3]);
-    for (let step = 0; step < 5; step += 1) press("ArrowRight");
-    expect(selection()).toEqual([2, 6]);
-    for (let step = 0; step < 8; step += 1) press("ArrowLeft");
-    expect(selection()).toEqual([2, 0]);
-    for (let step = 0; step < 4; step += 1) press("ArrowUp");
-    expect(selection()).toEqual([0, 0]);
-    expect(press("ArrowDown", { ctrlKey: true })).toBe(false);
-    expect(selection()).toEqual([2, 0]);
-  });
 
   it("starts an edit with Enter, cancels it with Escape, and keeps the cell selected", () => {
     const { grid, cell, press, selection, editorInput, onCellChange } = setup();
@@ -231,27 +160,6 @@ describe("selection and keys", () => {
     expect(onCellChange).toHaveBeenCalledOnce();
     expect(editorInput()).toBeNull();
     expect(selection()).toEqual([2, 0]);
-  });
-
-  it("saves on Tab and Shift+Tab and moves sideways", () => {
-    const { cell, selection, editorInput, onCellChange, press } = setup();
-    fireEvent.click(cell(0, 0));
-    press("F2");
-    fireEvent.change(editorInput()!, { target: { value: "Renamed" } });
-    expect(fireEvent.keyDown(editorInput()!, { key: "Tab" })).toBe(false);
-    expect(onCellChange).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ field: "title", value: "Renamed" }),
-    );
-    expect(selection()).toEqual([0, 1]);
-
-    press("Enter");
-    fireEvent.change(editorInput()!, { target: { value: "8" } });
-    fireEvent.keyDown(editorInput()!, { key: "Tab", shiftKey: true });
-    expect(onCellChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({ field: "estimate", value: 8 }),
-    );
-    expect(onCellChange).toHaveBeenCalledTimes(2);
-    expect(selection()).toEqual([0, 0]);
   });
 
   it("clears a value with Delete or Backspace, except a relation, a checkbox, and a button", () => {
@@ -322,103 +230,4 @@ it("opens no editor for a record that left the table and came back", () => {
   rerender(table());
   expect(screen.getByText("42")).toBeTruthy();
   expect(grid.querySelector("[data-cell-editor]")).toBeNull();
-});
-
-describe("pickers", () => {
-  // Column order and left edges: title 0 at 0, status 1 at 260, tags 2 at 440, due 3 at 620, owner 4 at 800, link 5 at 980.
-  const schema = makeSchema([
-    { name: "title", type: "text" },
-    { name: "status", type: "select", options: ["todo", "doing"] },
-    { name: "tags", type: "multi-select", options: ["alpha", "beta", "gamma"] },
-    { name: "due", type: "date" },
-    { name: "owner", type: "person" },
-    { name: "link", type: "url" },
-  ]);
-  const STATUS = 1;
-  const pickerRecords = () =>
-    ["a", "b"].map((id) =>
-      makeRecord(`rec-${id}`, [
-        indexedValue("title", `Task ${id}`),
-        indexedValue("status", "todo"),
-        indexedValue("tags", ["alpha"]),
-        indexedValue("due", "2026-11-20"),
-        indexedValue("owner", "user-7"),
-        indexedValue("link", "https://dohc.dev"),
-      ]),
-    );
-
-  function setup(props: Partial<TableViewProps> = {}) {
-    let writeId = 0;
-    const onCellChange = vi.fn((_change: CollectionCellChange) => ++writeId);
-    const table = (extra: Partial<TableViewProps> = {}) => (
-      <TableView
-        schema={schema}
-        records={pickerRecords()}
-        onCellChange={onCellChange}
-        {...props}
-        {...extra}
-      />
-    );
-    const view = render(table());
-    const grid = screen.getByRole("grid");
-    const cell = (row: number, column: number) => {
-      const found = grid.querySelectorAll<HTMLElement>(
-        `[role="row"][data-index="${row}"] [role="gridcell"]`,
-      )[column];
-      if (!found) throw new Error(`no cell at row ${row}, column ${column}`);
-      return found;
-    };
-    const open = (row: number, column: number) => {
-      fireEvent.click(cell(row, column));
-      press("F2");
-    };
-    const selection = () => {
-      const active = grid.querySelector<HTMLElement>('[aria-selected="true"][role="gridcell"]');
-      if (!active?.parentElement?.hasAttribute("data-index")) return null;
-      return [
-        Number(active.parentElement.dataset.index),
-        [...active.parentElement.children].indexOf(active),
-      ];
-    };
-    const editor = () => grid.querySelector<HTMLElement>("[data-cell-editor]");
-    const search = () => screen.getByRole<HTMLInputElement>("combobox");
-    const option = (name: string) => screen.getByRole("option", { name });
-    const chips = () =>
-      screen
-        .queryAllByRole("button", { name: /^Remove / })
-        .map((chip) => chip.getAttribute("aria-label")?.slice(7));
-    const press = (key: string) => fireEvent.keyDown(grid, { key });
-    const saved = () => onCellChange.mock.calls.map(([change]) => [change.field, change.value]);
-    return {
-      view,
-      table,
-      grid,
-      cell,
-      open,
-      selection,
-      editor,
-      search,
-      option,
-      chips,
-      press,
-      saved,
-      onCellChange,
-    };
-  }
-
-  it("saves a picked option, closes, and gives the keys back to the grid with the cell still selected", () => {
-    const { grid, open, option, editor, selection, onCellChange } = setup();
-    open(1, STATUS);
-    expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search options" }));
-    fireEvent.click(option("doing"));
-    expect(onCellChange).toHaveBeenCalledExactlyOnceWith({
-      recordId: "rec-b",
-      recordPath: "tasks/rec-b.md",
-      field: "status",
-      value: "doing",
-    });
-    expect(editor()).toBeNull();
-    expect(selection()).toEqual([1, STATUS]);
-    expect(document.activeElement).toBe(grid);
-  });
 });

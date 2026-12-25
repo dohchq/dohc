@@ -153,36 +153,36 @@ const AUTOMATIONS_FILE_VERSION = 1;
 // Airtable allows 50 automations in a base, which holds many tables. A
 // Collection is one table, and past 50 the ⚡ panel stops being a list a
 // person can scan.
-export const MAX_AUTOMATIONS = 50;
+const MAX_AUTOMATIONS = 50;
 // Airtable's cap on actions in one automation. Steps inside an if step
 // count, and so does the if step itself.
-export const MAX_AUTOMATION_STEPS = 25;
+const MAX_AUTOMATION_STEPS = 25;
 // An if step inside an if step inside an if step. Deeper branching reads
 // better as separate automations with their own conditions.
-export const MAX_IF_DEPTH = 3;
+const MAX_IF_DEPTH = 3;
 // An id is a slug such as `stamp-finish-date`: lowercase letters, digits, and
 // single hyphens. Run history and record history key on it, so it stays short.
 export const MAX_AUTOMATION_ID_LENGTH = 64;
 // The name shows in the ⚡ panel, in record history, and as a chat author,
 // so it has the same bound as other display names.
-export const MAX_AUTOMATION_NAME_LENGTH = 120;
+const MAX_AUTOMATION_NAME_LENGTH = 120;
 // Field, Group, and Collection names, file paths, and person ids. Real ones
 // are far shorter; the bound stops a runaway value.
-export const MAX_REFERENCE_LENGTH = 1_024;
+const MAX_REFERENCE_LENGTH = 1_024;
 // A formula or condition is one expression. Anything longer belongs in a
 // code step.
-export const MAX_EXPRESSION_LENGTH = 2_000;
+const MAX_EXPRESSION_LENGTH = 2_000;
 // Message text and literal text values. An automation's message is a note,
 // not a report; a report belongs in a file.
-export const MAX_AUTOMATION_TEXT_LENGTH = 4_000;
+const MAX_AUTOMATION_TEXT_LENGTH = 4_000;
 // About 100 lines. Longer code reads and diffs better in its own file.
-export const MAX_INLINE_CODE_LENGTH = 8_000;
+const MAX_INLINE_CODE_LENGTH = 8_000;
 // An action's input names what it works on, such as a record id and a date.
 // More keys than this belong in the action's own reads.
-export const MAX_ACTION_INPUT_KEYS = 32;
+const MAX_ACTION_INPUT_KEYS = 32;
 // Input keys are names in the action's code, like field names in a form.
 // Like every length bound in this file, it counts UTF-16 code units.
-export const MAX_ACTION_INPUT_KEY_LENGTH = 64;
+const MAX_ACTION_INPUT_KEY_LENGTH = 64;
 export const MAX_HTTP_STEPS_PER_AUTOMATION = 3;
 export const MAX_HTTP_HEADERS = 16;
 const MAX_HTTP_HEADER_NAME_LENGTH = 64;
@@ -207,7 +207,7 @@ export const MAX_AUTOMATIONS_FILE_BYTES = 256 * 1024;
 // The names every formula can use: the values record, previous, trigger,
 // person, and message (for a Group trigger), and the helpers. The evaluator
 // provides exactly these.
-export const AUTOMATION_FORMULA_NAMES = [
+const AUTOMATION_FORMULA_NAMES = [
   "record",
   "previous",
   "trigger",
@@ -235,7 +235,7 @@ export const AUTOMATION_FORMULA_NAMES = [
 // formula names, JavaScript's reserved words, including strict-mode ones,
 // and the properties of the global object in ECMA-262 (with Annex B) and
 // ECMA-402.
-export const AUTOMATION_RESERVED_NAMES: readonly string[] = [
+const AUTOMATION_RESERVED_NAMES: readonly string[] = [
   ...AUTOMATION_FORMULA_NAMES,
   ...[
     "await break case catch class const continue debugger default delete do else enum",
@@ -429,7 +429,7 @@ export interface Automation {
   do: AutomationStep[];
 }
 
-export const AUTOMATION_DIAGNOSTIC_CODES = [
+const AUTOMATION_DIAGNOSTIC_CODES = [
   "invalid-yaml",
   "file-too-large",
   "root-not-mapping",

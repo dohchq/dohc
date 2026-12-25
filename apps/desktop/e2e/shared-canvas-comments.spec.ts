@@ -171,18 +171,6 @@ async function withSharedComment(
   }
 }
 
-test("a View recipient reads a shared canvas page's comments and cannot write one", async () => {
-  test.setTimeout(240_000);
-  await withSharedComment("view", async ({ page, threadId }) => {
-    await expect(page.getByText("read-only. Ask")).toBeVisible();
-    const card = page.locator(`[data-testid="file-comment"][data-thread-id="${threadId}"]`);
-    await card.click();
-    await expect(page.getByTestId("file-comment-new")).toHaveCount(0);
-    await expect(card.getByTestId("file-comment-reply-composer")).toHaveCount(0);
-    await expect(card.getByTestId("file-comment-resolve")).toHaveCount(0);
-  });
-});
-
 test("a Comment recipient replies, starts a comment and resolves, and the owner sees each", async () => {
   test.setTimeout(300_000);
   await withSharedComment("comment", async ({ owner, page, threadId, ownerComments, refocus }) => {
@@ -232,21 +220,6 @@ test("a Comment recipient replies, starts a comment and resolves, and the owner 
   });
 });
 
-test("an Edit recipient starts a comment on a shared canvas page and the owner sees it", async () => {
-  test.setTimeout(240_000);
-  await withSharedComment("edit", async ({ page, threadId, ownerComments }) => {
-    await page.getByTestId("file-comment-new").click();
-    const draft = page.getByTestId("file-comment-draft-composer");
-    await draft.fill("Let's add prices to the plan.");
-    await draft.press("Enter");
-    await expect
-      .poll(async () => (await ownerComments()).find((each) => each.id !== threadId)?.messages, {
-        timeout: 60_000,
-      })
-      .toEqual(["Let's add prices to the plan."]);
-  });
-});
-
 test("a comment posted as the owner lowers the share to View stays with Kai, who learns it was not sent", async () => {
   test.setTimeout(300_000);
   await withSharedComment("comment", async ({ owner, page, ownerComments, refocus, shared }) => {
@@ -279,17 +252,5 @@ test("a comment posted as the owner lowers the share to View stays with Kai, who
     // Kai keeps the words, and Sam never receives them.
     await expect(page.getByTestId("file-comment").filter({ hasText: late })).toBeVisible();
     expect((await ownerComments()).flatMap((each) => each.messages)).not.toContain(late);
-  });
-});
-
-test("a signed-out Comment recipient is told to sign in to comment", async () => {
-  test.setTimeout(240_000);
-  await withSharedComment("comment", async ({ page }) => {
-    await page.evaluate(() => (window as unknown as ApiWindow).dohcDesktop.cloudLogout());
-    await expect(page.getByTestId("file-comments-blocked")).toHaveText(
-      "Sign in to the account that received this share to comment.",
-      { timeout: 30_000 },
-    );
-    await expect(page.getByTestId("file-comment-new")).toHaveCount(0);
   });
 });

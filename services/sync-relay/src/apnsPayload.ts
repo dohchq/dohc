@@ -5,6 +5,8 @@ import { hiddenFile } from "./accountFeed";
 export const APNS_PAYLOAD_MAX_BYTES = 4096;
 /** The most a Web Push message holds before encryption. A push service takes 4,096 bytes after it. */
 export const PUSH_CLEAR_MAX_BYTES = 3072;
+/** Gives an alert its Reply field on an iPhone (apps/mobile/src/push/alertReply.ts). Older apps ignore it. */
+export const QUESTION_CATEGORY = "dohc.question";
 
 const SCHEME_URL = /[a-z][a-z0-9+.-]{0,31}:\/\/\S*/giu;
 const BARE_URL =
@@ -101,6 +103,7 @@ export function apnsPayload(input: {
   body: string;
   threadKey: string;
   sound?: boolean;
+  category?: string;
   data: Record<string, string | number>;
 }): string {
   return fittingPayload(input.body, APNS_PAYLOAD_MAX_BYTES, (body) =>
@@ -109,6 +112,7 @@ export function apnsPayload(input: {
         alert: { title: input.title, body },
         ...(input.sound === false ? {} : { sound: "default" }),
         "thread-id": input.threadKey,
+        ...(input.category === undefined ? {} : { category: input.category }),
       },
       ...input.data,
     }),

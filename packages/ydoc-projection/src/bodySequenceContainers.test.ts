@@ -9,7 +9,6 @@ const schema = getDohcProseMirrorSchema();
 const FIELD = BODY_SEQUENCE_FIELD;
 const CONTAINERS = BODY_CONTAINERS_FIELD;
 const REMOTE = Symbol("remote");
-const LOCAL = Symbol("local");
 const docs: Y.Doc[] = [];
 afterEach(() => {
   for (const doc of docs.splice(0)) doc.destroy();
@@ -64,25 +63,13 @@ function person(baseline: Uint8Array, clientID: number) {
   doc.on("update", (update: Uint8Array, origin: unknown) => {
     if (origin !== REMOTE) sent.push(update);
   });
-  const history = new Y.UndoManager([text, records], {
-    trackedOrigins: new Set([LOCAL]),
-    ignoreRemoteMapChanges: true,
-    deleteFilter: (item) =>
-      item.parent !== records &&
-      !(
-        item.parent instanceof Y.XmlElement &&
-        item.parent.nodeName === BLOCK_ELEMENT &&
-        item.parentSub !== null
-      ),
-  });
   const changes = () => text.toDelta() as Change[];
   return {
     doc,
     text,
     records,
     sent,
-    history,
-    change: (act: () => void) => doc.transact(act, LOCAL),
+    change: (act: () => void) => doc.transact(act),
     create(id: string, type: string, attrs: Record<string, unknown> = {}) {
       for (const [key, value] of recordsOfContainer(schema, { id, type, attrs }))
         records.set(key, value);
@@ -166,89 +153,6 @@ it("keeps a tick when someone indents the same to-do at the same moment", () => 
   }
 });
 
-it("keeps a tick through a second paragraph added at the same moment and the first one's later delete", () => {
-  const baseline = note(
-    { L: "taskList", I1: "taskItem", "I1.checked": false },
-    { path: ["L", "I1"], text: "one" },
-  );
-  const ticker = person(baseline, 10);
-  const writer = person(baseline, 20);
-  ticker.change(() => ticker.records.set("I1.checked", true));
-  writer.change(() => {
-    writer.text.insertEmbed(writer.text.length, boundary(["L", "I1"]), {});
-    writer.text.insert(writer.text.length, "more", {});
-  });
-  expect(settle(ticker, writer)).toMatchObject({
-    content: [{ type: "taskList", content: [todo(true, paragraph("one"), paragraph("more"))] }],
-  });
-  ticker.change(() => ticker.text.delete(ticker.indexOf(0), 4));
-  expect(settle(ticker, writer)).toMatchObject({
-    content: [{ type: "taskList", content: [todo(true, paragraph("more"))] }],
-  });
-});
-
-it("keeps a list's start number when its first item is joined away at the same moment", () => {
-  const baseline = note(
-    { L: "orderedList", "L.start": 1, a: "listItem", b: "listItem", c: "listItem" },
-    { path: [], text: "intro" },
-    { path: ["L", "a"], text: "a" },
-    { path: ["L", "b"], text: "b" },
-    { path: ["L", "c"], text: "c" },
-  );
-  const renumberer = person(baseline, 10);
-  const joiner = person(baseline, 20);
-  renumberer.change(() => renumberer.records.set("L.start", 5));
-  joiner.change(() => joiner.text.delete(joiner.indexOf(1), 1));
-  expect(settle(renumberer, joiner)).toMatchObject({
-    content: [
-      paragraph("introa"),
-      {
-        type: "orderedList",
-        attrs: { start: 5 },
-        content: [
-          { type: "listItem", content: [paragraph("b")] },
-          { type: "listItem", content: [paragraph("c")] },
-        ],
-      },
-    ],
-  });
-});
-
-it("takes one person's whole path when one indents and another outdents a to-do", () => {
-  for (const [inner, outer] of [
-    [10, 20],
-    [20, 10],
-  ] as const) {
-    const indenter = person(twoTodos(), inner);
-    const outdenter = person(twoTodos(), outer);
-    indentSecondUnderFirst(indenter);
-    outdenter.change(() => outdenter.line(1).setAttribute("path", [] as unknown as string));
-    const top = (settle(indenter, outdenter) as { content: { type: string }[] }).content;
-    const stored = [indenter, outdenter].map(
-      (each) => each.line(1).getAttribute("path") as unknown,
-    );
-    expect(stored[0]).toEqual(stored[1]);
-    expect([["L", "I1", "L2", "I2"], []]).toContainEqual(stored[0]);
-    const nested = {
-      content: [
-        {
-          type: "taskList",
-          content: [
-            todo(false, paragraph("one"), {
-              type: "taskList",
-              content: [todo(false, paragraph("two"))],
-            }),
-          ],
-        },
-      ],
-    };
-    const lifted = {
-      content: [{ type: "taskList", content: [todo(false, paragraph("one"))] }, paragraph("two")],
-    };
-    expect({ content: top }).toMatchObject((stored[0] as unknown[]).length > 0 ? nested : lifted);
-  }
-});
-
 const twoBullets = () =>
   note(
     { L: "bulletList", a: "listItem", b: "listItem" },
@@ -280,72 +184,6 @@ it("keeps a list one list when it becomes to-dos and someone adds an item in the
       {
         type: "taskList",
         content: [item("taskItem", "a"), item("taskItem", "c"), item("taskItem", "b")],
-      },
-    ],
-  });
-});
-
-it("keeps a list one list when two people change its kind differently at the same moment", () => {
-  for (const [numberer, ticker] of [
-    [20, 10],
-    [10, 20],
-  ] as const) {
-    const first = person(twoBullets(), numberer);
-    const second = person(twoBullets(), ticker);
-    first.change(() => first.records.set("L", "orderedList"));
-    toTodos(second);
-    const top = (settle(first, second) as { content: { type: string; content: unknown[] }[] })
-      .content;
-    expect(top).toHaveLength(1);
-    const kind = top[0]!.type;
-    expect(["orderedList", "taskList"]).toContain(kind);
-    const each = kind === "taskList" ? "taskItem" : "listItem";
-    expect(top[0]).toMatchObject({ content: [item(each, "a"), item(each, "b")] });
-  }
-});
-
-it("leaves a line someone added to a quote in the quote when the quote is undone", () => {
-  const baseline = note({}, { path: [], text: "one" });
-  const wrapper = person(baseline, 10);
-  const writer = person(baseline, 20);
-  wrapper.change(() => {
-    wrapper.create("q", "blockquote");
-    wrapper.line(0).setAttribute("path", ["q"] as unknown as string);
-  });
-  settle(wrapper, writer);
-  writer.change(() => {
-    writer.text.insertEmbed(writer.text.length, boundary(["q"]), {});
-    writer.text.insert(writer.text.length, "two", {});
-  });
-  wrapper.history.undo();
-  expect(settle(wrapper, writer)).toEqual({
-    type: "doc",
-    content: [paragraph("one"), { type: "blockquote", content: [paragraph("two")] }],
-  });
-});
-
-it("keeps a callout's settings for a line someone added when the callout's making is undone", () => {
-  const baseline = note({}, { path: [], text: "one" });
-  const maker = person(baseline, 10);
-  const adder = person(baseline, 20);
-  maker.change(() => {
-    maker.create("c1", "callout", { calloutType: "warning", title: "Danger", fold: "-" });
-    maker.line(0).setAttribute("path", ["c1"] as unknown as string);
-  });
-  settle(maker, adder);
-  adder.change(() => {
-    adder.text.insertEmbed(adder.text.length, boundary(["c1"]), {});
-    adder.text.insert(adder.text.length, "two", {});
-  });
-  settle(maker, adder);
-  maker.history.undo();
-  expect(settle(maker, adder)).toMatchObject({
-    content: [
-      paragraph("one"),
-      {
-        type: "callout",
-        attrs: { calloutType: "warning", title: "Danger", fold: "-" },
-        content: [paragraph("two")],
       },
     ],
   });

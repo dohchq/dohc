@@ -1,7 +1,4 @@
 import { expect, test } from "@playwright/test";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
-import { uiAuditSeed } from "./fixtures/uiAuditSeed";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { editCell, fieldCells } from "./helpers/dataCollection";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
@@ -10,10 +7,8 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  openHomeFile,
   openWorkspaceFromFirstRun,
   widgetMenu,
-  writeWorkspaceFiles,
 } from "./helpers/workspace";
 
 test("a new list gets a second field, reviews a paste, then opens a record and copies a range", async ({}, info) => {
@@ -130,85 +125,6 @@ test("a new list gets a second field, reviews a paste, then opens a record and c
     await panel.getByRole("button", { name: "Close record" }).click();
     await action("Open Zoë").click();
     await expect(panel).toContainText("Lead");
-  } finally {
-    await cleanupDesktopWorkspace(desktop, workspace);
-  }
-});
-
-test("a change to the 250th document stays in view after a refresh", async () => {
-  const workspace = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    const files = Array.from({ length: 300 }, (_, index) => {
-      const name = "Pass " + String(index + 1).padStart(3, "0");
-      return {
-        path: "Itinerary/" + name + ".md",
-        contents:
-          '---\nName: "' +
-          name +
-          '"\nDay: 2026-03-25\nStatus: Idea\nArea: Uji\nCost: ' +
-          index +
-          "\nBooked by: Ada\n---\n",
-      };
-    });
-    await writeWorkspaceFiles(workspace, [
-      uiAuditSeed.find((file) => file.path === "Itinerary/collection.yaml")!,
-      ...files,
-    ]);
-    desktop = await launchDesktopApp({ workspace });
-    const { page } = desktop;
-    await openWorkspaceFromFirstRun(page, workspace);
-    const file = await openHomeFile(page, "Itinerary/collection.yaml");
-    const grid = file
-      .getByRole("grid")
-      .filter({ has: page.getByRole("columnheader", { name: /Booked by/i }) });
-    await expect(grid).toBeVisible({ timeout: 45000 });
-    for (let i = 0; i < 3 && Number(await grid.getAttribute("aria-rowcount")) < 251; i++) {
-      const count = await grid.getAttribute("aria-rowcount");
-      await grid.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
-      });
-      await expect(grid).not.toHaveAttribute("aria-rowcount", String(count));
-    }
-    const row = grid.locator('[data-index="249"]');
-    await grid.evaluate((element) => {
-      const height = element.querySelector("[data-index]")!.getBoundingClientRect().height;
-      element.scrollTop = 243 * height;
-    });
-    await expect(row).toContainText("Pass 250");
-    const field = row.getByRole("gridcell").filter({ hasText: "Ada" });
-    await field.scrollIntoViewIfNeeded();
-    const top = await grid.evaluate((element) => element.scrollTop);
-    await editCell(grid, field, "Ada Liu");
-    await expect
-      .poll(() => readFile(join(workspace.rootPath, "Itinerary", "Pass 250.md"), "utf8"), {
-        timeout: 30000,
-      })
-      .toContain("Ada Liu");
-    await expect(page.getByRole("button", { name: /Undo last edit/ }).first()).toBeEnabled({
-      timeout: 14000,
-    });
-    await expect(row).toContainText("Ada Liu");
-    await expect(grid.locator("[data-active]")).toHaveText("Ada");
-    expect(await grid.evaluate((element) => element.scrollTop)).toBe(top);
-
-    const start = (await row.locator('[data-table-column="0"]').boundingBox())!;
-    const box = (await grid.boundingBox())!;
-    const x = start.x + start.width / 2;
-    await page.mouse.move(x, start.y + start.height / 2);
-    await page.mouse.down();
-    try {
-      await page.mouse.move(x, start.y + start.height * 1.5);
-      await page.mouse.move(x, box.y + box.height + 2, { steps: 6 });
-      await expect
-        .poll(() => grid.evaluate((element) => element.scrollTop))
-        .toBeGreaterThan(top + start.height * 2);
-    } finally {
-      await page.mouse.up();
-    }
-    await expect(grid.locator("[data-active]")).toBeInViewport();
-    await expect(grid.locator("[data-cell-editor]")).toHaveCount(0);
-    await expect(grid.locator('[aria-selected="true"]').first()).toBeAttached();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

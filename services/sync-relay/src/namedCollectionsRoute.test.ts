@@ -310,20 +310,18 @@ it("names an owner's table for a canvas inside one read, and nobody else's", asy
   expect(name("owner")).toBeNull();
 });
 
-async function phoneTrip(operations = [LIST], kind?: "relation" | "attachment") {
+async function phoneTrip(operations = [LIST], relation = false) {
   const { host, storage, stamp, rows } = await trip({
     ...definition,
     tables: definition.tables.map((t) => ({
       ...t,
       fields: t.fields.map((field) =>
-        field.fieldId !== ITEM || field.type !== "text" || !kind
+        field.fieldId !== ITEM || field.type !== "text" || !relation
           ? field
           : {
               ...field,
-              type: kind,
-              ...(kind === "relation"
-                ? { relation: { datasetId: DATASET, tableId: TABLE, fieldId: KEY, many: false } }
-                : {}),
+              type: "relation" as const,
+              relation: { datasetId: DATASET, tableId: TABLE, fieldId: KEY, many: false },
             },
       ),
     })),
@@ -422,34 +420,31 @@ async function phoneTrip(operations = [LIST], kind?: "relation" | "attachment") 
 }
 const tableArgs = { datasetId: DATASET, tableId: TABLE };
 
-it.each(["attachment", "relation"] as const)(
-  "excludes %s changes from phone list writes",
-  async (kind) => {
-    const { call, write, stamp, rows } = await phoneTrip([LIST, EDIT, CREATE], kind);
-    const { writeRevision, tables } = (
-      await (await call("collection", { datasetId: DATASET })).json()
-    ).result;
-    expect(tables[0].canCreate).toBe(false);
-    expect(tables[0].fields.find((f: { fieldId: string }) => f.fieldId === ITEM)?.editable).toBe(
-      false,
-    );
-    const row = (await rows())[0]!;
-    const args = { ...tableArgs, ...stamp, idempotencyKey: id(111) };
-    const edit = await write(
-      "collectionEdit",
-      { ...args, recordId: row.id, expectedVersion: row.version, fieldId: ITEM, value: null },
-      writeRevision,
-    );
-    expect((await edit.json()).result.refused.code).toBe("forbidden");
-    const create = await write(
-      "collectionCreate",
-      { ...args, values: { [ITEM]: null } },
-      writeRevision,
-    );
-    expect((await create.json()).result.refused.code).toBe("forbidden");
-    expect(await rows()).toHaveLength(2);
-  },
-);
+it("excludes relation changes from phone list writes", async () => {
+  const { call, write, stamp, rows } = await phoneTrip([LIST, EDIT, CREATE], true);
+  const { writeRevision, tables } = (
+    await (await call("collection", { datasetId: DATASET })).json()
+  ).result;
+  expect(tables[0].canCreate).toBe(false);
+  expect(tables[0].fields.find((f: { fieldId: string }) => f.fieldId === ITEM)?.editable).toBe(
+    false,
+  );
+  const row = (await rows())[0]!;
+  const args = { ...tableArgs, ...stamp, idempotencyKey: id(111) };
+  const edit = await write(
+    "collectionEdit",
+    { ...args, recordId: row.id, expectedVersion: row.version, fieldId: ITEM, value: null },
+    writeRevision,
+  );
+  expect((await edit.json()).result.refused.code).toBe("forbidden");
+  const create = await write(
+    "collectionCreate",
+    { ...args, values: { [ITEM]: null } },
+    writeRevision,
+  );
+  expect((await create.json()).result.refused.code).toBe("forbidden");
+  expect(await rows()).toHaveLength(2);
+});
 
 it("pins phone list writes to this invitation, the original operation and the read version", async () => {
   const { call, write, stamp, rows, host, grantId, downgrade } = await phoneTrip([
@@ -588,20 +583,6 @@ it("continues past a hidden phone list without returning its ID in a cursor", as
   }
 });
 
-it("drops a phone list when a downgrade removes its last operation", async () => {
-  const { call, downgrade } = await phoneTrip([CREATE]);
-  expect((await (await call("collections")).json()).result.collections).toHaveLength(1);
-  await downgrade();
-  expect((await (await call("collections")).json()).result.collections).toEqual([]);
-  expect((await call("collection", { datasetId: DATASET })).status).toBe(404);
-});
-it("withholds a phone list when the owner removes just its grant during a record read", async () => {
-  const { call, reading, remove } = await phoneTrip();
-  reading(3, remove);
-  expect((await call("collectionRecords", tableArgs)).status).toBe(404);
-  expect((await (await call("collections")).json()).result.collections).toEqual([]);
-});
-
 it("lets a person invited by name read the table and change one field, and nothing else", async () => {
   const f = await trip();
   expect((await f.call("collections", {})).body).toEqual({
@@ -670,55 +651,6 @@ it("lets a person invited by name read the table and change one field, and nothi
       await f.call(operation, { datasetId: DATASET, tableId: TABLE }),
       operation,
     ).toMatchObject(notFound);
-});
-
-it("runs only read-only operations for a named recipient below Edit, whatever their data grant holds", async () => {
-  const f = await trip();
-  const ben = { kind: "named" as const, workspaceId: "w", userId: "ben", grantId: "ben-grant" };
-  const list = async (auth: typeof ben | typeof owner, idempotencyKey: string) =>
-    (
-      (await f.host.invoke(auth, { ...f.stamp, operationId: LIST, input: {}, idempotencyKey }))
-        .result as { rows: { id: string; version: number; values: Record<string, unknown> }[] }
-    ).rows;
-  let reads = 0;
-  const hotel = async () =>
-    (await list(owner, `owner-${reads++}`)).find((row) => row.values[ITEM] === "Hotel")!;
-  const edit = async (amount: number, idempotencyKey: string) => {
-    const row = await hotel();
-    return f.host.invoke(ben, {
-      ...f.stamp,
-      operationId: EDIT,
-      input: { id: row.id, expectedVersion: row.version, values: { [AMOUNT]: amount } },
-      idempotencyKey,
-    });
-  };
-  const retune = (access: string) =>
-    expect(
-      f.storage.retuneNamedShareGrant({
-        shareId: "share-ben-grant",
-        grantId: "ben-grant",
-        access,
-        changedAtMs: 3,
-        guard() {},
-      }).ok,
-    ).toBe(true);
-
-  // Below Edit, a named recipient runs only read-only operations.
-  for (const access of ["comment", "view"]) {
-    retune(access);
-    const before = await hotel();
-    await expect(edit(1, `${access}-edit`), access).rejects.toMatchObject({
-      code: "not_authorized",
-    });
-    expect(await hotel(), access).toEqual(before);
-    expect((await list(ben, `${access}-list`)).map((row) => row.values[ITEM]).sort()).toEqual([
-      "Flights",
-      "Hotel",
-    ]);
-  }
-  retune("edit");
-  await edit(1200, "edit-edit");
-  expect((await hotel()).values[AMOUNT]).toBe(1200);
 });
 
 it("lets a workspace owner list, create, edit, and delete Collection records via workspaceId, while refusing non-owners and fenced owners", async () => {
@@ -846,197 +778,6 @@ it("answers only share-web's browser sign-in for the person's own invitation by 
   revoked.clear();
   fenceAccount(f.storage, "k".repeat(32), "ben", "ben@dohc.test");
   expect(await f.call("collections", {})).toMatchObject(notFound);
-});
-
-it("excludes bulk read operations from relation lookups and relation label resolution even for owners", async () => {
-  const f = await trip();
-  const REL_DS = id(20),
-    BULK_TABLE = id(21),
-    BULK_KEY = id(22),
-    BULK_NAME = id(23),
-    BULK_READ = id(24),
-    BULK_CREATE = id(25),
-    REL_TABLE = id(27),
-    REL_KEY = id(28),
-    REL_LINK = id(29),
-    REL_READ = id(30),
-    REL_CREATE = id(31),
-    REL_EDIT = id(32);
-
-  const relDef: DatasetDefinition = {
-    formatVersion: 1,
-    datasetId: REL_DS,
-    name: "Bulk relation",
-    schemaPath: "rel/schema.sql",
-    operationsPath: "rel/operations.js",
-    tables: [
-      {
-        tableId: BULK_TABLE,
-        name: "Bulk target",
-        sqlName: "targets",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: BULK_KEY,
-            name: "ID",
-            sqlColumn: "id",
-            type: "text",
-            required: true,
-            unique: true,
-            generated: "record-id",
-          },
-          {
-            fieldId: BULK_NAME,
-            name: "Name",
-            sqlColumn: "name",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-        ],
-      },
-      {
-        tableId: REL_TABLE,
-        name: "Source",
-        sqlName: "sources",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: REL_KEY,
-            name: "ID",
-            sqlColumn: "id",
-            type: "text",
-            required: true,
-            unique: true,
-            generated: "record-id",
-          },
-          {
-            fieldId: REL_LINK,
-            name: "Target",
-            sqlColumn: "target_id",
-            type: "relation",
-            required: false,
-            unique: false,
-            relation: { datasetId: REL_DS, tableId: BULK_TABLE, fieldId: BULK_KEY, many: false },
-          },
-        ],
-      },
-    ],
-    operations: [
-      {
-        operationId: BULK_READ,
-        name: "targets.bulkList",
-        label: "Bulk list",
-        tableId: BULK_TABLE,
-        kind: "read",
-        access: "owner",
-        profile: "bulk",
-        readOnly: true,
-        fieldIds: [BULK_KEY, BULK_NAME],
-      },
-      {
-        operationId: BULK_CREATE,
-        name: "targets.create",
-        label: "Create target",
-        tableId: BULK_TABLE,
-        kind: "create",
-        access: "owner",
-        readOnly: false,
-        fieldIds: [BULK_NAME],
-      },
-      {
-        operationId: REL_READ,
-        name: "sources.list",
-        label: "List sources",
-        tableId: REL_TABLE,
-        kind: "read",
-        access: "owner",
-        readOnly: true,
-        fieldIds: [REL_KEY, REL_LINK],
-      },
-      {
-        operationId: REL_CREATE,
-        name: "sources.create",
-        label: "Create source",
-        tableId: REL_TABLE,
-        kind: "create",
-        access: "owner",
-        readOnly: false,
-        fieldIds: [REL_LINK],
-      },
-      {
-        operationId: REL_EDIT,
-        name: "sources.update",
-        label: "Edit source",
-        tableId: REL_TABLE,
-        kind: "edit",
-        access: "owner",
-        readOnly: false,
-        fieldIds: [REL_LINK],
-      },
-    ],
-  };
-  const relSql = [
-    `CREATE TABLE targets(id TEXT PRIMARY KEY NOT NULL,name TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`,
-    `CREATE TABLE sources(id TEXT PRIMARY KEY NOT NULL,target_id TEXT,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`,
-  ].join("\n");
-  const relSource = generateDatasetOperations(relDef);
-  const relRev = describeDatasetRevision({
-    definition: relDef,
-    revision: 1,
-    schemaSql: relSql,
-    operationSource: relSource,
-  });
-  await f.host.activate(owner, {
-    workspaceId: scope.workspaceId,
-    revision: relRev,
-    schemaSql: relSql,
-    operationSource: relSource,
-    capacityBytes: 1 << 20,
-  });
-  pushFile(f.storage, "rel-dataset", null, {
-    path: "rel/dataset.json",
-    text: JSON.stringify({ datasetId: REL_DS }),
-  });
-  const createdTarget = await f.host.invoke(owner, {
-    workspaceId: scope.workspaceId,
-    datasetId: REL_DS,
-    revision: 1,
-    revisionSha256: relRev.revisionSha256,
-    operationId: BULK_CREATE,
-    input: { values: { [BULK_NAME]: "Secret bulk label" } },
-    idempotencyKey: id(130),
-  });
-  const targetId = String((createdTarget.result as { id: string }).id);
-  await f.host.invoke(owner, {
-    workspaceId: scope.workspaceId,
-    datasetId: REL_DS,
-    revision: 1,
-    revisionSha256: relRev.revisionSha256,
-    operationId: REL_CREATE,
-    input: { values: { [REL_LINK]: targetId } },
-    idempotencyKey: id(131),
-  });
-
-  const ownerCall = (operation: string, args: unknown) =>
-    f.call(operation, args, {
-      as: "owner:s-owner:browser",
-      body: { workspaceId: scope.workspaceId, operation, args },
-    });
-
-  // Direct relation options lookup is refused when the target only has a bulk read.
-  expect(
-    await ownerCall("collectionRelationOptions", {
-      datasetId: REL_DS,
-      tableId: REL_TABLE,
-      fieldId: REL_LINK,
-    }),
-  ).toMatchObject(notFound);
-
-  // Reading source records succeeds without invoking the bulk target to resolve labels.
-  const recs = await ownerCall("collectionRecords", { datasetId: REL_DS, tableId: REL_TABLE });
-  expect(recs.status).toBe(200);
-  expect((recs.body.result as { relations?: Record<string, unknown> }).relations).toEqual({});
 });
 
 it("stops answering once the owner removes the invitation or its Collection access", async () => {

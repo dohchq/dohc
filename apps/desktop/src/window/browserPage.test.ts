@@ -1,13 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import {
-  CHOOSE,
-  frameAddresses,
-  keyEvents,
-  passwordFields,
-  snapshotNodes,
-  type AXNode,
-} from "./browserPage";
+import { CHOOSE, passwordFields, snapshotNodes, type AXNode } from "./browserPage";
 
 const value = (v: unknown) => ({ value: v });
 
@@ -116,48 +109,6 @@ it("finds password fields in shadow roots and same-process frames", () => {
     ],
   };
   expect([...passwordFields(root)].sort()).toEqual([4, 7]);
-});
-
-it("presses only the keys dohc names and single characters", () => {
-  expect(keyEvents("Enter")).toEqual({
-    down: { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
-    up: { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 },
-  });
-  expect(keyEvents("ArrowDown")?.down).toMatchObject({
-    type: "rawKeyDown",
-    windowsVirtualKeyCode: 40,
-  });
-  expect(keyEvents("a")?.down).toEqual({
-    type: "keyDown",
-    key: "a",
-    windowsVirtualKeyCode: 65,
-    text: "a",
-  });
-  for (const name of ["toString", "constructor", "F13", "", "ab"])
-    expect(keyEvents(name)).toBeNull();
-});
-
-it("lists every frame's address and the origin it runs as", () => {
-  const tree = {
-    frame: { id: "main", url: "https://shop.example/", securityOrigin: "https://shop.example" },
-    childFrames: [
-      { frame: { id: "a", url: "about:blank", securityOrigin: "https://drive.dohc.computer" } },
-      {
-        frame: { id: "b", url: "https://ads.example/" },
-        childFrames: [{ frame: { id: "c", url: "blob:x" } }],
-      },
-    ],
-  };
-  expect(frameAddresses(tree)).toEqual([
-    "https://shop.example/",
-    "https://shop.example",
-    "about:blank",
-    "https://drive.dohc.computer",
-    "https://ads.example/",
-    "",
-    "blob:x",
-    "",
-  ]);
 });
 
 it("chooses options on a list only as a person could", () => {

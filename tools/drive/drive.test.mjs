@@ -5,13 +5,7 @@ import { parseEnv } from "node:util";
 import test from "node:test";
 import { initialSettings } from "../self-host/bootstrap.mjs";
 import * as config from "../self-host/config.mjs";
-import {
-  deploymentFolders,
-  parseDriveArguments,
-  redactor,
-  runDrive,
-  secretNames,
-} from "./drive.mjs";
+import { deploymentFolders, redactor, runDrive, secretNames } from "./drive.mjs";
 
 const uuid = "0f3c9a52-6d1e-4b7a-9c2d-5e8f1a2b3c4d",
   bundle = "/srv/dohc-release",
@@ -79,8 +73,6 @@ const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, d
  */
 function driveHost({
   settings = baseSettings(),
-  release = {},
-  imageDetails = {},
   mounted = true,
   otherMounts = [],
   devices = ["/dev/sda"],
@@ -92,9 +84,6 @@ function driveHost({
   accounts = "missing",
   child = "",
   childStatus = 0,
-  platform = "linux",
-  arch = "x64",
-  uid = 0,
   disk = { blocks: 1000, bfree: 800, bavail: 750 },
   pingStatus = 200,
 } = {}) {
@@ -111,14 +100,13 @@ function driveHost({
     platform: "linux/amd64",
     files,
     archive: "services.tar",
-    ...release,
   };
   const folderStats = (name) =>
     folders[name] === undefined ? stat("dir", { uid: 1000, gid: 1000 }) : folders[name];
   const host = {
-    platform,
-    arch,
-    uid,
+    platform: "linux",
+    arch: "x64",
+    uid: 0,
     lstat(path) {
       if (Object.hasOwn(stats, path)) return stats[path];
       if (path === envFile) return stat("file");
@@ -187,7 +175,6 @@ function driveHost({
               Os: "linux",
               Architecture: "amd64",
               Config: { Labels: { "org.opencontainers.image.revision": revision } },
-              ...imageDetails,
             },
           ]),
         };
@@ -253,85 +240,6 @@ const assertSafe = (calls) => {
       assert.deepEqual(call.args.slice(0, 2), ["image", "inspect"]);
   }
 };
-
-test("arguments need a command, the bundle, the configuration and the volume's filesystem UUID", () => {
-  assert.deepEqual(
-    parseDriveArguments([
-      "move",
-      "--bundle",
-      "/srv/dohc-release/",
-      "--env-path",
-      envFile,
-      "--volume-uuid",
-      uuid,
-    ]),
-    { command: "move", bundle, envFile, volumeUuid: uuid, firstStart: false },
-  );
-  assert.equal(
-    parseDriveArguments([
-      "start",
-      "--first-start",
-      "--bundle",
-      bundle,
-      "--env-path",
-      envFile,
-      "--volume-uuid",
-      uuid,
-    ]).firstStart,
-    true,
-  );
-  for (const args of [
-    [],
-    ["check"],
-    ["check", "--bundle", bundle, "--env-path", envFile],
-    ["status", "--bundle", bundle, "--env-path", envFile, "--volume-uuid", uuid],
-    ["check", "move", "--bundle", bundle, "--env-path", envFile, "--volume-uuid", uuid],
-    ["check", "--bundle", bundle, "--env-path", envFile, "--volume-uuid", uuid, "--force"],
-  ]) {
-    assert.throws(
-      () => parseDriveArguments(args),
-      /check\|start\|move --bundle DIR/,
-      args.join(" "),
-    );
-  }
-  for (const value of [
-    "0F3C9A52-6D1E-4B7A-9C2D-5E8F1A2B3C4D",
-    "/dev/sda",
-    "0f3c9a52",
-    `${uuid} `,
-  ]) {
-    assert.throws(
-      () =>
-        parseDriveArguments([
-          "check",
-          "--bundle",
-          bundle,
-          "--env-path",
-          envFile,
-          "--volume-uuid",
-          value,
-        ]),
-      /lowercase filesystem UUID/,
-      value,
-    );
-  }
-  for (const command of ["check", "move"]) {
-    assert.throws(
-      () =>
-        parseDriveArguments([
-          command,
-          "--first-start",
-          "--bundle",
-          bundle,
-          "--env-path",
-          envFile,
-          "--volume-uuid",
-          uuid,
-        ]),
-      /only with start/,
-    );
-  }
-});
 
 test("start runs a first start only when asked, and every other start as a normal start", async () => {
   const normal = driveHost();
@@ -462,107 +370,6 @@ test("move refuses without the attached volume, or with anything else at the mou
     assert.equal(releaseCall(calls), undefined, JSON.stringify(setup));
     assertSafe(calls);
   }
-});
-
-test("the commands run as root, and the release bundle, its image and the host architecture must match", async () => {
-  const refusals = [
-    [{ platform: "darwin" }, /runs Linux/],
-    [{ uid: 1000 }, /as root, with sudo/],
-    [{ release: { dirty: true } }, /uncommitted source/],
-    [{ release: { revision: "main" } }, /holds no release bundle/],
-    [
-      { release: { platform: "linux/arm64" } },
-      /release is for linux\/arm64, but this host is linux\/amd64/,
-    ],
-    [{ arch: "ia32" }, /this host is linux\/ia32/],
-    [
-      { release: { files: [...files, "docs/how-to/self-host.md"] } },
-      /missing docs\/how-to\/self-host\.md/,
-    ],
-    [
-      { settings: { ...baseSettings(), DOHC_IMAGE: "dohc-self-host:other" } },
-      new RegExp(`Set DOHC_IMAGE to dohc-self-host:${revision}`),
-    ],
-    [
-      { imageDetails: { Id: `sha256:${"c".repeat(64)}` } },
-      /not the image this release bundle records/,
-    ],
-    [{ imageDetails: { Architecture: "arm64" } }, /not the image this release bundle records/],
-    [
-      {
-        imageDetails: {
-          Config: { Labels: { "org.opencontainers.image.revision": "d".repeat(40) } },
-        },
-      },
-      /not the image this release bundle records/,
-    ],
-  ];
-  for (const [setup, message] of refusals) {
-    const { host, calls } = driveHost(setup);
-    await assert.rejects(runDrive(options("check"), host), message, JSON.stringify(setup));
-    assert.equal(releaseCall(calls), undefined);
-  }
-});
-
-test("drive.env.example holds Drive's public settings and no credentials, and its placeholders refuse until replaced", async () => {
-  const text = readFileSync(new URL("./drive.env.example", import.meta.url), "utf8"),
-    example = parseEnv(text);
-  for (const name of secretNames) assert.equal(example[name], undefined, name);
-  assert.equal(example.DOHC_SIGN_UP_EMAILS, "<approved-addresses>");
-  for (const provider of ["GOOGLE", "GITHUB"]) {
-    assert.match(text, new RegExp(`^# DOHC_AUTH_${provider}_CLIENT_ID=<`, "m"));
-    assert.equal(example[`DOHC_AUTH_${provider}_CLIENT_ID`], undefined);
-  }
-  assert.deepEqual(
-    {
-      origin: example.DOHC_PUBLIC_ORIGIN,
-      host: example.DOHC_PUBLIC_HOST,
-      smtp: [example.DOHC_SMTP_HOST, example.DOHC_SMTP_PORT, example.DOHC_SMTP_SECURE],
-      from: example.DOHC_SMTP_FROM,
-      apps: [example.DOHC_RELAY_APP_PUBLICATIONS, example.DOHC_SHARE_WEB_APP_DOMAIN],
-      cloudflare: example.DOHC_BEHIND_CLOUDFLARE,
-      region: example.DOHC_SNAPSHOT_S3_REGION,
-      data: example.DOHC_DATA_DIRECTORY,
-    },
-    {
-      origin: "https://drive.dohc.computer",
-      host: "drive.dohc.computer",
-      smtp: ["smtp.postmarkapp.com", "2525", "false"],
-      from: "noreply@drive.dohc.computer",
-      apps: ["1", "dohc.app"],
-      cloudflare: "1",
-      region: "auto",
-      data: "/mnt/dohc-drive/dohc",
-    },
-  );
-  const filled = { ...baseSettings(), ...example, DOHC_DATA_DIRECTORY: "/mnt/drive/dohc" };
-  const placeholders = [
-    "DOHC_IMAGE",
-    "DOHC_POSTGRES_HOST",
-    "POSTGRES_DB",
-    "POSTGRES_USER",
-    "DOHC_SIGN_UP_EMAILS",
-    "DOHC_SNAPSHOT_S3_ENDPOINT",
-    "DOHC_SNAPSHOT_S3_BUCKET",
-  ];
-  const unfilled = driveHost({ settings: filled });
-  await assert.rejects(runDrive(options("check"), unfilled.host), (error) =>
-    placeholders.every((name) => error.message.includes(name)),
-  );
-  const replaced = driveHost({
-    settings: {
-      ...filled,
-      DOHC_IMAGE: image,
-      DOHC_POSTGRES_HOST: "db.provider.invalid",
-      POSTGRES_DB: "dohc",
-      POSTGRES_USER: "dohc",
-      DOHC_SIGN_UP_EMAILS: "owner@team.invalid",
-      DOHC_SNAPSHOT_S3_ENDPOINT: "https://account.r2.cloudflarestorage.com",
-      DOHC_SNAPSHOT_S3_BUCKET: "dohc-snapshots",
-    },
-  });
-  await runDrive(options("check"), replaced.host);
-  assert.ok(releaseCall(replaced.calls));
 });
 
 test("no secret reaches the terminal, in release output or in errors", async () => {

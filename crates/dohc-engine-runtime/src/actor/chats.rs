@@ -8,9 +8,9 @@ use dohc_engine_domain::{
     ChatProjectionFileAccess, ChatReaction, ChatStagePublication, ChatThread, ChatThreadLane,
     ChatThreadProjection, ChatThreadReadState, CreateFileThread, DispatchClaim, DispatchRecovery,
     FileChatThread, FollowTargetKind, LinkedChatStore, MarkAccountThreadRead, MarkThreadRead,
-    MentionCursor, PendingBookmarkRow, ResolveDecision, RunRecordLink, SaveBookmark, SendMessage,
-    SetFollow, SetReaction, StartChannelThread, StreamPage, StreamPosition, ThreadDispatchPause,
-    ThreadWithChannel, UnreadFileThread,
+    MentionCursor, OpenQuestions, PendingBookmarkRow, ResolveDecision, RunRecordLink, SaveBookmark,
+    SendMessage, SetFollow, SetReaction, StartChannelThread, StreamPage, StreamPosition,
+    ThreadDispatchPause, ThreadWithChannel, UnreadFileThread,
 };
 use dohc_engine_storage::NoFaults;
 use tokio_util::sync::CancellationToken;
@@ -416,6 +416,20 @@ impl ActorHandle {
         .await
     }
 
+    /// The open questions the owner's own agents asked in this home.
+    pub async fn chat_open_questions(
+        &self,
+        workspace_id: String,
+        owner_user_id: Option<String>,
+    ) -> Result<OpenQuestions, RuntimeError> {
+        self.run_chats(move |chats| {
+            chats
+                .open_questions(&workspace_id, owner_user_id.as_deref())
+                .map_err(RuntimeError::from)
+        })
+        .await
+    }
+
     pub async fn chat_reaction_set(
         &self,
         input: SetReaction,
@@ -627,6 +641,7 @@ impl ActorHandle {
         thread_id: String,
         up_to_created_at_ms: i64,
         up_to_message_id: String,
+        last_arrived_message_id: Option<String>,
         expected_revision: Option<i64>,
         now_ms: i64,
         token: CancellationToken,
@@ -642,6 +657,7 @@ impl ActorHandle {
                         &thread_id,
                         up_to_created_at_ms,
                         &up_to_message_id,
+                        last_arrived_message_id.as_deref(),
                         expected_revision,
                         now_ms,
                         &NoFaults,

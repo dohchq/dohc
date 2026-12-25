@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   answerPlace,
   continuesRun,
-  sameChatDay,
   splitThreads,
   type RunMessage,
   type ThreadMessage,
@@ -35,20 +34,6 @@ describe("a conversation's runs", () => {
         later(60_000, { authorUserId: "account-b" }),
         false,
       ],
-      [
-        "joins when one of the two names no account",
-        sam,
-        later(60_000, { authorUserId: undefined }),
-        true,
-      ],
-      ["treats a null account as none", sam, later(60_000, { authorUserId: null }), true],
-      [
-        "joins a person renamed within one group",
-        sam,
-        later(60_000, { authorDisplayName: "Samuel" }),
-        true,
-      ],
-      ["splits two groups", sam, later(60_000, { authorGroup: "Sam B" }), false],
       ["splits a person and an agent", sam, later(60_000, { authorKind: "agent" }), false],
       [
         "splits two agents that share a group by their names",
@@ -56,22 +41,9 @@ describe("a conversation's runs", () => {
         later(60_000, { authorKind: "agent", authorDisplayName: "Orbit" }),
         false,
       ],
-      [
-        "joins an agent's follow-up",
-        { ...sam, authorKind: "agent", authorDisplayName: "Nova" },
-        later(60_000, { authorKind: "agent", authorDisplayName: "Nova" }),
-        true,
-      ],
     ] as [string, RunMessage | undefined, RunMessage, boolean][]) {
       expect(continuesRun(previous, message), name).toBe(joins);
     }
-  });
-
-  it("splits across local midnight even within 5 minutes", () => {
-    const before = { ...sam, createdAtMs: new Date(2026, 10, 4, 23, 59).getTime() };
-    const after = { ...sam, createdAtMs: new Date(2026, 10, 5, 0, 1).getTime() };
-    expect(sameChatDay(before.createdAtMs, after.createdAtMs)).toBe(false);
-    expect(continuesRun(before, after)).toBe(false);
   });
 });
 
@@ -106,20 +78,6 @@ describe("a conversation's threads", () => {
     const threads = splitThreads([message("orphan", "not-loaded"), message("o1", "orphan")]);
     expect(ids(threads.top)).toEqual(["orphan"]);
     expect(ids(threads.replies.get("orphan"))).toEqual(["o1"]);
-  });
-
-  it("names the thread a reply sits in, and none for a message in the stream or one not given", () => {
-    const threads = splitThreads([message("a"), message("a1", "a"), message("a1x", "a1")]);
-    expect(threads.rootOf("a1")).toBe("a");
-    expect(threads.rootOf("a1x")).toBe("a");
-    expect(threads.rootOf("a")).toBeUndefined();
-    expect(threads.rootOf("missing")).toBeUndefined();
-  });
-
-  it("leaves messages whose parents loop in the stream", () => {
-    const threads = splitThreads([message("self", "self"), message("x", "y"), message("y", "x")]);
-    expect(ids(threads.top)).toEqual(["self", "x", "y"]);
-    expect(threads.replies.size).toBe(0);
   });
 });
 

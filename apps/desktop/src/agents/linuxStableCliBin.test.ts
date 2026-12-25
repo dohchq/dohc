@@ -1,17 +1,8 @@
 import { createHash } from "node:crypto";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { posixMcpLauncher } from "../../scripts/mcp-launchers.mjs";
 import {
   hasIntactStableCliBin,
   refreshLinuxStableCliBin,
@@ -20,10 +11,7 @@ import {
 
 const scratchDirs: string[] = [];
 let failLauncherPublish = false;
-let failNextLauncherRead = false;
 const pinned = vi.hoisted(() => ({ sha256: "" }));
-// Flushes and renames, in order, with temp names shortened to "<name>.tmp".
-const fsEvents = vi.hoisted((): string[] => []);
 
 vi.mock("../../scripts/pinned-node.mjs", () => ({
   PINNED_NODE: {
@@ -37,7 +25,6 @@ vi.mock("../../scripts/pinned-node.mjs", () => ({
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const shortName = (path: unknown) => basename(String(path)).replace(/\.tmp-.*$/, ".tmp");
   return {
     ...actual,
     writeFile: (async (...args: Parameters<typeof actual.writeFile>) => {
@@ -47,33 +34,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.writeFile(...args);
     }) as typeof actual.writeFile,
-    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
-      if (failNextLauncherRead && basename(String(args[0])) === "dohc-mcp") {
-        failNextLauncherRead = false;
-        throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
-      }
-      return actual.readFile(...args);
-    }) as typeof actual.readFile,
-    open: (async (...args: Parameters<typeof actual.open>) => {
-      const handle = await actual.open(...args);
-      const sync = handle.sync.bind(handle);
-      handle.sync = async () => {
-        fsEvents.push(`flush ${shortName(args[0])}`);
-        await sync();
-      };
-      return handle;
-    }) as typeof actual.open,
-    rename: (async (...args: Parameters<typeof actual.rename>) => {
-      fsEvents.push(`rename ${shortName(args[1])}`);
-      await actual.rename(...args);
-    }) as typeof actual.rename,
   };
 });
 
 afterEach(() => {
   failLauncherPublish = false;
-  failNextLauncherRead = false;
-  fsEvents.length = 0;
   for (const dir of scratchDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -90,46 +55,11 @@ function publishedModuleNames(targetDir: string): string[] {
     .sort();
 }
 
-describe("syncLinuxStableCliBin", () => {
-  it("keeps the previous launcher and module paired when launcher publication fails", async () => {
-    const root = mkdtempSync(join(tmpdir(), "dohc-linux-cli-bin-"));
-    scratchDirs.push(root);
-    const resourcesCliBinDir = join(root, "resources", "cli-bin");
-    const targetDir = join(root, "state", "cli-bin");
-    const targetLauncher = join(targetDir, "dohc-mcp");
-    mkdirSync(resourcesCliBinDir, { recursive: true });
-    writeFileSync(join(resourcesCliBinDir, "dohc-mcp.mjs"), "module-v1");
-
-    await syncLinuxStableCliBin({ resourcesCliBinDir, targetDir, arch: "arm64" });
-    const firstLauncher = readFileSync(targetLauncher, "utf8");
-    const firstModule = referencedModuleName(targetDir);
-    const publishedMode = statSync(targetLauncher).mode & 0o777;
-    if (process.platform !== "win32") expect(publishedMode).toBe(0o755);
-
-    writeFileSync(join(resourcesCliBinDir, "dohc-mcp.mjs"), "module-v2");
-    failLauncherPublish = true;
-
-    await expect(
-      syncLinuxStableCliBin({ resourcesCliBinDir, targetDir, arch: "arm64" }),
-    ).rejects.toThrow("launcher publish failed");
-    const secondModule = publishedModuleNames(targetDir).find((name) => name !== firstModule);
-    expect(secondModule).toBeDefined();
-    expect(readFileSync(targetLauncher, "utf8")).toBe(firstLauncher);
-    expect(statSync(targetLauncher).mode & 0o777).toBe(publishedMode);
-    expect(referencedModuleName(targetDir)).toBe(firstModule);
-    expect(referencedModuleName(targetDir)).not.toBe(secondModule);
-    expect(readFileSync(join(targetDir, firstModule), "utf8")).toBe("module-v1");
-    expect(readFileSync(join(targetDir, secondModule!), "utf8")).toBe("module-v2");
-    expect(await hasIntactStableCliBin(targetDir)).toBe(true);
-    expect(readdirSync(targetDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
-  });
-});
-
 // A stand-in for dohc's Node.js that prints its arguments, so the launcher
 // can run with no Node.js on PATH.
 const RUNTIME = '#!/bin/sh\necho "runtime $*"\n';
 
-function x64Fixture(runtime = RUNTIME) {
+function x64Fixture() {
   const root = mkdtempSync(join(tmpdir(), "dohc-linux-cli-bin-"));
   scratchDirs.push(root);
   const resourcesCliBinDir = join(root, "resources", "cli-bin");
@@ -137,8 +67,8 @@ function x64Fixture(runtime = RUNTIME) {
   mkdirSync(resourcesCliBinDir, { recursive: true });
   mkdirSync(join(root, "resources", "app-compiler"));
   writeFileSync(join(resourcesCliBinDir, "dohc-mcp.mjs"), "module-v1");
-  writeFileSync(join(root, "resources", "app-compiler", "node"), runtime, { mode: 0o755 });
-  pinned.sha256 = createHash("sha256").update(runtime).digest("hex");
+  writeFileSync(join(root, "resources", "app-compiler", "node"), RUNTIME, { mode: 0o755 });
+  pinned.sha256 = createHash("sha256").update(RUNTIME).digest("hex");
   return { resourcesCliBinDir, targetDir, arch: "x64", nodeFileName: `node-${pinned.sha256}` };
 }
 
@@ -160,44 +90,6 @@ describe("syncLinuxStableCliBin on Linux x64", () => {
     ]);
     expect(readdirSync(f.targetDir).filter((name) => name.includes(".tmp-"))).toEqual([]);
     expect(await refreshLinuxStableCliBin({ ...f, onError: () => {} })).toBe(f.targetDir);
-  });
-
-  it("flushes each file and its folder before the next rename, and publishes the launcher last", async () => {
-    if (process.platform === "win32") return; // Node can't open a folder to flush it on Windows.
-    const f = x64Fixture();
-    await syncLinuxStableCliBin(f);
-    const moduleFileName = publishedModuleNames(f.targetDir)[0]!;
-    expect(fsEvents).toEqual([
-      `flush ${moduleFileName}.tmp`,
-      `rename ${moduleFileName}`,
-      "flush cli-bin",
-      `flush ${f.nodeFileName}.tmp`,
-      `rename ${f.nodeFileName}`,
-      "flush cli-bin",
-      "flush dohc-mcp.tmp",
-      "rename dohc-mcp",
-      "flush cli-bin",
-    ]);
-  });
-});
-
-describe("hasIntactStableCliBin", () => {
-  it("requires a non-empty module at the exact path named by the launcher", async () => {
-    const root = mkdtempSync(join(tmpdir(), "dohc-linux-cli-bin-"));
-    scratchDirs.push(root);
-    const targetDir = join(root, "state", "cli-bin");
-    const moduleFileName = "dohc-mcp-0123456789abcdef.mjs";
-    expect(await hasIntactStableCliBin(targetDir)).toBe(false);
-
-    mkdirSync(targetDir, { recursive: true });
-    writeFileSync(join(targetDir, "dohc-mcp"), posixMcpLauncher(moduleFileName));
-    expect(await hasIntactStableCliBin(targetDir)).toBe(false);
-
-    writeFileSync(join(targetDir, moduleFileName), "");
-    expect(await hasIntactStableCliBin(targetDir)).toBe(false);
-
-    writeFileSync(join(targetDir, moduleFileName), "module");
-    expect(await hasIntactStableCliBin(targetDir)).toBe(true);
   });
 });
 

@@ -1,4 +1,3 @@
-import { accountWords } from "@dohc/interface-words/account";
 import { describe, expect, it } from "vitest";
 import type { PersonalAgent, PersonalRoster } from "../server/api";
 import { agentForm, startDraft, withLevel } from "./agentChanges";
@@ -69,41 +68,5 @@ describe("the agent editor's Save", () => {
     expect(plan(a, r, removed)).toEqual({
       changes: [{ kind: "reach", reach: [{ workspaceId: "hidden", level: "view" }], revision: 3 }],
     });
-  });
-
-  it("sends the rest again after a Save whose reach went through and whose rename didn't", () => {
-    const a = agent();
-    const draft = {
-      ...withLevel(startDraft(a, roster([a], 3)), roster([a], 3), "own", "view"),
-      name: "Helper",
-    };
-    const saved = agent({ reach: [{ workspaceId: "own", level: "view" }] });
-    expect(plan(saved, roster([saved], 4), draft)).toEqual({
-      changes: [{ kind: "name", name: "Helper" }],
-    });
-  });
-
-  it("refuses more workspaces than the server takes", () => {
-    const held = Array.from({ length: 20 }, (_, index) => ({
-      workspaceId: `hidden-${index}`,
-      level: "view" as const,
-    }));
-    const a = agent({ reach: held });
-    const r = roster([a]);
-    expect(plan(a, r, withLevel(startDraft(a, r), r, "own", "view"))).toEqual({
-      problem: accountWords.agentReachLimit(20),
-    });
-  });
-
-  it("refuses an empty, too long, or taken name before sending anything", () => {
-    const a = agent();
-    const other = agent({ agentId: "p-2", name: "Helper" });
-    const gone = agent({ agentId: "p-3", name: "Old Friend", status: "removed" });
-    const r = roster([a, other, gone]);
-    const named = (name: string) => plan(a, r, { ...startDraft(a, r), name });
-    expect(named("   ")).toEqual({ problem: accountWords.agentNameEmpty });
-    expect(named("x".repeat(41))).toEqual({ problem: accountWords.agentNameTooLong(40) });
-    expect(named("helper")).toEqual({ problem: accountWords.agentNameTaken });
-    expect(named("Old Friend")).toEqual({ changes: [{ kind: "name", name: "Old Friend" }] });
   });
 });

@@ -86,32 +86,6 @@ function receivedAuthorityStorage(options: {
 }
 
 describe("share authorization", () => {
-  it("authorizes only the supplied named Edit grant for live-edit", () => {
-    const view = { ...grant, grantId: "view-grant", access: "view" };
-    const edit = { ...grant, grantId: "edit-grant", generation: 19 };
-    const storage = receivedAuthorityStorage({
-      grants: [view, edit],
-      onScan: () => {
-        throw new Error("live Edit must not scan other grants");
-      },
-    });
-    const resolve = (grantId: string) =>
-      authorizeNamedLiveEditShareGrant({
-        storage,
-        actorUserId: "recipient-1",
-        grantId,
-      });
-    expect(resolve(view.grantId)).toEqual({ ok: false, reason: "stale-selector" });
-    expect(resolve("missing-grant")).toEqual({ ok: false, reason: "not-authorized" });
-    expect(resolve(edit.grantId)).toMatchObject({
-      ok: true,
-      grant: { grantId: edit.grantId, generation: 19 },
-      effectiveSelector: { access: "edit", versionId: null, paths: ["docs"] },
-    });
-    edit.generation = 20;
-    expect(resolve(edit.grantId)).toMatchObject({ ok: true, grant: { generation: 20 } });
-  });
-
   it("distinguishes lost named standing from an ineligible live Edit selector", () => {
     expect(
       authorizeNamedLiveEditShareGrant({

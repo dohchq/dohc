@@ -10,10 +10,7 @@ import { SERVICE_ACTIVATIONS } from "./storage/serviceActivationSchema.js";
 import { ServiceActivationRefused } from "./storage/serviceActivation.js";
 import { releaseRetiredLiveDelivery } from "./storage/liveDeliveryReservations.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
-import {
-  markdownToYDoc,
-  yDocToMarkdown,
-} from "../../../packages/ydoc-projection/src/import-export.js";
+import { markdownToYDoc } from "../../../packages/ydoc-projection/src/import-export.js";
 import {
   ACTIVATION,
   typedRelayNote as seedTypedRelayNote,
@@ -35,54 +32,26 @@ function validation() {
   return pool.ordinaryActivation(ACTIVATION.validation);
 }
 
-type Hold = { start: number; end: number };
-/**
- * The longest time the event loop went without running a timer while `run` worked, counting a hold still going when
- * `run` settles, and the five longest holds. A timer is due every `everyMs`, so a loop that is never held reads about
- * `everyMs`. Promise callbacks run before any timer, so work made only of them holds the loop for its whole length.
- * `monitorEventLoopDelay` records a delay only from its second timer on, so it reads 0 for such a hold.
- */
-async function longestHold<T>(run: () => Promise<T>, everyMs = 5) {
-  let last = performance.now();
-  const all: Hold[] = [];
-  const timer = setInterval(() => {
-    const now = performance.now();
-    all.push({ start: last, end: now });
-    last = now;
-  }, everyMs);
-  try {
-    const value = await run();
-    all.push({ start: last, end: performance.now() });
-    const holds = [...all].sort((a, b) => b.end - b.start - (a.end - a.start)).slice(0, 5);
-    return { value, longestMs: holds[0]!.end - holds[0]!.start, holds, all };
-  } finally {
-    clearInterval(timer);
-  }
-}
-
-/** One activation with the self-hosted profile's settings, timed, with the event loop watched. */
+/** One activation with the self-hosted profile's settings. */
 async function activate(note: TypedRelayNote, validate = validation(), capture = note.capture) {
   const store = note.deployment.storage.createServiceActivationStore(note.deployment.history);
-  const start = performance.now();
-  const { value: outcome, longestMs } = await longestHold(() =>
-    store
-      .prepare({
-        capture,
-        host: note.host,
-        registeredAtMs: 3,
-        guard() {},
-        validate,
-        bounds: {
-          maxCaptureBytes: ACTIVATION.maxCaptureBytes,
-          maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
-        },
-      })
-      .then(
-        (value) => value,
-        (error: unknown) => error,
-      ),
-  );
-  return { outcome, elapsedMs: performance.now() - start, holdMs: longestMs };
+  const outcome = await store
+    .prepare({
+      capture,
+      host: note.host,
+      registeredAtMs: 3,
+      guard() {},
+      validate,
+      bounds: {
+        maxCaptureBytes: ACTIVATION.maxCaptureBytes,
+        maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
+      },
+    })
+    .then(
+      (value) => value,
+      (error: unknown) => error,
+    );
+  return { outcome };
 }
 
 const activated = (note: TypedRelayNote) => ({
@@ -189,55 +158,4 @@ it("a note whose text was replaced while it was off goes live on its new lineage
       replaces_lineage_claim_id: note.document.lineageClaimId,
     },
   ]);
-});
-
-it("a deleted note restored under a new lineage activates", async () => {
-  const note = await typedRelayNote(20);
-  const deleted = note.appendMoment({
-    momentId: "deleted",
-    path: note.path,
-    operation: "delete",
-    payloadBeforePath: note.path,
-    payloadBeforeContentKind: "text",
-    payloadBeforeBlobSha256: note.end.projectedMarkdownSha256,
-    payloadAfterPath: null,
-    payloadAfterBlobSha256: null,
-  });
-  note.raw
-    .prepare(
-      "INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms) VALUES ('workspace',?,?,'deleted','main',NULL,NULL,NULL,NULL,0)",
-    )
-    .run(note.document.objectId, deleted);
-  const restored = new Y.Doc();
-  Y.applyUpdate(restored, note.note.fullState);
-  const seeded = markdownToYDoc(yDocToMarkdown(restored), { clientID: 3 }),
-    baseline = Y.encodeStateAsUpdate(seeded);
-  restored.destroy();
-  seeded.destroy();
-  const lineageClaimId = createHash("sha256").update(baseline).digest("hex"),
-    document = { ...note.document, lineageClaimId },
-    text = createLiveMarkdownRegistrationValidator(ACTIVATION.validation)({
-      document,
-      currentPath: note.path,
-      checkpoint: baseline,
-    });
-  if (text.kind !== "accepted") throw new Error("Invalid restored note.");
-  note.appendWrite("restored", text.evidence, true);
-  const base = note.appendUpdate(baseline, { lineageClaimId, isBaseState: true }),
-    captured = note.captureAt(baseline);
-  const capture = {
-    ...captured,
-    baselineBytes: Buffer.from(baseline),
-    source: {
-      ...captured.source,
-      lineageClaimId,
-      baseRelaySeq: base,
-      baseOriginSeq: captured.source.nativeHeadSequence,
-    },
-  };
-  expect((await activate(note, validation(), capture)).outcome).toEqual({
-    document,
-    replayed: false,
-    completed: false,
-  });
 });

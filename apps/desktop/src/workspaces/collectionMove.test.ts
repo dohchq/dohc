@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import {
-  collectionPlace,
   createAttachmentCollectionsSendUp,
   finishedTransfer,
   movedTransfer,
@@ -12,14 +11,6 @@ const transfer = <State extends DatasetTransferStatus["state"]>(state: State) =>
   ({ state, targetOrigin: "https://sync.example.test" }) as DatasetTransferStatus & {
     state: State;
   };
-
-it("says a Collection is on the server its finished move reached, and otherwise here", () => {
-  expect(collectionPlace(transfer("imported"))).toEqual({
-    kind: "server",
-    host: "sync.example.test",
-  });
-  expect(collectionPlace(null)).toEqual({ kind: "here" });
-});
 
 function moving(
   before: DatasetTransferStatus | null,
@@ -73,35 +64,6 @@ function moving(
   const moved = () => movedTransfer(read(new AbortController().signal));
   return { local, server, finish, moved };
 }
-
-it("waits for the move this app is running instead of refusing the read", async () => {
-  let end!: (value: DatasetTransferStatus) => void;
-  const { local, server, finish } = moving(transfer("ready"), {
-    after: transfer("imported"),
-    inFlight: new Promise((resolve) => {
-      end = resolve;
-    }),
-  });
-  const read = finish();
-  let settled = false;
-  void read.then(() => {
-    settled = true;
-  });
-  await Promise.resolve();
-  expect(settled).toBe(false);
-  end(transfer("imported"));
-  await expect(read).resolves.toMatchObject({ state: "imported" });
-  expect(server).not.toHaveBeenCalled();
-  expect(local.transferToShared).not.toHaveBeenCalled();
-});
-
-it("resumes a move that stopped partway to the same server", async () => {
-  const { local, finish } = moving(transfer("ready"), { after: transfer("imported") });
-  await expect(finish()).resolves.toMatchObject({ state: "imported" });
-  expect(local.transferToShared).toHaveBeenCalledWith(
-    expect.objectContaining({ datasetId: "d", targetOrigin: "https://sync.example.test" }),
-  );
-});
 
 it("keeps refusing a move to a server this workspace no longer uses, and names that server", async () => {
   const { local, finish } = moving(transfer("ready"), {

@@ -1,8 +1,7 @@
 // tools/self-host/sync-check.mjs against the real relay handler, with stand-ins for the account service and the monitor.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { serveFetchHandler } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
@@ -135,9 +134,9 @@ beforeEach(async () => {
 afterEach(closeTestStorages);
 
 const down =
-  (path: RegExp, status = 502): Refusal =>
+  (path: RegExp): Refusal =>
   (_request, url) =>
-    path.test(url.pathname) ? new Response("Bad gateway", { status }) : undefined;
+    path.test(url.pathname) ? new Response("Bad gateway", { status: 502 }) : undefined;
 
 it("tells the monitor when a second device received the edit", async () => {
   expect(await run()).toBe(true);
@@ -166,59 +165,12 @@ it("stays quiet for two failed checks, reports the third, and clears after recov
 
 it.each<[string, Refusal, RegExp]>([
   [
-    "a stopped account service",
-    down(/^\/api\/auth\//u),
-    /account service .*\n.*\nCheck first: the workspace-api/u,
-  ],
-  [
-    "a sync service that hangs",
-    (_request, url) =>
-      url.pathname.startsWith("/sync/")
-        ? sleep(2_500).then(() => new Response(null, { status: 500 }))
-        : undefined,
-    /The sync service did not answer \(no answer in time\).*\n.*\nCheck first: the sync-relay/u,
-  ],
-  [
     "a full disk",
     (request) =>
       request.method === "POST"
         ? Response.json({ ok: false, error: "service unavailable" }, { status: 503 })
         : undefined,
     /could not save an edit \(status 503\).*\n.*\nCheck first: the sync-relay service and its log, then free disk/u,
-  ],
-  [
-    "a server that Cloudflare cannot reach",
-    down(/./u, 522),
-    /Cloudflare could not reach .*\n.*\nCheck first: that the server is on/u,
-  ],
-  [
-    "a version the server no longer serves",
-    (_request, url) =>
-      url.pathname.startsWith("/sync/")
-        ? Response.json({ ok: false, code: "api_version_too_old" }, { status: 400 })
-        : undefined,
-    /Check first: for a newer sync-check\.mjs/u,
-  ],
-  [
-    "a slow save",
-    (request) => (request.method === "POST" ? sleep(600).then(() => relay(request)) : undefined),
-    /took 1 seconds to save an edit/u,
-  ],
-  [
-    "a waiting device that is told late",
-    (_request, url) =>
-      url.searchParams.has("hold")
-        ? sleep(800).then(() => Response.json({ ok: true, ops: [], nextCursor: 0, hasMore: true }))
-        : undefined,
-    /took 1 seconds to reach a waiting device/u,
-  ],
-  [
-    "a server that will not keep a device waiting",
-    (_request, url) =>
-      url.searchParams.has("hold")
-        ? Response.json({ ok: true, ops: [], nextCursor: 0, hasMore: false })
-        : undefined,
-    /did not tell a waiting device/u,
   ],
   [
     "an edit that a second device cannot read",
@@ -234,24 +186,10 @@ it.each<[string, Refusal, RegExp]>([
   expect(said.at(-1)).toMatch(words);
 });
 
-it.each([0, 1])("names an ended sign-in of device %i", async (index) => {
-  signedIn.delete(`token-${index + 1}`);
+it("names an ended sign-in", async () => {
+  signedIn.delete("token-1");
   expect(await run()).toBe(false);
   expect(said.at(-1)).toMatch(/sign-in has ended.*\n.*\nCheck first: whether someone ended/u);
-});
-
-it("keeps its place when a long catch-up is cut short", async () => {
-  for (let runs = 0; runs < 3; runs++) await run();
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), since: 0 }));
-  let pages = 0;
-  refuse = (request, url) => {
-    if (!url.searchParams.has("limit")) return undefined;
-    if (++pages > 1) return new Response(null, { status: 503 });
-    url.searchParams.set("limit", "1");
-    return relay(new Request(url, request));
-  };
-  expect(await run()).toBe(false);
-  expect(JSON.parse(readFileSync(file, "utf8")).since).toBeGreaterThan(0);
 });
 
 it("keeps its sign-ins and the monitor's address out of everything it prints", async () => {

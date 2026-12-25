@@ -439,6 +439,7 @@ export function registerBrowserViews(
             kind: "download-blocked",
             viewId: entry.viewId,
             filename: item.getFilename(),
+            asked: item.hasUserGesture(),
           });
       });
       browserSession.setPermissionRequestHandler((_contents, permission, callback, details) =>

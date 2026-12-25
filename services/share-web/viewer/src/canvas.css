@@ -41,7 +41,7 @@
 .cv-zoom { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; border-radius: 16px; padding: 6px; }
 .cv-zoom span { min-width: 34px; color: var(--cv-muted); font-variant-numeric: tabular-nums; text-align: right; }
 .cv-alert { position: absolute; top: 60px; right: 16px; z-index: 4; margin: 0; color: var(--viewer-danger); }
-.cv-kept { position: absolute; top: 60px; left: 50%; z-index: 5; width: min(560px, calc(100% - 32px)); transform: translateX(-50%); }
+.cv-kept { position: absolute; top: 60px; left: 50%; z-index: 5; width: min(560px, calc(100% - 32px)); max-height: 50%; overflow-y: auto; overscroll-behavior: contain; transform: translateX(-50%); }
 
 .cv-main { display: contents; }
 .cv-stage { position: absolute; inset: 0; overflow: hidden; background-image: radial-gradient(light-dark(#684e233b, #dcdfee22) .85px, transparent 1.1px); background-size: 19px 19px; cursor: grab; touch-action: none; }
@@ -129,6 +129,10 @@
 /* The list scrolls under the bar, so the bar keeps its paper. */
 .cv-root[data-narrow] .cv-bar { inset: 0 0 auto; padding: calc(10px + env(safe-area-inset-top)) 12px 8px; }
 .cv-root[data-narrow][data-open] .cv-bar { visibility: hidden; }
+/* Unsent list changes sit above the list instead of over it, since some can only be settled inside it. */
+.cv-root[data-narrow]:has(> .cv-kept) { display: flex; flex-direction: column; }
+.cv-root[data-narrow] .cv-kept { position: static; flex: none; box-sizing: border-box; width: 100%; max-height: 50%; margin-top: calc(56px + env(safe-area-inset-top)); padding-bottom: 8px; transform: none; }
+.cv-root[data-narrow] > .cv-kept ~ .cv-main > .cv-stage { position: relative; inset: auto; min-height: 0; flex: 1; padding-top: 8px; }
 .cv-root[data-narrow] .cv-item { height: 36px; }
 .cv-root[data-narrow] .cv-dated { font-size: 0; gap: 0; }
 .cv-dialog.link-page { display: contents; }

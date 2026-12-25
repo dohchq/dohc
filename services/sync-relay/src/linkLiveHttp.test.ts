@@ -225,10 +225,6 @@ it.each(["revoked", "expired"])("refuses current authority after %s transition",
       revokedAtMs: 1000,
     });
   if (mode === "expired") vi.mocked(Date.now).mockReturnValue(61_000);
-  if (mode === "pinned")
-    f.raw
-      .prepare("UPDATE sync_relay_shares SET selector_json=?")
-      .run(JSON.stringify({ paths: ["docs"], versionId: "side" }));
   const response = await f.handle(request());
   expect(response.status).toBe(404);
   expect(await response.text()).toBe('{"ok":false,"error":"not found"}');

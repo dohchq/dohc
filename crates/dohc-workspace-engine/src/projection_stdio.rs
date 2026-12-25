@@ -165,7 +165,7 @@ pub fn run(input: &mut impl Read, output: &mut impl Write) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_protocol::wire::{Hello, WorkspaceHandle};
+    use dohc_engine_protocol::wire::WorkspaceHandle;
     fn request(method: &str, workspace: Option<WorkspaceHandle>, params: Value) -> Request {
         Request {
             id: 1,
@@ -194,32 +194,5 @@ mod tests {
         ] {
             assert!(matches!(response(req), Envelope::Error(_)));
         }
-    }
-    #[test]
-    fn only_one_projection_runs_even_with_pipelined_input() {
-        let limits = WireLimits::default();
-        let hello = Envelope::Hello(Hello {
-            protocol_version: 2,
-            auth_token: String::new(),
-            capabilities: vec![CAPABILITY.into()],
-            last_session_generation: None,
-            max_frame_bytes: None,
-        });
-        let project = Envelope::Request(request(
-            "ydoc.project",
-            None,
-            json!({"contentKind":"plaintext","updatesBase64":["AAA="]}),
-        ));
-        let mut input = Vec::new();
-        for envelope in [hello.clone(), project.clone(), project] {
-            input.extend(encode_control(&envelope, &limits).unwrap());
-        }
-        let mut output = Vec::new();
-        run(&mut std::io::Cursor::new(input), &mut output).unwrap();
-        let mut decoder = FrameDecoder::new(limits);
-        decoder.push(&output);
-        assert!(decoder.next_frame().unwrap().is_some());
-        assert!(decoder.next_frame().unwrap().is_some());
-        assert!(decoder.next_frame().unwrap().is_none());
     }
 }

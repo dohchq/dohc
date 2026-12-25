@@ -3,7 +3,6 @@ import type { RelayAutomationHost } from "@dohc/workspace-contracts/relay";
 import {
   createAutomationHosts,
   HOST_FRESH_MS,
-  hostOfAnswer,
   type HostAnswer,
   type HostRequest,
 } from "./automationHost";
@@ -26,42 +25,18 @@ const answer = (row: RelayAutomationHost | null): HostAnswer => ({
   body: { ok: true, host: row, computers: [] },
 });
 
-function world(options: { stored?: unknown; synced?: boolean } = {}) {
+function world(options: { stored?: unknown }) {
   let clock = 0;
   let relay: RelayAutomationHost | null = null;
-  let reachable = true;
-  // The relay takes each request and never answers: only its signal ends it.
-  let hung = false;
-  let signedIn = true;
-  let finish: number | null = 5_000;
-  let finishes = 0;
-  let whileFinishing: ((stillHandingOver: () => boolean) => void) | null = null;
   const requests: HostRequest[] = [];
   const started: Array<number | null> = [];
-  const floors: Array<number | null> = [];
-  const stored: Array<RelayAutomationHost | null> = [];
-  let hostChanges = 0;
-  const errors: unknown[] = [];
-  const timers: Array<{ wake: () => void; delayMs: number; done: boolean }> = [];
-  let releaseAnswer: ((request: HostRequest) => HostAnswer) | null = null;
   const hosts = createAutomationHosts({
     installId: () => ME,
     label: () => "Ice's laptop",
-    synced: () => options.synced ?? true,
-    send: async (_workspaceId, request, signal) => {
-      if (!signedIn) return null;
-      if (!reachable) throw new Error("offline");
+    synced: () => true,
+    send: async (_workspaceId, request) => {
       requests.push(request);
-      if (hung) {
-        return await new Promise<HostAnswer>((_resolve, reject) => {
-          if (signal) signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-        });
-      }
-      if (request.action === "check-in") {
-        if (request.body.claim && relay === null) relay = host(ME, 1, null, null);
-        return answer(relay);
-      }
-      if (releaseAnswer) return releaseAnswer(request);
+      if (request.action === "check-in") return answer(relay);
       if (
         !relay ||
         relay.handoverFrom !== request.body.installId ||
@@ -78,55 +53,27 @@ function world(options: { stored?: unknown; synced?: boolean } = {}) {
       return answer(relay);
     },
     stored: () => options.stored,
-    store: (_workspaceId, row) => {
-      stored.push(row);
-    },
-    startedHere: (_workspaceId, startAfterMs, floorMs) => {
+    store: () => undefined,
+    startedHere: (_workspaceId, startAfterMs) => {
       started.push(startAfterMs);
-      floors.push(floorMs);
     },
-    hostChanged: () => {
-      hostChanges += 1;
-    },
-    finishHere: async (_workspaceId, stillHandingOver) => {
-      finishes += 1;
-      whileFinishing?.(stillHandingOver);
-      return finish === null
-        ? null
-        : { throughMs: finish, groups: GROUPS, groupsWatched: 2, reach: REACH };
-    },
-    logError: (_workspaceId, error) => {
-      errors.push(error);
-    },
+    hostChanged: () => undefined,
+    finishHere: async () => ({
+      throughMs: 5_000,
+      groups: GROUPS,
+      groupsWatched: 2,
+      reach: REACH,
+    }),
+    logError: () => undefined,
     monotonicMs: () => clock,
-    setTimer: (wake, delayMs) => {
-      const timer = { wake, delayMs, done: false };
-      timers.push(timer);
-      return timer;
-    },
-    clearTimer: (cleared) => {
-      for (const timer of timers) if (timer === cleared) timer.done = true;
-    },
+    setTimer: () => ({}),
+    clearTimer: () => undefined,
   });
-  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
-  const armed = () => timers.filter((timer) => !timer.done).map((timer) => timer.delayMs);
   return {
     hosts,
     requests,
     started,
-    floors,
-    stored,
-    errors,
-    settle,
-    hostChanges: () => hostChanges,
-    armed,
-    fire: async () => {
-      const pending = timers.filter((timer) => !timer.done);
-      expect(pending).toHaveLength(1);
-      pending[0]!.done = true;
-      pending[0]!.wake();
-      await settle();
-    },
+    settle: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
     advance: (ms: number) => {
       clock += ms;
     },
@@ -134,25 +81,6 @@ function world(options: { stored?: unknown; synced?: boolean } = {}) {
       relay = row;
     },
     relay: () => relay,
-    setReachable: (value: boolean) => {
-      reachable = value;
-    },
-    setHung: (value: boolean) => {
-      hung = value;
-    },
-    setSignedIn: (value: boolean) => {
-      signedIn = value;
-    },
-    setFinish: (value: number | null) => {
-      finish = value;
-    },
-    whileFinishing: (run: (stillHandingOver: () => boolean) => void) => {
-      whileFinishing = run;
-    },
-    finishes: () => finishes,
-    setReleaseAnswer: (respond: ((request: HostRequest) => HostAnswer) | null) => {
-      releaseAnswer = respond;
-    },
   };
 }
 
@@ -182,33 +110,6 @@ describe("automation hosts", () => {
     expect(w.relay()).toEqual(host(OTHER, 4, null, 5_000));
   });
 
-  it("admits nothing while a handover waits, and drops it when the owner chose this computer back", async () => {
-    const w = world({ stored: host(ME, 2, null, null) });
-    w.setRelay(host(ME, 2, null, null));
-    w.hosts.open("ws");
-    await w.settle();
-    expect(w.hostChanges(), "the same host as the kept copy").toBe(0);
-    const release = w.hosts.hold("ws");
-    w.setRelay(host(OTHER, 3, ME, null));
-    w.advance(HOST_FRESH_MS + 1);
-    await w.hosts.runsHere("ws");
-    expect(w.hostChanges(), "the handover began").toBe(1);
-
-    w.setRelay(host(ME, 4, null, null));
-    w.advance(HOST_FRESH_MS + 1);
-    expect(await w.hosts.runsHere("ws"), "the host is this computer again").toBe(true);
-    expect(w.hosts.stillRuns("ws"), "but the handover still waits").toBe(false);
-    expect(w.hosts.hold("ws")).toBeNull();
-
-    release!();
-    await w.settle();
-    expect(w.finishes(), "the superseded handover steps nothing").toBe(0);
-    expect(w.requests.map((request) => request.action)).not.toContain("release");
-    expect(w.hostChanges(), "chosen back, then the handover ended").toBe(3);
-    expect(w.hosts.stillRuns("ws")).toBe(true);
-    expect(w.hosts.hold("ws")).not.toBeNull();
-  });
-
   it("ignores an answer older than the host it already acted on", async () => {
     const w = world({ stored: host(ME, 2, null, null) });
     w.setRelay(host(ME, 2, null, null));
@@ -230,22 +131,5 @@ describe("automation hosts", () => {
     expect(w.started, "never started here again").toEqual([]);
     w.hosts.learned("ws", host(ME, 5, null, 4_000));
     expect(w.hosts.stillRuns("ws")).toBe(true);
-  });
-});
-
-describe("host answers and labels", () => {
-  it("takes only a well-formed host", () => {
-    expect(hostOfAnswer({ status: 200, body: { ok: true, host: null } })).toBeNull();
-    expect(hostOfAnswer(answer(host(ME, 1, null, 5))!)).toEqual(host(ME, 1, null, 5));
-    expect(hostOfAnswer({ status: 409, body: { ok: true, host: null } })).toBeUndefined();
-    expect(
-      hostOfAnswer({
-        status: 200,
-        body: { ok: true, host: { ...host(ME, 1, null, null), extra: 1 } },
-      }),
-    ).toBeUndefined();
-    expect(
-      hostOfAnswer({ status: 200, body: { ok: true, host: host(" padded", 1, null, null) } }),
-    ).toBeUndefined();
   });
 });

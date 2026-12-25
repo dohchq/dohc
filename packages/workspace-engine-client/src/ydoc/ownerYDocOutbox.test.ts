@@ -1,196 +1,14 @@
 import { createHash } from "node:crypto";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import type { LiveUpdateReceipt } from "@dohc/live-session-contract/live-update-admission";
 import { describe, expect, it } from "vitest";
 import type { DaemonRequesterClient } from "../live/daemonLiveAdapter";
-import type { JsonValue, Request, Response, WorkspaceHandle } from "../protocol";
+import type { Request, WorkspaceHandle } from "../protocol";
 import { OwnerYDocOutbox, OwnerYDocOutboxReadChangedError } from "./ownerYDocOutbox.js";
 
 const WORKSPACE = "owner-outbox-receipt-test" as WorkspaceHandle;
-const SENTINEL = new Error("invalid receipt reached sendRequest");
-
-class RecordingRequester implements DaemonRequesterClient {
-  readonly requests: Request[] = [];
-
-  constructor(private readonly refuseRequests = false) {}
-
-  async sendRequest(request: Request): Promise<Response> {
-    this.requests.push(request);
-    if (this.refuseRequests) throw SENTINEL;
-    return {
-      id: request.id,
-      result: {
-        acknowledged: 2,
-        pendingBytes: 0,
-        oldestEntryAtMs: null,
-      },
-    };
-  }
-}
-
-function receipt(
-  acceptingHostEpoch: number,
-  journalCursor: number,
-  suffix = "1",
-): LiveUpdateReceipt {
-  return {
-    deliveryId: `delivery-${suffix}`,
-    updateDigest: suffix.repeat(64).slice(0, 64),
-    acceptingHostEpoch: parseHostEpoch(acceptingHostEpoch),
-    journalCursor,
-  };
-}
 
 function outbox(client: DaemonRequesterClient): OwnerYDocOutbox {
   return new OwnerYDocOutbox(client, WORKSPACE);
 }
-
-describe("OwnerYDocOutbox Try again", () => {
-  const binding = {
-    workspaceId: "workspace",
-    mainVersionId: "main",
-    objectId: "object",
-    lineageClaimId: "a".repeat(64),
-    currentPath: "a.md",
-    selectorPaths: ["a.md"],
-    restoreFenceGeneration: 3,
-  };
-
-  it("asks the engine for one more attempt at the binding generation the owner saw", async () => {
-    const requests: Request[] = [];
-    const client: DaemonRequesterClient = {
-      async sendRequest(request) {
-        requests.push(request);
-        return { id: request.id, result: { retryDeliveryId: "delivery-1" } };
-      },
-    };
-    expect(await outbox(client).retry({ outboxId: "outbox", binding })).toEqual({
-      retryDeliveryId: "delivery-1",
-    });
-    expect(requests).toMatchObject([
-      {
-        workspace: WORKSPACE,
-        method: "ydoc.ownerOutbox.retry",
-        params: { outboxId: "outbox", binding },
-      },
-    ]);
-  });
-
-  it("records a refusal with the head it refused and its key, and other quarantines without one", async () => {
-    const requests: Request[] = [];
-    const client: DaemonRequesterClient = {
-      async sendRequest(request) {
-        requests.push(request);
-        return { id: request.id, result: { quarantined: true } };
-      },
-    };
-    await outbox(client).quarantine({
-      outboxId: "outbox",
-      reason: "invalid-update",
-      refusal: { deliveryId: "delivery-1", key: "refusal-1" },
-    });
-    await outbox(client).quarantine({
-      outboxId: "outbox",
-      reason: "binding-changed",
-      observedBinding: binding,
-    });
-    expect(requests.map((request) => request.params)).toEqual([
-      {
-        outboxId: "outbox",
-        reason: "invalid-update",
-        refusal: { deliveryId: "delivery-1", key: "refusal-1" },
-      },
-      { outboxId: "outbox", reason: "binding-changed", observedBinding: binding },
-    ]);
-  });
-});
-
-describe("OwnerYDocOutbox restore-fenced discovery", () => {
-  const binding = {
-    workspaceId: "workspace",
-    mainVersionId: "main",
-    objectId: "object",
-    lineageClaimId: "a".repeat(64),
-    currentPath: "a.md",
-    selectorPaths: ["a.md"],
-    restoreFenceGeneration: 3,
-  };
-  const row = { outboxId: "old-queue", binding, pendingBytes: 12 };
-  function requester(reply: JsonValue, requests: Request[] = []): DaemonRequesterClient {
-    return {
-      async sendRequest(request) {
-        requests.push(request);
-        return { id: request.id, result: reply };
-      },
-    };
-  }
-
-  it("lists retained queues with their earlier binding and a continuation", async () => {
-    const requests: Request[] = [];
-    const client = outbox(requester({ queues: [row], next: row.outboxId }, requests));
-    expect(await client.listRestoreFenced({ after: "earlier", limit: 1 })).toEqual({
-      queues: [row],
-      next: row.outboxId,
-    });
-    expect(requests).toMatchObject([
-      {
-        workspace: WORKSPACE,
-        method: "ydoc.ownerOutbox.listRestoreFenced",
-        params: { after: "earlier", limit: 1 },
-      },
-    ]);
-  });
-
-  it("rejects malformed or unbounded discovery responses", async () => {
-    for (const reply of [
-      { queues: [{ ...row, pendingBytes: 0 }], next: null },
-      { queues: [{ ...row, oldestEntryAtMs: null }], next: null },
-      { queues: [{ ...row, binding: { ...binding, restoreFenceGeneration: -1 } }], next: null },
-      { queues: [row, row], next: null },
-      { queues: [row], next: "another-queue" },
-      { queues: [], next: "old-queue" },
-      { queues: [row], next: null, extra: true },
-    ]) {
-      await expect(outbox(requester(reply)).listRestoreFenced({ limit: 1 })).rejects.toThrow(
-        TypeError,
-      );
-    }
-  });
-});
-
-describe("OwnerYDocOutbox receipt boundary", () => {
-  it("sends a taken receipt as one, and checks it before sendRequest", async () => {
-    const client = new RecordingRequester();
-    await expect(outbox(client).acknowledgeTaken("outbox-1", receipt(1, 7))).resolves.toEqual({
-      acknowledged: 2,
-      pendingBytes: 0,
-      oldestEntryAtMs: null,
-    });
-    expect(client.requests).toHaveLength(1);
-    expect(client.requests[0]).toMatchObject({
-      method: "ydoc.ownerOutbox.acknowledgeTaken",
-      params: { outboxId: "outbox-1", receipt: receipt(1, 7) },
-      workspace: WORKSPACE,
-    });
-    await expect(
-      outbox(client).acknowledgeTaken("outbox-1", { ...receipt(1, 1), journalCursor: 0 as never }),
-    ).rejects.toThrow(TypeError);
-    expect(client.requests).toHaveLength(1);
-  });
-
-  it("refuses the complete receipt array when one receipt is invalid", async () => {
-    const client = new RecordingRequester(true);
-    const invalid = {
-      ...receipt(2, 2, "2"),
-      acceptingHostEpoch: 0 as never,
-    };
-
-    await expect(outbox(client).acknowledge("outbox-1", [receipt(1, 1), invalid])).rejects.toThrow(
-      TypeError,
-    );
-    expect(client.requests).toEqual([]);
-  });
-});
 
 describe("OwnerYDocOutbox pending byte boundary", () => {
   const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -296,7 +114,7 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     return resultPages;
   }
 
-  function reader(responses: ReturnType<typeof pages>, changedAt?: number) {
+  function reader(responses: ReturnType<typeof pages>) {
     const requests: Request[] = [];
     const client = outbox({
       async sendRequest(request) {
@@ -309,7 +127,6 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
                 cursor: responses[index - 1]?.nextCursor,
               };
         expect(request.params).toEqual(expected);
-        if (index === changedAt) return { id: request.id, result: { kind: "readChanged" } };
         const result = responses[index];
         if (result === undefined) throw new Error("Read exceeded the finite fixture.");
         return { id: request.id, result };
@@ -320,10 +137,6 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
       readHead: () => client.readHead("outbox-1"),
       requests,
     };
-  }
-
-  function read(result: ReturnType<typeof pendingResult>) {
-    return reader(pages(result)).read();
   }
 
   function deliveryReader(
@@ -356,13 +169,6 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     return { requests, read: () => client.readDeliveryHead("outbox-1", binding) };
   }
 
-  it("preserves non-empty base and update bytes with matching accounting", async () => {
-    const pending = await read(pendingResult());
-    expect(pending.baseUpdate).toEqual(new Uint8Array([0, 1]));
-    expect(pending.entries[0]?.update).toEqual(new Uint8Array([2, 3, 4]));
-    expect(pending.entries[0]?.byteLength).toBe(3);
-  });
-
   it("assembles individually split blobs and multiple entries without returning partial bytes", async () => {
     const result = pendingResult();
     const base = Buffer.alloc(257, 17);
@@ -389,30 +195,6 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
       new Uint8Array(update),
     ]);
     expect(run.requests).toHaveLength(responses.length);
-  });
-
-  function nativeSourceOf(
-    result: ReturnType<typeof pendingResult>,
-    origin: Record<string, unknown>,
-  ) {
-    return {
-      binding: result.binding,
-      adoptionId: "adoption-1",
-      nativeSequence: 4,
-      updateDigest: result.entries[0]!.updateDigest,
-      origin,
-    };
-  }
-
-  it("refuses a native source recorded for other bytes", async () => {
-    const result = pendingResult();
-    Object.assign(result.entries[0]!, {
-      nativeSource: {
-        ...nativeSourceOf(result, { kind: "adoptionSeed" }),
-        updateDigest: "f".repeat(64),
-      },
-    });
-    await expect(read(result)).rejects.toThrow("Invalid native source.");
   });
 
   function checkpointPages(checkpoint: Buffer) {

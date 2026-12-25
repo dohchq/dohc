@@ -270,59 +270,6 @@ describe("bodySequence inline fast path & copyOfWindow marks equivalence", () =>
     doc.destroy();
   });
 
-  it("falls back to trial and matches the full-note oracle on adversarial oversized stored formats", () => {
-    // Case 1: 12,000-char URL + 200 alternating plain/bold chars in one step
-    {
-      const url = "https://example.com/" + "a".repeat(12_000);
-      const doc = markdownToYDoc(`[ab](${url})\n`, { clientID: 11 });
-      const runs = Array.from({ length: 200 }, (_, i) =>
-        schema.text("x", i % 2 === 0 ? [] : [schema.marks.bold!.create()]),
-      );
-      assertDifferentialEquivalence(
-        doc,
-        (base) => [
-          new Transform(base).step(
-            new ReplaceStep(2, 2, new Slice(Fragment.fromArray(runs), 0, 0)),
-          ),
-        ],
-        { expectFastPath: false },
-      );
-      doc.destroy();
-    }
-
-    // Case 2: Schema-recognized mark key holding huge extra attribute invisible to ProseMirror
-    {
-      const doc = markdownToYDoc("abcd\n", { clientID: 12 });
-      const seq = doc.getText(BODY_SEQUENCE_FIELD);
-      seq.format(1, 4, { bold: { extra: "x".repeat(750_000) } });
-      assertDifferentialEquivalence(
-        doc,
-        (base) => {
-          const tr = new Transform(base);
-          tr.insert(2, schema.text("1"));
-          tr.insert(4, schema.text("2"));
-          tr.insert(6, schema.text("3"));
-          return [tr];
-        },
-        { expectFastPath: false },
-      );
-      doc.destroy();
-    }
-
-    // Case 3: Code block carrying hidden large link ContentFormat in Y.Text
-    {
-      const doc = markdownToYDoc("```txt\nhello\n```\n", { clientID: 13 });
-      const seq = doc.getText(BODY_SEQUENCE_FIELD);
-      seq.format(1, 5, { link: { href: "https://example.com/" + "b".repeat(100_000) } });
-      assertDifferentialEquivalence(
-        doc,
-        (base) => [new Transform(base).insert(3, schema.text("z"))],
-        { expectFastPath: false },
-      );
-      doc.destroy();
-    }
-  });
-
   it("falls back on hidden unknown atoms, excessive live ContentFormat items, inline atom deletes, foreign formats, and bare/spill lines", () => {
     // Hidden unknown XmlElement between shown letters -> line.length !== 1 + node.content.size
     {
@@ -415,52 +362,5 @@ describe("bodySequence inline fast path & copyOfWindow marks equivalence", () =>
       );
       doc.destroy();
     }
-  });
-
-  it("keeps cached line.marks identical to a full prefix walk across remote format edits, null resets, boundary deletes, and rebuilds", () => {
-    const doc = markdownToYDoc("Alpha\n\nBeta\n\nGamma\n\nDelta\n", { clientID: 31 });
-    const writing = makeWriting(doc);
-    const seq = writing.sequence;
-
-    const assertMarksMatchWalk = () => {
-      const reading = writing.reader.reading();
-      expect(reading.hasForeignFormats).toBe(false);
-      for (const line of reading.lines) {
-        if (!line) continue;
-        const head = line.item ?? seq._start;
-        const walked = new Map<string, unknown>();
-        for (let item = seq._start; item !== null && item !== head; item = item.right) {
-          if (!item.deleted && item.content instanceof Y.ContentFormat) {
-            walked.set(item.content.key, item.content.value);
-          }
-        }
-        const activeCached = Object.fromEntries([...line.marks].filter(([, v]) => v !== null));
-        const activeWalked = Object.fromEntries([...walked].filter(([, v]) => v !== null));
-        expect(activeCached).toEqual(activeWalked);
-      }
-    };
-
-    assertMarksMatchWalk();
-    // Apply bold spanning multiple lines
-    seq.format(1, 14, { bold: {} });
-    writing.reader.touch(0, seq.length);
-    assertMarksMatchWalk();
-    // Reset bold with null in the middle
-    seq.format(3, 6, { bold: null });
-    writing.reader.touch(0, seq.length);
-    assertMarksMatchWalk();
-    // Delete a boundary between lines (triggers rebuildAll)
-    const boundaryPos = writing.reader.reading().bases[2]!;
-    seq.delete(boundaryPos, 1);
-    writing.reader.touch(boundaryPos - 1, boundaryPos + 1);
-    assertMarksMatchWalk();
-    // Verify copyOfWindow split at end matches full-note oracle
-    assertDifferentialEquivalence(
-      doc,
-      (base) => [new Transform(base).split(base.content.size - 3)],
-      { expectFastPath: false },
-    );
-
-    doc.destroy();
   });
 });

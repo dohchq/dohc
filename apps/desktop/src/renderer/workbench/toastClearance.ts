@@ -10,6 +10,9 @@ export const ToastClearanceEnabled = createContext(true);
 // Only pinned boxes count: one inside scrolling content moves without resizing.
 const boxes = new Set<HTMLElement>();
 const listeners = new Set<() => void>();
+// What a box that reaches near the window's top leaves the toasts at least, with their margins.
+const TOAST_ROOM = 140;
+let toastsHeight = 0;
 let lastRoom = 0;
 
 function measure() {
@@ -18,12 +21,20 @@ function measure() {
     const rect = box.getBoundingClientRect();
     if (rect.height > 0) room = Math.max(room, Math.ceil(window.innerHeight - rect.top));
   }
+  room = Math.max(0, Math.min(room, window.innerHeight - Math.max(TOAST_ROOM, toastsHeight + 24)));
   const root = document.documentElement;
   if (room > 0) root.style.setProperty("--dohc-composer-room", `${room}px`);
   else root.style.removeProperty("--dohc-composer-room");
   if (room === lastRoom) return;
   lastRoom = room;
   for (const listener of listeners) listener();
+}
+
+// How tall the toasts are together, so all of them stay on screen above a tall box.
+export function fitToasts(height: number) {
+  if (height === toastsHeight) return;
+  toastsHeight = height;
+  measure();
 }
 
 // The toast stack moves without resizing when the room changes.

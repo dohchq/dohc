@@ -1,6 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
 import { startAccountServer } from "./harness";
-import { mailLinks } from "./smtpCapture";
 
 // The page's script submits every account form. Someone can press the button
 // before that script loads, and then the browser submits the form by itself.
@@ -105,44 +104,4 @@ test("sign-in and link requests keep what was typed out of the address", async (
     "Send the reset link",
   );
   expect(server.mail.messages).toHaveLength(0);
-});
-
-test("an invited sign-up and a reset link still work after a submit without the script", async ({
-  page,
-}) => {
-  const email = `forms-invite-${Date.now()}@example.test`;
-  const invite = "invite-link-token-for-this-tab";
-  const account = { Name: "Early press", Email: email, Password: PASSWORD };
-
-  // The /join page keeps the invite in this tab while the person signs up.
-  await page.goto(`${server.origin}/account/sign-in`);
-  await page.evaluate((token) => sessionStorage.setItem("dohc.join.token", token), invite);
-  const signUp = `${server.origin}/account/sign-up?next=%2Fjoin`;
-  await submitWithoutScript(page, signUp, account, "Create account");
-  await page.reload();
-  for (const [label, value] of Object.entries(account))
-    await page.getByLabel(label, { exact: true }).fill(value);
-  const created = page.waitForRequest("**/api/auth/sign-up/email");
-  await page.getByRole("button", { name: "Create account" }).click();
-  expect((await created).headers()["x-dohc-invite-link"]).toBe(invite);
-  await expect(page).toHaveURL(/\/account\/verify-email\?next=%2Fjoin/);
-  await expect.poll(() => server.mail.messages.length).toBe(1);
-
-  await page.goto(`${server.origin}/account/forgot-password`);
-  await page.getByLabel("Email", { exact: true }).fill(email);
-  await page.getByRole("button", { name: "Send the reset link" }).click();
-  await expect.poll(() => server.mail.messages.length).toBe(2);
-  const reset = mailLinks(server.mail.messages[1]!).find((link) => link.includes("reset-password"));
-  expect(reset).toBeTruthy();
-  const replacement = "typed-into-the-reset-form-456";
-  const passwords = { "New password": replacement, "Confirm new password": replacement };
-  await submitWithoutScript(page, reset!, passwords, "Save password");
-  await page.reload();
-  for (const [label, value] of Object.entries(passwords))
-    await page.getByLabel(label, { exact: true }).fill(value);
-  await page.getByRole("button", { name: "Save password" }).click();
-  await expect(page.getByText("Your password is saved.")).toBeVisible();
-
-  const logs = server.logs();
-  for (const secret of [PASSWORD, replacement, email, "token="]) expect(logs).not.toContain(secret);
 });

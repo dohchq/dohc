@@ -107,34 +107,22 @@ it("removes a real busy-COMMIT append, keeps committed lines, and gives the next
   }
 });
 
-it.each(["partial append", "edit"])(
-  "restores the committed prefix after an %s failure",
-  async (failure) => {
-    const { input, prefix, rows } = await fixture();
-    const originalError = new Error(`${failure} failed`);
-    const open = fs.open;
-    vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
-      const handle = await open(...args);
-      if (failure === "sync") vi.spyOn(handle, "sync").mockRejectedValueOnce(originalError);
-      if (failure === "append" || failure === "partial append") {
-        const append = handle.appendFile.bind(handle);
-        vi.spyOn(handle, "appendFile").mockImplementationOnce(async (line) => {
-          // Cut inside the multibyte payload to exercise byte-based tail matching.
-          if (failure === "partial append") {
-            const bytes = Buffer.from(String(line));
-            await append(bytes.subarray(0, bytes.indexOf(Buffer.from("é")) + 1));
-          }
-          throw originalError;
-        });
-      }
-      return handle;
+it("restores the committed prefix after a partial append failure", async () => {
+  const { input, prefix, rows } = await fixture();
+  const originalError = new Error("partial append failed");
+  const open = fs.open;
+  vi.mocked(fs.open).mockImplementationOnce(async (...args: Parameters<typeof fs.open>) => {
+    const handle = await open(...args);
+    const append = handle.appendFile.bind(handle);
+    vi.spyOn(handle, "appendFile").mockImplementationOnce(async (line) => {
+      // Cut inside the multibyte payload to exercise byte-based tail matching.
+      const bytes = Buffer.from(String(line));
+      await append(bytes.subarray(0, bytes.indexOf(Buffer.from("é")) + 1));
+      throw originalError;
     });
-    const editInput =
-      failure === "edit" ? { ...input, edit: { ...input.edit, table: "missing" } } : input;
-    const result = expect(editDatabaseAtPath(editInput)).rejects;
-    if (failure === "edit") await result.toThrow(/no such table: missing/);
-    else await result.toBe(originalError);
-    expect(rows()).toEqual(committedRows);
-    expect(await fs.readFile(input.logPath, "utf8")).toBe(prefix);
-  },
-);
+    return handle;
+  });
+  await expect(editDatabaseAtPath(input)).rejects.toBe(originalError);
+  expect(rows()).toEqual(committedRows);
+  expect(await fs.readFile(input.logPath, "utf8")).toBe(prefix);
+});

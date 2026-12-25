@@ -90,6 +90,7 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
         ".git/config.md",
         "shared-with-me/a.md",
         "%2e%2e/evil.md",
+        "secrets/.env.local",
     ];
 
     for (index, path) in rejected.iter().enumerate() {

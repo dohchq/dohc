@@ -22,6 +22,7 @@ import { existingAncestor } from "./workspaceFiles";
 import { absentAsNull, diskSpelling, lookAlikeSpelling } from "./diskSpelling";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
+  SharedFileArrivingError,
   ShareUnavailableError,
   RelayUnauthorizedError,
   type PullShareViewResult,
@@ -107,7 +108,7 @@ export type StandaloneShareViewRefreshOutcome =
       ok: false;
       changedPaths: number;
       errorMessage: string;
-      errorKind?: "unauthorized" | "collision-record";
+      errorKind?: "unauthorized" | "collision-record" | "file-arriving";
       // For a collision-record refusal: what kept dohc from reading or
       // setting aside the record.
       errorCause?: string;
@@ -194,6 +195,7 @@ export function standaloneShareViewFailureOutcome(
     changedPaths,
     errorMessage: errorMessage(error),
     ...(error instanceof RelayUnauthorizedError ? { errorKind: "unauthorized" as const } : {}),
+    ...(error instanceof SharedFileArrivingError ? { errorKind: "file-arriving" as const } : {}),
   };
 }
 

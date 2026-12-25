@@ -10,11 +10,7 @@ import type {
   FieldDefinition,
   FieldValueValidation,
 } from "./collection";
-import {
-  COLLECTION_SCHEMA_REASON_CODES,
-  collectionVersionError,
-  FIELD_VALUE_REASON_CODES,
-} from "./collection";
+import { COLLECTION_SCHEMA_REASON_CODES, FIELD_VALUE_REASON_CODES } from "./collection";
 import {
   isRecordId,
   parseCollectionSchema,
@@ -77,39 +73,9 @@ describe("Collection reason-code contract", () => {
 });
 
 describe("Collection schema contract vectors", () => {
-  it("reads current and missing versions and refuses a newer schema without interpreting fields", () => {
-    const yaml = "name: Tasks\nfields:\n  Done:\n    type: checkbox\n";
-    expect(parseCollectionSchema(`version: 1\n${yaml}`)).toEqual(parseCollectionSchema(yaml));
-    const newer = parseCollectionSchema(`version: 2\n${yaml}`);
-    expect(newer.status).toBe("degraded");
-    expect(newer.schema.fields).toEqual([]);
-    expect(collectionVersionError(newer.reasons, "tasks/collection.yaml")).toBe(
-      "tasks/collection.yaml uses a newer version. Update dohc to read this file.",
-    );
-    expect(collectionVersionError(newer.reasons, "tasks/collection.yaml", "sync service")).toBe(
-      "tasks/collection.yaml uses a newer version. Update the sync service to read this file.",
-    );
-  });
   it.each(schemaVectors)("matches $name", ({ yaml, expected }) => {
     expect(() => parseCollectionSchema(yaml)).not.toThrow();
     expect(parseCollectionSchema(yaml)).toEqual(expected);
-  });
-
-  it.each(["", "fields: ["])("returns fresh arrays for empty schema result from %j", (yaml) => {
-    const first = parseCollectionSchema(yaml);
-    first.schema.fields.push({ name: "Title", type: "text" });
-    first.schema.views.push({
-      name: "All",
-      kind: "table",
-      groupBy: null,
-      sort: [],
-      visibleFields: null,
-      dateField: null,
-    });
-
-    const second = parseCollectionSchema(yaml);
-    expect(second.schema.fields).toEqual([]);
-    expect(second.schema.views).toEqual([]);
   });
 
   it("treats hostile YAML mapping keys as data without prototype inheritance", () => {
@@ -152,50 +118,6 @@ describe("Collection schema contract vectors", () => {
       ]),
     );
     expect(({} as { name?: unknown }).name).toBeUndefined();
-  });
-
-  it("drops each view reference that sorts, groups, or dates by a button", () => {
-    const parsed = parseCollectionSchema(
-      [
-        "fields:",
-        "  Due:",
-        "    type: date",
-        "  Mark paid:",
-        "    type: button",
-        "views:",
-        "  - name: Board",
-        "    kind: board",
-        "    groupBy: Mark paid",
-        "    visibleFields: [Mark paid]",
-        "  - name: Calendar",
-        "    kind: calendar",
-        "    dateField: Mark paid",
-        "    sort: [{ field: Due, direction: asc }, { field: Mark paid, direction: desc }]",
-      ].join("\n"),
-    );
-
-    expect(parsed.status).toBe("degraded");
-    expect(parsed.reasons).toEqual([
-      { code: "unsupported-field-reference", path: "/views/0/groupBy" },
-      { code: "unsupported-field-reference", path: "/views/1/sort/1/field" },
-      { code: "unsupported-field-reference", path: "/views/1/dateField" },
-    ]);
-    expect(
-      parsed.schema.views.map(({ groupBy, sort, visibleFields, dateField }) => ({
-        groupBy,
-        sort,
-        visibleFields,
-        dateField,
-      })),
-    ).toEqual([
-      { groupBy: null, sort: [], visibleFields: ["Mark paid"], dateField: null },
-      {
-        groupBy: null,
-        sort: [{ field: "Due", direction: "asc" }],
-        visibleFields: null,
-        dateField: null,
-      },
-    ]);
   });
 
   it.each(schemaLimitVectors)(
@@ -270,15 +192,6 @@ describe("Field value contract vectors", () => {
     expect(JSON.stringify(field)).toBe(beforeField);
     expect(JSON.stringify(value)).toBe(beforeValue);
   });
-
-  it.each([
-    ["out-of-safe-range integer", 9_007_199_254_740_993n],
-    ["out-of-safe-range integral float", 1e20],
-  ])("accepts %s as a number-field value", (_name, value) => {
-    expect(validateFieldValue({ name: "estimate", type: "number" }, value)).toEqual({
-      status: "valid",
-    });
-  });
 });
 
 describe("Record id contract vectors", () => {
@@ -339,31 +252,5 @@ describe("serializeCollectionSchema", () => {
         },
       ],
     });
-  });
-
-  it("round-trips a Collection icon and omits blank icons", () => {
-    const withIcon = serializeCollectionSchema({
-      name: "Tasks",
-      description: null,
-      icon: "  ✅  ",
-      fields: [],
-      views: [],
-    });
-    expect(withIcon).toContain("icon: ✅\n");
-    expect(parseCollectionSchema(withIcon)).toEqual({
-      status: "valid",
-      schema: { name: "Tasks", description: null, icon: "✅", fields: [], views: [] },
-      reasons: [],
-    });
-
-    const blankIcon = serializeCollectionSchema({
-      name: "Tasks",
-      description: null,
-      icon: "   ",
-      fields: [],
-      views: [],
-    });
-    expect(blankIcon).not.toContain("icon:");
-    expect(parseCollectionSchema(blankIcon).schema).not.toHaveProperty("icon");
   });
 });

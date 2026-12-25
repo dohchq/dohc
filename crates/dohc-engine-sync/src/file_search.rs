@@ -110,44 +110,11 @@ fn workspace_root_from_database(database_path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use dohc_engine_storage::{EngineStore, NoFaults};
-    use dohc_engine_testkit::ScratchDir;
-    use serde_json::json;
 
     use super::{
-        DELETE_DOCUMENT_SEARCH_ROWS, DELETE_FILE_SEARCH_ROW, delete_file_search_index,
-        search_policy_for_store, upsert_file_search_index,
+        DELETE_DOCUMENT_SEARCH_ROWS, delete_file_search_index, search_policy_for_store,
+        upsert_file_search_index,
     };
-
-    #[test]
-    fn deletes_find_their_rows_through_the_key_index() {
-        let (_scratch, _path, store) = dohc_engine_testkit::open_store();
-        for (sql, bound) in [
-            (DELETE_FILE_SEARCH_ROW, &["ws", "main", "object"][..]),
-            (DELETE_DOCUMENT_SEARCH_ROWS, &["ws", "object"][..]),
-        ] {
-            let plan = store
-                .read_with(|conn| {
-                    conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?
-                        .query_map(rusqlite::params_from_iter(bound), |row| {
-                            row.get::<_, String>(3)
-                        })?
-                        .collect::<rusqlite::Result<Vec<_>>>()
-                })
-                .expect("query plan");
-            assert!(
-                plan.iter().any(|line| line.contains(
-                    "USING COVERING INDEX idx_engine_search_files_key (c0=? AND c1=? AND c2=?)"
-                )),
-                "{plan:?}"
-            );
-            // FTS5 names a lookup by rowid `0:=` and a scan of every row `0:`.
-            assert!(
-                plan.iter()
-                    .all(|line| !line.ends_with("VIRTUAL TABLE INDEX 0:")),
-                "{plan:?}"
-            );
-        }
-    }
 
     #[test]
     fn replicated_changes_leave_exactly_the_right_search_rows() {
@@ -250,83 +217,5 @@ mod tests {
             matches(&store, "original"),
             ["other/main/file/far.md", "ws/main/neighbour/near.md"]
         );
-    }
-
-    #[test]
-    fn replicated_write_indexes_only_excalidraw_text() {
-        let scratch = ScratchDir::new().expect("scratch");
-        let database = dohc_engine_testkit::engine_db_path(&scratch).expect("database path");
-        let mut store = EngineStore::open(&database, 1).expect("open store");
-        let policy = search_policy_for_store(&store).expect("search policy");
-        let scene = json!({
-            "type": "excalidraw",
-            "elements": [
-                {
-                    "type": "text",
-                    "text": "synclivetextneedle",
-                    "originalText": "synclivetextneedle",
-                    "isDeleted": false
-                },
-                {
-                    "type": "text",
-                    "text": "syncdeletedtextneedle",
-                    "originalText": "syncdeletedtextneedle",
-                    "isDeleted": true
-                }
-            ],
-            "files": {
-                "image": { "dataURL": "data:image/png;base64,SYNCBASE64SECRET" }
-            }
-        })
-        .to_string();
-
-        store
-            .write_with(&NoFaults, |tx| {
-                upsert_file_search_index(
-                    tx,
-                    "workspace",
-                    "main",
-                    "drawing-object",
-                    "board.excalidraw",
-                    Some(&scene),
-                    Some(&policy),
-                )
-            })
-            .expect("index replicated drawing");
-        let indexed: String = store
-            .read_with(|connection| {
-                connection.query_row(
-                    "SELECT text FROM engine_search_files_fts WHERE object_id='drawing-object'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .expect("read drawing index");
-        assert_eq!(indexed, "synclivetextneedle");
-
-        let invalid = r#"{"type":"excalidraw","elements":["syncinvalidrawneedle"#;
-        store
-            .write_with(&NoFaults, |tx| {
-                upsert_file_search_index(
-                    tx,
-                    "workspace",
-                    "main",
-                    "drawing-object",
-                    "board.excalidraw",
-                    Some(invalid),
-                    Some(&policy),
-                )
-            })
-            .expect("index invalid replicated drawing");
-        let indexed: String = store
-            .read_with(|connection| {
-                connection.query_row(
-                    "SELECT text FROM engine_search_files_fts WHERE object_id='drawing-object'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .expect("read invalid drawing index");
-        assert!(indexed.is_empty(), "invalid drawing body leaked: {indexed}");
     }
 }

@@ -33,6 +33,8 @@ export interface RunningApp extends AppScope, AppLaunch {
   readonly name: string;
   readonly appRoot: string | null;
   readonly startedAtMs: number;
+  /** The person approved it just now, and this is the launch that followed. */
+  readonly approved: boolean;
 }
 
 export interface AppRunner {
@@ -49,7 +51,11 @@ export interface AppRunner {
   stopped(): AppScope | null;
 }
 
-type LaunchScope = AppScope & { readonly name: string; readonly appRoot: string | null };
+type LaunchScope = AppScope & {
+  readonly name: string;
+  readonly appRoot: string | null;
+  readonly approved: boolean;
+};
 
 export function createAppRunner(): AppRunner {
   const listeners = new Set<() => void>();
@@ -206,7 +212,11 @@ export interface WorkspaceApps {
   /**
    * Opens the app in the runner. Resolves whether it showed. Once `leaving` aborts, the launch ends and never shows.
    */
-  open(app: PhoneApp & { readonly name: string }, leaving: AbortSignal): Promise<boolean>;
+  open(
+    app: PhoneApp & { readonly name: string },
+    leaving: AbortSignal,
+    approved?: boolean,
+  ): Promise<boolean>;
   stop(): void;
 }
 
@@ -446,7 +456,7 @@ export function createWorkspaceApps(options: {
         if (isLive()) await refresh();
       }
     },
-    async open(app, leaving) {
+    async open(app, leaving, approved = false) {
       if (leaving.aborted || !isLive()) return false;
       const both = new AbortController();
       const abort = () => both.abort();
@@ -457,6 +467,7 @@ export function createWorkspaceApps(options: {
         publicationId: app.publicationId,
         name: app.name,
         appRoot: app.audience === "owner" ? app.appRoot : null,
+        approved,
       };
       try {
         const shown = await runner.start(scope, (ended) => {

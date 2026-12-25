@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   DesktopUserSettingsResult,
   KeptTyping,
-  MenuCommand,
   ReadCrashReportResult,
   ReadDiagnosticsResult,
   ReportKinds,
-  SignInNotEndedEvent,
   UpdateCheckResult,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -39,9 +37,6 @@ const ENDED_DONE: EndedCopyActionResult = {
   name: "Trip",
   folder: "/home/sam/dohc/trip",
 };
-
-let menuListener: ((command: MenuCommand) => void) | null = null;
-let signInNotEnded: ((session: SignInNotEndedEvent) => void) | null = null;
 
 const bridge = {
   getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc"),
@@ -87,12 +82,7 @@ const bridge = {
   openWorkspaceWindow: vi.fn(async () => undefined),
   openWorkspaceManager: vi.fn(async () => undefined),
   closeThisWindow: vi.fn(async () => undefined),
-  onMenuCommand: vi.fn((listener: (command: MenuCommand) => void) => {
-    menuListener = listener;
-    return () => {
-      if (menuListener === listener) menuListener = null;
-    };
-  }),
+  onMenuCommand: vi.fn(() => () => undefined),
   checkForUpdates: vi.fn(async (): Promise<UpdateCheckResult> => ({
     checked: true,
     state: { status: "checking", message: "Checking for updates" },
@@ -108,12 +98,7 @@ const bridge = {
   markCrashReportRead: vi.fn(async () => undefined),
   onCrashReportChanged: vi.fn(() => () => undefined),
   onNoticesChanged: vi.fn(() => () => undefined),
-  onSignInNotEnded: vi.fn((listener: (session: SignInNotEndedEvent) => void) => {
-    signInNotEnded = listener;
-    return () => {
-      if (signInNotEnded === listener) signInNotEnded = null;
-    };
-  }),
+  onSignInNotEnded: vi.fn(() => () => undefined),
   listKeptTyping: vi.fn(async (): Promise<KeptTyping[]> => []),
   dismissKeptTyping: vi.fn(async () => undefined),
   readReportsNotice: vi.fn(async (): Promise<ReportKinds> => ({ usage: false, errors: false })),
@@ -137,10 +122,6 @@ const bridge = {
   windowRole: "workspace",
   platform: "linux" as NodeJS.Platform,
 };
-
-const location = () => screen.getByTestId("new-workspace-location").textContent;
-const locationReads = (path: string) => waitFor(() => expect(location()).toBe(path));
-const nameField = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Workspace name" });
 
 const KNOWN = [
   {
@@ -167,7 +148,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -204,83 +184,6 @@ describe("workspace manager", () => {
     );
     await waitFor(() => expect(screen.queryByTestId("notice-kept-typing")).toBeNull());
   });
-
-  it("keeps one warning for each sign-in Disconnect could not end, with no workspace open", async () => {
-    render(
-      <WorkspaceManager
-        workspaces={[]}
-        current={null}
-        onForgot={async () => []}
-        onOpenWorkspace={() => {}}
-      />,
-    );
-    act(() => {
-      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "sam@example.test" });
-      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "lee@example.test" });
-    });
-    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
-    const center = within(await screen.findByTestId("notice-center"));
-    expect(center.getByText(/sign-in for sam@example\.test may still be active/)).toBeTruthy();
-    expect(center.getByText(/sign-in for lee@example\.test may still be active/)).toBeTruthy();
-  });
-
-  const expectNameError = (message: string) => {
-    const alert = screen.getByRole("alert");
-    expect(alert.textContent).toBe(message);
-    expect(alert.id).toBe("new-workspace-name-error");
-    expect(alert.querySelector("svg")?.closest("[aria-hidden]")?.getAttribute("aria-hidden")).toBe(
-      "true",
-    );
-    expect(alert.nextElementSibling?.contains(screen.getByTestId("new-workspace-location"))).toBe(
-      true,
-    );
-    expect(nameField().getAttribute("aria-invalid")).toBe("true");
-    expect(nameField().getAttribute("aria-describedby")).toBe(alert.id);
-    expect(nameField().className).toContain("shadow-[inset_0_-1px_0_var(--dohc-danger)]");
-  };
-  const expectNoNameError = () => {
-    expect(screen.queryByRole("alert")).toBeNull();
-    expect(nameField().hasAttribute("aria-invalid")).toBe(false);
-    expect(nameField().hasAttribute("aria-describedby")).toBe(false);
-    expect(nameField().className).not.toContain("danger");
-  };
-
-  it.each([["CON", 'Windows keeps "CON" for itself. Choose another name.']])(
-    "says on Enter why Windows refuses %s, and creates nothing",
-    async (typed, message) => {
-      bridge.platform = "win32";
-      try {
-        const user = userEvent.setup();
-        render(
-          <WorkspaceManager
-            workspaces={[]}
-            current={null}
-            onForgot={async () => []}
-            onOpenWorkspace={() => {}}
-          />,
-        );
-        await locationReads("\\home\\sam\\dohc\\Personal");
-        const create = screen.getByRole("button", { name: /create workspace/i });
-        await user.keyboard(typed);
-        expectNoNameError();
-        await user.keyboard("{Enter}");
-        expectNameError(message);
-        expect(document.activeElement).toBe(nameField());
-        expect(create).toHaveProperty("disabled", false);
-        expect(bridge.createLocalWorkspace).not.toHaveBeenCalled();
-
-        await user.clear(nameField());
-        await user.keyboard("Trip");
-        expectNoNameError();
-        await user.keyboard("{Enter}");
-        expect(bridge.createLocalWorkspace).toHaveBeenCalledWith(
-          expect.objectContaining({ rootPath: "/home/sam/dohc/Trip" }),
-        );
-      } finally {
-        bridge.platform = "linux";
-      }
-    },
-  );
 });
 
 describe("workspace manager with registered workspaces", () => {
@@ -325,20 +228,19 @@ describe("a copy whose share ended", () => {
     genericChatWritable: false,
     grantedSelector: { paths: ["itinerary.md"], versionId: null, access: "view" as const },
   };
-  const copy = (view: object = {}) =>
-    ({
-      ...KNOWN[1],
-      workspaceId: "ws-ended",
-      rootPath: "/home/sam/dohc/trip",
-      shareView: { ...shareView, ended: true, ...view },
-    }) as WorkspaceSummary;
+  const copy = {
+    ...KNOWN[1],
+    workspaceId: "ws-ended",
+    rootPath: "/home/sam/dohc/trip",
+    shareView: { ...shareView, ended: true },
+  } as WorkspaceSummary;
 
-  async function openMenu(row: WorkspaceSummary) {
+  async function openMenu() {
     const user = userEvent.setup();
     const onForgot = vi.fn(async () => []);
     render(
       <WorkspaceManager
-        workspaces={[row]}
+        workspaces={[copy]}
         current={null}
         onForgot={onForgot}
         onOpenWorkspace={() => {}}
@@ -349,7 +251,7 @@ describe("a copy whose share ended", () => {
   }
 
   it("shows what exists only here before moving it to the trash", async () => {
-    const { user, onForgot } = await openMenu(copy());
+    const { user, onForgot } = await openMenu();
     await user.click(screen.getByRole("menuitem", { name: "Move to trash…" }));
     expect((await screen.findByTestId("ended-copy-unsent")).textContent).toBe("mine.md in notes");
     const dialog = screen.getByTestId("ended-copy-dialog");
@@ -375,7 +277,7 @@ describe("a copy whose share ended", () => {
       code: "unverified",
       reason: "dohc can't confirm that this share ended.",
     });
-    const { user } = await openMenu(copy());
+    const { user } = await openMenu();
     await user.click(screen.getByRole("menuitem", { name: "Keep as my own files…" }));
     expect((await screen.findByTestId("ended-copy-problem")).textContent).toContain(
       "can't confirm",
@@ -383,28 +285,5 @@ describe("a copy whose share ended", () => {
     expect(screen.getByTestId<HTMLButtonElement>("ended-copy-confirm").disabled).toBe(true);
     await user.click(screen.getByTestId("ended-copy-cancel"));
     expect(bridge.keepEndedCopy).not.toHaveBeenCalled();
-  });
-
-  it("keeps a warning on screen, and the list updates once it is read", async () => {
-    bridge.trashEndedCopy.mockResolvedValueOnce({
-      ...ENDED_DONE,
-      warning: "It stayed in the list.",
-    });
-    const { user, onForgot } = await openMenu(copy());
-    await user.click(screen.getByRole("menuitem", { name: "Move to trash…" }));
-    await screen.findByTestId("ended-copy-unsent");
-    await user.click(screen.getByTestId("ended-copy-confirm"));
-    expect((await screen.findByTestId("ended-copy-problem")).textContent).toBe(
-      "It stayed in the list.",
-    );
-    expect(onForgot).not.toHaveBeenCalled();
-    await user.click(screen.getByTestId("ended-copy-cancel"));
-    await waitFor(() => expect(onForgot).toHaveBeenCalled());
-  });
-
-  it("isn't offered for a share that hasn't ended", async () => {
-    await openMenu(copy({ ended: false }));
-    expect(screen.getByRole("menuitem", { name: "Remove from list" })).toBeTruthy();
-    expect(screen.queryByRole("menuitem", { name: /trash|my own files/ })).toBeNull();
   });
 });

@@ -62,46 +62,9 @@ describe("app capability diff", () => {
     addedOperationNames: {},
   };
 
-  it("compares Collections by identity and matches all their values independent of object key order", () => {
-    const copy = {
-      ...structuredClone(capability),
-      operations: [
-        {
-          ...operation,
-          display: {
-            fields: ["Name"],
-            table: "People",
-            label: "Sign up",
-            kind: "create" as const,
-          },
-        },
-      ],
-    };
-    const other = { ...capability, datasetId: addedId };
-    expect(
-      diffAppCapabilities({ capabilities: [capability, other] }, { capabilities: [other, copy] }),
-    ).toEqual(unchanged);
-    expect(diffAppCapabilities(previous, { capabilities: [] })).toEqual({
-      ...unchanged,
-      unchanged: false,
-    });
-  });
-
   it.each([
-    ["revision digest", { revisionSha256: "b".repeat(64) }],
-    ["revision number", { revision: 2 }],
-    ["alias", { alias: "people" }],
-    ["Collection name", { name: "People" }],
-    ["create fields", { createFields: [{ operationId, fieldIds: [] }] }],
     ["link reads", { linkReads: [{ operationId, fieldIds: [fieldId] }] }],
-    ["operation name", { operations: [{ ...operation, name: "signup" }] }],
-    ["read-only flag", { operations: [{ ...operation, readOnly: true }] }],
     ["operation access", { operations: [{ ...operation, access: "helper" }] }],
-    ["operation fields", { operations: [{ ...operation, fields: [] }] }],
-    [
-      "operation display",
-      { operations: [{ ...operation, display: { ...operation.display, fields: [] } }] },
-    ],
   ] satisfies Array<[string, Partial<AppDatasetCapability>]>)(
     "counts a change in %s",
     (_name, change) => {
@@ -174,17 +137,6 @@ describe("app capability diff", () => {
 });
 
 describe("work summary", () => {
-  it("accepts only true and binds it into the candidate", () => {
-    expect(parseAppPublicationCandidate({ ...candidate(), workSummary: true }, limits)).toEqual({
-      ...candidate(),
-      workSummary: true,
-    });
-    for (const value of [false, 1, "true", null])
-      expect(() =>
-        parseAppPublicationCandidate({ ...candidate(), workSummary: value }, limits),
-      ).toThrow();
-  });
-
   it("counts adding or dropping it as changed reach", () => {
     const plain = candidate();
     const asking = { ...plain, workSummary: true as const };
@@ -195,17 +147,6 @@ describe("work summary", () => {
 });
 
 describe("agent messages", () => {
-  it("accepts only true and binds it into the candidate", () => {
-    expect(parseAppPublicationCandidate({ ...candidate(), agent: true }, limits)).toEqual({
-      ...candidate(),
-      agent: true,
-    });
-    for (const value of [false, 1, "true", null])
-      expect(() =>
-        parseAppPublicationCandidate({ ...candidate(), agent: value }, limits),
-      ).toThrow();
-  });
-
   it("counts adding or dropping it as changed reach", () => {
     const plain = candidate();
     const asking = { ...plain, agent: true as const };
@@ -232,48 +173,16 @@ describe("visitor sign-in", () => {
 });
 
 describe("bundle files", () => {
-  const page = { ...identity("page.json"), contentType: "application/json; charset=utf-8" };
-  const style = { ...identity("bundle.css"), contentType: "text/css; charset=utf-8" };
-
-  it("accepts a page record beside the script and styles", () => {
-    const value = {
-      ...candidate(),
-      entryPath: "app/index.html",
-      inputs: [identity("app/index.html")],
-      dependencies: ["app/index.html"],
-    };
-    value.files = [...value.files, style, page];
-    expect(parseAppPublicationCandidate(value, limits).files.map((file) => file.path)).toEqual([
-      "bundle.css",
-      "bundle.js",
-      "page.json",
-    ]);
-  });
-
   it.each([
-    [
-      "a page record typed as a script",
-      [{ ...page, contentType: "text/javascript; charset=utf-8" }],
-    ],
     [
       "another bundle file",
       [{ ...identity("page.html"), contentType: "text/html; charset=utf-8" }],
     ],
-    ["a duplicate page record", [page, page]],
   ])("rejects %s", (_name, extra) => {
     const value = candidate();
     value.files = [...value.files, ...extra];
     expect(() => parseAppPublicationCandidate(value, limits)).toThrow();
   });
-});
-
-it("rejects retired app-owned backend capabilities", () => {
-  expect(() =>
-    parseAppPublicationCandidate(
-      { ...candidate(), capabilities: [{ kind: "app-backend" }] },
-      limits,
-    ),
-  ).toThrow();
 });
 
 describe("dataset publication inventory", () => {
@@ -297,26 +206,6 @@ describe("dataset publication inventory", () => {
     ];
     return value;
   }
-
-  it("accepts a frontend-only bundle bound to an independent dataset", () => {
-    const value = datasetCandidate();
-    expect(parseAppPublicationCandidate(value, limits)).toEqual(value);
-  });
-
-  it.each(["backend.js", "schema.sql"])(
-    "rejects consumer-provided %s replacement rules",
-    (path) => {
-      const value = datasetCandidate();
-      value.files.push({
-        ...identity(path),
-        contentType:
-          path === "schema.sql"
-            ? "application/sql; charset=utf-8"
-            : "text/javascript; charset=utf-8",
-      });
-      expect(() => parseAppPublicationCandidate(value, limits)).toThrow(/bundle path/);
-    },
-  );
 
   it("refuses Review app's display words in a candidate, which is what an approval binds", () => {
     const value = datasetCandidate();

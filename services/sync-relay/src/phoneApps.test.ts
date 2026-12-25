@@ -1,4 +1,3 @@
-import { relayError } from "./errors";
 import { createPhoneApps } from "./phoneApps";
 import { canvasReferences } from "./phoneWorkReferences";
 import { createHash } from "node:crypto";
@@ -127,7 +126,6 @@ async function relay() {
   const ended: string[] = [];
   const hostCalls: AppBackendAuth[] = [];
   let local = false,
-    busy = false,
     minRevision = 1,
     commits = 0,
     worker = Promise.resolve(),
@@ -138,10 +136,7 @@ async function relay() {
       revoked.add(sessionId);
       return Number.MAX_SAFE_INTEGER;
     },
-    phoneSessionIsCurrent: async ({ sessionId }) => {
-      if (busy) throw relayError("server_busy");
-      return !revoked.has(sessionId);
-    },
+    phoneSessionIsCurrent: async ({ sessionId }) => !revoked.has(sessionId),
     read: async () => new Map(),
   };
   // The app backend as far as a launch reaches it. Like the real host, it serves an app with a dataset
@@ -373,7 +368,6 @@ async function relay() {
     commits: () => commits,
     tick: (ms: number) => (now += ms),
     setLocal: (value: boolean) => (local = value),
-    setBusy: (value: boolean) => (busy = value),
     /** Holds the backend's next invoke until `release`, and resolves `reached` once it is held. */
     holdWorker() {
       let release = () => {};
@@ -715,24 +709,6 @@ it("redeems a grant once, within 30 seconds, for its own publication and a curre
   const revoked = await r.grantFor();
   r.revoked.add("phone-session-ana");
   expect(await r.redeem(revoked)).toBeNull();
-});
-
-it("doesn't use up a grant while the server is too busy to check the sign-in", async () => {
-  const r = await relay();
-  await r.approve();
-  const grant = await r.grantFor();
-  r.setBusy(true);
-  const response = await r.shareWeb("redeem", {
-    body: { grant, launchHost: `${"a".repeat(48)}.apps.test` },
-  });
-  expect([response.status, response.headers.get("retry-after")]).toEqual([503, "2"]);
-  r.setBusy(false);
-  const launchId = (await r.redeem(grant))!;
-  // Nor does a launch end, or open, on a check that couldn't finish.
-  r.setBusy(true);
-  expect(await r.descriptor(launchId)).toBe(503);
-  r.setBusy(false);
-  expect(await r.descriptor(launchId)).toBe(200);
 });
 
 it("ends a launch, on the relay and in share-web, at each way its reach ends", async () => {

@@ -1,6 +1,6 @@
 import { readdirSync, statSync, type BigIntStats } from "node:fs";
-import { readdir, stat } from "node:fs/promises";
-import { dirname, join, normalize, parse, relative, sep } from "node:path";
+import { readdir, realpath, stat } from "node:fs/promises";
+import { dirname, join, normalize, parse, relative, resolve, sep } from "node:path";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { sameFsEntry, type FsEntryIdentity } from "@dohc/workspace-core";
 import { isInside } from "../security/pathContainment";
@@ -201,6 +201,27 @@ export async function deepestRoot<Entry>(
     }
     if (dirname(at) === at) return null;
   }
+}
+
+/** The entry whose folder holds `cwd`, the deepest when several do, or null. */
+export async function folderAround<Entry extends { rootPath: string }>(
+  cwd: string,
+  entries: readonly Entry[],
+): Promise<Entry | null> {
+  // Needs the native realpath: the folder's real name, as the system reports it.
+  const absoluteCwd = await realpath(resolve(cwd)).catch(() => null);
+  if (absoluteCwd === null) return null;
+  const roots = (
+    await Promise.all(
+      entries.map(async (entry) => {
+        const root = await realpath(resolve(entry.rootPath)).catch(() => null);
+        return root === null ? [] : [{ entry, path: root }];
+      }),
+    )
+  ).flat();
+  // The deepest root among the cwd's folders, matched on disk when Linux
+  // keeps another spelling of a folder that ignores capitals.
+  return (await deepestRoot(absoluteCwd, roots))?.entry ?? null;
 }
 
 // `path` moved from its anchor onto the matched root's spelling. The part

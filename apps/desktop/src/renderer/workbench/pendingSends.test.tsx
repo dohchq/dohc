@@ -16,6 +16,7 @@ import {
   type PendingSendStore,
 } from "./pendingSends";
 import { PendingSendRows } from "./PendingSendRows";
+import { recordShakes } from "../shakes.testSupport";
 
 const message = (id: string, threadId = "thread-a") =>
   ({ id, threadId, body: "Hi" }) as unknown as ChatMessageRecord;
@@ -112,22 +113,24 @@ describe("pending sends", () => {
       expect.objectContaining({ messageId: a1.id, sessionKey: "user-1", threadId: "thread-a" }),
     );
 
+    const shaken = recordShakes();
     await act(async () => first.reject(new Error("Server said no.")));
     await waitFor(() => expect(sentBodies()).toEqual(["A1", "B1", "A2"]));
     expect(store.rows()).toMatchObject([{ id: a1.id, state: "failed", reason: "Server said no." }]);
+    expect(shaken).toEqual([screen.getByTestId("t-pending-row")]);
     expect(screen.getByRole("button", { name: chatWords.copyMessage })).toBeTruthy();
     expect(savedEvents.map((saved) => saved.conversation)).toEqual(["thread:b", "thread:a"]);
   });
 
-  it("tells the person what a sent message's result says, such as an agent it didn't ask", async () => {
+  it("keeps a message still when its send found no answer", async () => {
     await mount();
-    const notice =
-      "Your agent wasn't asked, because dohc couldn't check whether this Room is shared.";
-    bridgeMock.sendChatMessage.mockResolvedValueOnce({ message: message("m1"), notice });
-    send();
-    await waitFor(() =>
-      expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: notice })),
+    const shaken = recordShakes();
+    bridgeMock.sendChatMessage.mockRejectedValueOnce(
+      new Error("DaemonRefusalError [WORKSPACE_UNAVAILABLE]: Not now."),
     );
+    send();
+    await waitFor(() => expect(rowState()).toBe("failed"));
+    expect(shaken).toEqual([]);
   });
 
   it("looks before Try again, says a failed lookup may have sent, and resends under the same id", async () => {

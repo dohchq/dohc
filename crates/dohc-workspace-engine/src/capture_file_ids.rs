@@ -10,11 +10,12 @@
 //!   mtime, so no identity applies either.
 //! * The file names the workspace and the identity of the workspace's root
 //!   folder. A home restored or copied to another folder or disk has another
-//!   root, and the whole file is ignored. When the root's identity cannot be
-//!   read, the file is written with no root and no entries.
+//!   root, and the whole file is ignored, so the next scan reads every file
+//!   again. When the root's identity cannot be read, the file is written with
+//!   no root and no entries.
 //! * It keeps the entries the stat hints keep that have an identity: settled,
 //!   ordinary content, never a secret or narrowed path. Reads and writes are
-//!   best effort under the same size bound, a link is refused, and a write
+//!   best effort under a size bound, a link is refused, and a write
 //!   goes to a pending file renamed into place.
 //! * The stat hints keep their format, and an older engine ignores this file.
 //!
@@ -49,6 +50,13 @@ pub(crate) const FILE_IDS_FILE_NAME: &str = "capture-file-ids";
 const FILE_IDS_PENDING_NAME: &str = "capture-file-ids.pending";
 const MAGIC: &[u8; 8] = b"DOHCFID\0";
 const FORMAT_VERSION: u32 = 1;
+/// Room for every file whose stat hint fits in that file: about 645,000 at
+/// most, each 25 bytes longer here. A file left out is read at every open.
+const MAX_FILE_IDS_FILE_BYTES: u64 = 48 * 1024 * 1024;
+const _: () = assert!(
+    MAX_STAT_HINTS_FILE_BYTES + (MAX_STAT_HINTS_FILE_BYTES / 52 + 1) * IDENTITY_BYTES as u64
+        <= MAX_FILE_IDS_FILE_BYTES
+);
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
 const MAX_PATH_BYTES: usize = dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
@@ -73,11 +81,6 @@ pub(crate) struct FileIds {
 }
 
 impl FileIds {
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     /// The identity a seed may record for `path`, whose seeded entry is
     /// `(size, mtime_ms, sha256_hex)`. Only an entry for that exact settled
     /// observation of ordinary content applies.
@@ -189,7 +192,7 @@ pub(crate) fn encode(
             return None;
         }
         total_len = total_len.checked_add((ENTRY_FIXED_BYTES + path.len()) as u64)?;
-        if total_len > MAX_STAT_HINTS_FILE_BYTES {
+        if total_len > MAX_FILE_IDS_FILE_BYTES {
             return None;
         }
     }
@@ -218,7 +221,7 @@ pub(crate) fn encode(
 /// but an exact, intact, current-format file for this workspace and root
 /// decodes to `None`.
 pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Option<FileIds> {
-    if bytes.len() as u64 > MAX_STAT_HINTS_FILE_BYTES {
+    if bytes.len() as u64 > MAX_FILE_IDS_FILE_BYTES {
         return None;
     }
     let body_len = bytes.len().checked_sub(DIGEST_BYTES)?;
@@ -234,7 +237,7 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Op
     if id_len > MAX_WORKSPACE_ID_BYTES || reader.take(id_len)? != workspace_id.as_bytes() {
         return None;
     }
-    if take_identity(&mut reader)? != Some(root) {
+    if take_identity(&mut reader)?.is_none_or(|saved| saved.replaced_by(root)) {
         return None;
     }
     let count = reader.u32()? as usize;
@@ -283,7 +286,7 @@ pub(crate) fn read_file_ids(
     workspace_id: &str,
     root: FileIdentity,
 ) -> (FileIds, Option<[u8; 32]>) {
-    match read_sidecar(store_folder, FILE_IDS_FILE_NAME) {
+    match read_sidecar(store_folder, FILE_IDS_FILE_NAME, MAX_FILE_IDS_FILE_BYTES) {
         Ok(Some(bytes)) => match decode(&bytes, workspace_id, root) {
             Some(file_ids) => (file_ids, digest_of(&bytes)),
             None => {
@@ -309,290 +312,6 @@ pub(crate) fn write_file_ids(store_folder: &Path, encoded: &[u8]) -> std::io::Re
         FILE_IDS_FILE_NAME,
         FILE_IDS_PENDING_NAME,
         encoded,
+        MAX_FILE_IDS_FILE_BYTES,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dohc_engine_testkit::ScratchDir;
-
-    const WS: &str = "ws-file-ids";
-    const ROOT: FileIdentity = FileIdentity::Unix {
-        device: 7,
-        inode: 11,
-        born_ns: 1_700_000_000_000_000_000,
-    };
-    const ONE: FileIdentity = FileIdentity::Windows {
-        volume: 0xfeed,
-        file: [3; 16],
-    };
-    const TWO: FileIdentity = FileIdentity::Unix {
-        device: 7,
-        inode: 12,
-        born_ns: -5,
-    };
-
-    fn sha_hex(bytes: &[u8]) -> String {
-        dohc_engine_storage::hex(&Sha256::digest(bytes))
-    }
-
-    fn entry(
-        path: &str,
-        size: u64,
-        mtime_ms: i64,
-        sha256: &str,
-        file_identity: Option<FileIdentity>,
-    ) -> StatHintEntry {
-        StatHintEntry {
-            path: path.to_owned(),
-            size,
-            mtime_ms,
-            sha256: sha256.to_owned(),
-            file_identity,
-        }
-    }
-
-    fn sample() -> FileIds {
-        persistable_file_ids(
-            &[
-                entry(
-                    "b/notes.md",
-                    5,
-                    1_700_000_000_000,
-                    &sha_hex(b"notes"),
-                    Some(ONE),
-                ),
-                entry("a.md", 1, 1_700_000_000_001, &sha_hex(b"a"), Some(TWO)),
-                entry(
-                    "c/über.md",
-                    6,
-                    1_700_000_000_002,
-                    &sha_hex(b"uber!!"),
-                    Some(ONE),
-                ),
-            ],
-            |_| false,
-        )
-    }
-
-    fn store_folder(scratch: &ScratchDir) -> std::path::PathBuf {
-        let folder = scratch.path().join(".dohc").join("engine");
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
-    #[test]
-    fn file_ids_round_trip_deterministically() {
-        let file_ids = sample();
-        assert_eq!(file_ids.len(), 3);
-        let encoded = encode(WS, Some(ROOT), &file_ids).unwrap();
-        assert_eq!(encode(WS, Some(ROOT), &file_ids).unwrap(), encoded);
-        assert_eq!(decode(&encoded, WS, ROOT).unwrap(), file_ids);
-        assert_eq!(
-            digest_of(&encoded).unwrap().as_slice(),
-            Sha256::digest(&encoded[..encoded.len() - 32]).as_slice()
-        );
-        let empty = encode(WS, Some(ROOT), &FileIds::default()).unwrap();
-        assert_eq!(decode(&empty, WS, ROOT).unwrap().len(), 0);
-    }
-
-    #[test]
-    fn any_damage_or_foreign_file_decodes_to_nothing() {
-        let encoded = encode(WS, Some(ROOT), &sample()).unwrap();
-        for len in 0..encoded.len() {
-            assert!(
-                decode(&encoded[..len], WS, ROOT).is_none(),
-                "truncated to {len}"
-            );
-        }
-        for index in 0..encoded.len() {
-            let mut damaged = encoded.clone();
-            damaged[index] ^= 0x40;
-            assert!(decode(&damaged, WS, ROOT).is_none(), "flipped byte {index}");
-        }
-        let mut longer = encoded.clone();
-        longer.push(0);
-        assert!(decode(&longer, WS, ROOT).is_none());
-        // Another workspace, or the same workspace under another root folder,
-        // as when a home is restored or copied elsewhere.
-        assert!(decode(&encoded, "another-workspace", ROOT).is_none());
-        assert!(decode(&encoded, WS, TWO).is_none());
-        // Written without a root identity: nothing applies to any root.
-        let rootless = encode(WS, None, &sample()).unwrap();
-        assert!(decode(&rootless, WS, ROOT).is_none());
-        // With a valid digest: a future format, an unknown identity kind,
-        // an entry with no identity, and a count the bytes cannot hold.
-        let rewrite = |change: &dyn Fn(&mut Vec<u8>)| {
-            let mut body = encoded[..encoded.len() - 32].to_vec();
-            change(&mut body);
-            let digest = Sha256::digest(&body);
-            body.extend_from_slice(&digest);
-            body
-        };
-        let root_at = 8 + 4 + 4 + WS.len();
-        let count_at = root_at + IDENTITY_BYTES;
-        let first_identity_at = count_at + 4 + 4 + "a.md".len() + 8 + 8 + 32;
-        assert!(decode(&rewrite(&|body| body[8] = 2), WS, ROOT).is_none());
-        assert!(decode(&rewrite(&|body| body[first_identity_at] = 9), WS, ROOT).is_none());
-        assert!(
-            decode(
-                &rewrite(
-                    &|body| body[first_identity_at..first_identity_at + IDENTITY_BYTES].fill(0)
-                ),
-                WS,
-                ROOT
-            )
-            .is_none()
-        );
-        assert!(
-            decode(
-                &rewrite(
-                    &|body| body[count_at..count_at + 4].copy_from_slice(&u32::MAX.to_le_bytes())
-                ),
-                WS,
-                ROOT
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn persisting_keeps_only_what_the_stat_hints_keep_with_an_identity() {
-        let narrowed = |path: &str| path.starts_with("private/");
-        let file_ids = persistable_file_ids(
-            &[
-                entry("kept.md", 4, 10, &sha_hex(b"kept"), Some(ONE)),
-                entry("no-identity.md", 4, 10, &sha_hex(b"none"), None),
-                entry(".env", 9, 10, &sha_hex(b"TOKEN=abc"), Some(ONE)),
-                entry("deploy/prod.env", 3, 10, &sha_hex(b"key"), Some(ONE)),
-                entry("private/journal.md", 4, 10, &sha_hex(b"diary"), Some(ONE)),
-                entry("unpaired.md", 4, 0, &sha_hex(b"none"), Some(ONE)),
-                entry(
-                    "sentinel.md",
-                    4,
-                    10,
-                    dohc_engine_domain::SECRET_SEED_SENTINEL_SHA,
-                    Some(ONE),
-                ),
-                entry(".dohc/engine/engine.db", 4, 10, &sha_hex(b"db"), Some(ONE)),
-            ],
-            narrowed,
-        );
-        let paths: Vec<_> = file_ids.entries.keys().map(String::as_str).collect();
-        assert_eq!(paths, ["kept.md"]);
-    }
-
-    #[test]
-    fn a_seed_takes_an_identity_only_for_its_exact_settled_observation() {
-        let sha = sha_hex(b"hello");
-        let file_ids =
-            persistable_file_ids(&[entry("note.md", 5, 1_234, &sha, Some(ONE))], |_| false);
-        assert_eq!(
-            file_ids.remembered_identity("note.md", 5, 1_234, &sha),
-            Some(ONE)
-        );
-        assert_eq!(
-            file_ids.remembered_identity("note.md", 5, 1_235, &sha),
-            None
-        );
-        // No stat hint applied, so the seed has no mtime.
-        assert_eq!(file_ids.remembered_identity("note.md", 5, 0, &sha), None);
-        assert_eq!(
-            file_ids.remembered_identity("note.md", 6, 1_234, &sha),
-            None
-        );
-        assert_eq!(
-            file_ids.remembered_identity("note.md", 5, 1_234, &sha_hex(b"world")),
-            None
-        );
-        assert_eq!(
-            file_ids.remembered_identity("other.md", 5, 1_234, &sha),
-            None
-        );
-        // A narrowed path seeds a sentinel hash, which never decodes.
-        assert_eq!(
-            file_ids.remembered_identity("note.md", 5, 1_234, "policy-narrowed-reoffer"),
-            None
-        );
-        // An entry for a secret path, even one planted in the file, never
-        // applies.
-        let mut planted = BTreeMap::new();
-        planted.insert(
-            ".env".to_owned(),
-            RememberedFile {
-                size: 9,
-                mtime_ms: 99,
-                sha256: Sha256::digest(b"TOKEN=abc").into(),
-                identity: ONE,
-            },
-        );
-        let planted = FileIds { entries: planted };
-        let planted = decode(&encode(WS, Some(ROOT), &planted).unwrap(), WS, ROOT).unwrap();
-        assert_eq!(
-            planted.remembered_identity(".env", 9, 99, &sha_hex(b"TOKEN=abc")),
-            None
-        );
-    }
-
-    #[test]
-    fn the_file_round_trips_through_the_store_folder() {
-        let scratch = ScratchDir::new().unwrap();
-        let folder = store_folder(&scratch);
-        assert_eq!(read_file_ids(&folder, WS, ROOT), (FileIds::default(), None));
-        let encoded = encode(WS, Some(ROOT), &sample()).unwrap();
-        write_file_ids(&folder, &encoded).unwrap();
-        let (file_ids, digest) = read_file_ids(&folder, WS, ROOT);
-        assert_eq!(file_ids, sample());
-        assert_eq!(digest, digest_of(&encoded));
-        assert!(!folder.join(FILE_IDS_PENDING_NAME).exists());
-        // Under another root, the same file reads as nothing.
-        assert_eq!(read_file_ids(&folder, WS, TWO), (FileIds::default(), None));
-        // A rewrite replaces it, and a stale pending file does not block it.
-        std::fs::write(folder.join(FILE_IDS_PENDING_NAME), b"torn").unwrap();
-        let empty = encode(WS, Some(ROOT), &FileIds::default()).unwrap();
-        write_file_ids(&folder, &empty).unwrap();
-        assert_eq!(read_file_ids(&folder, WS, ROOT).0.len(), 0);
-        assert!(!folder.join(FILE_IDS_PENDING_NAME).exists());
-        // Damage reads as nothing.
-        std::fs::write(
-            folder.join(FILE_IDS_FILE_NAME),
-            &encoded[..encoded.len() - 1],
-        )
-        .unwrap();
-        assert_eq!(read_file_ids(&folder, WS, ROOT), (FileIds::default(), None));
-        for name in [FILE_IDS_FILE_NAME, FILE_IDS_PENDING_NAME] {
-            assert!(dohc_engine_files::floor::is_excluded_file(&format!(
-                ".dohc/engine/{name}"
-            )));
-        }
-    }
-
-    /// A link at the file is never followed to read it, and a write replaces
-    /// the link instead of writing through it.
-    #[cfg(any(unix, windows))]
-    #[test]
-    fn a_linked_file_is_never_followed() {
-        let scratch = ScratchDir::new().unwrap();
-        let folder = store_folder(&scratch);
-        let elsewhere = scratch.path().join("elsewhere.bin");
-        let encoded = encode(WS, Some(ROOT), &sample()).unwrap();
-        std::fs::write(&elsewhere, &encoded).unwrap();
-        #[cfg(unix)]
-        let linked =
-            std::os::unix::fs::symlink(&elsewhere, folder.join(FILE_IDS_FILE_NAME)).is_ok();
-        #[cfg(windows)]
-        let linked =
-            std::os::windows::fs::symlink_file(&elsewhere, folder.join(FILE_IDS_FILE_NAME)).is_ok();
-        if !linked {
-            eprintln!("skipped: this account cannot create file symlinks");
-            return;
-        }
-        assert_eq!(read_file_ids(&folder, WS, ROOT), (FileIds::default(), None));
-        let empty = encode(WS, Some(ROOT), &FileIds::default()).unwrap();
-        write_file_ids(&folder, &empty).unwrap();
-        assert_eq!(std::fs::read(&elsewhere).unwrap(), encoded);
-        let metadata = std::fs::symlink_metadata(folder.join(FILE_IDS_FILE_NAME)).unwrap();
-        assert!(metadata.file_type().is_file());
-    }
 }

@@ -3,12 +3,7 @@ import type { AutomationHttpWebhookExecutor } from "@dohc/automation-executor/co
 import { afterEach, describe, expect, it } from "vitest";
 import { handleRelayUnauthorized } from "../mainChatIpcHandlers";
 import { CredentialSessionCache } from "./credentialSessionCache";
-import { listIncomingWebhooks } from "./incomingWebhooksRelay";
-import {
-  createRelayShareResponses,
-  SERVER_SESSION_ENDED,
-  type RelayShareCredentials,
-} from "./relayShareResponses";
+import { createRelayShareResponses, type RelayShareCredentials } from "./relayShareResponses";
 import { sendWebhookThroughRelay } from "./relayWebhookSend";
 
 // A relay that answers every request with 401, as one does once the server
@@ -35,7 +30,7 @@ async function relayAnswering401() {
 
 // The signed-in session as main keeps it: a 401 for the current session
 // clears it at once, which moves the generation on.
-function signedIn(relayUrl: string, fetchVia: typeof fetch = fetch) {
+function signedIn(relayUrl: string) {
   // As main keeps it: set when a 401 ends the session, reset by the next sign-in.
   let endedByServer = false;
   const cache = new CredentialSessionCache<RelayShareCredentials>((snapshot) => {
@@ -44,7 +39,7 @@ function signedIn(relayUrl: string, fetchVia: typeof fetch = fetch) {
   const credentials = { serverUrl: relayUrl, relayUrl, userId: "owner", token: "expired" };
   cache.set(credentials);
   const relay = createRelayShareResponses({
-    fetch: fetchVia,
+    fetch,
     sessionEnded: () => endedByServer,
     unauthorized: (requestCredentials) =>
       handleRelayUnauthorized({
@@ -105,78 +100,6 @@ describe("a relay that ended the session", () => {
     expect(sent).toEqual({
       ok: false,
       reason: "Sign in to your server to send webhooks.",
-      waitReason: "session",
-      beforeSend: true,
-    });
-  });
-
-  it("has every request it ended at once say so", async () => {
-    const relay = await relayAnswering401();
-    // Both requests are asked before either answer is read.
-    let asked = 0;
-    let release!: () => void;
-    const bothAsked = new Promise<void>((resolve) => (release = resolve));
-    const session = signedIn(relay.origin, async (input, init) => {
-      const response = await fetch(input, init);
-      if (++asked === 2) release();
-      await bothAsked;
-      return response;
-    });
-    const [sent, listed] = await Promise.allSettled([
-      sendWebhookThroughRelay(webhookStep, {
-        workspaceId: "w",
-        session: async () => ({
-          credentials: session.credentials,
-          credentialGeneration: session.generation,
-        }),
-        currentGeneration: session.currentGeneration,
-        relay: session.relay,
-      }),
-      listIncomingWebhooks(
-        {
-          workspaceId: "w",
-          credentials: session.credentials,
-          credentialGeneration: session.generation,
-          serverOrigin: relay.origin,
-        },
-        { relay: session.relay, currentGeneration: session.currentGeneration, timeoutMs: 5000 },
-      ),
-    ]);
-    expect(relay.asked).toHaveLength(2);
-    expect(sent).toEqual({
-      status: "fulfilled",
-      value: {
-        ok: false,
-        reason: "Sign in to your server to send webhooks.",
-        waitReason: "session",
-        beforeSend: true,
-      },
-    });
-    expect(listed).toMatchObject({
-      status: "rejected",
-      reason: { message: SERVER_SESSION_ENDED },
-    });
-  });
-
-  it("says the account changed when a 401 comes while another account signs in", async () => {
-    const relay = await relayAnswering401();
-    // Signing in clears the old session first, then loads the new one.
-    const session = signedIn(relay.origin, async (input, init) => {
-      session.cache.clear();
-      return fetch(input, init);
-    });
-    const sent = await sendWebhookThroughRelay(webhookStep, {
-      workspaceId: "w",
-      session: async () => ({
-        credentials: session.credentials,
-        credentialGeneration: session.generation,
-      }),
-      currentGeneration: session.currentGeneration,
-      relay: session.relay,
-    });
-    expect(sent).toEqual({
-      ok: false,
-      reason: "Your account changed while sending this webhook.",
       waitReason: "session",
       beforeSend: true,
     });

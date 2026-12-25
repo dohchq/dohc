@@ -55,7 +55,8 @@ const LOOK_MS = 1_000;
 const stageOf = (card: HTMLElement) => card.closest(".cv-stage") ?? document.documentElement;
 /** Whether the pointer is kept off the widgets, as the canvas is moved or peeked. Then nothing says what covers them. */
 const veiled = (card: HTMLElement) => stageOf(card).matches("[data-cv-hand], [data-cv-peek]");
-const clearNow = (card: HTMLElement) => !veiled(card) && edge(card) !== null;
+/** Whether enough of a widget's edge shows, with no other widget or dialog over it. */
+export const clearNow = (card: HTMLElement) => !veiled(card) && edge(card) !== null;
 
 /** Without `seen` its children are drawn the same way, so they stay when it comes. */
 export function SeenWidgetProvider(props: {

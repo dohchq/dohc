@@ -1,6 +1,5 @@
 use super::*;
 use dohc_engine_domain::{DomainError, VersionedTextStore, WriteText};
-use dohc_engine_storage::hex_sha256;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
 

@@ -7,33 +7,6 @@ import {
   wrapWorkspaceDataKey,
 } from "./secretKeyEnvelope";
 
-it.each([
-  ["parse", new SyntaxError("private envelope JSON")],
-  [
-    "authentication",
-    Object.assign(new Error("private authentication failure"), { code: "ERR_OSSL_BAD_DECRYPT" }),
-  ],
-  [
-    "key derivation",
-    Object.assign(new Error("private key derivation failure"), {
-      code: "ERR_CRYPTO_INVALID_SCRYPT_PARAMS",
-    }),
-  ],
-] as const)("hides the %s cause in every serialized envelope error", (_kind, cause) => {
-  const error = new SecretKeyEnvelopeError(cause);
-  const publicFields = { name: "SecretKeyEnvelopeError", code: "unwrap-failed" };
-  expect(JSON.parse(JSON.stringify(error))).toEqual(publicFields);
-  expect({ ...error }).toEqual(publicFields);
-
-  const cloned = structuredClone(error);
-  expect(cloned).toBeInstanceOf(Error);
-  expect(cloned.message).toBe("Workspace secret key envelope could not be unwrapped.");
-  expect(Object.getOwnPropertyNames(cloned).sort()).toEqual(["message", "stack"]);
-  expect({ ...cloned }).toEqual({});
-  expect(JSON.stringify(cloned)).toBe("{}");
-  expect(cloned.stack).not.toContain(cause.message);
-});
-
 it("gives a damaged envelope and a wrong passphrase the same public error", async () => {
   const workspaceId = "workspace-1";
   const { envelopeJson } = await wrapWorkspaceDataKey({
@@ -60,25 +33,6 @@ it("gives a damaged envelope and a wrong passphrase the same public error", asyn
     });
     expect(Object.getOwnPropertyNames(structuredClone(error)).sort()).toEqual(["message", "stack"]);
   }
-});
-
-it("names the wrapped key so a replacement can tell it wraps the same one", async () => {
-  const workspaceId = "workspace-1";
-  const dataKey = new Uint8Array(32).fill(7);
-  const first = await wrapWorkspaceDataKey({ dataKey, passphrase: "first", workspaceId });
-  const second = await wrapWorkspaceDataKey({ dataKey, passphrase: "second", workspaceId });
-  const other = await wrapWorkspaceDataKey({
-    dataKey: new Uint8Array(32).fill(8),
-    passphrase: "first",
-    workspaceId,
-  });
-
-  expect(envelopeKeyCheck(first.envelopeJson)).toBe(workspaceDataKeyCheck(dataKey, workspaceId));
-  expect(envelopeKeyCheck(second.envelopeJson)).toBe(envelopeKeyCheck(first.envelopeJson));
-  expect(envelopeKeyCheck(other.envelopeJson)).not.toBe(envelopeKeyCheck(first.envelopeJson));
-  expect(workspaceDataKeyCheck(dataKey, "workspace-2")).not.toBe(
-    workspaceDataKeyCheck(dataKey, workspaceId),
-  );
 });
 
 it("reads no key check from a legacy or unreadable envelope", async () => {

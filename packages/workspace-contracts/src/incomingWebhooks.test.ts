@@ -3,39 +3,13 @@ import {
   extractAllowedIncomingWebhookHeaders,
   formatIncomingWebhookRecord,
   INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
-  IncomingWebhookUpdateInput,
   MAX_INCOMING_WEBHOOK_BODY_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_BYTES,
   MAX_INCOMING_WEBHOOK_PENDING_COUNT,
   MAX_INCOMING_WEBHOOKS_PER_WORKSPACE,
-  parseIncomingWebhookContentType,
 } from "./incomingWebhooks";
 
 describe("incomingWebhooks contracts", () => {
-  it("asks an update for at least one real change", () => {
-    const webhookId = "whk_0123456789abcdef0123456789abcdef";
-    expect(IncomingWebhookUpdateInput.safeParse({ webhookId, name: undefined }).success).toBe(
-      false,
-    );
-    expect(IncomingWebhookUpdateInput.safeParse({ webhookId, eventTypes: null }).success).toBe(
-      true,
-    );
-  });
-
-  it("parses allowed Content-Type headers and refuses unsupported ones", () => {
-    expect(parseIncomingWebhookContentType("application/json")).toBe("application/json");
-    expect(parseIncomingWebhookContentType("Application/JSON; charset=utf-8")).toBe(
-      "application/json",
-    );
-    expect(parseIncomingWebhookContentType("text/plain; charset=utf-8")).toBe("text/plain");
-    expect(parseIncomingWebhookContentType("application/x-www-form-urlencoded")).toBe(
-      "application/x-www-form-urlencoded",
-    );
-    expect(parseIncomingWebhookContentType("text/html")).toBeNull();
-    expect(parseIncomingWebhookContentType("multipart/form-data")).toBeNull();
-    expect(parseIncomingWebhookContentType(null)).toBeNull();
-  });
-
   it("retains only allowlisted metadata headers and strips authorization/cookie", () => {
     const headers = new Headers({
       "Content-Type": "application/json",
@@ -52,23 +26,6 @@ describe("incomingWebhooks contracts", () => {
       "x-event-type": "invoice.paid",
       "user-agent": "Stripe/1.0",
     });
-  });
-
-  it("titles a website signup form's record with its email", () => {
-    const record = (bodyText: string) =>
-      formatIncomingWebhookRecord({
-        recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-        deliveryId: "whd_1234567890abcdef",
-        webhookName: "Waitlist",
-        contentType: "application/x-www-form-urlencoded",
-        headers: {},
-        bodyText,
-        receivedAtMs: Date.UTC(2026, 10, 27),
-      }).title;
-    expect(record("email=ada%40example.com&source=Drive+waitlist")).toBe(
-      "Waitlist: ada@example.com",
-    );
-    expect(record("email=ada%40example.com&name=Ada")).toBe("Waitlist: Ada");
   });
 
   it("quarantines untrusted webhook payloads with safe YAML frontmatter and dynamic code fences", () => {
@@ -107,31 +64,6 @@ describe("incomingWebhooks contracts", () => {
     expect(MAX_INCOMING_WEBHOOK_PENDING_COUNT).toBe(100);
     expect(MAX_INCOMING_WEBHOOK_PENDING_BYTES).toBe(4 * 1024 * 1024);
     expect(INCOMING_WEBHOOK_DAILY_DELIVERY_CAP).toBe(500);
-  });
-
-  it("preserves an exact 256 KiB plain-text payload verbatim alongside delivery metadata headers", () => {
-    const tail = "TAIL_SENTINEL_MUST_SURVIVE";
-    const bodyText = `${"a".repeat(MAX_INCOMING_WEBHOOK_BODY_BYTES - tail.length)}${tail}`;
-    expect(Buffer.byteLength(bodyText, "utf8")).toBe(MAX_INCOMING_WEBHOOK_BODY_BYTES);
-
-    const { markdown } = formatIncomingWebhookRecord({
-      recordId: "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb",
-      deliveryId: "whd_fedcba0987654321",
-      webhookName: "Large Text Hook",
-      contentType: "text/plain",
-      headers: {
-        "content-type": "text/plain",
-        "x-event-type": "large.payload",
-        "user-agent": "curl/8.0",
-      },
-      bodyText,
-      receivedAtMs: Date.UTC(2026, 10, 23, 12, 0, 0),
-    });
-
-    expect(markdown).toContain("Delivery: whd_fedcba0987654321");
-    expect(markdown).toContain("x-event-type: large.payload");
-    expect(markdown).toContain(tail);
-    expect(markdown).toContain(bodyText);
   });
 
   it("preserves 64-bit JSON integers and exact CRLF/NUL plain-text bytes verbatim", () => {

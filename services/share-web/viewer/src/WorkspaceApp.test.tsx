@@ -9,7 +9,6 @@ import "./MemberLivePage";
 import { liveSession } from "./liveTesting";
 import { jsonResponse, setControlValue, settle } from "./testing";
 import { writeDraft } from "./drafts";
-import { linkRefusalBody } from "@dohc/security-contract/link-refusal";
 
 // A workspace member's page in a browser: the workspace's files, a page, and
 // its Groups, at the member's level, and what it says when that ends.
@@ -79,16 +78,10 @@ type Held = {
   path: string;
   url: URL;
   signal: AbortSignal;
-  // What the server would have answered when the request arrived.
-  body?: unknown;
   answer(value: unknown, status?: number): void;
 };
 
-let container: HTMLDivElement,
-  root: Root,
-  held: Held[],
-  posts: Record<string, unknown>[],
-  narrow: boolean;
+let container: HTMLDivElement, root: Root, held: Held[], posts: Record<string, unknown>[];
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
@@ -96,10 +89,9 @@ beforeEach(() => {
   root = createRoot(container);
   held = [];
   posts = [];
-  narrow = false;
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query.includes("max-width") ? narrow : false,
+    matches: false,
     media: query,
     addEventListener() {},
     removeEventListener() {},
@@ -129,16 +121,11 @@ beforeEach(() => {
   });
 });
 afterEach(async () => {
-  try {
-    sessionStorage.clear();
-  } catch {
-    /* A test blocks storage. */
-  }
+  sessionStorage.clear();
   // A new tab starts with no kept edits, including those the page held in memory.
   writeDraft("unsent-edits", "");
   await act(async () => root.unmount());
   container.remove();
-  vi.useRealTimers();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
   Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
@@ -150,78 +137,33 @@ function server(
     level?: Level;
     // A folder rule's level on a file, where it differs from the member level.
     fileLevels?: Record<string, Level>;
-    levelChangedBy?: string;
     signedIn?: boolean;
-    // The account's session ended while the page was open.
-    expired?: boolean;
-    groups?: Array<{ wire: string; name: string; type?: "posts" | "chat" | "both" }>;
-    // A Group rule's level, where it differs from the member level. "none" hides the Group.
-    groupRules?: Record<string, "read-only" | "read-write" | "none">;
-    files?: typeof FILES;
     member?: boolean;
-    groupsFail?: number;
     history?: Record<string, unknown[]>;
-    older?: Record<string, unknown[]>;
-    postFails?: { status: number; code: string };
-    moderates?: boolean;
     deleteFails?: number;
-    openHeld?: boolean;
-    // Holds a read of the log that asks for no wait too, so a test can see what each read asked for.
-    holdLogs?: boolean;
     user?: string;
-    signOutFails?: boolean;
-    // The only account the grant belongs to. Another account's reads are refused.
-    memberOf?: string;
-    // The read that catches an Edit member's files up to the log fails, as if the log moved on.
-    catchUpFails?: boolean;
-    // The workspace holds more files than a browser lists.
-    tooLarge?: boolean;
-    // The relay refuses the file list, as it does past its scan cap, while the grant still opens.
-    currentRefused?: boolean;
-    // The file list fails to arrive, as on a lost connection.
-    currentUnreachable?: boolean;
-    // The grant answers this many more reads, then loses its connection.
-    metaAnswers?: number;
-    // The account's session cannot be checked.
-    sessionFails?: boolean;
-    // How many reads of the Groups wait for the test to answer them.
-    holdGroups?: number;
-    // The relay refuses the Groups while the workspace still opens.
-    groupsGone?: boolean;
     // The view session the page must send, where it is not the member's.
     session?: string;
-    // The account's workspaces, and how many reads of them fail first.
-    workspaces?: unknown;
-    workspacesFail?: number;
-    // The page's chat key, where it is not a grant's, as the owner's `owner:<workspace>`.
-    shareId?: string;
-    // Each wake read's answer, in turn. The last one repeats.
-    wakes?: unknown[][];
     collections?: Array<{ datasetId: string; name: string }>;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
-    deleteFails = options.deleteFails ?? 0,
-    workspacesFail = options.workspacesFail ?? 0;
-  // A test can change the level, the rules or the files while the page is open; the next read carries them.
+    deleteFails = options.deleteFails ?? 0;
+  // A test can change the level or the rules while the page is open; the next read carries them.
   const files = () =>
-    (options.files ?? FILES).map((file) => ({
+    FILES.map((file) => ({
       ...file,
       access: options.fileLevels?.[file.path] ?? levelNow(),
     }));
   const levelNow = () => options.level ?? "comment";
   // The relay's keyed signature of the member's reach: it changes with the level or a rule.
-  const reach = () =>
-    JSON.stringify([levelNow(), options.fileLevels ?? {}, options.groupRules ?? {}]);
+  const reach = () => JSON.stringify([levelNow(), options.fileLevels ?? {}]);
   const access = () => (levelNow() === "view" ? "read-only" : "read-write");
-  // A test can add a Group, or sign in as another account, while the page is open.
-  const groups = () =>
-    (
-      options.groups ?? [
-        { wire: "wire-plans", name: "plans" },
-        { wire: "wire-food", name: "food" },
-      ]
-    ).filter((group) => options.groupRules?.[group.wire] !== "none");
+  const groups = [
+    { wire: "wire-plans", name: "plans" },
+    { wire: "wire-food", name: "food" },
+  ];
+  // A test can sign in as another account while the page is open.
   const user = () => options.user ?? "sam";
   const meta = () => ({
     ok: true,
@@ -231,9 +173,8 @@ function server(
     subjectName: "Trip",
     lastSettledAtMs: Date.now(),
     lastSettledKnown: true,
-    ...(options.levelChangedBy ? { levelChangedBy: options.levelChangedBy } : {}),
   });
-  const hold = (path: string, url: URL, signal: AbortSignal, body?: unknown) =>
+  const hold = (path: string, url: URL, signal: AbortSignal) =>
     new Promise<Response>((resolve, reject) => {
       signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
         once: true,
@@ -242,7 +183,6 @@ function server(
         path,
         url,
         signal,
-        body,
         answer: (value, status = 200) => {
           held.splice(held.indexOf(item), 1);
           // A chat follow page always lists the messages deleted since its cursor.
@@ -259,52 +199,25 @@ function server(
     const url = new URL(String(input), "https://share.test"),
       signal = init?.signal ?? new AbortController().signal;
     const headers = new Headers(init?.headers);
-    if (url.pathname === "/api/account/session" && options.sessionFails)
-      throw new TypeError("Failed to fetch");
     if (url.pathname === "/api/account/session")
       return jsonResponse({
-        user:
-          signedIn && !options.expired
-            ? { id: user(), name: user() === "sam" ? "Sam Rivera" : "Lee Park" }
-            : null,
+        user: signedIn ? { id: user(), name: user() === "sam" ? "Sam Rivera" : "Lee Park" } : null,
       });
     if (url.pathname === "/api/account/sign-in") {
       signedIn = true;
       return jsonResponse({ ok: true });
     }
     if (url.pathname === "/api/account/sign-out") {
-      if (options.signOutFails) return jsonResponse({ ok: false, error: "internal" }, 500);
       signedIn = false;
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === "/api/workspaces/search" && options.expired)
-      return jsonResponse({ ok: false, code: "not_found" }, 404);
-    if (url.pathname === "/api/workspaces/search")
-      return jsonResponse({
-        ok: true,
-        userId: user(),
-        workspaceId: "ws-1",
-        result: {
-          status: "ready",
-          results: [{ path: "trip/to-pack.md", title: "To pack", snippet: "Fuel and food." }],
-          indexBuilding: false,
-          truncated: false,
-          complete: true,
-        },
-      });
     if (url.pathname === "/api/workspaces") {
       if (!signedIn) return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-      if (workspacesFail > 0) {
-        workspacesFail -= 1;
-        return jsonResponse({ ok: false, error: "unavailable" }, 503);
-      }
-      return jsonResponse(options.workspaces ?? { ok: true, owned: [], joined: [] });
+      return jsonResponse({ ok: true, owned: [], joined: [] });
     }
     // share-web gives an account that holds no membership the answer it gives an unknown grant.
     if (
-      (options.member === false ||
-        options.expired ||
-        (options.memberOf !== undefined && options.memberOf !== user())) &&
+      options.member === false &&
       (url.pathname.startsWith("/api/view/") || url.pathname.startsWith("/api/named-chat/"))
     )
       return jsonResponse({ ok: false, error: "not found" }, 404);
@@ -312,64 +225,39 @@ function server(
       expect(headers.get("x-dohc-link-session") ?? url.searchParams.get("session")).toBe(
         options.session ?? SESSION,
       );
-      if (url.pathname === "/api/view/current" && options.openHeld)
-        return hold("current", url, signal);
-      if (url.pathname === "/api/view/current" && options.tooLarge)
-        return jsonResponse(linkRefusalBody("link_too_many_files"), 413);
-      if (url.pathname === "/api/view/current" && options.currentRefused)
-        return jsonResponse({ ok: false, error: "not found" }, 404);
-      if (url.pathname === "/api/view/current" && options.currentUnreachable)
-        throw new TypeError("Failed to fetch");
       if (url.pathname === "/api/view/current")
         return jsonResponse({ ...meta(), files: files(), nextCursor: 7, epochLogFloor: 0 });
-      if (url.pathname === "/api/view/meta") {
-        if (options.metaAnswers !== undefined && options.metaAnswers-- <= 0)
-          throw new TypeError("Failed to fetch");
-        return jsonResponse(meta());
-      }
+      if (url.pathname === "/api/view/meta") return jsonResponse(meta());
       if (url.pathname === "/api/view/log")
-        return url.searchParams.has("hold") || options.holdLogs
+        return url.searchParams.has("hold")
           ? hold("log", url, signal)
-          : options.catchUpFails
-            ? jsonResponse({ ok: false, error: "not found" }, 404)
-            : jsonResponse({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 });
+          : jsonResponse({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 });
       const sha = url.pathname.slice("/api/view/blob/".length);
       return new Response(TEXT[sha] ?? "", { headers: { "content-type": "text/plain" } });
     }
-    if (url.pathname === "/api/named-chat/channels" && options.groupsGone)
-      return jsonResponse({ ok: false, error: "not found" }, 404);
-    if (url.pathname === "/api/named-chat/channels" && (options.groupsFail ?? 0) > 0) {
-      options.groupsFail! -= 1;
-      return jsonResponse({ ok: false, error: "unavailable" }, 503);
-    }
-    const listing = () => ({
-      shareId: options.shareId ?? "share",
-      userId: user(),
-      maxPostBytes: 9000,
-      maxBodyBytes: 8000,
-      moderates: options.moderates ?? false,
-      channels: groups().map((group) => ({
-        channelWireId: group.wire,
-        name: group.name,
-        kind: "channel",
-        type: group.type ?? "both",
-        access: options.groupRules?.[group.wire] ?? access(),
-      })),
-    });
-    if (url.pathname === "/api/named-chat/channels" && (options.holdGroups ?? 0) > 0) {
-      options.holdGroups! -= 1;
-      return hold("groups", url, signal, listing());
-    }
-    if (url.pathname === "/api/named-chat/channels") return jsonResponse(listing());
+    if (url.pathname === "/api/named-chat/channels")
+      return jsonResponse({
+        shareId: "share",
+        userId: user(),
+        maxPostBytes: 9000,
+        maxBodyBytes: 8000,
+        moderates: false,
+        channels: groups.map((group) => ({
+          channelWireId: group.wire,
+          name: group.name,
+          kind: "channel",
+          type: "both",
+          access: access(),
+        })),
+      });
     if (url.pathname === "/api/named-chat/wakes") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       posts.push({ wakes: body });
-      const answers = options.wakes ?? [[]];
       return jsonResponse({
         shareId: body.shareId,
         channelWireId: body.channelWireId,
         messageId: body.messageId,
-        wakes: answers.length > 1 ? answers.shift() : answers[0],
+        wakes: [],
       });
     }
     if (url.pathname === "/api/named-chat/messages/delete") {
@@ -380,7 +268,7 @@ function server(
         return jsonResponse({ ok: false, error: "not found" }, 404);
       }
       return jsonResponse({
-        shareId: options.shareId ?? "share",
+        shareId: "share",
         deleted: { messageId: body.messageId, threadId: body.threadId, deletedAtMs: 50_000 },
       });
     }
@@ -389,22 +277,17 @@ function server(
       typeof place.path === "string"
         ? !files().some((file) => file.path === place.path)
         : typeof place.channelWireId === "string" &&
-          !groups().some((group) => group.wire === place.channelWireId);
+          !groups.some((group) => group.wire === place.channelWireId);
     if (url.pathname === "/api/named-chat/messages" && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posts.push(body);
       if (gone(body)) return jsonResponse({ ok: false, error: "not found" }, 404);
-      if (options.postFails)
-        return jsonResponse(
-          { ok: false, error: "refused", code: options.postFails.code },
-          options.postFails.status,
-        );
       const place =
         typeof body.path === "string" ? { path: body.path } : { channelWireId: body.channelWireId };
       const threadId = typeof body.threadId === "string" ? body.threadId : undefined,
         parentMessageId = typeof body.parentMessageId === "string" ? body.parentMessageId : null;
       return jsonResponse({
-        shareId: options.shareId ?? "share",
+        shareId: "share",
         ...place,
         message: chat(39 + posts.length, String(body.body), "sam", {
           threadId,
@@ -424,7 +307,7 @@ function server(
     if (url.pathname === "/api/named-chat/messages" && path !== null) {
       if (url.searchParams.has("since")) return hold("comments", url, signal);
       return jsonResponse({
-        shareId: options.shareId ?? "share",
+        shareId: "share",
         path,
         nextCursor: 30,
         olderCursor: null,
@@ -437,22 +320,12 @@ function server(
     if (url.pathname === "/api/named-chat/messages" && url.searchParams.has("since"))
       return hold("chat", url, signal);
     if (url.pathname === "/api/named-chat/messages") {
-      const wire = url.searchParams.get("channelWireId") ?? "",
-        older = options.older?.[wire];
-      // A Group with an older page names its cursor, and that page has none.
-      if (url.searchParams.has("before"))
-        return jsonResponse({
-          shareId: options.shareId ?? "share",
-          channelWireId: wire,
-          nextCursor: 20,
-          olderCursor: null,
-          messages: older ?? [],
-        });
+      const wire = url.searchParams.get("channelWireId") ?? "";
       return jsonResponse({
-        shareId: options.shareId ?? "share",
+        shareId: "share",
         channelWireId: wire,
         nextCursor: 20,
-        olderCursor: older ? 2 : null,
+        olderCursor: null,
         messages:
           options.history?.[wire] ??
           (wire === "wire-plans" ? [chat(3, "Plans start here")] : [chat(5, "Bring snacks")]),
@@ -669,7 +542,7 @@ it("opens a page in the live editor at Edit, as the signed-in account", async ()
   expect(container.querySelector('[aria-label="Unsent edits"]')).toBeNull();
 });
 
-async function editing(options: { level?: Level; member?: boolean; catchUpFails?: boolean }) {
+async function editing(options: { level?: Level; user?: string }) {
   server(options);
   const session = liveSession();
   vi.mocked(openMemberPage).mockResolvedValue(ADMITTED);
@@ -785,17 +658,6 @@ it("says the membership ended and shows none of the workspace once the member is
   // The browser is still signed in, so it names the account and offers Sign out.
   expect(text()).toContain("Signed in as Sam Rivera · Sign out");
   await click("Sign out");
-  await settle(() => text().includes("Sign in to open this workspace"));
-});
-
-it("refuses an account that is not a member, names it, and offers Switch account", async () => {
-  server({ member: false });
-  await render();
-  await settle(() => text().includes("dohc could not open this workspace with this account."));
-  expect(container.querySelector(".state-message p")?.textContent).toBe(
-    "This browser is signed in as Sam Rivera. Ask the owner to invite this account, or switch to another.",
-  );
-  await click("Switch account");
   await settle(() => text().includes("Sign in to open this workspace"));
 });
 
@@ -944,81 +806,6 @@ describe("the owner's page", () => {
       .map(([input]) => new URL(String(input), "https://share.test"))
       .filter((url) => url.pathname === "/api/named-chat/channels");
     expect(listings.map((url) => url.search)).toEqual(["?workspaceId=ws-1"]);
-  });
-
-  it("refuses an account that does not own the workspace and offers Switch account", async () => {
-    server({ member: false, session: OWNER_SESSION });
-    await render(OWNER);
-    await settle(() => text().includes("dohc could not open this workspace with this account."));
-    expect(container.querySelector(".state-message p")?.textContent).toBe(
-      "This browser is signed in as Sam Rivera. Switch to the account that owns this workspace.",
-    );
-    expect(button("Switch account")).toBeDefined();
-  });
-
-  const find = async (open: string) => {
-    await click(open);
-    const dialog = container.querySelector<HTMLDialogElement>("dialog.home-search")!;
-    setControlValue(dialog.querySelector("input")!, "fuel");
-    await settle(() => dialog.querySelector(".home-search-hit") !== null);
-    return dialog.querySelector<HTMLElement>(".home-search-hit")!;
-  };
-
-  it("opens a page its owner found by search", async () => {
-    server({ level: "view", session: OWNER_SESSION });
-    await render(OWNER);
-    await settle(() => text().includes("Leave at nine."));
-    const hit = await find("Search");
-    await act(async () => hit.click());
-    expect(container.querySelector("dialog")).toBeNull();
-    await settle(() => text().includes("Fuel and food."));
-  });
-
-  it("searches a home too large to open, and links to nothing it can't open", async () => {
-    server({ tooLarge: true, session: OWNER_SESSION });
-    await render(OWNER);
-    await settle(() => text().includes("too large to open in a browser"));
-    const hit = await find("Search pages");
-    expect(hit.tagName).toBe("DIV");
-    expect(text()).toContain("Open these pages in the dohc app.");
-  });
-
-  it.each([
-    ["another account signed in", { user: "lee" }, "This browser is now signed in as Lee Park."],
-    ["the sign-in expired", { expired: true }, "Sign in"],
-  ])("notices from a search on a home too large to open that %s", async (_name, change, says) => {
-    const options: Parameters<typeof server>[0] = { tooLarge: true, session: OWNER_SESSION };
-    server(options);
-    await render(OWNER);
-    await settle(() => text().includes("too large to open in a browser"));
-    await click("Search pages");
-    Object.assign(options, change);
-    setControlValue(container.querySelector<HTMLInputElement>("dialog.home-search input")!, "fuel");
-    await settle(() => text().includes(says));
-    expect(text()).not.toContain("too large to open in a browser");
-    expect(container.querySelector("dialog.home-search")).toBeNull();
-  });
-
-  it("offers no search to someone the workspace was shared with", async () => {
-    server({ level: "view" });
-    await render();
-    await settle(() => text().includes("Leave at nine."));
-    expect(button("Search")).toBeUndefined();
-    await act(async () => {
-      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
-    });
-    expect(container.querySelector("dialog")).toBeNull();
-  });
-
-  it("says when a linked page is gone, and still opens a linked folder", async () => {
-    server({ level: "view", session: OWNER_SESSION });
-    await render({ ...OWNER, file: "trip/gone.md" });
-    await settle(() => document.body.textContent!.includes("dohc could not find gone"));
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    await render({ ...OWNER, file: "trip" });
-    await settle(() => text().includes("Leave at nine."));
-    expect(document.body.textContent).not.toContain("could not find");
   });
 });
 

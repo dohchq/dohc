@@ -319,6 +319,11 @@ describe("VersionedLiveAdapter", () => {
       ...refused,
       outcome: { kind: "unwritten", files: unwritten },
     });
+    answer = { blocked };
+    await expect(
+      adapter.materializeHeads([{ path: "b.md", diskSha256: null }]),
+    ).rejects.toMatchObject(refused);
+    answer = { ...version, unwritten };
     // Making a version writes no file.
     await expect(change.create()).rejects.toBeInstanceOf(ProtocolShapeError);
   });

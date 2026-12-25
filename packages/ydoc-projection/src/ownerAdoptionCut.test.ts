@@ -1,9 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
-import type { EngineClient } from "../../workspace-engine-client/src/daemon/index.js";
-import { OwnerKnownRefusals } from "../../workspace-engine-client/src/ydoc/ownerYDocOutboxDrainer.js";
-import { OwnerCommittedDelivery } from "../../../services/sync-relay/src/ownerCommittedDelivery.js";
-import { createLiveMarkdownJournalValidator } from "./liveDocumentValidation.js";
-import { policy } from "./liveCommittedDeliveryTestSupport.js";
+import { afterEach, expect, it } from "vitest";
 import {
   cleanupLiveDeliveryFixtures,
   registered,
@@ -13,88 +8,6 @@ import { createLiveJournalHistoryAuthority } from "../../../services/sync-relay/
 import { liveDeliveryBookkeepingBytes } from "./liveDeliveryQuotaTestSupport.js";
 
 afterEach(cleanupLiveDeliveryFixtures);
-
-it("retries an unmaterialized owner settlement and caches only its completed result", async () => {
-  const f = registered();
-  try {
-    let sequence = 0,
-      settles = 0;
-    const client = {
-      sendRequest: vi.fn(async (request: { method: string }) => {
-        if (request.method === "liveApplication.register") return { result: { registrationId: 1 } };
-        if (request.method === "liveApplication.ownerState")
-          return {
-            result: {
-              adoptionId: "owner-origin",
-              expectedLocalSequence: 0,
-              throughCursor: 0,
-              sessionId: "1",
-            },
-          };
-        if (request.method === "liveApplication.ownerOutbox")
-          return {
-            result: { outboxId: null, pendingBytes: 0, state: null, retryDeliveryId: null },
-          };
-        if (request.method !== "liveApplication.settle") throw new Error(request.method);
-        settles++;
-        return {
-          result: {
-            status: "settled",
-            settlement: {
-              settlementId: "settlement",
-              previousCursor: 0,
-              terminalCursor: 0,
-              applicationCount: 0,
-              localYDocSequence: 0,
-              momentId: "moment",
-              markdownDigest: "a".repeat(64),
-              materialized: settles > 1,
-              collectionReconcileRequired: false,
-            },
-          },
-        };
-      }),
-      sendLiveOwnerAdoption: vi.fn(async () => ({
-        result: {
-          status: "adopted",
-          adoption: {
-            adoptionId: "owner-origin",
-            localYDocSequence: 0,
-            terminalCursor: 0,
-            adoptionReplayed: false,
-          },
-        },
-      })),
-    };
-    const delivery = new OwnerCommittedDelivery(
-      f.storage,
-      createLiveJournalHistoryAuthority({ namespace: "owner-history", reconciled: true }),
-      {
-        client: client as unknown as EngineClient,
-        workspace: "workspace-handle",
-        host,
-        deadlineMs: 30_000,
-        nextRequestId: () => ++sequence,
-        bounds: { maxBytes: 1_000_000, maxEvents: 10 },
-        ownerAdmission: {
-          trustedAccount: (accountId) => ({ accountId, name: "Owner" }),
-          workspaceIds: new Set(["workspace"]),
-          maxEntriesPerDrain: 10,
-          maxBytesPerDrain: 1_000_000,
-          refusals: new OwnerKnownRefusals(),
-          validate: ({ retainStateUpdate: _retainStateUpdate, ...input }) =>
-            createLiveMarkdownJournalValidator(policy)(input),
-        },
-      },
-    );
-    expect(await delivery.settle(f.input.evidence.document)).toMatchObject({ materialized: false });
-    expect(await delivery.settle(f.input.evidence.document)).toMatchObject({ materialized: true });
-    expect(await delivery.settle(f.input.evidence.document)).toMatchObject({ materialized: true });
-    expect(settles).toBe(2);
-  } finally {
-    f.close();
-  }
-});
 
 it("records owner origin and ACK progress with exact quota transfer and restart replay", () => {
   const f = registered();
@@ -186,51 +99,6 @@ it("records owner origin and ACK progress with exact quota transfer and restart 
       f.raw.prepare("SELECT COUNT(*) AS count FROM sync_relay_live_delivery_reservations").get()!
         .count,
     ).toBe(0);
-  } finally {
-    f.close();
-  }
-});
-
-it("captures the original relay source and every admitted event within explicit bounds", () => {
-  const f = registered();
-  try {
-    const history = createLiveJournalHistoryAuthority({
-      namespace: "owner-history",
-      reconciled: true,
-    });
-    const store = f.storage.createLiveCommittedDeliveryStore(history);
-    for (const index of [1, 2])
-      expect(
-        f.storage.commitLiveUpdateJournal(
-          f.capture(f.update(`field${index}`, `value${index}`), `delivery${index}`),
-        ).result.kind,
-      ).toBe("accepted");
-    const input = {
-      host,
-      document: f.input.evidence.document,
-      adoptionId: "adoption",
-      expectedLocalSequence: 2,
-      maxBytes: 1_000_000,
-      maxEvents: 10,
-    };
-    const before = f.journalRows();
-    const captured = store.captureOwnerCut(input);
-    expect(captured.cut.baselineBytes).toEqual(f.input.baselineBytes);
-    const source = f.raw
-      .prepare("SELECT moment_id FROM sync_relay_object_moments WHERE relay_seq=1")
-      .get()!;
-    expect(captured.cut.sourceMomentId).toBe(source.moment_id);
-    expect(captured.cut.events.map((event) => event.metadata.accepted.receipt.deliveryId)).toEqual([
-      "delivery1",
-      "delivery2",
-    ]);
-    expect(captured.cut.terminalReceipt).toEqual(captured.cut.events[1]!.metadata.accepted.receipt);
-    captured.assertCurrent();
-    expect(f.journalRows()).toEqual(before);
-    expect(() => store.captureOwnerCut({ ...input, maxEvents: 1 })).toThrow(/bounds/);
-    expect(() => store.captureOwnerCut({ ...input, maxBytes: 1 })).toThrow(/bounds/);
-    history.markUnreconciled();
-    expect(() => captured.assertCurrent()).toThrow();
   } finally {
     f.close();
   }

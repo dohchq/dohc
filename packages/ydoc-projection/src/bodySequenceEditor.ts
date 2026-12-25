@@ -17,6 +17,7 @@ import {
   blockHolding,
   blockStartingAt,
   boundaryAt,
+  boundaryElement,
   createBodyReader,
   indexAt,
   positionAt,
@@ -336,6 +337,18 @@ export function bodySequenceAnchor(
   return follows < 0
     ? Y.createRelativePositionFromTypeIndex(bound.sequence, indexAt(reading, pos), side)
     : Y.createRelativePositionFromTypeIndex(bound.sequence, follows, HELD_BY_WHAT_FOLLOWS);
+}
+
+/**
+ * What each block is, by where it starts: its boundary, which stays with it through edits to it and around it. A block
+ * with none of its own is told by its turn among those. A copy, so it can be held against what the note reads as later.
+ */
+export function bodySequenceBlocks(state: EditorState): ReadonlyMap<number, unknown> {
+  const reading = boundOf(state)?.reader.reading();
+  let without = 0;
+  return new Map(
+    reading?.starts.map((start, block) => [start, boundaryElement(reading, block) ?? without++]),
+  );
 }
 
 /** Where an anchor stands in the editor now, or null when it is not of this note. */

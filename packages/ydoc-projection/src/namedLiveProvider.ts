@@ -102,6 +102,8 @@ function sameBinding(left: LiveObjectBinding, right: LiveObjectBinding): boolean
 /** The provider stopped because the relay replaced the note's lineage. Only a new provider can open the new one. */
 export const LINEAGE_REPLACED = "lineage-replaced";
 const REMOTE = Symbol("named-live-remote");
+/** The Yjs origin of every change the provider takes from its host, the first sync included. */
+export const NAMED_LIVE_REMOTE: unknown = REMOTE;
 
 /**
  * Client protocol only. The route adapter must authenticate, validate admission,

@@ -398,6 +398,20 @@ impl Notes {
         .expect("recovery frees a held note without another sync");
     }
 
+    /// Wait until A's file has every edit B sent for the note. Recovery drops
+    /// the notice before it writes the file.
+    async fn wait_for_file(&self, index: usize) {
+        let path = self.a_scratch.path().join(&self.notes[index].0);
+        let expected = self.projection(index);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while std::fs::read_to_string(&path).ok().as_ref() != Some(&expected) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("recovery writes the note it freed");
+    }
+
     fn assert_files(&self, caught_up: bool) {
         for (index, (path, _, doc)) in self.notes.iter().enumerate() {
             let expected = if caught_up {
@@ -577,7 +591,7 @@ async fn a_note_whose_check_cannot_finish_holds_only_itself() {
     .await;
     notes.wait_for_held(&[]).await;
     for index in 0..3 {
-        assert_eq!(notes.file(index), notes.projection(index));
+        notes.wait_for_file(index).await;
     }
     notes.close().await;
 }

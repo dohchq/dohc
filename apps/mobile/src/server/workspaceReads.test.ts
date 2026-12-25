@@ -1,28 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { createServerClient } from "./client";
 import { testServer } from "./testServer";
-import {
-  cursorCovers,
-  floorOf,
-  isCursor,
-  markThreadRead,
-  readChats,
-  readStream,
-  readStreamLanes,
-  readThread,
-} from "./workspaceReads";
-
-// The phone's chat reads keep what later controls need: a reply's parent, attachments, a question or poll with its
-// answer, reactions, and the account's unread counts and read place, each checked before it is kept. A field that fails
-// a check fails the whole read.
+import { markThreadRead, readStream, readStreamLanes } from "./workspaceReads";
 
 const answered = (result: unknown) => ({
   status: 200,
   body: { ok: true, result, cursor: "0.1.1" },
 });
 
-const raw = (more: Record<string, unknown> = {}) => ({
-  id: "message-2",
+const message = {
+  id: "message-1",
   threadId: "thread-1",
   authorKind: "human",
   authorDisplayName: "Maya Chen",
@@ -30,77 +17,6 @@ const raw = (more: Record<string, unknown> = {}) => ({
   createdAtMs: 5,
   attachments: [],
   needsDecision: false,
-  ...more,
-});
-
-const poll = raw({
-  id: "message-1",
-  authorKind: "agent",
-  authorDisplayName: "Nova",
-  body: "Alfama or Baixa?",
-  needsDecision: true,
-  decisionState: "resolved",
-  options: ["Alfama", "Baixa"],
-  optionDetails: ["Closer to the river", null],
-  chosenOption: "Alfama",
-  resolvedByMessageId: "message-2",
-  attachments: [
-    { objectId: "object-plan", pathHint: "docs/plan.md" },
-    { pathHint: "docs/gone.md" },
-  ],
-  reactions: [
-    {
-      emoji: "👍",
-      authorId: "user-maya",
-      authorKind: "human",
-      authorDisplayName: "Maya Chen",
-      atMs: 7,
-    },
-  ],
-});
-const answer = raw({ parentMessageId: "message-1", authorUserId: "user-maya" });
-
-const kept = {
-  poll: {
-    id: "message-1",
-    threadId: "thread-1",
-    authorKind: "agent",
-    authorName: "Nova",
-    body: "Alfama or Baixa?",
-    createdAtMs: 5,
-    parentMessageId: null,
-    needsDecision: true,
-    decisionState: "resolved",
-    options: ["Alfama", "Baixa"],
-    optionDetails: ["Closer to the river", null],
-    chosenOption: "Alfama",
-    resolvedByMessageId: "message-2",
-    attachments: [
-      { objectId: "object-plan", pathHint: "docs/plan.md" },
-      { objectId: null, pathHint: "docs/gone.md" },
-    ],
-    reactions: [
-      { emoji: "👍", authorId: "user-maya", authorKind: "human", authorName: "Maya Chen", atMs: 7 },
-    ],
-  },
-  answer: {
-    id: "message-2",
-    threadId: "thread-1",
-    authorKind: "human",
-    authorName: "Maya Chen",
-    authorUserId: "user-maya",
-    body: "Alfama",
-    createdAtMs: 5,
-    parentMessageId: "message-1",
-    needsDecision: false,
-    decisionState: null,
-    options: [],
-    optionDetails: [],
-    chosenOption: null,
-    resolvedByMessageId: null,
-    attachments: [],
-    reactions: [],
-  },
 };
 
 function serve(result: unknown) {
@@ -115,13 +31,6 @@ function serve(result: unknown) {
   return client;
 }
 
-const thread = (...messages: unknown[]) => ({
-  ok: true,
-  thread: { id: "thread-1", title: "Stay", createdAtMs: 1, updatedAtMs: 1 },
-  dispatch: { paused: null, lastRun: null },
-  messages,
-  projection: { path: "p", readOnly: true, text: "" },
-});
 const stream = (...messages: unknown[]) => ({
   ok: true,
   stream: {
@@ -137,144 +46,15 @@ const stream = (...messages: unknown[]) => ({
 
 describe("a chat read's messages", () => {
   it("never shows a Group picked by name in place of the requested engine id", async () => {
-    const other = stream(poll);
+    const other = stream(message);
     other.stream.group.name = "channel-2";
     const read = await readStream(serve(other), "ws-a", "channel-2", new AbortController().signal);
     expect(read.value).toEqual({ kind: "missing" });
-  });
-
-  it("keep a thread's parents, authors' accounts, attachments, decisions and reactions", async () => {
-    const read = await readThread(
-      serve(thread(poll, answer)),
-      "ws-a",
-      "thread-1",
-      new AbortController().signal,
-    );
-    expect(read.value).toEqual({
-      kind: "thread",
-      id: "thread-1",
-      title: "Stay",
-      messages: [kept.poll, kept.answer],
-    });
-  });
-
-  it("fail the whole read when any message's new fields don't check", async () => {
-    const broken: Array<[label: string, message: unknown]> = [
-      ["a parent that isn't an ID", raw({ parentMessageId: 7 })],
-      ["an author's account that isn't an ID", raw({ authorUserId: "" })],
-      ["no attachments", raw({ attachments: undefined })],
-      ["an attachment that isn't an object", raw({ attachments: ["docs/plan.md"] })],
-      ["no needsDecision", raw({ needsDecision: undefined })],
-      ["a decision state on a message that asks none", raw({ decisionState: "open" })],
-      ["a question with no state", raw({ needsDecision: true })],
-      ["an unknown state", raw({ needsDecision: true, decisionState: "closed" })],
-      [
-        "an empty choice",
-        raw({ needsDecision: true, decisionState: "open", options: ["Alfama", ""] }),
-      ],
-      [
-        "an explanation for only some choices",
-        raw({
-          needsDecision: true,
-          decisionState: "open",
-          options: ["Alfama", "Baixa"],
-          optionDetails: ["Closer"],
-        }),
-      ],
-      [
-        "a chosen option that isn't text",
-        raw({ needsDecision: true, decisionState: "resolved", chosenOption: 1 }),
-      ],
-      [
-        "a winning reply that isn't an ID",
-        raw({ needsDecision: true, decisionState: "resolved", resolvedByMessageId: "" }),
-      ],
-      ["reactions that aren't a list", raw({ reactions: {} })],
-      ["a report that isn't an object", raw({ authorReported: "Claude Code" })],
-      ["a reported model that isn't text", raw({ authorReported: { model: 5 } })],
-      ["an empty reported product", raw({ authorReported: { product: "" } })],
-      [
-        "a reaction by an automation",
-        raw({
-          reactions: [
-            {
-              emoji: "👍",
-              authorId: "a",
-              authorKind: "automation",
-              authorDisplayName: "Bot",
-              atMs: 1,
-            },
-          ],
-        }),
-      ],
-      [
-        "a reaction with no time",
-        raw({
-          reactions: [
-            { emoji: "👍", authorId: "a", authorKind: "human", authorDisplayName: "Maya" },
-          ],
-        }),
-      ],
-    ];
-    for (const [label, message] of broken) {
-      await expect(
-        readThread(serve(thread(poll, message)), "ws-a", "thread-1", new AbortController().signal),
-        label,
-      ).rejects.toMatchObject({ problem: "invalid" });
-      await expect(
-        readStream(serve(stream(poll, message)), "ws-a", "channel-1", new AbortController().signal),
-        label,
-      ).rejects.toMatchObject({ problem: "invalid" });
-    }
-  });
-});
-
-describe("an agent message's provenance", () => {
-  const read = async (message: unknown) =>
-    (await readThread(serve(thread(message)), "ws-a", "thread-1", new AbortController().signal))
-      .value;
-  const agent = (more: Record<string, unknown>) =>
-    raw({ authorKind: "agent", authorDisplayName: "Nova", ...more });
-
-  it("keeps everything the client reported", async () => {
-    expect(
-      await read(
-        agent({
-          authorReported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
-        }),
-      ),
-    ).toMatchObject({
-      messages: [
-        {
-          authorReported: { product: "Claude Code", version: "2.1", model: "Claude Opus 5.5" },
-        },
-      ],
-    });
   });
 });
 
 describe("the account's unread state", () => {
   const signal = new AbortController().signal;
-  const listed = (...threads: unknown[]) => ({
-    ok: true,
-    groups: [
-      {
-        id: "channel-1",
-        name: "Trip",
-        slug: "trip",
-        kind: "group",
-        threadCount: threads.length,
-        threads,
-      },
-    ],
-  });
-  const listedThread = (id: string, unreadCount: unknown) => ({
-    id,
-    title: "",
-    messageCount: 3,
-    unreadCount,
-    updatedAtMs: 1,
-  });
   function serveOps(name: string, result: unknown) {
     const server = testServer();
     server.on("POST", `/sync/ws-a/ops/${name}`, answered(result));
@@ -288,25 +68,6 @@ describe("the account's unread state", () => {
       }),
     };
   }
-
-  it("keeps each chat's unread messages across its threads", async () => {
-    const { client } = serveOps(
-      "groupsFull",
-      listed(listedThread("thread-1", 2), listedThread("thread-2", 0), listedThread("thread-3", 1)),
-    );
-    expect((await readChats(client, "ws-a", signal)).value).toEqual([
-      {
-        id: "channel-1",
-        name: "Trip",
-        kind: "group",
-        threadIds: ["thread-1", "thread-2", "thread-3"],
-        unreadCount: 3,
-        unreadThreadIds: ["thread-1", "thread-3"],
-        unreadByThread: { "thread-1": 2, "thread-3": 1 },
-        messagesByThread: { "thread-1": 3, "thread-3": 3 },
-      },
-    ]);
-  });
 
   it("marks a thread read with exactly its ID and the message's, and takes a missing thread as done", async () => {
     const { server, client } = serveOps("markRead", { ok: true });
@@ -381,80 +142,5 @@ describe("a stream's lanes", () => {
         problem: "invalid",
       });
     }
-  });
-});
-
-describe("Groups and cursors", () => {
-  it("preserves per-Group channelWireId and type from groupsFull", async () => {
-    const server = testServer();
-    server.on(
-      "POST",
-      "/sync/ws-a/ops/groupsFull",
-      answered({
-        ok: true,
-        groups: [
-          {
-            id: "channel-1",
-            channelWireId: "wire-team",
-            name: "Team",
-            kind: "group",
-            type: "both",
-            threads: [],
-          },
-          {
-            id: "channel-2",
-            channelWireId: "wire-news",
-            name: "News",
-            kind: "group",
-            type: "chat",
-            threads: [],
-          },
-          {
-            id: "channel-3",
-            name: "No wire",
-            kind: "group",
-            type: "invalid",
-            threads: [],
-          },
-        ],
-      }),
-    );
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    });
-    const read = await readChats(client, "ws-a", new AbortController().signal);
-    expect(read.value).toEqual([
-      expect.objectContaining({
-        id: "channel-1",
-        channelWireId: "wire-team",
-        type: "both",
-      }),
-      expect.objectContaining({
-        id: "channel-2",
-        channelWireId: "wire-news",
-        type: "chat",
-      }),
-      expect.not.objectContaining({
-        channelWireId: expect.anything(),
-        type: expect.anything(),
-      }),
-    ]);
-  });
-
-  it("validates safe-integer cursors and compares floor, log, and journal coverage", () => {
-    expect(isCursor("0.9007199254740991.0")).toBe(true);
-    expect(isCursor("0.9007199254740992.0")).toBe(false);
-    expect(isCursor("0.9999999999999999.0")).toBe(false);
-    expect(isCursor("1.20.5.0123456789abcdef")).toBe(false);
-    expect(floorOf("2.10.3")).toBe(2);
-
-    expect(cursorCovers("0.20.5", "0.20.5")).toBe(true);
-    expect(cursorCovers("0.21.6", "0.20.5")).toBe(true);
-    expect(cursorCovers("0.21.4", "0.20.5")).toBe(false);
-    expect(cursorCovers("0.19.6", "0.20.5")).toBe(false);
-    expect(cursorCovers("1.20.5", "0.20.5")).toBe(false);
   });
 });

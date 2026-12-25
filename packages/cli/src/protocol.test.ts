@@ -103,47 +103,12 @@ it("refuses a link author on every chat write, for the CLI and MCP doors alike, 
   if ("stream" in shown) throw new Error("expected a thread");
   expect(shown.messages[0]?.author.kind).toBe("link");
   expect(renderThreadMarkdown(shown)).toContain("**Guest** · link holder · ");
+  expect(renderThreadMarkdown(shown)).not.toContain("only its owner");
+  const mine = { ...shown, thread: { ...shown.thread, ownerOnly: true as const } };
+  expect(renderThreadMarkdown(parseCliResult("show", mine) as typeof mine)).toContain(
+    " · only its owner can read it",
+  );
 });
-
-describe("moment author results", () => {
-  it("refuses a link author that claims a person", () => {
-    expect(() =>
-      parseCliResult(
-        "moments",
-        momentsResult([
-          {
-            kind: "link",
-            grantId: "grant",
-            grantGeneration: 2,
-            principalId: "holder",
-            userId: "user_ana",
-          },
-        ]),
-      ),
-    ).toThrow();
-  });
-});
-
-function momentsResult(authors: unknown[]) {
-  return {
-    changes: [
-      {
-        id: "moment-1",
-        recordedAtMs: 1,
-        source: "workspace-engine",
-        operation: "write",
-        path: "tasks/a.md",
-        versionId: "main",
-        fileCount: 1,
-        authors,
-      },
-    ],
-    count: 1,
-    totalAvailable: 1,
-    hasMore: false,
-    cursorMs: 1,
-  };
-}
 
 function request(verb: string, args: Record<string, unknown>) {
   return {

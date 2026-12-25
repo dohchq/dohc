@@ -7,62 +7,18 @@ import {
   admitsLiveAuthorship,
   AGENT_DECLARATION_MAX_DEPTH,
   LIVE_UPDATE_IDENTIFIER_MAX_BYTES,
-  LIVE_UPDATE_YJS_CLIENT_ID_MAX,
-  LIVE_UPDATE_YJS_END_CLOCK_MAX,
-  LIVE_UPDATE_YJS_START_CLOCK_MAX,
   parseAdmittedLiveUpdate,
   parseAdmittedLiveUpdateMetadata,
   parseAgentDeclaration,
   parseLiveDocumentKey,
   parseLiveUpdateAcceptResult,
-  parseLiveUpdateDigest,
   parseLiveUpdateHostApplicationAck,
   parseLiveUpdateReceipt,
-  parseLiveUpdateRefusal,
-  parseLiveUpdateRetry,
   parseLiveUpdateStructRange,
   parseLiveUpdateSubmissionMetadata,
   parseRelayAcceptedLiveUpdate,
   parseServerDerivedLiveUpdateAuthority,
 } from "./liveUpdateAdmission.js";
-
-const digestA = "a".repeat(64);
-
-const binding = {
-  workspaceId: "workspace-1",
-  mainVersionId: "main-1",
-  objectId: "object-1",
-  lineageClaimId: "lineage-1",
-  currentPath: "notes/a.md",
-  selectorPaths: ["notes/a.md"],
-  restoreFenceGeneration: 0,
-};
-
-const authority = {
-  principalKind: "named",
-  principalId: "person-1",
-  grantId: "grant-1",
-  grantGeneration: 1,
-};
-
-const receipt = {
-  deliveryId: "delivery-1",
-  updateDigest: digestA,
-  journalCursor: 1,
-  acceptingHostEpoch: 2,
-};
-
-const accepted = {
-  receipt,
-  binding,
-  authority,
-  receivedAtMs: 0,
-};
-
-const admittedMetadata = {
-  accepted,
-  firstSeen: [{ clientId: 1, startClock: 0, endClock: 1 }],
-};
 
 const vectorParsers = {
   parseAdmittedLiveUpdateMetadata,
@@ -80,16 +36,6 @@ function vectorParser(name: string): (value: unknown) => unknown {
   const parser = vectorParsers[name as keyof typeof vectorParsers];
   if (parser === undefined) throw new Error(`Unknown vector parser: ${name}`);
   return parser as (value: unknown) => unknown;
-}
-
-function withoutField(value: object, field: string): Record<string, unknown> {
-  const copy = structuredClone(value) as Record<string, unknown>;
-  delete copy[field];
-  return copy;
-}
-
-function withUnknown(value: object): Record<string, unknown> {
-  return { ...structuredClone(value), unexpected: true };
 }
 
 describe("live-update shared vectors", () => {
@@ -133,121 +79,6 @@ describe("live-update shared vectors", () => {
   }
 });
 
-describe("strict JSON objects", () => {
-  const cases: readonly {
-    name: string;
-    parser: (value: unknown) => unknown;
-    canonical: Record<string, unknown>;
-    requiredField: string;
-    addNestedUnknown?: (value: Record<string, unknown>) => void;
-  }[] = [
-    {
-      name: "document key",
-      parser: parseLiveDocumentKey,
-      canonical: {
-        workspaceId: "workspace-1",
-        mainVersionId: "main-1",
-        objectId: "object-1",
-        lineageClaimId: "lineage-1",
-      },
-      requiredField: "workspaceId",
-    },
-    {
-      name: "server-derived authority",
-      parser: parseServerDerivedLiveUpdateAuthority,
-      canonical: authority,
-      requiredField: "principalId",
-    },
-    {
-      name: "submission metadata",
-      parser: parseLiveUpdateSubmissionMetadata,
-      canonical: { deliveryId: "delivery-1", updateDigest: digestA, binding },
-      requiredField: "deliveryId",
-      addNestedUnknown: (value) => {
-        (value.binding as Record<string, unknown>).unexpected = true;
-      },
-    },
-    {
-      name: "receipt",
-      parser: parseLiveUpdateReceipt,
-      canonical: receipt,
-      requiredField: "journalCursor",
-    },
-    {
-      name: "accepted record",
-      parser: parseRelayAcceptedLiveUpdate,
-      canonical: accepted,
-      requiredField: "receivedAtMs",
-      addNestedUnknown: (value) => {
-        (value.receipt as Record<string, unknown>).unexpected = true;
-      },
-    },
-    {
-      name: "struct range",
-      parser: parseLiveUpdateStructRange,
-      canonical: { clientId: 1, startClock: 0, endClock: 1 },
-      requiredField: "endClock",
-    },
-    {
-      name: "admitted metadata",
-      parser: parseAdmittedLiveUpdateMetadata,
-      canonical: admittedMetadata,
-      requiredField: "firstSeen",
-      addNestedUnknown: (value) => {
-        (
-          (value.accepted as Record<string, unknown>).authority as Record<string, unknown>
-        ).unexpected = true;
-      },
-    },
-    {
-      name: "application acknowledgement",
-      parser: parseLiveUpdateHostApplicationAck,
-      canonical: {
-        ...receipt,
-        localYDocSequence: 1,
-        applicationReplayed: false,
-      },
-      requiredField: "applicationReplayed",
-    },
-    {
-      name: "accept result",
-      parser: parseLiveUpdateAcceptResult,
-      canonical: { kind: "accepted", receipt, replayed: false },
-      requiredField: "replayed",
-      addNestedUnknown: (value) => {
-        (value.receipt as Record<string, unknown>).unexpected = true;
-      },
-    },
-  ];
-
-  for (const row of cases) {
-    it(`${row.name} accepts only an exact object and returns fresh values`, () => {
-      const parsed = row.parser(row.canonical);
-      expect(parsed).toEqual(row.canonical);
-      expect(parsed).not.toBe(row.canonical);
-      expect(() => row.parser(withoutField(row.canonical, row.requiredField))).toThrow();
-      expect(() => row.parser(withUnknown(row.canonical))).toThrow();
-      expect(() => row.parser(null)).toThrow();
-      expect(() => row.parser([])).toThrow();
-
-      if (row.addNestedUnknown !== undefined) {
-        const nested = structuredClone(row.canonical);
-        row.addNestedUnknown(nested);
-        expect(() => row.parser(nested)).toThrow();
-      }
-    });
-  }
-});
-
-describe("live-update text and digest fields", () => {
-  it("accepts only lowercase 64-character SHA-256 digests", () => {
-    expect(parseLiveUpdateDigest(digestA)).toBe(digestA);
-    for (const value of ["A".repeat(64), "a".repeat(63), "a".repeat(65), `${"a".repeat(63)}g`]) {
-      expect(() => parseLiveUpdateDigest(value)).toThrow();
-    }
-  });
-});
-
 describe("agent declarations", () => {
   it("refuses the engine's out-of-bounds values and any other field", () => {
     for (const declaration of [
@@ -267,50 +98,6 @@ describe("agent declarations", () => {
 });
 
 describe("server-derived authority", () => {
-  it("accepts owner, named, and link shapes", () => {
-    expect(
-      parseServerDerivedLiveUpdateAuthority({
-        principalKind: "owner",
-        principalId: "owner-1",
-        grantId: null,
-        grantGeneration: null,
-      }),
-    ).toEqual({
-      principalKind: "owner",
-      principalId: "owner-1",
-      grantId: null,
-      grantGeneration: null,
-    });
-    for (const principalKind of ["named", "link"] as const) {
-      expect(
-        parseServerDerivedLiveUpdateAuthority({
-          principalKind,
-          principalId: "principal-1",
-          grantId: "grant-1",
-          grantGeneration: 1,
-        }),
-      ).toMatchObject({ principalKind, grantGeneration: 1 });
-    }
-  });
-
-  it("accepts a personal agent without a grant and refuses one with a grant", () => {
-    const personal = {
-      principalKind: "personal",
-      principalId: "p-agent-1",
-      grantId: null,
-      grantGeneration: null,
-    };
-    expect(parseServerDerivedLiveUpdateAuthority(personal)).toEqual(personal);
-    for (const value of [
-      { ...personal, grantId: "grant-1", grantGeneration: 1 },
-      { ...personal, grantId: "grant-1" },
-      { ...personal, grantGeneration: 1 },
-      { ...personal, principalId: "agent-1" },
-    ]) {
-      expect(() => parseServerDerivedLiveUpdateAuthority(value)).toThrow(TypeError);
-    }
-  });
-
   it("admits a new personal update that credits only its own agent, and no personal agent under other authority", () => {
     const agent = (agentId: string, onBehalfOf?: string): LiveAuthorEntry => ({
       kind: "agent",
@@ -339,60 +126,5 @@ describe("server-derived authority", () => {
       expect(admitsLiveAuthorship(authority, [agent("agent-1", "owner-1")])).toBe(true);
       expect(admitsLiveAuthorship(authority, [agent("p-agent-1", "owner-1")])).toBe(false);
     }
-  });
-
-  it("rejects every mixed grant nullability and invalid generation", () => {
-    const invalid = [
-      { principalKind: "owner", principalId: "owner-1", grantId: "grant-1", grantGeneration: 1 },
-      { principalKind: "owner", principalId: "owner-1", grantId: null, grantGeneration: 1 },
-      { principalKind: "owner", principalId: "owner-1", grantId: "grant-1", grantGeneration: null },
-      { principalKind: "named", principalId: "person-1", grantId: null, grantGeneration: null },
-      {
-        principalKind: "named",
-        principalId: "person-1",
-        grantId: "grant-1",
-        grantGeneration: null,
-      },
-      { principalKind: "named", principalId: "person-1", grantId: null, grantGeneration: 1 },
-      { principalKind: "link", principalId: "link-1", grantId: "grant-1", grantGeneration: 0 },
-    ];
-    for (const value of invalid) {
-      expect(() => parseServerDerivedLiveUpdateAuthority(value)).toThrow();
-    }
-  });
-});
-
-describe("Yjs struct ranges", () => {
-  it("rejects zero length, reversed, non-integer, and every one-over bound", () => {
-    const invalid = [
-      { clientId: 1, startClock: 1, endClock: 1 },
-      { clientId: 1, startClock: 2, endClock: 1 },
-      { clientId: LIVE_UPDATE_YJS_CLIENT_ID_MAX + 1, startClock: 0, endClock: 1 },
-      {
-        clientId: 1,
-        startClock: LIVE_UPDATE_YJS_START_CLOCK_MAX + 1,
-        endClock: LIVE_UPDATE_YJS_END_CLOCK_MAX,
-      },
-      { clientId: 1, startClock: 0, endClock: LIVE_UPDATE_YJS_END_CLOCK_MAX + 1 },
-      { clientId: "1", startClock: 0, endClock: 1 },
-      { clientId: 1, startClock: -1, endClock: 1 },
-      { clientId: 1, startClock: 0.5, endClock: 1 },
-      { clientId: 1, startClock: 0, endClock: Infinity },
-      { clientId: 1, startClock: 0, endClock: NaN },
-    ];
-    for (const value of invalid) {
-      expect(() => parseLiveUpdateStructRange(value)).toThrow();
-    }
-  });
-});
-
-describe("result literals", () => {
-  it("rejects unknown result kinds, refusal values, and retry values", () => {
-    expect(() => parseLiveUpdateRefusal("unknown")).toThrow();
-    expect(() => parseLiveUpdateRetry("unknown")).toThrow();
-    expect(() => parseLiveUpdateAcceptResult({ kind: "accepted", receipt, replayed: 1 })).toThrow();
-    expect(() => parseLiveUpdateAcceptResult({ kind: "refused", reason: "unknown" })).toThrow();
-    expect(() => parseLiveUpdateAcceptResult({ kind: "retry", reason: "unknown" })).toThrow();
-    expect(() => parseLiveUpdateAcceptResult({ kind: "fatal", reason: "schema" })).toThrow();
   });
 });

@@ -6,6 +6,8 @@ import type { EngineStoreRefusal } from "@dohc/workspace-engine-client";
 export const WRITE_ASSET_MAX_BYTES = 20 * 1024 * 1024;
 // The most files one check may name.
 export const MAX_FILE_TOKENS = 256;
+/** The kind of a notice that an app waits for a person. Only its own workspace shows it. */
+export const APP_WAITS_KIND = "app-waits";
 export const ISLAND_APP_ROOT = "workshop-island";
 export const ENGINE_STORE_BACKUP_DIR = ".dohc/engine/pre-v2-backup";
 export const ENGINE_STORE_UPDATE_NEXT_STEP = "Update dohc to continue. Your files are unchanged.";

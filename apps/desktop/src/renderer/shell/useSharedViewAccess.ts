@@ -140,14 +140,18 @@ export function useSharedViewAccess(input: {
         } catch (error) {
           if (!isCurrent() || startedEpoch !== epoch) return unverified();
           buttonPulls = [];
+          const errorKind =
+            !!error && typeof error === "object" && "errorKind" in error ? error.errorKind : null;
+          // The download goes on, and stops when no pull comes for it.
+          if (errorKind === "file-arriving") {
+            failures = 0;
+            nextPullAt = Date.now() + 30_000;
+            return unverified();
+          }
           failures += 1;
           const backoff = Math.min(600_000, 30_000 * 2 ** Math.min(failures - 1, 5));
           nextPullAt = Date.now() + Math.min(600_000, backoff * (0.8 + Math.random() * 0.4));
-          paused =
-            !!error &&
-            typeof error === "object" &&
-            "errorKind" in error &&
-            error.errorKind === "unauthorized";
+          paused = errorKind === "unauthorized";
           if (paused || failures === 3) latest.current.onPersistentFailure(error);
           return unverified();
         } finally {

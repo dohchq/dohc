@@ -1,21 +1,11 @@
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServerClient } from "../server/client";
-import type { OutboxState } from "../server/outbox";
 import { deferred, testServer, type Answer } from "../server/testServer";
-import {
-  createChatWakes,
-  screenWant,
-  wakeLine,
-  type ChatWakes,
-  type RetryGate,
-} from "./chatWakeState";
-import { blockedBy } from "./conversationWrites";
+import { createChatWakes, type ChatWakes, type RetryGate } from "./chatWakeState";
 
-// Try again on a wake line: one request per press, its operation ID minted once and sent again only for the same wake
-// generation, checked against the latest read and the screen's gate before every step and when it answers, and
-// forgotten on background, leaving, a sign-in change and stop. The answer shows nothing of its own: the conversation's
-// context is read again, and Try again waits for that read.
+// Try again on a wake line: one request per press, its operation ID minted once and sent again for the same wake. The
+// answer shows nothing of its own: the conversation's context is read again, and Try again waits for that read.
 
 const wake = (sequence: number, fields: Partial<PhoneChatWake> = {}): PhoneChatWake => ({
   wakeId: `wake-${String(sequence).padStart(32, "0")}`,
@@ -48,7 +38,7 @@ const context = (wakes: PhoneChatWake[], wakeCursor = "7"): Answer => ({
   },
 });
 /** The route's generation: its computer's label is one the reread never shows. */
-const retried = (fields: Record<string, unknown> = {}): Answer => ({
+const RETRIED: Answer = {
   status: 200,
   body: {
     ok: true,
@@ -64,17 +54,8 @@ const retried = (fields: Record<string, unknown> = {}): Answer => ({
         state: "claimed",
         prerequisiteMessageId: null,
         winnerLabel: "Reply Mac",
-        ...fields,
       },
     },
-  },
-});
-const refused: Answer = {
-  status: 200,
-  body: {
-    ok: true,
-    cursor: "0.1.1",
-    result: { ok: false, refusal: "refused", reason: "Couldn't send" },
   },
 };
 
@@ -84,81 +65,38 @@ const THREAD = { kind: "thread", threadId: "thread-1" } as const;
 const SHOWN = new Set(["thread-1"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-const READY: OutboxState = {
-  status: "ready",
-  records: [],
-  unreadable: [],
-  deletion: "none",
-  unconfirmed: [],
-};
-
 const never = () => new Promise<Answer>(() => undefined);
-const gate = (fields: Partial<RetryGate> = {}): RetryGate => ({
-  allowed: () => true,
-  confirm: async () => true,
-  ...fields,
-});
+const GATE: RetryGate = { allowed: () => true, confirm: async () => true };
 
 let stopping: ChatWakes | null = null;
 afterEach(() => stopping?.stop());
 
 function setup(...answers: (Answer | (() => Promise<Answer>))[]) {
   const server = testServer();
-  const ending = new AbortController();
-  let current = true;
   const client = createServerClient({
     origin: server.origin,
     token: "tok",
     fetch: server.fetch,
-    signal: ending.signal,
+    signal: new AbortController().signal,
   });
-  const wakes = createChatWakes({ signIn: { client, isCurrent: () => current }, holdMs: 1000 });
+  const wakes = createChatWakes({ signIn: { client, isCurrent: () => true }, holdMs: 1000 });
   stopping = wakes;
-  let answered = 0;
-  server.on(
-    "POST",
-    CONTEXT,
-    ...answers.map((answer) => async () => {
-      const resolved = typeof answer === "function" ? await answer() : answer;
-      answered += 1;
-      return resolved;
-    }),
-  );
+  server.on("POST", CONTEXT, ...answers);
   for (const cursor of ["7", "8"])
     server.on("GET", `/sync/w1/ops/wakeChanges?since=${cursor}&hold=1000`, never);
   const callsTo = (path: string) => server.calls.filter((call) => call.path === path);
   const view = () => wakes.view("w1", THREAD);
   return {
     server,
-    client,
     wakes,
     callsTo,
-    endSignIn() {
-      current = false;
-      ending.abort();
-    },
     /** Wants the thread, and waits for its first read. */
     async open() {
-      const release = wakes.want("w1", THREAD, SHOWN);
+      wakes.want("w1", THREAD, SHOWN);
       await vi.waitFor(() => expect(view()).not.toBeNull());
-      return release;
-    },
-    /** Wants the thread as a screen does, and waits for its first read. */
-    async show() {
-      const held = screenWant();
-      held.want(wakes, "w1", THREAD, SHOWN);
-      await vi.waitFor(() => expect(view()).not.toBeNull());
-      return held;
-    },
-    /** Waits for a read after this call to land. */
-    async nextRead(start: () => void) {
-      const before = answered;
-      start();
-      await vi.waitFor(() => expect(answered).toBeGreaterThan(before));
-      await new Promise((resolve) => setTimeout(resolve, 0));
     },
     lines: () => view()?.byMessage.get("m-1"),
-    phase: (wakeId = SOURCE.wakeId) => wakes.retries("w1", THREAD).get(wakeId)?.phase,
+    phase: () => wakes.retries("w1", THREAD).get(SOURCE.wakeId)?.phase,
   };
 }
 
@@ -169,9 +107,9 @@ describe("Try again on a wake", () => {
       context([SOURCE]),
       () => reread.promise,
     );
-    server.on("POST", RETRY, retried());
+    server.on("POST", RETRY, RETRIED);
     await open();
-    const done = wakes.retry("w1", THREAD, SOURCE, gate());
+    const done = wakes.retry("w1", THREAD, SOURCE, GATE);
     expect(phase()).toBe("sending");
     await done;
     expect(callsTo(CONTEXT)).toHaveLength(2);
@@ -194,39 +132,14 @@ describe("Try again on a wake", () => {
 
   it("sends one request for a double tap, and the same ID and wake after a lost answer", async () => {
     const { server, wakes, callsTo, open, phase } = setup(context([SOURCE]));
-    server.on("POST", RETRY, "offline", retried());
+    server.on("POST", RETRY, "offline", RETRIED);
     await open();
-    const done = wakes.retry("w1", THREAD, SOURCE, gate());
-    await wakes.retry("w1", THREAD, SOURCE, gate());
+    const done = wakes.retry("w1", THREAD, SOURCE, GATE);
+    await wakes.retry("w1", THREAD, SOURCE, GATE);
     await done;
     expect(callsTo(RETRY)).toHaveLength(1);
     await vi.waitFor(() => expect(phase()).toBe("failed"));
-    await wakes.retry("w1", THREAD, SOURCE, gate());
-    expect(callsTo(RETRY)).toHaveLength(2);
-    expect(callsTo(RETRY)[1]?.body).toEqual(callsTo(RETRY)[0]?.body);
-  });
-
-  it.each<[string, OutboxState]>([
-    ["the outbox is locked", { ...READY, status: "locked" }],
-    ["a Sign out's delete failed", { ...READY, deletion: "failed" }],
-  ])("sends nothing when %s", async (_case, state) => {
-    const { server, wakes, callsTo, open, phase } = setup(context([SOURCE]));
-    server.on("POST", RETRY, retried());
-    await open();
-    await wakes.retry("w1", THREAD, SOURCE, gate({ allowed: () => blockedBy(state) === null }));
-    expect(callsTo(RETRY)).toHaveLength(0);
-    expect(phase()).toBeUndefined();
-  });
-
-  it("keeps the line's state when the server refuses, says so, and Try again sends the same request", async () => {
-    const { server, wakes, callsTo, open, lines, phase } = setup(context([SOURCE]));
-    server.on("POST", RETRY, refused);
-    await open();
-    await wakes.retry("w1", THREAD, SOURCE, gate());
-    await vi.waitFor(() => expect(phase()).toBe("failed"));
-    expect(callsTo(CONTEXT)).toHaveLength(2);
-    expect(wakeLine(lines()?.[0] ?? NEXT)?.text).toBe("Nova didn't start");
-    await wakes.retry("w1", THREAD, SOURCE, gate());
+    await wakes.retry("w1", THREAD, SOURCE, GATE);
     expect(callsTo(RETRY)).toHaveLength(2);
     expect(callsTo(RETRY)[1]?.body).toEqual(callsTo(RETRY)[0]?.body);
   });

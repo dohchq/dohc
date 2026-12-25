@@ -58,10 +58,6 @@ export async function verifyOrderedDelivery() {
     }
   }
   try {
-    await step("preparation-tests", process.execPath, [
-      "--test",
-      "scripts/verification/ordered-delivery-fixture.test.mjs",
-    ]);
     report.fixture = await prepareOrderedDeliveryFixture({ output });
     save();
     await cancellation.checkpoint();

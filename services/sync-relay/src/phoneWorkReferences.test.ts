@@ -192,13 +192,13 @@ describe("a phone's work links", () => {
         kind: "file",
         path: "docs/plan.md",
         objectId: "plan",
-        change: { id: "moment-0" },
+        currentChange: { id: "moment-0" },
       },
       [refs.secret]: {
         kind: "file",
         path: "private/secret.md",
         objectId: "secret",
-        change: { id: "moment-1" },
+        currentChange: { id: "moment-1" },
       },
     });
     const bytes = (expected: string) =>
@@ -212,6 +212,25 @@ describe("a phone's work links", () => {
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
   });
 
+  it("keeps a file where it is when a stale move or deletion lost to another save", async () => {
+    const { h, read } = await fixture();
+    const place = { [refs.plan]: { kind: "file", path: "docs/plan.md" } };
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const stale = { objectId: "plan", beforeContent: "Older", beforePath: "docs/plan.md" };
+    await putBlob(h, "ana", ws, "Older");
+    await appendLog(h, "ana", ws, [
+      moment("docs/moved.md", "Older", { ...stale, momentId: "stale-move", operation: "rename" }),
+    ]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    const gone = { ...stale, operation: "delete", afterContent: null, afterPath: null } as const;
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", { ...gone, momentId: "stale" })]);
+    expect(await read("ana", [refs.plan])).toEqual(place);
+    // One made from what the file holds does delete it.
+    const real = { ...gone, beforeContent: "docs/plan.md", momentId: "real" };
+    await appendLog(h, "ana", ws, [moment("docs/plan.md", "", real)]);
+    expect(await read("ana", [refs.plan])).toEqual({ [refs.plan]: null });
+  });
+
   it("gives a placed file's latest change, and its author only when the log records one", async () => {
     const { h, storage } = await fixture();
     saveAccountName(storage, "ben", "Ben", 1);
@@ -219,9 +238,11 @@ describe("a phone's work links", () => {
       const response = await h(ask(ws, user, { references: [reference], canvas: true }));
       const { result } = (await json(response)) as { result: unknown };
       const found = PHONE_READS.workReferences.parse(result).references[reference];
-      return found?.kind === "file" ? found.change : found;
+      return found?.kind === "file" ? found.currentChange : found;
     };
     let n = 0;
+    // The fixture wrote the page's path as its first text. Each save starts from the one before, as a computer's does.
+    let held = "docs/plan.md";
     const write = async (options: {
       authors?: unknown;
       admitted?: unknown;
@@ -235,8 +256,11 @@ describe("a phone's work links", () => {
           objectId: "plan",
           momentId,
           versionId: options.versionId ?? "main",
+          beforeContent: held,
+          beforePath: "docs/plan.md",
         }),
       ]);
+      if (!options.versionId) held = text;
       // The relay alone writes most of these, so they are put on the row it already admitted.
       storage.db
         .prepare(

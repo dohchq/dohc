@@ -76,10 +76,24 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
   const askedRuns: Array<[string, string]> = [];
   const changes: string[] = [];
   const errors: unknown[] = [];
+  // What the tool's list of the threads at work says of each. It leaves out the others.
+  const atWork = new Map<string, boolean | null>();
+  const activity = vi.fn(async ({ cursor = 0 }: { cursor?: number }) => ({
+    threads: [...atWork].slice(cursor, cursor + 1).map(([threadId, waiting]) => ({
+      threadId,
+      waiting,
+      subagentOf: null,
+      status: "running",
+      runId: null,
+      updatedAtMs: 0,
+    })),
+    nextCursor: cursor + 1 < atWork.size ? cursor + 1 : null,
+  }));
   const states = createThreadStates({
     ledger: store.ledger,
     tool: {
       thread: read,
+      activity,
       forward,
       run: async (threadId, runId) => {
         askedRuns.push([threadId, runId]);
@@ -119,6 +133,8 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
     at: (ms: number) => {
       now = ms;
     },
+    atWork,
+    activity,
     askedRuns,
     runState: (next: T3CodeRun["state"], runId = "any") => {
       ofRun.set(runId, next);
@@ -169,6 +185,220 @@ describe("what an agent thread is doing with a forwarded message", () => {
     // The saved row holds ids and times only.
     expect(JSON.stringify(rows())).not.toContain("q-");
     states.stop();
+  });
+
+  it("says what waits and since when, and whether the last look heard about it", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool, at, read, changes } = setup({}, [row]);
+    // The saved rows are read, and no thread is heard about yet.
+    expect(await states.followed()).toMatchObject([{ toolThreadId: "t3-1", heard: false }]);
+    at(7_000);
+    const approval = (waitingItemId: string) =>
+      tool(thread([run("run-1", "working")], { waitingOnPerson: true, waitingItemId }));
+    approval("item-1");
+    await states.check();
+    expect(await states.followed()).toMatchObject([
+      { workspaceId: WORKSPACE, asks: { what: "item-1", sinceMs: 7_000 }, heard: true },
+    ]);
+    at(8_000);
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { sinceMs: 7_000 } }]);
+
+    // One failed look is told at once, before the line says so.
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    let before = changes.length;
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ heard: false }]);
+    expect(line(states)?.uncheckedSinceMs).toBeUndefined();
+    expect(changes.length).toBe(before + 1);
+
+    approval("item-2");
+    before = changes.length;
+    await states.check();
+    expect(await states.followed()).toMatchObject([
+      { asks: { what: "item-2", sinceMs: 8_000 }, heard: true },
+    ]);
+    expect(changes.length).toBe(before + 1);
+    tool(thread([run("run-1", "working")]));
+    await states.check();
+    expect((await states.followed())?.[0]?.asks).toBeUndefined();
+    states.stop();
+  });
+
+  it("keeps a private box that the thread's newest activity no longer shows, until T3 Code says it is over", async () => {
+    const { states, tool, at, atWork, activity } = setup();
+    states.forwarded(forwarded());
+    const going = [run("run-1", "working")];
+    at(7_000);
+    tool(thread(going, { waitingOnPerson: true, waitingItemId: "box", privateBox: "box" }));
+    await states.check();
+    expect(activity).not.toHaveBeenCalled();
+
+    at(9_000);
+    tool(thread(going, { mayHideBox: true }));
+    atWork.set("other", false).set("t3-1", true);
+    const box = { asks: { what: "box", questionId: null, sinceMs: 7_000 } };
+    for (let look = 0; look < 2; look++) {
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ ...box, heard: true }]);
+      expect(line(states)).toMatchObject({ state: "waiting-in-tool" });
+    }
+
+    // An approval beside it is answered, and the box still waits.
+    tool(thread(going, { waitingOnPerson: true, waitingItemId: "approval", mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "approval" } }]);
+    tool(thread(going, { mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: true }]);
+
+    // T3 Code doesn't say, or can't be asked. The line goes on either way.
+    atWork.delete("t3-1");
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: false }]);
+    activity.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { what: "box" }, heard: false }]);
+    expect(line(states)?.uncheckedSinceMs).toBeUndefined();
+
+    atWork.set("t3-1", false);
+    await states.check();
+    const [over] = (await states.followed())!;
+    expect(over).toMatchObject({ heard: true });
+    expect(over!.asks).toBeUndefined();
+    expect(line(states)).toMatchObject({ state: "working" });
+    const asked = activity.mock.calls.length;
+    await states.check();
+    expect(activity.mock.calls.length).toBe(asked);
+    states.stop();
+  });
+
+  it("hasn't heard about a thread that may hide a private box, such as after a restart, until T3 Code's list tells", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool, atWork, activity } = setup({}, [row]);
+    const going = [run("run-1", "working")];
+    // A question shows, and the box behind it doesn't.
+    tool(thread(going, { waitingOnPerson: true, questionId: "q-1", mayHideBox: true }));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" }, heard: true }]);
+    tool(thread(going, { mayHideBox: true }));
+    for (const said of [true, null]) {
+      atWork.set("t3-1", said);
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ heard: false }]);
+    }
+    atWork.set("t3-1", false);
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ heard: true }]);
+    const asked = activity.mock.calls.length;
+    await states.check();
+    expect(activity.mock.calls.length).toBe(asked);
+
+    // Work that ended takes its box along, so there is nothing to ask.
+    states.forwarded(forwarded({ messageId: "message-2", runId: "run-2" }));
+    tool(thread([run("run-2", "in-line")]));
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ messageId: "message-2", heard: true }]);
+    expect(activity.mock.calls.length).toBe(asked);
+    states.stop();
+  });
+
+  it("keeps asking about a thread whose own work is over while other work there may hide a private box", async () => {
+    const reminder = { state: "sent" as const, runId: "run-1", atMs: 3_000 };
+    const { states, tool, atWork } = setup({}, [{ ...forwarded(), reminder }]);
+    tool(thread([run("run-2", "working"), run("run-1", "ended")], { mayHideBox: true }));
+    atWork.set("t3-1", true);
+    for (let look = 0; look < 2; look++) {
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ heard: false }]);
+      expect(line(states)).toBeNull();
+    }
+    atWork.set("t3-1", false);
+    await states.check();
+    expect(line(states)).toMatchObject({ state: "silent" });
+    expect(await states.followed()).toEqual([]);
+    states.stop();
+  });
+
+  it("asks T3 Code's list once a look for a thread that several chats forward to", async () => {
+    const { states, tool, atWork, activity } = setup();
+    for (const chatThreadId of ["thread-a", "thread-b", "thread-c"])
+      states.forwarded(forwarded({ chatThreadId }));
+    tool(thread([run("run-1", "working")], { mayHideBox: true }));
+    atWork.set("t3-1", true);
+    await states.check();
+    activity.mockClear();
+    await states.check();
+    expect(activity).toHaveBeenCalledTimes(1);
+    expect((await states.followed())!.map((row) => row.heard)).toEqual([false, false, false]);
+    states.stop();
+  });
+
+  it("hasn't heard about a thread again until a retry has succeeded, or since a newer message", async () => {
+    const { states, tool, read, changes } = setup();
+    states.forwarded(forwarded());
+    const working = thread([run("run-1", "working")]);
+    tool(working);
+    await states.check();
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    await states.check();
+    let answer = (_state: T3CodeThreadState) => {};
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const asked = read.mock.calls.length;
+    const retry = states.check();
+    await vi.waitFor(() => expect(read.mock.calls.length).toBe(asked + 1));
+    expect(await states.followed()).toMatchObject([{ heard: false }]);
+    answer(working);
+    await retry;
+    expect(await states.followed()).toMatchObject([{ heard: true }]);
+
+    // The next message goes out while the thread is read for the one before.
+    read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    const during = states.check();
+    await vi.waitFor(() => expect(read.mock.calls.length).toBe(asked + 2));
+    const before = changes.length;
+    states.forwarded(forwarded({ messageId: "message-2" }));
+    await Promise.resolve();
+    expect(changes.length).toBe(before + 1);
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    answer(working);
+    await during;
+    expect(await states.followed()).toMatchObject([{ messageId: "message-2", heard: false }]);
+    states.stop();
+  });
+
+  it("says what a thread waits on while the reminder for its ended work can't go", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool } = setup({ reminder: async () => "later" }, [row]);
+    // The message's own work is over, and other work in the thread asks.
+    tool(thread([run("run-1", "ended")], { waitingOnPerson: true, questionId: "q-1" }));
+    await states.check();
+    expect(line(states)).toBeNull();
+    expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" }, heard: true }]);
+    states.stop();
+  });
+
+  it("says a thread still waits on the person when its question outlives the work and the reminder", async () => {
+    const reminders: ForwardRow["reminder"][] = [
+      { state: "sent", runId: "run-1", atMs: 3_000 },
+      { state: "recorded", atMs: 3_000 },
+    ];
+    for (const reminder of reminders) {
+      const { states, tool } = setup({}, [{ ...forwarded(), reminder }]);
+      const over = [run("run-1", "ended")];
+      tool(thread(over, { waitingOnPerson: true, waitingItemId: "q-1", questionId: "q-1" }));
+      await states.check();
+      expect(line(states)).toMatchObject({ state: "waiting-in-tool", questionId: "q-1" });
+      expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" } }]);
+      // An approval came beside it, so it can't be answered here now.
+      tool(thread(over, { waitingOnPerson: true, waitingItemId: "q-1" }));
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ asks: { questionId: null } }]);
+      tool(thread(over));
+      await states.check();
+      expect(line(states)).toMatchObject({ state: "silent" });
+      states.stop();
+    }
   });
 
   it("never sends a second reminder after a restart between recording it and sending it", async () => {

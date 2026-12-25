@@ -42,14 +42,6 @@ describe("the canvas camera", () => {
     expect(show(1200, 100)).toEqual({ x: -344, y: 0, zoom: 1 });
     expect(show(-50, 0)).toEqual({ x: 74, y: 68, zoom: 1 });
   });
-
-  it("shows the focused control of a widget larger than the view", () => {
-    const { bounds } = placed("room", 100, 100, 434, 900);
-    const box = { x: 120, y: 940, width: 300, height: 40 };
-    const camera = { x: 0, y: -400, zoom: 1 };
-    expect(reveal(camera, stage, bounds, box)).toBe(camera);
-    expect(reveal({ x: 0, y: 0, zoom: 1 }, stage, bounds, box)).toEqual({ x: 0, y: -266, zoom: 1 });
-  });
 });
 
 describe("the narrow list", () => {

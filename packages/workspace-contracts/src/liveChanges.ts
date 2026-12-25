@@ -39,14 +39,6 @@ export const BegunLiveChange = z.object({ changeId: z.string().min(1), atMs: AtM
 export type BegunLiveChange = z.infer<typeof BegunLiveChange>;
 export const LiveChangeList = z.object({ changes: z.array(LiveDocumentChanges) }).strict();
 
-/** The relay already shows what the action would produce, so the action changes nothing. */
-export function liveChangeAlreadyShown(
-  action: LiveChangeAction,
-  status: LiveDocumentStatus,
-): boolean {
-  return action === "stopped" ? status === "retired" : status === "ready" || status === "preparing";
-}
-
 /**
  * Settles a change an interrupted action left pending: "unrecorded", or null
  * to leave it to Stop reconciliation. "unrecorded" drops the change without

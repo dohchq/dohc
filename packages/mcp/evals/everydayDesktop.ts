@@ -751,12 +751,19 @@ export async function createEverydayDesktop(
 
   const refuseWiderAccess = (pending: PendingAppApproval) => {
     const locals = [...appPublications.values()].filter(
-      (pub) => pub.local && pub.appRoot === pending.appRoot,
+      (pub) =>
+        pub.local === pending.local &&
+        pub.appRoot === pending.appRoot &&
+        pub.grantId === pending.grantId,
     );
     const active = locals.find((pub) => pub.active);
+    const share =
+      "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
     if (!active && locals.length)
       throw new Error(
-        "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
+        !pending.local
+          ? `This app was unpublished from this link. ${share}`
+          : "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
       );
     const added = addedAppAccess(
       { capabilities: active?.capabilities ?? [] },
@@ -780,6 +787,10 @@ export async function createEverydayDesktop(
         );
       },
     );
+    if (added.length && !pending.local)
+      throw new Error(
+        `This app asks to ${added.join(", ")}, ${active ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`,
+      );
     if (added.length)
       throw new Error(
         `This app asks to ${added.join(", ")}, which ${active ? "its approval doesn't allow" : "no one has approved yet"}. It is waiting for a person to approve it in dohc: open the app and choose App access.`,
@@ -807,25 +818,35 @@ export async function createEverydayDesktop(
     }[],
   }));
 
-  let activeVersionId = "version-main";
-  const versions: Array<{
-    id: string;
-    name: string;
-    kind: "main" | "named";
-    createdAtMs: number;
-    canMergeIntoMain: boolean;
-    madeFromVersionId?: string;
-    snapshots: Map<string, string>;
-  }> = [
-    {
-      id: "version-main",
-      name: "Main",
-      kind: "main",
-      createdAtMs: AT,
-      canMergeIntoMain: false,
-      snapshots: await listWorkspaceTextFiles(root),
-    },
-  ];
+  const main = {
+    id: "version-main",
+    name: "Main",
+    kind: "main" as const,
+    createdAtMs: AT,
+    canMergeIntoMain: false,
+  };
+  const noVersion = (args: Args) => ({
+    ok: false,
+    reason: `No version named "${String(args.version)}".`,
+  });
+  // Real copies live outside the workspace, where a restricted agent can't write.
+  const copies = new Map<string, { name: string; folder: string; createdAtMs: number }>();
+  const copyChanges = async (args: Args) => {
+    const copy = copies.get(String(args.name));
+    if (!copy)
+      return {
+        ok: false as const,
+        code: "not-found",
+        reason: `No private copy named "${String(args.name)}".`,
+      };
+    const [before, after] = await Promise.all([root, copy.folder].map(listWorkspaceTextFiles));
+    const changes = [...new Set([...before!.keys(), ...after!.keys()])].sort().flatMap((path) => {
+      if (before!.get(path) === after!.get(path)) return [];
+      const change = !before!.has(path) ? "added" : after!.has(path) ? "edited" : "deleted";
+      return [{ path, change }];
+    });
+    return { ok: true as const, copy, changes, after: after! };
+  };
   let recordCounter = 0;
 
   async function loadSeededDataset(spec: SeededDatasetSpec): Promise<void> {
@@ -2251,8 +2272,8 @@ export async function createEverydayDesktop(
           throw new Error("candidateDigest does not match prepared app.");
         }
         appApprovals.delete(req.approvalId);
-        // As the desktop does, a local approval from here stays within the active one.
-        if (pending.local) refuseWiderAccess(pending);
+        // As the desktop does, an approval from here stays within the active one for the same audience.
+        refuseWiderAccess(pending);
         const affectedDatasetIds = new Set<string>();
         if (pending.local) {
           for (const existing of appPublications.values()) {
@@ -2416,7 +2437,7 @@ export async function createEverydayDesktop(
     const eligible = hits.filter((hit) => !hit.path || !roots.has(hit.path.split("/")[0]!));
     const truncated = eligible.length > limit;
     return WorkspaceSearchResult.parse({
-      versionId: activeVersionId,
+      versionId: main.id,
       results: eligible.slice(0, limit),
       neighbors: [],
       complete: true,
@@ -2496,112 +2517,110 @@ export async function createEverydayDesktop(
       }
       return { ok: true, recordPath: path };
     },
-    versionList: () => ({
-      ok: true,
-      versions: versions.map(({ snapshots: _s, ...v }) => v),
-      activeVersionId,
-    }),
-    versionCreate: async (args: Args) => {
+    versionList: () => ({ ok: true, versions: [main], activeVersionId: main.id }),
+    versionSwitch: noVersion,
+    versionCompare: noVersion,
+    versionMerge: noVersion,
+    privateCopyCreate: async (args: Args) => {
       const name = String(args.name);
-      if (versions.some((v) => v.name === name)) {
-        return { ok: false, reason: `A version named "${name}" already exists.` };
+      if (copies.has(name))
+        return {
+          ok: false,
+          code: "name-taken",
+          reason: `A private copy named "${name}" already exists.`,
+        };
+      const folder = join(root, ".dohc", "local", "private-copies", slug(name));
+      const files = await listWorkspaceTextFiles(root);
+      for (const [path, text] of files) {
+        await mkdir(dirname(join(folder, path)), { recursive: true });
+        await writeFile(join(folder, path), text);
       }
-      const id = `version-${slug(name)}-${versions.length}`;
-      const created = {
-        id,
+      copies.set(name, { name, folder, createdAtMs: AT + copies.size * 1000 });
+      return {
+        ok: true,
         name,
-        kind: "named" as const,
-        createdAtMs: AT + versions.length * 1000,
-        canMergeIntoMain: activeVersionId === "version-main",
-        madeFromVersionId: activeVersionId,
-        snapshots: await listWorkspaceTextFiles(root),
-      };
-      versions.push(created);
-      activeVersionId = id;
-      return { ok: true, version: { id: created.id, name: created.name } };
-    },
-    versionSwitch: async (args: Args) => {
-      const wanted = String(args.version);
-      const target = versions.find((v) => v.id === wanted || v.name === wanted);
-      if (!target) return { ok: false, reason: `No version named "${wanted}".` };
-      const current = versions.find((v) => v.id === activeVersionId);
-      if (current) current.snapshots = await listWorkspaceTextFiles(root);
-      let changed = 0;
-      for (const [path, text] of target.snapshots.entries()) {
-        if ((await readWorkspaceText(root, path)) !== text) {
-          await writeWorkspaceText(root, path, text, onWrite);
-          changed += 1;
-        }
-      }
-      activeVersionId = target.id;
-      return {
-        ok: true,
-        version: { id: target.id, name: target.name },
-        changedFileCount: changed,
+        workspace: "Everyday",
+        folder,
+        files: files.size,
+        leftOut: [],
+        leftOutTotal: 0,
+        records: [],
+        recordsLeftOut: [],
       };
     },
-    versionCompare: async (args: Args) => {
-      const wanted = String(args.version);
-      const target = versions.find((v) => v.id === wanted || v.name === wanted);
-      if (!target) return { ok: false, reason: `No version named "${wanted}".` };
-      const current = versions.find((v) => v.id === activeVersionId);
-      if (current) current.snapshots = await listWorkspaceTextFiles(root);
-      const mainSnap = versions[0]!.snapshots;
-      const targetSnap = target.snapshots;
-      const allPaths = new Set([...mainSnap.keys(), ...targetSnap.keys()]);
-      const files: Array<{
-        path: string;
-        status: "added" | "modified" | "deleted";
-        currentText?: string;
-        incomingText?: string;
-      }> = [];
-      for (const path of [...allPaths].sort()) {
-        const before = mainSnap.get(path);
-        const after = targetSnap.get(path);
-        if (before === after) continue;
-        if (before === undefined && after !== undefined) {
-          files.push({ path, status: "added", incomingText: after });
-        } else if (before !== undefined && after === undefined) {
-          files.push({ path, status: "deleted", currentText: before });
-        } else {
-          files.push({ path, status: "modified", currentText: before, incomingText: after });
-        }
-      }
+    privateCopyList: () => ({
+      ok: true,
+      copies: [...copies.values()].map((copy) => ({
+        ...copy,
+        workspace: "Everyday",
+        state: "ready",
+        mergeStopped: false,
+      })),
+    }),
+    // Nobody else changes the workspace during a sample.
+    privateCopyUpdate: async (args: Args) => {
+      const found = await copyChanges(args);
+      if (!found.ok) return found;
       return {
         ok: true,
-        version: { id: target.id, name: target.name },
-        files,
-        nextAfterPath: null,
-      };
-    },
-    versionMerge: async (args: Args) => {
-      const wanted = String(args.version);
-      const target = versions.find((v) => v.id === wanted || v.name === wanted);
-      if (!target) return { ok: false, reason: `No version named "${wanted}".` };
-      const current = versions.find((v) => v.id === activeVersionId);
-      if (current) current.snapshots = await listWorkspaceTextFiles(root);
-      const main = versions[0]!;
-      let merged = 0;
-      let unchanged = 0;
-      for (const [path, text] of target.snapshots.entries()) {
-        if (main.snapshots.get(path) !== text) {
-          main.snapshots.set(path, text);
-          await writeWorkspaceText(root, path, text, onWrite);
-          merged += 1;
-        } else {
-          unchanged += 1;
-        }
-      }
-      activeVersionId = main.id;
-      return {
-        ok: true,
-        version: { id: target.id, name: target.name },
-        mergedFileCount: merged,
-        unchangedFileCount: unchanged,
-        conflictCount: 0,
+        name: found.copy.name,
+        updated: 0,
         conflicts: [],
-        nextAfterConflictId: null,
+        notUpdated: [],
+        records: [],
+        recordsLeftOut: [],
       };
+    },
+    privateCopyReview: async (args: Args) => {
+      const found = await copyChanges(args);
+      if (!found.ok) return found;
+      return {
+        ok: true,
+        name: found.copy.name,
+        workspace: "Everyday",
+        folder: found.copy.folder,
+        workspaceFolder: root,
+        changes: found.changes,
+        changesTotal: found.changes.length,
+        conflicts: [],
+        notMerged: [],
+        mergeStopped: false,
+      };
+    },
+    // The person says yes.
+    privateCopyMerge: async (args: Args) => {
+      const found = await copyChanges(args);
+      if (!found.ok) return found;
+      const { name } = found.copy;
+      if (found.changes.length === 0)
+        return { ok: true, outcome: "nothing", name, workspace: "Everyday", notMerged: [] };
+      for (const { path, change } of found.changes)
+        if (change === "deleted") await rm(join(root, path));
+        else await writeWorkspaceText(root, path, found.after.get(path)!, onWrite);
+      return {
+        ok: true,
+        outcome: "merged",
+        name,
+        workspace: "Everyday",
+        changes: found.changes,
+        changesTotal: found.changes.length,
+        notApproved: [],
+        notApprovedTotal: 0,
+        notMerged: [],
+      };
+    },
+    privateCopyFinish: async (args: Args) => {
+      const found = await copyChanges(args);
+      if (!found.ok) return found;
+      if (found.changes.length > 0 && args.discard !== true)
+        return {
+          ok: false,
+          code: "unmerged",
+          reason: "The copy has changes the workspace doesn't have.",
+          paths: found.changes.map(({ path }) => path),
+        };
+      copies.delete(found.copy.name);
+      return { ok: true, name: found.copy.name, folder: found.copy.folder, trashed: true };
     },
     groupsFull: () => ({ ok: true, groups }),
     workspaceStatus: () => ({

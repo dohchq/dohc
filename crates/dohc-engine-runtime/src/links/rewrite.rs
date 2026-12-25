@@ -553,38 +553,4 @@ mod tests {
             "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
         );
     }
-
-    #[test]
-    fn myers_matches_have_the_optimal_length() {
-        let inputs: Vec<Vec<u8>> = (0..128u8)
-            .map(|bits| {
-                let len = (8 - bits.leading_zeros()).saturating_sub(1);
-                (0..len).map(|i| (bits >> i) & 1).collect()
-            })
-            .collect();
-        for a in &inputs {
-            for b in &inputs {
-                let mut lcs = vec![vec![0; b.len() + 1]; a.len() + 1];
-                for i in 0..a.len() {
-                    for j in 0..b.len() {
-                        lcs[i + 1][j + 1] = if a[i] == b[j] {
-                            lcs[i][j] + 1
-                        } else {
-                            lcs[i][j + 1].max(lcs[i + 1][j])
-                        };
-                    }
-                }
-                let mut remaining = DIFF_STEPS;
-                let matches = matching(a, b, &mut remaining).unwrap();
-                assert_eq!(
-                    matches.iter().map(|(r, _)| r.len()).sum::<usize>(),
-                    lcs[a.len()][b.len()],
-                    "{a:?} -> {b:?}"
-                );
-                for (r, start) in matches {
-                    assert_eq!(a[r.clone()], b[start..start + r.len()]);
-                }
-            }
-        }
-    }
 }

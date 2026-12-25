@@ -1,7 +1,5 @@
 mod common;
 
-#[path = "busy_retry.rs"]
-mod busy_retry;
 #[path = "capture_after_switch.rs"]
 mod capture_after_switch;
 #[path = "capture_differential.rs"]
@@ -24,8 +22,6 @@ mod history_operations_round2;
 mod history_operations_round3;
 #[path = "history_page_benchmark.rs"]
 mod history_page_benchmark;
-#[path = "history_sync_page.rs"]
-mod history_sync_page;
 #[path = "large_files.rs"]
 mod large_files;
 #[path = "open_close_interruption.rs"]

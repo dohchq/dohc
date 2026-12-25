@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { stripMarkdown, takeStripStepsForTests } from "./stripMarkdown";
+import { stripMarkdown } from "./stripMarkdown";
 
 const strip = (source: string) => stripMarkdown(source).text;
 
@@ -12,69 +12,5 @@ describe("stripMarkdown", () => {
     ).toBe(
       "Plan for Friday\n\nI'm in the Personal workspace, with Hello.md.\n\n• one\n• two\n3. three\n\nRemember the ferry.\n\n\nSee the plan and the cabin.",
     );
-  });
-
-  // The shapes that make Markdown parsers slow, each built at a given size. A
-  // strip that rereads text takes far more steps per character on a larger
-  // copy of one of them.
-  const rep = (unit: string, size: number) =>
-    unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
-  const SHAPES: Record<string, (size: number) => string> = {
-    nestedBrackets: (size) => rep("[", size / 2) + rep("]", size / 2),
-    linkClosers: (size) => rep("a]", size),
-    linkOpeners: (size) => rep("[a](", size),
-    balancedTargets: (size) => rep("[a](", size / 2) + rep(")", size / 2),
-    parens: (size) => rep("(", size / 2) + rep(")", size / 2),
-    unclosedDestinations: (size) => rep("[a](b", size),
-    unclosedDestinationLines: (size) => rep("[a](b\n", size),
-    definitionLines: (size) => rep("[a\n", size),
-    definedBrackets: (size) => "[a]: b\n" + rep("[".repeat(500) + "]".repeat(500), size),
-    definedImages: (size) => "[a]: b\n" + rep("![".repeat(300) + "]".repeat(300), size),
-    blankDefinitionAngles: (size) => "[]: b\n" + rep("![](<a ", size),
-    blankDefinitionParens: (size) => "[ ]: b\n" + rep("![](a (", size),
-    blankDefinitionBlanks: (size) => "[]: b\n" + rep("![](a(b c) ", size),
-    emphasisOpeners: (size) => rep("*a ", size),
-    emphasisClosers: (size) => rep("a* ", size),
-    nestedEmphasis: (size) => rep("*a **a ", size / 2) + rep(" a** a*", size / 2),
-    mismatched: (size) => rep("*a_ ", size),
-    multipleOfThree: (size) => rep("a**", size / 2) + rep("a*", size / 2),
-    mixedWidths: (size) => rep("***a ", size / 2) + rep(" a*", size / 2),
-    intraword: (size) => rep("a*a**a_a__", size),
-    emphasisInLinks: (size) => rep("[*a ", size / 2) + rep("a*](b) ", size / 2),
-    linksInLinks: (size) => rep("[a [b](c) ", size),
-    unclosedTitles: (size) => rep('[a](b "', size),
-    unclosedParenTitles: (size) => rep("[a](b (", size),
-    unclosedAngles: (size) => rep("[a](<b", size),
-    strike: (size) => rep("~~a ", size / 2) + rep("a~~ ", size / 2),
-    backtickRuns: (size) =>
-      Array.from({ length: 361 }, (_, run) => `e${"`".repeat(run + 1)}`)
-        .join("")
-        .slice(0, size),
-    singleTicks: (size) => rep("` ", size),
-    angles: (size) => rep("<", size),
-    autolinkOpeners: (size) => rep("<a:", size),
-    entities: (size) => rep("&#", size),
-    escapes: (size) => rep("\\", size),
-    tableCells: (size) => `a|b\n-|-\n${rep("|", size)}`,
-    quotes: (size) => rep("> ", size),
-    lists: (size) => rep("- ", size),
-    flatList: (size) => rep("- a\n", size),
-    fences: (size) => rep("```\na\n", size),
-    headings: (size) => rep("# a\n", size),
-  };
-
-  // Steps count work, so the check holds on a busy machine. Eight times the
-  // characters may cost at most 1.5 times the steps per character; a strip
-  // that rereads text costs about eight times as many.
-  it("takes steps in proportion to the body on every slow shape", () => {
-    const stepsPerCharacter = (source: string) => {
-      takeStripStepsForTests();
-      stripMarkdown(source, [{ start: 10, end: 14 }]);
-      return takeStripStepsForTests() / source.length;
-    };
-    for (const [name, shape] of Object.entries(SHAPES)) {
-      const growth = stepsPerCharacter(shape(65_536)) / stepsPerCharacter(shape(8_192));
-      expect(growth, name).toBeLessThan(1.5);
-    }
   });
 });

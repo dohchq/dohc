@@ -5,7 +5,7 @@ import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifact
 import { preparedStatement, type DatasetScope, type JournalDb } from "./journal.js";
 import { datasetHistoryUndo } from "./dataset-history-undo.js";
 import { createHash } from "node:crypto";
-import { RECOVERED_AUTOMATION_PREFIX } from "./dataset-automation-claims.js";
+import { RECOVERED_AUTOMATION_PREFIX, touched } from "./dataset-automation-claims.js";
 import type { RecoveryRole } from "./recovery-record.js";
 
 export const historyStatement = preparedStatement;
@@ -48,6 +48,42 @@ function historyAutomation(automationId: string, depth: number) {
   };
 }
 
+/**
+ * Which tables each change touched, by the fields it was made with. Undefined
+ * when that can't be read, which is not the same as a change that touched none.
+ */
+function changedTables(db: JournalDb, scope: DatasetScope) {
+  const key = [scope.workspaceId, scope.datasetId];
+  const definitions = new Map<string, DatasetRevision["definition"] | undefined>();
+  const definitionOf = (hash: string) => {
+    if (!definitions.has(hash)) {
+      const row = historyStatement(
+        db,
+        `SELECT revision_json FROM dohc_dataset_catalog
+    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?
+    UNION ALL SELECT revision_json FROM dohc_dataset_catalog_history
+    WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=? LIMIT 1`,
+      ).get(...key, hash, ...key, hash);
+      definitions.set(
+        hash,
+        row && parseDatasetRevision(JSON.parse(String(row.revision_json))).definition,
+      );
+    }
+    return definitions.get(hash);
+  };
+  return (revision: number, approvedRevisionHash: string): string[] | undefined => {
+    const row = historyStatement(
+      db,
+      "SELECT changeset FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=? AND revision=?",
+    ).get(...key, revision);
+    const definition = row && definitionOf(approvedRevisionHash);
+    const found = definition && touched(definition, row.changeset as Uint8Array);
+    return found
+      ? [...new Set([...found].map((it) => it.slice(0, it.lastIndexOf(" "))))].sort()
+      : undefined;
+  };
+}
+
 /** Called inside an owner-authorized transaction. No input payloads or grants leave this boundary. */
 export function readDatasetHistory(
   db: JournalDb,
@@ -56,6 +92,7 @@ export function readDatasetHistory(
   before: number,
   limit: number,
   metadataOnly = false,
+  tables = false,
 ) {
   const receipt = metadataOnly
     ? "NULL"
@@ -112,6 +149,7 @@ export function readDatasetHistory(
       ).get(...part, ...part, ...part)?.recorded_at_ms ?? null;
   const entries = [];
   let undoBytes = 0;
+  const tablesOf = tables ? changedTables(db, scope) : undefined;
   for (const row of rows.slice(0, limit)) {
     const undo =
       !metadataOnly && approved
@@ -153,6 +191,10 @@ export function readDatasetHistory(
             name: `${recoveryRoleNames[actor.role]} · From recovery file`,
           }
         : undefined;
+    const tableIds =
+      row.previous_hash === null
+        ? tablesOf?.(Number(row.revision), String(row.approved_revision_hash))
+        : undefined;
     entries.push({
       ...(approval
         ? { approvalAgent: parseApprovalAgent(JSON.parse(String(approval.agent_json))) }
@@ -164,6 +206,7 @@ export function readDatasetHistory(
       approvedRevisionHash: String(row.approved_revision_hash),
       changesetBytes: Number(row.changeset_bytes),
       attachmentCount: Number(row.attachment_count),
+      ...(tableIds ? { tableIds } : {}),
       ...(undo ? { undo } : {}),
       ...(row.automation_id === null
         ? {}

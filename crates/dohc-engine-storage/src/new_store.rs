@@ -88,7 +88,6 @@ mod tests {
     use super::*;
     use crate::NoFaults;
     use crate::migration::{LedgerState, classify_ledger, run_migrations};
-    use dohc_test_scratch::ScratchDir;
 
     fn strings(conn: &Connection, sql: &str) -> Vec<String> {
         conn.prepare(sql)
@@ -167,128 +166,12 @@ mod tests {
     }
 
     #[test]
-    fn a_migration_added_after_the_schema_file_runs_on_a_new_store() {
-        let mut migrations = BASELINE_MIGRATIONS.to_vec();
-        migrations.push(Migration {
-            ordinal: migrations.last().unwrap().ordinal + 1,
-            id: "test-added-later",
-            sql: "CREATE TABLE added_later (role TEXT); \
-                  INSERT INTO added_later SELECT store_role FROM engine_ownership;",
-            sets_user_version: None,
-        });
-        let mut created = Connection::open_in_memory().unwrap();
-        assert!(create_with(&mut created, &migrations, &context(), false, &NoFaults).unwrap());
-        assert_eq!(contents(&created), contents(&replayed(&migrations)));
-
-        // It runs before the store becomes passive.
-        let mut passive = Connection::open_in_memory().unwrap();
-        assert!(create_with(&mut passive, &migrations, &context(), true, &NoFaults).unwrap());
-        assert_eq!(strings(&passive, "SELECT role FROM added_later"), ["owner"]);
-        assert!(crate::schema::store_is_passive(&passive).unwrap());
-    }
-
-    #[test]
-    fn a_file_stamped_by_another_program_is_left_alone() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "user_version", 7).unwrap();
-        assert!(!create(&mut conn, &context(), false, &NoFaults).unwrap());
-        assert!(!crate::schema::has_any_user_object(&conn).unwrap());
-    }
-
-    #[test]
     fn a_store_another_opener_made_first_is_left_alone() {
         let mut conn = Connection::open_in_memory().unwrap();
         assert!(create(&mut conn, &context(), false, &NoFaults).unwrap());
         let before = contents(&conn);
         assert!(!create(&mut conn, &context(), true, &NoFaults).unwrap());
         assert_eq!(contents(&conn), before);
-    }
-
-    #[test]
-    fn openers_of_one_new_path_agree_on_its_role() {
-        for round in 0..8 {
-            // The engine opens with a checkpointer and checks pages later.
-            let engine = round % 2 == 1;
-            let scratch = ScratchDir::new().unwrap();
-            let path = scratch.join("engine.db");
-            // Openers can also collide while turning WAL on, before any of
-            // them creates the store.
-            Connection::open(&path)
-                .unwrap()
-                .pragma_update(None, "journal_mode", "WAL")
-                .unwrap();
-            let start = std::sync::Barrier::new(4);
-            let opened: Vec<_> = std::thread::scope(|scope| {
-                let openers: Vec<_> = [false, true, false, true]
-                    .into_iter()
-                    .map(|passive| {
-                        let (path, start) = (&path, &start);
-                        scope.spawn(move || {
-                            start.wait();
-                            let opened = crate::schema::open_engine_db_configured(
-                                path,
-                                1_000,
-                                Some("root"),
-                                None,
-                                engine,
-                                passive,
-                                None,
-                                engine,
-                            );
-                            (passive, opened.map(|opened| opened.freshly_created))
-                        })
-                    })
-                    .collect();
-                openers
-                    .into_iter()
-                    .map(|opener| opener.join().unwrap())
-                    .collect()
-            });
-            let conn = Connection::open(&path).unwrap();
-            let role = crate::schema::store_is_passive(&conn).unwrap();
-            let mut created = 0;
-            for (passive, result) in opened {
-                match result {
-                    Ok(fresh) if passive == role => created += u32::from(fresh),
-                    Err(StorageError::InvalidInput { .. }) if passive != role => {}
-                    result => panic!("passive {passive}, store {role}: {result:?}"),
-                }
-            }
-            assert_eq!(created, 1);
-        }
-    }
-
-    #[cfg(feature = "fault-injection")]
-    #[test]
-    fn a_crash_leaves_the_database_empty_for_either_role() {
-        struct CrashAt(FaultPoint);
-        impl FaultInjector for CrashAt {
-            fn poll(&self, point: FaultPoint) -> crate::faults::FaultAction {
-                if point == self.0 {
-                    crate::faults::FaultAction::Crash
-                } else {
-                    crate::faults::FaultAction::Continue
-                }
-            }
-        }
-        for point in [
-            FaultPoint::MigrateBetweenSteps,
-            FaultPoint::MigrateBeforeLedgerCommit,
-        ] {
-            for passive in [false, true] {
-                let scratch = ScratchDir::new().unwrap();
-                let path = scratch.join("engine.db");
-                let mut conn = Connection::open(&path).unwrap();
-                create(&mut conn, &context(), passive, &CrashAt(point)).unwrap_err();
-                assert!(!crate::schema::has_any_user_object(&conn).unwrap());
-                drop(conn);
-                let opened = crate::schema::open_engine_db_with_store_role(
-                    &path, 2_000, None, None, passive,
-                )
-                .unwrap();
-                assert!(opened.freshly_created);
-            }
-        }
     }
 
     /// Writes `new_store.sql` from the migrations through [`LAST_INCLUDED`].

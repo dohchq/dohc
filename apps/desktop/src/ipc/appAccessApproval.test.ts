@@ -1,7 +1,7 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { AppDatasetCapability, DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -11,7 +11,7 @@ import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { APPROVED_LISTS_WAIT_MS, type AppApprover } from "../workspaces/appApproval";
+import { APPROVED_LISTS_WAIT_MS, AppWaitsError, type AppApprover } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
@@ -20,6 +20,7 @@ import { localDatasetAppStorage } from "../workspaces/localDatasetApps";
 import { STORE_PATH } from "../workspaces/localDatasetFolders";
 import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
+import { createNoticeStore } from "../notices/noticeStore";
 import { createLocalOwnerAppPublicationHandler } from "./localOwnerAppPublication";
 
 const { DatabaseSync } = createRequire(import.meta.url)(
@@ -127,6 +128,15 @@ async function home() {
     signal: new AbortController().signal,
     assertCurrent() {},
   };
+  const hooks: { kept?: () => void } = {};
+  const notices = createNoticeStore({
+    directory: join(rootPath, "notices"),
+    session: async () => null,
+    installId: () => "install-laptop",
+    onChanged() {},
+  });
+  /** What each app waits for, as its notice says it. */
+  const waiting = new Map<string, string>();
   const rules = { hang: false, saved: "reads" as "reads" | "hangs" | "fails" };
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace: async () => host,
@@ -144,6 +154,13 @@ async function home() {
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter()),
     compile: compileClosedApp,
+    waits: async (...asked) => {
+      const [, appRoot, asks] = asked;
+      if (asks === null) waiting.delete(appRoot);
+      else waiting.set(appRoot, asks.words);
+      await notices.setAppWaits(...asked);
+      hooks.kept?.();
+    },
   });
   let edits = 0;
   /** Saves the app's source, asking for these actions of each list. Null asks for no data. */
@@ -258,6 +275,9 @@ async function home() {
   return {
     host,
     rules,
+    waiting,
+    hooks,
+    notices,
     handler,
     operation,
     files,
@@ -1004,4 +1024,346 @@ describe("a review a person approves in the window", () => {
       "The rules of Trip costs changed since you opened this review",
     );
   });
+});
+
+describe("an app that waits for a person", () => {
+  it("says what the refusal compared, and stops once the person or an update within the access settles it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const refusal = await h.open(h.scout).catch((error: Error) => error.message);
+    expect(refusal).toBe(
+      "This app asks to use Trip costs, which no one has approved yet. It is waiting for a person to approve it in dohc: open the app and choose App access.",
+    );
+    expect([...h.waiting]).toEqual([["app", "It asks to use Trip costs."]]);
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+
+    h.save([LIST, LIST_ALL, ADD]);
+    await expect(h.open(h.scout)).rejects.toThrow('run "listAll"');
+    expect(h.waiting.get("app")).toBe(
+      'It asks to run "listAll" in Trip costs and run "addCost" in Trip costs.',
+    );
+    h.save([LIST]);
+    await h.open(h.scout);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("names at most three things and a count", async () => {
+    expect(
+      new AppWaitsError("", {} as never, ["use A", "use B", "use C", "use D", "use E"]).waits.words,
+    ).toBe("It asks to use A, use B, use C and 2 more.");
+  });
+
+  it("stops when the person removes the approval, and says so if an agent asks again", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    const { publicationId, authorityRevision } = (await h.active())!;
+    await h.person.call({
+      action: "withdraw",
+      workspaceId: "w",
+      publicationId,
+      expectedAuthorityRevision: authorityRevision,
+    });
+    expect(h.waiting.size).toBe(0);
+    h.save(null);
+    await expect(h.open(h.scout)).rejects.toThrow("approval was removed");
+    expect(h.waiting.get("app")).toBe("Its approval was removed.");
+  });
+
+  it("makes none for a build that fails, rules that can't be read, another version or an earlier one", async () => {
+    const h = await home();
+    h.save([LIST]);
+    h.files.set("app/index.js", "const broken = ;");
+    await expect(h.scout.prepare()).rejects.toThrow();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    h.save([LIST]);
+    await h.open(h.person);
+    const [wide] = (await h.check()).history!;
+    const earlier = await h.scout.call({
+      action: "reviewReactivation",
+      workspaceId: "w",
+      publicationId: wide!.publicationId,
+    });
+    if (earlier?.kind !== "prepared") throw new Error("Expected preparation.");
+    await expect(h.scout.approve(earlier)).rejects.toThrow("A person must restore it");
+    h.save([LIST, LIST_ALL]);
+    await expect(h.open(h.scout, { versionId: "draft" })).rejects.toThrow("Merge this version");
+    await h.changeCode();
+    h.rules.saved = "fails";
+    await expect(h.open(h.scout)).rejects.toThrow("couldn't read the rules");
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("waits for a grant only the window gives, and names it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow(
+      "This app reads the daily work summary. Approve it in the dohc window: open the app and choose App access.",
+    );
+    expect(h.waiting.get("app")).toBe("It asks to read the daily work summary.");
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect(h.waiting.get("app")).toBe("It asks to read the daily work summary.");
+  });
+
+  it("covers a staged review, until the person approves it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const stage = await stageRename(h);
+    await expect(approveStage(h.scout, stage)).rejects.toThrow("no one has approved yet");
+    expect(h.waiting.get("app")).toBe("It asks to use All costs.");
+    await approveStage(h.person, stage);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("ends once its access card finds that nothing waits, or that the app is gone", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const { publicationId } = (await h.active())!;
+    const approved = new Map(h.files);
+    const wider = async () => {
+      h.save([LIST, LIST_ALL]);
+      await expect(h.open(h.scout)).rejects.toThrow();
+      await h.check();
+      expect(h.waiting.size).toBe(1);
+    };
+    // The source is as the person approved it again.
+    await wider();
+    for (const [path, text] of approved) h.files.set(path, text);
+    await h.check();
+    expect(h.waiting.size).toBe(0);
+    // It changed, and asks for nothing more. The card compares that as it prepares the change.
+    await wider();
+    h.save([LIST]);
+    await h.check();
+    expect(h.waiting.size).toBe(1);
+    await h.person.prepare();
+    expect(h.waiting.size).toBe(0);
+    // Looking approves nothing.
+    expect((await h.active())!.publicationId).toBe(publicationId);
+
+    await wider();
+    for (const path of [...h.files.keys()]) if (path.startsWith("app/")) h.files.delete(path);
+    await h.check();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("stays while the card can't tell, and for a list whose rules changed under the same source", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    await h.changeCode();
+    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
+    await h.check();
+    h.rules.saved = "fails";
+    await h.check();
+    // A widget's own check reads no list, so it can't tell either.
+    await h.person.call({
+      action: "checkLocal",
+      workspaceId: "w",
+      appRoot: "app",
+      sourceIfApproved: true,
+    });
+    h.files.set("app/index.js", "const broken = ;");
+    await expect(h.person.prepare()).rejects.toThrow();
+    expect(h.waiting.get("app")).toBe("It asks to use the changed rules of Trip costs.");
+  });
+
+  it("ends for an app never approved once it asks for nothing", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await expect(h.open(h.scout)).rejects.toThrow();
+    h.save(null);
+    await h.person.prepare();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("asks again after a dismissal once the request differs, also where its words don't", async () => {
+    const h = await home();
+    const listed = async () => (await h.notices.list()).notices;
+    const refuse = () => expect(h.open(h.scout)).rejects.toThrow("no one has approved yet");
+    const dismiss = async () => h.notices.mark(await listed(), "dismissed", null);
+    h.save([LIST]);
+    await refuse();
+    await dismiss();
+    // The same request, whatever else changed in the app.
+    h.save([LIST]);
+    await refuse();
+    expect(await listed()).toEqual([]);
+    // Editing the list reads the same as reading it.
+    h.save([LIST, ADD]);
+    await refuse();
+    expect((await listed()).map(({ body }) => body)).toEqual(["It asks to use Trip costs."]);
+  });
+
+  it("leaves none when an earlier version or a Room's run needs a grant only the window gives", async () => {
+    const h = await home();
+    h.save([LIST], { workSummary: true });
+    await h.open(h.person);
+    h.save([LIST]);
+    await h.open(h.person);
+    const words = "Approve it in the dohc window";
+    await expect(
+      h.scout.call({
+        action: "reviewReactivation",
+        workspaceId: "w",
+        publicationId: (await h.check()).history![0]!.publicationId,
+      }),
+    ).rejects.toThrow(words);
+    h.save(null, { workSummary: true });
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        "room:run",
+        h.operation,
+        agent,
+        false,
+        { created: new Map(), check() {} } as never,
+      ),
+    ).rejects.toThrow(words);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("keeps no review for a caller that left while its wait ended", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.save([LIST]);
+    const leaving = new AbortController();
+    h.hooks.kept = () => leaving.abort();
+    await expect(
+      h.handler(
+        { action: "prepareLocal", workspaceId: "w", appRoot: "app" },
+        "window",
+        { ...h.operation, signal: leaving.signal },
+        null,
+        true,
+      ),
+    ).rejects.toThrow();
+    expect(h.handler.hasReview("w")).toBe(false);
+  });
+
+  it("stays when the card opens an app whose grant only the window can renew", async () => {
+    const h = await home();
+    h.save([LIST], { workSummary: true });
+    await h.open(h.person);
+    h.save([LIST], { workSummary: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect((await h.person.prepare()).change).toEqual({ adds: [], drops: [] });
+    expect(h.waiting.size).toBe(1);
+    await h.open(h.person);
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it("names the refused grant, not a visitor sign-in the app also has", async () => {
+    const h = await home();
+    h.save([LIST], { signIn: true, agent: true });
+    await expect(h.scout.prepare()).rejects.toThrow("Approve it in the dohc window");
+    expect(h.waiting.get("app")).toBe("It asks to message an agent.");
+  });
+
+  /** An agent stages a wider app and a renamed list, is refused, and puts the files back. */
+  const stagedWider = async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const approved = new Map(h.files);
+    h.save([LIST, LIST_ALL]);
+    const stage = await stageRename(h);
+    await expect(approveStage(h.scout, stage)).rejects.toThrow("listAll");
+    for (const [path, text] of approved) h.files.set(path, text);
+    expect(h.waiting.size).toBe(1);
+    return { ...h, stage };
+  };
+
+  it("stays for a staged review that still asks for more, whatever the source asks for", async () => {
+    const h = await stagedWider();
+    h.save([LIST]);
+    await h.scout.prepare();
+    expect(h.waiting.size).toBe(1);
+    await h.open(h.scout);
+    expect(h.waiting.size).toBe(1);
+    expect((await h.check()).staged!.change!.adds).toEqual(['run "listAll" in All costs']);
+    expect(h.waiting.size).toBe(1);
+    // Taken back, nothing is left to allow.
+    await h.scout.call({ action: "discardStaged", workspaceId: "w", stageId: h.stage.stageId });
+    await h.check();
+    expect(h.waiting.size).toBe(0);
+  });
+
+  it.each([
+    ["as the person approved it", false],
+    ["changed within its access", true],
+  ])(
+    "ends once the staged review that replaces it only renames a list, with the app %s",
+    async (_app, edited) => {
+      const h = await stagedWider();
+      if (edited) h.save([LIST]);
+      await stageRename(h);
+      expect((await h.check()).staged!.change!.adds).toEqual([]);
+      expect(h.waiting.size).toBe(0);
+    },
+  );
+
+  it("stays when the source asks for more than the staged review beside it", async () => {
+    const h = await stagedWider();
+    await stageRename(h);
+    h.save([LIST, ADD]);
+    await h.check();
+    expect(h.waiting.size).toBe(1);
+  });
+
+  it("stays when a harmless staged review's list changes its rules under the same source", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const approved = h.files.get("costs/dataset.json")!;
+    const stage = await stageRename(h);
+    h.files.set("costs/dataset.json", approved);
+    await h.changeCode();
+    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
+    const checked = await h.check();
+    expect(checked.staged!.sourceRevision).toBe(checked.source!.sourceRevision);
+    expect(checked.collectionsChanged).toBe(true);
+    expect(checked.staged!.stageId).toBe(stage.stageId);
+    expect(h.waiting.get("app")).toBe("It asks to use the changed rules of Trip costs.");
+  });
+
+  it.each(["staged-apps", "stage", "proposal.json"])(
+    "stays while a staged review's %s can't be read, and lists what it listed before",
+    async (part) => {
+      const h = await stagedWider();
+      const all = await readdir(h.operation.workspace.rootPath, { recursive: true });
+      const proposal = all.find(
+        (path) => path.includes(h.stage.stageId) && path.endsWith("proposal.json"),
+      )!;
+      const file = join(h.operation.workspace.rootPath, proposal);
+      const locked =
+        part === "proposal.json" ? file : part === "stage" ? dirname(file) : dirname(dirname(file));
+      await chmod(locked, 0o000);
+      try {
+        h.save([LIST]);
+        await h.open(h.scout);
+        expect((await h.check()).staged).toBeUndefined();
+        expect(
+          await h.scout.call({ action: "listStaged", workspaceId: "w", appRoot: "app" }),
+        ).toMatchObject({ kind: "stagedListed", stages: [] });
+        expect(h.waiting.size).toBe(1);
+      } finally {
+        await chmod(locked, 0o700);
+      }
+      await h.scout.call({ action: "discardStaged", workspaceId: "w", stageId: h.stage.stageId });
+      await h.check();
+      expect(h.waiting.size).toBe(0);
+    },
+  );
 });

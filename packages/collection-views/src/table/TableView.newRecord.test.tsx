@@ -9,7 +9,7 @@ import {
   type TableUnsavedRow,
   type TableViewProps,
 } from "./TableView";
-import { indexedValue, makeRecord, makeSchema } from "../testSupport";
+import { indexedValue, makeRecord, makeSchema, recordShakes } from "../testSupport";
 
 // The virtualizer measures its scroll element, which jsdom reports as 0, so
 // every element gets a nonzero box (TableView.test.tsx precedent).
@@ -152,26 +152,8 @@ function press(element: Element) {
   fireEvent.pointerUp(element);
   fireEvent.click(element);
 }
-/** The titles of the rows records fill, top to bottom. */
 
 describe("a new record's row", () => {
-  it("adds one empty row at the end, in view, with the cursor in its first field", () => {
-    const { saves } = setup();
-    press(addRow());
-
-    const rows = screen.getAllByRole("row");
-    expect(rows).toHaveLength(4);
-    expect(rows[3]).toBe(newRow());
-    expect(cells().map((cell) => cell.textContent)).toEqual(["", "", "", ""]);
-    expect(selected()).toBe(cells()[0]);
-    expect(document.activeElement).toBe(editorInput());
-    // Below the two records, under the header: the grid scrolled to the row's end.
-    expect(grid().scrollTop).toBe(2 * 36 + 36 + 36);
-    expect(grid().getAttribute("aria-rowcount")).toBe("4");
-    expect(saves).toHaveLength(0);
-    expect(screen.queryByRole("form")).toBeNull();
-  });
-
   it("takes three records typed with no pause: each Enter hands its row to the host and the next key lands in a fresh row", () => {
     // The host takes each save and answers nothing more, as a save that is still out.
     const { saves } = setup();
@@ -206,6 +188,10 @@ describe("a new record's row", () => {
     expect(selected()).toBe(cells()[1]);
     expect(cells()[1]!.getAttribute("aria-invalid")).toBe("true");
     expect(screen.getByRole("note").textContent).toBe("Enter estimate.");
+    // Escape was not refused, though the value still stops the row.
+    const shaken = recordShakes();
+    key("Escape");
+    expect(shaken).toEqual([]);
     key("5");
     expect(editorInput().value).toBe("5");
     type("5", "Enter");

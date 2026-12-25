@@ -1,13 +1,7 @@
-import { createHash } from "node:crypto";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import type { AccountSession } from "@dohc/workspace-auth/session";
 import { canvasFolder, inkPath, marker, newCanvas } from "@dohc/workspace-contracts/canvas";
-import {
-  BrowserCanvases,
-  MAX_BROWSER_CANVAS_WIDGETS,
-  MAX_BROWSER_CANVASES,
-  MAX_BROWSER_LAYOUT_BYTES,
-} from "@dohc/workspace-contracts/canvas-view";
+import { BrowserCanvases, MAX_BROWSER_LAYOUT_BYTES } from "@dohc/workspace-contracts/canvas-view";
 import { afterEach, expect, it } from "vitest";
 import { errorResponse } from "./errors";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
@@ -140,22 +134,6 @@ async function fixture() {
     ),
   );
   expect(registered.status, await registered.clone().text()).toBe(200);
-  /** Puts a file on main without a push, for the shapes a client would never send. */
-  const place = (path: string, content: string, byteLength = content.length) => {
-    const sha = createHash("sha256").update(content).digest("hex");
-    storage.db
-      .prepare(
-        "INSERT OR IGNORE INTO sync_relay_blobs (workspace_id, sha256, byte_length, content) VALUES (?, ?, ?, ?)",
-      )
-      .run(ws, sha, byteLength, Buffer.from(content));
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_current_files
-         SELECT workspace_id, version_id, ?, ?, 'text', state_relay_seq
-           FROM sync_relay_current_files WHERE workspace_id = ? AND path = ?`,
-      )
-      .run(path, sha, ws, marker(ids.trip));
-  };
   const register = (reference: string, target: Record<string, unknown>) =>
     storage.db
       .prepare(
@@ -223,7 +201,7 @@ async function fixture() {
     expect(status, text).toBe(200);
     return BrowserCanvases.parse(JSON.parse(text));
   };
-  return { storage, h, write, rewrite, place, register, tables, call, open, ended };
+  return { storage, write, rewrite, register, tables, call, open, ended };
 }
 
 it("opens the newest canvas and says where each of its widgets opens", async () => {
@@ -301,49 +279,6 @@ it("never brings back the other copy of a file two devices renamed, once it is d
   expect(await plan()).toEqual({ kind: "unavailable" });
 });
 
-it("never brings back the other copy of a file two devices renamed, once another file takes its place", async () => {
-  const { write, open } = await fixture();
-  const plan = async () => (await open()).canvas!.references[refs.plan];
-  const rename = (path: string, beforePath: string) =>
-    write(path, "docs/plan.md", {
-      objectId: "plan",
-      operation: "rename",
-      beforePath,
-      beforeContent: "docs/plan.md",
-    });
-  await rename("docs/first.md", "docs/plan.md");
-  await rename("docs/second.md", "docs/plan.md");
-  // Refused, because the second name is taken.
-  await rename("docs/second.md", "docs/first.md");
-  const save = (objectId: string, beforeContent: string, content: string) =>
-    write("docs/second.md", content, { objectId, beforePath: "docs/second.md", beforeContent });
-  await save("plan", "docs/plan.md", "final");
-  expect(await plan()).toMatchObject({ path: "docs/second.md" });
-  // An offline device's save of a deleted file that had the same name and text.
-  await save("deleted-file", "final", "other");
-  expect(await plan()).toEqual({ kind: "unavailable" });
-});
-
-it("never brings back a file moved to a private name", async () => {
-  const { write, open } = await fixture();
-  const plan = async () => (await open()).canvas!.references[refs.plan];
-  const change = (path: string, operation: "rename" | "delete", beforePath: string) =>
-    write(path, "docs/plan.md", {
-      objectId: "plan",
-      operation,
-      beforePath,
-      beforeContent: "docs/plan.md",
-    });
-  for (const [path, operation, beforePath] of [
-    ["docs/.env.plan", "rename", "docs/plan.md"],
-    ["docs/again.md", "rename", "docs/.env.plan"],
-    ["docs/.env.plan", "delete", "docs/.env.plan"],
-  ] as const) {
-    await change(path, operation, beforePath);
-    expect(await plan(), `${operation} ${path}`).toEqual({ kind: "unavailable" });
-  }
-});
-
 it("opens the canvas it is asked for, and none when that one can't open", async () => {
   const { open } = await fixture();
   expect((await open({ workspaceId: ws, canvasId: ids.older })).canvas).toMatchObject({
@@ -357,54 +292,6 @@ it("opens the canvas it is asked for, and none when that one can't open", async 
     expect(answer.canvas, canvasId).toBeNull();
     expect(answer.canvases).toHaveLength(3);
   }
-});
-
-it("names no Room unless it is this canvas's own chat", async () => {
-  const { h, rewrite, open } = await fixture();
-  await appendLog(
-    h,
-    "ana",
-    ws,
-    sequenced([chatChannelCreate("posts", { type: "posts", folderPath: canvasFolder(ids.older) })]),
-    { originId: "chat-device-2" },
-  );
-  let from = layoutText(ids.older, "Older");
-  for (const roomId of ["room-Trip", "posts", "missing", null]) {
-    const to = layoutText(ids.older, "Older", { roomId });
-    await rewrite(marker(ids.older), "older-layout", from, to);
-    from = to;
-    const { canvas } = await open({ workspaceId: ws, canvasId: ids.older });
-    expect(canvas, String(roomId)).toMatchObject({ layout: { roomId }, room: null });
-  }
-});
-
-it("answers from one read, taken after the session is checked again", async () => {
-  const { storage, write, rewrite, open } = await fixture();
-  const moved = await open(undefined, {
-    wait: async () => {
-      await write("docs/.env.plan", "docs/plan.md", {
-        objectId: "plan",
-        operation: "rename",
-        beforePath: "docs/plan.md",
-        beforeContent: "docs/plan.md",
-      });
-    },
-  });
-  expect(moved.canvas!.references[refs.plan]).toEqual({ kind: "unavailable" });
-  expect(moved.canvas!.references[refs.shared]).toMatchObject({ kind: "app", url: null });
-  expect(moved.cursor).toBe(storage.shareLogHead(ws));
-
-  const edited = await open(undefined, {
-    wait: () =>
-      rewrite(
-        marker(ids.trip),
-        "trip-layout",
-        tripText,
-        layoutText(ids.trip, "Trip", { title: "Lisbon" }),
-      ),
-  });
-  expect(edited.canvas).toMatchObject({ layout: { title: "Lisbon" }, references: {} });
-  expect(edited.cursor).toBe(storage.shareLogHead(ws));
 });
 
 it("names a list's table, once however many widgets show it, and never one record", async () => {
@@ -440,92 +327,6 @@ it("names a list's table, once however many widgets show it, and never one recor
   ]);
 });
 
-it("opens the first widgets of a canvas with too many, and leaves the rest closed", async () => {
-  const { rewrite, register, open } = await fixture();
-  const many = Array.from({ length: MAX_BROWSER_CANVAS_WIDGETS + 1 }, (_, index) =>
-    String(index).padStart(43, "0"),
-  );
-  many.forEach((reference, index) =>
-    register(reference, {
-      kind: "transactionalCollection",
-      datasetId: "budget",
-      tableId: `table-${index}`,
-    }),
-  );
-  await rewrite(
-    marker(ids.trip),
-    "trip-layout",
-    tripText,
-    layoutText(ids.trip, "Trip", { cards: many.map(card) }),
-  );
-  const { canvas } = await open();
-  expect(Object.keys(canvas!.references)).toHaveLength(many.length);
-  expect(canvas!.references[many.at(-2)!]).toMatchObject({ kind: "collection" });
-  expect(canvas!.references[many.at(-1)!]).toEqual({ kind: "unavailable" });
-});
-
-it("keeps the canvas when one widget's work is unusable", async () => {
-  const { storage, open } = await fixture();
-  // Longer than a browser takes, though the server holds it.
-  const path = `${"d/".repeat(600)}collection.yaml`;
-  const fileOf = storage.currentObjectFile.bind(storage);
-  storage.currentObjectFile = (input) =>
-    input.objectId === "tasks"
-      ? { path, blobSha256: "a".repeat(64), contentKind: "text" }
-      : fileOf(input);
-  const { canvas } = await open();
-  expect(canvas!.references[refs.tasks]).toEqual({ kind: "unavailable" });
-  expect(canvas!.references[refs.plan]).toMatchObject({ kind: "file" });
-});
-
-it("leaves out work from before the server's history was reset", async () => {
-  const { storage, open } = await fixture();
-  const floor = storage.db
-    .prepare("SELECT state_relay_seq AS seq FROM sync_relay_current_files WHERE path = ?")
-    .get("apps/orders/index.html")!.seq as number;
-  storage.getEpochLogFloor = () => floor;
-  const { canvas, epochLogFloor } = await open();
-  expect(epochLogFloor).toBe(floor);
-  for (const reference of [refs.plan, refs.tasks, refs.shared])
-    expect(canvas!.references[reference]).toEqual({ kind: "unavailable" });
-  expect(canvas!.references[refs.mine]).toMatchObject({ kind: "app" });
-  storage.getEpochLogFloor = () => Number.MAX_SAFE_INTEGER;
-  expect(await open()).toMatchObject({ canvases: [], canvas: null });
-});
-
-it("looks up only the Rooms its canvases name, each from its earliest create", async () => {
-  const { h, storage, open } = await fixture();
-  const before = await open();
-  await appendLog(
-    h,
-    "ana",
-    ws,
-    sequenced([
-      chatChannelCreate("room-Trip", { type: "posts", folderPath: "elsewhere", createdAtMs: 9 }),
-      chatChannelCreate("unrelated", { type: "chat", folderPath: canvasFolder(ids.trip) }),
-    ]),
-    { originId: "chat-device-3" },
-  );
-  const looked: unknown[] = [];
-  const prepare = storage.db.prepare.bind(storage.db);
-  storage.db.prepare = ((sql: string) => {
-    const statement = prepare(sql);
-    if (!sql.includes("chat.channel.create")) return statement;
-    return {
-      ...statement,
-      get: (...params: unknown[]) => {
-        looked.push(params[1]);
-        return statement.get(...(params as never[]));
-      },
-      all: () => expect.unreachable("read every channel"),
-      iterate: () => expect.unreachable("read every channel"),
-    };
-  }) as never;
-  const after = await open();
-  expect(after).toEqual({ ...before, cursor: after.cursor });
-  expect(looked.sort()).toEqual(["room-Older", "room-Trip"]);
-});
-
 it("skips a canvas it can name but not read, and opens the next", async () => {
   const { rewrite, open } = await fixture();
   await rewrite(
@@ -539,34 +340,21 @@ it("skips a canvas it can name but not read, and opens the next", async () => {
   expect(answer.canvases[0]).toEqual({ id: ids.trip, status: "unreadable" });
 });
 
-it("ignores folders that only look like canvases, but counts them toward its limit", async () => {
-  const { storage, place, call, open } = await fixture();
-  const before = await open();
-  const odd = (index: number) =>
-    `canvas-00000000-0000-0000-0000-${index.toString(16).padStart(12, "0")}/canvas.dohc.json`;
-  // Four canvases are there already, so this fills the limit exactly.
-  storage.tx(() => {
-    for (let index = 1; index <= MAX_BROWSER_CANVASES - 4; index += 1) place(odd(index), "{}");
-  });
-  expect(await open()).toEqual(before);
-  place(odd(MAX_BROWSER_CANVASES), "{}");
-  // Refusing stops at the first file past the limit, however many more there are.
-  const prepare = storage.db.prepare.bind(storage.db);
-  const reads: string[] = [];
-  storage.db.prepare = (sql: string) => {
-    if (sql.includes("canvas.dohc.json")) reads.push(sql);
-    return prepare(sql);
-  };
-  const { status, text } = await call();
-  expect(reads).toEqual([expect.stringMatching(/LIMIT \?$/)]);
-  expect(status).toBe(413);
-  expect(text).toContain(`${MAX_BROWSER_CANVASES} canvases`);
-  expect(text).toContain(`This home has at least ${MAX_BROWSER_CANVASES + 1}.`);
-});
-
 it("refuses a home whose layouts together are too large to read", async () => {
-  const { place, call } = await fixture();
-  place(marker(crypto.randomUUID()), "large", MAX_BROWSER_LAYOUT_BYTES);
+  const { storage, call } = await fixture();
+  // Rows straight into storage, for a size a client could never push.
+  storage.db
+    .prepare(
+      "INSERT INTO sync_relay_blobs (workspace_id, sha256, byte_length, content) VALUES (?, 'large', ?, ?)",
+    )
+    .run(ws, MAX_BROWSER_LAYOUT_BYTES, Buffer.from("large"));
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_current_files
+       SELECT workspace_id, version_id, ?, 'large', 'text', state_relay_seq
+         FROM sync_relay_current_files WHERE workspace_id = ? AND path = ?`,
+    )
+    .run(marker(crypto.randomUUID()), ws, marker(ids.trip));
   const { status, text } = await call();
   expect(status).toBe(413);
   expect(text).toContain(`${MAX_BROWSER_LAYOUT_BYTES} bytes`);

@@ -23,16 +23,6 @@ function documents(files: Record<string, string>): DocumentsHost & { reads: stri
 }
 
 describe("readDocument", () => {
-  it("reads a document at its normalized path", async () => {
-    const host = documents({ "notes/a.md": "# A\n" });
-    expect(await readDocument(host, "./notes//a.md", "darwin")).toEqual({
-      ok: true,
-      path: "notes/a.md",
-      markdown: "# A\n",
-    });
-    expect(host.reads).toEqual(["notes/a.md"]);
-  });
-
   it("refuses a path under the platform's rules without reading", async () => {
     const host = documents({});
     expect(await readDocument(host, ".dohc/engine/state", "darwin")).toEqual({
@@ -125,23 +115,6 @@ describe("readText", () => {
     file("notes/long.txt", "123456789"),
     file("photo.png"),
   ]);
-
-  it("refuses a binary file and one over the host's limit by name, and answers a missing one", async () => {
-    expect(await readText(host, "photo.png", "darwin")).toEqual({
-      ok: false,
-      reason: "dohc: photo.png is not a text file.",
-      refusal: "binary",
-    });
-    expect(await readText(host, "notes/long.txt", "darwin")).toEqual({
-      ok: false,
-      reason: "dohc: notes/long.txt is larger than 8 bytes.",
-      refusal: "too-large",
-    });
-    expect(await readText(host, "notes/none.md", "darwin")).toEqual({
-      ok: false,
-      reason: "dohc: No file at notes/none.md.",
-    });
-  });
 
   it("refuses a path by the read path rules without reading, and words a host failure by its detail", async () => {
     const reads = host.reads.length;

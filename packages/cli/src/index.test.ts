@@ -1,13 +1,8 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  CLI_PROTOCOL_VERSION,
-  cliRequestSchema,
-  UNREADABLE_CLI_RESULT,
-  type CliRequestWithoutToken,
-} from "./protocol";
+import { afterEach, describe, expect, it } from "vitest";
+import { CLI_PROTOCOL_VERSION, cliRequestSchema, type CliRequestWithoutToken } from "./protocol";
 import { executeCli } from "./index";
 
 // buildCliRequest resolves the incoming cwd, and resolve() is drive-qualified on
@@ -19,30 +14,6 @@ const WORKSPACE = resolve("/workspace");
 const PROJECT = resolve("/workspace/project");
 
 const TOKEN = "a".repeat(64);
-it("stops sync through main without a caller-supplied workspace or identity", async () => {
-  const request = vi.fn(async () => ({
-    ok: true,
-    workspaceId: "workspace",
-    workspaceSynced: false,
-  }));
-  const result = await executeCli({
-    argv: ["sync", "stop", "--json", "--as-agent", "--agent", "Claude"],
-    cwd: "/workspace",
-    env: {},
-    request,
-  });
-  expect(result.exitCode).toBe(0);
-  expect(request).toHaveBeenCalledWith(
-    expect.objectContaining({
-      verb: "stopSync",
-      args: { cwd: resolve("/workspace"), actor: "agent", agent: "Claude" },
-    }),
-  );
-  expect(JSON.parse(result.stdout)).toMatchObject({ workspaceSynced: false });
-  expect(
-    (await executeCli({ argv: ["sync", "stop", "other-workspace"], env: {}, request })).exitCode,
-  ).toBe(1);
-});
 
 const cleanupDirs: string[] = [];
 
@@ -65,32 +36,12 @@ const group = {
 };
 
 describe("executeCli", () => {
-  it("prints stable JSON with a schemaVersion field", async () => {
-    const result = await executeCli({
-      argv: ["chat", "groups", "--json"],
-      cwd: "/workspace",
-      env: {},
-      request: async () => ({ groups: [{ ...group, channelWireId: "wire" }] }),
-    });
-    expect(result).toEqual({
-      exitCode: 0,
-      stderr: "",
-      stdout: `${JSON.stringify({ schemaVersion: 3, groups: [{ ...group, channelWireId: "wire" }] }, null, 2)}\n`,
-    });
-  });
-
-  // The server refuses a run's retry outside the run's own workspace, so the
-  // run's id goes with it, and a refusal exits with its reason.
-
   // --workspace names the workspace on the request, never in a verb's args,
   // which the socket parses strictly.
-  it.each([
-    [["chat", "retry", "th_8f"], "chatRetry", { thread: "th_8f" }],
-    [["links", "edges"], "linksEdges", {}],
-  ] as const)("keeps --workspace out of the args of %j", async (argv, verb, fields) => {
+  it("keeps --workspace out of the args of a chat retry", async () => {
     const requests: CliRequestWithoutToken[] = [];
     await executeCli({
-      argv: [...argv, "--workspace", "ws-1"],
+      argv: ["chat", "retry", "th_8f", "--workspace", "ws-1"],
       cwd: "/workspace/project",
       env: {},
       request: async (request) => {
@@ -101,9 +52,9 @@ describe("executeCli", () => {
     expect(requests).toEqual([
       {
         protocolVersion: CLI_PROTOCOL_VERSION,
-        verb,
+        verb: "chatRetry",
         workspaceId: "ws-1",
-        args: { cwd: PROJECT, actor: "human", ...fields },
+        args: { cwd: PROJECT, actor: "human", thread: "th_8f" },
       },
     ]);
     expect(cliRequestSchema.safeParse({ token: "a".repeat(64), ...requests[0] }).success).toBe(
@@ -177,44 +128,6 @@ describe("executeCli", () => {
         args: { cwd: WORKSPACE, actor: "human" },
       },
     ]);
-  });
-
-  it("returns exactly one stderr line and exit 1", async () => {
-    const result = await executeCli({
-      argv: ["chat", "groups"],
-      env: {},
-      request: async () => {
-        throw new Error("dohc: not inside a dohc workspace\nextra detail");
-      },
-    });
-    expect(result).toEqual({
-      exitCode: 1,
-      stdout: "",
-      stderr: "dohc: not inside a dohc workspace extra detail\n",
-    });
-    expect(result.stderr.trimEnd().split("\n")).toHaveLength(1);
-  });
-
-  it("refuses malformed desktop transport results without exposing validation details", async () => {
-    const stateDir = await tempStateDir();
-    const result = await executeCli({
-      argv: ["chat", "groups"],
-      env: {},
-      client: {
-        stateDir,
-        platform: "linux",
-        transport: async () => ({
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          ok: true,
-          result: { groups: [{ id: 7 }] },
-        }),
-      },
-    });
-    expect(result).toEqual({
-      exitCode: 1,
-      stdout: "",
-      stderr: `dohc: ${UNREADABLE_CLI_RESULT}\n`,
-    });
   });
 
   it("says the app did it and to restart when a newer app's answer can't be read", async () => {

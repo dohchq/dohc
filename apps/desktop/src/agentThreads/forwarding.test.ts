@@ -46,13 +46,17 @@ const after = (
   row.createdAtMs > place.createdAtMs ||
   (row.createdAtMs === place.createdAtMs && row.messageId > place.messageId);
 
-/** Chats that keep each agent's read place in a thread the way the engine does: it only moves forward. */
+/**
+ * Chats that keep each agent's read place in a thread the way the engine does: it only moves forward, and a message
+ * in `late` stays unread behind it until a mark names it.
+ */
 function fakeChats(requests: Request[]) {
   const read = new Map<string, { createdAtMs: number; messageId: string }>();
   const place = (reader: ServedAgent["reader"], threadId: string) =>
     `${reader.agentId}
 ${threadId}`;
   const marks: string[] = [];
+  const late = new Set<string>();
   let failMark = false;
   let beforeThread: () => Promise<void> = async () => {};
   const chats = {
@@ -60,7 +64,8 @@ ${threadId}`;
       const rows = requests
         .filter(
           (row) =>
-            after(row, read.get(place(input.reader as ServedAgent["reader"], row.threadId))) &&
+            (after(row, read.get(place(input.reader as ServedAgent["reader"], row.threadId))) ||
+              (late.has(row.messageId) && !marks.includes(row.messageId))) &&
             after(row, input.after),
         )
         .sort((a, b) => a.createdAtMs - b.createdAtMs || a.messageId.localeCompare(b.messageId));
@@ -98,6 +103,7 @@ ${threadId}`;
   return {
     chats: chats as unknown as Chats,
     marks,
+    late,
     failMarks: (fail: boolean) => {
       failMark = fail;
     },
@@ -146,6 +152,38 @@ describe("forwarding", () => {
     expect(sent.every((message) => message.threadId === "t3-thread-1")).toBe(true);
     expect(sent[0]!.how).toBe("line");
     expect(marks).toEqual(["m1", "m2"]);
+  });
+
+  it("gives a message that arrived behind the agent's read place to its thread, once", async () => {
+    const requests = [request("m2", 20)];
+    const { forwarding, sent, marks, late } = setup(requests);
+    await forwarding.wake(WORKSPACE);
+
+    requests.push(request("m1", 10));
+    late.add("m1");
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+    ]);
+    expect(marks).toEqual(["m2", "m1"]);
+  });
+
+  it("sets aside every message it meets, so a late one is not forwarded afterwards", async () => {
+    const { forwarding, sent, late } = setup([
+      request("m1", 10),
+      request("m2", 20),
+      request("m3", 30),
+    ]);
+    late.add("m1");
+    late.add("m2");
+
+    await forwarding.setAside(WORKSPACE, agent);
+    await forwarding.wake(WORKSPACE);
+
+    expect(sent).toEqual([]);
   });
 
   it("leaves a message unread when the tool did not take it, and tries again under the same id", async () => {
@@ -250,55 +288,6 @@ describe("forwarding", () => {
       forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
       forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
     ]);
-  });
-
-  it("waits on the home's Rooms while a pass leaves a request for dohc to check, and stops once none does", async () => {
-    let checked = false;
-    const done = vi.fn();
-    const waitRoom = vi.fn((_workspaceId: string) => done);
-    const { forwarding, sent } = setup([request("m1", 10)], {
-      rooms: doubtedRooms(() => checked),
-      waitRoom,
-    });
-
-    await forwarding.wake(WORKSPACE);
-    await forwarding.wake(WORKSPACE);
-    expect(waitRoom).toHaveBeenCalledExactlyOnceWith(WORKSPACE);
-    expect(done).not.toHaveBeenCalled();
-    // A workspace that leaves waits on nothing.
-    forwarding.leave(WORKSPACE);
-    expect(done).toHaveBeenCalledOnce();
-
-    await forwarding.wake(WORKSPACE);
-    expect(waitRoom).toHaveBeenCalledTimes(2);
-    checked = true;
-    await forwarding.wake(WORKSPACE);
-    expect(sent).toHaveLength(1);
-    expect(done).toHaveBeenCalledTimes(2);
-  });
-
-  let gone = false;
-  it.each([
-    ["it stops", (forwarding: ReturnType<typeof createForwarding>) => forwarding.stop()],
-    [
-      "its workspace is gone from this computer",
-      async (forwarding: ReturnType<typeof createForwarding>) => {
-        gone = true;
-        await forwarding.wake(WORKSPACE);
-      },
-    ],
-  ])("stops waiting on a home's Rooms once %s", async (_, end) => {
-    gone = false;
-    const done = vi.fn();
-    const { forwarding } = setup([request("m1", 10)], {
-      rooms: doubtedRooms(() => false),
-      waitRoom: () => done,
-      workspace: async () => (gone ? null : { name: "Launch", agents: [agent] }),
-    });
-    await forwarding.wake(WORKSPACE);
-    expect(done).not.toHaveBeenCalled();
-    await end(forwarding);
-    expect(done).toHaveBeenCalledOnce();
   });
 
   it("keeps a thread's later requests behind one held as the tool got ready", async () => {

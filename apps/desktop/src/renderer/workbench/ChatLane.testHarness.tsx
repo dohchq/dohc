@@ -10,6 +10,7 @@ export function RoomLane(
 ) {
   const { room, ...rest } = props;
   const text = useTextDraft();
+  const answers = useTextDraft();
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const [replies] = useState(() => new Map<string, TextDraft>());
   const replyDraft = (messageId: string) => {
@@ -20,7 +21,7 @@ export function RoomLane(
   return (
     <ChatLane
       {...rest}
-      draft={{ text, poll, onPollChange: setPoll }}
+      draft={{ text, answers, poll, onPollChange: setPoll }}
       room={{ title: "Trip", picker: null, picture: null, replyDraft, ...room }}
     />
   );

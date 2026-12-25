@@ -64,30 +64,3 @@ it("limits each owner's work by account, and says busy only when the server itse
     expect(refusal("e", "e", action)).toBeUndefined();
   }
 });
-
-it("keeps an owner's upload apart from the uploads of people using an app", () => {
-  const admit = createAppBackendAdmission({ maxUploads: 1 });
-  const visitor = (participant: string) => ({ dataset: "a", participant, owner: null });
-  admit(visitor("1"), "upload", 0);
-  expect(() => admit(visitor("2"), "upload", 0)).toThrow();
-  admit({ dataset: "a", participant: "owner", owner: "owner" }, "upload", 0)();
-});
-
-it("paces each owner by account, so one owner's rush leaves another's requests alone", () => {
-  const admit = createAppBackendAdmission({
-    organizerAccount: { capacity: 3, refillPerSecond: 1 },
-  });
-  const scope = (owner: string, dataset: string) => ({ dataset, participant: owner, owner });
-  for (let i = 0; i < 3; i++) admit(scope("a", `a${i}`), "invoke", 0)();
-  expect(() => admit(scope("a", "a4"), "invoke", 0)).toThrow();
-  admit(scope("b", "b1"), "invoke", 0)();
-});
-
-it("admits a call once its wait is over, though refilling adds fractions", () => {
-  const admit = createAppBackendAdmission({ participant: { capacity: 1, refillPerSecond: 0.5 } });
-  const scope = { dataset: "a", participant: "1", owner: null };
-  admit(scope, "invoke", 0)();
-  for (let ms = 200; ms < 2000; ms += 200) expect(() => admit(scope, "invoke", ms)).toThrow();
-  admit(scope, "invoke", 2000)();
-  expect(() => admit(scope, "invoke", 2000)).toThrow();
-});

@@ -2,9 +2,14 @@ import type { FileChange } from "@dohc/workspace-contracts/phone-reads";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 
 /** What a widget says about its latest change. `landed` turns true once, when the widget first shows it on screen. */
-export type WidgetChange = Pick<FileChange, "by"> & { readonly landed: boolean };
+export type WidgetChange = Pick<FileChange, "by"> & {
+  readonly landed: boolean;
+  /** The change this person last saw, which what changed is told from. */
+  readonly since: string;
+};
 type Shown = FileChange & {
   readonly landed: boolean;
+  readonly since: string;
   /** It has been on screen, so it counts as looked at. */
   readonly seen: boolean;
 };
@@ -47,7 +52,14 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notif
           shown.delete(reference);
         } else if (change.id === now?.id) continue;
         else if (change.id === saved[reference]) shown.delete(reference);
-        else shown.set(reference, { ...change, landed: now?.landed ?? false, seen: false });
+        else
+          shown.set(reference, {
+            ...change,
+            landed: now?.landed ?? false,
+            // A newer change under a mark that still shows adds to what the mark is about.
+            since: now?.since ?? saved[reference],
+            seen: false,
+          });
       }
       remember(quiet);
     },

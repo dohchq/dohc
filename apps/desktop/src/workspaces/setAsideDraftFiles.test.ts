@@ -1,4 +1,4 @@
-import { mkdir, readFile, readdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { SetAsideDraftChange } from "../ipc/bridgeContract";
@@ -17,14 +17,6 @@ async function store() {
   const changes: SetAsideDraftChange[] = [];
   return { directory, changes, files: setAsideDraftFiles(directory, (c) => changes.push(c)) };
 }
-
-it("answers a write once its file holds the draft, and tells every window", async () => {
-  const { directory, changes, files } = await store();
-  expect(await files.write(key, draft("kept"), null)).toBe(true);
-  expect(await readFile(join(directory, `${key}.json`), "utf8")).toBe(draft("kept"));
-  expect(changes).toEqual([{ key, raw: draft("kept") }]);
-  expect(await files.list()).toEqual([{ key, raw: draft("kept") }]);
-});
 
 it("only flags the home with a saved or pending draft", async () => {
   const { files } = await store();

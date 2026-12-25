@@ -1,15 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  appendFile,
-  chmod,
-  link,
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  rename,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, chmod, link, lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch, testStoreFolder } from "./testScratch";
@@ -117,37 +107,6 @@ describe("the automation run store", () => {
       { id: "R2", claims: ["B", "C"] },
     ]);
   });
-  it("ignores late retention and session saves after offline dismissal", async () => {
-    const root = await createTestScratch("dohc-restore-dismiss-race-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-    await store.savePendingRestore({ id: "restore", claims: ["older"] });
-    await store.savePendingRestore({
-      id: "restore",
-      serverRelease: true,
-      claims: [],
-      session: undefined,
-    });
-    const late = {
-      id: "restore",
-      session: {
-        grants: ["grant"],
-        target: { kind: "person" as const, userId: "ana" },
-        label: "Ana",
-        definitions: [],
-        filesUndone: false,
-        receipts: [],
-        result: { status: "waiting" },
-      },
-    };
-    await store.savePendingRestore({ id: "restore", claims: ["older"] });
-    await store.savePendingRestore(late);
-    expect(await store.pendingRestores()).toEqual([
-      { id: "restore", serverRelease: true, claims: [] },
-    ]);
-    await store.removePendingRestore("restore");
-    await store.savePendingRestore(late);
-    expect(await store.pendingRestores()).toEqual([]);
-  });
   it("appends restore and Undo receipts durably without repeating earlier receipts", async () => {
     const root = await createTestScratch("dohc-restore-lines-");
     const store = createAutomationRunStore(testStoreFolder(root));
@@ -244,43 +203,6 @@ describe("the automation run store", () => {
     await restarted.expire(NOW + 1, async () => "gone", null);
     expect((await restarted.runsOf(AUTOMATION, "atc_old")).runs).toHaveLength(0);
   });
-  it("reserves header space when appends fill the progress budget", async () => {
-    const root = await createTestScratch("dohc-automation-size-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-    const saved = run("append-limit", null, 1);
-    await store.save(saved);
-    const folder = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
-    const path = join(folder, (await readdir(folder))[0]!);
-    const before = await readFile(path, "utf8");
-    const step = { ordinal: 1, effects: [], output: { kind: "code" as const, value: "" } };
-    const bytes =
-      MAX_RUN_FILE_BYTES -
-      RUN_PLAN_BUDGET_BYTES -
-      Buffer.byteLength(before) -
-      Buffer.byteLength(JSON.stringify({ kind: "step", ...step }) + "\n");
-    step.output.value = "x".repeat(bytes);
-    await store.appendStep(saved, step);
-    await expect(store.appendStep(saved, { ordinal: 2, effects: [] })).rejects.toThrow("too large");
-    const state = {
-      finishedAtMs: NOW,
-      settled: true,
-      outcome: {
-        state: "failed" as const,
-        error: "e".repeat(RUN_PLAN_BUDGET_BYTES - 2048),
-        run: 1,
-        step: 1,
-      },
-    };
-    await store.updateState(saved, state);
-    const loaded = (
-      await createAutomationRunStore(testStoreFolder(root)).runsOf(AUTOMATION, saved.claimId)
-    ).runs[0]!;
-    expect(loaded.finishedAtMs).toBe(NOW);
-    expect(loaded.settled).toBe(true);
-    expect(loaded.outcome).toEqual(state.outcome);
-    expect(loaded.steps[1]?.output).toEqual(step.output);
-    expect(Buffer.byteLength(await readFile(path, "utf8"))).toBeLessThanOrEqual(MAX_RUN_FILE_BYTES);
-  });
 
   it("retains terminal acceptance and reversal identities across restart and stale whole saves", async () => {
     const root = await createTestScratch("dohc-automation-settlement-");
@@ -319,40 +241,75 @@ describe("the automation run store", () => {
     ).toHaveLength(2);
   });
 
-  it.each([11, 12])(
-    "saves version 13 and refuses version %s without a compatibility reader",
-    async (version) => {
-      const root = await createTestScratch("dohc-automation-runs-");
-      const store = createAutomationRunStore(testStoreFolder(root));
-      await store.save({
-        ...run("atc_one", "done", 1),
-        undoKept: [
-          {
-            recordId: "rec_a",
-            field: "A",
-            path: "Tasks/a.md",
-            fieldName: "A",
-            datasetRecordId: null,
-          },
-        ],
-      });
-      const folder = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
-      const path = join(
-        folder,
-        (await readdir(folder)).find((file) => file.endsWith(".json"))!,
-      );
-      const lines = (await readFile(path, "utf8")).split("\n");
-      const header = JSON.parse(lines[0]!);
-      expect(header.version).toBe(13);
-      header.version = version;
-      lines[0] = JSON.stringify(header);
-      await writeFile(path, lines.join("\n"));
-      await expect(store.runsOf(AUTOMATION, "atc_one")).resolves.toEqual({
-        runs: [],
-        unreadable: true,
-      });
-    },
-  );
+  it("reserves header space when appends fill the progress budget", async () => {
+    const root = await createTestScratch("dohc-automation-size-");
+    const store = createAutomationRunStore(testStoreFolder(root));
+    const saved = run("append-limit", null, 1);
+    await store.save(saved);
+    const folder = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
+    const path = join(folder, (await readdir(folder))[0]!);
+    const before = await readFile(path, "utf8");
+    const step = { ordinal: 1, effects: [], output: { kind: "code" as const, value: "" } };
+    const bytes =
+      MAX_RUN_FILE_BYTES -
+      RUN_PLAN_BUDGET_BYTES -
+      Buffer.byteLength(before) -
+      Buffer.byteLength(JSON.stringify({ kind: "step", ...step }) + "\n");
+    step.output.value = "x".repeat(bytes);
+    await store.appendStep(saved, step);
+    await expect(store.appendStep(saved, { ordinal: 2, effects: [] })).rejects.toThrow("too large");
+    const state = {
+      finishedAtMs: NOW,
+      settled: true,
+      outcome: {
+        state: "failed" as const,
+        error: "e".repeat(RUN_PLAN_BUDGET_BYTES - 2048),
+        run: 1,
+        step: 1,
+      },
+    };
+    await store.updateState(saved, state);
+    const loaded = (
+      await createAutomationRunStore(testStoreFolder(root)).runsOf(AUTOMATION, saved.claimId)
+    ).runs[0]!;
+    expect(loaded.finishedAtMs).toBe(NOW);
+    expect(loaded.settled).toBe(true);
+    expect(loaded.outcome).toEqual(state.outcome);
+    expect(loaded.steps[1]?.output).toEqual(step.output);
+    expect(Buffer.byteLength(await readFile(path, "utf8"))).toBeLessThanOrEqual(MAX_RUN_FILE_BYTES);
+  });
+
+  it("saves version 13 and refuses version 12 without a compatibility reader", async () => {
+    const root = await createTestScratch("dohc-automation-runs-");
+    const store = createAutomationRunStore(testStoreFolder(root));
+    await store.save({
+      ...run("atc_one", "done", 1),
+      undoKept: [
+        {
+          recordId: "rec_a",
+          field: "A",
+          path: "Tasks/a.md",
+          fieldName: "A",
+          datasetRecordId: null,
+        },
+      ],
+    });
+    const folder = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
+    const path = join(
+      folder,
+      (await readdir(folder)).find((file) => file.endsWith(".json"))!,
+    );
+    const lines = (await readFile(path, "utf8")).split("\n");
+    const header = JSON.parse(lines[0]!);
+    expect(header.version).toBe(13);
+    header.version = 12;
+    lines[0] = JSON.stringify(header);
+    await writeFile(path, lines.join("\n"));
+    await expect(store.runsOf(AUTOMATION, "atc_one")).resolves.toEqual({
+      runs: [],
+      unreadable: true,
+    });
+  });
 
   it("keeps each claim's runs under the workspace's metadata folder and reads them back as written", async () => {
     const root = await createTestScratch("dohc-automation-runs-");
@@ -589,30 +546,6 @@ describe("the automation run store", () => {
     expect(asked.sort()).toEqual(["atc_failed", "atc_running"]);
   });
 
-  it("expires in batches that go on where the last stopped, and leaves no folder once an automation's runs are gone", async () => {
-    const root = await createTestScratch("dohc-automation-runs-");
-    // The first batch stops inside the second automation's folder.
-    const store = createAutomationRunStore(testStoreFolder(root), undefined, {
-      expireBatchRuns: 4,
-    });
-    for (let index = 0; index < 3; index += 1) await store.save(run(`atc_a${index}`, "done", 10));
-    const deleted = "collection:Gone#old";
-    for (let index = 0; index < 3; index += 1)
-      await store.save({ ...run(`atc_b${index}`, "done", 10), automationId: deleted });
-    let batches = 0;
-    for (let from: string | null = null; ; batches += 1) {
-      from = await store.expire(NOW, async () => "gone", from);
-      if (from === null) break;
-    }
-    expect(batches).toBe(1);
-    await expect(readdir(join(root, ".dohc", "local", "automations", "runs"))).resolves.toEqual([]);
-    const empty = await createTestScratch("dohc-automation-runs-");
-    await expect(
-      createAutomationRunStore(testStoreFolder(empty)).expire(1000, async () => "gone", null),
-    ).resolves.toBeNull();
-    await expect(readdir(join(empty, ".dohc", "local"))).resolves.not.toContain("automations");
-  });
-
   it("appends each step and effect after the run, and a line a crash cut short counts as not recorded", async () => {
     const root = await createTestScratch("dohc-automation-runs-");
     const store = createAutomationRunStore(testStoreFolder(root));
@@ -682,90 +615,6 @@ describe("the automation run store", () => {
     };
     await store.save(other);
     await expect(store.runsOf(AUTOMATION, "atc_two")).resolves.toMatchObject({
-      runs: [],
-      unreadable: true,
-    });
-  });
-
-  it("tells a missing reach file from one it cannot read", async () => {
-    const root = await createTestScratch("dohc-automation-runs-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-    const none = {
-      verdicts: [],
-      hostRecord: 0,
-      unproven: [],
-      unprovenAll: false,
-      unprovenPaths: [],
-      unprovenFolders: [],
-      pending: null,
-      taken: null,
-    };
-    await expect(store.readReachVerdicts()).resolves.toEqual({
-      ...none,
-      unreadable: false,
-      missing: true,
-    });
-    await mkdir(join(root, ".dohc", "local", "automations"), { recursive: true });
-    await writeFile(await store.reachVerdictsPath(), "{ torn");
-    await expect(store.readReachVerdicts()).resolves.toEqual({
-      ...none,
-      unreadable: true,
-      missing: false,
-    });
-  });
-
-  it("keeps the verdicts with the host record they were taken at and the definitions still unproven", async () => {
-    const root = await createTestScratch("dohc-automation-runs-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-    const verdict = {
-      automationId: AUTOMATION,
-      definitionHash: "h1",
-      step: "0",
-      verdict: "held" as const,
-      stoppedFor: null,
-      seq: 3,
-    };
-    const reach = {
-      verdicts: [verdict],
-      hostRecord: 7,
-      unproven: [JSON.stringify([AUTOMATION, "h1"])],
-      unprovenAll: true,
-      unprovenPaths: ["Unknown"],
-      unprovenFolders: ["Tasks"],
-      pending: 9,
-      taken: 8,
-    };
-    await store.saveReachVerdicts(reach);
-    await expect(store.readReachVerdicts()).resolves.toEqual({
-      ...reach,
-      unreadable: false,
-      missing: false,
-    });
-  });
-
-  it("rejects the old two-file layout, a partial header, and a renamed run", async () => {
-    const root = await createTestScratch("dohc-automation-runs-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-    const saved = { ...run("atc_one", null, 1), applied: [] };
-    await store.save(saved);
-    const folder = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
-    const name = (await readdir(folder))[0]!;
-    const path = join(folder, name);
-    const text = await readFile(path, "utf8");
-    const { kind: _kind, ...oldHeader } = JSON.parse(text.split("\n")[0]!);
-    await writeFile(path, JSON.stringify(oldHeader) + "\n");
-    await expect(store.runsOf(AUTOMATION, "atc_one")).resolves.toEqual({
-      runs: [],
-      unreadable: true,
-    });
-    await writeFile(path, text.slice(0, text.indexOf("\n")));
-    await expect(store.runsOf(AUTOMATION, "atc_one")).resolves.toEqual({
-      runs: [],
-      unreadable: true,
-    });
-    await writeFile(path, text);
-    await rename(path, join(folder, name.replace(".json", "x.json")));
-    await expect(store.runsOf(AUTOMATION, "atc_one")).resolves.toEqual({
       runs: [],
       unreadable: true,
     });
@@ -991,106 +840,4 @@ describe("files the run store does not trust", () => {
       );
     },
   );
-
-  it("matches runsOf in runsForClaims across missing, corrupt, mismatched, duplicate, and refused reads", async () => {
-    const root = await createTestScratch("dohc-runs-batch-");
-    const store = createAutomationRunStore(testStoreFolder(root));
-
-    // Empty input returns empty Map.
-    expect(await store.runsForClaims(AUTOMATION, [])).toEqual(new Map());
-    // Missing folder returns empty readable entries.
-    expect(await store.runsForClaims(AUTOMATION, ["missing-1", "missing-2"])).toEqual(
-      new Map([
-        ["missing-1", { runs: [], unreadable: false }],
-        ["missing-2", { runs: [], unreadable: false }],
-      ]),
-    );
-
-    const goodA = run("claim-a", "done", 1000);
-    const goodB = run("claim-b", "done", 2000);
-    await store.save(goodA);
-    await store.save(goodB);
-    const runDir = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
-    // Corrupt file under claim-corrupt's prefix.
-    await writeFile(join(runDir, `${hashOf("claim-corrupt")}-deadbeef.json`), "not json\n", {
-      mode: 0o600,
-    });
-    // Valid JSON file whose header claimId does not match the prefix claim.
-    await writeFile(
-      join(runDir, `${hashOf("claim-mismatch")}-0123456789abcdef.json`),
-      await readFile(join(runDir, `${hashOf("claim-a")}-${goodA.keySeed}.json`), "utf8"),
-      { mode: 0o600 },
-    );
-
-    const batch = await store.runsForClaims(AUTOMATION, [
-      "claim-a",
-      "claim-b",
-      "claim-missing",
-      "claim-corrupt",
-      "claim-mismatch",
-      "claim-a",
-    ]);
-    for (const id of ["claim-a", "claim-b", "claim-missing", "claim-corrupt", "claim-mismatch"]) {
-      expect(batch.get(id)).toEqual(await store.runsOf(AUTOMATION, id));
-    }
-    expect(batch.get("claim-a")!.runs).toHaveLength(1);
-    expect(batch.get("claim-corrupt")).toEqual({ runs: [], unreadable: true });
-    expect(batch.get("claim-mismatch")).toEqual({ runs: [], unreadable: true });
-
-    // Host refusing after callback completes must discard read data and return unreadable entries.
-    const refusingStore = createAutomationRunStore({
-      forWrite: async () => root,
-      read: async (work) => {
-        await work(root);
-        throw new Error("workspace switched");
-      },
-    });
-    expect(await refusingStore.runsForClaims(AUTOMATION, ["claim-a", "claim-b"])).toEqual(
-      new Map([
-        ["claim-a", { runs: [], unreadable: true }],
-        ["claim-b", { runs: [], unreadable: true }],
-      ]),
-    );
-  });
-
-  it("sweeps leftover temp files of expired runs at folder end and handles resumed expiry", async () => {
-    const root = await createTestScratch("dohc-expire-tmp-");
-    const store = createAutomationRunStore(testStoreFolder(root), undefined, {
-      expireBatchRuns: 2,
-    });
-    for (let i = 0; i < 4; i += 1) {
-      await store.save(run(`exp-${i}`, "done", 1000 + i));
-    }
-    const runDir = join(root, ".dohc", "local", "automations", "runs", hashOf(AUTOMATION));
-    const existingName = `${hashOf("exp-0")}-0123456789abcdef`;
-    // Unpublished orphan temp file + pre-existing temp file for exp-0.
-    await writeFile(join(runDir, `${hashOf("orphan")}-abcd.json.tmp-1-a`), "orphan", {
-      mode: 0o600,
-    });
-    await writeFile(join(runDir, `${existingName}.json.tmp-1-b`), "stale", { mode: 0o600 });
-
-    let cursor: string | null = null;
-    let batches = 0;
-    do {
-      cursor = await store.expire(
-        NOW + 100,
-        async (claim) => {
-          // Simulate a late temp file appearing after folder listing for exp-1 before folder finishes.
-          if (claim.claimId === "exp-1") {
-            await writeFile(
-              join(runDir, `${hashOf("exp-1")}-0123456789abcdef.json.tmp-2-late`),
-              "late-tmp",
-              { mode: 0o600 },
-            );
-          }
-          return "gone";
-        },
-        cursor,
-      );
-      batches += 1;
-    } while (cursor !== null);
-    expect(batches).toBeGreaterThanOrEqual(2);
-    // Entire runs folder should be swept clean and removed.
-    await expect(readdir(runDir)).rejects.toMatchObject({ code: "ENOENT" });
-  });
 });

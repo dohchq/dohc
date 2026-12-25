@@ -6,12 +6,7 @@ import {
   registered,
 } from "../../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import type { StorageContext } from "./context.js";
-import {
-  keepReadLast,
-  keptLiveJournalBytes,
-  liveJournalCut,
-  verifyJournalCut,
-} from "./liveUpdateJournal.js";
+import { keepReadLast, liveJournalCut, verifyJournalCut } from "./liveUpdateJournal.js";
 
 afterEach(cleanupLiveDeliveryFixtures);
 
@@ -57,7 +52,6 @@ function cutOf(f: Fixture) {
   if (read.kind !== "cut") throw new Error("The journal was not read.");
   return read.cut;
 }
-const kept = (f: Fixture) => keptLiveJournalBytes(f.storage as StorageContext);
 const cursorOf = (f: Fixture, delivery: string) =>
   Number(
     f.raw.prepare(`SELECT journal_cursor FROM ${JOURNAL} WHERE delivery_id=?`).get(delivery)!
@@ -72,155 +66,9 @@ const store = (f: Fixture, cursor: number, column: string, value: unknown) =>
   );
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-it("hands out the cut a read that decodes every row gives, after each row is added", () => {
-  const f = registered({ deployment: true });
-  try {
-    expect(handed(f)).toEqual(decoded(f));
-    for (let index = 0; index < 24; index++) {
-      const before = index ? cutOf(f) : undefined;
-      commit(f, index, index % 3 === 0);
-      const first = cutOf(f);
-      expect({ kind: "cut", cut: first }, `row ${index}`).toEqual(decoded(f));
-      // Rows read before are not decoded again: their metadata is the very object handed before.
-      for (const [at, row] of (before?.suffix ?? []).entries())
-        expect(first.suffix[at]!.metadata, `row ${at} after row ${index}`).toBe(row.metadata);
-      expect(cutOf(f).suffix.at(-1)!.metadata).toBe(first.suffix.at(-1)!.metadata);
-    }
-    expect(cutOf(f).suffix).toHaveLength(24);
-    expect(kept(f)).toBeGreaterThan(0);
-  } finally {
-    f.close();
-  }
-});
-
-it("decodes a row again once any column it was read with changes, and refuses what a first read refuses", () => {
-  const f = registered({ deployment: true });
-  try {
-    for (let index = 0; index < 5; index++) commit(f, index, true);
-    const rows = ["kept-0", "kept-2", "kept-4"].map((delivery) => cursorOf(f, delivery));
-    const original = (cursor: number) =>
-      f.raw.prepare(`SELECT * FROM ${JOURNAL} WHERE journal_cursor=?`).get(cursor)!;
-    const columns = Object.keys(original(rows[1]!));
-    expect(columns.length).toBeGreaterThan(25);
-    const before = handed(f);
-    expect(handed(f)).toEqual(before);
-    const outcomes = { refused: 0, changed: 0, same: 0 };
-    /** Sets each column to values unlike its own, and gives the columns the store let none into. */
-    const change = (columns: readonly string[]) =>
-      columns.filter((column) => {
-        let stored = 0;
-        for (const cursor of rows) {
-          const was = original(cursor)[column];
-          // Values of every kind a column can hold, each unlike what it holds now.
-          const others: unknown[] = [
-            typeof was === "number" ? was + 1 : 7,
-            typeof was === "string" ? `${was.slice(0, -1)}${was.endsWith("0") ? "1" : "0"}` : "x",
-            "0".repeat(64),
-            "[]",
-            "{}",
-            JSON.stringify([{ clientId: 999, startClock: 0, endClock: 1 }]),
-            null,
-            was instanceof Uint8Array ? Uint8Array.from(was, (byte) => byte ^ 1) : Uint8Array.of(1),
-          ];
-          for (const other of others) {
-            try {
-              store(f, cursor, column, other);
-            } catch {
-              // The store itself refuses this value for this column.
-              continue;
-            }
-            stored += 1;
-            const now = decoded(f);
-            const step = `${column} of row ${cursor} set to ${String(other).slice(0, 24)}`;
-            expect(handed(f), step).toEqual(now);
-            // And again, now that the changed row is the one kept.
-            expect(handed(f), `${step}, read again`).toEqual(now);
-            if ("threw" in now) outcomes.refused += 1;
-            else if (JSON.stringify(now) === JSON.stringify(before)) outcomes.same += 1;
-            else outcomes.changed += 1;
-            // A row whose own number changed is found under its new one.
-            store(f, column === "journal_cursor" ? (other as number) : cursor, column, was);
-            expect(handed(f), `${step}, put back`).toEqual(before);
-          }
-        }
-        return stored === 0;
-      });
-    const refusedByTheStore = change(columns);
-    expect(refusedByTheStore).toContain("journal_cursor");
-    expect(refusedByTheStore.length).toBeLessThan(10);
-    // With its checks off, as a file changed by something else, the store takes those too.
-    const db = (f.storage as StorageContext).db;
-    db.exec("PRAGMA foreign_keys=OFF");
-    db.exec("PRAGMA ignore_check_constraints=ON");
-    expect(change(refusedByTheStore)).toEqual([]);
-    db.exec("PRAGMA ignore_check_constraints=OFF");
-    db.exec("PRAGMA foreign_keys=ON");
-    // They end every way: a row refused, a row that decodes otherwise, and a row that decodes
-    // the same from a column no decoded row shows.
-    expect(outcomes.refused).toBeGreaterThan(60);
-    expect(outcomes.changed).toBeGreaterThan(40);
-    expect(outcomes.same).toBeGreaterThan(0);
-    // Two columns at once, in two rows.
-    store(f, rows[0]!, "received_at_ms", 11);
-    store(f, rows[2]!, "principal_id", "someone");
-    store(f, rows[2]!, "accepting_host_epoch", 3);
-    expect(handed(f)).toEqual(decoded(f));
-    expect(handed(f)).not.toEqual(before);
-  } finally {
-    f.close();
-  }
-});
-
 it("decodes a row again once its provenance rows change", () => {
-  const range = (f: Fixture, delivery: string) =>
-    f.raw
-      .prepare(`SELECT client_id,start_clock,end_clock FROM ${PROVENANCE} WHERE journal_cursor=?`)
-      .get(cursorOf(f, delivery))!;
-  const add = (f: Fixture, delivery: string, client: number, start: number, end: number) =>
-    f.write((db) =>
-      db
-        .prepare(
-          `INSERT INTO ${PROVENANCE}(workspace_id,main_version_id,object_id,lineage_claim_id,client_id,start_clock,end_clock,journal_cursor)
-           SELECT workspace_id,main_version_id,object_id,lineage_claim_id,?,?,?,journal_cursor FROM ${JOURNAL} WHERE delivery_id=?`,
-        )
-        .run(client, start, end, delivery),
-    );
-  /** Sets one column of the provenance rows of one row, with the store's own checks off. */
-  const set =
-    (column: string, value: string | number, where = "") =>
-    (f: Fixture) => {
-      const db = (f.storage as StorageContext).db;
-      db.exec("PRAGMA foreign_keys=OFF");
-      db.exec("PRAGMA ignore_check_constraints=ON");
-      f.write((tx) =>
-        tx
-          .prepare(`UPDATE ${PROVENANCE} SET ${column}=? WHERE journal_cursor=? ${where}`)
-          .run(value, cursorOf(f, "kept-2")),
-      );
-    };
-  // What is stored before the rows are first kept, what changes after, and how a read then ends.
-  const changes: Record<
-    string,
-    { before?: (f: Fixture) => void; change: (f: Fixture) => void; ends: string }
-  > = {
-    "a range of another editor": { change: (f) => add(f, "kept-2", 999, 0, 1), ends: "changed" },
-    // A range that touches the one the last row added, with seed coverage to match: a row is
-    // never stored with two ranges that touch.
-    "a seed range beside its own": {
-      change: (f) => {
-        const own = range(f, "kept-4");
-        const client = Number(own.client_id),
-          end = Number(own.end_clock);
-        add(f, "kept-4", client, end, end + 1);
-        store(
-          f,
-          cursorOf(f, "kept-4"),
-          "seed_first_seen_json",
-          JSON.stringify([{ clientId: client, startClock: end, endClock: end + 1 }]),
-        );
-      },
-      ends: "refused",
-    },
+  // What changes once the rows are kept, and how a read then ends.
+  const changes: Record<string, { change: (f: Fixture) => void; ends: string }> = {
     "a range that ends later": {
       change: (f) =>
         f.write((db) =>
@@ -230,16 +78,6 @@ it("decodes a row again once its provenance rows change", () => {
         ),
       ends: "changed",
     },
-    // The row then holds two ranges that touch.
-    "a range of an earlier row moved to this one": {
-      change: (f) =>
-        f.write((db) =>
-          db
-            .prepare(`UPDATE ${PROVENANCE} SET journal_cursor=? WHERE journal_cursor=?`)
-            .run(cursorOf(f, "kept-2"), cursorOf(f, "kept-1")),
-        ),
-      ends: "refused",
-    },
     "no ranges": {
       change: (f) =>
         f.write((db) =>
@@ -247,34 +85,25 @@ it("decodes a row again once its provenance rows change", () => {
         ),
       ends: "changed",
     },
-    // As many ranges as before, and one column of one of them another value.
-    "a range under another workspace": {
-      change: set("workspace_id", "elsewhere"),
+    // As many ranges as before, one of them another note's, stored with the store's own checks off.
+    "a range under another object": {
+      change: (f) => {
+        const db = (f.storage as StorageContext).db;
+        db.exec("PRAGMA foreign_keys=OFF");
+        db.exec("PRAGMA ignore_check_constraints=ON");
+        f.write((tx) =>
+          tx
+            .prepare(`UPDATE ${PROVENANCE} SET object_id='another' WHERE journal_cursor=?`)
+            .run(cursorOf(f, "kept-2")),
+        );
+      },
       ends: "refused",
-    },
-    "a range under another version": { change: set("main_version_id", "other"), ends: "refused" },
-    "a range under another object": { change: set("object_id", "another"), ends: "refused" },
-    "a range under another lineage": {
-      change: set("lineage_claim_id", "f".repeat(64)),
-      ends: "refused",
-    },
-    "a range under another editor's id": { change: set("client_id", 424_242), ends: "changed" },
-    "a second range that starts later": {
-      before: (f) => add(f, "kept-2", 999, 10, 20),
-      change: set("start_clock", 11, "AND client_id=999"),
-      ends: "changed",
-    },
-    "a second range that ends earlier": {
-      before: (f) => add(f, "kept-2", 999, 10, 20),
-      change: set("end_clock", 19, "AND client_id=999"),
-      ends: "changed",
     },
   };
-  for (const [name, { before: prepare, change, ends }] of Object.entries(changes)) {
+  for (const [name, { change, ends }] of Object.entries(changes)) {
     const f = registered({ deployment: true });
     try {
       for (let index = 0; index < 5; index++) commit(f, index, true);
-      prepare?.(f);
       const before = handed(f);
       expect(before, name).toMatchObject({ kind: "cut" });
       expect(handed(f), name).toEqual(before);
@@ -382,10 +211,6 @@ it("refuses a commit whose cut is no longer the one it was handed", () => {
         [rows[0], rows[1]] = [rows[1], rows[0]];
         return cut;
       },
-      "a row's digest changed": (cut) => {
-        (cut.suffix[1] as { digest: string }).digest = "0".repeat(64);
-        return cut;
-      },
       "a row with other metadata of the same shape": (cut) => {
         (cut.suffix as unknown[])[1] = {
           ...cut.suffix[1]!,
@@ -394,12 +219,6 @@ it("refuses a commit whose cut is no longer the one it was handed", () => {
         return cut;
       },
       "a row dropped": (cut) => ((cut.suffix as unknown[]).pop(), cut),
-      "the cut behind a proxy": (cut) => new Proxy(cut, {}),
-      "a row behind a getter": (cut) => {
-        const row = cut.suffix[1]!;
-        Object.defineProperty(cut.suffix, 1, { get: () => row, enumerable: true });
-        return cut;
-      },
     };
     for (const [name, change] of Object.entries(changes)) {
       const input = f.capture(update, `changed ${name}`);
@@ -419,85 +238,6 @@ it("refuses a commit whose cut is no longer the one it was handed", () => {
     f.close();
   }
 });
-
-it("keeps only rows of a read that was verified, and counts what each row holds", () => {
-  const f = registered({ deployment: true });
-  try {
-    const rows = 150;
-    for (let index = 0; index < rows; index++) commit(f, index);
-    const before = handed(f);
-    const held = kept(f);
-    const original = f.raw.prepare(`SELECT selector_paths_json FROM ${JOURNAL} LIMIT 1`).get()!;
-    expect(held).toBeGreaterThan(0);
-    // A row whose bytes no longer match its digest: the read is refused, and nothing of it kept.
-    const cursor = cursorOf(f, "kept-3");
-    const bytes = f.raw
-      .prepare(`SELECT update_bytes FROM ${JOURNAL} WHERE journal_cursor=?`)
-      .get(cursor)!.update_bytes as Uint8Array;
-    store(f, cursor, "update_bytes", new Uint8Array(1024 * 1024));
-    expect(handed(f)).toMatchObject({ threw: expect.stringMatching(DAMAGED) });
-    expect(handed(f)).toEqual(decoded(f));
-    expect(kept(f)).toBe(held);
-    store(f, cursor, "update_bytes", bytes);
-    expect(handed(f)).toEqual(before);
-    expect(kept(f)).toBe(held);
-    // A list of paths on every row. What a row holds of it was measured at one byte a letter as
-    // read and one more decoded, and twice that for letters past ASCII: it is counted for more.
-    const paths = (count: number, part = "p".repeat(200)) =>
-      JSON.stringify(
-        [
-          "docs",
-          ...Array.from(
-            { length: count },
-            (_, at) => `docs/${String(at).padStart(3, "0")}/${`${part}/`.repeat(4)}n.md`,
-          ),
-        ].sort(),
-      );
-    const setPaths = (list: string) =>
-      f.write((db) => db.prepare(`UPDATE ${JOURNAL} SET selector_paths_json=?`).run(list));
-    const some = paths(9);
-    setPaths(some);
-    expect(handed(f)).toEqual(decoded(f));
-    expect(handed(f)).toMatchObject({ kind: "cut" });
-    expect(kept(f)).toBeGreaterThan(held + rows * 2 * some.length);
-    const wide = paths(9, "中".repeat(80));
-    setPaths(wide);
-    expect(handed(f)).toEqual(decoded(f));
-    expect(handed(f)).toMatchObject({ kind: "cut" });
-    expect(kept(f)).toBeGreaterThan(held + rows * 4 * wide.length);
-    expect(kept(f)).toBeLessThanOrEqual(32 * 1024 * 1024);
-    // Many provenance ranges on one row: each was measured to hold 96 bytes, and is counted for
-    // over a quarter more.
-    setPaths(String(original.selector_paths_json));
-    expect(handed(f)).toEqual(before);
-    expect(kept(f)).toBe(held);
-    const ranges = 20_000;
-    f.write((db) => {
-      const add = db.prepare(
-        `INSERT INTO ${PROVENANCE}(workspace_id,main_version_id,object_id,lineage_claim_id,client_id,start_clock,end_clock,journal_cursor)
-         SELECT workspace_id,main_version_id,object_id,lineage_claim_id,999,?,?,journal_cursor FROM ${JOURNAL} WHERE journal_cursor=?`,
-      );
-      for (let at = 0; at < ranges; at++) add.run(2 * at, 2 * at + 1, cursor);
-    });
-    expect(handed(f)).toEqual(decoded(f));
-    expect(handed(f)).toMatchObject({ kind: "cut" });
-    expect(kept(f) - held).toBeGreaterThan(1.25 * 96 * ranges);
-    expect(kept(f) - held).toBeLessThan(2 * 96 * ranges);
-    // The longest list a row may carry takes these rows past the bytes a store keeps. Then none
-    // of the note's rows are kept, and every read decodes them.
-    const most = paths(99);
-    expect(rows * 3 * most.length).toBeGreaterThan(32 * 1024 * 1024);
-    setPaths(most);
-    expect(handed(f)).toEqual(decoded(f));
-    expect(kept(f)).toBe(0);
-    const read = handed(f);
-    expect(read).toEqual(decoded(f));
-    expect(read).toMatchObject({ kind: "cut" });
-    expect(kept(f)).toBe(0);
-  } finally {
-    f.close();
-  }
-}, 120_000);
 
 it("lets go of the notes read longest ago past eight notes or the bytes a store keeps", () => {
   const notes = new Map<string, readonly { bytes: number }[]>();

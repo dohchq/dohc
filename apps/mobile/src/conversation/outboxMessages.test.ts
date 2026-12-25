@@ -2,15 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
 import type { OutboxRecord } from "./conversationWrites";
-import {
-  heldPause,
-  keptSince,
-  localOffers,
-  maySend,
-  streamRows,
-  threadRows,
-  unsentChats,
-} from "./outboxMessages";
+import { heldPause, localOffers, maySend, streamRows, unsentChats } from "./outboxMessages";
 
 const ME = { origin: "https://dohc.example.com", accountId: "u-1" };
 const HERE = { ...ME, workspaceId: "ws-1" };
@@ -42,16 +34,12 @@ const reply = (body: string, threadId: string | null): ChatWrite => ({
   operation: "reply",
   args: { threadId, body },
 });
-const state = (
-  records: OutboxRecord[],
-  unreadable: string[] = [],
-  unconfirmed: string[] = [],
-): OutboxState => ({
+const state = (records: OutboxRecord[]): OutboxState => ({
   status: "ready",
   records,
-  unreadable,
+  unreadable: [],
   deletion: "none",
-  unconfirmed,
+  unconfirmed: [],
 });
 
 describe("a stream's outbox rows", () => {
@@ -131,27 +119,6 @@ describe("a stream's outbox rows", () => {
   });
 });
 
-describe("replies on this phone", () => {
-  it("show in a thread only this account's, in this workspace, until a read shows them", () => {
-    const mine = record(reply("Mine", "thread-1"));
-    const shown = record(reply("Shown", "thread-1"));
-    const rows = threadRows(
-      state([
-        mine,
-        shown,
-        record(reply("Other thread", "thread-2")),
-        record(reply("Other account", "thread-1"), { accountId: "u-2" }),
-        record(reply("Other workspace", "thread-1"), { workspaceId: "ws-2" }),
-        record(send("A message", "thread-1")),
-      ]),
-      HERE,
-      "thread-1",
-      new Set([shown.messageId ?? ""]),
-    );
-    expect(rows.map((row) => row.mark.body)).toEqual(["Mine"]);
-  });
-});
-
 describe("Chats' marks", () => {
   const refused = {
     stage: "refused" as const,
@@ -193,28 +160,5 @@ describe("Chats' marks", () => {
       groups,
     );
     expect([...chats].sort()).toEqual(["group-1", "joined", "quiet"]);
-  });
-});
-
-describe("what the outbox just kept", () => {
-  it("is each new message it will send, and no reaction", () => {
-    const old = record(send("Old"));
-    const sent = record(send("New"));
-    const reaction = record(
-      { operation: "react", args: { messageId: "m", emoji: "👍", state: "added" } },
-      { messageId: null },
-    );
-    expect(keptSince(state([old]), state([old, sent, reaction]))).toEqual([sent.messageId]);
-  });
-
-  it("isn't what was there when its records loaded", () => {
-    const loading: OutboxState = { ...state([]), status: "loading" };
-    expect(keptSince(loading, state([record(send("From last time"))]))).toEqual([]);
-  });
-
-  it("isn't a withheld message, nor that message once it's sent again", () => {
-    const withheld = record(send("Unsure"), { withheld: true });
-    expect(keptSince(state([]), state([withheld]))).toEqual([]);
-    expect(keptSince(state([withheld]), state([{ ...withheld, withheld: false }]))).toEqual([]);
   });
 });

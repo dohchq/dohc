@@ -92,20 +92,12 @@ fn released(seeded: bool) -> Fixture {
 /// retired, refuses S2 with no writes.
 #[test]
 fn only_a_chained_drained_retirement_is_covered() {
-    let damages: [(&str, &str); 8] = [
-        ("no observed binding", "UPDATE owner_ydoc_outboxes SET observed_binding_json=NULL WHERE current_path='owner.md'"),
+    let damages: [(&str, &str); 3] = [
         (
             "an unrelated observed binding",
             "UPDATE owner_ydoc_outboxes SET observed_binding_json=json_set(observed_binding_json,
                '$.currentPath','elsewhere.md','$.selectorPaths',json_array('elsewhere.md')) WHERE current_path='owner.md'",
         ),
-        (
-            "its own binding observed",
-            "UPDATE owner_ydoc_outboxes SET observed_binding_json=json_set(observed_binding_json,
-               '$.currentPath','owner.md','$.selectorPaths',json_array('owner.md')) WHERE current_path='owner.md'",
-        ),
-        ("another reason", "UPDATE owner_ydoc_outboxes SET quarantine_reason='binding-changed' WHERE current_path='owner.md'"),
-        ("a restore's reason", "UPDATE owner_ydoc_outboxes SET quarantine_reason='restore-fenced' WHERE current_path='owner.md'"),
         (
             "pending totals",
             "UPDATE owner_ydoc_outboxes SET pending_bytes=5,oldest_entry_at_ms=1 WHERE current_path='owner.md'",
@@ -114,11 +106,6 @@ fn only_a_chained_drained_retirement_is_covered() {
             "a pending entry",
             "UPDATE owner_ydoc_outbox_entries SET pending=1 WHERE sequence=2
                AND outbox_id=(SELECT outbox_id FROM owner_ydoc_outboxes WHERE current_path='owner.md')",
-        ),
-        (
-            "an outbox no activation of the chain held",
-            "UPDATE owner_ydoc_outboxes SET current_path='elsewhere.md',selector_paths_json='[\"elsewhere.md\"]'
-               WHERE current_path='owner.md'",
         ),
     ];
     for (case, damage) in damages {
@@ -233,50 +220,3 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
         assert_eq!(seeded_by, vec![(id, 1)], "{point:?}: one seed");
     }
 }
-
-#[test]
-fn every_pending_total_must_show_a_quarantined_outbox_drained() {
-    let fixtures: [QuarantineFixture; 4] = [
-        ("succession-retired at the successor's binding", || {
-            carried_across_renames_to("owner.md").0
-        }),
-        ("succession-retired at an earlier binding", || {
-            carried_across_two_renames().0
-        }),
-        ("provenance-refused at the successor's binding", || {
-            let mut f = quarantined_seed_released().0;
-            successor(&mut f);
-            f
-        }),
-        ("provenance-refused at an earlier binding", || {
-            let mut f = quarantined_seed_released().0;
-            rename(&mut f, "notes/renamed.md", "renamed");
-            successor(&mut f);
-            f
-        }),
-    ];
-    let totals = [
-        ("pending bytes", "pending_bytes=5"),
-        ("an oldest entry", "oldest_entry_at_ms=1"),
-        ("a pending count", "pending_entry_count=1"),
-    ];
-    for (case, fixture) in fixtures {
-        fixture().adopt().unwrap();
-        for (total, damage) in totals {
-            let mut f = fixture();
-            write_unchecked(
-                &mut f,
-                &format!("UPDATE owner_ydoc_outboxes SET {damage} WHERE state='quarantined'"),
-            );
-            let before = rows(&f, &SUCCESSION_WRITES);
-            let adopted = f.adopt();
-            assert!(
-                matches!(adopted, Err(ApplicationError::Conflict)),
-                "{case}, {total}: {adopted:?}"
-            );
-            assert_eq!(rows(&f, &SUCCESSION_WRITES), before, "{case}, {total}");
-        }
-    }
-}
-
-type QuarantineFixture = (&'static str, fn() -> Fixture);

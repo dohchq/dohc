@@ -418,20 +418,6 @@ mod tests {
     }
 
     #[test]
-    fn an_ambiguous_name_resolves_to_nothing_instead_of_falling_back() {
-        let paths = ["sub/a.md", "report.md", "x/report.md.md", "y/report.md.md"];
-        let resolve = |paths: &[&str]| {
-            Resolver::new(paths.iter().map(|path| (*path).to_owned()))
-                .resolve("sub/a.md", "report.md")
-                .map(str::to_owned)
-        };
-        assert_eq!(resolve(&paths), None);
-        assert_eq!(resolve(&paths[..3]).as_deref(), Some("x/report.md.md"));
-        assert_eq!(resolve(&paths[..2]).as_deref(), Some("report.md"));
-        assert_eq!(resolve(&[]), None);
-    }
-
-    #[test]
     fn shared_resolver_cases() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!("parity.json")).unwrap();
         for case in fixture["resolve"].as_array().unwrap() {

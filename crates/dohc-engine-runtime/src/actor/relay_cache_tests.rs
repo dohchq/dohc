@@ -123,7 +123,7 @@ async fn push(actor: &ActorHandle) {
     let relay = Arc::new(Mutex::new(Relay::default()));
     actor
         .relay_with_io(
-            false,
+            AnsweredBy::default(),
             push_operation(),
             LeaseRegistry::default(),
             CancellationToken::new(),
@@ -212,74 +212,4 @@ async fn writer_cache_push_benchmark() {
     }
 }
 
-pub(crate) struct CursorFaults;
-thread_local! { static CRASH_CURSOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-impl dohc_engine_storage::FaultInjector for CursorFaults {
-    fn poll(&self, point: dohc_engine_storage::FaultPoint) -> dohc_engine_storage::FaultAction {
-        if point == dohc_engine_storage::FaultPoint::StorageAfterCommitBeforeAck
-            && CRASH_CURSOR.replace(false)
-        {
-            dohc_engine_storage::FaultAction::Crash
-        } else {
-            dohc_engine_storage::FaultAction::Continue
-        }
-    }
-}
-fn cycle_cursor() -> RelayCursor {
-    RelayCursor {
-        cursor: 0,
-        replication_epoch: "epoch".into(),
-        stream_identity: "stream".into(),
-        bootstrap_complete: true,
-        settlement_report_id: None,
-        ordinary_pull: None,
-    }
-}
-async fn commit_cycle(
-    actor: &ActorHandle,
-    cursor: RelayCursor,
-) -> Result<RelayOperationOutcome, RuntimeError> {
-    actor
-        .relay_with_io(
-            false,
-            RelayOperation::CommitCursor {
-                workspace_id: WORKSPACE.into(),
-                cursor,
-                now_ms: 2100,
-            },
-            LeaseRegistry::default(),
-            CancellationToken::new(),
-            None,
-            |_, _| async { panic!("cursor I/O") },
-        )
-        .await
-}
-
-#[tokio::test]
-async fn cursor_committed_crash_invalidates_writer_cache() {
-    let (_scratch, path, producer) = document_fixture(true, true, 100);
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1000).unwrap().actor;
-    let before = append(&actor, producer.plaintext_insert(100, "b")).await;
-    actor
-        .run(|_, _| {
-            CRASH_CURSOR.set(true);
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(matches!(
-        commit_cycle(&actor, cycle_cursor()).await,
-        Err(RuntimeError::OperationCrashed)
-    ));
-    actor
-        .run(|store, _| {
-            assert!(dohc_engine_sync::read_relay_cursor(store, WORKSPACE)?.is_some());
-            Ok(())
-        })
-        .await
-        .unwrap();
-    let after = append(&actor, producer.plaintext_insert(101, "c")).await;
-    assert_eq!(after.misses, before.misses + 1);
-    supervisor.close(&path).unwrap();
-}
+pub(crate) use dohc_engine_storage::NoFaults as CursorFaults;

@@ -16,6 +16,7 @@ import {
   RelayUnauthorizedError,
   RelayUnreachableError,
   SharedChannelPushError,
+  SharedFileArrivingError,
   ShareUnavailableError,
 } from "@dohc/workspace-contracts/relay";
 import {
@@ -496,6 +497,27 @@ describe("EngineRelayClient", () => {
     await sessions.closeAll();
   });
 
+  it("waits for a large shared file, and ends a refresh it outlasts", async () => {
+    let arrivesAt = 2;
+    let pulls = 0;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "share.view.pull") return undefined;
+      return ++pulls < arrivesAt ? { filesArriving: true } : undefined;
+    });
+    const { sessions, client } = await harness(daemon);
+    const pull = () =>
+      client.pullShareView({
+        shareId: "share-view",
+        grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
+      });
+    await expect(pull()).resolves.toMatchObject({ fetched: 2, nextCursor: 13 });
+    arrivesAt = Infinity;
+    pulls = 0;
+    await expect(pull()).rejects.toThrow(SharedFileArrivingError);
+    expect(pulls).toBe(2);
+    await sessions.closeAll();
+  });
+
   // A page can apply some changes before the relay refuses the next file. The
   // retry need not report those, and an ended share has no retry.
   it.each([
@@ -833,6 +855,18 @@ describe("EngineRelayClient", () => {
       }),
     };
   }
+
+  it("answers a push whose file is still on its way as unfinished", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "sync.push" ? { fileSending: true } : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    try {
+      expect(await client.push()).toMatchObject({ pushed: 0, hasMore: true, fileSending: true });
+    } finally {
+      await sessions.closeAll();
+    }
+  });
 
   it("goes on fetching while large files arrive, and applies only the finished page", async () => {
     let stages = 0;

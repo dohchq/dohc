@@ -24,6 +24,21 @@ it("sends a list card's record changes once the canvas has opened its workspace,
     undefined,
     undefined,
   );
+  const undo = vi.fn(),
+    onDismiss = vi.fn();
+  collectionChangeShell("home")!.onNotice!("Saved the edit", undo, {
+    identity: "saved",
+    onDismiss,
+  });
+  expect(reports.showSuccess).toHaveBeenCalledWith(
+    "Saved the edit",
+    undo,
+    undefined,
+    undefined,
+    undefined,
+    "saved",
+    onDismiss,
+  );
   unmount();
   expect(collectionChangesAdmitted("home")).toBe(false);
   expect(collectionChangeShell("home")).toBeUndefined();

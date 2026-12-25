@@ -6,6 +6,7 @@ import type { Account, SignIn } from "../server/account";
 import type { Outbox } from "../server/outbox";
 import { QUESTION_CATEGORY, REPLY_ACTION, sendAlertReply } from "./alertReply";
 import type { Alerts } from "./alerts";
+import type { TappedReplies } from "./tappedReplies";
 
 /** Gives an open question's alert its Reply field, which needs the phone unlocked and doesn't open the app. */
 function offerReplies(): void {
@@ -29,6 +30,7 @@ export function useAlertReplies(
   signIn: SignIn | null,
   alerts: Alerts | null,
   outbox: Outbox,
+  tappedReplies: TappedReplies,
 ): void {
   const ready = useSyncExternalStore(outbox.subscribe, () => outbox.state().status === "ready");
   useEffect(() => {
@@ -39,6 +41,20 @@ export function useAlertReplies(
     });
     return () => subscription.remove();
   }, [account, outbox]);
+  // From launch, whatever screen shows: expo-notifications remembers only the last tap.
+  useEffect(() => {
+    const hold = (response: Notifications.NotificationResponse | null) => {
+      if (response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER)
+        tappedReplies.hold(response.notification.request);
+    };
+    const subscription = Notifications.addNotificationResponseReceivedListener(hold);
+    hold(Notifications.getLastNotificationResponse());
+    const stop = tappedReplies.follow(account);
+    return () => {
+      stop();
+      subscription.remove();
+    };
+  }, [account, tappedReplies]);
   useEffect(() => {
     if (!signIn || !alerts || !ready) return;
     const native = alertReplies();

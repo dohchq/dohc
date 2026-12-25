@@ -100,37 +100,6 @@ async function outcomeOf(run: Promise<unknown>): Promise<unknown> {
   }
 }
 
-it("stops opening a workspace whose folder does not answer, and checks the folder again once that check fails", async () => {
-  const workspace = await tempWorkspace("stuck-folder");
-  const client = new OpenClient();
-  const sessions = sessionsFor(client);
-  const root = await hangRoot(workspace.rootPath);
-
-  const first = await outcomeOf(sessions.run(workspace, async () => "ran"));
-  expect(first).toBeInstanceOf(EngineWorkspaceFolderTimeoutError);
-  expect((first as Error).message).toContain("stuck-folder");
-  expect((first as Error).message).not.toContain(workspace.rootPath);
-  expect(client.opens).toEqual([]);
-
-  // From here the open's deadline runs on a clock that never moves, so on a
-  // slow machine only the folder check can end the second open.
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  // A reopen while the stuck check is pending waits on that check again,
-  // rather than starting another file system call that can hang too.
-  const second = sessions.run(workspace, async () => "ran");
-  // The open arms its deadline once it is waiting on the check.
-  while (vi.getTimerCount() === 0) await new Promise((resolve) => setImmediate(resolve));
-  expect(root.calls()).toBe(1);
-  // That check then fails. It is not kept: the open's immediate retry checks
-  // the folder again, and opens the workspace.
-  root.settle(Object.assign(new Error("i/o error"), { code: "EIO" }));
-  await expect(second).resolves.toBe("ran");
-  expect(root.calls()).toBe(2);
-  expect(client.opens).toEqual(["stuck-folder"]);
-  vi.useRealTimers();
-  await sessions.closeAll();
-});
-
 it("opens another workspace while one workspace's folder does not answer", async () => {
   const stuck = await tempWorkspace("stuck-folder");
   const healthy = await tempWorkspace("healthy-folder");

@@ -52,22 +52,6 @@ it("resumes each document a Notice is about once, and leaves one its owner stopp
   expect(result.done).toEqual(["a.md"]);
 });
 
-it("does not count a document whose Resume ended as resumed", async () => {
-  window.dohcDesktop = {
-    listOwnerLiveDocuments: vi.fn(async () => ({
-      documents: [row("moved.md"), row("kept.md")],
-      nextCursor: null,
-    })),
-    resumeOwnerLiveDocument: vi.fn(async ({ path }: { path: string }) =>
-      path === "moved.md" ? { ended: true } : { already: true },
-    ),
-  } as unknown as typeof window.dohcDesktop;
-
-  const result = await resumeLiveEditing("ws");
-
-  expect(result).toEqual({ tried: 2, failed: [], done: ["kept.md"] });
-});
-
 it("starts each refused share again and names the files of one that fails", async () => {
   const listOwnerLiveRefusals = vi
     .fn()

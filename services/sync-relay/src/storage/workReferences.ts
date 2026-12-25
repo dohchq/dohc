@@ -18,6 +18,7 @@ import {
 } from "../shareFilter";
 import { LINK_CHAT_ORIGIN_PREFIX, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
 import type { StorageContext } from "./context";
+import { objectCurrentPath } from "./objectIndex";
 
 export const WORK_REFERENCE_BATCH = 128;
 export const WORK_REFERENCE_SCAN_LIMIT = 1024;
@@ -264,12 +265,19 @@ function scope(
     ? null
     : snapshotObject(storage, workspaceId, target.versionId, "object_id", objectId);
   if (!moment && !snapshot) return null;
-  const path = moment ? moment.path : String(snapshot!.path);
-  const live =
-    path !== null &&
-    (moment
-      ? storage.currentFileObjectId({ workspaceId, versionId: target.versionId, path }) === objectId
-      : !!snapshot);
+  const heldAt = (path: string | null | undefined) =>
+    path != null &&
+    storage.currentFileObjectId({ workspaceId, versionId: target.versionId, path }) === objectId;
+  let path = moment ? moment.path : String(snapshot!.path);
+  let live = moment ? heldAt(path) : true;
+  if (moment && !live && target.versionId === "main") {
+    // The latest move or deletion lost to another save, so the file is still where the relay has it.
+    const current = objectCurrentPath(storage, workspaceId, objectId);
+    if (current && heldAt(current)) {
+      path = current;
+      live = true;
+    }
+  }
   if (target.kind === "documentCollection" && path && !path.endsWith("/collection.yaml"))
     return null;
   const lastPath =

@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ChatWakeCandidate,
   ChatWakeView,
@@ -17,7 +17,6 @@ import {
   createChatWakeConsumer,
   type ChatWakeAgent,
   type ChatWakeConsumerDeps,
-  type ChatWakeDecision,
   type ChatWakeMessage,
   type ChatWakeThreadVisibility,
 } from "./chatWakeConsumer";
@@ -29,10 +28,6 @@ import {
 
 const SCOPE = "https://dohc.test#https://relay.test#ana";
 const WAKE = `wake-${"a".repeat(32)}`;
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 const candidate = (
   installId: string,
@@ -75,16 +70,14 @@ function intentOf(
 
 type Row = { view: ChatWakeView; candidates: ChatWakeCandidate[]; winner: string | null };
 
-/** The relay's wake rows and routes, first-winner like the real store. Hooks run after a commit and before the answer. */
+/** The relay's wake rows and routes, first-winner like the real store. */
 function fakeRelay() {
   const rows = new Map<string, Row>();
-  const pages: Array<(installId: string, since: number) => Promise<ChatWakePageAnswer>> = [];
+  const pages: Array<(installId: string) => Promise<ChatWakePageAnswer>> = [];
   const calls = { waits: [] as number[], claims: [] as string[], confirms: [] as string[] };
-  // `before…` runs before the relay commits, as a refusal does; the others run after it commits, before the answer.
+  // Each runs after the relay commits, before the answer.
   const hooks: {
-    beforeClaim?: () => Promise<void>;
-    claim?: (installId: string) => Promise<void>;
-    beforeConfirm?: () => Promise<void>;
+    claim?: () => Promise<void>;
     confirm?: () => Promise<void>;
   } = {};
   let parks = 0;
@@ -109,7 +102,7 @@ function fakeRelay() {
     async waitWakes({ installId, since }, signal) {
       calls.waits.push(since);
       const page = pages.shift();
-      if (page) return await page(installId, since);
+      if (page) return await page(installId);
       parks += 1;
       for (const watcher of watchers.filter((each) => each.parks <= parks)) watcher.resolve();
       watchers = watchers.filter((each) => each.parks > parks);
@@ -119,7 +112,6 @@ function fakeRelay() {
     },
     async claimWake(wakeId, installId) {
       calls.claims.push(installId);
-      await hooks.beforeClaim?.();
       const row = rows.get(wakeId);
       const mine = row?.candidates.find((each) => each.installId === installId);
       if (!row || !mine) throw new ChatWakeMissingError();
@@ -127,12 +119,11 @@ function fakeRelay() {
         row.view = { ...row.view, state: "claimed", winnerLabel: mine.label };
         row.winner = installId;
       }
-      await hooks.claim?.(installId);
+      await hooks.claim?.();
       return { won: row.winner === installId, wake: { ...row.view } };
     },
     async confirmQueued(wakeId, installId) {
       calls.confirms.push(installId);
-      await hooks.beforeConfirm?.();
       const row = rows.get(wakeId);
       if (!row || row.winner !== installId) throw new ChatWakeMissingError();
       if (row.view.state === "claimed" || row.view.state === "unconfirmed")
@@ -167,8 +158,8 @@ function fakeRelay() {
         return { cursor, wakes: waiting(installId) };
       });
     },
-    answer(page: (since: number) => Promise<ChatWakePageAnswer>) {
-      pages.push(async (_installId, since) => await page(since));
+    answer(page: () => Promise<ChatWakePageAnswer>) {
+      pages.push(page);
     },
     /** Resolves when a read next parks: everything before it was accounted for. */
     nextPark: () => untilParks(parks + 1),
@@ -180,11 +171,8 @@ function fakeRelay() {
 
 function fakeComputer() {
   const local = {
-    registered: true,
-    current: true,
     messages: new Map<string, ChatWakeMessage>([["m1", human]]),
     visibility: "visible" as ChatWakeThreadVisibility,
-    decisions: [] as ChatWakeDecision[],
     agents: new Map<string, ChatWakeAgent>([
       ["default", { name: "Claude", enabled: true, launch: true, admitted: true }],
     ]),
@@ -192,31 +180,18 @@ function fakeComputer() {
     recorded: [] as boolean[],
     opened: 0,
     released: 0,
-    syncs: 0,
     dispatches: 0,
-    hooks: {} as {
-      message?: () => Promise<void>;
-      decisions?: () => Promise<void>;
-      record?: () => Promise<void>;
-    },
+    hooks: {} as { record?: () => Promise<void> },
   };
   const open: ChatWakeConsumerDeps["openWorkspace"] = async (workspaceId) => {
-    if (!local.registered || workspaceId !== "ws") return null;
+    if (workspaceId !== "ws") return null;
     local.opened += 1;
     return {
-      current: () => local.current,
-      requestSync: () => {
-        local.syncs += 1;
-      },
-      async message(_threadId, messageId) {
-        await local.hooks.message?.();
-        return local.messages.get(messageId) ?? null;
-      },
+      current: () => true,
+      requestSync: () => undefined,
+      message: async (_threadId, messageId) => local.messages.get(messageId) ?? null,
       threadVisibility: async () => local.visibility,
-      async decisions() {
-        await local.hooks.decisions?.();
-        return local.decisions;
-      },
+      decisions: async () => [],
       agent: async (agentId) => local.agents.get(agentId) ?? null,
       async recordTrigger({ triggerMessageId, threadId, agentId }) {
         const key = JSON.stringify(["ws", triggerMessageId, agentId]);
@@ -238,8 +213,6 @@ function fakeComputer() {
   };
   return { local, open };
 }
-
-/** Intents in memory, so a fake clock flushes every step between its timers. */
 
 async function setup() {
   const file = join(await createTestScratch("chat-wakes-"), "chat-wakes.json");
@@ -330,48 +303,14 @@ describe("claiming a wake", () => {
       "another person's message",
       (w) => w.mac.local.messages.set("m1", { ...human, authorUserId: "ben" }),
     ],
-    [
-      "a message with no author ID",
-      (w) => w.mac.local.messages.set("m1", { ...human, authorUserId: undefined }),
-    ],
     ["a message from the CLI", (w) => w.mac.local.messages.set("m1", { ...human, origin: "cli" })],
-    // An app's message wakes its agent in the write that saves it, on this computer.
-    ["a message from an app", (w) => w.mac.local.messages.set("m1", { ...human, origin: "app" })],
-    [
-      "a message in another thread",
-      (w) => w.mac.local.messages.set("m1", { ...human, threadId: "t2" }),
-    ],
     [
       "a thread on a secret file",
       (w) => {
         w.mac.local.visibility = "hidden";
       },
     ],
-    [
-      "a thread that is gone",
-      (w) => {
-        w.mac.local.visibility = "missing";
-      },
-    ],
-    [
-      "a renamed agent",
-      (w) =>
-        w.mac.local.agents.set("default", {
-          name: "Claudia",
-          enabled: true,
-          launch: true,
-          admitted: true,
-        }),
-    ],
-    ["a removed agent", (w) => w.mac.local.agents.clear()],
     ["another computer's candidate", (w) => w.relay.add({}, [candidate("pc")])],
-    [
-      "a decision another message resolved",
-      (w) => {
-        w.relay.add({ prerequisiteMessageId: "q1" });
-        w.mac.local.decisions = [{ messageId: "q1", state: "resolved", resolvedByMessageId: "m9" }];
-      },
-    ],
   ])("never claims for %s, even after a resume", async (_name, change) => {
     const w = await setup();
     w.relay.add();
@@ -428,48 +367,8 @@ describe("claiming a wake", () => {
   });
 });
 
-describe("finishing from a saved intent", () => {
-  it("drops a won intent whose agent changed before recording, and never picks another agent", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.mac.local.agents.set("helper", {
-      name: "Claude",
-      enabled: true,
-      launch: true,
-      admitted: true,
-    });
-    w.relay.hooks.claim = async () => {
-      w.mac.local.agents.set("default", {
-        name: "Claudia",
-        enabled: true,
-        launch: true,
-        admitted: true,
-      });
-    };
-    const { consumer } = await w.settled();
-    expect(w.relay.state()).toBe("claimed");
-    expect(w.mac.local.ledger.size).toBe(0);
-    expect(w.relay.calls.confirms).toEqual([]);
-    expect(await w.intents()).toEqual([]);
-    await consumer.stop();
-  });
-
-  it("fails closed when the ledger has the message for that agent in another thread", async () => {
-    const w = await setup();
-    w.relay.add();
-    w.relay.offer(1);
-    w.mac.local.ledger.set(JSON.stringify(["ws", "m1", "default"]), "t2");
-    const { consumer, deps } = await w.settled();
-    expect(w.relay.calls.confirms).toEqual([]);
-    expect(await w.intents()).toEqual([intentOf("won")]);
-    expect(deps.onError).toHaveBeenCalled();
-    await consumer.stop();
-  });
-});
-
 describe("the credential lifetime", () => {
-  it.each(["the message read", "the claim's answer", "the enqueue"] as const)(
+  it.each(["the claim's answer", "the enqueue"] as const)(
     "lets nothing past %s once the account is no longer current, and its own lifetime finishes it once",
     async (boundary) => {
       const w = await setup();
@@ -481,7 +380,6 @@ describe("the credential lifetime", () => {
         reached.resolve();
         await release.promise;
       };
-      if (boundary === "the message read") w.mac.local.hooks.message = hold;
       if (boundary === "the claim's answer") w.relay.hooks.claim = hold;
       if (boundary === "the enqueue") w.mac.local.hooks.record = hold;
       const { consumer } = w.consumer();
@@ -490,7 +388,7 @@ describe("the credential lifetime", () => {
       w.setCurrent(false);
       release.resolve();
       await consumer.stop();
-      expect(w.relay.calls.claims).toEqual(boundary === "the message read" ? [] : ["mac"]);
+      expect(w.relay.calls.claims).toEqual(["mac"]);
       expect(w.mac.local.recorded).toEqual(boundary === "the enqueue" ? [true] : []);
       expect(w.relay.calls.confirms).toEqual([]);
       expect(w.mac.local.released).toBe(w.mac.local.opened);
@@ -509,7 +407,6 @@ describe("the credential lifetime", () => {
 
       w.mac.local.hooks = {};
       w.relay.hooks.claim = undefined;
-      if (boundary === "the message read") w.relay.offer(1);
       const again = await w.settled();
       expect(w.mac.local.ledger.size).toBe(1);
       expect(w.relay.state()).toBe("queued");

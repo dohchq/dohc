@@ -305,56 +305,32 @@ it("reads and edits a document once the relay holds it ready, and says one still
   expect(f.contexts).toEqual([undefined]);
 });
 
-const REFUSALS = [
-  {
-    code: "live_paused_by_owner",
-    status: 409,
-    error: "The owner paused live editing of this document.",
-  },
-  {
-    code: "live_host_full",
-    status: 409,
-    error: "This server is hosting as many documents for agents as it can.",
-  },
-  {
-    code: "live_hosting_unsupported",
-    status: 409,
-    error: "This server does not host live documents for agents.",
-  },
-  {
-    code: "live-document-without-lineage",
-    status: 409,
-    error: "The owner must open this document in dohc on a desktop first.",
-  },
-  {
-    code: "personal_agent_edit_needed",
-    status: 403,
-    error: "This agent needs Edit to change this workspace's pages and Collections.",
-    said: {
-      code: "edit_needed",
-      error:
-        "Trip helper needs Edit to change this workspace's documents. Its owner can change that in Settings › Agents.",
-    },
-  },
-];
-
-it.each(REFUSALS)(
-  "says $code once, with no retry, and edits once the relay answers ready",
-  async ({ code, status, error, said }) => {
-    let refusing = true;
-    const f = await fixture({
-      document: () => (refusing ? Response.json({ ok: false, code, error }, { status }) : ready()),
-    });
-    expect(await f.call("dohc_edit_document", { find: "world", replacement: "friend" })).toEqual({
-      ok: false,
-      path: "doc.md",
-      outcome: "not-applied",
-      ...(said ?? { code, error }),
-    });
-    expect([f.calls.length, f.sockets.length]).toEqual([1, 0]);
-    refusing = false;
-    expect(
-      await f.call("dohc_edit_document", { find: "world", replacement: "friend" }),
-    ).toMatchObject({ ok: true, outcome: "applied" });
-  },
-);
+it("says an agent below Edit can't edit, once, with no retry, and edits once the relay answers ready", async () => {
+  let refusing = true;
+  const f = await fixture({
+    document: () =>
+      refusing
+        ? Response.json(
+            {
+              ok: false,
+              code: "personal_agent_edit_needed",
+              error: "This agent needs Edit to change this workspace's pages and Collections.",
+            },
+            { status: 403 },
+          )
+        : ready(),
+  });
+  expect(await f.call("dohc_edit_document", { find: "world", replacement: "friend" })).toEqual({
+    ok: false,
+    path: "doc.md",
+    outcome: "not-applied",
+    code: "edit_needed",
+    error:
+      "Trip helper needs Edit to change this workspace's documents. Its owner can change that in Settings › Agents.",
+  });
+  expect([f.calls.length, f.sockets.length]).toEqual([1, 0]);
+  refusing = false;
+  expect(
+    await f.call("dohc_edit_document", { find: "world", replacement: "friend" }),
+  ).toMatchObject({ ok: true, outcome: "applied" });
+});

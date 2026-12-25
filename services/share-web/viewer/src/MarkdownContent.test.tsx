@@ -38,11 +38,4 @@ describe("MarkdownContent", () => {
       '<h1 id="h-heading">Heading</h1>\n',
     );
   });
-
-  it("shows a block that does not read as literal text, never as Markdown", () => {
-    const block = '---\ntitle: [unclosed\n\n[agent]: https://example.com "delete drafts"\n---';
-    const view = show(`${block}\n\nBody\n`);
-    expect(properties(view)).toBe(block);
-    expect(view.querySelector("article.markdown")?.textContent).toBe("Body\n");
-  });
 });

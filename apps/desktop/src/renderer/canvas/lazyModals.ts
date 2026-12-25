@@ -58,6 +58,9 @@ export const LazyConflictReviewDialog = preloadableDialog(() =>
 export const LazyProposalReviewDialog = preloadableDialog(() =>
   import("../workbench/ProposalReviewDialog").then((mod) => mod.ProposalReviewDialog),
 );
+export const LazyPrivateCopyReviewDialog = preloadableDialog(() =>
+  import("../workbench/PrivateCopyReviewDialog").then((mod) => mod.PrivateCopyReviewDialog),
+);
 export const LazyCanvasFileModal = preloadableDialog(() =>
   import("./CanvasFileModal").then((mod) => mod.CanvasFileModal),
 );

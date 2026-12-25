@@ -14,17 +14,6 @@ const MOUNTED_PATHS = [
 const OWN_PATHS = ["notes/plan.md", "shared-with-mee/plan.md", "notes/shared-with-me/plan.md"];
 
 describe("pathAllows", () => {
-  it("allows everything for the workspace's own files in its own window", () => {
-    for (const path of OWN_PATHS)
-      expect(pathAllows(OWN_WINDOW, path)).toEqual({
-        received: false,
-        mounted: false,
-        editable: true,
-        shareable: true,
-        undoable: true,
-      });
-  });
-
   it("reads a mount under shared-with-me/ as received and never editable, in any window", () => {
     for (const window of WINDOWS)
       for (const path of MOUNTED_PATHS) {

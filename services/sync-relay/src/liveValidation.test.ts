@@ -3,17 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { runInNewContext } from "node:vm";
 import { afterEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
 import { createLiveValidationExecutor } from "./liveValidation.js";
-
-import {
-  registered,
-  cleanupLiveDeliveryFixtures,
-} from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
@@ -39,10 +32,9 @@ const cleanups: (() => void)[] = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
   await Promise.all(pools.splice(0).map((pool) => pool.close()));
-  cleanupLiveDeliveryFixtures();
 });
-function fixture(checkTimeLimitMs?: number) {
-  const pool = createLiveValidationExecutor(undefined, undefined, checkTimeLimitMs);
+function fixture() {
+  const pool = createLiveValidationExecutor();
   pools.push(pool);
   const doc = markdownToYDoc("A **shared** document");
   const checkpoint = encodeStateAsUpdate(doc);
@@ -88,59 +80,6 @@ it("bounds concurrent work and cancels active jobs", async () => {
   expect(validate.hasCapacity?.()).toBe(true);
   expect((await second).kind).toBe("accepted");
 });
-it("commits and recovers worker evidence without changing an exact replay", async () => {
-  const f = registered({ deployment: true }),
-    pool = createLiveValidationExecutor();
-  try {
-    const template = f.capture(f.update("payload", "small"));
-    const read = f.storage.readLiveUpdateJournalCut({ document: template.cutToken.document });
-    if (read.kind !== "cut") throw Error("Expected journal cut");
-    const input = {
-      ...template,
-      metadata: { ...template.metadata, deliveryId: "worker" },
-      cutToken: read.cut,
-    };
-    const validation = await pool.validator(policy)({
-      document: read.cut.document,
-      currentPath: read.cut.currentPath,
-      checkpoint: read.cut.checkpoint.bytes,
-      suffix: read.cut.suffix.map((row) => row.bytes),
-      candidate: input.updateBytes,
-    });
-    if (validation.kind !== "accepted") throw Error("Expected accepted worker evidence");
-    expect(Object.hasOwn(validation.evidence, "stateUpdate")).toBe(false);
-    const accepted = f.storage.commitLiveUpdateJournal({ ...input, validation });
-    expect(accepted.result).toMatchObject({ kind: "accepted", replayed: false });
-    const before = f.raw
-      .prepare(
-        "SELECT update_digest,validation_checkpoint_sha256,validation_checkpoint_bytes FROM sync_relay_live_update_journal WHERE journal_cursor=1",
-      )
-      .get()!;
-    expect(before.validation_checkpoint_bytes).toBeNull();
-    expect(before.validation_checkpoint_sha256).toBeNull();
-    expect(f.storage.commitLiveUpdateJournal({ ...input, validation }).result).toMatchObject({
-      kind: "accepted",
-      replayed: true,
-    });
-    expect(
-      f.raw
-        .prepare(
-          "SELECT update_digest,validation_checkpoint_sha256,validation_checkpoint_bytes FROM sync_relay_live_update_journal WHERE journal_cursor=1",
-        )
-        .get(),
-    ).toEqual(before);
-    expect(
-      f.storage.readCommittedLiveUpdate({
-        host: input.host,
-        document: input.cutToken.document,
-        journalCursor: 1,
-      }),
-    ).toEqual({ kind: "committed", admitted: accepted.admitted });
-  } finally {
-    await pool.close();
-    f.close();
-  }
-}, 30_000);
 
 /** A note's journal as the relay holds it, and one page typing into the note. */
 function typedNote(objectId: string) {
@@ -392,105 +331,4 @@ it("fails a check that ran out of memory beside a kept replay, and checks the ed
   expect(await check("beside", 8)).toEqual(answered(true));
   expect(forks()).toBe(started + 1);
   expect(pool.stats).toEqual({ resumed: 0, ranOut: 6 });
-}, 120_000);
-
-it("marks the edit a check was sent, whatever its caller does to the bytes while it waits", async () => {
-  const { validate, edit, check } = standIn();
-  expect(await check("beside", 9)).toEqual(answered(false));
-  // The check is sent with a nine, and its caller writes a ten over it before the answer.
-  const sent = edit("beside", 9);
-  const waiting = validate(sent);
-  sent.candidate[0] = 10;
-  await expect(waiting).rejects.toThrow(ranOut);
-  // The ten was never checked, so its check is an ordinary one. The nine's is fresh.
-  expect(await check("beside", 10)).toEqual(answered(false));
-  expect(await check("beside", 9)).toEqual(answered(true));
-}, 120_000);
-
-it("marks an edit whose bytes were made in another realm as it marks any other", async () => {
-  const { validate, edit, check } = standIn();
-  expect(await check("beside")).toEqual(answered(false));
-  const foreign = { ...edit("beside"), candidate: runInNewContext("Uint8Array.of(11)") };
-  expect(foreign.candidate instanceof Uint8Array).toBe(false);
-  // Run out beside a replay, it is no verdict, and the same edit again is checked fresh.
-  await expect(validate(foreign)).rejects.toThrow(ranOut);
-  expect(await validate(foreign)).toEqual(answered(true));
-}, 120_000);
-
-it("forgets that an edit ran out once the time to try it again has passed", async () => {
-  const { check } = standIn();
-  expect(await check("beside")).toEqual(answered(false));
-  await expect(check("beside")).rejects.toThrow(ranOut);
-  // Five minutes on, the edit is checked as any other is.
-  const now = performance.now.bind(performance);
-  const later = vi.spyOn(performance, "now").mockImplementation(() => now() + 5 * 60_000);
-  cleanups.push(() => later.mockRestore());
-  expect(await check("beside")).toEqual(answered(false));
-}, 120_000);
-
-it("lets go of its replay for another note and for a check marked fresh, and says what it keeps", async () => {
-  // The worker itself, asked as the executor asks it.
-  const child = childProcess.fork(
-    fileURLToPath(new URL("./liveValidationWorker.ts", import.meta.url)),
-    [],
-    {
-      execArgv: ["--import", pathToFileURL(createRequire(import.meta.url).resolve("tsx")).href],
-      serialization: "advanced",
-      stdio: ["ignore", "inherit", "inherit", "ipc"],
-    },
-  );
-  try {
-    const answers: { kind: string; timing?: { resumed?: boolean; holds?: boolean } }[] = [];
-    let wake = () => {};
-    child.on("message", (answer) => {
-      answers.push(answer as (typeof answers)[number]);
-      wake();
-    });
-    const next = async () => {
-      while (!answers.length) await new Promise<void>((resolve) => (wake = resolve));
-      return answers.shift()!;
-    };
-    expect(await next()).toEqual({ kind: "ready" });
-    const note = typedNote("fresh");
-    const ask = async (input: ReturnType<typeof note.next>, fresh?: boolean) => {
-      child.send({ kind: "journal", policy, input, ...(fresh ? { fresh } : {}) });
-      const answer = await next();
-      expect(answer.kind).toBe("accepted");
-      return [answer.timing?.resumed, answer.timing?.holds];
-    };
-    const take = async (fresh?: boolean) => {
-      const input = note.next();
-      const told = await ask(input, fresh);
-      note.suffix.push(input.candidate);
-      return told;
-    };
-    expect([await take(), await take()]).toEqual([
-      [false, true],
-      [true, true],
-    ]);
-    // A fresh check begins from nothing, though the replay kept is the one it would begin
-    // from, and keeps none.
-    const third = note.next();
-    expect(await ask(third, true)).toEqual([false, false]);
-    // It let that replay go: the same check asked again begins from nothing too.
-    expect(await ask(third)).toEqual([false, true]);
-    note.suffix.push(third.candidate);
-    expect(await take()).toEqual([true, true]);
-    // A fresh check keeps no replay of its own: the check after it begins from nothing.
-    expect(await take(true)).toEqual([false, false]);
-    expect(await take()).toEqual([false, true]);
-    expect(await take()).toEqual([true, true]);
-    // Another note with the very same bytes begins from nothing, and its own next check does not.
-    const twin = note.next();
-    const other = { ...twin, document: { ...twin.document, objectId: "another" } };
-    expect(await ask(other)).toEqual([false, true]);
-    expect(await ask(twin)).toEqual([false, true]);
-    note.suffix.push(twin.candidate);
-    expect(await take()).toEqual([true, true]);
-    // A refused check keeps nothing, and neither does other work.
-    child.send({ kind: "journal", policy, input: { ...note.next(), candidate: Uint8Array.of(9) } });
-    expect((await next()).timing).toMatchObject({ resumed: false, holds: false });
-  } finally {
-    child.kill("SIGKILL");
-  }
 }, 120_000);

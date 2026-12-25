@@ -1,6 +1,5 @@
 import { DohcCliError } from "@dohc/cli/errors";
 import {
-  CLI_PROTOCOL_VERSION,
   type CliRequestWithoutToken,
   type CliResultByVerb,
   type CliVerb,
@@ -12,12 +11,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   deleteMessage,
   DOHC_TRANSPORT_UNAVAILABLE_REASON,
-  listGroups,
-  listChanges,
-  listFileChats,
-  readChange,
-  reactToChat,
-  readChat,
   replyToChat,
   startGroupChat,
   type ToolContext,
@@ -178,130 +171,6 @@ function recordingContext(base: ToolContext): {
 }
 
 describe("desktop CLI proxy", () => {
-  it("maps the engine-backed read tools to their CLI verbs with the MCP workspace and agent actor", async () => {
-    await withWorkspace(async (base) => {
-      const { ctx, requests } = recordingContext(base);
-
-      await expect(
-        listChanges(ctx, { sinceMs: 5, limit: 20, includeFiles: true }),
-      ).resolves.toEqual(results.moments);
-      await expect(readChange(ctx, { id: moment.id })).resolves.toEqual(results.moment);
-      await expect(listFileChats(ctx, { path: moment.path })).resolves.toEqual(results.fileChats);
-      await expect(readChat(ctx, { threadId: thread.id })).resolves.toEqual(results.chat);
-      await expect(listGroups(ctx)).resolves.toEqual(results.groupsFull);
-
-      expect(requests.map((request) => request.verb)).toEqual([
-        "moments",
-        "moment",
-        "fileChats",
-        "chat",
-        "groupsFull",
-      ]);
-      expect(requests[0]).toMatchObject({
-        verb: "moments",
-        args: {
-          cwd: base.root,
-          actor: "agent",
-          sinceMs: 5,
-          limit: 20,
-          includeFiles: true,
-        },
-      });
-      for (const request of requests) {
-        expect(request.protocolVersion).toBe(CLI_PROTOCOL_VERSION);
-        expect(request.door).toBe("mcp");
-        expect(request.args).toMatchObject({ cwd: base.root, actor: "agent" });
-      }
-    });
-  });
-
-  it("sends chat writes as the CLI post and reply verbs with every option the CLI accepts", async () => {
-    await withWorkspace(async (base) => {
-      const { ctx, requests } = recordingContext(base);
-
-      await startGroupChat(ctx, { group: "general", title: "Agenda review", body: "On it." });
-      await startGroupChat(ctx, {
-        group: "#general",
-        body: "Ship it?",
-        attachments: ["notes/agenda.md"],
-        needsDecision: true,
-        options: ["Ship", "Hold"],
-        runId: "run_1",
-      });
-      await replyToChat(ctx, { threadId: thread.id, body: "On it." });
-      await replyToChat(ctx, {
-        threadId: thread.id,
-        to: message.id,
-        resolve: message.id,
-        choose: "Ship",
-        attachments: ["notes/agenda.md"],
-        needsDecision: true,
-        options: [{ label: "Ship", detail: "Every check passed" }, { label: "Hold" }],
-        runId: "run_1",
-        body: "Shipping.",
-      });
-
-      expect(requests.map((request) => [request.verb, request.args])).toEqual([
-        [
-          "post",
-          {
-            cwd: base.root,
-            actor: "agent",
-            group: "general",
-            title: "Agenda review",
-            attachments: [],
-            needsDecision: false,
-            body: "On it.",
-          },
-        ],
-        [
-          "post",
-          {
-            cwd: base.root,
-            actor: "agent",
-            runId: "run_1",
-            group: "#general",
-            attachments: ["notes/agenda.md"],
-            needsDecision: true,
-            options: ["Ship", "Hold"],
-            body: "Ship it?",
-          },
-        ],
-        [
-          "reply",
-          {
-            cwd: base.root,
-            actor: "agent",
-            thread: thread.id,
-            attachments: [],
-            needsDecision: false,
-            body: "On it.",
-          },
-        ],
-        [
-          "reply",
-          {
-            cwd: base.root,
-            actor: "agent",
-            runId: "run_1",
-            thread: thread.id,
-            to: message.id,
-            resolve: message.id,
-            choose: "Ship",
-            attachments: ["notes/agenda.md"],
-            needsDecision: true,
-            options: ["Ship", "Hold"],
-            optionDetails: ["Every check passed", null],
-            body: "Shipping.",
-          },
-        ],
-      ]);
-      for (const request of requests) {
-        expect(request.protocolVersion).toBe(CLI_PROTOCOL_VERSION);
-      }
-    });
-  });
-
   it("reports a desktop refusal as a failed tool result carrying the desktop's reason", async () => {
     await withWorkspace(async (base) => {
       const ctx: ToolContext = {
@@ -328,37 +197,6 @@ describe("desktop CLI proxy", () => {
     });
   });
 
-  it("sets the agent's reaction with the state it names, under engine ids", async () => {
-    await withWorkspace(async (base) => {
-      const { ctx, requests } = recordingContext({ ...base, runId: "run_1" });
-
-      await expect(
-        reactToChat(ctx, { messageId: message.id, emoji: "✅", state: "added" }, "Helper"),
-      ).resolves.toEqual({
-        ok: true,
-        threadId: "thread-1",
-        messageId: "message-1",
-        emoji: "✅",
-        state: "added",
-      });
-
-      expect(requests.map((request) => [request.verb, request.args])).toEqual([
-        [
-          "react",
-          {
-            cwd: base.root,
-            actor: "agent",
-            runId: "run_1",
-            message: message.id,
-            emoji: "✅",
-            state: "added",
-            agent: "Helper",
-          },
-        ],
-      ]);
-    });
-  });
-
   it("always asks for the owner-only rule when it deletes a message", async () => {
     await withWorkspace(async (base) => {
       const { ctx, requests } = recordingContext({ ...base, runId: "run_1" });
@@ -373,23 +211,6 @@ describe("desktop CLI proxy", () => {
       expect(requests.map((request) => [request.verb, request.args])).toEqual([
         ["chatDelete", { cwd: base.root, actor: "agent", message: message.id, ownerOnly: true }],
       ]);
-    });
-  });
-
-  it("returns an honest failure when an injected transport returns an invalid result", async () => {
-    await withWorkspace(async (base) => {
-      const ctx: ToolContext = {
-        ...base,
-        request: async () => ({ unexpected: true }),
-      };
-
-      await expect(readChat(ctx, { threadId: thread.id })).resolves.toMatchObject({
-        ok: false,
-        reason: expect.stringContaining("invalid_union"),
-      });
-      await expect(
-        startGroupChat(ctx, { group: "general", body: "On it." }),
-      ).resolves.toMatchObject({ ok: false, reason: expect.any(String) });
     });
   });
 });

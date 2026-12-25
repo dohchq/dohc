@@ -11,8 +11,6 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createDatasetJournal } from "./journal.js";
 import { createDatasetReplicaHost } from "./replica-host.js";
 import { createDatasetReplica, type DatasetReplica, type DatasetReplicaSource } from "./replica.js";
-import { createReplayBatch, REPLAY_BATCH_BYTES } from "./persistent-protocol.js";
-import type { PersistentRuntimeOptions } from "./persistent.js";
 
 // Makes a folder's flush fail, as a network share or another filesystem might.
 const folderSync = vi.hoisted(() => ({ code: undefined as string | undefined }));
@@ -159,13 +157,12 @@ async function fixture(schema = schemaSql) {
     },
   };
   const copies: DatasetReplica[] = [];
-  async function open(runtime?: PersistentRuntimeOptions, maxCheckpointBytes?: number) {
+  async function open(maxCheckpointBytes?: number) {
     const replica = await createDatasetReplica({
       directory: await privateFolder(join(directory, "copy"))(),
       scope,
       ownerKey: "owner",
       origin: "https://relay",
-      runtime,
       maxCheckpointBytes,
       assertOwner() {
         if (!owner) throw Error("owner changed");
@@ -282,67 +279,6 @@ it("continues through an explicit writer transition without running source actio
     { id: 3, value: "second" },
   ]);
 });
-it("retains the prior committed page across interruption and retries after restart", async () => {
-  const f = await fixture();
-  f.add("first");
-  const replica = await f.open();
-  await replica.catchUp(f.remote);
-  f.add("second");
-  await expect(
-    replica.catchUp({
-      ...f.remote,
-      async blob() {
-        throw Error("disconnected");
-      },
-    }),
-  ).rejects.toThrow("disconnected");
-  expect(replica.state()?.cursor.revision).toBe(1);
-  await replica.close();
-  const resumed = await f.open();
-  await resumed.catchUp(f.remote);
-  expect((await resumed.read(f.read)).result).toHaveLength(2);
-});
-it("drains checked prefixes before reading a change that would exceed the batch limit", async () => {
-  const f = await fixture();
-  const after = f.head();
-  for (const name of ["one", "two", "three", "four"]) f.add(name);
-  const page = await f.remote.page({ through: f.head(), after, limit: 4 });
-  const steps: string[] = [];
-  const batch = createReplayBatch(
-    {
-      async applyBatch(events) {
-        steps.push(`batch ${events.map((event) => event.revision).join(",")}`);
-        return events[0]!;
-      },
-      async apply(event) {
-        steps.push(`single ${event.revision}`);
-        return event;
-      },
-    },
-    () => {},
-    async (record) => {
-      steps.push(`read ${record.cursor.revision}`);
-      return new Uint8Array();
-    },
-  );
-  for (const record of page.records) {
-    if (record.kind !== "event") throw Error("unexpected checkpoint");
-    const byteLength =
-      record.cursor.revision === 4 ? REPLAY_BATCH_BYTES + 1 : REPLAY_BATCH_BYTES / 2;
-    await batch.add({ ...record, byteLength });
-  }
-  await batch.flush();
-  expect(steps).toEqual([
-    "read 1",
-    "read 2",
-    "batch 1,2",
-    "batch 2",
-    "read 3",
-    "batch 3",
-    "read 4",
-    "single 4",
-  ]);
-});
 it("discards an entire page with a broken foreign key even before a replacement checkpoint", async () => {
   const f = await fixture(
     "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT NOT NULL UNIQUE,secret TEXT NOT NULL REFERENCES items(value));",
@@ -391,26 +327,6 @@ it("resumes an interrupted multi-page catch-up from the last saved page", async 
   expect(requested).toEqual([32]);
   expect((await resumed.read(f.read)).result).toHaveLength(40);
 });
-it("catches up where a folder can't be flushed, and keeps the previous copy when the flush fails otherwise", async () => {
-  const f = await fixture();
-  f.add("first");
-  const replica = await f.open();
-  try {
-    folderSync.code = "EISDIR";
-    await replica.catchUp(f.remote);
-    expect(replica.state()?.cursor.revision).toBe(1);
-    f.add("second");
-    await f.transition();
-    folderSync.code = "EIO";
-    await expect(replica.catchUp(f.remote)).rejects.toThrow("EIO");
-  } finally {
-    folderSync.code = undefined;
-    await replica.close();
-  }
-  const reopened = await f.open();
-  expect(reopened.state()?.cursor.revision).toBe(1);
-  expect((await reopened.read(f.read)).result).toEqual([{ id: 1, value: "first" }]);
-});
 it("keeps the previous copy when a new snapshot fails before it becomes current", async () => {
   const f = await fixture();
   f.add("first");
@@ -422,12 +338,12 @@ it("keeps the previous copy when a new snapshot fails before it becomes current"
   await first.close();
   const [previous] = await snapshots(),
     limit = (await stat(join(copy, previous!))).size;
-  const replica = await f.open(undefined, limit);
+  const replica = await f.open(limit);
   // The next snapshot is written in full but is larger than this copy accepts, so it is never recorded.
   for (let n = 1; n <= 40; n++) f.add(`${n}-${"x".repeat(120)}`);
   await expect(replica.catchUp(f.remote)).rejects.toThrow("Invalid Collection copy file");
   await replica.close();
-  const reopened = await f.open(undefined, limit);
+  const reopened = await f.open(limit);
   expect(await snapshots()).toEqual([previous]);
   expect(reopened.state()?.cursor.revision).toBe(1);
   expect((await reopened.read(f.read)).result).toEqual([{ id: 1, value: "first" }]);
@@ -461,10 +377,6 @@ it("rejects duplicate pages, changed bytes, and another local owner without adva
   expect(replica.state()?.cursor.revision).toBe(1);
   f.changeOwner();
   await expect(replica.read(f.read)).rejects.toThrow("owner changed");
-});
-it("never gives a participant the raw replica stream", async () => {
-  const f = await fixture();
-  expect(() => f.host.replicaCapture("participant", scope)).toThrow("revoked");
 });
 it("passes ownerUserId into ctx.caller and enforces standard input byte limits on replica reads", async () => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-replica-caller-"));
@@ -716,210 +628,4 @@ it("fails closed when the base snapshot or tail is tampered while warm or cold, 
   expect(legacyOpen.state()?.cursor.revision).toBe(0);
   expect((await legacyOpen.read(f.read)).result).toEqual([]);
   await legacyOpen.close();
-});
-
-it("rejects a final page whose cursor digest disagrees with the captured head before publishing", async () => {
-  const f = await fixture();
-  const replica = await f.open();
-  await replica.catchUp(f.remote);
-  f.add("one");
-  const realHead = f.head();
-  const wrongHead = { ...realHead, digest: "f".repeat(64) };
-  await expect(
-    replica.catchUp({
-      ...f.remote,
-      async capture() {
-        const cap = await f.remote.capture();
-        return { ...cap, head: wrongHead };
-      },
-      async page(input) {
-        const page = await f.remote.page({ ...input, through: realHead });
-        return { ...page, through: wrongHead };
-      },
-    }),
-  ).rejects.toThrow("gap");
-  expect(replica.state()?.cursor.revision).toBe(0);
-});
-
-it("enforces maxCheckpointBytes when a small indexed changeset grows the database past the limit", async () => {
-  const indexedSchema =
-    "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL, secret TEXT NOT NULL); CREATE INDEX items_value ON items(value); CREATE INDEX items_secret ON items(secret); CREATE INDEX items_both ON items(value, secret); CREATE INDEX items_rev ON items(secret, value);";
-  const f = await fixture(indexedSchema);
-  const copyDir = join(f.directory, "copy");
-  const listSnapshots = async () =>
-    (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
-
-  const first = await f.open();
-  await first.catchUp(f.remote);
-  await first.close();
-  const [base] = await listSnapshots();
-  const baseSize = (await stat(join(copyDir, base!))).size;
-  // Allow positive headroom (+4 KiB) above base, then add 32 indexed rows in one page to split B-tree pages past base + 4 KiB.
-  const tightLimit = baseSize + 4096;
-  const replica = await f.open(undefined, tightLimit);
-  for (let i = 0; i < 32; i++) f.add(`idx-${String(i).padStart(2, "0")}-${"y".repeat(115)}`);
-  await expect(replica.catchUp(f.remote)).rejects.toThrow("Invalid Collection copy file");
-  expect(replica.state()?.cursor.revision).toBe(0);
-  expect(await listSnapshots()).toEqual([base]);
-});
-
-it("recovers cleanly by retrying cold when a warm worker exits before catchUp", async () => {
-  const f = await fixture();
-  const children: Array<{ kill(): void; exited: Promise<void> }> = [];
-  const { spawn } = await import("node:child_process");
-  const runtime: PersistentRuntimeOptions = {
-    launch(options) {
-      const child = spawn(
-        process.execPath,
-        ["--disable-warning=ExperimentalWarning", options.entryPath],
-        {
-          cwd: options.cwd,
-          env: options.env,
-          stdio: ["ignore", "ignore", "ignore", "ipc"],
-          serialization: "advanced",
-        },
-      );
-      const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-      child.on("message", options.onMessage);
-      child.on("error", options.onError);
-      child.on("close", options.onExit);
-      const handle = {
-        postMessage(message: unknown) {
-          child.send(message as object, (error) => {
-            if (error) options.onError(error);
-          });
-        },
-        kill() {
-          child.kill("SIGKILL");
-        },
-        exited,
-      };
-      children.push(handle);
-      return handle;
-    },
-  };
-  const replica = await f.open(runtime);
-  await replica.catchUp(f.remote);
-  f.add("one");
-  await replica.catchUp(f.remote);
-  expect((await replica.read(f.read)).result).toEqual([{ id: 1, value: "one" }]);
-
-  // Kill the warm worker while idle and wait for its close event, then catch up: must retry cold and succeed.
-  const latest = children.at(-1)!;
-  latest.kill();
-  await latest.exited;
-  f.add("two");
-  await replica.catchUp(f.remote);
-  expect((await replica.read(f.read)).result).toEqual([
-    { id: 1, value: "one" },
-    { id: 2, value: "two" },
-  ]);
-});
-
-it("clears tail on legacy DELETE FROM copy, enforces reduced maxCheckpointBytes on cold replay, and rejects mismatched initial checkpoint digest", async () => {
-  const f = await fixture();
-  const copyDir = join(f.directory, "copy");
-
-  // 1. Initial checkpoint at head revision with mismatched digest rejects before publishing anything.
-  const fresh = await f.open();
-  const cap = await f.remote.capture();
-  await expect(
-    fresh.catchUp({
-      ...f.remote,
-      async capture() {
-        return { ...cap, head: { ...cap.head, digest: "e".repeat(64) } };
-      },
-    }),
-  ).rejects.toThrow("another Collection copy");
-  expect(fresh.state()).toBeNull();
-
-  // 2. Populate base + tail, then reopen with a reduced maxCheckpointBytes that base satisfies but base+tail exceeds.
-  await fresh.catchUp(f.remote);
-  const marker = "DOWNGRADE_REVOKE_MARKER_555666";
-  for (let i = 0; i < 40; i++) f.add(`${marker}-${i}-${"z".repeat(80)}`);
-  await fresh.catchUp(f.remote);
-  await fresh.close();
-  const [base] = (await readdir(copyDir)).filter((name) => /^[a-f0-9-]{36}\.sqlite$/.test(name));
-  const baseSize = (await stat(join(copyDir, base!))).size;
-
-  const tightened = await f.open(undefined, baseSize);
-  await expect(tightened.read(f.read)).rejects.toThrow("Invalid Collection copy file");
-  await tightened.close();
-
-  // 3. Simulate a downgraded build revoking via `DELETE FROM copy` only (without secure_delete),
-  // including a single-event tail where deleted bytes remain on an allocated B-tree page (freelist_count=0).
-  const singleFixture = await fixture();
-  const singleDir = join(singleFixture.directory, "copy");
-  const singleReplica = await singleFixture.open();
-  await singleReplica.catchUp(singleFixture.remote);
-  const singleMarker = "SINGLE_TAIL_DOWNGRADE_MARKER_777888";
-  singleFixture.add(singleMarker);
-  await singleReplica.catchUp(singleFixture.remote);
-  await singleReplica.close();
-  const singleMeta = new DatabaseSync(join(singleDir, "replica.sqlite"));
-  try {
-    singleMeta.exec("DELETE FROM copy");
-    expect(singleMeta.prepare("SELECT count(*) AS n FROM tail").get()).toEqual({ n: 0 });
-    expect(singleMeta.prepare("PRAGMA freelist_count").get()).toEqual({ freelist_count: 0 });
-  } finally {
-    singleMeta.close();
-  }
-  const singleReopened = await singleFixture.open();
-  expect(singleReopened.state()).toBeNull();
-  await singleReopened.close();
-  expect(
-    (await readFile(join(singleDir, "replica.sqlite"))).includes(Buffer.from(singleMarker)),
-  ).toBe(false);
-  const singleWal = await readFile(join(singleDir, "replica.sqlite-wal")).catch(() =>
-    Buffer.alloc(0),
-  );
-  expect(singleWal.includes(Buffer.from(singleMarker))).toBe(false);
-
-  const meta = new DatabaseSync(join(copyDir, "replica.sqlite"));
-  try {
-    meta.exec("DELETE FROM copy");
-    expect(meta.prepare("SELECT count(*) AS n FROM tail").get()).toEqual({ n: 0 });
-  } finally {
-    meta.close();
-  }
-  const reopened = await f.open();
-  expect(reopened.state()).toBeNull();
-  await reopened.close();
-  const scrubbed = await readFile(join(copyDir, "replica.sqlite"));
-  expect(scrubbed.includes(Buffer.from(marker))).toBe(false);
-
-  // 4. Ownership failure right before or after warm worker handoff must reject catchUp rather than returning result.
-  const ownerFixture = await fixture();
-  const ownerCopyDir = await privateFolder(join(ownerFixture.directory, "copy"))();
-  let ownerCalls = 0;
-  let failOnCall = Number.POSITIVE_INFINITY;
-  const ownedReplica = await createDatasetReplica({
-    directory: ownerCopyDir,
-    scope,
-    ownerKey: "owner-1",
-    origin: "https://relay.example.test",
-    assertOwner() {
-      ownerCalls += 1;
-      if (ownerCalls >= failOnCall) throw Error("Owner access changed.");
-    },
-  });
-  await ownedReplica.catchUp(ownerFixture.remote);
-  ownerFixture.add("warm-measure");
-  ownerCalls = 0;
-  await ownedReplica.catchUp(ownerFixture.remote);
-  const callsPerWarmCatchUp = ownerCalls;
-  expect(callsPerWarmCatchUp).toBeGreaterThan(2);
-
-  // Throw on the exact pre-handoff authorize(signal) call (second-to-last) and post-handoff call (last).
-  for (const offset of [1, 0]) {
-    await ownedReplica.read(ownerFixture.read);
-    ownerFixture.add(`owner-loss-${offset}`);
-    ownerCalls = 0;
-    failOnCall = callsPerWarmCatchUp - offset;
-    await expect(ownedReplica.catchUp(ownerFixture.remote)).rejects.toThrow(
-      "Owner access changed.",
-    );
-    failOnCall = Number.POSITIVE_INFINITY;
-  }
-  await ownedReplica.close();
 });

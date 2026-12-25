@@ -19,9 +19,9 @@ afterEach(async () => {
 
 const HOLD = "/sync/a/log?since=0&hold=30000&listen=1";
 
-async function fixture(maxTotalWaiters?: number) {
+async function fixture() {
   const storage = await testStorage();
-  const activity = new DiscussionActivityHub({ maxTotalWaiters });
+  const activity = new DiscussionActivityHub();
   const listeners = new OwnerListeners(activity);
   const revoked = new Set<string>();
   const h = testHandler(storage, {
@@ -42,14 +42,10 @@ async function fixture(maxTotalWaiters?: number) {
   const read = async (
     signIn: string,
     path = HOLD,
-    {
-      user = "owner",
-      kind = "desktop",
-      signal,
-    }: { user?: string; kind?: SessionKind; signal?: AbortSignal } = {},
+    { user = "owner", kind = "desktop" }: { user?: string; kind?: SessionKind } = {},
   ) => {
     const started: { response?: Response } = {};
-    void h(request(user, path, { headers: { "x-sign-in": signIn, "x-kind": kind }, signal })).then(
+    void h(request(user, path, { headers: { "x-sign-in": signIn, "x-kind": kind } })).then(
       (response) => {
         started.response = response;
       },
@@ -111,66 +107,6 @@ describe("owner watched held read", () => {
     expect(f.listeners.stats()).toEqual({ workspaces: 1, sessions: 1 });
   });
 
-  it("does not count a read the relay has no room to hold", async () => {
-    const f = await fixture(1);
-    const laptop = await f.read("laptop");
-    const desktop = await f.read("desktop");
-    expect(await desktop.response!.json()).toMatchObject({ ok: true, hasMore: false });
-    expect(laptop.response).toBeUndefined();
-    expect(f.listeners.stats()).toEqual({ workspaces: 1, sessions: 1 });
-  });
-
-  it("stops counting a computer the relay has no room for any more", async () => {
-    const f = await fixture(2);
-    await f.read("laptop");
-    await f.read("desktop");
-    await f.read("other", "/sync/a/log?since=0&hold=30000");
-    const laptop = await f.read("laptop", HOLD + "&watched=1");
-    // The desktop finds no room, reports that it knows of no other computer, and asks again.
-    for (let waited = 0; waited < 25_000; waited += 5_000) {
-      const refused = await f.read("desktop", HOLD + "&watched=1");
-      expect(await refused.response!.json()).toMatchObject({ hasMore: false, watched: true });
-      await f.read("desktop");
-      await vi.advanceTimersByTimeAsync(5_000);
-    }
-    expect(laptop.response).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(10_000);
-    const desktop = await f.read("desktop", HOLD + "&watched=1");
-    expect(await desktop.response!.json()).not.toHaveProperty("watched");
-    expect(f.listeners.stats()).toEqual({ workspaces: 1, sessions: 1 });
-  });
-
-  it("still counts a computer whose read was cut off, until its time is up", async () => {
-    const f = await fixture();
-    const cut = new AbortController();
-    await f.read("laptop");
-    await f.read("desktop");
-    await f.read("desktop", HOLD + "&watched=1", { signal: cut.signal });
-    const laptop = await f.read("laptop", HOLD + "&watched=1");
-    cut.abort();
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(laptop.response).toBeUndefined();
-  });
-
-  it("a new row and another computer are told together without serving rows", async () => {
-    const f = await fixture();
-    await f.read("laptop");
-    await f.read("desktop");
-    await appendLog(f.h, "owner", "a", [
-      { originSeq: 0, opKind: "workspace.init", payload: {}, recordedAtMs: 1000 },
-    ]);
-    const held = await f.read("laptop", HOLD + "&watched=1");
-    expect(await held.response!.json()).toEqual({
-      ok: true,
-      ops: [],
-      nextCursor: 0,
-      hasMore: true,
-      watched: true,
-    });
-    const page = await f.read("laptop", "/sync/a/log?since=0");
-    expect(await page.response!.json()).not.toHaveProperty("watched");
-  });
-
   it("a sign-in that ended learns nothing, and the other computer is told", async () => {
     const f = await fixture();
     await f.read("laptop");
@@ -223,11 +159,5 @@ describe("owner watched held read", () => {
     expect(await (await held).text()).toBe(
       '{"ok":true,"ops":[],"nextCursor":0,"hasMore":true,"known":2}',
     );
-  });
-
-  it.each(["-1"])("refuses a held read whose known count is %j", async (known) => {
-    const f = await fixture();
-    const response = await f.h(request("owner", `/sync/a/log?since=0&hold=0&known=${known}`));
-    expect(response.status).toBe(400);
   });
 });

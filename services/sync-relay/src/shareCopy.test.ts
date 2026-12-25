@@ -3,10 +3,10 @@ import {
   closeTestStorages,
   denialBytes,
   inspectDatabase,
-  storagePath,
   request,
   testHandler,
   testStorage,
+  storagePath,
   SHARE_WEB_ORIGIN,
   RELAY_EXCHANGE_KEY,
 } from "./testing";
@@ -86,6 +86,7 @@ it("makes account, workspace, share and grant probes byte-identical to unknown i
   }
   expect((await handler(request(null, path()))).status).toBe(401);
 });
+
 it("refuses a real grant belonging to another share with the unknown-id response", async () => {
   const { handler, storage, grant } = await fixture();
   storage.createShare({
@@ -102,6 +103,7 @@ it("refuses a real grant belonging to another share with the unknown-id response
     await denialBytes(await handler(request("owner", path("workspace", "share", "other-grant")))),
   ).toBe(await denialBytes(await handler(request("owner", path("workspace", "share", "unknown")))));
 });
+
 it("refuses a link grant on the owner's share with the unknown-id response", async () => {
   const { handler, storage } = await fixture();
   const db = inspectDatabase(storagePath(storage));
@@ -131,6 +133,7 @@ it("returns ended without copy data for an owned revoked grant, while strangers 
     await denialBytes(await handler(request("stranger", path("workspace", "unknown")))),
   );
 });
+
 it("keeps a dependent grant's share code handle while withholding invitations and checking its parent", async () => {
   const { storage, handler } = await fixture();
   const db = inspectDatabase(storagePath(storage));

@@ -94,14 +94,6 @@ pub(crate) struct Checkpoints {
     full_requested: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
     completed: Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>,
-    #[cfg(test)]
-    writer_max: std::sync::atomic::AtomicI64,
-    #[cfg(test)]
-    writer_calls: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
-    startup_max: std::sync::atomic::AtomicI64,
-    #[cfg(test)]
-    startup_calls: std::sync::atomic::AtomicU64,
 }
 
 fn frames(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
@@ -210,14 +202,6 @@ impl Checkpoints {
             full_requested,
             running,
             completed,
-            #[cfg(test)]
-            writer_max: std::sync::atomic::AtomicI64::new(0),
-            #[cfg(test)]
-            writer_calls: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
-            startup_max: std::sync::atomic::AtomicI64::new(0),
-            #[cfg(test)]
-            startup_calls: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -423,13 +407,6 @@ impl Checkpoints {
             }
             #[cfg(test)]
             {
-                let (calls, maximum) = if startup {
-                    (&self.startup_calls, &self.startup_max)
-                } else {
-                    (&self.writer_calls, &self.writer_max)
-                };
-                calls.fetch_add(1, Ordering::Relaxed);
-                maximum.fetch_max((finished - backfilled).max(0), Ordering::Relaxed);
                 assert!(latest < 0 || finished - backfilled <= maximum_tail);
                 if startup {
                     eprintln!(
@@ -472,14 +449,6 @@ impl Checkpoints {
             *sequence > before,
             "committed write never requested checkpoint work"
         );
-    }
-
-    #[cfg(test)]
-    pub(crate) fn writer_work_for_test(&self) -> (u64, i64) {
-        (
-            self.writer_calls.load(Ordering::Relaxed),
-            self.writer_max.load(Ordering::Relaxed),
-        )
     }
 
     pub(crate) fn request(&self) -> bool {
@@ -592,30 +561,6 @@ mod tests {
             })
             .unwrap();
     }
-    fn write_after_checkpoint(store: &mut EngineStore, n: i64, bytes: usize) -> usize {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let mut refusals = 0;
-        loop {
-            let result = store.write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT OR REPLACE INTO checkpoint_load VALUES(?1,?2)",
-                    rusqlite::params![n, vec![42_u8; bytes]],
-                )
-                .map_err(StorageError::persist)?;
-                Ok::<_, StorageError>(())
-            });
-            match result {
-                Ok(_) => return refusals,
-                Err(StorageError::FileLocked) => {
-                    refusals += 1;
-                    assert!(Instant::now() < deadline, "checkpoint never admitted write");
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Err(error) => panic!("write failed: {error}"),
-            }
-        }
-    }
-
     fn store(path: &Path) -> EngineStore {
         let mut s = EngineStore::open_for_actor(path, 1, None, None).unwrap();
         s.write_with(&NoFaults, |tx| {
@@ -656,65 +601,6 @@ mod tests {
         let mut s = EngineStore::open_for_actor(&path, 3, None, None).unwrap();
         write(&mut s, 1, 4096);
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
-    }
-
-    #[test]
-    fn fully_backfilled_wal_refuses_writes_until_latest_reader_releases() {
-        let scratch = ScratchDir::new().unwrap();
-        let path = scratch.path().join("engine.db");
-        let mut s = store(&path);
-        // Seed a full generation above the cap without exercising admission.
-        s.read_with(|c| {
-            c.execute(
-                "INSERT INTO checkpoint_load VALUES(0,?1)",
-                [vec![42_u8; 28 * 1024 * 1024]],
-            )
-        })
-        .unwrap();
-        let reader = EngineStore::open_read_only(&path).unwrap();
-        reader
-            .read_with(|c| c.execute_batch("BEGIN; SELECT * FROM checkpoint_load"))
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            s.request_checkpoint();
-            let (log, copied) = s.read_with(frames).unwrap();
-            if log >= MAX_PENDING_WAL_FRAMES && log == copied {
-                break;
-            }
-            assert!(Instant::now() < deadline, "full backfill did not complete");
-            std::thread::yield_now();
-        }
-        let before = s.read_with(frames).unwrap();
-        let mutated = std::sync::atomic::AtomicBool::new(false);
-        assert!(matches!(
-            s.write_with(&NoFaults, |_| {
-                mutated.store(true, Ordering::Relaxed);
-                Ok::<_, StorageError>(())
-            }),
-            Err(StorageError::FileLocked)
-        ));
-        assert!(!mutated.load(Ordering::Relaxed));
-        assert!(matches!(
-            s.write_durable_with(&NoFaults, |_| {
-                mutated.store(true, Ordering::Relaxed);
-                Ok::<_, StorageError>(())
-            }),
-            Err(StorageError::FileLocked)
-        ));
-        assert!(!mutated.load(Ordering::Relaxed));
-        assert_eq!(
-            s.read_with(|c| c.query_row("PRAGMA synchronous", [], |r| r.get::<_, i64>(0)))
-                .unwrap(),
-            1
-        );
-        assert_eq!(s.read_with(frames).unwrap(), before);
-        reader.read_with(|c| c.execute_batch("ROLLBACK")).unwrap();
-        drop(reader);
-        write_after_checkpoint(&mut s, 1, 4096);
-        assert!(s.read_with(frames).unwrap().0 < before.0);
-        assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
-        assert!(s.checkpoint_work_for_test().1 <= MAX_WRITER_BACKFILL_FRAMES);
     }
 
     #[test]

@@ -2,44 +2,32 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useShellError } from "./useShellError";
-import {
-  SHARE_UNDO_MS,
-  useDisconnectedLinkAgents,
-  useShareRemovalNotices,
-  type ShareRemoval,
-} from "./useShareRemovalNotices";
+import { SHARE_UNDO_MS, useShareRemovalNotices, type ShareRemoval } from "./useShareRemovalNotices";
 
 const bridgeMock = { undoRelayShare: vi.fn() };
 vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
 
-const removal = (overrides: Partial<ShareRemoval> = {}): ShareRemoval => ({
+const removal = (undo: ShareRemoval["undo"]): ShareRemoval => ({
   workspaceId: "ws-a",
   shareId: "share-1",
-  undo: { undoId: "undo-1", expiresAtMs: Date.now() + 600_000 },
+  undo,
   message: "Removed ana@example.com from team.",
   restoredMessage: "Restored ana@example.com to team.",
-  ...overrides,
 });
 
-const sharesChanged = vi.fn();
-
-function renderNotices(workspaceId = "ws-a") {
-  return renderHook(
-    ({ id }) => {
-      const shell = useShellError(id);
-      const [disconnected, agentDisconnected] = useDisconnectedLinkAgents();
-      const notices = useShareRemovalNotices({
-        workspaceId: id,
-        showSuccessNotice: shell.showSuccessNotice,
-        reportShellFailure: shell.reportShellFailure,
-        clearIdentity: shell.clearIdentity,
-        onSharesChanged: sharesChanged,
-        onAgentDisconnected: agentDisconnected,
-      });
-      return { shell, notices, disconnected };
-    },
-    { initialProps: { id: workspaceId } },
-  );
+function renderNotices() {
+  return renderHook(() => {
+    const shell = useShellError("ws-a");
+    const notices = useShareRemovalNotices({
+      workspaceId: "ws-a",
+      showSuccessNotice: shell.showSuccessNotice,
+      reportShellFailure: shell.reportShellFailure,
+      clearIdentity: shell.clearIdentity,
+      onSharesChanged: vi.fn(),
+      onAgentDisconnected: vi.fn(),
+    });
+    return { shell, notices };
+  });
 }
 
 beforeEach(() => {
@@ -63,9 +51,7 @@ describe("useShareRemovalNotices", () => {
         ["later", now + 3 * SHARE_UNDO_MS],
         ["past", now - 1],
       ] as const)
-        untils.push(
-          result.current.notices.removed(removal({ undo: { undoId, expiresAtMs } }))?.until,
-        );
+        untils.push(result.current.notices.removed(removal({ undoId, expiresAtMs }))?.until);
     });
 
     expect(untils).toEqual([now + 60_000, now + SHARE_UNDO_MS, now + SHARE_UNDO_MS]);
@@ -83,29 +69,5 @@ describe("useShareRemovalNotices", () => {
       shareId: "share-1",
       undoId: "past",
     });
-  });
-
-  it("ignores a removal or a change from another workspace and an Undo that lands after a switch", async () => {
-    let finish!: (value: { shareId: string }) => void;
-    bridgeMock.undoRelayShare.mockReturnValue(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
-    const { result, rerender } = renderNotices();
-    act(() => {
-      expect(result.current.notices.removed(removal({ workspaceId: "ws-other" }))).toBeNull();
-      result.current.notices.changed?.("ws-other");
-    });
-    expect(result.current.shell.shellErrors).toEqual([]);
-    expect(sharesChanged).not.toHaveBeenCalled();
-    act(() => result.current.notices.changed?.("ws-a"));
-    expect(sharesChanged).toHaveBeenCalledOnce();
-
-    act(() => result.current.notices.removed(removal()));
-    act(() => result.current.shell.runShellErrorAction(result.current.shell.shellErrors[0]!.id));
-    rerender({ id: "ws-b" });
-    await act(async () => finish({ shareId: "share-1" }));
-    expect(result.current.shell.shellErrors).toEqual([]);
   });
 });

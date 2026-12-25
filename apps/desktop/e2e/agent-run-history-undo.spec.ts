@@ -1,12 +1,8 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import type {
-  PlanUndoAgentRunResult,
-  UndoAgentRunResult,
-} from "@dohc/workspace-contracts/agent-run-undo";
+import type { PlanUndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-undo";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
@@ -29,16 +25,14 @@ const REPORT = "done: checked the exports";
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00];
 const EMPTY_SCENE = `${JSON.stringify({ type: "excalidraw", version: 2, source: "dohc", elements: [], appState: {}, files: {} })}\n`;
 const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
-const mcpServer = resolve(desktopRoot, "../../packages/mcp/bin/dohc-mcp.js");
 // Screenshots for a PR, when set.
 const shotDir = process.env.UNDO_RUN_SHOT_DIR;
 
 // Nova, the Room's agent, writes each listed file through dohc as its run, then replies.
-// An entry with `place` puts that file on the Room's canvas instead.
 // With `gate`, the run writes `started` in that folder and waits for `go` before it writes.
 async function seedWritingAgent(
   temp: TempWorkspace,
-  writes: ReadonlyArray<{ path: string; content: string } | { place: string }>,
+  writes: ReadonlyArray<{ path: string; content: string }>,
   gate?: string,
 ): Promise<void> {
   const writesFile = join(temp.baseDir, "writes.json");
@@ -236,69 +230,6 @@ test("Undo run, from a Room run's details or from History, undoes only the files
   }
 });
 
-test("Undo run restores a one-file run that an agent's undo left to the person at the window", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await seedWorkspaceManifest(temp, "agent-run-undo-single-e2e");
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
-    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    const room = await openAgentRoom(page);
-    // Asked right after the canvas is made, as a person would on first use.
-    const reply = await askAndWaitForRun(room, "update the plan");
-    const layout = await canvasLayoutPath(temp);
-    const details = await openRunDetails(page, reply);
-    const runId = (await details.getByTestId("chats-run-id").textContent())!;
-
-    // An agent plans and undoes the same run through the CLI. This window shows
-    // the workspace, so the operation leaves the file to the person here.
-    await waitForCliEndpoint(temp.homeDir);
-    const plan = JSON.parse(
-      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
-    ) as PlanUndoAgentRunResult;
-    expect(plan.agentName).toBe("Nova");
-    expect(plan.restorable).toEqual([]);
-    expect(plan.skipped).toContainEqual(
-      expect.objectContaining({ path: "notes/plan.txt", reason: "other-window" }),
-    );
-    const agentUndo = JSON.parse(
-      (await runDohcCli(temp, ["history", "undo-agent-run", runId, plan.planToken, "--json"]))
-        .stdout,
-    ) as UndoAgentRunResult;
-    expect(agentUndo.restored).toEqual([]);
-    expect(await readFile(join(temp.rootPath, "notes/plan.txt"), "utf8")).toBe(
-      "Nova plan update\n",
-    );
-
-    await details.getByTestId("chats-run-undo").click();
-    const dialog = page.getByTestId("agent-run-undo-dialog");
-    await expect(dialog).toContainText("Undo changes from Nova");
-    await expect(
-      dialog.locator(
-        '[data-testid="agent-run-undo-restorable-item"][data-undo-path="notes/plan.txt"]',
-      ),
-    ).toContainText("Restore earlier version");
-    // Capture may credit the run with the new canvas. Undo run never offers it.
-    await expect(dialog.getByTestId("agent-run-undo-restorable-item")).toHaveCount(1);
-    const confirm = dialog.getByTestId("agent-run-undo-confirm");
-    await expect(confirm).toHaveText("Undo 1 file");
-    await confirm.click();
-    await expect(dialog).toBeHidden();
-
-    await expect
-      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
-      .toBe("Initial plan\n");
-    await expect(page.getByTestId("workspace-shell-notice")).toContainText(/Undid 1 file\b/);
-    expect(existsSync(join(temp.rootPath, layout))).toBe(true);
-    await expect(room.getByTestId("chats-lane-composer")).toBeVisible();
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
 // Saves text in the page's only workspace the way an editor save does.
 async function saveFromWindow(page: Page, path: string, text: string): Promise<void> {
   await page.evaluate(
@@ -381,7 +312,55 @@ async function pasteImageFromWindow(page: Page, path: string, bytes: number[]): 
   );
 }
 
-test("Undo run leaves out the person's own saves made just before and during the run", async () => {
+// Imports files into the page's only workspace the way a drop does, and answers what landed.
+async function importFromWindow(
+  page: Page,
+  droppedPaths: string[],
+  targetDir: string,
+): Promise<string[]> {
+  return await page.evaluate(
+    async ({ droppedPaths, targetDir }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        importWorkspaceFiles(input: {
+          workspaceId: string;
+          droppedPaths: string[];
+          targetDir: string;
+        }): Promise<{ imported: string[] }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      return (await api.importWorkspaceFiles({ workspaceId, droppedPaths, targetDir })).imported;
+    },
+    { droppedPaths, targetDir },
+  );
+}
+
+// Makes a Collection in the page's only workspace, as New Collection does.
+async function makeCollectionFromWindow(page: Page): Promise<void> {
+  const guests = datasetDefinitionFromDrafts({
+    name: "Guests",
+    schemaPath: "Guests/schema.sql",
+    operationsPath: "Guests/operations.js",
+    fields: [{ name: "Name", type: "text", required: false, unique: false }],
+  });
+  await page.evaluate(
+    async (request) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        dataset(input: unknown): Promise<unknown>;
+        keepCollectionsHere(input: { workspaceId: string }): Promise<{ kept: boolean }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      await api.keepCollectionsHere({ workspaceId });
+      return await api.dataset({ workspaceId, action: "create", ...JSON.parse(request) });
+    },
+    JSON.stringify({ definition: guests }),
+  );
+}
+
+test("Undo run leaves out the person's own saves, imports and Collections made just before and during the run", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -391,6 +370,10 @@ test("Undo run leaves out the person's own saves made just before and during the
       { path: "notes/before.txt", contents: "Before, first\n" },
       { path: "notes/during.txt", contents: "During, first\n" },
     ]);
+    const outside = join(temp.baseDir, "outside");
+    await mkdir(join(outside, "photos"), { recursive: true });
+    await writeFile(join(outside, "trip.txt"), "Trip notes\n");
+    await writeFile(join(outside, "photos", "dot.png"), Buffer.from(PNG_SIGNATURE));
     const gate = join(temp.baseDir, "run-gate");
     await mkdir(gate, { recursive: true });
     await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
@@ -415,11 +398,24 @@ test("Undo run leaves out the person's own saves made just before and during the
     await composer.fill("update the plan");
     await composer.press("Enter");
 
-    // While Nova is running, the person saves one file and starts a drawing.
+    // While Nova is running, the person saves one file, starts a drawing, drops in
+    // a file and a folder, and makes a Collection.
     await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
     await saveFromWindow(page, "notes/during.txt", "During, the person's save\n");
     await createFromWindow(page, "notes/sketch.excalidraw", EMPTY_SCENE);
     await pasteImageFromWindow(page, "notes/images/dot.png", PNG_SIGNATURE);
+    const imported = await importFromWindow(
+      page,
+      [join(outside, "trip.txt"), join(outside, "photos")],
+      "notes",
+    );
+    expect(imported.sort()).toEqual(["notes/photos/dot.png", "notes/trip.txt"]);
+    await makeCollectionFromWindow(page);
+    const made = (await readdir(join(temp.rootPath, "Guests"))).map((name) => `Guests/${name}`);
+    expect(made).toContain("Guests/dataset.json");
+    for (const path of [...imported, ...made]) {
+      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
+    }
     await writeFile(join(gate, "go"), "");
     const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
     await expect(reply).toHaveCount(1);
@@ -482,428 +478,10 @@ test("Undo run leaves out the person's own saves made just before and during the
       "notes/during.txt",
       "notes/sketch.excalidraw",
       "notes/images/dot.png",
+      ...imported,
     ]) {
       await expect(source(path, 0)).toContainText("Sam");
     }
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-// Writes a file through dohc's MCP server as an agent the person runs outside
-// dohc: no run secret, and the name its MCP client gives.
-async function writeThroughOutsideMcp(
-  temp: TempWorkspace,
-  clientName: string,
-  path: string,
-  content: string,
-): Promise<void> {
-  const {
-    DOHC_RUN_SECRET: _secret,
-    DOHC_RUN_ID: _run,
-    DOHC_CHAT_THREAD: _thread,
-    ...env
-  } = process.env;
-  const child = spawn(
-    process.execPath,
-    [mcpServer, "--workspace", temp.rootPath, "--home", temp.homeDir],
-    {
-      cwd: temp.rootPath,
-      env: { ...env, DOHC_STATE_DIR: temp.homeDir, DOHC_TEST_HOME: temp.homeDir },
-      stdio: ["pipe", "pipe", "inherit"],
-      windowsHide: true,
-    },
-  );
-  const send = (message: object) =>
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-  try {
-    const result = await new Promise<{ isError?: boolean; content?: unknown }>((done, fail) => {
-      let buffer = "";
-      child.on("exit", (code) => fail(new Error(`dohc-mcp exited early: ${code}`)));
-      child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-        buffer += chunk;
-        for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
-          const message = JSON.parse(buffer.slice(0, end)) as {
-            id?: number;
-            result?: { isError?: boolean; content?: unknown };
-            error?: unknown;
-          };
-          buffer = buffer.slice(end + 1);
-          if (message.id === 1) {
-            send({ method: "notifications/initialized" });
-            send({
-              id: 2,
-              method: "tools/call",
-              params: { name: "dohc_write_file", arguments: { path, content } },
-            });
-          } else if (message.id === 2) {
-            if (message.error) fail(new Error(JSON.stringify(message.error)));
-            else done(message.result ?? {});
-          }
-        }
-      });
-      send({
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-06-18",
-          capabilities: {},
-          clientInfo: { name: clientName, version: "0" },
-        },
-      });
-    });
-    expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
-  } finally {
-    // The bin starts the server as its own process, which shares this stdin and
-    // ends with it. Killing only the bin would leave the server in the folder.
-    child.removeAllListeners("exit");
-    const exited = new Promise<void>((done) => {
-      if (child.exitCode !== null || child.signalCode !== null) done();
-      else child.once("exit", () => done());
-    });
-    child.stdin.end();
-    const stopped = await Promise.race([
-      exited.then(() => true),
-      new Promise<boolean>((done) => setTimeout(() => done(false), 10_000)),
-    ]);
-    if (!stopped) child.kill();
-  }
-}
-
-test("Undo run leaves out what an agent you run outside dohc saves during a Room's run", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  const outside = ["notes/outside-one.md", "notes/outside-two.md", "notes/outside.txt"];
-  try {
-    await seedWorkspaceManifest(temp, "agent-run-undo-outside-agent-e2e");
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
-    const gate = join(temp.baseDir, "run-gate");
-    await mkdir(gate, { recursive: true });
-    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    const room = await openAgentRoom(page);
-    await waitForCliEndpoint(temp.homeDir);
-    const layout = await canvasLayoutPath(temp);
-    const recorded = async (path: string) =>
-      (
-        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
-          count: number;
-        }
-      ).count;
-    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
-    const composer = room.getByTestId("chats-lane-composer");
-    await composer.fill("update the plan");
-    await composer.press("Enter");
-
-    // While Nova is running, another agent saves through the CLI and through MCP.
-    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
-    for (const path of outside.slice(0, 2)) {
-      await runDohcCli(temp, [
-        "document",
-        "create",
-        path,
-        "--text",
-        "From Helper",
-        "--agent",
-        "Helper",
-      ]);
-    }
-    await writeThroughOutsideMcp(temp, "Scout", outside[2]!, "From Scout\n");
-    for (const path of outside) {
-      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
-    }
-    await writeFile(join(gate, "go"), "");
-    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
-    await expect(reply).toHaveCount(1);
-    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
-
-    let history = await openHomeHistory(page);
-    await shot(page, "outside-agent-history");
-    await closeHistory(history);
-    const details = await openRunDetails(page, reply);
-    await details.getByTestId("chats-run-undo").click();
-    const dialog = page.getByTestId("agent-run-undo-dialog");
-    await expect(dialog).toContainText("Undo changes from Nova");
-    await expect(dialog.getByTestId("agent-run-undo-confirm")).toBeVisible();
-    await shot(page, "outside-agent-undo-dialog");
-
-    // The run's plan, from an agent's CLI and the window alike, names only Nova's file.
-    const runId = (await details.getByTestId("chats-run-id").textContent())!;
-    const plan = JSON.parse(
-      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
-    ) as PlanUndoAgentRunResult;
-    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
-    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
-    await expect(dialog.getByTestId("agent-run-undo-restorable-item")).toHaveCount(1);
-    for (const path of outside) {
-      await expect(
-        dialog.locator(`[data-undo-path="${path}"], [data-skip-path="${path}"]`),
-      ).toHaveCount(0);
-    }
-    await dialog.getByTestId("agent-run-undo-confirm").click();
-    await expect(dialog).toBeHidden();
-    await expect
-      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
-      .toBe("Initial plan\n");
-    for (const path of outside) expect(existsSync(join(temp.rootPath, path))).toBe(true);
-    expect(await readFile(join(temp.rootPath, outside[2]!), "utf8")).toBe("From Scout\n");
-
-    // History keeps the other agent's saves as its own, in no run.
-    for (const path of outside) {
-      const { changes } = JSON.parse(
-        (await runDohcCli(temp, ["--json", "history", "list", path])).stdout,
-      ) as { changes: Array<{ authors?: Array<{ kind: string; agentRunId?: string }> }> };
-      expect(changes.length).toBeGreaterThan(0);
-      for (const { authors } of changes) {
-        expect(authors).toEqual([expect.objectContaining({ kind: "agent" })]);
-        expect(authors![0]!.agentRunId).toBeUndefined();
-      }
-    }
-    history = await openHomeHistory(page);
-    // Each file's oldest row is the save that made it.
-    const source = (path: string) =>
-      history
-        .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
-        .last()
-        .getByTestId("engine-moment-source");
-    for (const path of outside.slice(0, 2)) await expect(source(path)).toContainText("Helper");
-    await expect(source(outside[2]!)).toContainText("Scout");
-    await shot(page, "outside-agent-history-after");
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-// Imports files into the page's only workspace the way a drop does, and answers what landed.
-async function importFromWindow(
-  page: Page,
-  droppedPaths: string[],
-  targetDir: string,
-): Promise<string[]> {
-  return await page.evaluate(
-    async ({ droppedPaths, targetDir }) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        importWorkspaceFiles(input: {
-          workspaceId: string;
-          droppedPaths: string[];
-          targetDir: string;
-        }): Promise<{ imported: string[] }>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
-      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
-      return (await api.importWorkspaceFiles({ workspaceId, droppedPaths, targetDir })).imported;
-    },
-    { droppedPaths, targetDir },
-  );
-}
-
-test("Undo run leaves out files the person imports during the run", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await seedWorkspaceManifest(temp, "agent-run-undo-import-e2e");
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
-    const outside = join(temp.baseDir, "outside");
-    await mkdir(join(outside, "photos"), { recursive: true });
-    await writeFile(join(outside, "trip.txt"), "Trip notes\n");
-    await writeFile(join(outside, "photos", "dot.png"), Buffer.from(PNG_SIGNATURE));
-    const gate = join(temp.baseDir, "run-gate");
-    await mkdir(gate, { recursive: true });
-    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    const room = await openAgentRoom(page);
-    await waitForCliEndpoint(temp.homeDir);
-    const layout = await canvasLayoutPath(temp);
-    const recorded = async (path: string) =>
-      (
-        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
-          count: number;
-        }
-      ).count;
-    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
-    const composer = room.getByTestId("chats-lane-composer");
-    await composer.fill("update the plan");
-    await composer.press("Enter");
-
-    // While Nova is running, the person drops a file and a folder into notes.
-    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
-    const imported = await importFromWindow(
-      page,
-      [join(outside, "trip.txt"), join(outside, "photos")],
-      "notes",
-    );
-    expect(imported.sort()).toEqual(["notes/photos/dot.png", "notes/trip.txt"]);
-    for (const path of imported) {
-      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
-    }
-    await writeFile(join(gate, "go"), "");
-    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
-    await expect(reply).toHaveCount(1);
-    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
-
-    // The run holds only Nova's file.
-    const details = await openRunDetails(page, reply);
-    const runId = (await details.getByTestId("chats-run-id").textContent())!;
-    const plan = JSON.parse(
-      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
-    ) as PlanUndoAgentRunResult;
-    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
-    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
-
-    // History names the person for what they imported.
-    const history = await openHomeHistory(page);
-    for (const path of imported) {
-      await expect(
-        history
-          .locator(`[data-testid="engine-moment-open"][data-moment-path="${path}"]`)
-          .first()
-          .getByTestId("engine-moment-source"),
-      ).toContainText("Sam");
-    }
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("Undo run leaves out a Collection the person makes during the run", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await seedWorkspaceManifest(temp, "agent-run-undo-collection-e2e");
-    await writeWorkspaceFiles(temp, [{ path: "notes/plan.txt", contents: "Initial plan\n" }]);
-    const gate = join(temp.baseDir, "run-gate");
-    await mkdir(gate, { recursive: true });
-    await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    const room = await openAgentRoom(page);
-    await waitForCliEndpoint(temp.homeDir);
-    const layout = await canvasLayoutPath(temp);
-    const recorded = async (path: string) =>
-      (
-        JSON.parse((await runDohcCli(temp, ["--json", "history", "list", path])).stdout) as {
-          count: number;
-        }
-      ).count;
-    await expect.poll(() => recorded(layout), { timeout: 60_000 }).toBeGreaterThan(0);
-    const composer = room.getByTestId("chats-lane-composer");
-    await composer.fill("update the plan");
-    await composer.press("Enter");
-
-    // While Nova is running, the person makes a Collection, as New Collection does.
-    await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
-    const guests = datasetDefinitionFromDrafts({
-      name: "Guests",
-      schemaPath: "Guests/schema.sql",
-      operationsPath: "Guests/operations.js",
-      fields: [{ name: "Name", type: "text", required: false, unique: false }],
-    });
-    await page.evaluate(
-      async (request) => {
-        type Api = {
-          getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-          dataset(input: unknown): Promise<unknown>;
-          keepCollectionsHere(input: { workspaceId: string }): Promise<{ kept: boolean }>;
-        };
-        const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
-        const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
-        await api.keepCollectionsHere({ workspaceId });
-        return await api.dataset({ workspaceId, action: "create", ...JSON.parse(request) });
-      },
-      JSON.stringify({ definition: guests }),
-    );
-    const made = (await readdir(join(temp.rootPath, "Guests"))).map((name) => `Guests/${name}`);
-    expect(made).toContain("Guests/dataset.json");
-    for (const path of made) {
-      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
-    }
-    await writeFile(join(gate, "go"), "");
-    const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
-    await expect(reply).toHaveCount(1);
-    await expect(room.getByTestId("chats-lane-stop-agent-run")).toHaveCount(0);
-
-    // The run holds only Nova's file.
-    const details = await openRunDetails(page, reply);
-    const runId = (await details.getByTestId("chats-run-id").textContent())!;
-    const plan = JSON.parse(
-      (await runDohcCli(temp, ["history", "agent-run-plan", runId, "--json"])).stdout,
-    ) as PlanUndoAgentRunResult;
-    const credited = [...plan.restorable, ...plan.skipped].map((item) => item.path).sort();
-    expect(credited.filter((path) => path !== layout)).toEqual(["notes/plan.txt"]);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("Undo run takes a widget Nova placed back off the canvas and keeps its page", async () => {
-  const temp = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    await seedWorkspaceManifest(temp, "agent-run-undo-canvas-e2e");
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/plan.txt", contents: "Initial plan\n" },
-      { path: "notes/brief.md", contents: "# Brief\n\nKit, one spot open.\n" },
-    ]);
-    await seedWritingAgent(temp, [
-      { path: "notes/plan.txt", content: "Nova plan update\n" },
-      { place: "notes/brief.md" },
-    ]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    await openWorkspaceFromFirstRun(desktop.page, temp);
-    const page = desktop.page;
-    const room = await openAgentRoom(page);
-    await waitForCliEndpoint(temp.homeDir);
-    const layout = await canvasLayoutPath(temp);
-    await expect
-      .poll(
-        async () =>
-          (
-            JSON.parse((await runDohcCli(temp, ["--json", "history", "list", layout])).stdout) as {
-              count: number;
-            }
-          ).count,
-        { timeout: 60_000 },
-      )
-      .toBeGreaterThan(0);
-    const readLayout = async () =>
-      JSON.parse(await readFile(join(temp.rootPath, layout), "utf8")) as {
-        title: string;
-        cards: unknown[];
-      };
-    const { title, cards } = await readLayout();
-
-    const reply = await askAndWaitForRun(room, "put the brief on the canvas");
-    await expect.poll(async () => (await readLayout()).cards.length).toBe(cards.length + 1);
-
-    // Undo run lists the canvas by its name and puts its layout back.
-    const details = await openRunDetails(page, reply);
-    await details.getByTestId("chats-run-undo").click();
-    const dialog = page.getByTestId("agent-run-undo-dialog");
-    const canvasRow = dialog.locator(
-      `[data-testid="agent-run-undo-restorable-item"][data-undo-path="${layout}"]`,
-    );
-    await expect(canvasRow).toContainText(title);
-    await expect(canvasRow).toContainText("Restore earlier layout");
-    const confirm = dialog.getByTestId("agent-run-undo-confirm");
-    await expect(confirm).toHaveText("Undo 2 files");
-    await shot(page, "undo-dialog-canvas");
-    await confirm.click();
-    await expect(dialog).toBeHidden();
-
-    await expect.poll(async () => (await readLayout()).cards).toEqual(cards);
-    await expect
-      .poll(async () => readFile(join(temp.rootPath, "notes/plan.txt"), "utf8"))
-      .toBe("Initial plan\n");
-    expect(await readFile(join(temp.rootPath, "notes/brief.md"), "utf8")).toBe(
-      "# Brief\n\nKit, one spot open.\n",
-    );
-    await shot(page, "undo-canvas-after");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

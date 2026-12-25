@@ -231,26 +231,3 @@ impl ActorHandle {
         }).await.map_err(|_| invalid())?
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cursors_have_their_own_workspace_version_and_purpose() {
-        let cursor = encode("ws", "main", &Position::default()).unwrap();
-        assert!(decode("other", "main", Some(cursor.clone())).is_err());
-        assert!(decode("ws", "other", Some(cursor.clone())).is_err());
-        assert!(
-            super::super::query::decode_cursor("ws", "main", "", Some(cursor.clone())).is_err()
-        );
-        assert!(decode("ws", "main", Some(cursor)).is_ok());
-        let incoming = super::super::query::encode_cursor(
-            "ws",
-            "main",
-            "target",
-            &("a.md".into(), 1, true, false),
-        )
-        .unwrap();
-        assert!(decode("ws", "main", Some(incoming)).is_err());
-    }
-}

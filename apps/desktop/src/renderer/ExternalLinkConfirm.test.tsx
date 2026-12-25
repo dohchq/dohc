@@ -12,7 +12,7 @@ afterEach(() => {
   vi.mocked(bridge).mockReset();
 });
 
-function mockBridge(confirm: boolean | "unreadable" | "recovered"): {
+function mockBridge(confirm: boolean | "unreadable"): {
   openExternalUrl: ReturnType<typeof vi.fn>;
   getWorkspaceSettings: ReturnType<typeof vi.fn>;
 } {
@@ -20,15 +20,10 @@ function mockBridge(confirm: boolean | "unreadable" | "recovered"): {
   const getWorkspaceSettings =
     confirm === "unreadable"
       ? vi.fn().mockRejectedValue(new Error("settings file is corrupt"))
-      : confirm === "recovered"
-        ? vi.fn().mockResolvedValue({
-            settings: { privacy: { confirmExternalLinks: false } },
-            source: "recovered",
-          })
-        : vi.fn().mockResolvedValue({
-            settings: { privacy: { confirmExternalLinks: confirm } },
-            source: "default",
-          });
+      : vi.fn().mockResolvedValue({
+          settings: { privacy: { confirmExternalLinks: confirm } },
+          source: "default",
+        });
   vi.mocked(bridge).mockReturnValue({
     openExternalUrl,
     getWorkspaceSettings,
@@ -64,23 +59,6 @@ describe("ExternalLinkConfirm", () => {
     expect(openExternalUrl).toHaveBeenCalledWith({
       url: "https://example.com/docs",
     });
-    expect(screen.queryByTestId("external-link-confirm")).toBeNull();
-  });
-
-  it("setting on: cancel opens nothing", async () => {
-    const { openExternalUrl } = mockBridge(true);
-    render(<ExternalLinkConfirm workspaceId="w1" />);
-
-    const opening = openLinkExternally("https://example.com/docs");
-    await flush();
-    expect(screen.getByTestId("external-link-confirm")).toBeTruthy();
-
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("external-link-confirm-cancel"));
-      await opening;
-    });
-
-    expect(openExternalUrl).not.toHaveBeenCalled();
     expect(screen.queryByTestId("external-link-confirm")).toBeNull();
   });
 

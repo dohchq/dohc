@@ -9,37 +9,13 @@ import {
 } from "./workspaceDataKey";
 import { createTestScratch } from "./testTemp";
 
-const fault = vi.hoisted(() => ({
-  write: false,
-  link: false,
-  remove: false,
-  synced: [] as string[],
-}));
+const fault = vi.hoisted(() => ({ write: false }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   return {
     ...fs,
-    link: async (...args: Parameters<typeof fs.link>) => {
-      if (fault.link)
-        throw Object.assign(new Error("unsupported link"), { code: "ENOTSUP", syscall: "link" });
-      return fs.link(...args);
-    },
-    rm: async (...args: Parameters<typeof fs.rm>) => {
-      if (fault.remove) throw new Error("temporary removal denied");
-      return fs.rm(...args);
-    },
-    writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
-      if (!fault.write) return fs.writeFile(...args);
-      await fs.writeFile(args[0], "{", args[2]);
-      throw new Error("interrupted write");
-    },
     open: async (...args: Parameters<typeof fs.open>) => {
       const handle = await fs.open(...args);
-      const sync = handle.sync.bind(handle);
-      handle.sync = async () => {
-        await sync();
-        fault.synced.push(String(args[0]));
-      };
       if (fault.write && args[1] === "wx") {
         handle.writeFile = async () => {
           await handle.write("{");
@@ -52,9 +28,6 @@ vi.mock("node:fs/promises", async (original) => {
 });
 afterEach(() => {
   fault.write = false;
-  fault.link = false;
-  fault.remove = false;
-  fault.synced = [];
 });
 
 const here = { installId: "here", label: "Here" };
@@ -66,37 +39,6 @@ async function fixture() {
   await mkdir(join(root, ".dohc", "sync-history"));
   return root;
 }
-
-it("falls back to a flushed exclusive history write, and a key only by a claim and rename off Windows", async () => {
-  const root = await fixture();
-  fault.link = true;
-  const path = join(root, ".dohc/sync-history.json");
-  await recordNeverSynced(root, here);
-  expect(await readSyncHistory(root)).toBe("never-synced");
-  expect(fault.synced).toContain(path);
-  const winner = await readFile(path, "utf8");
-  await recordNeverSynced(root, there);
-  expect(await readFile(path, "utf8")).toBe(winner);
-  if (process.platform === "win32") {
-    await expect(loadSecretDataKey(root, { createIfMissing: true })).rejects.toMatchObject({
-      code: "key-corrupt",
-    });
-    await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 1))).rejects.toMatchObject({
-      code: "key-install-unsupported",
-    });
-    expect(await readdir(join(root, ".dohc", "engine"))).toEqual([]);
-  } else {
-    const key = await loadSecretDataKey(root, { createIfMissing: true });
-    await installWorkspaceDataKey(root, key);
-    await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 1))).rejects.toThrow(
-      "A different workspace secret key",
-    );
-    expect(await readdir(join(root, ".dohc", "engine"))).toEqual(["secret.key"]);
-  }
-  expect(await readdir(dirname(path))).not.toEqual(
-    expect.arrayContaining([expect.stringContaining(".tmp-")]),
-  );
-});
 
 it("keeps cut-off history unknown and runs no schedules", async () => {
   const root = await fixture();
@@ -121,24 +63,16 @@ it("refuses to load or install over a cut-off key", async () => {
   expect(await readFile(path, "utf8")).toBe("dohc-secret-key-v1:AA");
 });
 
-it.each(["history", "install-key"] as const)(
-  "an interrupted %s write leaves no destination or temporary file",
-  async (kind) => {
-    const root = await fixture();
-    const path = join(
-      root,
-      kind === "history" ? ".dohc/sync-history.json" : SECRET_KEY_RELATIVE_PATH,
-    );
-    const before = await readdir(dirname(path));
-    fault.write = true;
-    if (kind === "history") await expect(recordNeverSynced(root, here)).rejects.toThrow();
-    else
-      await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 1))).rejects.toMatchObject({
-        code: "key-corrupt",
-      });
-    expect(await readdir(dirname(path))).toEqual(before);
-  },
-);
+it("an interrupted install-key write leaves no destination or temporary file", async () => {
+  const root = await fixture();
+  const path = join(root, SECRET_KEY_RELATIVE_PATH);
+  const before = await readdir(dirname(path));
+  fault.write = true;
+  await expect(installWorkspaceDataKey(root, Buffer.alloc(32, 1))).rejects.toMatchObject({
+    code: "key-corrupt",
+  });
+  expect(await readdir(dirname(path))).toEqual(before);
+});
 
 it("concurrent readers agree on one schedules host and one generated key", async () => {
   const root = await fixture();

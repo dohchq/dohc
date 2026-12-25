@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { closeSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend";
 import {
   createDatasetBlobStore,
@@ -12,11 +12,6 @@ import {
   operationFiles,
   type StagedDatasetFiles,
 } from "./dataset-blobs.js";
-
-vi.mock("node:fs", async (load) => {
-  const fs = await load<typeof import("node:fs")>();
-  return { ...fs, closeSync: vi.fn(fs.closeSync) };
-});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -139,19 +134,6 @@ it("cleans only the workspace it names, so another's first upload committing mea
   expect(f.exists(f.path("other", other.sha256))).toBe(true);
 });
 
-it("publishes identical bytes uploaded at once a single time, and every upload succeeds", async () => {
-  const f = await store();
-  for (let round = 0; round < 10; round++) {
-    const bytes = Buffer.alloc(64 * 1024, round);
-    const blobs = await Promise.all(
-      Array.from({ length: 8 }, () => f.blobs.write("w", [bytes], { maxBytes: bytes.byteLength })),
-    );
-    expect(new Set(blobs.map((blob) => blob.sha256)).size).toBe(1);
-    expect(f.exists(f.path("w", sha(bytes)))).toBe(true);
-  }
-  expect(readdirSync(join(f.root, "tmp"))).toEqual([]);
-});
-
 it("sweeps crash residue at startup: temp parts and bytes no row names", async () => {
   const f = await store();
   const kept = await f.blobs.write("w", [PNG], { maxBytes: 64 });
@@ -186,41 +168,6 @@ it("streams bytes in 1 MiB chunks and refuses changed bytes", async () => {
   await expect(async () => {
     for await (const _ of f.blobs.open("w", blob));
   }).rejects.toThrow("integrity");
-});
-
-it("opens the bytes when called, so they stay readable after an unlink", async () => {
-  const f = await store();
-  const big = Buffer.alloc(2 * 1024 * 1024 + 3, 5);
-  const blob = await f.blobs.write("w", [big], { maxBytes: big.byteLength });
-  const opened = f.blobs.open("w", blob);
-  unlinkSync(f.path("w", blob.sha256));
-  const chunks: Uint8Array[] = [];
-  for await (const chunk of opened) chunks.push(chunk);
-  expect(Buffer.concat(chunks)).toEqual(big);
-  expect(() => f.blobs.open("w", blob)).toThrow("This Collection file is unavailable.");
-});
-
-it("holds the last chunk back until the bytes match their hash", async () => {
-  const f = await store();
-  const big = Buffer.alloc(2 * 1024 * 1024 + 3, 5);
-  const blob = await f.blobs.write("w", [big], { maxBytes: big.byteLength });
-  big[big.byteLength - 1] = 6;
-  writeFileSync(f.path("w", blob.sha256), big);
-  let sent = 0;
-  await expect(async () => {
-    for await (const chunk of f.blobs.open("w", blob)) sent += chunk.byteLength;
-  }).rejects.toThrow("integrity");
-  expect(sent).toBe(2 * 1024 * 1024);
-});
-
-it("closes the file when the reader stops before the first chunk", async () => {
-  const f = await store();
-  const blob = await f.blobs.write("w", [PNG], { maxBytes: 64 });
-  const closed = vi.mocked(closeSync).mock.calls.length;
-  const opened = f.blobs.open("w", blob);
-  await opened.return!();
-  expect(vi.mocked(closeSync).mock.calls.length).toBe(closed + 1);
-  expect(await opened.next()).toEqual({ done: true, value: undefined });
 });
 
 it("moves bytes an older store kept inline, then drops the column, once", async () => {

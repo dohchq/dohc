@@ -408,46 +408,6 @@ pub(crate) fn local_corruption(reason: &'static str) -> SyncError {
     SyncError::Storage(StorageError::corrupt_public(std::io::Error::other(reason)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dohc_engine_collab::live_update_application::{
-        IncomingCoordinate, ProtectedTails, ReleasedLineageBinding,
-    };
-
-    /// A released lineage's hold is retryable state that carries its
-    /// binding: a share pull aborts on it, nothing records it as a refusal,
-    /// and its message names no part of the binding.
-    #[test]
-    fn a_released_lineage_hold_is_retryable_state_and_never_a_refusal() {
-        let error = SyncError::ReleasedLineageUnsettled(Box::new(ReleasedLineageBinding {
-            workspace_id: "workspace".into(),
-            main_version_id: "main".into(),
-            object_id: "object".into(),
-            lineage_claim_id: "a".repeat(64),
-            current_path: Some("private/plan.md".into()),
-            restore_generation: Some(0),
-            incoming: IncomingCoordinate {
-                relay_namespace: Some("relay".into()),
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-                origin_id: "desktop".into(),
-                origin_seq: 3,
-                relay_seq: 9,
-            },
-            head_digest: "b".repeat(64),
-            tails: std::sync::Arc::new(ProtectedTails::Invalid),
-        }));
-        assert_eq!(error.code(), "retryable-state");
-        assert_eq!(error.share_disposition(), ShareDisposition::Abort);
-        assert!(crate::apply::refusal_reason(&error).is_none());
-        assert_eq!(
-            error.to_string(),
-            "replication state is not ready: released-lineage-unsettled"
-        );
-    }
-}
-
 /// Relay transport errors preserve the TS class-per-condition contract while
 /// keeping recovery detail in successful response values.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

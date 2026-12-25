@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
 import { createDraftStore, draftPlace } from "../conversation/drafts";
@@ -8,6 +8,7 @@ import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import type { ReplyAlert } from "../../modules/alert-reply";
 import { ownerOf, recoverReply, replyOf, sendAlertReply } from "./alertReply";
+import { createTappedReplies } from "./tappedReplies";
 
 const DATA = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
 const REPLY = { id: "reply-1", text: "Tuesday", data: DATA };
@@ -72,7 +73,8 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
     }),
     isCurrent: () => !session.signal.aborted,
   } as SignIn;
-  const outbox = createOutbox({ store: disk.launch(), sleep: () => new Promise(() => {}) });
+  const store = disk.launch();
+  const outbox = createOutbox({ store, sleep: () => new Promise(() => {}) });
   const state: AccountState = { status: "signed-in", signIn };
   outbox.follow({ state: () => state, subscribe: () => () => undefined });
   await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
@@ -83,6 +85,9 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   return {
     server,
     disk,
+    signIn,
+    state,
+    store,
     outbox,
     alert,
     shown,
@@ -241,11 +246,14 @@ describe("a reply typed in a question's alert", () => {
     slow.server.on("POST", WRITE, "offline");
     await slow.send();
     expect(slow.alert.says).toBe(replyWaiting);
+    expect(slow.shown.at(-1)).toMatchObject({ kept: true, waiting: true });
 
     const refused = await phone();
     refused.server.on("POST", WRITE, { status: 400 });
     await refused.send();
     expect(refused.alert.says).toBe(replyNotSent);
+    // Opening dohc takes down only an alert that waits for it.
+    expect(refused.shown.at(-1)).not.toHaveProperty("waiting");
   });
 
   it("goes once when two replies to one question arrive together", async () => {
@@ -258,7 +266,7 @@ describe("a reply typed in a question's alert", () => {
   it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
     const f = await phone();
     const signIn = { origin: f.server.origin, userId: "u-1", isCurrent: () => true } as SignIn;
-    const drafts = createDraftStore({ store: f.disk.launch(), held: () => false });
+    const drafts = createDraftStore({ store: f.store, held: () => false });
     await drafts.load(signIn);
     const kept = () => f.disk.sql("SELECT workspace_id, chat_id, lane, text FROM message_drafts");
     const recover = (data: object, id = "reply-9") =>
@@ -279,7 +287,9 @@ describe("a reply typed in a question's alert", () => {
     // Beside what the person is typing there, and on disk by the time it's shown, so dohc can close.
     const place = draftPlace(signIn, "w1", "t1", "reply");
     drafts.edit({ place, epoch: drafts.epoch() }, "About lunch");
-    await expect(recover({ owner: ownerOf(signIn), generation: 3 })).resolves.toBe("Tuesday");
+    const recovered = await recover({ owner: ownerOf(signIn), generation: 3 });
+    expect(recovered?.text).toBe("Tuesday");
+    await expect(recovered?.save()).resolves.toBe(true);
     f.disk.crash();
     expect(kept()).toEqual([
       { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday\n\nAbout lunch" },
@@ -307,6 +317,130 @@ describe("a reply typed in a question's alert", () => {
     await f.send();
     expect(f.alert.says).toBe(replyNotSent);
     void left;
+  });
+
+  it("isn't taken for sent when a Sign out that then fails had emptied the outbox", async () => {
+    const f = await phone(serve(), keptDisk(), 3_500);
+    f.server.on("POST", WRITE, () => new Promise<Answer>(() => {}));
+    const sending = f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyWaiting));
+    f.disk.failCommits = { match: /DELETE/, lands: false };
+    await expect(f.outbox.signOut(async () => undefined)).rejects.toThrow();
+    f.disk.failCommits = null;
+    await sending;
+    expect(f.alert.says).toBe(replyWaiting);
+    expect(f.outbox.state().records).toHaveLength(1);
+  });
+
+  it.each<[string, (disk: KeptDisk) => void]>([
+    ["its delete failed but stood", (d) => (d.failCommits = { match: /DELETE/, lands: true })],
+    ["what it deleted couldn't be emptied from the disk", (d) => (d.failCheckpoints = 1)],
+  ])("gives its words back when a Sign out failed and %s", async (_, fail) => {
+    const f = await phone();
+    f.server.on("POST", WRITE, () => new Promise<Answer>(() => {}));
+    const sending = f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyWaiting));
+    fail(f.disk);
+    await expect(f.outbox.signOut(async () => undefined)).rejects.toThrow();
+    f.disk.failCommits = null;
+    await sending;
+    expect(f.outbox.state()).toMatchObject({ deletion: "failed", records: [] });
+    expect(f.alert.says).toBe(replyMaybeSent);
+    // An alert whose reply the outbox keeps doesn't hold the words.
+    expect(f.shown.at(-1)).not.toHaveProperty("kept");
+  });
+
+  // Whatever fails once, the words outlive dohc closing after the tap: sent, or in the outbox, or in the chat's draft.
+  const commits = (match: RegExp): [string, Partial<KeptDisk>][] => [
+    [`a commit of ${match.source} fails`, { failCommits: { match, lands: false } }],
+    [`a commit of ${match.source} fails but stands`, { failCommits: { match, lands: true } }],
+  ];
+  it.each<[string, Partial<KeptDisk>, "online" | "offline"]>([
+    ...[/RETURNING/, /ON CONFLICT/, /outbox/]
+      .flatMap(commits)
+      .map(([name, fault]) => [name, fault, "online"] as [string, Partial<KeptDisk>, "online"]),
+    ...commits(/message_drafts/).map(
+      ([name, fault]) => [name, fault, "offline"] as [string, Partial<KeptDisk>, "offline"],
+    ),
+    ["the drafts can't be read", { failReads: /message_drafts/ }, "offline"],
+  ])("keeps its words once when %s", async (_, fault, server) => {
+    const f = await phone();
+    if (server === "offline") f.server.on("POST", READ, "offline");
+    Object.assign(f.disk, fault);
+    await f.send();
+    const alert = f.shown.at(-1);
+    const { store } = f;
+    if (alert && !alert.kept && f.alert.says !== null) {
+      const drafts = createDraftStore({ store, held: () => false });
+      const tapped = createTappedReplies({
+        outbox: f.outbox,
+        drafts,
+        generation: async () => DATA.generation,
+      });
+      const stop = tapped.follow({ state: () => f.state, subscribe: () => () => undefined });
+      const data = { ...DATA, owner: alert.owner, reply: REPLY.text, replyId: REPLY.id };
+      tapped.hold({ content: { data }, trigger: null });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      // It can be retried, and says so, for as long as the fault lasts.
+      if (tapped.words(REPLY.id, f.signIn) === undefined)
+        expect(tapped.state().unsaved || tapped.state().unread.length).toBeTruthy();
+      f.disk.failCommits = f.disk.failReads = null;
+      tapped.retry([REPLY.id]);
+      await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
+      expect(tapped.state()).toEqual({ unread: [], unsaved: null });
+      stop();
+    }
+    f.disk.failCommits = f.disk.failReads = null;
+    f.disk.crash();
+    const kept = f.disk.sql("SELECT text FROM message_drafts").length;
+    const rows = f.disk.sql("SELECT record FROM outbox").length;
+    const sent = f.writes().length;
+    expect({ kept, rows, sent }).toEqual(
+      sent > 0 ? { kept: 0, rows: expect.any(Number), sent: 1 } : { kept: 1, rows: 0, sent: 0 },
+    );
+  });
+
+  /** The store of tapped replies over one run of the app, and a tap on this reply's alert. */
+  function tapOn(f: Awaited<ReturnType<typeof phone>>) {
+    const drafts = createDraftStore({ store: f.store, held: () => false });
+    const generation = async () => DATA.generation;
+    const tapped = createTappedReplies({ outbox: f.outbox, drafts, generation });
+    onTestFinished(tapped.follow({ state: () => f.state, subscribe: () => () => undefined }));
+    const data = { ...DATA, owner: ownerOf(f.signIn), reply: REPLY.text, replyId: REPLY.id };
+    tapped.hold({ content: { data }, trigger: null });
+    return tapped;
+  }
+
+  it("isn't drafted as well when its alert is tapped while the outbox is still keeping it", async () => {
+    const f = await phone();
+    f.server.on("POST", WRITE, "offline");
+    const release = f.disk.holdCommits();
+    void f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyMaybeSent));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const tapped = tapOn(f);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(tapped.words(REPLY.id, f.signIn)).toBeUndefined();
+    release();
+    await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBeNull());
+    expect(f.disk.sql("SELECT text FROM message_drafts")).toEqual([]);
+    expect(f.outbox.state().records).toHaveLength(1);
+  });
+
+  it("still goes when the person sends it from its chat as a tap moves it to the draft", async () => {
+    const f = await phone();
+    f.disk.failCommits = { match: /RETURNING/, lands: false };
+    await f.send();
+    f.disk.failCommits = null;
+    expect(f.outbox.state().records).toMatchObject([{ withheld: true }]);
+    const release = f.disk.holdCommits();
+    const tapped = tapOn(f);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sent = f.outbox.retryEnqueue(REPLY.id);
+    release();
+    await sent;
+    await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
+    await vi.waitFor(() => expect(f.writes()).toHaveLength(1));
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

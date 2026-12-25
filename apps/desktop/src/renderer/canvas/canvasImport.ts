@@ -1,5 +1,6 @@
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
 import { MAX_CANVAS_FILE_BYTES } from "../../workspaces/workspaceEngineCaptureLimits";
+import { isUnanswered } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { importSkipLines } from "../shell/importSkips";
 import { importStopSentence, namedPaths } from "../shell/importStop";
@@ -11,6 +12,7 @@ export async function importCanvasFiles(
   at?: Point,
 ): Promise<void> {
   if (files && files.length > DROP_IMPORT_LIMITS.items) {
+    ctx.refuseAdd();
     ctx.report(
       `You dropped ${files.length} items. Drop up to ${DROP_IMPORT_LIMITS.items} at a time.`,
     );
@@ -45,6 +47,7 @@ export async function importCanvasFiles(
         await bridge().writeWorkspaceAsset({ workspaceId: ctx.workspaceId, relativePath, bytes });
         saved.push(relativePath);
       } catch (cause) {
+        if (!isUnanswered(cause)) ctx.refuseAdd();
         ctx.report(`Couldn’t add ${image.name || "this image"} to ${ctx.title}.`, cause);
       }
     }
@@ -56,10 +59,14 @@ export async function importCanvasFiles(
       );
     }
     if (!droppedPaths.length) {
-      if (problems.length) ctx.report(problems.join(" "));
+      if (problems.length) {
+        ctx.refuseAdd();
+        ctx.report(problems.join(" "));
+      }
       return;
     }
   }
+  const unread = problems.length > 0;
   let result;
   try {
     result = await bridge().importWorkspaceFiles({
@@ -70,6 +77,7 @@ export async function importCanvasFiles(
     });
   } catch (cause) {
     ctx.refresh();
+    if (unread || !isUnanswered(cause)) ctx.refuseAdd();
     ctx.report(
       [
         `Could not confirm the import to ${ctx.title}. Check Files before trying again.`,
@@ -99,6 +107,10 @@ export async function importCanvasFiles(
     : folders?.length
       ? `Created ${namedPaths(folders)}.`
       : "";
-  if (problems.length) ctx.report([copied, ...problems].filter(Boolean).join(" "));
-  else if (!imported.length && copied) ctx.notice(copied);
+  if (problems.length) {
+    // A large file the person chose to leave out was not refused.
+    const declined = skippedSources?.filter(({ reason }) => reason === "large-declined").length;
+    if (unread || stop || interrupted || skipped !== declined) ctx.refuseAdd();
+    ctx.report([copied, ...problems].filter(Boolean).join(" "));
+  } else if (!imported.length && copied) ctx.notice(copied);
 }

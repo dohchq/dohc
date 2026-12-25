@@ -20,7 +20,6 @@ type Invocation = { capabilityId: (typeof USAGE_ACTION_IDS)[number]; door: "rend
 // return normally without completing their requested change.
 export const RENDERER_USAGE_ACTIONS = {
   version: {
-    createWorkspaceVersion: workspaceVersionOperations.createWorkspaceVersion.capabilityId,
     resolveWorkspaceVersionConflict:
       workspaceVersionOperations.resolveWorkspaceVersionConflict.capabilityId,
     saveKeptCopy: workspaceVersionOperations.saveKeptCopy.capabilityId,
@@ -54,7 +53,6 @@ export function createRendererUsage<Event>(recordSuccess: (input: Invocation) =>
     recordSuccess({ capabilityId: id, door: "renderer" });
   }
   const version: OperationCompletions<typeof workspaceVersionOperations, Event> = {
-    createWorkspaceVersion: () => count(RENDERER_USAGE_ACTIONS.version.createWorkspaceVersion),
     resolveWorkspaceVersionConflict: () =>
       count(RENDERER_USAGE_ACTIONS.version.resolveWorkspaceVersionConflict),
     saveKeptCopy: (_input, result) => {

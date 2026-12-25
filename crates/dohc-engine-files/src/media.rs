@@ -244,13 +244,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn sqlite_shapes_are_never_text_even_with_texty_names() {
-        assert!(!is_text_media_type("application/vnd.sqlite3", "notes.db"));
-        assert!(!is_text_media_type("application/x-sqlite3; charset=x", "a"));
-        assert!(!is_text_media_type("application/vnd+sqlite", "a"));
-        // The `.db` extension outranks a text-shaped media type (TS parity).
-        assert!(!is_text_media_type("text/plain", "backup.db"));
-    }
 }

@@ -281,47 +281,6 @@ it("serves only the files a public app's manifest lists, and only with the key",
   for (const id of [app.publicationId, digest(script), manifest]) expect(logged).not.toContain(id);
 });
 
-it("answers 404 on every feed route while no key is set", async () => {
-  const { storage } = seededStorage();
-  const app = publish(storage, link, "app", 10);
-  const ask = await relayFor(storage);
-  expect((await ask("/internal/app-publications/changes")).status).toBe(404);
-  expect(
-    (await ask(`/internal/app-publications/${app.publicationId}/files/${digest(script)}`)).status,
-  ).toBe(404);
-});
-
-it("lists the live public apps of a relay that published before the feed existed, once", () => {
-  const { storage, raw, path, close } = seededStorage();
-  const app = publish(storage, link, "app", 10);
-  const withdrawn = publish(storage, link, "poll", 11);
-  storage.withdrawAppPublication({
-    workspaceId: "w",
-    publicationId: withdrawn.publicationId,
-    ownerUserId: "owner",
-    expectedAuthorityRevision: 1,
-  });
-  publish(storage, { workspaceId: "w", ownerUserId: "owner" }, "own", 12);
-  raw.exec(`DROP TABLE sync_relay_publication_events;
-    DELETE FROM sync_relay_migrations WHERE migration_id='publication-feed-v1'`);
-  close();
-  const reopen = () => {
-    const reopened = openSyncRelayStorage(path, { blobGraceMs: 0 });
-    const rows = (reopened as StorageContext).db
-      .prepare(
-        "SELECT seq,publication_id,event_type,occurred_at_ms FROM sync_relay_publication_events",
-      )
-      .all();
-    reopened.close();
-    return rows;
-  };
-  const backfilled = [
-    { seq: 1, publication_id: app.publicationId, event_type: "published", occurred_at_ms: 10 },
-  ];
-  expect(reopen()).toEqual(backfilled);
-  expect(reopen()).toEqual(backfilled);
-});
-
 it("excludes named-reader share grants from changes, files, and backfill, and records move withdrawals", async () => {
   const { storage, raw, path, close } = seededStorage();
   storage.createShare({

@@ -85,6 +85,10 @@ export function captureFeedback(
   const home =
     list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
   if (event.kind !== "refused") {
+    const waits =
+      event.kind === "queued" && event.forPhotos
+        ? workspaceWords.capturePhotoWaiting
+        : workspaceWords.captureQueuedBody;
     // For a home chosen in the form, which isn't the open one.
     if (!here) {
       if (!home) return {};
@@ -97,7 +101,7 @@ export function captureFeedback(
             ? { title: event.title, titleLines: 2, body: workspaceWords.captureSavedIn(name) }
             : {
                 title: workspaceWords.captureQueuedIn(name),
-                body: workspaceWords.captureQueuedBody,
+                body: waits,
               }),
         },
       };
@@ -117,7 +121,7 @@ export function captureFeedback(
                 ? { action: { label: workspaceWords.captureOpen, onPress: () => open(event) } }
                 : {}),
             }
-          : { title: workspaceWords.captureQueued, body: workspaceWords.captureQueuedBody }),
+          : { title: workspaceWords.captureQueued, body: waits }),
       },
     };
   }

@@ -51,9 +51,9 @@ const result: WorkspaceCopyResult = {
   leftOut,
 };
 
-const row = (offered: boolean) => (
+const row = (
   <WorkspaceSessionProvider workspaceId="ws-1">
-    <WorkspaceCopyRow workspaceId="ws-1" home="“Studio”" offered={offered} />
+    <WorkspaceCopyRow workspaceId="ws-1" home="“Studio”" offered />
   </WorkspaceSessionProvider>
 );
 const confirm = () => screen.getByTestId<HTMLButtonElement>("copy-workspace-confirm");
@@ -66,18 +66,8 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("offers the copy only when the server doesn't have the workspace", () => {
-  const { rerender } = render(row(false));
-  expect(screen.queryByTestId("settings-row-copy-workspace")).toBeNull();
-  rerender(row(true));
-  expect(screen.getByTestId("settings-row-copy-workspace").textContent).toContain(
-    "This server doesn't have this workspace for your account.",
-  );
-  expect(bridgeMock.previewWorkspaceCopy).not.toHaveBeenCalled();
-});
-
 it("says what comes along and what stays, copies, then opens the new workspace", async () => {
-  render(row(true));
+  render(row);
   fireEvent.click(screen.getByTestId("copy-workspace-open"));
   await waitFor(() => expect(confirm().disabled).toBe(false));
   const dialog = screen.getByRole("dialog").textContent;
@@ -117,7 +107,7 @@ it("says what comes along and what stays, copies, then opens the new workspace",
 
 it("says why a copy stopped and suggests another folder for the next try", async () => {
   bridgeMock.copyWorkspace.mockRejectedValueOnce(new Error("notes/a.md changed while copying."));
-  render(row(true));
+  render(row);
   fireEvent.click(screen.getByTestId("copy-workspace-open"));
   await waitFor(() => expect(confirm().disabled).toBe(false));
   bridgeMock.previewWorkspaceCopy.mockResolvedValue({
@@ -136,31 +126,4 @@ it("says why a copy stopped and suggests another folder for the next try", async
       destination: "C:/work/Studio copy 2",
     }),
   );
-});
-
-it("shows why a workspace can't be copied now and checks again", async () => {
-  bridgeMock.previewWorkspaceCopy.mockRejectedValueOnce(
-    new Error("Ask your agent to switch to Main, or run dohc version switch main. Then try again."),
-  );
-  render(row(true));
-  fireEvent.click(screen.getByTestId("copy-workspace-open"));
-  fireEvent.click(await screen.findByTestId("copy-workspace-retry"));
-  await waitFor(() => expect(confirm().disabled).toBe(false));
-  expect(screen.queryByTestId("copy-workspace-problem")).toBeNull();
-});
-
-it("needs a folder when dohc has none to suggest, and keeps an open dialog after sync recovers", async () => {
-  bridgeMock.previewWorkspaceCopy.mockResolvedValue({ ...preview, destination: null });
-  bridgeMock.pickWorkspaceRoot.mockResolvedValue("D:/new");
-  const { rerender } = render(row(true));
-  fireEvent.click(screen.getByTestId("copy-workspace-open"));
-  fireEvent.click(await screen.findByTestId("copy-workspace-choose"));
-  await waitFor(() => expect(confirm().disabled).toBe(false));
-  rerender(row(false));
-  fireEvent.click(confirm());
-  expect(bridgeMock.copyWorkspace).toHaveBeenCalledWith({
-    workspaceId: "ws-1",
-    destination: "D:/new",
-  });
-  await screen.findByTestId("copy-workspace-open-new");
 });

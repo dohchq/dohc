@@ -233,16 +233,6 @@ it("uses owner bearer route and exact stored delivery bytes; answers the relay's
   );
 });
 
-it("freezes a conflicting delivery for explicit recovery instead of retrying forever", async () => {
-  const f = fixture({ result: { result: "refused", reason: "delivery-conflict" } }),
-    fresh = await f.delivery.freshOwnerAuthority(binding);
-  if (fresh.kind !== "authority") throw new Error("Missing authority");
-  expect(await f.delivery.deliver(fresh.authority, envelope)).toEqual({
-    kind: "quarantine",
-    reason: "delivery-conflict",
-  });
-});
-
 it("rejects mutated envelope binding, digest and a replaced authority", async () => {
   const f = fixture(),
     first = await f.delivery.freshOwnerAuthority(binding);

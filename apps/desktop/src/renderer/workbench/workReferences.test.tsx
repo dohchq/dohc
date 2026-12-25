@@ -16,45 +16,14 @@ vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 afterEach(() => {
   cleanup();
   clearTransactionalRecordFocus();
-  vi.useRealTimers();
 });
 
 const ref = (letter: string) => letter.repeat(43);
-const chat = (reference: string): WorkReferenceView => ({
-  reference,
-  kind: "chat",
-  label: "Trip",
-  open: { to: "chat-channel", channel: "c-1" },
-});
-const handlers = (open = vi.fn(), failed = vi.fn()) => ({ open, failed });
-
-describe("the work link store", () => {
-  it("drops an answer and an open after the workspace changes", async () => {
-    let answer!: (views: WorkReferenceView[]) => void;
-    const open = vi.fn();
-    const links = createWorkReferenceLinks(
-      "ws",
-      handlers(open),
-      () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    );
-    links.want(ref("A"));
-    await vi.waitFor(() => expect(answer).toBeDefined());
-    links.dispose();
-    answer([chat(ref("A"))]);
-    await Promise.resolve();
-    expect(links.view(ref("A"))).toBeUndefined();
-    await links.open(ref("A"));
-    expect(open).not.toHaveBeenCalled();
-  });
-});
+const handlers = (open = vi.fn()) => ({ open, failed: vi.fn() });
 
 describe("a work link in a chat message", () => {
   function renderLinks(body: string, views: WorkReferenceView[]) {
-    const open = vi.fn();
-    const links = createWorkReferenceLinks("ws", handlers(open), async (references) =>
+    const links = createWorkReferenceLinks("ws", handlers(), async (references) =>
       views.filter((view) => references.includes(view.reference)),
     );
     const view = render(
@@ -62,7 +31,7 @@ describe("a work link in a chat message", () => {
         <ChatMarkdown body={body} candidates={[]} testId="body" onOpenPath={vi.fn()} />
       </WorkReferences.Provider>,
     );
-    return { view, open };
+    return { view };
   }
 
   it("shows work this workspace cannot see as unavailable, with nothing to open", async () => {

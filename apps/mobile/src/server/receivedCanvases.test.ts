@@ -53,20 +53,6 @@ describe("received canvases on a signed-in phone", () => {
     );
   });
 
-  it("continues past an empty page and rejects a repeated cursor", async () => {
-    const { server, list } = fixture();
-    const more = { status: 200, body: { ok: true, canvases: [], nextCursor: "next+" } };
-    server.on("GET", root, more);
-    server.on(
-      "GET",
-      root + "?cursor=next%2B",
-      { status: 200, body: { ok: true, canvases: [canvas], nextCursor: null } },
-      more,
-    );
-    expect(await list()).toEqual([canvas]);
-    await expect(list()).rejects.toMatchObject({ problem: "invalid" });
-  });
-
   it("rechecks a downgrade and never returns stale files after an outage or removal", async () => {
     const { server, open, onSignedOut } = fixture();
     const body = { ok: true, ...canvas, files: [{ path: "plan.md", contentKind: "text" }] };

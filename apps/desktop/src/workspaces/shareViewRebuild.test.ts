@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
-import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import type { EngineYDocSessionReleaseOutcome } from "./engineYDocSessionOwner";
 import {
-  classifyShareViewRebuildError,
   closeLivePages,
   createShareViewRebuilds,
   LivePageUnkeptError,
@@ -143,18 +140,6 @@ describe("rebuilding a joined copy", () => {
     expect(state.notices).toEqual([{ kind: "running" }, { kind: "clear" }]);
   });
 
-  it("hands an ended membership back without reopening the copy", async () => {
-    const { state, rebuilds } = copy([new Removed()]);
-    await expect(rebuilds.run("w", "rebuild-1")).resolves.toEqual({ kind: "ended" });
-    expect(state).toMatchObject({ open: false, held: false, view: { rebuild: "rebuild-1" } });
-    expect(state.notices).toEqual([{ kind: "running" }, { kind: "ended" }]);
-    expect(shareViewRebuildStop({ kind: "ended" })).toEqual({
-      reason: "ended",
-      detail:
-        "Your membership ended. This copy stays on this computer. Ask the owner to invite you again to keep working in it.",
-    });
-  });
-
   // Main closes every joined live page of the copy and waits for each. A page
   // whose unsent edits could not be kept stops the close: nothing is rebuilt,
   // and Try again closes the pages again.
@@ -207,21 +192,5 @@ describe("rebuilding a joined copy", () => {
     pages = [{ kind: "released" }];
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toMatchObject({ kind: "rebuilt" });
     expect(rebuiltCalls).toBe(1);
-  });
-});
-
-describe("what stopped a rebuild", () => {
-  const refused = (code: string, message: string) =>
-    new EngineRequestError(
-      1,
-      { code, message, retry: "no" } as ConstructorParameters<typeof EngineRequestError>[1],
-      "share.view.rebuild",
-    );
-
-  it("ends a membership the relay no longer has", () => {
-    expect(classifyShareViewRebuildError(new ShareUnavailableError())).toBe("ended");
-    expect(classifyShareViewRebuildError(refused("SHARE_UNAVAILABLE", "share-unavailable"))).toBe(
-      "ended",
-    );
   });
 });

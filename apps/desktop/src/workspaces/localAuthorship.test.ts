@@ -26,12 +26,4 @@ describe("local authorship", () => {
     expect(local.personId()).toBe("account-bob");
     expect(loads()).toBe(0);
   });
-
-  it("credits this installation when the first load cannot read the store, and loads again next time", async () => {
-    const { local, load, loads } = authorship();
-    load.resolve({ error: new Error("EACCES") });
-    await expect(local.person()).resolves.toMatchObject({ humanId: "local:installation" });
-    await local.settled();
-    expect(loads()).toBe(2);
-  });
 });

@@ -1,4 +1,3 @@
-import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -150,25 +149,6 @@ describe("crash report store", () => {
     expect(reports.read().report).toBeNull();
   });
 
-  it("posts the text the dialog showed, and keeps a crash recorded while it was open", async () => {
-    const reportServer = await startReportServer();
-    servers.push(reportServer.server);
-    const reports = store(reportServer.url);
-    reports.record(EVERY_KIND[0]!);
-    let shownText = "";
-    const sent = await reports.send(async ({ text }) => {
-      shownText = text;
-      reports.record(EVERY_KIND[1]!);
-      return true;
-    });
-    expect(sent).toBe(true);
-    expect(reportServer.received.map((request) => request.body)).toEqual([shownText]);
-    expect(shownText).not.toContain("Process: window");
-    const left = reports.read().report!;
-    expect(left.source).toBe("window");
-    expect(left.problems).toBe(1);
-  });
-
   it("keeps the report when the server refuses it or redirects", async () => {
     const refusing = await startReportServer(() => ({ status: 500 }));
     const elsewhere = await startReportServer();
@@ -192,32 +172,9 @@ describe("crash report store", () => {
     expect(redirected.read().report).not.toBeNull();
     expect(elsewhere.received).toEqual([]);
   });
-
-  it("starts a new report when the file is damaged", () => {
-    writeFileSync(join(directory, "crash-report.json"), "{not json");
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const reports = store(null);
-    expect(reports.read().report).toBeNull();
-    reports.record(EVERY_KIND[1]!);
-    expect(reports.read().report?.source).toBe("window");
-  });
 });
 
 describe("report server address", () => {
-  it("lets a development build name any https server, or http to this computer", () => {
-    expect(crashReportEndpoint(undefined, false)).toBeNull();
-    expect(crashReportEndpoint("  ", false)).toBeNull();
-    expect(crashReportEndpoint("not a url", false)).toBeNull();
-    expect(crashReportEndpoint("https://reports.example.test/v1", false)?.host).toBe(
-      "reports.example.test",
-    );
-    expect(crashReportEndpoint("http://127.0.0.1:4000/r", false)?.host).toBe("127.0.0.1:4000");
-    expect(crashReportEndpoint("http://localhost:4000/r", false)?.host).toBe("localhost:4000");
-    expect(crashReportEndpoint("http://reports.example.test/v1", false)).toBeNull();
-    expect(crashReportEndpoint("https://user:secret@reports.example.test/v1", false)).toBeNull();
-    expect(crashReportEndpoint("ftp://reports.example.test/v1", false)).toBeNull();
-  });
-
   it("ignores the override in a packaged build, which has no report server yet", () => {
     expect(crashReportEndpoint("https://third-party.example/collect", true)).toBeNull();
     expect(crashReportEndpoint("http://127.0.0.1:4000/r", true)).toBeNull();

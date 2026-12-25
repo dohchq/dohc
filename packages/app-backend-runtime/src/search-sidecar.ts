@@ -257,8 +257,9 @@ export function createSearchSidecar(input: {
       closeSync(openSync(path, "wx", 0o600));
       index = new DatabaseSync(sqliteFilePath(path), { allowExtension: false });
       const pageSize = Number(index.prepare("PRAGMA page_size").get()!.page_size);
+      // Synchronous goes off first, or the change to WAL waits for the disk.
       index.exec(
-        `PRAGMA trusted_schema=OFF; PRAGMA journal_mode=WAL; PRAGMA synchronous=OFF; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor((2 * input.databaseBytes) / pageSize)};`,
+        `PRAGMA trusted_schema=OFF; PRAGMA synchronous=OFF; PRAGMA journal_mode=WAL; PRAGMA temp_store=MEMORY; PRAGMA max_page_count=${Math.floor((2 * input.databaseBytes) / pageSize)};`,
       );
     }
     const { columns } = input.spec[table]!;

@@ -1619,6 +1619,10 @@ export function reactivateAppPublication(
         "UPDATE sync_relay_app_publications SET active=1,authority_revision=authority_revision+1,moved_to_root=NULL,successor_publication_id=NULL,created_at_ms=? WHERE publication_id=?",
       )
       .run(createdAtMs, input.publicationId);
+    // Its Collection approval is from before. The next one decides what it may use now.
+    storage.db
+      .prepare("UPDATE sync_relay_app_collection_approvals SET active=0 WHERE publication_id=?")
+      .run(input.publicationId);
     recordPublicationEvent(storage, input.publicationId, "reactivated", integer(input.nowMs));
     linkMovedPredecessors(storage, current.owner, candidate.appRoot, input.publicationId);
     if (!candidate.capabilities.length) activateSharedPublication(storage, input.publicationId);

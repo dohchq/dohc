@@ -1,8 +1,5 @@
-import type { WorkLink } from "@dohc/workspace-contracts/work-links";
 import { describe, expect, it, vi } from "vitest";
-import type { WorkLinkPlace } from "../ipc/bridgeContract";
-import { deferred } from "../testing/deferred";
-import { createWorkLinkActivations, createWorkLinks } from "./workLinks";
+import { createWorkLinks } from "./workLinks";
 
 const reference = "aB_9-".repeat(8) + "aB_";
 
@@ -12,24 +9,18 @@ interface Entry {
   remote?: { serverUrl: string };
 }
 
-// The engine leaves a file's conversation without a chat; a Group's or DM's
-// thread carries its channel.
-function found(
-  messageId: string,
-  state: "live" | "deleted" | "unchecked" = "live",
-  channelId?: string | null,
-) {
+// The engine leaves a file's conversation without a chat.
+function found(messageId: string) {
   return {
     status: "found" as const,
     reference,
-    state,
+    state: "live" as const,
     createdAtMs: 1,
     registration: "registered" as const,
     target: {
       kind: "message" as const,
       messageId,
       threadId: `thread-${messageId}`,
-      ...(channelId === undefined ? {} : { channelId }),
     },
   };
 }
@@ -75,23 +66,6 @@ describe("opening a work link", () => {
   };
   const local: Entry = { workspaceId: "local" };
 
-  it("asks the window's own workspace first and stops at the first that holds the message", async () => {
-    const asked: string[] = [];
-    const resolve = vi.fn(async (entry: Entry) => {
-      asked.push(entry.workspaceId);
-      return entry.workspaceId === "b"
-        ? found("m1", "live", "group-1")
-        : { status: "unknown" as const };
-    });
-    await expect(links([a, b, elsewhere, local], resolve).resolve(link, "b")).resolves.toEqual({
-      workspaceId: "b",
-      channelId: "group-1",
-      threadId: "thread-m1",
-      messageId: "m1",
-    });
-    expect(asked).toEqual(["b"]);
-  });
-
   it("asks only workspaces that sync with the link's server", async () => {
     const asked: string[] = [];
     const resolve = vi.fn(async (entry: Entry) => {
@@ -105,49 +79,5 @@ describe("opening a work link", () => {
       messageId: "m2",
     });
     expect(asked).toEqual(["a", "b"]);
-  });
-});
-
-describe("links the OS hands dohc", () => {
-  const handed = (name: string): WorkLink => ({ server: "https://dohc.example", reference: name });
-  const placeIn = (workspaceId: string): WorkLinkPlace => ({
-    workspaceId,
-    channelId: "group-1",
-    threadId: "thread-1",
-    messageId: `message-${workspaceId}`,
-  });
-
-  function activations(deps: {
-    resolve: (link: WorkLink) => Promise<WorkLinkPlace | null>;
-    activate?: (place: WorkLinkPlace) => Promise<string | null>;
-  }) {
-    const activate = vi.fn<(place: WorkLinkPlace) => Promise<string | null>>(
-      deps.activate ?? (async (place) => place.workspaceId),
-    );
-    const deliver = vi.fn((_shown: string, _place: WorkLinkPlace) => {});
-    const showDohc = vi.fn(async () => {});
-    const { open } = createWorkLinkActivations<string>({
-      resolve: deps.resolve,
-      activate,
-      deliver,
-      showDohc,
-    });
-    return { open, activate, deliver, showDohc };
-  }
-
-  it("opens the newer link when an older link's lookup finishes after it", async () => {
-    const slow = deferred<WorkLinkPlace | null>();
-    const { open, activate, deliver, showDohc } = activations({
-      resolve: async (link) => (link.reference === "older" ? await slow.promise : placeIn("b")),
-    });
-    const older = open(handed("older"));
-    await open(handed("newer"));
-    expect(deliver).toHaveBeenCalledExactlyOnceWith("b", placeIn("b"));
-
-    slow.resolve(placeIn("a"));
-    await older;
-    expect(activate).toHaveBeenCalledExactlyOnceWith(placeIn("b"));
-    expect(deliver).toHaveBeenCalledOnce();
-    expect(showDohc).not.toHaveBeenCalled();
   });
 });

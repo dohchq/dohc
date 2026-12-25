@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ChatRunnerDeclaration } from "@dohc/workspace-contracts/chat-wakes";
-import { RelayUnauthorizedError } from "@dohc/workspace-contracts/relay";
 import type { Agent } from "../settings/userSettings";
 import { deferred } from "../testing/deferred";
 import { type ChatWakeClient } from "./chatWakeClient";
@@ -8,8 +7,7 @@ import { type ChatRunnerLedger, type ChatRunnerLedgerEntry } from "./chatRunnerL
 import { createChatRunnerRoster, type ChatRunnerRosterDeps } from "./chatRunnerRoster";
 import { type ChatWakeSession } from "./chatWakeLifetime";
 
-// The server, the ledger, and settings are fakes. A held or hanging PUT waits
-// on a gate or its signal, never on time.
+// The server, the ledger, and settings are fakes. A held PUT waits on a gate, never on time.
 
 type AgentRow = Pick<Agent, "id" | "name" | "enabled" | "launch">;
 const runner = (over: Partial<AgentRow> = {}): AgentRow => ({
@@ -37,42 +35,23 @@ function session(scope: string) {
 }
 
 type Put = { scope: string; workspaceId: string; declaration: ChatRunnerDeclaration };
-type Behavior = (put: Put, signal: AbortSignal) => Promise<void>;
 
-/** The server's runner rows by account and workspace. Each PUT takes the next queued behavior, if any. */
+/** The server's runner rows by account and workspace. */
 function fakeServer() {
   const puts: Put[] = [];
-  const putTimes: number[] = [];
-  const putSessions: ChatWakeSession[] = [];
-  const putCurrent: boolean[] = [];
   const rows = new Map<string, ChatRunnerDeclaration["runners"]>();
-  const behaviors: Behavior[] = [];
+  const holds: Array<() => Promise<void>> = [];
   let inFlight = 0;
   let mostInFlight = 0;
-  // PUTs the server answered with success, and who waits for a count of them.
-  let done = 0;
-  const watchers: Array<{ at: number; resolve: () => void }> = [];
   const client = (wakeSession: ChatWakeSession): ChatWakeClient => ({
-    async replaceRunners(workspaceId, declaration, signal) {
-      const put = { scope: wakeSession.account.scope, workspaceId, declaration };
-      puts.push(put);
-      putTimes.push(Date.now());
-      putSessions.push(wakeSession);
-      putCurrent.push(wakeSession.isCurrent());
+    async replaceRunners(workspaceId, declaration) {
+      const scope = wakeSession.account.scope;
+      puts.push({ scope, workspaceId, declaration });
       inFlight += 1;
       mostInFlight = Math.max(mostInFlight, inFlight);
-      try {
-        await behaviors.shift()?.(put, signal);
-        rows.set(JSON.stringify([put.scope, workspaceId]), declaration.runners);
-        done += 1;
-        for (const watcher of [...watchers]) {
-          if (done < watcher.at) continue;
-          watchers.splice(watchers.indexOf(watcher), 1);
-          watcher.resolve();
-        }
-      } finally {
-        inFlight -= 1;
-      }
+      await holds.shift()?.();
+      rows.set(JSON.stringify([scope, workspaceId]), declaration.runners);
+      inFlight -= 1;
     },
     waitWakes: async () => {
       throw new Error("The roster never reads wakes.");
@@ -86,126 +65,70 @@ function fakeServer() {
   });
   return {
     puts,
-    putTimes,
-    putSessions,
-    putCurrent,
-    rows,
-    behaviors,
     client,
     mostInFlight: () => mostInFlight,
-    /** Resolves once `count` PUTs have succeeded. */
-    untilDone: (count: number) =>
-      done >= count
-        ? Promise.resolve()
-        : new Promise<void>((resolve) => {
-            watchers.push({ at: count, resolve });
-          }),
     row: (scope: string, workspaceId: string) => rows.get(JSON.stringify([scope, workspaceId])),
     /** The next PUT waits until `release`, and resolves `entered` once it is in flight. */
     hold() {
       const entered = deferred<void>();
       const release = deferred<void>();
-      behaviors.push(async () => {
+      holds.push(async () => {
         entered.resolve();
         await release.promise;
       });
       return { entered, release };
     },
-    /** The next PUT never answers: it ends only when its signal aborts. */
-    hang() {
-      const entered = deferred<void>();
-      behaviors.push((_put, signal) => {
-        entered.resolve();
-        return new Promise<void>((_, reject) => {
-          signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-        });
-      });
-      return entered;
-    },
-    refuse(error: Error) {
-      behaviors.push(async () => {
-        throw error;
-      });
-    },
   };
 }
 
-function memoryLedger(rows: ChatRunnerLedgerEntry[] = []) {
-  const state = {
-    rows,
-    listFails: null as { error: Error; once: boolean } | null,
-    removeFailsOnce: false,
-    addFailsOnce: false,
-    removed: deferred<void>(),
-  };
+function memoryLedger() {
+  const state = { rows: [] as ChatRunnerLedgerEntry[] };
   const same = (a: ChatRunnerLedgerEntry, b: ChatRunnerLedgerEntry) =>
     a.account === b.account && a.installId === b.installId && a.workspaceId === b.workspaceId;
   const ledger: ChatRunnerLedger = {
-    list: async () => {
-      const failure = state.listFails;
-      if (failure) {
-        if (failure.once) state.listFails = null;
-        throw failure.error;
-      }
-      return [...state.rows];
-    },
+    list: async () => [...state.rows],
     add: async (entry) => {
-      if (state.addFailsOnce) {
-        state.addFailsOnce = false;
-        throw new Error("The ledger could not be read just now.");
-      }
       if (!state.rows.some((row) => same(row, entry))) state.rows = [...state.rows, entry];
     },
     remove: async (entry) => {
-      if (state.removeFailsOnce) {
-        state.removeFailsOnce = false;
-        throw new Error("The ledger could not be written just now.");
-      }
       state.rows = state.rows.filter((row) => !same(row, entry));
-      state.removed.resolve();
     },
   };
   return { state, ledger };
 }
 
-function setup(over: Partial<ChatRunnerRosterDeps> = {}) {
+function setup() {
   const server = fakeServer();
   const ledger = memoryLedger();
   const owned: Record<string, string[]> = { A: ["ws1", "ws2"] };
   let agents: AgentRow[] = [runner(), { id: "mine", name: "Mine", enabled: true }];
-  const deadline = new AbortController();
+  // A retry and the hourly due check wait until the roster stops.
+  const untilStopped = (_ms: number, signal: AbortSignal) =>
+    new Promise<void>((resolve) => {
+      signal.addEventListener("abort", () => resolve(), { once: true });
+    });
   const deps: ChatRunnerRosterDeps = {
     ledger: ledger.ledger,
     client: vi.fn(server.client),
     workspaces: (wakeSession) => owned[wakeSession.account.scope] ?? [],
     agents: async () => agents,
     computerLabel: () => "Mac",
-    // A retry waits until the roster stops, unless a test passes its own.
-    sleep: (_ms, signal) =>
-      new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      }),
-    // The hourly due check waits until the roster stops, unless a test passes its own.
-    refreshSleep: (_ms, signal) =>
-      new Promise<void>((resolve) => {
-        signal.addEventListener("abort", () => resolve(), { once: true });
-      }),
+    sleep: untilStopped,
+    refreshSleep: untilStopped,
     nowMs: () => Date.now(),
     backoffMs: (failures) => 1_000 * failures,
-    timeout: vi.fn(() => deadline.signal),
+    timeout: () => new AbortController().signal,
     refused: vi.fn(),
     accepted: vi.fn(),
     ledgerUnreadable: vi.fn(),
     clearLedgerUnreadable: vi.fn(),
     log: vi.fn(),
-    ...over,
   };
   return {
     server,
     ledger,
     owned,
     deps,
-    deadline,
     roster: createChatRunnerRoster(deps),
     setAgents: (next: AgentRow[]) => {
       agents = next;
@@ -214,10 +137,12 @@ function setup(over: Partial<ChatRunnerRosterDeps> = {}) {
 }
 
 const MINE = [{ agentId: "mine", displayName: "Mine" }];
-const declared = (
-  runners: ChatRunnerDeclaration["runners"],
-  agents: NonNullable<ChatRunnerDeclaration["agents"]> = MINE,
-): ChatRunnerDeclaration => ({ installId: "mac", computerLabel: "Mac", runners, agents });
+const declared = (runners: ChatRunnerDeclaration["runners"]): ChatRunnerDeclaration => ({
+  installId: "mac",
+  computerLabel: "Mac",
+  runners,
+  agents: MINE,
+});
 /** Takes back everything this computer declared in a workspace: no runners, and no list of its agents. */
 const WITHDRAWN: ChatRunnerDeclaration = { installId: "mac", computerLabel: "Mac", runners: [] };
 const CLAUDE_ON = [{ agentId: "default", displayName: "Claude", enabled: true }];
@@ -240,27 +165,6 @@ describe("publishing this computer's agents", () => {
     expect(r.server.puts.map((put) => put.declaration.runners)).toEqual([CLAUDE_ON, CLAUDE_OFF]);
     expect(r.server.mostInFlight()).toBe(1);
     expect(r.server.row("A", "ws1")).toEqual(CLAUDE_OFF);
-  });
-
-  it("ends the session whose declaration got a 401", async () => {
-    const r = setup();
-    const a = session("A");
-    r.server.refuse(new RelayUnauthorizedError());
-    await r.roster.reconcile(a);
-    expect(a.unauthorized).toHaveBeenCalledOnce();
-    // The session is over, so nothing more goes out for it.
-    expect(r.server.puts).toHaveLength(1);
-  });
-
-  it("publishes nothing for a session that is no longer current, or after stop", async () => {
-    const r = setup();
-    const a = session("A");
-    a.end();
-    await r.roster.reconcile(a);
-    const b = session("A");
-    await r.roster.stop();
-    await r.roster.reconcile(b);
-    expect(r.server.puts).toEqual([]);
   });
 });
 

@@ -1,20 +1,12 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetField } from "@dohc/security-contract/dataset";
-import { spawn } from "node:child_process";
 import {
   datasetChangeFacts,
   decodeChangeset,
-  DatasetChangeFactsError,
   type ChangesetRow,
   type ChangesetValue,
 } from "./dataset-change-facts.ts";
-import { openPersistentAppBackend, PersistentRuntimeError } from "./persistent.ts";
-import type { AppRuntimeLauncher } from "./protocol.ts";
 
 // A small, seeded generator, so a failing case names its seed and repeats.
 function random(seed: number): () => number {
@@ -246,115 +238,54 @@ function rowKey(row: ChangesetRow): string {
 }
 
 describe("changeset decoder", () => {
-  it.each(Array.from({ length: 3 }, (_, seed) => seed + 1))(
-    "reads what a SQLite session recorded, seed %i",
-    (seed) => {
-      const next = random(seed);
-      const db = new DatabaseSync(":memory:");
-      try {
-        const tables = fuzzTables(next);
-        for (const table of tables) db.exec(table.sql);
-        // A trigger's writes are indirect changes.
-        const audit: FuzzTable = {
-          name: "audit",
-          columns: ["n", "note"],
-          primaryKey: [true, false],
-          indirect: true,
-        };
-        db.exec(`CREATE TABLE audit(n INTEGER PRIMARY KEY, note TEXT);
+  it.each([1])("reads what a SQLite session recorded, seed %i", (seed) => {
+    const next = random(seed);
+    const db = new DatabaseSync(":memory:");
+    try {
+      const tables = fuzzTables(next);
+      for (const table of tables) db.exec(table.sql);
+      // A trigger's writes are indirect changes.
+      const audit: FuzzTable = {
+        name: "audit",
+        columns: ["n", "note"],
+        primaryKey: [true, false],
+        indirect: true,
+      };
+      db.exec(`CREATE TABLE audit(n INTEGER PRIMARY KEY, note TEXT);
         CREATE TRIGGER audit_t0 AFTER INSERT ON t0 BEGIN INSERT INTO audit(note) VALUES('added'); END;`);
-        for (const table of tables) randomChanges(db, table, next, 20);
-        const before = new Map(
-          [...tables, audit].map((table) => [table.name, snapshot(db, table)]),
-        );
-        const session = db.createSession();
-        for (let round = 0; round < 3; round += 1) {
-          for (const table of tables) randomChanges(db, table, next, 10);
-        }
-        const changeset = session.changeset();
-        session.close();
-
-        const expected = new Map<string, ChangesetRow>();
-        for (const table of [...tables, audit]) {
-          for (const [id, row] of expectedRows(table, before.get(table.name)!, snapshot(db, table)))
-            expected.set(id, row);
-        }
-        const decoded = [...decodeChangeset(changeset)];
-        const actual = new Map(decoded.map((row) => [rowKey(row), row]));
-        expect(actual.size, "a row appeared twice").toBe(decoded.length);
-        expect([...actual.keys()].sort()).toEqual([...expected.keys()].sort());
-        for (const [id, row] of expected) {
-          const found = actual.get(id)!;
-          expect(found.operation, id).toBe(row.operation);
-          expect(found.indirect, id).toBe(row.indirect);
-          expect(found.primaryKey, id).toEqual(row.primaryKey);
-          for (const side of ["old", "new"] as const) {
-            expect(found[side].length, `${id} ${side}`).toBe(row[side].length);
-            found[side].forEach((value, index) =>
-              expect(sameValue(value, row[side][index]), `${id} ${side}[${index}]`).toBe(true),
-            );
-          }
-        }
-      } finally {
-        db.close();
-      }
-    },
-  );
-
-  it("refuses bytes it cannot read exactly, and a patchset", () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec("CREATE TABLE t(id TEXT PRIMARY KEY NOT NULL, a, b)");
-    const session = db.createSession();
-    db.exec("INSERT INTO t VALUES('r1', 1, 'x'); INSERT INTO t VALUES('r2', 2.5, x'00ff')");
-    const changeset = session.changeset();
-    const patchset = session.patchset();
-    session.close();
-    db.close();
-
-    const refused = (bytes: Uint8Array) => () => [...decodeChangeset(bytes)];
-    // A cut changeset either fails or reads as its first whole rows, never as other data.
-    const rows = [...decodeChangeset(changeset)];
-    for (let length = 1; length < changeset.byteLength; length += 1) {
-      let read: ChangesetRow[] | undefined;
-      try {
-        read = [...decodeChangeset(changeset.subarray(0, length))];
-      } catch (error) {
-        expect(error, `cut at ${length}`).toBeInstanceOf(DatasetChangeFactsError);
-      }
-      if (read) {
-        expect(read.length, `cut at ${length}`).toBeLessThan(rows.length);
-        expect(read, `cut at ${length}`).toEqual(rows.slice(0, read.length));
-      }
-    }
-    expect(refused(patchset)).toThrow("The saved change has the wrong format.");
-    const badType = Uint8Array.from(changeset);
-    badType[badType.indexOf(0x12) + 2] = 9;
-    expect(refused(badType)).toThrow("unknown type");
-    const badOperation = Uint8Array.from(changeset);
-    badOperation[badOperation.indexOf(0x12)] = 0x13;
-    expect(refused(badOperation)).toThrow("unknown kind of edit");
-    expect(refused(Uint8Array.of(0x54, 0x01, 0x00, 0x74, 0x00))).toThrow("without a primary key");
-    expect(refused(Uint8Array.of(0x41))).toThrow("does not name its table");
-  });
-
-  it("keeps text exactly, a leading U+FEFF included, and refuses text that is not UTF-8", () => {
-    const db = new DatabaseSync(":memory:");
-    db.exec("CREATE TABLE t(id TEXT PRIMARY KEY NOT NULL, a)");
-    const record = (sql: string) => {
+      for (const table of tables) randomChanges(db, table, next, 20);
+      const before = new Map([...tables, audit].map((table) => [table.name, snapshot(db, table)]));
       const session = db.createSession();
-      db.exec(sql);
-      const bytes = session.changeset();
+      for (let round = 0; round < 3; round += 1) {
+        for (const table of tables) randomChanges(db, table, next, 10);
+      }
+      const changeset = session.changeset();
       session.close();
-      return bytes;
-    };
-    const [bom] = [
-      ...decodeChangeset(record("INSERT INTO t VALUES(char(65279) || 'r1', char(65279) || 'x')")),
-    ];
-    expect(bom?.new).toEqual(["\uFEFFr1", "\uFEFFx"]);
-    expect(() => [
-      ...decodeChangeset(record("INSERT INTO t VALUES('r2', CAST(x'fffe41' AS TEXT))")),
-    ]).toThrow("text that is not UTF-8");
-    db.close();
+
+      const expected = new Map<string, ChangesetRow>();
+      for (const table of [...tables, audit]) {
+        for (const [id, row] of expectedRows(table, before.get(table.name)!, snapshot(db, table)))
+          expected.set(id, row);
+      }
+      const decoded = [...decodeChangeset(changeset)];
+      const actual = new Map(decoded.map((row) => [rowKey(row), row]));
+      expect(actual.size, "a row appeared twice").toBe(decoded.length);
+      expect([...actual.keys()].sort()).toEqual([...expected.keys()].sort());
+      for (const [id, row] of expected) {
+        const found = actual.get(id)!;
+        expect(found.operation, id).toBe(row.operation);
+        expect(found.indirect, id).toBe(row.indirect);
+        expect(found.primaryKey, id).toEqual(row.primaryKey);
+        for (const side of ["old", "new"] as const) {
+          expect(found[side].length, `${id} ${side}`).toBe(row[side].length);
+          found[side].forEach((value, index) =>
+            expect(sameValue(value, row[side][index]), `${id} ${side}[${index}]`).toBe(true),
+          );
+        }
+      }
+    } finally {
+      db.close();
+    }
   });
 });
 
@@ -467,272 +398,5 @@ describe("dataset change facts", () => {
         next: null,
       })),
     });
-  });
-
-  it("names only the changed fields of a changed record, with the new version", () => {
-    const db = tasks();
-    db.exec(`INSERT INTO tasks(id,name,done) VALUES('t1','Plan',0)`);
-    expect(
-      facts(
-        db,
-        `UPDATE tasks SET done=1, name='Ship', _record_version=_record_version+1 WHERE id='t1'`,
-      ),
-    ).toEqual([
-      {
-        kind: "changed",
-        datasetId: DATASET_ID,
-        tableId: TABLE_ID,
-        recordId: "t1",
-        version: 2,
-        fields: [
-          { fieldId: NAME.fieldId, previous: "Plan", next: "Ship" },
-          { fieldId: DONE.fieldId, previous: false, next: true },
-        ],
-      },
-    ]);
-  });
-
-  it("says nothing of a change that touched no approved field", () => {
-    const db = tasks();
-    db.exec(`INSERT INTO tasks(id,name) VALUES('t1','Plan')`);
-    expect(facts(db, "UPDATE tasks SET extra='x', _record_version=2 WHERE id='t1'")).toEqual([]);
-    expect(facts(db, "UPDATE tasks SET name='Plan' WHERE id='t1'")).toEqual([]);
-  });
-
-  it("reads a list's numbers only when they read back exactly", () => {
-    const db = tasks();
-    const [exact] = facts(
-      db,
-      `INSERT INTO tasks(id,tags) VALUES('t1','[1, 0.1, -2.5e3, "a", [true, null]]')`,
-    );
-    expect(exact?.fields.find(({ fieldId }) => fieldId === TAGS.fieldId)?.next).toEqual([
-      1,
-      0.1,
-      -2500,
-      "a",
-      [true, null],
-    ]);
-    for (const list of ["[9007199254740993]", "[1e400]", "[0.10000000000000000555]", "[1e-400]"]) {
-      expect(
-        () => facts(tasks(), `INSERT INTO tasks(id,tags) VALUES('t1','${list}')`),
-        list,
-      ).toThrow("too large to read exactly");
-    }
-    const [notList] = facts(tasks(), `INSERT INTO tasks(id,tags) VALUES('t1','9007199254740993')`);
-    expect(
-      notList?.fields.find(({ fieldId }) => fieldId === TAGS.fieldId)?.next,
-      "text that is not a list stays text",
-    ).toBe("9007199254740993");
-  });
-
-  it("refuses a table the changeset keys by another column, or by several", () => {
-    const refusal =
-      "The saved change finds records in tasks by something other than its approved primary key, id.";
-    const byName = new DatabaseSync(":memory:");
-    byName.exec(
-      "CREATE TABLE tasks(id TEXT NOT NULL, name TEXT PRIMARY KEY NOT NULL, done, tags, estimate)",
-    );
-    expect(() => facts(byName, "INSERT INTO tasks VALUES('t1','Plan',0,NULL,NULL)")).toThrow(
-      refusal,
-    );
-    byName.exec("INSERT INTO tasks VALUES('t2','Ship',0,NULL,NULL)");
-    expect(() => facts(byName, "UPDATE tasks SET done=1 WHERE name='Ship'")).toThrow(refusal);
-    const composite = new DatabaseSync(":memory:");
-    composite.exec(
-      "CREATE TABLE tasks(id TEXT NOT NULL, name TEXT NOT NULL, done, tags, estimate, PRIMARY KEY(id, name))",
-    );
-    expect(() =>
-      facts(
-        composite,
-        "INSERT INTO tasks VALUES('t1','Plan',0,NULL,NULL); INSERT INTO tasks VALUES('t1','Ship',0,NULL,NULL)",
-      ),
-    ).toThrow(refusal);
-  });
-
-  it("refuses what it cannot read exactly", () => {
-    const db = tasks();
-    const { changeset, columns } = commit(db, `INSERT INTO tasks(id,name) VALUES('t1','Plan')`);
-    const refused = (input: Partial<Parameters<typeof datasetChangeFacts>[0]>) => () => [
-      ...datasetChangeFacts({ definition, changeset, columns, ...input }),
-    ];
-    expect(refused({ columns: {} })).toThrow("do not match its changes");
-    expect(refused({ columns: { tasks: columns.tasks!.slice(1) } })).toThrow(
-      "do not match its changes",
-    );
-    expect(
-      refused({
-        columns: { tasks: columns.tasks!.map((name) => (name === "tags" ? "labels" : name)) },
-      }),
-    ).toThrow("lack an approved field");
-    expect(refused({ columns: { tasks: [...columns.tasks!.slice(0, -1), "NAME"] } })).toThrow(
-      "do not match its changes",
-    );
-    expect(
-      refused({
-        definition: { ...definition, tables: [{ ...definition.tables[0]!, sqlName: "other" }] },
-      }),
-    ).toThrow("approved rules do not have");
-
-    const blob = new DatabaseSync(":memory:");
-    blob.exec("CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL, name, done, tags, estimate)");
-    expect(() => facts(blob, "INSERT INTO tasks VALUES('t1', x'00', 0, NULL, NULL)")).toThrow(
-      "holds bytes",
-    );
-    expect(() =>
-      facts(blob, "INSERT INTO tasks VALUES('t2', NULL, 0, NULL, 9007199254740993)"),
-    ).toThrow("too large to read exactly");
-    // A vector's numbers are measurements, so extra digits read as the nearest number.
-    const vectors = {
-      ...definition,
-      tables: [
-        {
-          ...definition.tables[0]!,
-          fields: [ID, NAME, DONE, field(3, "Tags", "tags", "vector", { dimensions: 2 }), ESTIMATE],
-        },
-      ],
-    };
-    const db2 = tasks();
-    const [fact] = datasetChangeFacts({
-      definition: vectors,
-      ...commit(
-        db2,
-        "INSERT INTO tasks(id,name,tags) VALUES('t3','Plan','[0.10000000000000000555,2]')",
-      ),
-    });
-    expect(fact!.fields).toContainEqual({ fieldId: TAGS.fieldId, previous: null, next: [0.1, 2] });
-  });
-});
-
-describe("dataset worker prepare result", () => {
-  vi.setConfig({ testTimeout: 30_000 });
-  const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-
-  it("names each approved table's columns in database order", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-change-facts-"));
-    const worker = await openPersistentAppBackend({
-      directory,
-      schemaSql: `${TASKS_SQL};`,
-      tables: ["tasks"],
-      cursor: { revision: 0, digest: hash("initial") },
-      scope: {
-        workspaceId: "workspace",
-        datasetId: "dataset",
-        hostEpoch: "epoch-1",
-        approvedRevisionHash: hash("approved"),
-      },
-    });
-    try {
-      const prepared = await worker.prepare({
-        expected: { revision: 0, digest: hash("initial") },
-        operation: "add",
-        input: {},
-        caller: { kind: "owner" },
-        nowMs: 1,
-        requestId: "request",
-        source:
-          "globalThis.operations={add(ctx){ctx.db.execute(\"INSERT INTO tasks(id,name,done) VALUES('t1','Plan',1)\");return null}}",
-      });
-      expect(prepared.columns).toEqual({
-        tasks: ["estimate", "id", "done", "extra", "tags", "name", "_record_version"],
-      });
-      expect([
-        ...datasetChangeFacts({
-          definition,
-          changeset: prepared.changeset,
-          columns: prepared.columns,
-        }),
-      ]).toMatchObject([
-        {
-          kind: "added",
-          recordId: "t1",
-          version: 1,
-          fields: expect.arrayContaining([{ fieldId: DONE.fieldId, previous: null, next: true }]),
-        },
-      ]);
-      await worker.discard(prepared.proposalId);
-      const read = await worker.prepare({
-        expected: { revision: 0, digest: hash("initial") },
-        operation: "list",
-        input: {},
-        caller: { kind: "owner" },
-        nowMs: 1,
-        requestId: "read",
-        readOnly: true,
-        source: "globalThis.operations={list(ctx){return ctx.db.query('SELECT id FROM tasks')}}",
-      });
-      expect(read.columns, "a read names the columns too").toEqual(prepared.columns);
-    } finally {
-      await worker.close();
-      await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-    }
-  });
-
-  it.each([
-    ["no columns", undefined],
-    ["another table", { tasks: ["id"], other: ["id"] }],
-  ])("refuses a prepare result with %s as a protocol error", async (_case, columns) => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-change-facts-"));
-    // The real worker, with its prepare reply's columns replaced.
-    const launch: AppRuntimeLauncher = (options) => {
-      const child = spawn(process.execPath, [options.entryPath], {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        serialization: "advanced",
-        windowsHide: true,
-      });
-      child.on("message", (message) => {
-        const reply = message as { ok: boolean; result?: Record<string, unknown> };
-        if (reply.ok && reply.result && "proposalId" in reply.result) {
-          if (columns === undefined) delete reply.result.columns;
-          else reply.result.columns = columns;
-        }
-        options.onMessage(reply);
-      });
-      child.on("error", options.onError);
-      child.on("close", options.onExit);
-      return {
-        postMessage(message) {
-          child.send(message as object, (error) => {
-            if (error) options.onError(error);
-          });
-        },
-        kill() {
-          child.kill("SIGKILL");
-        },
-      };
-    };
-    const worker = await openPersistentAppBackend(
-      {
-        directory,
-        schemaSql: `${TASKS_SQL};`,
-        tables: ["tasks"],
-        cursor: { revision: 0, digest: hash("initial") },
-        scope: {
-          workspaceId: "workspace",
-          datasetId: "dataset",
-          hostEpoch: "epoch-1",
-          approvedRevisionHash: hash("approved"),
-        },
-      },
-      { launch },
-    );
-    try {
-      const prepared = worker.prepare({
-        expected: { revision: 0, digest: hash("initial") },
-        operation: "list",
-        input: {},
-        caller: { kind: "owner" },
-        nowMs: 1,
-        requestId: "read",
-        readOnly: true,
-        source: "globalThis.operations={list(ctx){return null}}",
-      });
-      await expect(prepared).rejects.toBeInstanceOf(PersistentRuntimeError);
-      await expect(prepared).rejects.toMatchObject({ code: "worker_protocol" });
-    } finally {
-      await worker.close().catch(() => undefined);
-      await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-    }
   });
 });

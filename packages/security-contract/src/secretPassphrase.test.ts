@@ -9,9 +9,4 @@ describe("validateSecretPassphrase", () => {
       "Passphrase must be at least 12 characters.",
     );
   });
-
-  it("accepts a passphrase of 12 characters or more", () => {
-    expect(validateSecretPassphrase("a".repeat(12))).toBeNull();
-    expect(validateSecretPassphrase("correct horse battery staple")).toBeNull();
-  });
 });

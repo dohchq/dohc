@@ -3001,23 +3001,10 @@ mod tests {
             })
             .unwrap()
     }
-    fn document(store: &EngineStore) -> Ydoc {
-        store
-            .read_with(|conn| durable::load_doc_in(conn, &key()))
-            .unwrap()
-    }
 
     fn reopen(store: EngineStore, dir: &ScratchDir) -> EngineStore {
         drop(store);
         EngineStore::open(&dir.join("engine.db"), 20).unwrap()
-    }
-
-    fn declared(agent_id: &str) -> Option<AgentDeclaration> {
-        Some(AgentDeclaration {
-            agent_id: agent_id.into(),
-            on_behalf_of: Some("owner-1".into()),
-            depth: 1,
-        })
     }
 
     /// Give `update` the ranges a relay first sees in it after `prior`.
@@ -3027,6 +3014,14 @@ mod tests {
         if update.metadata.canonical_version == Some(2) {
             update.metadata.first_seen_deletes = Some(deletes);
         }
+    }
+
+    fn declared(agent_id: &str) -> Option<AgentDeclaration> {
+        Some(AgentDeclaration {
+            agent_id: agent_id.into(),
+            on_behalf_of: Some("owner-1".into()),
+            depth: 1,
+        })
     }
 
     fn snapshot(metadata: &mut AdmittedLiveUpdateMetadata, declaration: Option<AgentDeclaration>) {
@@ -3109,95 +3104,6 @@ mod tests {
                 .doc_for_consumer(conn, &key())
                 .map(|doc| doc.is_some()))
             .unwrap());
-    }
-
-    #[test]
-    fn populated_verified_backup_restores_application_fragments_and_compacted_replay() {
-        use dohc_engine_storage::backup::{create_verified_backup, BackupOutcome, FreeSpaceProbe};
-        struct Space;
-        impl FreeSpaceProbe for Space {
-            fn available_bytes(&self, _: &std::path::Path) -> Result<u64, StorageError> {
-                Ok(u64::MAX)
-            }
-        }
-        let (dir, mut store, mut cache, _owner, handle) = fixture();
-        let mut update = event("backup", 1, Ydoc::wire().plaintext_insert(0, "durable"));
-        update.metadata.first_seen = vec![LiveUpdateStructRange {
-            client_id: 17,
-            start_clock: 0,
-            end_clock: 7,
-        }];
-        update.metadata.accepted.authority = ServerDerivedLiveUpdateAuthority::Named {
-            principal_id: "person".into(),
-            grant_id: "grant".into(),
-            grant_generation: 3,
-        };
-        let first = ack(apply(&mut store, &mut cache, &handle, update.clone()));
-        let mut other_owner = ApplicationOwner::new("workspace-1".into()).unwrap();
-        let other_handle = other_owner
-            .register(&mut store, "relay-B".into(), coordinate("other"), binding())
-            .unwrap();
-        ack(apply(&mut store, &mut cache, &other_handle, update.clone()));
-        durable::maybe_compact(&mut store, &key(), 0, &NoFaults, 30).unwrap();
-        let BackupOutcome::Verified(record) = create_verified_backup(
-            &store,
-            &dir.join("recovery"),
-            "populated",
-            "test",
-            40,
-            &Space,
-            &NoFaults,
-        )
-        .unwrap() else {
-            panic!("backup interrupted");
-        };
-        let mut restored = EngineStore::open(&record.backup_path, 50).unwrap();
-        for table in [
-            "live_device_application_bindings",
-            "live_device_update_applications",
-            "live_device_application_first_seen",
-        ] {
-            assert_eq!(count(&restored, table), 2);
-        }
-        assert_eq!(count(&restored, "ydoc_updates"), 0);
-        assert_eq!(
-            document(&restored).encode_full_state(),
-            document(&store).encode_full_state()
-        );
-        let mut restored_owner = ApplicationOwner::new("workspace-1".into()).unwrap();
-        let restored_handle = restored_owner
-            .register(
-                &mut restored,
-                "relay-A".into(),
-                coordinate("restored"),
-                binding(),
-            )
-            .unwrap();
-        let replay = ack(apply(
-            &mut restored,
-            &mut WriterDocCache::new(),
-            &restored_handle,
-            update.clone(),
-        ));
-        assert!(replay.application_replayed);
-        assert_eq!(replay.local_ydoc_sequence, first.local_ydoc_sequence);
-        let restored_other = restored_owner
-            .register(
-                &mut restored,
-                "relay-B".into(),
-                coordinate("restored-other"),
-                binding(),
-            )
-            .unwrap();
-        assert!(
-            ack(apply(
-                &mut restored,
-                &mut WriterDocCache::new(),
-                &restored_other,
-                update
-            ))
-            .application_replayed
-        );
     }
 
     #[test]

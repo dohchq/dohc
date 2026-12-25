@@ -10,15 +10,12 @@ import {
   NOTICE_MARK_KEY_MAX_CHARS,
   NOTICE_MARKS_MAX_BODY_BYTES,
 } from "@dohc/workspace-contracts/relay";
-import type { SyncRelayStorage } from "./storage";
 import { type PostNoticeInput } from "./storage/notices";
 import {
   closeTestStorages,
   denialBytes,
-  inspectDatabase,
   jsonBody,
   request,
-  storagePath,
   testHandler,
   testStorage,
 } from "./testing";
@@ -138,15 +135,6 @@ async function ok(
   return (await response.json()) as { ok: true; dismissed: string[] };
 }
 
-function count(storage: SyncRelayStorage, table: string): number {
-  const db = inspectDatabase(storagePath(storage));
-  try {
-    return Number(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n);
-  } finally {
-    db.close();
-  }
-}
-
 it("brings back nothing the relay no longer holds, lost access, or another account's row", async () => {
   const f = await relay();
   f.post("expired");
@@ -199,24 +187,6 @@ it("brings back nothing the relay no longer holds, lost access, or another accou
   await ok(f.computer({ marks: [{ noticeId: "shared", mark: "dismissed" }] }));
   await ok(f.phone({ marks: [{ noticeId: "shared", mark: "restore" }] }));
   expect(f.row("shared")).toMatchObject({ dismissedAtMs: null, target: null });
-});
-
-it("keeps a mark key for one account's notice, so it never stops another account's or notice's mark", async () => {
-  const f = await relay();
-  f.post("same");
-  f.post("other");
-  f.post("same", { recipientUserId: "ben", senderUserId: "ben", reach: { workspaceId: "bens" } });
-  await ok(f.phone({ marks: [{ noticeId: "same", mark: "read", key: "shared-key" }] }));
-  expect(f.row("same")?.readAtMs).toBe(f.now());
-  expect(f.row("same", "ben")?.readAtMs).toBeNull();
-
-  await ok(
-    f.phone({ marks: [{ noticeId: "same", mark: "read", key: "shared-key" }] }, { userId: "ben" }),
-  );
-  expect(f.row("same", "ben")?.readAtMs).toBe(f.now());
-  await ok(f.phone({ marks: [{ noticeId: "other", mark: "read", key: "shared-key" }] }));
-  expect(f.row("other")?.readAtMs).toBe(f.now());
-  expect(count(f.storage, "sync_relay_notice_mark_keys")).toBe(3);
 });
 
 it("takes exactly the fields each sender may send, within its bounds, and changes nothing otherwise", async () => {

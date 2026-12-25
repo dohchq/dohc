@@ -44,6 +44,7 @@ const engineDocState: UseEngineDoc = {
   deletedDraftId: null,
   recoveryAssets: null,
   permanentFailureWhileEditing: false,
+  saveUnanswered: false,
   permanentFailureDraftId: null,
   changedOutside: null,
   unsavedEditsPending: () => false,

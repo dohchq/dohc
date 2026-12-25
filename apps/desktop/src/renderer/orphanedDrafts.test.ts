@@ -150,23 +150,8 @@ it("retains the visible and stored draft when main cannot discard its matching c
   disk.clear();
 });
 
-function seedStoredDrafts(raw: string): void {
-  let values: unknown;
-  try {
-    values = JSON.parse(raw);
-  } catch {
-    disk.set(draftFileKey(0), raw);
-    return;
-  }
-  for (const [index, value] of (Array.isArray(values) ? values : [values]).entries()) {
-    disk.set(
-      draftFileKey(index + 1),
-      JSON.stringify(value, (_key, item) => (item === Infinity ? "__overflow__" : item)).replace(
-        '"__overflow__"',
-        "1e999",
-      ),
-    );
-  }
+function seedStoredDrafts(rows: readonly object[]): void {
+  for (const [index, row] of rows.entries()) disk.set(draftFileKey(index + 1), JSON.stringify(row));
 }
 function storedText(): string {
   return [...disk.files.values()].join("\n");
@@ -215,34 +200,28 @@ describe("orphanedDrafts persistence", () => {
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", ".env")).toHaveLength(0);
   });
 
-  // The pair below reads the boundary exactly, so the capture's clock is
-  // frozen: a second Date.now() call can tick a millisecond past the one
-  // inside the capture, and the age these tests mean to set would be off by
-  // that tick.
   // The floor runs on the way out of storage too. Nothing `storeDraft` writes
   // can hit this — it classifies the same path with the same pure function —
   // so the row below is what an older build, another tool, or a hand-edited
   // profile leaves in a plaintext key anything in the profile can write.
   it("refuses a stored row whose path the floor calls secret, and scrubs it", async () => {
     const capturedAt = Date.now();
-    seedStoredDrafts(
-      JSON.stringify([
-        {
-          id: 1,
-          workspaceId: "ws-1",
-          path: ".env",
-          text: "API_KEY=shh",
-          capturedAtMs: capturedAt,
-        },
-        {
-          id: 2,
-          workspaceId: "ws-1",
-          path: "a.md",
-          text: "kept",
-          capturedAtMs: capturedAt,
-        },
-      ]),
-    );
+    seedStoredDrafts([
+      {
+        id: 1,
+        workspaceId: "ws-1",
+        path: ".env",
+        text: "API_KEY=shh",
+        capturedAtMs: capturedAt,
+      },
+      {
+        id: 2,
+        workspaceId: "ws-1",
+        path: "a.md",
+        text: "kept",
+        capturedAtMs: capturedAt,
+      },
+    ]);
     const next = await relaunch();
     expect(
       draftsFor(next.useOrphanedDrafts, "ws-1", ".env"),

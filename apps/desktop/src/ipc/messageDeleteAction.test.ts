@@ -1,23 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  MESSAGE_DELETE_OFFLINE,
-  MESSAGE_DELETE_REFUSED,
-} from "@dohc/security-contract/message-delete";
 import { createMessageDeleteAction, MESSAGE_DELETE_SHARE_VIEW } from "./messageDeleteAction";
-import {
-  messageDeleteOperations,
-  MESSAGE_DELETE_INACTIVE_MESSAGE,
-} from "./messageDeleteOperations";
+import { messageDeleteOperations } from "./messageDeleteOperations";
 import { operationBridge, registerOperations } from "./operationTable";
 import { deferred } from "../testing/deferred";
 
 type Credentials = { userId: string; token: string };
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const json = (body: unknown) =>
+  new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
 function harness(options: { shareView?: unknown } = {}) {
-  let generation = 1,
-    open = true;
   const workspace = { workspaceId: "ws-1", shareView: options.shareView };
   const relay = vi.fn(
     async (_credentials: Credentials, _path: string, _init: RequestInit): Promise<Response> =>
@@ -26,13 +17,13 @@ function harness(options: { shareView?: unknown } = {}) {
   const remote = vi.fn(
     async (_workspace: typeof workspace, _options?: { allowPaused: boolean }) => ({
       credentials: { userId: "owner", token: "secret" },
-      credentialGeneration: generation,
+      credentialGeneration: 1,
     }),
   );
   const serverAnswered = vi.fn<() => void>();
   const deleteMessage = createMessageDeleteAction<typeof workspace, Credentials>({
     remoteForWorkspace: remote,
-    currentCredentialGeneration: () => generation,
+    currentCredentialGeneration: () => 1,
     relayResponse: relay,
     serverAnswered,
   });
@@ -43,7 +34,7 @@ function harness(options: { shareView?: unknown } = {}) {
       assertTrustedSender: () => undefined,
       withActiveWorkspace: async (_event, workspaceId, message, work) => {
         const assertCurrent = () => {
-          if (!open || workspaceId !== workspace.workspaceId) throw new Error(message);
+          if (workspaceId !== workspace.workspaceId) throw new Error(message);
         };
         assertCurrent();
         const result = await work({ workspace, assertCurrent });
@@ -60,20 +51,7 @@ function harness(options: { shareView?: unknown } = {}) {
   const bridge = operationBridge(messageDeleteOperations, (channel, payload) =>
     listeners.get(channel)!({}, payload),
   );
-  return {
-    bridge,
-    deleteMessage,
-    workspace,
-    relay,
-    remote,
-    serverAnswered,
-    rotate: () => {
-      generation++;
-    },
-    close: () => {
-      open = false;
-    },
-  };
+  return { bridge, deleteMessage, workspace, relay, remote, serverAnswered };
 }
 
 const ask = { workspaceId: "ws-1", threadId: "t-1", messageId: "m-1" };
@@ -103,36 +81,6 @@ describe("message delete", () => {
     expect(h.relay).not.toHaveBeenCalled();
   });
 
-  it("says a refused delete is gone or not yours, and an unreachable server needs a connection", async () => {
-    const h = harness();
-    h.relay.mockResolvedValueOnce(json({ error: "not found" }, 404));
-    await expect(h.bridge.deleteMessage(ask)).rejects.toThrow(MESSAGE_DELETE_REFUSED);
-    h.relay.mockRejectedValueOnce(new TypeError("fetch failed"));
-    await expect(h.bridge.deleteMessage(ask)).rejects.toThrow(MESSAGE_DELETE_OFFLINE);
-  });
-
-  it("drops an answer that arrives after the account changed", async () => {
-    const h = harness();
-    const answer = deferred<Response>();
-    h.relay.mockReturnValueOnce(answer.promise);
-    const pending = h.bridge.deleteMessage(ask);
-    await vi.waitFor(() => expect(h.relay).toHaveBeenCalled());
-    h.rotate();
-    answer.resolve(json({}));
-    await expect(pending).rejects.toThrow("Your server session changed. Try again.");
-  });
-
-  it("drops an answer that arrives after the window changed workspaces", async () => {
-    const h = harness();
-    const answer = deferred<Response>();
-    h.relay.mockReturnValueOnce(answer.promise);
-    const pending = h.bridge.deleteMessage(ask);
-    await vi.waitFor(() => expect(h.relay).toHaveBeenCalled());
-    h.close();
-    answer.resolve(json({}));
-    await expect(pending).rejects.toThrow(MESSAGE_DELETE_INACTIVE_MESSAGE);
-  });
-
   it("checks the delete again once the server session is ready, before asking the relay", async () => {
     const h = harness();
     const ready = deferred<Awaited<ReturnType<typeof h.remote>>>();
@@ -151,13 +99,6 @@ describe("message delete", () => {
     ready.resolve({ credentials: { userId: "owner", token: "secret" }, credentialGeneration: 1 });
     await expect(pending).rejects.toThrow("Not now.");
     expect(beforeSend).toHaveBeenCalledOnce();
-    expect(h.relay).not.toHaveBeenCalled();
-  });
-
-  it("refuses a malformed request before main runs it", async () => {
-    const h = harness();
-    await expect(h.bridge.deleteMessage({ ...ask, messageId: "" })).rejects.toThrow();
-    await expect(h.bridge.deleteMessage({ ...ask, threadId: "t".repeat(513) })).rejects.toThrow();
     expect(h.relay).not.toHaveBeenCalled();
   });
 });

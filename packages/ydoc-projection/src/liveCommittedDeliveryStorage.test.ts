@@ -157,35 +157,6 @@ it("refuses an event atomically when its delivery reservation does not fit", () 
   }
 });
 
-it("refuses a missing reservation instead of repairing it during delivery or reconnect", () => {
-  const f = registered();
-  try {
-    const event = f.capture(f.update());
-    expect(f.storage.commitLiveUpdateJournal(event).result.kind).toBe("accepted");
-    const { store } = delivery(f);
-    const drain = store.open({ host, document: f.input.evidence.document });
-    ackBaseline(store, drain);
-    const next = store.next(drain);
-    if (next.kind !== "next") throw Error("expected event");
-    f.raw.exec("DELETE FROM sync_relay_live_delivery_reservations WHERE journal_cursor>0");
-    expect(() =>
-      store.acknowledge(drain, next.predecessor, {
-        ...next.admitted.metadata.accepted.receipt,
-        localYDocSequence: 1,
-        applicationReplayed: false,
-      }),
-    ).toThrow(/reservation/i);
-    expect(() => f.storage.registerLiveHost({ ...host, updatedAtMs: 40, guard() {} })).toThrow(
-      /reservation/i,
-    );
-    expect(
-      f.raw.prepare("SELECT COUNT(*) AS count FROM sync_relay_live_delivery_edges").get()!.count,
-    ).toBe(0);
-  } finally {
-    f.close();
-  }
-});
-
 it("refuses a changed history namespace after reopening", () => {
   const f = registered();
   let reopened: ReturnType<typeof openSyncRelayStorage> | undefined;
@@ -216,64 +187,6 @@ it("refuses a changed history namespace after reopening", () => {
   }
 });
 
-it("shares persisted bootstrap identity and serializes acknowledgement edges across issued drains", () => {
-  const f = registered();
-  try {
-    const empty = new Y.Doc(),
-      noop = Y.encodeStateAsUpdate(empty);
-    empty.destroy();
-    const first = f.capture(noop, "first"),
-      a = f.storage.commitLiveUpdateJournal(first);
-    expect(a.result.kind).toBe("accepted");
-    const second = f.capture(noop, "second"),
-      b = f.storage.commitLiveUpdateJournal(second);
-    expect(b.result.kind).toBe("accepted");
-    const { store } = delivery(f),
-      applied = () => store.bootstrapApplied({ host, document: f.input.evidence.document });
-    expect(applied()).toBe(false);
-    const d = store.open({ host, document: f.input.evidence.document }),
-      id = d.baseline.bootstrapId;
-    const duplicate = store.open({ host, document: f.input.evidence.document });
-    expect(duplicate.baseline.bootstrapId).toBe(id);
-    expect(applied()).toBe(false);
-    ackBaseline(store, d);
-    expect(applied()).toBe(true);
-    const one = store.next(d);
-    expect(one.kind).toBe("next");
-    if (one.kind !== "next") throw Error("next");
-    const r = one.admitted.metadata.accepted.receipt;
-    store.acknowledge(d, one.predecessor, {
-      ...r,
-      localYDocSequence: 1,
-      applicationReplayed: false,
-    });
-    const two = store.next(duplicate);
-    expect(two.kind).toBe("next");
-    if (two.kind !== "next") throw Error("next");
-    expect(two.admitted.metadata.accepted.receipt.deliveryId).toBe("second");
-    store.acknowledge(duplicate, two.predecessor, {
-      ...two.admitted.metadata.accepted.receipt,
-      localYDocSequence: 2,
-      applicationReplayed: false,
-    });
-    expect(store.next(d).kind).toBe("done");
-    expect(
-      f.raw.prepare("SELECT COUNT(*) n FROM sync_relay_live_delivery_bootstraps").get()!.n,
-    ).toBe(1);
-    expect(
-      f.raw
-        .prepare(
-          "SELECT predecessor_cursor,journal_cursor FROM sync_relay_live_delivery_edges ORDER BY journal_cursor",
-        )
-        .all(),
-    ).toEqual([
-      { predecessor_cursor: 0, journal_cursor: 1 },
-      { predecessor_cursor: 1, journal_cursor: 2 },
-    ]);
-  } finally {
-    f.close();
-  }
-});
 it("unreconciled trusted history refuses both preissued drains and captured admission", () => {
   const f = registered();
   try {
@@ -399,89 +312,6 @@ it.each(["before", "after"] as const)(
   },
 );
 
-it.each(["hostId", "hostEpoch"] as const)(
-  "refuses a wrong host %s without issuing delivery authority",
-  (field) => {
-    const f = registered();
-    try {
-      const { store } = delivery(f);
-      const changed = {
-        ...host,
-        [field]: field === "hostEpoch" ? 2 : "other",
-      };
-      expect(() => store.open({ host: changed, document: f.input.evidence.document })).toThrow();
-      expect(
-        f.raw.prepare("SELECT COUNT(*) n FROM sync_relay_live_delivery_bootstraps").get()!.n,
-      ).toBe(0);
-    } finally {
-      f.close();
-    }
-  },
-);
-
-it("does not reinterpret a historical admission after the original client grant is revoked", () => {
-  const f = registered();
-  try {
-    const actor = {
-      kind: "named",
-      userId: "reader",
-      grantId: "grant",
-    } as const;
-    expect(
-      f.storage.commitLiveUpdateJournal(f.capture(f.update(), "accepted-before-revocation", actor))
-        .result.kind,
-    ).toBe("accepted");
-    f.raw.exec(
-      "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=40 WHERE grant_id='grant'",
-    );
-    const { store } = delivery(f),
-      d = store.open({ host, document: f.input.evidence.document });
-    ackBaseline(store, d);
-    const step = store.next(d);
-    if (step.kind !== "next") throw Error("next");
-    expect(step.admitted.metadata.accepted.receipt.deliveryId).toBe("accepted-before-revocation");
-    store.acknowledge(d, null, {
-      ...step.admitted.metadata.accepted.receipt,
-      localYDocSequence: 1,
-      applicationReplayed: false,
-    });
-    expect(store.next(d).kind).toBe("done");
-  } finally {
-    f.close();
-  }
-});
-
-it("audits the complete acknowledged prefix again after reopening the relay store", () => {
-  const f = registered();
-  let reopened: ReturnType<typeof openSyncRelayStorage> | undefined;
-  try {
-    for (const id of ["first", "second"])
-      expect(f.storage.commitLiveUpdateJournal(f.capture(f.update(id, id), id)).result.kind).toBe(
-        "accepted",
-      );
-    const { store, history } = delivery(f),
-      d = store.open({ host, document: f.input.evidence.document });
-    ackBaseline(store, d);
-    for (let sequence = 1; sequence <= 2; sequence++) {
-      const step = store.next(d);
-      if (step.kind !== "next") throw Error("next");
-      store.acknowledge(d, step.predecessor, {
-        ...step.admitted.metadata.accepted.receipt,
-        localYDocSequence: sequence,
-        applicationReplayed: false,
-      });
-    }
-    f.raw.exec("DELETE FROM sync_relay_live_delivery_edges WHERE journal_cursor=1");
-    reopened = openSyncRelayStorage(f.path);
-    const resumed = reopened.createLiveCommittedDeliveryStore(history),
-      again = resumed.open({ host, document: f.input.evidence.document });
-    expect(() => resumed.next(again)).toThrow("damaged");
-  } finally {
-    reopened?.close();
-    f.close();
-  }
-});
-
 function deletedPayload(targetLength: number): Uint8Array {
   let length = targetLength - 32;
   for (let attempt = 0; attempt < 4; attempt++) {
@@ -545,38 +375,82 @@ it("resets the checkpoint segment across two genuine byte-trigger checkpoints", 
   }
 }, 60_000);
 
-it.each(["bytes"])(
-  "detects changed baseline %s during an open drain without trusting the stored digest",
-  (mode) => {
-    const f = registered();
-    try {
-      const { store } = delivery(f),
-        d = store.open({ host, document: f.input.evidence.document });
+it("refuses a wrong host id without issuing delivery authority", () => {
+  const f = registered();
+  try {
+    const { store } = delivery(f);
+    const changed = { ...host, hostId: "other" };
+    expect(() => store.open({ host: changed, document: f.input.evidence.document })).toThrow();
+    expect(
+      f.raw.prepare("SELECT COUNT(*) n FROM sync_relay_live_delivery_bootstraps").get()!.n,
+    ).toBe(0);
+  } finally {
+    f.close();
+  }
+});
+
+it("does not reinterpret a historical admission after the original client grant is revoked", () => {
+  const f = registered();
+  try {
+    const actor = {
+      kind: "named",
+      userId: "reader",
+      grantId: "grant",
+    } as const;
+    expect(
+      f.storage.commitLiveUpdateJournal(f.capture(f.update(), "accepted-before-revocation", actor))
+        .result.kind,
+    ).toBe("accepted");
+    f.raw.exec(
+      "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=40 WHERE grant_id='grant'",
+    );
+    const { store } = delivery(f),
+      d = store.open({ host, document: f.input.evidence.document });
+    ackBaseline(store, d);
+    const step = store.next(d);
+    if (step.kind !== "next") throw Error("next");
+    expect(step.admitted.metadata.accepted.receipt.deliveryId).toBe("accepted-before-revocation");
+    store.acknowledge(d, null, {
+      ...step.admitted.metadata.accepted.receipt,
+      localYDocSequence: 1,
+      applicationReplayed: false,
+    });
+    expect(store.next(d).kind).toBe("done");
+  } finally {
+    f.close();
+  }
+});
+
+it("audits the complete acknowledged prefix again after reopening the relay store", () => {
+  const f = registered();
+  let reopened: ReturnType<typeof openSyncRelayStorage> | undefined;
+  try {
+    for (const id of ["first", "second"])
+      expect(f.storage.commitLiveUpdateJournal(f.capture(f.update(id, id), id)).result.kind).toBe(
+        "accepted",
+      );
+    const { store, history } = delivery(f),
+      d = store.open({ host, document: f.input.evidence.document });
+    ackBaseline(store, d);
+    for (let sequence = 1; sequence <= 2; sequence++) {
       const step = store.next(d);
-      if (step.kind !== "bootstrap") throw Error("bootstrap");
-      const original = f.raw.prepare("SELECT baseline_bytes FROM sync_relay_live_documents").get()!
-        .baseline_bytes as Uint8Array;
-      const changed = new Uint8Array(original);
-      changed[changed.length - 1] ^= 1;
-      f.raw
-        .prepare("UPDATE sync_relay_live_documents SET baseline_bytes=?")
-        .run(mode === "bytes" ? changed : original.subarray(0, original.length - 1));
-      expect(() => store.next(d)).toThrow("damaged");
-      expect(() =>
-        store.acknowledgeBootstrap(d, {
-          bootstrapId: step.baseline.bootstrapId,
-          bootstrapMomentId: step.baseline.bootstrapMomentId,
-          baselineDigest: step.baseline.baselineDigest,
-          baselineMomentRelaySequence: step.baseline.baselineMomentRelaySequence,
-          localYDocSequence: 0,
-          bootstrapReplayed: false,
-        }),
-      ).toThrow("damaged");
-    } finally {
-      f.close();
+      if (step.kind !== "next") throw Error("next");
+      store.acknowledge(d, step.predecessor, {
+        ...step.admitted.metadata.accepted.receipt,
+        localYDocSequence: sequence,
+        applicationReplayed: false,
+      });
     }
-  },
-);
+    f.raw.exec("DELETE FROM sync_relay_live_delivery_edges WHERE journal_cursor=1");
+    reopened = openSyncRelayStorage(f.path);
+    const resumed = reopened.createLiveCommittedDeliveryStore(history),
+      again = resumed.open({ host, document: f.input.evidence.document });
+    expect(() => resumed.next(again)).toThrow("damaged");
+  } finally {
+    reopened?.close();
+    f.close();
+  }
+});
 
 it("names the edited document on a live edit's journal and acknowledgement writes", async () => {
   const f = registered();

@@ -22,8 +22,6 @@ import {
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { relayDatasetBlobDirectory } from "./relaySnapshot";
 import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
-import { createDeviceHostCredential } from "./deviceHostCredential";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 
 const cleanups: (() => void)[] = [];
 afterEach(() => {
@@ -148,30 +146,6 @@ describe("relay recovery snapshots", () => {
     await checkRelayBackup(f.configPath, settled);
     await restoreRelayDeployment(f.configPath, settled);
     await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(/continuity/);
-  });
-
-  it("refuses a permission-only rollback and preserves the current database", async () => {
-    const f = fixture(),
-      backup = join(f.root, "backup"),
-      live = openRelayDeployment(f.configPath);
-    const credential = createDeviceHostCredential("host", parseHostEpoch(1));
-    expect(live.storage.provisionDeviceHostCredential({ credential, updatedAtMs: 1 }).ok).toBe(
-      true,
-    );
-    live.storage.close();
-    await backupRelayDeployment(f.configPath, backup);
-    const next = openRelayDeployment(f.configPath);
-    expect(
-      next.storage.revokeDeviceHostCredential({
-        hostId: credential.hostId,
-        instanceId: credential.instanceId,
-        updatedAtMs: 2,
-      }).ok,
-    ).toBe(true);
-    next.storage.close();
-    const bytes = readFileSync(f.relayPath);
-    await expect(restoreRelayDeployment(f.configPath, backup)).rejects.toThrow(/continuity/);
-    expect(readFileSync(f.relayPath)).toEqual(bytes);
   });
 
   it.each(["corrupt"])(

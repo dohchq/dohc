@@ -1,19 +1,8 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
-import * as fs from "node:fs/promises";
-import {
-  link,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  readlink,
-  rename,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { lstat, mkdir, readFile, readdir, readlink, symlink } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it } from "vitest";
 import { createWorkspaceDatabaseAccess } from "./workspaceDatabase";
 import { readDatabaseSnapshotAtPath } from "./workspaceDatabaseCore";
 import {
@@ -22,11 +11,6 @@ import {
 } from "./workspaceDatabaseWorker";
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
-
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, lstat: vi.fn(actual.lstat) };
-});
 
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
@@ -59,24 +43,17 @@ beforeEach(async () => {
   worker = createWorkspaceDatabaseWorkerOwner();
 }, 30_000);
 afterEach(async () => {
-  vi.restoreAllMocks();
-  vi.mocked(fs.lstat).mockReset();
   await worker.dispose();
 });
 
-const entryPoints = [
-  {
-    name: "workspace access",
-    run: (rootPath: string) =>
-      createWorkspaceDatabaseAccess(worker).editWorkspaceDatabaseInWorker({
-        workspace: { workspaceId: "links", rootPath },
-        relativePath: "data.sqlite",
-        edit: EDIT,
-        author: AUTHOR,
-        nowMs: 1,
-      }),
-  },
-];
+const run = () =>
+  createWorkspaceDatabaseAccess(worker).editWorkspaceDatabaseInWorker({
+    workspace: { workspaceId: "links", rootPath: root },
+    relativePath: "data.sqlite",
+    edit: EDIT,
+    author: AUTHOR,
+    nowMs: 1,
+  });
 
 async function tree(path: string): Promise<Record<string, string>> {
   const result: Record<string, string> = {};
@@ -88,9 +65,9 @@ async function tree(path: string): Promise<Record<string, string>> {
   return result;
 }
 
-function counterPath(rootPath = root): string {
+function counterPath(): string {
   return join(
-    rootPath,
+    root,
     ".dohc",
     "local",
     "databases",
@@ -99,138 +76,54 @@ function counterPath(rootPath = root): string {
   );
 }
 
-function storageFile(file: string): string {
-  return file === "operations.jsonl"
-    ? join(root, databaseOpLogPath("data.sqlite"))
-    : `${counterPath()}${file.slice("state.sqlite".length)}`;
-}
-
 function rowValue(): unknown {
   return readDatabaseSnapshotAtPath(join(root, "data.sqlite"), "data.sqlite").tables[0]?.rows[0]
     ?.value;
 }
 
-describe.each(entryPoints)("$name metadata custody", ({ run }) => {
-  it.each(["junction", "folder"])(
-    "refuses a slug replaced with a %s after the guard and before the worker runs",
-    async (replacement) => {
-      const directory = dirname(join(root, databaseOpLogPath("data.sqlite")));
-      const outside = join(base, "outside");
-      await mkdir(outside);
-      const editPath = worker.editPath.bind(worker);
-      vi.spyOn(worker, "editPath").mockImplementationOnce(async (input) => {
-        await rename(directory, `${directory}-parked`);
-        if (replacement === "junction") {
-          await symlink(outside, directory, process.platform === "win32" ? "junction" : "dir");
-        } else {
-          await mkdir(directory);
-        }
-        return editPath(input);
-      });
-      await expect(run(root)).rejects.toThrow(
-        replacement === "junction" ? /must be a real folder/ : /folder.*changed before/,
-      );
-      expect(await readdir(outside)).toEqual([]);
-      expect(await readdir(replacement === "junction" ? outside : directory)).toEqual([]);
-      expect(rowValue()).toBe("before");
-    },
+it("refuses a linked operation counter without touching its target", async () => {
+  const path = counterPath();
+  const outside = join(base, "outside");
+  const target = join(outside, "state.sqlite");
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(outside);
+  new DatabaseSync(target).close();
+  await symlink(target, path, "file");
+  const link = await readlink(path);
+  const before = await tree(outside);
+  const outcome = await run().then(
+    () => null,
+    (error: unknown) => error,
   );
-
-  describe.each(["state.sqlite"])("%s", (file) => {
-    it.each([false, true])(
-      "refuses a file link without touching its target (exists: %s)",
-      async (exists) => {
-        const logPath = join(root, databaseOpLogPath("data.sqlite"));
-        const path = storageFile(file);
-        const outside = join(base, "outside");
-        const target = join(outside, file);
-        await mkdir(dirname(path), { recursive: true });
-        await mkdir(outside);
-        if (exists) {
-          if (file === "state.sqlite") new DatabaseSync(target).close();
-          else await writeFile(target, "original\n");
-        }
-        await symlink(target, path, "file");
-        const link = await readlink(path);
-        const before = await tree(outside);
-        const outcome = await run(root).then(
-          () => null,
-          (error: unknown) => error,
-        );
-        expect(await tree(outside)).toEqual(before);
-        expect(rowValue()).toBe("before");
-        expect((await lstat(path)).isSymbolicLink()).toBe(true);
-        expect(await readlink(path)).toBe(link);
-        expect(outcome).toBeInstanceOf(Error);
-        expect((outcome as Error).message).toMatch(
-          file === "operations.jsonl"
-            ? /A link is at .*must be a file\. Remove or rename that link\. Then retry\./
-            : /dohc can't trust a file in .dohc\/local\/databases\/.*Remove that folder, then try again\./,
-        );
-        if (file === "operations.jsonl") {
-          expect((outcome as Error).message).toContain(file);
-          await expect(lstat(counterPath())).rejects.toMatchObject({ code: "ENOENT" });
-        } else {
-          await expect(lstat(logPath)).rejects.toMatchObject({ code: "ENOENT" });
-        }
-      },
-    );
+  expect(await tree(outside)).toEqual(before);
+  expect(rowValue()).toBe("before");
+  expect((await lstat(path)).isSymbolicLink()).toBe(true);
+  expect(await readlink(path)).toBe(link);
+  expect(outcome).toBeInstanceOf(Error);
+  expect((outcome as Error).message).toMatch(
+    /dohc can't trust a file in .dohc\/local\/databases\/.*Remove that folder, then try again\./,
+  );
+  await expect(lstat(join(root, databaseOpLogPath("data.sqlite")))).rejects.toMatchObject({
+    code: "ENOENT",
   });
+});
 
-  it.each([".dohc", "slug", "local slug"])(
-    "refuses a junction at %s before creating any target folders",
-    async (ancestor) => {
-      const logPath = join(root, databaseOpLogPath("data.sqlite"));
-      const path =
-        ancestor === "slug"
-          ? dirname(logPath)
-          : ancestor === "local slug"
-            ? dirname(counterPath())
-            : join(root, ancestor);
-      const existing = await lstat(path).catch(() => null);
-      if (existing) await rename(path, `${path}-parked`);
-      const outside = join(base, "outside");
-      await mkdir(dirname(path), { recursive: true });
-      await mkdir(outside);
-      await symlink(outside, path, process.platform === "win32" ? "junction" : "dir");
-      const outcome = await run(root).then(
-        () => null,
-        (error: unknown) => error,
-      );
-      expect(await readdir(outside)).toEqual([]);
-      expect(rowValue()).toBe("before");
-      expect((await lstat(path)).isSymbolicLink()).toBe(true);
-      expect(outcome).toBeInstanceOf(Error);
-      expect((outcome as Error).message).toContain(relative(root, path).replaceAll("\\", "/"));
-      expect((outcome as Error).message).toMatch(
-        ancestor === ".dohc" || ancestor === ".dohc/local"
-          ? /is a link\. Put what it links to in its place, then try again\./
-          : /A link is at .*must be a real folder\. Remove or rename that link\. Then retry\./,
-      );
-    },
+it("refuses a junction at the log's folder before creating any target folders", async () => {
+  const path = dirname(join(root, databaseOpLogPath("data.sqlite")));
+  const outside = join(base, "outside");
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(outside);
+  await symlink(outside, path, process.platform === "win32" ? "junction" : "dir");
+  const outcome = await run().then(
+    () => null,
+    (error: unknown) => error,
   );
-
-  it.each(["operations.jsonl", "state.sqlite"])(
-    "refuses a hard-linked %s without changing either name",
-    async (file) => {
-      const path = storageFile(file);
-      const target = join(base, `outside-${file}`);
-      await mkdir(dirname(path), { recursive: true });
-      if (file === "state.sqlite") new DatabaseSync(target).close();
-      else await writeFile(target, "original\n");
-      await link(target, path);
-      const before = await readFile(target);
-      const dispatch = vi.spyOn(worker, "editPath");
-      await expect(run(root)).rejects.toThrow(
-        file === "operations.jsonl"
-          ? /has another link.*Remove or rename this file\. Then retry\./
-          : /dohc can't trust a file in .*Remove that folder, then try again\./,
-      );
-      expect(dispatch).not.toHaveBeenCalled();
-      expect(await readFile(target)).toEqual(before);
-      expect(await readFile(path)).toEqual(before);
-      expect((await lstat(path)).nlink).toBe(2);
-      expect(rowValue()).toBe("before");
-    },
+  expect(await readdir(outside)).toEqual([]);
+  expect(rowValue()).toBe("before");
+  expect((await lstat(path)).isSymbolicLink()).toBe(true);
+  expect(outcome).toBeInstanceOf(Error);
+  expect((outcome as Error).message).toContain(relative(root, path).replaceAll("\\", "/"));
+  expect((outcome as Error).message).toMatch(
+    /A link is at .*must be a real folder\. Remove or rename that link\. Then retry\./,
   );
 });

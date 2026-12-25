@@ -5,6 +5,7 @@ import type { FieldDefinition } from "@dohc/workspace-contracts/collection";
 import { validateFieldValue } from "@dohc/workspace-contracts/collection-values";
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { mountLiveBodyEditor, type LinkTap } from "@dohc/ydoc-projection/browser-editor";
+import { NAMED_LIVE_REMOTE } from "@dohc/ydoc-projection/named-live-provider";
 import { frontmatterEditsRefused } from "@dohc/ydoc-projection/frontmatter";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import * as Y from "yjs";
@@ -126,6 +127,8 @@ export function followLive(input: {
     editor = mountLiveBodyEditor(next, {
       phone: true,
       doc: made.doc,
+      // Not what a page catches up on when it connects: only what comes in while it is live.
+      arrived: (origin) => origin === NAMED_LIVE_REMOTE && made.state().status === "live",
       label: input.label,
       onLinkTap: input.onLinkTap,
       ...(input.loadImage ? { loadImage: input.loadImage } : {}),

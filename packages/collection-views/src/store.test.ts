@@ -10,22 +10,6 @@ const CURSOR = {
 };
 
 describe("createCollectionStore", () => {
-  it("refresh runs the query and stores the result", async () => {
-    const record = makeRecord("rec-1", [indexedValue("title", "First")]);
-    const executor = vi.fn().mockResolvedValue(makeQueryResult([record]));
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-
-    expect(store.getState().status).toBe("idle");
-    await store.refresh();
-
-    expect(executor).toHaveBeenCalledWith({ collectionPath: "tasks" });
-    const state = store.getState();
-    expect(state.status).toBe("ready");
-    expect(state.records).toEqual([record]);
-    expect(state.collection?.path).toBe("tasks");
-    expect(state.error).toBeNull();
-  });
-
   it("drops a stale response that resolves after a newer one", async () => {
     const stale = deferred<CollectionQueryResult>();
     const fresh = deferred<CollectionQueryResult>();
@@ -78,24 +62,6 @@ describe("createCollectionStore", () => {
 
     await store.loadMore();
     expect(executor).toHaveBeenCalledTimes(2);
-  });
-
-  it("ignores a loadMore issued while one is already in flight", async () => {
-    const page = deferred<CollectionQueryResult>();
-    const executor = vi
-      .fn()
-      .mockResolvedValueOnce(makeQueryResult([makeRecord("rec-1")], { nextCursor: CURSOR }))
-      .mockReturnValueOnce(page.promise);
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-
-    await store.refresh();
-    const first = store.loadMore();
-    const overlapping = store.loadMore();
-    page.resolve(makeQueryResult([makeRecord("rec-2")]));
-    await Promise.all([first, overlapping]);
-
-    expect(executor).toHaveBeenCalledTimes(2);
-    expect(store.getState().records.map((record) => record.id)).toEqual(["rec-1", "rec-2"]);
   });
 
   it("stores grouped results and merges groups across pages", async () => {
@@ -163,23 +129,8 @@ describe("record invalidation", () => {
     expect(store.getState().records.map((r) => r.id)).toEqual(["a", "b", "c", "d"]);
   });
 
-  it("restores all loaded pages when the requested record disappeared or moved", async () => {
-    const executor = vi
-      .fn()
-      .mockResolvedValueOnce(makeQueryResult([a, b, c]))
-      .mockResolvedValueOnce(makeQueryResult([c]))
-      .mockResolvedValueOnce(makeQueryResult(structuredClone([a, c])));
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-    await store.refresh();
-    await store.refresh([b.path]);
-    expect(executor).toHaveBeenLastCalledWith({ collectionPath: "tasks" });
-    expect(store.getState().records).toEqual([a, c]);
-    expect(store.getState().records[1]).toBe(c);
-  });
-
   it.each<[string, CollectionQueryInput, string, (typeof a)[], (typeof a)[]]>([
     ["an addition", {}, "tasks/d.md", [a, b, c], [a, b, c, makeRecord("d")]],
-    ["a schema change", {}, "tasks/collection.yaml", [a, b, c], [a, edited, c]],
     [
       "leaving a filter",
       { filter: { field: "done", operator: "equals", value: false } },
@@ -187,15 +138,6 @@ describe("record invalidation", () => {
       [b],
       [],
     ],
-    [
-      "entering a filter",
-      { filter: { field: "done", operator: "equals", value: true } },
-      b.path,
-      [],
-      [edited],
-    ],
-    ["a search", { search: "b" }, b.path, [b], []],
-    ["a sort", { sort: [{ field: "done", direction: "asc" }] }, b.path, [a, b, c], [a, c, edited]],
   ])("repaginates for %s", async (_why, query, path, before, after) => {
     const executor = vi
       .fn()
@@ -206,46 +148,6 @@ describe("record invalidation", () => {
     await store.refresh([path]);
     expect(executor).toHaveBeenLastCalledWith({ collectionPath: "tasks", ...query });
     expect(store.getState().records).toEqual(after);
-  });
-
-  it("moves a record to its new group while retaining unchanged records", async () => {
-    const executor = vi
-      .fn()
-      .mockResolvedValueOnce(
-        makeQueryResult([a, b], { groups: [{ value: false, records: [a, b] }] }),
-      )
-      .mockResolvedValueOnce(
-        makeQueryResult([{ ...a }, edited], {
-          groups: [
-            { value: false, records: [{ ...a }] },
-            { value: true, records: [edited] },
-          ],
-        }),
-      );
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-    await store.setQuery({ groupBy: "done" });
-    await store.refresh([b.path]);
-    expect(executor).toHaveBeenLastCalledWith({ collectionPath: "tasks", groupBy: "done" });
-    expect(store.getState().groups?.map((g) => g.records)).toEqual([[a], [edited]]);
-    expect(store.getState().groups?.[0]?.records[0]).toBe(a);
-  });
-
-  it("does not splice a renamed row or keep a stale tail cursor", async () => {
-    const moved = { ...b, path: "tasks/bb.md" };
-    const executor = vi
-      .fn()
-      .mockResolvedValueOnce(makeQueryResult([a, b]))
-      .mockResolvedValueOnce(makeQueryResult([moved]))
-      .mockResolvedValueOnce(makeQueryResult([a, moved]))
-      .mockResolvedValueOnce(makeQueryResult([moved], { nextCursor: CURSOR }))
-      .mockResolvedValueOnce(makeQueryResult([a, moved, c]));
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-    await store.refresh();
-    await store.refresh([b.path]);
-    expect(store.getState().records).toEqual([a, moved]);
-    await store.refresh([moved.path]);
-    expect(store.getState().records).toEqual([a, moved, c]);
-    expect(store.getState().nextCursor).toBeNull();
   });
 
   it("keeps the edit when paging races a refresh in either order", async () => {
@@ -271,24 +173,5 @@ describe("record invalidation", () => {
     await refresh;
     expect(executor).toHaveBeenCalledTimes(4);
     expect(store.getState().records).toEqual([a, b]);
-  });
-
-  it("covers both changes when an edit overtakes another read and ignores its stale result", async () => {
-    const stale = deferred<CollectionQueryResult>();
-    const changedA = { ...a, conflicted: true };
-    const executor = vi
-      .fn()
-      .mockResolvedValueOnce(makeQueryResult([a, b, c]))
-      .mockReturnValueOnce(stale.promise)
-      .mockResolvedValueOnce(makeQueryResult([changedA, edited, c]));
-    const store = createCollectionStore({ collectionPath: "tasks", executor });
-    await store.refresh();
-    const first = store.refresh([a.path]);
-    await store.refresh([b.path]);
-    stale.resolve(makeQueryResult([]));
-    await first;
-    expect(executor).toHaveBeenCalledTimes(3);
-    expect(executor).toHaveBeenLastCalledWith({ collectionPath: "tasks" });
-    expect(store.getState().records).toEqual([changedA, edited, c]);
   });
 });

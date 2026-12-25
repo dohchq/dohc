@@ -38,7 +38,17 @@ export const haptics = {
   landed() {
     play(
       () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light),
-      androidSdk >= ANDROID_11 ? AndroidHaptics.Confirm : AndroidHaptics.Context_Click,
+      AndroidHaptics.Context_Click,
+    );
+  },
+  /**
+   * Something the person was waiting for is here: a job they asked for, as they watch, or an app they just approved. The
+   * one rich beat, so it plays for nothing else.
+   */
+  finished() {
+    play(
+      () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success),
+      androidSdk >= ANDROID_11 ? AndroidHaptics.Confirm : AndroidHaptics.Long_Press,
     );
   },
   /** The action was refused, as a field that won't save or a message the phone couldn't keep. */

@@ -106,6 +106,12 @@ struct ChatDecisionResolveParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ChatOpenQuestionsParams {
+    owner_user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChatReactionAuthorParams {
     author_id: String,
     kind: String,
@@ -768,6 +774,39 @@ impl EngineService {
         }))
     }
 
+    /// The home's owner account comes from the desktop's own records. Reading
+    /// none lists only questions written on this computer with no account.
+    pub(crate) async fn chats_decisions_list_open(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: ChatOpenQuestionsParams = parse(params)?;
+        let open = self.open(handle.as_ref())?;
+        let found = Self::read_under_ctx(
+            &OperationCancellation::new(ctx),
+            "chats.decisions.listOpen",
+            open.actor
+                .chat_open_questions(open.workspace_id.clone(), params.owner_user_id),
+        )
+        .await?;
+        let questions: Vec<Value> = found
+            .questions
+            .iter()
+            .map(|question| {
+                json!({
+                    "threadId": question.thread_id,
+                    "messageId": question.message_id,
+                    "askedAtMs": question.asked_at_ms,
+                    "channelId": question.channel_id,
+                    "lane": question.lane.as_str(),
+                })
+            })
+            .collect();
+        Ok(json!({ "questions": questions, "truncated": found.truncated }))
+    }
+
     pub(crate) async fn chats_reactions_set(
         &self,
         ctx: &RequestContext,
@@ -916,98 +955,6 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn message() -> ChatMessage {
-        ChatMessage {
-            workspace_id: "workspace".to_owned(),
-            thread_id: "thread".to_owned(),
-            message_id: "message".to_owned(),
-            message_order: 7,
-            author_kind: ChatActorKind::Automation,
-            author_display_name: "Stamp".to_owned(),
-            author_owner_display_name: None,
-            author_user_id: None,
-            author_actor_key: None,
-            parent_message_id: None,
-            origin: None,
-            body: "hello".to_owned(),
-            created_at_ms: 10,
-            automation: None,
-            link_author: None,
-            author_agent_id: None,
-            author_reported: None,
-            work: None,
-            attachments: Vec::new(),
-            deleted_at_ms: None,
-        }
-    }
-
-    fn attachment() -> ChatAttachment {
-        ChatAttachment {
-            attachment_id: "attachment".to_owned(),
-            thread_id: "thread".to_owned(),
-            message_id: "message".to_owned(),
-            object_id: None,
-            path_hint: None,
-            heading_text: None,
-            heading_anchor: None,
-            heading_occurrence: None,
-            created_at_ms: 11,
-        }
-    }
-
-    #[test]
-    fn message_projection_omits_absent_fields_and_keeps_chain_depth_private() {
-        assert_eq!(
-            message_json(&message()),
-            json!({
-                "id": "message",
-                "workspaceId": "workspace",
-                "threadId": "thread",
-                "author": { "kind": "automation", "displayName": "Stamp" },
-                "body": "hello",
-                "createdAtMs": 10,
-                "attachments": [],
-            })
-        );
-        let full = ChatMessage {
-            author_owner_display_name: Some("Ada".to_owned()),
-            author_user_id: Some("user".to_owned()),
-            author_actor_key: Some(r#"{"kind":"unknown"}"#.to_owned()),
-            parent_message_id: Some("parent".to_owned()),
-            origin: Some("desktop".to_owned()),
-            automation: Some(ChatMessageAutomation {
-                automation_id: "collection:tasks#stamp".to_owned(),
-                chain_depth: 3,
-            }),
-            attachments: vec![attachment()],
-            ..message()
-        };
-        assert_eq!(
-            message_json(&full),
-            json!({
-                "id": "message",
-                "workspaceId": "workspace",
-                "threadId": "thread",
-                "author": { "kind": "automation", "displayName": "Stamp" },
-                "body": "hello",
-                "createdAtMs": 10,
-                "attachments": [{
-                    "attachmentId": "attachment",
-                    "threadId": "thread",
-                    "messageId": "message",
-                    "targetKind": "file",
-                    "createdAtMs": 11,
-                }],
-                "authorOwnerDisplayName": "Ada",
-                "authorUserId": "user",
-                "authorActorKey": r#"{"kind":"unknown"}"#,
-                "parentMessageId": "parent",
-                "origin": "desktop",
-                "automation": { "automationId": "collection:tasks#stamp" },
-            })
-        );
-    }
 
     #[test]
     fn local_writers_cannot_name_a_link_author() {

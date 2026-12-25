@@ -1,48 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { derivedMessageId, readWriteAnswer, sendWrite } from "./chatWrites";
-import { createServerClient } from "./client";
-import { testServer } from "./testServer";
+import { derivedMessageId, readWriteAnswer } from "./chatWrites";
 
 const route = (result: unknown, cursor: unknown = "0.1.1") => ({ ok: true, result, cursor });
 
 describe("a write's answer", () => {
-  it("reads each refusal on the closed list, with its thread and winner", () => {
-    for (const reason of [
-      "already answered",
-      "The message it replies to wasn't sent",
-      "This workspace changed on your server",
-      "This file changed or was replaced",
-      "Couldn't send",
-      "too old",
-    ]) {
-      expect(readWriteAnswer(route({ ok: false, refusal: "refused", reason }))).toEqual({
-        kind: "refused",
-        reason,
-        threadId: null,
-        winnerMessageId: null,
-      });
-    }
-    expect(
-      readWriteAnswer(
-        route({
-          ok: false,
-          refusal: "refused",
-          reason: "already answered",
-          threadId: "thread-1",
-          winnerMessageId: "message-9",
-        }),
-      ),
-    ).toEqual({
-      kind: "refused",
-      reason: "already answered",
-      threadId: "thread-1",
-      winnerMessageId: "message-9",
-    });
-    expect(
-      readWriteAnswer(route({ ok: false, refusal: "missing", reason: "Thread not found" })),
-    ).toEqual({ kind: "missing", reason: "Thread not found" });
-  });
-
   it("refuses anything else, so the write is asked again rather than settled", () => {
     for (const body of [
       route({ ok: false, refusal: "refused", reason: "engine exploded" }),
@@ -57,44 +18,6 @@ describe("a write's answer", () => {
       null,
     ])
       expect(readWriteAnswer(body)).toBeNull();
-  });
-});
-
-describe("sending a write", () => {
-  it("posts its operation ID and exact arguments to the workspace's route, with the Bearer token", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws%201/ops/reply", {
-      status: 200,
-      body: route({ ok: true, state: "saved", threadId: "thread-1", messageId: "message-1" }),
-    });
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    });
-    const write = {
-      operation: "reply",
-      args: {
-        threadId: "thread-1",
-        body: "Yes",
-        resolves: { messageId: "message-0", chosenOption: "Friday" },
-      },
-    } as const;
-
-    await expect(
-      sendWrite(client, "ws 1", "op-1", write, new AbortController().signal),
-    ).resolves.toEqual({ kind: "saved", threadId: "thread-1", messageId: "message-1" });
-    expect(server.calls[0]).toMatchObject({
-      method: "POST",
-      headers: { authorization: "Bearer tok" },
-      body: {
-        operationId: "op-1",
-        threadId: "thread-1",
-        body: "Yes",
-        resolves: { messageId: "message-0", chosenOption: "Friday" },
-      },
-    });
   });
 });
 

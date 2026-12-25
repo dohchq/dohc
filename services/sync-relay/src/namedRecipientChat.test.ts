@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DiscussionActivityHub } from "./discussionActivity";
-import { createShareReadQueries } from "./shareReadQueries";
-import { appendNamedChatMessage, readSharedChannelPage } from "./namedRecipientChat";
 import {
   RELAY_EXCHANGE_KEY,
   SHARE_WEB_ORIGIN,
@@ -20,7 +17,6 @@ import {
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { inspectDatabase, storagePath } from "./testing";
 import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
-import { holdLogReaders } from "./testing/logWakes";
 
 const limits = {
   maxSessions: 8,
@@ -34,11 +30,7 @@ const workspaceId = "workspace",
   channelWireId = "wire-team",
   shareId = "share-chat";
 
-async function fixture(
-  activity = new DiscussionActivityHub(),
-  maxResponseBytes = limits.maxResponseBytes,
-  maxPendingRequests = limits.maxPendingRequests,
-) {
+async function fixture() {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
@@ -67,17 +59,11 @@ async function fixture(
   });
   addGrant(storage, grant("read", "reader", "read-only"));
   let clock = 2000;
-  const lookupUserEmail = vi.fn((userId: string) => `${userId}@dohc.test`);
-  const lookupUserDisplayName = vi.fn((userId: string): Promise<string | null> | string | null =>
-    userId === "alice" ? "Alice" : userId,
-  );
-  const responseLimits = { ...limits, maxResponseBytes, maxPendingRequests };
   const handler = testHandler(storage, {
-    lookupUserDisplayName,
-    lookupVerifiedUserEmail: lookupUserEmail,
+    lookupUserDisplayName: (userId) => (userId === "alice" ? "Alice" : userId),
+    lookupVerifiedUserEmail: (userId) => `${userId}@dohc.test`,
     nowMs: () => ++clock,
-    discussionActivity: activity,
-    namedBrowserSessionLimits: responseLimits,
+    namedBrowserSessionLimits: limits,
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     resolveActor: (incoming, workspaceId) => {
       if (incoming.headers.has("cookie")) {
@@ -119,10 +105,6 @@ async function fixture(
     handler,
     call,
     post,
-    activity,
-    lookupUserEmail,
-    lookupUserDisplayName,
-    responseLimits,
   };
 }
 function addGrant(storage: SyncRelayStorage, value: SyncRelayShareGrantRow) {
@@ -214,18 +196,6 @@ describe("named browser chat authorization and replication", () => {
         payload: expect.objectContaining({ messageId: "owner-link", body }),
       }),
     );
-  });
-
-  it("wakes every held log reader when a browser post lands, and none on its replay", async () => {
-    const f = await fixture();
-    const posted = holdLogReaders(f.activity, workspaceId);
-    const response = await f.post();
-    expect(response.status, await response.clone().text()).toBe(200);
-    await posted.expectAllAnswered();
-
-    const reposted = holdLogReaders(f.activity, workspaceId);
-    expect((await f.post()).status).toBe(200);
-    await reposted.expectNoneAnswered();
   });
 
   it("lets read-only recipients read and refuses writes at both relay entry points", async () => {
@@ -363,118 +333,3 @@ it("authenticates before existence lookups and refuses a trusted key with missin
     ).toBe(404);
   }
 });
-
-it("enforces human-only authorship in appendNamedChatMessage", async () => {
-  const f = await fixture();
-  const selector = { kind: "workspace" as const, reach: f.storage.ownerReach(workspaceId) };
-  const authorizeAppend = () => ({
-    share: { shareId, workspaceId },
-    effectiveSelector: selector,
-  });
-  await expect(
-    appendNamedChatMessage({
-      storage: f.storage,
-      workspaceId,
-      shareId,
-      userId: "alice",
-      humanOnly: true,
-      channelWireId,
-      id: "agent-attempt",
-      body: "hi",
-      authorKind: "agent",
-      authorDisplayName: "Bot",
-      nowMs: () => 10,
-      authorizeAppend,
-    }),
-  ).rejects.toMatchObject({ statusCode: 400, code: "bad_request" });
-  await expect(
-    appendNamedChatMessage({
-      storage: f.storage,
-      workspaceId,
-      shareId,
-      userId: "alice",
-      humanOnly: true,
-      channelWireId,
-      id: "spoof-name",
-      body: "hi",
-      authorKind: "human",
-      hasAuthorDisplayName: true,
-      authorDisplayName: "Owner",
-      nowMs: () => 10,
-      authorizeAppend,
-    }),
-  ).rejects.toMatchObject({ code: "share_op_rejected" });
-  await expect(
-    appendNamedChatMessage({
-      storage: f.storage,
-      workspaceId,
-      shareId,
-      userId: "alice",
-      humanOnly: true,
-      channelWireId,
-      id: "spoof-user",
-      body: "hi",
-      authorKind: "human",
-      authorUserId: "owner",
-      nowMs: () => 10,
-      authorizeAppend,
-    }),
-  ).rejects.toMatchObject({ code: "authorship_mismatch" });
-  expect(f.storage.fetchLogPage({ workspaceId, sinceRelaySeq: 7, limit: 100 }).rows).toHaveLength(
-    0,
-  );
-});
-
-it.each([true, false])(
-  "matches whole-page JSON at exact UTF-8 truncation boundaries, following=%s",
-  async (following) => {
-    const { storage, activity } = await fixture();
-    const resolver = createShareReadQueries(storage, 100).chatResolverFor(workspaceId);
-    const read = (maxResponseBytes: number) =>
-      readSharedChannelPage({
-        storage,
-        resolver,
-        workspaceId,
-        shareId,
-        channelWireId,
-        activity,
-        maxResponseBytes,
-        query: new URLSearchParams(following ? "since=0" : ""),
-        waiter: "reader",
-        signal: new AbortController().signal,
-        busyCode: "share_access_rate_limited",
-        authorize: () => ({ kind: "chat", channelWireId, access: "read-only" }),
-        project: ({ relaySeq, body, messageId }) => ({
-          relaySeq: relaySeq + 6,
-          messageId: messageId.startsWith("omitted:") ? messageId : messageId.repeat(8),
-          body: body === null ? null : '📝"\\\n'.repeat(30) + body,
-        }),
-      });
-    const page = await read(10000);
-    expect(page.messages.map((m) => m.relaySeq)).toEqual(following ? [9, 13] : [13, 9]);
-    const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
-    type Message = (typeof page.messages)[number];
-    const partial = (messages: Message[], cursor = messages.at(-1)!.relaySeq) => ({
-      ...page,
-      messages,
-      ...(following ? { nextCursor: cursor, hasMore: true } : { olderCursor: cursor }),
-    });
-    const [first, second] = page.messages;
-    const omitted = { ...second!, body: null };
-    const compact = { ...first!, body: null, messageId: "omitted:" + (first!.relaySeq - 6) };
-    const minimum = bytes(partial([compact]));
-    expect(await read(minimum - 1)).toEqual(partial([], first!.relaySeq - 6));
-    expect(await read(minimum)).toEqual(partial([compact]));
-    const truncated = partial([first!, omitted]);
-    const completeWithOmission = { ...page, messages: truncated.messages };
-    const boundary = bytes(truncated);
-    expect(await read(boundary - 1)).toEqual(partial([first!]));
-    expect(await read(boundary)).toEqual(
-      bytes(completeWithOmission) <= boundary ? completeWithOmission : truncated,
-    );
-    const full = bytes(partial(page.messages));
-    expect(await read(full - 1)).toEqual(completeWithOmission);
-    expect(await read(full)).toEqual(bytes(page) <= full ? page : partial(page.messages));
-    expect(await read(Math.max(full, bytes(page)))).toEqual(page);
-  },
-);

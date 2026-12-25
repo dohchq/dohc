@@ -1761,6 +1761,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         });
       },
       describe: host.describe,
+      hostEpoch: host.hostEpoch,
       list: host.list,
       approvedArtifacts: host.approvedArtifacts,
       approval: (auth: AppBackendAuth, scope: { workspaceId: string; datasetId: string }) =>

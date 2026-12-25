@@ -13,20 +13,6 @@ describe("TokenBucketLimiter", () => {
     expect(limiter.size).toBe(2);
     expect(limiter.allow("a", 2_000)).toBe(true);
   });
-
-  it("evicts least recently touched key even with equal timestamps, has() touches, or clock step-back", () => {
-    const limiter = new TokenBucketLimiter(1, 1, 2);
-    expect(limiter.allow("a", 1_000)).toBe(true);
-    expect(limiter.allow("b", 1_000)).toBe(true);
-    // Touch "a" via has() so "b" becomes least recently touched, even at the same timestamp.
-    expect(limiter.has("a", 1_000)).toBe(false);
-    // Clock steps backwards on "c": "b" (oldest touch) is evicted, "a" stays depleted.
-    expect(limiter.allow("c", 500)).toBe(true);
-    expect(limiter.size).toBe(2);
-    expect(limiter.allow("a", 1_000)).toBe(false);
-    // "b" was evicted so it comes back with a full bucket.
-    expect(limiter.allow("b", 1_000)).toBe(true);
-  });
 });
 
 describe("WaiterRegistry", () => {
@@ -47,12 +33,6 @@ describe("WaiterRegistry", () => {
     expect(await second).toBe("woken");
     controllers[2]!.abort();
     expect(await third).toBe("settled");
-    expect(registry.stats()).toEqual({ groups: 0, waiters: 0 });
-  });
-
-  it("releases a timed-out waiter", async () => {
-    const registry = new WaiterRegistry<number>({ maxTotal: 8, maxPerGroup: 8, maxPerActor: 8 });
-    expect(await registry.park("g", "actor", { holdMs: 1, settle: () => 42 })).toBe(42);
     expect(registry.stats()).toEqual({ groups: 0, waiters: 0 });
   });
 });

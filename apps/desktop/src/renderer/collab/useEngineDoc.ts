@@ -104,6 +104,8 @@ export type UseEngineDoc = {
   // A known terminal save failure. The save-state chip uses this instead of
   // its generic error text so it can name the constraint and measured bytes.
   saveError: string | null;
+  // Nobody refused the save: it got no answer.
+  saveUnanswered: boolean;
   authorCapacity: boolean;
   // Main could no longer resolve the live file at the path the renderer read.
   // The caller replaces the stale document instead of recreating the file.
@@ -420,6 +422,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     saveState: settled?.saveState ?? UNKNOWN_SAVE_STATE,
     saveSlow: settled?.saveSlow ?? false,
     saveError: settled?.saveError ?? null,
+    saveUnanswered: settled?.saveUnanswered ?? false,
     authorCapacity: settled?.authorCapacity ?? false,
     documentUnavailable,
     liveHostUnavailable:

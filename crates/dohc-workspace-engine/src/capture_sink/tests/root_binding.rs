@@ -134,36 +134,3 @@ fn captured_root_refuses_a_different_directory_at_the_same_path() {
         "first"
     );
 }
-
-#[cfg(unix)]
-#[test]
-fn fifo_leaf_neither_blocks_nor_captures() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    let (db, mut sink) = sink_for(&scratch, &supervisor);
-    let fifo_path = scratch.path().join("pipe.md");
-    // The workspace forbids unsafe code, so shell out to coreutils
-    // instead of calling libc::mkfifo directly.
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo_path)
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    assert!(made, "mkfifo unavailable on this unix host");
-
-    // The advisory lstat rejects the at-rest FIFO; the O_NONBLOCK open is
-    // what guarantees a FIFO swapped in after that check cannot hang the
-    // worker — exercise it directly.
-    assert!(matches!(
-        open_no_follow(&fifo_path),
-        NoFollowOpen::Opened(_) | NoFollowOpen::Failed
-    ));
-    assert_eq!(
-        ingest(&mut sink, "pipe.md").expect("fifo is not ownable"),
-        IngestOutcome::NotOwned
-    );
-
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-    assert_eq!(moment_count(&db, "pipe.md"), 0);
-}

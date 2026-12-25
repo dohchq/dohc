@@ -1,11 +1,12 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { CopyButton } from "../ui/CopyButton";
 import { SecondaryButton } from "../ui/controls";
 import { PendingStateAt } from "../ui/PendingState";
 import { usePendingPhase } from "../ui/useShownAfter";
+import { useRefused } from "../useRefused";
 import { WorkLinkText } from "./workReferences";
 import {
   pendingSendStatus,
@@ -44,8 +45,11 @@ function PendingSendRow(props: {
   const { held, unread, status } = pendingSendStatus(row);
   const phase = usePendingPhase(held && !unread);
   const settles = row.state === "failed" || held;
+  const item = useRef<HTMLLIElement>(null);
+  useRefused(item, row.state === "failed" && !!row.refused);
   return (
     <li
+      ref={item}
       data-testid={`${props.testIdPrefix}-pending-row`}
       data-state={row.state}
       className="rounded-lg border border-line bg-panel-2 px-3 py-2 text-[13px]"

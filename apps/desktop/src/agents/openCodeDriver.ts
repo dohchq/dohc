@@ -26,7 +26,10 @@ const GIT_TIMEOUT_MS = 15_000;
 
 // OpenCode asks Git from the closest .git entry's parent, and uses the
 // checkout Git reports as the base for its edit rules.
-async function openCodeEditFolder(rootPath: string, env: NodeJS.ProcessEnv): Promise<string> {
+async function openCodeEdits(
+  rootPath: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{ checkout: string; folder: string } | null> {
   try {
     const root = await realpath(rootPath);
     let folder = root;
@@ -37,13 +40,13 @@ async function openCodeEditFolder(rootPath: string, env: NodeJS.ProcessEnv): Pro
       ))
     ) {
       const parent = dirname(folder);
-      if (parent === folder) return "";
+      if (parent === folder) return null;
       folder = parent;
     }
     const { command } = resolveSpawnCommand(process.platform === "win32" ? "git.exe" : "git", [], {
       env,
     });
-    if (process.platform === "win32" && !isAbsolute(command)) return "";
+    if (process.platform === "win32" && !isAbsolute(command)) return null;
     const revParse = (...args: string[]) =>
       execFileAsync(command, ["-C", folder, "rev-parse", ...args], {
         env: { ...env, DOHC_RUN_SECRET: undefined },
@@ -51,7 +54,7 @@ async function openCodeEditFolder(rootPath: string, env: NodeJS.ProcessEnv): Pro
         killSignal: "SIGKILL",
         windowsHide: true,
       });
-    const checkout = await revParse("--show-toplevel").then(
+    const top = await revParse("--show-toplevel").then(
       ({ stdout }) => stdout.replace(/[\r\n]+$/u, ""),
       async (error: unknown) => {
         if (!(error instanceof Error && "code" in error && typeof error.code === "number"))
@@ -60,13 +63,14 @@ async function openCodeEditFolder(rootPath: string, env: NodeJS.ProcessEnv): Pro
         return folder;
       },
     );
-    if (!isAbsolute(checkout)) return "";
-    const path = relative(await realpath(checkout), root);
-    return isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)
-      ? ""
-      : path.split(sep).join("/");
+    if (!isAbsolute(top)) return null;
+    const checkout = await realpath(top);
+    const path = relative(checkout, root);
+    return path === "" || isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)
+      ? null
+      : { checkout, folder: path.split(sep).join("/") };
   } catch {
-    return "";
+    return null;
   }
 }
 
@@ -90,16 +94,22 @@ function spellings(name: string): string[] {
  */
 function openCodeRunEnvironment(
   run: ToolRun,
-  editFolder: string,
+  edits: Awaited<ReturnType<typeof openCodeEdits>>,
   others?: readonly string[],
 ): NodeJS.ProcessEnv {
   const name = OPENCODE_RUN_NAME;
   const { readOnly, shell } = run;
   const { command, args, cliBin } = run.server;
-  const folder = editFolder;
+  // Rules see a file outside the workspace by its folder, and an edit by its
+  // path from the checkout's top, or in later versions by its full path.
+  const copies = run.copies?.folder;
+  const inCopies = (folder: string) => ({ [`${folder.split(sep).join("/")}/*/*`]: "allow" });
   const edit = {
-    "*": folder ? "deny" : "allow",
-    ...(folder ? { [`${folder}/*`]: "allow" } : {}),
+    "*": edits ? "deny" : "allow",
+    ...(edits ? { [`${edits.folder}/*`]: "allow" } : {}),
+    ...(edits && copies
+      ? { ...inCopies(relative(edits.checkout, copies)), ...inCopies(copies) }
+      : {}),
     // In every letter case: a Mac disk reads .DOHC as .dohc, and OpenCode
     // ignores case only on Windows.
     ...Object.fromEntries(
@@ -136,6 +146,9 @@ function openCodeRunEnvironment(
           read: { "*": "allow", "mcp:*": "deny" },
           glob: "allow",
           grep: "allow",
+          ...(copies && !readOnly
+            ? { external_directory: { "*": "deny", ...inCopies(copies) } }
+            : {}),
           ...(readOnly ? {} : { todowrite: "allow", edit, bash: shell ? "allow" : "deny" }),
           [`${name}_*`]: "allow",
         },
@@ -311,8 +324,8 @@ export const openCodeDriver: AgentToolDriver = {
     const chained = run.chained ?? false;
     refuseOpenCodeSettings(run.rootPath, run.agentName, chained);
     const scrubbed = withoutRelativeOpenCodeConfig(run.env);
-    const editFolder = run.readOnly ? "" : await openCodeEditFolder(run.rootPath, scrubbed);
-    const env = { ...scrubbed, ...openCodeRunEnvironment(run, editFolder) };
+    const edits = run.readOnly ? null : await openCodeEdits(run.rootPath, scrubbed);
+    const env = { ...scrubbed, ...openCodeRunEnvironment(run, edits) };
     // A reply-only run turns off all the person's servers; a Room's, their dohc ones.
     const turnsOff = run.readOnly ? () => true : run.room ? runsDohcMcp : null;
     return {
@@ -324,7 +337,7 @@ export const openCodeDriver: AgentToolDriver = {
               const others = Object.entries(await openCodeServers(run, env)).flatMap(
                 ([name, entry]) => (name !== OPENCODE_RUN_NAME && turnsOff(entry) ? [name] : []),
               );
-              const confirmed = { ...env, ...openCodeRunEnvironment(run, editFolder, others) };
+              const confirmed = { ...env, ...openCodeRunEnvironment(run, edits, others) };
               // An organization's settings load after dohc's and can turn a server back on.
               const on = others.length
                 ? Object.entries(await openCodeServers(run, confirmed)).find(

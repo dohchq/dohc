@@ -12,7 +12,7 @@ import { isInside } from "../security/pathContainment";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import type { ShareViewSelector } from "./shareViewInfo";
-import { RelayUnauthorizedError } from "@dohc/workspace-contracts/relay";
+import { RelayUnauthorizedError, SharedFileArrivingError } from "@dohc/workspace-contracts/relay";
 import { ShareMountStatusRow } from "../ipc/bridgeContract";
 import { SharePinInvalidError } from "./shareViewRecords";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
@@ -546,7 +546,7 @@ export function shareMountResultRow(input: {
  */
 export function classifyShareMountRefreshError(
   error: unknown,
-): { kind: "abort"; message: string } | { kind: "row"; status: "damaged" | "failed" } {
+): { kind: "abort"; message: string } | { kind: "row"; status: "damaged" | "failed" | "arriving" } {
   if (error instanceof RelayUnauthorizedError) {
     return {
       kind: "abort",
@@ -554,6 +554,7 @@ export function classifyShareMountRefreshError(
     };
   }
   if (error instanceof SharePinInvalidError) return { kind: "row", status: "damaged" };
+  if (error instanceof SharedFileArrivingError) return { kind: "row", status: "arriving" };
   return { kind: "row", status: "failed" };
 }
 

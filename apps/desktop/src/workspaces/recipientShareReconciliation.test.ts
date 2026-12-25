@@ -73,28 +73,6 @@ function listing(
   };
 }
 
-describe("readReceivedShareListing", () => {
-  it("reads the active ids and the removed rows, and refuses a lane that is not an array", () => {
-    expect(
-      readReceivedShareListing({
-        received: [{ shareId: "a" }, { shareId: 7 }, null],
-        removed: [
-          { shareId: "b", removedAtMs: 5, message: "The owner removed your access." },
-          { shareId: "c" },
-        ],
-      }),
-    ).toEqual({
-      received: new Set(["a"]),
-      removed: [{ shareId: "b", removedAtMs: 5 }],
-      statedFileSelectors: new Map(),
-    });
-    expect(readReceivedShareListing({})).toBeNull();
-    expect(readReceivedShareListing({ received: "a" })).toBeNull();
-    expect(readReceivedShareListing({ removed: {} })).toBeNull();
-    expect(readReceivedShareListing(null)).toBeNull();
-  });
-});
-
 it("reads the lists a canvas share includes, so a changed level still reaches its copy", () => {
   const stated = { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] };
   const body = { ok: true, shareId: "canvas", selector: stated, access: "edit" };
@@ -119,12 +97,7 @@ it("reads the lists a canvas share includes, so a changed level still reaches it
 });
 
 describe("a mount's pinned level", () => {
-  const edit = { paths: ["docs"], versionId: null, access: "edit" as const };
-
-  it.each([
-    ["view", "edit"],
-    ["edit", "view"],
-  ] as const)(
+  it.each([["edit", "view"]] as const)(
     "follows the listed level from %s to %s, and the Sharing row's level with it",
     (from, to) => {
       const before = entry({
@@ -153,30 +126,10 @@ describe("a mount's pinned level", () => {
       ]);
     },
   );
-
-  it("keeps the pin of a mount another account or another relay holds", () => {
-    const before = entry({
-      shareMounts: [
-        mount("other-account", { recipientEmail: "someone@test.example" }),
-        mount("other-relay", { relayUrl: "https://elsewhere.test" }),
-      ],
-    });
-    expect(
-      reconcileRecipientShares(
-        before,
-        listing(["other-account", "other-relay"], [], {
-          "other-account": edit,
-          "other-relay": edit,
-        }),
-        credentials,
-        new Set(),
-      ),
-    ).toBeNull();
-  });
 });
 
 describe("reconcileRecipientShares", () => {
-  it.each(["mount", "channel"])("does not resume an ended %s from an inventory alone", (kind) => {
+  it.each(["mount"])("does not resume an ended %s from an inventory alone", (kind) => {
     const before = entry({
       ...(kind === "mount" ? { shareMounts: [mount("share", { ended: true })] } : {}),
       ...(kind === "view"

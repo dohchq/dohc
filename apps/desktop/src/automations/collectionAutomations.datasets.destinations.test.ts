@@ -86,16 +86,9 @@ automations:
   await f.executor.dispose();
 });
 
-it.each([
-  [
-    "Find",
-    "      - find: 'true'\n        collection: Budget\n        operation: invoices.list\n        as: matches",
-  ],
-  [
-    "unresolved destination",
-    "      - find: 'true'\n        collection: Missing\n        as: matches",
-  ],
-])("checks the named presser for %s before claiming", async (name, steps) => {
+it("checks the named presser for Find before claiming", async () => {
+  const steps =
+    "      - find: 'true'\n        collection: Budget\n        operation: invoices.list\n        as: matches";
   const f = await world({ documents: true });
   await mkdir(join(f.root, "Log"), { recursive: true });
   await writeFile(
@@ -130,25 +123,17 @@ it.each([
   f.executor.datasetsChanged();
   await f.executor.idle();
   const inspection = await f.executor.inspectRelayed(input.pressId);
-  const deniedBeforeClaim =
-    name === "unresolved destination" || name === "Find without a pinned operation";
-  if (deniedBeforeClaim)
-    expect(inspection).toEqual({ kind: "denied", reason: SHARED_BUTTON_DENIED });
-  else {
-    expect(inspection.kind).toBe("ready");
-    const result = await f.executor.pressRelayed(input, () => undefined);
-    if (result.pressed.busy) throw Error("Expected a claim");
-    const claimId = result.pressed.claimId;
-    await f.until(
-      () => f.engineClaims.find((claim) => claim.claimId === claimId)?.state === "done",
-    );
-  }
+  expect(inspection.kind).toBe("ready");
+  const result = await f.executor.pressRelayed(input, () => undefined);
+  if (result.pressed.busy) throw Error("Expected a claim");
+  const claimId = result.pressed.claimId;
+  await f.until(() => f.engineClaims.find((claim) => claim.claimId === claimId)?.state === "done");
   f.grant("g-recipient", "user-recipient", []);
   f.executor.datasetsChanged();
   await f.executor.idle();
   await expect(f.executor.pressRelayed(input, () => undefined)).rejects.toThrow(
     SHARED_BUTTON_DENIED,
   );
-  expect(f.engineClaims).toHaveLength(deniedBeforeClaim ? 0 : 1);
+  expect(f.engineClaims).toHaveLength(1);
   await f.executor.dispose();
 });

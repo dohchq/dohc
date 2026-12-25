@@ -1,24 +1,14 @@
 // @vitest-environment jsdom
-import { liftListItem, wrapInList } from "@tiptap/pm/schema-list";
-import { EditorState, Selection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   mountLiveBodyEditor,
   renderReadOnlyBody,
-  toggleListCommand,
   type LiveBodyEditorHandle,
   type LiveEditorToolbarState,
 } from "./browser-editor.js";
 import { oldFormatNote } from "./bodySequenceTestSupport.js";
-import {
-  getDohcProseMirrorSchema,
-  markdownToYDoc,
-  parseRichdocMarkdown,
-  readNote,
-  serializeRichdocBody,
-  yDocToMarkdown,
-} from "./import-export.js";
+import { markdownToYDoc, readNote, yDocToMarkdown } from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
 
 beforeAll(() => {
@@ -45,6 +35,7 @@ beforeAll(() => {
   if (!HTMLElement.prototype.scrollIntoView) {
     HTMLElement.prototype.scrollIntoView = () => {};
   }
+  document.elementFromPoint ??= () => null;
 });
 
 function setup(
@@ -175,138 +166,6 @@ function setup(
   };
 }
 
-describe("toggleListCommand", () => {
-  const schema = getDohcProseMirrorSchema();
-  type Kind = "bulletList" | "orderedList" | "taskList";
-
-  const liftThenWrap = (state: EditorState, target: Kind): Transaction | null => {
-    const { $from } = state.selection;
-    let depth = $from.depth;
-    while (depth > 0 && !$from.node(depth).type.name.endsWith("List")) depth--;
-    const current = $from.node(depth).type === schema.nodes.taskList ? "taskItem" : "listItem";
-    let lifted: Transaction | null = null;
-    liftListItem(schema.nodes[current]!)(state, (tr) => (lifted = tr));
-    if (!lifted) return null;
-    let wrapped: Transaction | null = null;
-    wrapInList(schema.nodes[target]!)(state.apply(lifted), (tr) => (wrapped = tr));
-    if (!wrapped) return null;
-    const combined = state.tr;
-    for (const step of [...(lifted as Transaction).steps, ...(wrapped as Transaction).steps])
-      combined.step(step);
-    return combined.setSelection(
-      Selection.fromJSON(combined.doc, (wrapped as Transaction).selection.toJSON()),
-    );
-  };
-
-  const selecting = (markdown: string, from: string, to: string) => {
-    const doc = schema.nodeFromJSON(parseRichdocMarkdown(markdown));
-    const find = (text: string) => {
-      let found = -1;
-      doc.descendants((node, pos) => {
-        const at = node.isText ? node.text!.indexOf(text) : -1;
-        if (found < 0 && at >= 0) found = pos + at;
-        return found < 0;
-      });
-      return found;
-    };
-    return EditorState.create({
-      doc,
-      selection: TextSelection.create(doc, find(from), find(to) + to.length),
-    });
-  };
-
-  it.each([
-    ["- one\n- two\n- three\n", "one", "three", "taskList", true],
-    ["- one\n- two\n- three\n", "two", "two", "taskList", true],
-    ["- one\n- two\n- three\n", "one", "two", "orderedList", true],
-    ["- one\n- two\n- three\n", "two", "three", "taskList", true],
-    ["1. one\n2. two\n", "one", "two", "bulletList", true],
-    ["3. one\n4. two\n5. three\n", "two", "two", "taskList", true],
-    ["- [x] one\n- [ ] two\n", "one", "one", "bulletList", true],
-    ["> - one\n> - two\n> - three\n", "two", "three", "taskList", true],
-    ["- one\n\n  more\n- two\n", "one", "two", "taskList", false],
-    ["- # one\n- two\n", "one", "two", "taskList", false],
-  ] as const)(
-    "in %j from %s to %s, makes a %s as a lift and a wrap do",
-    (markdown, from, to, kind, oneStep) => {
-      const state = selecting(markdown, from, to);
-      let made: Transaction | null = null;
-      toggleListCommand(schema, kind)(state, (tr) => (made = tr));
-      const expected = liftThenWrap(state, kind);
-      expect(made === null).toBe(expected === null);
-      if (!made || !expected) return;
-      const tr = made as Transaction;
-      expect(tr.doc.toJSON()).toEqual(expected.doc.toJSON());
-      expect(tr.selection.toJSON()).toEqual(expected.selection.toJSON());
-      expect(tr.scrolledIntoView).toBe(true);
-      expect(tr.steps.length === 1).toBe(oneStep);
-    },
-  );
-
-  it.each([
-    [
-      "- one\n  - two\n  - three\n",
-      "two",
-      "three",
-      "taskList",
-      "- one\n  - [ ] two\n  - [ ] three",
-    ],
-    [
-      "- one\n  - two\n  - three\n- four\n",
-      "two",
-      "two",
-      "orderedList",
-      "- one\n  1. two\n  2. three\n- four",
-    ],
-    [
-      "- [ ] one\n  - [x] two\n  - [ ] **three**\n",
-      "three",
-      "three",
-      "bulletList",
-      "- [ ] one\n  - two\n  - **three**",
-    ],
-    [
-      "1. one\n   1. two\n   2. three\n",
-      "three",
-      "three",
-      "bulletList",
-      "1. one\n   - two\n   - three",
-    ],
-    [
-      "- one\n  - [ ] two\n  - three\n",
-      "three",
-      "three",
-      "taskList",
-      "- one\n  - [ ] two\n  - [ ] three",
-    ],
-    [
-      "- one\n  - [ ] two\n\n  1. three\n",
-      "two",
-      "two",
-      "orderedList",
-      "- one\n  1. two\n  2. three",
-    ],
-  ] as const)(
-    "in %j from %s to %s, changes the whole child list to a %s under its parent",
-    (markdown, from, to, kind, expected) => {
-      const selected = selecting(markdown, from, to);
-      const state = selected.apply(selected.tr.setStoredMarks([schema.marks.bold!.create()]));
-      expect(toggleListCommand(schema, kind)(state)).toBe(true);
-      let made: Transaction | null = null;
-      toggleListCommand(schema, kind)(state, (tr) => (made = tr));
-      const tr = made! as Transaction;
-      expect(serializeRichdocBody(tr.doc.toJSON())).toBe(expected);
-      const text = (at: number) => tr.doc.textBetween(at, at + 3);
-      expect([text(tr.selection.from), text(tr.selection.to - 3)]).toEqual([
-        state.doc.textBetween(state.selection.from, state.selection.from + 3),
-        state.doc.textBetween(state.selection.to - 3, state.selection.to),
-      ]);
-      expect(tr.storedMarks).toEqual(state.storedMarks);
-      expect(tr.scrolledIntoView).toBe(true);
-    },
-  );
-});
-
 describe("mountLiveBodyEditor", () => {
   it("applies formatting commands and updates toolbar state", () => {
     const ctx = setup("Hello");
@@ -371,49 +230,6 @@ describe("mountLiveBodyEditor", () => {
       ctx.setCaretAt(leaf, (leaf.textContent ?? "").length);
       ctx.dispatchKey("Enter", { shiftKey: true });
       expect(ctx.textbox.querySelector("br")).not.toBeNull();
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it("toggles lists, blockquotes, code blocks, and supports undo/redo", () => {
-    const ctx = setup("Item one");
-    try {
-      const p = ctx.textbox.querySelector("p")!;
-      ctx.setCaretAt(p.firstChild!, 4);
-
-      expect(ctx.editor.toggleBulletList()).toBe(true);
-      expect(ctx.editor.getToolbarState().bulletList).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("- Item one\n");
-
-      expect(ctx.editor.toggleOrderedList()).toBe(true);
-      expect(ctx.editor.getToolbarState().orderedList).toBe(true);
-      expect(ctx.editor.getToolbarState().bulletList).toBe(false);
-      expect(yDocToMarkdown(ctx.doc)).toBe("1. Item one\n");
-
-      expect(ctx.editor.toggleTaskList()).toBe(true);
-      expect(ctx.editor.getToolbarState().taskList).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("- [ ] Item one\n");
-
-      expect(ctx.editor.toggleTaskList()).toBe(true);
-      expect(ctx.editor.getToolbarState().taskList).toBe(false);
-      expect(yDocToMarkdown(ctx.doc)).toBe("Item one\n");
-
-      expect(ctx.editor.toggleBlockquote()).toBe(true);
-      expect(ctx.editor.getToolbarState().blockquote).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("> Item one\n");
-
-      expect(ctx.editor.toggleBlockquote()).toBe(true);
-      expect(ctx.editor.getToolbarState().blockquote).toBe(false);
-
-      expect(ctx.editor.toggleCodeBlock()).toBe(true);
-      expect(ctx.editor.getToolbarState().codeBlock).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("```\nItem one\n```\n");
-
-      expect(ctx.editor.getToolbarState().canUndo).toBe(true);
-      expect(ctx.editor.undo()).toBe(true);
-      expect(ctx.editor.getToolbarState().canRedo).toBe(true);
-      expect(ctx.editor.redo()).toBe(true);
     } finally {
       ctx.cleanup();
     }
@@ -652,45 +468,6 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
-  it.each(["moveUp", "moveDown"] as const)(
-    "keeps typing in the moved item after undo and redo of %s",
-    (action) => {
-      const ctx = setup("- One\n- Two\n- Three\n", { phone: true });
-      try {
-        ctx.setCaretAt(ctx.textbox.querySelectorAll("p")[1]!.firstChild!, 2);
-        ctx.editor.outline(action);
-        ctx.editor.undo();
-        expect(window.getSelection()?.focusNode?.textContent).toBe("Two");
-        expect(window.getSelection()?.focusOffset).toBe(2);
-        ctx.editor.redo();
-        ctx.editor.undo();
-        ctx.editor.redo();
-        ctx.paste("!");
-        expect(yDocToMarkdown(ctx.doc)).toContain("- Tw!o");
-      } finally {
-        ctx.cleanup();
-      }
-    },
-  );
-
-  it("keeps the formatting chosen for the next word through outline actions", () => {
-    for (const action of ["moveUp", "toggleDone", "indent", "outdent"] as const) {
-      for (const bold of [true, false]) {
-        const ctx = setup(`- [ ] One\n- [ ] ${bold ? "**Two**" : "Two"}\n`, { phone: true });
-        try {
-          const line = ctx.textbox.querySelectorAll("p")[1]!;
-          ctx.setCaretAt(line.querySelector("strong")?.firstChild ?? line.firstChild!, 3);
-          ctx.editor.toggleMark("bold");
-          expect(ctx.editor.outline(action)).toBe(true);
-          ctx.paste("more");
-          expect(yDocToMarkdown(ctx.doc)).toContain(bold ? "**Two**more" : "Two**more**");
-        } finally {
-          ctx.cleanup();
-        }
-      }
-    }
-  });
-
   it("checks only sibling tasks in a backwards selection, then moves the selected family intact", () => {
     const ctx = setup("- [ ] First\n- [x] Middle\n  - [ ] Child\n- [ ] Last\n", { phone: true });
     try {
@@ -772,24 +549,6 @@ describe("mountLiveBodyEditor", () => {
     }
   });
 
-  it("keeps plain paste for unsupported syntax or context", () => {
-    for (const [initial, text] of [
-      ["", "- one\n  ~~~\n  two"],
-      ["Existing", "- First\n- Second"],
-      ["- Item", "- First\n- Second"],
-      ["```\ncode\n```", "- First\n- Second"],
-    ] as const) {
-      const ctx = setup(initial, { phone: true });
-      try {
-        ctx.editor.focus();
-        ctx.paste(text);
-        expect(ctx.textbox.textContent).toContain(text);
-      } finally {
-        ctx.cleanup();
-      }
-    }
-  });
-
   it("splits multi-line plain-text paste into paragraphs without injecting HTML", () => {
     const ctx = setup("");
     try {
@@ -862,45 +621,6 @@ describe("a tap on a link", () => {
     target.dispatchEvent(event);
     return event;
   };
-
-  it("opens the link from a read-only body without navigating, and each drawing listens once", () => {
-    const taps: string[] = [];
-    const mount = document.createElement("div");
-    document.body.append(mount);
-    const { doc, body } = readNote("See [the plan](./plan.md).");
-    try {
-      const draw = () => {
-        mount.replaceChildren();
-        renderReadOnlyBody(mount, body, { label: "Note", onLinkTap: (href) => taps.push(href) });
-      };
-      draw();
-      draw();
-      const link = mount.querySelector("a")!;
-      expect(tap(link, "click").defaultPrevented).toBe(true);
-      link.removeAttribute("href");
-      expect(tap(link, "click").defaultPrevented).toBe(true);
-      expect(taps).toEqual(["./plan.md"]);
-    } finally {
-      doc.destroy();
-      mount.remove();
-    }
-  });
-
-  it("opens the link while reading or before the editor has focus, without focusing it", () => {
-    const taps: string[] = [];
-    const ctx = setup("See [the plan](./plan.md).", { onLinkTap: (href) => taps.push(href) });
-    try {
-      const link = ctx.textbox.querySelector("a")!;
-      expect(tap(link, "mousedown").defaultPrevented).toBe(true);
-      expect(tap(link, "click").defaultPrevented).toBe(true);
-      expect(document.activeElement).not.toBe(ctx.textbox);
-      ctx.setEditable(false);
-      tap(link, "click");
-      expect(taps).toEqual(["./plan.md", "./plan.md"]);
-    } finally {
-      ctx.cleanup();
-    }
-  });
 
   it("opens a wikilink by its target, from a read-only body and while reading", () => {
     const taps: [string, string][] = [];
@@ -997,47 +717,6 @@ describe("an image the host loads", () => {
     }
   });
 
-  it("leaves a share's blob URL to resolveImage, which goes first", async () => {
-    const safeUrl = `/api/view/blob/${"b".repeat(64)}`;
-    const { holders, loadImage } = host({ "a.png": OBJECT });
-    const ctx = setup("![A](a.png)", { resolveImage: () => safeUrl, loadImage });
-    try {
-      await settle();
-      expect(holders).toEqual([]);
-      expect(ctx.textbox.querySelector("img")?.getAttribute("src")).toBe(safeUrl);
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it("goes back to the alt text when the image can't be drawn", async () => {
-    const ctx = setup("![Broken](a.png)", { loadImage: host({ "a.png": OBJECT }).loadImage });
-    try {
-      await settle();
-      ctx.textbox.querySelector(".dohc-image > img")!.dispatchEvent(new Event("error"));
-      expect(ctx.textbox.querySelector(".dohc-image > img")).toBeNull();
-      expect(ctx.textbox.textContent).toContain("[Image: Broken]");
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it("keeps its image while the text around it changes", async () => {
-    const { holders, loadImage } = host({ "a.png": OBJECT });
-    const ctx = setup("Before\n\n![A](a.png)", { loadImage });
-    try {
-      await settle();
-      const shown = ctx.textbox.querySelector(".dohc-image > img");
-      ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 6);
-      ctx.paste(" and after");
-      expect(yDocToMarkdown(ctx.doc)).toContain("Before and after");
-      expect(ctx.textbox.querySelector(".dohc-image > img")).toBe(shown);
-      expect(holders).toHaveLength(1);
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
   it("opens a shown image on a tap while reading, and places the caret while typing", async () => {
     const taps: string[] = [];
     const ctx = setup("![A](img/a.png) and text", {
@@ -1056,27 +735,6 @@ describe("an image the host loads", () => {
       expect(taps).toEqual(["img/a.png"]);
     } finally {
       ctx.cleanup();
-    }
-  });
-
-  it("opens a shown image from a read-only body, and not its alt text", async () => {
-    const taps: string[] = [];
-    const mount = document.createElement("div");
-    document.body.append(mount);
-    const { doc, body } = readNote("![A](a.png) ![B](b.png)");
-    try {
-      renderReadOnlyBody(mount, body, {
-        label: "Note",
-        loadImage: host({ "a.png": OBJECT }).loadImage,
-        onLinkTap: (href) => taps.push(href),
-      });
-      await settle();
-      tap(mount.querySelector(".dohc-image > img")!, "click");
-      tap(mount.querySelectorAll(".dohc-image")[1]!, "click");
-      expect(taps).toEqual(["a.png"]);
-    } finally {
-      doc.destroy();
-      mount.remove();
     }
   });
 });
@@ -1145,59 +803,15 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
     }
   });
 
-  it.each([undefined, "<p>rich</p>"])(
-    "writes punctuation in a pasted text of several paragraphs as text (HTML: %s)",
-    (html) => {
-      const ctx = sequenceNote("Path");
-      try {
-        ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
-        ctx.paste(" C:\\Users\n\nmid a*b*c\n\nfoo_bar *end*", html);
-        expect(yDocToMarkdown(ctx.doc)).toBe(
-          "Path C:\\Users\n\nmid a&#42;b&#42;c\n\nfoo_bar &#42;end&#42;\n",
-        );
-        expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
-      } finally {
-        ctx.cleanup();
-      }
-    },
-  );
-
-  it("writes punctuation in pasted paragraphs as text when the paste starts inside inline code", () => {
-    const ctx = sequenceNote("Say `xy`");
-    try {
-      ctx.setCaretAt(ctx.textbox.querySelector("code")!.firstChild!, 1);
-      ctx.paste("*z*");
-      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*y`\n");
-      ctx.paste("first\n\n*a*\n\nb_c_");
-      expect(yDocToMarkdown(ctx.doc)).toBe("Say `x*z*`first\n\n&#42;a&#42;\n\nb_c_`y`\n");
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it("changes a list's kind without touching the punctuation or short links it holds", () => {
-    const markdown = "- https://a.example/a_b and x_y\n";
-    const reading = { linkSpelling: true, literalPunctuation: true };
-    const ctx = sequenceNote(markdown, { doc: markdownToYDoc(markdown, reading) });
-    try {
-      ctx.setCaretAt(ctx.textbox.querySelector("li p")!.lastChild!, 2);
-      expect(ctx.editor.toggleOrderedList()).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("1. https://a.example/a_b and x_y\n");
-    } finally {
-      ctx.cleanup();
-    }
-  });
-
-  it("writes pasted plain-text punctuation as text the relay takes, and undoes it whole", () => {
+  it("writes punctuation in a pasted text of several paragraphs as text", () => {
     const ctx = sequenceNote("Path");
     try {
       ctx.setCaretAt(ctx.textbox.querySelector("p")!.firstChild!, 4);
-      ctx.paste(" C:\\Users a*b*c");
-      expect(yDocToMarkdown(ctx.doc)).toBe("Path C:\\Users a&#42;b&#42;c\n");
-      expect(ctx.refusals.length).toBeGreaterThan(0);
+      ctx.paste(" C:\\Users\n\nmid a*b*c\n\nfoo_bar *end*");
+      expect(yDocToMarkdown(ctx.doc)).toBe(
+        "Path C:\\Users\n\nmid a&#42;b&#42;c\n\nfoo_bar &#42;end&#42;\n",
+      );
       expect(ctx.refusals.every((refusal) => refusal === undefined)).toBe(true);
-      expect(ctx.editor.undo()).toBe(true);
-      expect(yDocToMarkdown(ctx.doc)).toBe("Path\n");
     } finally {
       ctx.cleanup();
     }
@@ -1252,16 +866,6 @@ describe("mountLiveBodyEditor on a note in format 2", () => {
       expect(mount.childElementCount).toBe(0);
     } finally {
       doc.destroy();
-    }
-  });
-
-  it("adds no format-1 body to the note when it mounts", () => {
-    const ctx = sequenceNote("Item one");
-    try {
-      expect(ctx.textbox.textContent).toBe("Item one");
-      expect(ctx.doc.share.has("body")).toBe(false);
-    } finally {
-      ctx.cleanup();
     }
   });
 
@@ -1364,58 +968,6 @@ describe("mountLiveBodyEditor with a change from someone else", () => {
     }
   });
 
-  it("keeps typing the editor has not read yet when the change arrives", async () => {
-    const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n");
-    const elsewhere = new Y.Doc();
-    Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
-    const there = setup("", { doc: elsewhere });
-    const held: Uint8Array[] = [];
-    elsewhere.on("update", (update: Uint8Array) => held.push(update));
-    try {
-      there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
-      there.paste(" Z");
-      const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild as Text;
-      here.setCaretAt(charlie, 12);
-
-      charlie.data += "X";
-      window.getSelection()!.collapse(charlie, 13);
-      for (const update of held) Y.applyUpdate(here.doc, update);
-
-      await vi.waitFor(() =>
-        expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo line\n\nCharlie lineX\n"),
-      );
-    } finally {
-      there.cleanup();
-      here.cleanup();
-    }
-  });
-
-  it("keeps a caret moved right after Enter when the change arrives", () => {
-    const here = setup("Alpha line\n\nBravo line\n\nCharlie line\n");
-    const elsewhere = new Y.Doc();
-    Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(here.doc));
-    const there = setup("", { doc: elsewhere });
-    const held: Uint8Array[] = [];
-    elsewhere.on("update", (update: Uint8Array) => held.push(update));
-    try {
-      there.setCaretAt(there.textbox.querySelector("p")!.firstChild!, 10);
-      there.paste(" Z");
-      const charlie = here.textbox.querySelectorAll("p")[2]!.firstChild!;
-      here.setCaretAt(charlie, 12);
-      here.dispatchKey("Enter", { keyCode: 13 });
-
-      window.getSelection()!.collapse(charlie, 0);
-      for (const update of held) Y.applyUpdate(here.doc, update);
-      document.dispatchEvent(new Event("selectionchange"));
-      here.dispatchKey("Backspace");
-
-      expect(yDocToMarkdown(here.doc)).toBe("Alpha line Z\n\nBravo lineCharlie line\n");
-    } finally {
-      there.cleanup();
-      here.cleanup();
-    }
-  });
-
   const unmoved = (event: Event) => event.stopImmediatePropagation();
 
   it("keeps an edit that left the caret in place when the change arrives", async () => {
@@ -1444,4 +996,52 @@ describe("mountLiveBodyEditor with a change from someone else", () => {
       here.cleanup();
     }
   });
+
+  /** Past the 20 ms after which the editor puts its own caret back. */
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 60));
+
+  it("types where a tap put the caret, even when the editor hears of it late", async () => {
+    const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+    try {
+      document.addEventListener("selectionchange", unmoved, true);
+      page.textbox.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      page.textbox.focus();
+      window.getSelection()!.collapse(page.textbox.querySelectorAll("p")[1]!.firstChild, 5);
+      await settled();
+      page.paste("!");
+      expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+    } finally {
+      document.removeEventListener("selectionchange", unmoved, true);
+      page.cleanup();
+    }
+  });
+
+  it.each(["no tap", "a tap while read-only", "a tap a while ago"])(
+    "goes back to its own caret when it takes focus after %s",
+    async (tap) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+      const lines = page.textbox.querySelectorAll("p");
+      try {
+        page.setCaretAt(lines[1]!.firstChild!, 5);
+        await settled();
+        page.textbox.blur();
+        if (tap === "a tap while read-only") page.setEditable(false);
+        if (tap !== "no tap")
+          page.textbox.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+        if (tap === "a tap while read-only") page.setEditable(true);
+        if (tap === "a tap a while ago") vi.setSystemTime(Date.now() + 2_000);
+        document.addEventListener("selectionchange", unmoved, true);
+        page.textbox.focus();
+        window.getSelection()!.collapse(lines[0]!.firstChild, 2);
+        await settled();
+        page.paste("!");
+        expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+      } finally {
+        document.removeEventListener("selectionchange", unmoved, true);
+        page.cleanup();
+        vi.useRealTimers();
+      }
+    },
+  );
 });

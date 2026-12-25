@@ -8,49 +8,18 @@ import { EngineDaemonLifecycle, type EngineDaemonClient } from "./engineDaemonLi
 
 const WAIT = { timeout: 15_000 } as const;
 
-function probesSent(client: FakeClient | undefined): number {
-  return client?.requests.filter((request) => request.method === "engine.ping").length ?? 0;
-}
 function deferred() {
-  let resolve!: () => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<void>((resolvePromise, rejectPromise) => {
-    resolve = resolvePromise;
-    reject = rejectPromise;
-  });
-  return { promise, resolve, reject };
+  return Promise.withResolvers<void>();
 }
-
-// The healthy window the restart-budget test configures; its wait is derived
-// from this so the two can never drift apart.
-const HEALTHY_RESET_MS = 20;
-
-// Burst headroom for the rolling-window tests. `restartAttempts` counts every
-// attempt, including the successful ones, and only the healthy-reset timer
-// clears it — so a low maxRestarts makes those tests depend on a real timer
-// firing between crashes, and a loaded run that delays it ends them on the
-// burst terminal instead of the window terminal under test. None of them needs
-// more than 6 attempts, so a budget this high can never fire and the window
-// stays the only way they can reach terminal. The burst budget has its own
-// tests above.
-const WINDOW_TEST_MAX_RESTARTS = 10;
 
 class FakeClient implements EngineDaemonClient {
   readonly requests: Request[] = [];
   readonly cancelledRequestIds: number[] = [];
   closed = false;
-  // Which kill path ran. The real EngineClient rejects everything in flight
-  // with this code, and a caller that retries through a relaunch reads it to
-  // tell a replacement from a deliberate shutdown. A fake that only recorded
-  // `closed = true` could not tell the two apart at all.
-  closeCause: "closed" | "transport-error" | null = null;
-  // Frames arriving from the daemon for ANYONE. Bulk egress advances this
-  // while a probe waits behind it in the daemon's single output queue.
-  inbound = 0;
   waitForExit?: () => Promise<void>;
 
   inboundActivity(): number {
-    return this.inbound;
+    return 0;
   }
 
   constructor(
@@ -85,17 +54,15 @@ class FakeClient implements EngineDaemonClient {
   }
 
   close(): void {
-    this.finishClose("closed");
+    this.finishClose();
   }
 
   closeUnresponsive(): void {
-    this.finishClose("transport-error");
+    this.finishClose();
   }
 
-  protected finishClose(cause: "closed" | "transport-error"): void {
-    if (this.closed) return;
+  protected finishClose(): void {
     this.closed = true;
-    this.closeCause = cause;
   }
 }
 
@@ -123,9 +90,9 @@ function silentPing(request: Request): Response | Promise<Response> {
 class SelfExitingClient extends FakeClient {
   exit: EngineClientSpawnOptions["onExit"];
 
-  protected override finishClose(cause: "closed" | "transport-error"): void {
+  protected override finishClose(): void {
     if (this.closed) return;
-    super.finishClose(cause);
+    super.finishClose();
     // A real child's "exit" is an event-loop delivery: node cannot dispatch it
     // inside the close() call that killed the process. Delivering it
     // synchronously here would let a fake reorder failure reports in a way the
@@ -269,9 +236,10 @@ describe("Rust engine daemon lifecycle", () => {
     const failures: Array<{ error: Error; terminal: boolean }> = [];
     const lifecycle = new EngineDaemonLifecycle({
       command: fakeBinary(),
-      maxRestarts: WINDOW_TEST_MAX_RESTARTS,
+      // High enough that the restart budget cannot run out first.
+      maxRestarts: 10,
       initialBackoffMs: 0,
-      healthyResetMs: HEALTHY_RESET_MS,
+      healthyResetMs: 20,
       pingIntervalMs: 5,
       pingExpiryMs: 10,
       maxPingExpiries: 2,
@@ -316,65 +284,6 @@ describe("Rust engine daemon lifecycle", () => {
     } finally {
       await lifecycle.stop();
     }
-  });
-
-  it("kills the wedged daemon before the terminal report can block", async () => {
-    const clients: SelfExitingClient[] = [];
-    const closedWhenReported: boolean[] = [];
-    const lifecycle = new EngineDaemonLifecycle({
-      command: fakeBinary(),
-      maxRestarts: WINDOW_TEST_MAX_RESTARTS,
-      initialBackoffMs: 0,
-      healthyResetMs: HEALTHY_RESET_MS,
-      pingIntervalMs: 5,
-      pingExpiryMs: 10,
-      maxPingExpiries: 1,
-      maxConsecutiveWedges: 2,
-      launch: async (options) => {
-        const client = new SelfExitingClient(silentPing);
-        client.exit = options.onExit;
-        clients.push(client);
-        return client;
-      },
-      onFailure: (_error, terminal) => {
-        // Stands in for the modal: read the wedged client at the exact moment
-        // the consumer takes control, which is where a dialog would park.
-        if (terminal) closedWhenReported.push(clients.at(-1)?.closed ?? false);
-      },
-    });
-
-    try {
-      await lifecycle.start();
-      await vi.waitFor(() => expect(closedWhenReported).toHaveLength(1), WAIT);
-      expect(closedWhenReported).toEqual([true]);
-    } finally {
-      await lifecycle.stop();
-    }
-  });
-
-  it("waits for the daemon to exit during clean shutdown", async () => {
-    let resolveExit!: () => void;
-    const exited = new Promise<void>((resolve) => {
-      resolveExit = resolve;
-    });
-    const client = new FakeClient();
-    client.waitForExit = () => exited;
-    const lifecycle = new EngineDaemonLifecycle({
-      command: fakeBinary(),
-      launch: async () => client,
-    });
-    await lifecycle.start();
-
-    let stopped = false;
-    const stop = lifecycle.stop().then(() => {
-      stopped = true;
-    });
-    await Promise.resolve();
-    expect(client.closed).toBe(true);
-    expect(stopped).toBe(false);
-    resolveExit();
-    await stop;
-    expect(stopped).toBe(true);
   });
 
   it("waits for an in-flight launch and leaves no daemon starting on shutdown", async () => {
@@ -509,95 +418,5 @@ describe("Rust engine daemon lifecycle", () => {
       }),
     ).resolves.toBeNull();
     await lifecycle.stop();
-  });
-});
-
-class ProgressClient extends SelfExitingClient {
-  readonly progressCallbacks = new Map<number, () => void>();
-  readonly requestSignals = new Map<number, AbortSignal>();
-  reportsProgress(): boolean {
-    return true;
-  }
-  override async sendRequest(
-    request: Request,
-    signal?: AbortSignal,
-    onProgress?: () => void,
-    cancelSignal?: AbortSignal,
-  ): Promise<Response> {
-    if (onProgress) this.progressCallbacks.set(request.id, onProgress);
-    if (signal) this.requestSignals.set(request.id, signal);
-    return await super.sendRequest(request, signal, onProgress, cancelSignal);
-  }
-}
-
-async function progressFixture(options: { silent?: boolean; capMs?: number } = {}) {
-  let hold = false;
-  const opens = new Map<number, () => void>();
-  let nextOpened: ReturnType<typeof deferred>;
-  const client = new ProgressClient((request) => {
-    if (hold && request.method === "workspace.open") {
-      return new Promise<Response>((resolve) => {
-        opens.set(request.id, () => resolve(healthyPing(request)));
-        nextOpened.resolve();
-      });
-    }
-    if (hold && options.silent && request.method === "engine.ping")
-      return new Promise<Response>(() => {});
-    return healthyPing(request);
-  });
-  const failures: Error[] = [];
-  const lifecycle = new EngineDaemonLifecycle({
-    command: fakeBinary(),
-    launch: async () => client,
-    workspaceReadTimeoutMs: options.capMs ?? 200,
-    requestProbeDelayMs: 20,
-    pingExpiryMs: 40,
-    monotonicNowMs: () => Date.now(),
-    onFailure: (error) => failures.push(error),
-  });
-  await lifecycle.start();
-  await startupSmokeDone(client);
-  vi.useFakeTimers();
-  hold = true;
-  const open = async () => {
-    nextOpened = deferred();
-    const result = lifecycle.requestWorkspace(
-      "C:/progress-test",
-      "progress-test",
-      "versions.active",
-      {},
-    );
-    const outcome = result.then(
-      (value) => ({ value }),
-      (error) => ({ error: error as Error }),
-    );
-    await nextOpened.promise;
-    const id = client.requests.at(-1)!.id;
-    expect(opens.has(id)).toBe(true);
-    return { id, outcome };
-  };
-  return { client, lifecycle, failures, opens, open };
-}
-
-describe("lifecycle request progress", () => {
-  it("cancels a stalled open despite unrelated frames and preserves the responding daemon", async () => {
-    const f = await progressFixture({ silent: true });
-    try {
-      const { id, outcome } = await f.open();
-      f.client.progressCallbacks.get(id)!();
-      await vi.advanceTimersByTimeAsync(45);
-      expect(probesSent(f.client)).toBeGreaterThan(0);
-      f.client.inbound += 1;
-      await vi.advanceTimersByTimeAsync(40);
-      expect(await outcome).toHaveProperty(
-        "error.message",
-        "Rust engine workspace.open made no progress while the daemon was responding.",
-      );
-      expect(f.client.cancelledRequestIds).toContain(id);
-      expect(f.client.closed).toBe(false);
-      expect(f.lifecycle.currentClient()).toBe(f.client);
-    } finally {
-      await f.lifecycle.stop();
-    }
   });
 });

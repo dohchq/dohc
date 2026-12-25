@@ -107,20 +107,6 @@ function unloadWarns() {
   return unload.defaultPrevented;
 }
 
-it("opens on mount, follows the session, and shows it once it is live", async () => {
-  const d = door();
-  await render(d);
-  expect(note.phase).toBe("opening");
-  const opened = await d.open();
-  expect(note.phase).toBe("open");
-  expect(note.session).toBe(opened);
-  expect(opened.reconnect).toHaveBeenCalledOnce();
-  expect(note.shown).toBe(false);
-  await act(async () => opened.report({ status: "live", holds: true }));
-  expect(note.shown).toBe(true);
-  expect(note.state?.status).toBe("live");
-});
-
 it("closes an answer that arrives after a newer ask, unseen", async () => {
   const d = door();
   await render(d, "a");

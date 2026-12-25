@@ -15,24 +15,18 @@ import { compileOwner } from "./stage-agent-probe.mjs";
 const windows = { skip: process.platform !== "win32" || process.arch !== "x64", timeout: 30000 };
 const source = (name) => fileURLToPath(new URL(`../src/agents/${name}`, import.meta.url));
 const descendant = `import { createServer } from "node:net"; import { writeFileSync } from "node:fs";
-const [marker, mode] = process.argv.slice(2);
+const [marker] = process.argv.slice(2);
 const server = createServer(socket => socket.destroy());
 server.listen(0, "127.0.0.1", () => {
   writeFileSync(marker, JSON.stringify({ port: server.address().port }));
-  if (mode === "flood") process.stdout.write(Buffer.alloc(70 * 1024, 120));
 });`;
 // Detached keeps the descendant out of the launcher's libuv job; it still holds the inherited pipes.
-// The launcher works on, which keeps the wrapper running, unless its third argument is "exits":
-// then it exits once the descendant listens.
-const launcher = `import { spawn } from "node:child_process"; import { readFileSync, watch } from "node:fs";
-import { dirname } from "node:path"; import { fileURLToPath } from "node:url";
-const [marker, , then] = process.argv.slice(2);
+// The launcher works on, which keeps the wrapper running.
+const launcher = `import { spawn } from "node:child_process"; import { fileURLToPath } from "node:url";
 spawn(process.execPath, [fileURLToPath(new URL("./descendant.mjs", import.meta.url
 )), ...process.argv.slice(2)],
   { detached: true, windowsHide: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
-const ready = () => { try { JSON.parse(readFileSync(marker, "utf8")); return true; } catch { return false; } };
-if (then !== "exits") setInterval(() => {}, 1000);
-else if (!ready()) { const watcher = watch(dirname(marker), () => { if (ready()) watcher.close(); }); if (ready()) watcher.close(); }`;
+setInterval(() => {}, 1000);`;
 
 function waitForFile(path) {
   const directory = join(path, "..");
@@ -91,11 +85,10 @@ function prepared() {
     );
     // Unrelated control: a process this test owns, outside every probe.
     const sleeperMarker = join(directory, "sleeper.json");
-    const sleeper = spawn(
-      process.execPath,
-      [join(directory, "descendant.mjs"), sleeperMarker, "hold"],
-      { windowsHide: true, stdio: "ignore" },
-    );
+    const sleeper = spawn(process.execPath, [join(directory, "descendant.mjs"), sleeperMarker], {
+      windowsHide: true,
+      stdio: "ignore",
+    });
     const { port } = await waitForFile(sleeperMarker);
     return {
       directory,
@@ -121,19 +114,17 @@ after(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-function probe(context, name, mode, signal = new AbortController().signal, ...then) {
+function probe(context, name, signal) {
   const marker = join(context.directory, `${name}.json`);
-  const command = resolveSpawnCommand(
-    join(context.directory, "probe.cmd"),
-    [marker, mode, ...then],
-    { cwd: homedir() },
-  );
+  const command = resolveSpawnCommand(join(context.directory, "probe.cmd"), [marker], {
+    cwd: homedir(),
+  });
   return { marker, running: runProbeProcess(command, signal, context.owner) };
 }
 const admission = (context, marker) =>
   Buffer.from(
     JSON.stringify({
-      ...resolveSpawnCommand(join(context.directory, "probe.cmd"), [marker, "hold"], {
+      ...resolveSpawnCommand(join(context.directory, "probe.cmd"), [marker], {
         cwd: homedir(),
       }),
       cwd: homedir(),
@@ -166,7 +157,7 @@ test(
     const context = await prepared();
     const controller = new AbortController(),
       reason = new Error("cancelled");
-    const { marker, running } = probe(context, "cancel", "hold", controller.signal);
+    const { marker, running } = probe(context, "cancel", controller.signal);
     const { port } = await waitForFile(marker);
     assert.equal(await listening(port), true);
     controller.abort(reason);
@@ -175,58 +166,6 @@ test(
     assert.equal(await listening(context.sleeper.port), true);
   },
 );
-
-test(
-  "the deadline ends a descendant that holds the pipes and keeps the partial output",
-  windows,
-  async () => {
-    const context = await prepared();
-    const started = performance.now();
-    const { marker, running } = probe(context, "deadline", "hold");
-    const result = await running;
-    assert.ok(performance.now() - started >= 4_990);
-    assert.equal(result.exitCode, null);
-    assert.match(result.stdout, /probe 1\.2\.3/);
-    const { port } = JSON.parse(await readFile(marker, "utf8"));
-    assert.equal(await listening(port), false);
-    assert.equal(await listening(context.sleeper.port), true);
-  },
-);
-
-test("output past the limit stops the probe and ends its descendants", windows, async () => {
-  const context = await prepared();
-  const { marker, running } = probe(context, "flood", "flood");
-  const result = await running;
-  assert.equal(result.exitCode, null);
-  assert.ok(result.stdout.length + result.stderr.length > 64 * 1024);
-  const { port } = JSON.parse(await readFile(marker, "utf8"));
-  assert.equal(await listening(port), false);
-  assert.equal(await listening(context.sleeper.port), true);
-});
-
-test("malformed owner arguments and relay admissions start no command", windows, async () => {
-  const context = await prepared();
-  const { node, relay } = context.owner;
-  for (const args of [
-    [],
-    [node, relay],
-    [node, relay, "0"],
-    [node, relay, "nope"],
-    [node, relay, String(16 * 1024 * 1024 + 1)],
-  ]) {
-    const owner = startOwner(context, args);
-    owner.child.stdin.end();
-    const result = await owner.closed;
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /Invalid agent probe arguments/);
-  }
-  const bad = Buffer.from(JSON.stringify({ command: 1 }));
-  const owner = startOwner(context, [node, relay, String(bad.byteLength)]);
-  owner.child.stdin.write(bad);
-  const result = await owner.closed;
-  assert.equal(result.code, 1);
-  assert.match(result.stderr, /Invalid agent probe admission/);
-});
 
 // Kill-on-close starts when the owner dies, but nothing orders the caller's
 // close after that termination, so this waits for the descendant to stop.

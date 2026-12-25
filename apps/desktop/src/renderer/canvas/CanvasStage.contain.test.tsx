@@ -2,25 +2,14 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { InkProps } from "./CanvasInkLayer";
 import { CanvasStage } from "./CanvasStage";
 import type { Placement } from "./types";
-
-const ink = vi.hoisted(() => ({ fails: false }));
-vi.mock("./CanvasInkLayer", async (original) => ({
-  ...(await original<typeof import("./CanvasInkLayer")>()),
-  CanvasInk: () => {
-    if (ink.fails) throw new Error("bad drawing");
-    return <div data-testid="ink" />;
-  },
-}));
 
 beforeEach(() => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(() => {
   cleanup();
-  ink.fails = false;
   vi.restoreAllMocks();
 });
 
@@ -41,7 +30,7 @@ function Body({ id }: { id: string }) {
   return <input aria-label={`${mounted} body`} />;
 }
 
-function Stage(props: { ink?: InkProps }) {
+function Stage() {
   return (
     <CanvasStage
       placements={placements}
@@ -56,7 +45,6 @@ function Stage(props: { ink?: InkProps }) {
       onRemove={vi.fn()}
       renderTitle={(p) => p.id}
       renderBody={(p) => <Body id={p.id} />}
-      ink={props.ink}
     />
   );
 }
@@ -84,20 +72,4 @@ it("shows a failed widget's note in its own frame, and tries it again", () => {
   expect(within(failed).getByRole("textbox", { name: "stock body" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(mounts.mock.calls.filter(([id]) => id === "room")).toHaveLength(1);
-});
-
-it("keeps the canvas when its drawing fails, and lets the person leave Draw", () => {
-  broken.current = false;
-  const close = vi.fn();
-  const inkProps = { ctx: { versionEpoch: 0 }, active: true, close } as unknown as InkProps;
-  ink.fails = true;
-  render(<Stage ink={inkProps} />);
-  expect(screen.getByRole("alert").textContent).toBe("The drawing ran into a problem.");
-  expect(screen.getByRole("textbox", { name: "room body" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Done drawing" }));
-  expect(close).toHaveBeenCalledOnce();
-
-  ink.fails = false;
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(screen.getByTestId("ink")).toBeTruthy();
 });

@@ -13,7 +13,10 @@ import {
 } from "@dohc/security-contract/dataset-conversion";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
 import { generateDatasetSources } from "./datasetGenerator";
-import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  completeDatasetOperations,
+  hasGeneratedDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 import { generateFieldMigration, generateRemoveFieldMigration } from "./datasetFieldMigration";
 
 export class DatasetSchemaChangeError extends Error {
@@ -374,8 +377,15 @@ export function generateDatasetSchemaChange(input: {
     generated && executableChange
       ? generateDatasetSources(definition)
       : { definition: parseDatasetDefinition(definition), files: {} as Record<string, string> };
-  const operationSource =
-    generated && executableChange ? next.files[definition.operationsPath]! : input.operationSource;
+  const operationSource = !executableChange
+    ? input.operationSource
+    : generated
+      ? next.files[definition.operationsPath]!
+      : completeDatasetOperations({
+          definition: next.definition,
+          schemaSql,
+          operationSource: input.operationSource,
+        });
   return {
     definition: next.definition,
     schemaSql,

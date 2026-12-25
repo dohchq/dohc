@@ -32,5 +32,6 @@ pub use empty_store::{EMPTY_STORE_IMAGE_ENV, open_empty_store, write_empty_store
 pub use faults::{GateFaults, PanicFaults, ScriptedFaults};
 pub use fixtures::{decode_hex, flip_byte, open_store};
 pub use scratch::{
-    ScratchDir, engine_db_path, make_hardlink, try_make_dir_alias, try_make_file_symlink,
+    ScratchDir, assert_store_let_go, engine_db_path, make_hardlink, try_make_dir_alias,
+    try_make_file_symlink,
 };

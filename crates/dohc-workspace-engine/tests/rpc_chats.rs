@@ -1644,91 +1644,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn channel_list_wire_ids_match_get_wire_id() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let mut handle = open_workspace(&transport, &scratch, 1, "rpc-chat-wire-ids").await;
-    let mut id = 10;
-    // An imported General keeps its own wire id; ensureGeneral then adds the
-    // well-known one, so the channel has two mappings. The canonical id is the
-    // lowest, which here is the one recorded second.
-    for (channel_id, name) in [
-        ("legacy-general", "General"),
-        ("channel-unmapped", "Unmapped"),
-    ] {
-        call(
-            &transport,
-            &handle,
-            &mut id,
-            "chats.channels.create",
-            json!({ "channelId": channel_id, "name": name, "kind": "channel", "nowMs": 10 }),
-        )
-        .await;
-    }
-    let general = call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.ensureGeneral",
-        json!({ "nowMs": 11 }),
-    )
-    .await;
-    assert_eq!(general["channelId"], json!("legacy-general"));
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
-    {
-        let db = engine_db_path(&scratch).expect("db");
-        let mut store = EngineStore::open(&db, 30).expect("reopen own store");
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "DELETE FROM chat_channel_wire_ids \
-                     WHERE workspace_id = 'rpc-chat-wire-ids' AND channel_id = 'channel-unmapped'",
-                    [],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)
-            })
-            .expect("drop the unmapped channel's wire id");
-    }
-    id += 1;
-    handle = open_workspace(&transport, &scratch, id, "rpc-chat-wire-ids").await;
-
-    let listed = call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
-    let listed = listed["channels"].as_array().expect("channels").clone();
-    assert_eq!(listed.len(), 2);
-    for channel in &listed {
-        let channel_id = channel["channelId"].as_str().expect("channel id");
-        let wire = call(
-            &transport,
-            &handle,
-            &mut id,
-            "chats.channels.getWireId",
-            json!({ "channelId": channel_id }),
-        )
-        .await;
-        let expected = match channel_id {
-            "legacy-general" => json!("channel_wire_general_v1"),
-            "channel-unmapped" => Value::Null,
-            other => panic!("unexpected channel {other}"),
-        };
-        assert_eq!(wire["wireId"], expected, "{channel_id} getWireId");
-        // Present even when null, so a client can tell "unmapped" from "not sent".
-        assert_eq!(
-            channel.get("wireId"),
-            Some(&expected),
-            "{channel_id} listed"
-        );
-    }
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
     const THREADS: usize = 10_050;
     let scratch = ScratchDir::new().expect("scratch");
@@ -2343,4 +2258,87 @@ async fn passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission() {
         assert_eq!(counts, (1,1,0,0,0));
         Ok::<_,rusqlite::Error>(())
     }).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
+    let first = ScratchDir::new().expect("first scratch");
+    let second = ScratchDir::new().expect("second scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &first, 1, "rpc-questions").await;
+    let other = open_workspace(&transport, &second, 2, "rpc-questions-other").await;
+    let mut id = 10;
+    call(
+        &transport,
+        &handle,
+        &mut id,
+        "chats.channels.create",
+        json!({ "channelId": "channel", "name": "General", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    for (message, account, now) in [
+        ("local", None, 20),
+        ("owner", Some("owner"), 30),
+        ("recipient", Some("recipient"), 40),
+    ] {
+        let mut params = json!({
+            "channelId": "channel",
+            "threadId": format!("thread-{message}"),
+            "messageId": message,
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": now,
+        });
+        if let Some(account) = account {
+            params["authorUserId"] = json!(account);
+        }
+        call(&transport, &handle, &mut id, "chats.threads.start", params).await;
+    }
+    let listed = |message: &str, now: i64| {
+        json!({
+            "threadId": format!("thread-{message}"),
+            "messageId": message,
+            "askedAtMs": now,
+            "channelId": "channel",
+            "lane": "posts",
+        })
+    };
+    let method = "chats.decisions.listOpen";
+    for (owner, questions) in [
+        (
+            json!("owner"),
+            json!([listed("owner", 30), listed("local", 20)]),
+        ),
+        (Value::Null, json!([listed("local", 20)])),
+    ] {
+        let found = call(
+            &transport,
+            &handle,
+            &mut id,
+            method,
+            json!({ "ownerUserId": owner }),
+        )
+        .await;
+        assert_eq!(found, json!({ "questions": questions, "truncated": false }));
+    }
+    let elsewhere = call(
+        &transport,
+        &other,
+        &mut id,
+        method,
+        json!({ "ownerUserId": "owner" }),
+    )
+    .await;
+    assert_eq!(elsewhere, json!({ "questions": [], "truncated": false }));
+    let spoofed = call_error(
+        &transport,
+        &other,
+        &mut id,
+        method,
+        json!({ "ownerUserId": "owner", "workspaceId": "rpc-questions" }),
+    )
+    .await;
+    assert_eq!(spoofed.code, ErrorCode::InvalidParams);
 }

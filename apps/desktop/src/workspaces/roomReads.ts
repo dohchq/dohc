@@ -10,6 +10,7 @@ import type {
   ChatThread,
   LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
+import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import { homeRoom, type RoomWorkspace } from "./room";
 
 // A Room thread's heading: the Room's name and when the thread started, since
@@ -180,13 +181,21 @@ export function roomRunReads(
   const summary = async ({ openingMessage, ...found }: ChannelThreadSummary) => {
     const threadId = found.thread.id;
     const { kept, openDecisionCount } = await counted(threadId);
-    const read = (await messagesOf(threadId)).slice(0, found.lastReadSequence).filter(keep).length;
+    const all = await messagesOf(threadId);
+    const before = all.slice(0, found.lastReadSequence).filter(keep);
+    // The first unread message by time may have arrived after another unread
+    // one, so only an earlier message is surely read.
+    const unread = all[found.lastReadSequence];
+    const read = unread
+      ? before.filter((message) => compareMessageOrder(message, unread) < 0).length
+      : before.length;
     return {
       ...(await keptWork(threadId, found)),
       thread: await renamed(found.thread),
       messageCount: kept.length,
-      lastReadSequence: read,
-      unreadCount: kept.length - read,
+      lastReadSequence: before.length,
+      // The rest can hold read messages too, when the first unread one came late.
+      unreadCount: Math.min(kept.length - read, found.unreadCount),
       openDecisionCount,
       ...(openingMessage && keep(openingMessage)
         ? {

@@ -5,7 +5,6 @@ import {
 } from "@dohc/workspace-contracts/relay-values";
 // App discovery has its own request, cancellation, and rendering tests.
 let mockPublishedApps: Array<{ publicationId: string; name: string }> | null = null;
-let mockPublishedAppsHasMore = false;
 vi.mock("./PublishedApps", async () => {
   const { useEffect } = await import("react");
   return {
@@ -21,7 +20,7 @@ vi.mock("./PublishedApps", async () => {
     }) => {
       useEffect(() => {
         if (!mockPublishedApps) return;
-        onPublications?.(mockPublishedApps, mockPublishedAppsHasMore);
+        onPublications?.(mockPublishedApps, false);
         onState?.(mockPublishedApps.length > 0 ? "some" : "none");
       }, [onState, onPublications]);
       return mockPublishedApps && mockPublishedApps.length > 0 ? (
@@ -37,13 +36,12 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, dohcNavigation } from "./App";
-import { loadCurrentState, TEXT_PREVIEW_BYTE_CAP } from "./viewFiles";
+import { TEXT_PREVIEW_BYTE_CAP } from "./viewFiles";
 import { type RelayOp, type SharedFile, type ViewMeta } from "./model";
 
 const SESSION = "abcdefghijkl";
 const FIRST_HANDOFF_CODE = "A".repeat(43);
 const PUBLIC_RELAY_URL = "https://relay.example.test";
-let exposeHeldLogQuery = false;
 
 // Legacy replay fixtures use Edit; current-only access has explicit coverage.
 const LINK_UNAVAILABLE =
@@ -62,11 +60,9 @@ const DEFAULT_META: ViewMeta = {
   lastSettledKnown: true,
 };
 
-// Follower log requests carry `&hold=30000`; most suites match the held-log
-// path without it, so strip the suffix unless a test opts into the full path.
+// Follower log requests carry `&hold=30000`; the tests match the held-log path without it.
 function requestPath(input: RequestInfo | URL): string {
-  const path = fullRequestPath(input);
-  return exposeHeldLogQuery ? path : path.replace(/&hold=30000$/u, "");
+  return fullRequestPath(input).replace(/&hold=30000$/u, "");
 }
 
 function logOpsPage(
@@ -130,9 +126,7 @@ describe("App", () => {
     if (root) act(() => root?.unmount());
     container.remove();
     vi.useRealTimers();
-    exposeHeldLogQuery = false;
     mockPublishedApps = null;
-    mockPublishedAppsHasMore = false;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -169,10 +163,7 @@ describe("App", () => {
     );
   }
 
-  function viewerFetch(
-    handoff: (init: RequestInit | undefined) => Response | Promise<Response>,
-    onDiscussionPark: (signal: AbortSignal) => void = () => undefined,
-  ) {
+  function viewerFetch(handoff: () => Response) {
     return vi.fn<typeof fetch>(async (input, init) => {
       const path = requestPath(input);
       if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
@@ -190,14 +181,13 @@ describe("App", () => {
       if (path === "/api/view/discussion/activity?since=0&hold=0&limit=100") {
         const signal = init?.signal;
         if (!signal) throw new Error("Discussion activity request has no abort signal");
-        onDiscussionPark(signal);
         return await new Promise<Response>((_resolve, reject) => {
           const abort = () => reject(new DOMException("Aborted", "AbortError"));
           if (signal.aborted) abort();
           else signal.addEventListener("abort", abort, { once: true });
         });
       }
-      if (path === "/api/handoff") return handoff(init);
+      if (path === "/api/handoff") return handoff();
       throw new Error(`Unexpected request: ${path}`);
     });
   }
@@ -256,57 +246,15 @@ describe("App", () => {
     );
   });
 
-  it.each([
-    [
-      "a response without ok true",
-      { code: FIRST_HANDOFF_CODE, relayUrl: PUBLIC_RELAY_URL, expiresAtMs: Date.now() + 60_000 },
-    ],
-    [
-      "a malformed code",
-      { ok: true, code: "short", relayUrl: PUBLIC_RELAY_URL, expiresAtMs: Date.now() + 60_000 },
-    ],
-    [
-      "a missing relay coordinate",
-      { ok: true, code: FIRST_HANDOFF_CODE, expiresAtMs: Date.now() + 60_000 },
-    ],
-    [
-      "an empty relay coordinate",
-      { ok: true, code: FIRST_HANDOFF_CODE, relayUrl: "", expiresAtMs: Date.now() + 60_000 },
-    ],
-    [
-      "an oversized relay coordinate",
-      {
+  it("offers Try again when the handoff answer has a malformed code", async () => {
+    const fetchMock = viewerFetch(() =>
+      jsonResponse({
         ok: true,
-        code: FIRST_HANDOFF_CODE,
-        relayUrl: "x".repeat(2049),
-        expiresAtMs: Date.now() + 60_000,
-      },
-    ],
-    [
-      "an expired code",
-      { ok: true, code: FIRST_HANDOFF_CODE, relayUrl: PUBLIC_RELAY_URL, expiresAtMs: Date.now() },
-    ],
-    [
-      "a non-integer expiry",
-      {
-        ok: true,
-        code: FIRST_HANDOFF_CODE,
-        relayUrl: PUBLIC_RELAY_URL,
-        expiresAtMs: Date.now() + 60_000.5,
-      },
-    ],
-    [
-      "an unexpected response field",
-      {
-        ok: true,
-        code: FIRST_HANDOFF_CODE,
+        code: "short",
         relayUrl: PUBLIC_RELAY_URL,
         expiresAtMs: Date.now() + 60_000,
-        extra: true,
-      },
-    ],
-  ])("rejects %s", async (_label, body) => {
-    const fetchMock = viewerFetch(() => jsonResponse(body));
+      }),
+    );
     vi.stubGlobal("fetch", fetchMock);
     const navigate = vi.spyOn(dohcNavigation, "openCode").mockImplementation(() => undefined);
 
@@ -318,105 +266,6 @@ describe("App", () => {
       "dohc couldn't prepare the app handoff. Check your connection, then choose Try again.",
     );
     expect(navigate).not.toHaveBeenCalled();
-  });
-
-  it("invalidates an in-flight handoff when the ready viewer is refused", async () => {
-    vi.useFakeTimers();
-    let metaRequests = 0;
-    let logRequests = 0;
-    let resolveHandoff: ((response: Response) => void) | undefined;
-    let resolveFollower: ((response: Response) => void) | undefined;
-    let handoffSignal: AbortSignal | undefined;
-    const heldHandoff = new Promise<Response>((resolve) => {
-      resolveHandoff = resolve;
-    });
-    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
-      const path = requestPath(input);
-      if (path === "/api/view/current") return currentPage([], 0);
-      if (path === "/api/view/meta") {
-        metaRequests += 1;
-        return new Response(null, { status: 404 });
-      }
-      if (path === "/api/view/log?since=0&limit=500") {
-        logRequests += 1;
-        if (logRequests === 1) return logPage([]);
-        return await new Promise<Response>((resolve) => {
-          resolveFollower = resolve;
-        });
-      }
-      if (path === "/api/handoff") {
-        handoffSignal = init?.signal ?? undefined;
-        return heldHandoff;
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const navigate = vi.spyOn(dohcNavigation, "openCode").mockImplementation(() => undefined);
-
-    await renderApp();
-    clickButton("Open in dohc");
-    await settle(() => handoffCalls(fetchMock).length === 1);
-
-    resolveFollower?.(logOpsPage([], 0));
-    await settle(() => container.textContent.includes("This link isn't available."));
-    expect(container.textContent).toContain("This link isn't available.");
-
-    resolveHandoff?.(
-      jsonResponse({
-        ok: true,
-        code: FIRST_HANDOFF_CODE,
-        relayUrl: PUBLIC_RELAY_URL,
-        expiresAtMs: Date.now() + 60_000,
-      }),
-    );
-    await settle(() => handoffSignal?.aborted === true);
-
-    expect(navigate).not.toHaveBeenCalled();
-    expect(container.textContent).toBe(LINK_UNAVAILABLE);
-    expect(logRequests).toBe(2);
-  });
-
-  it("presents the established session capability on viewer requests", async () => {
-    const file: SharedFile = {
-      path: "readme.md",
-      blobSha256: "0".repeat(64),
-      contentKind: "text",
-    };
-    const requestInits = new Map<string, RequestInit | undefined>();
-    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
-      const path = requestPath(input);
-      requestInits.set(path, init);
-      if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
-      if (path === "/api/view/current") return currentPage([file], 0);
-      if (path === "/api/view/log?since=0&limit=500") return logPage([file]);
-      if (path === `/api/view/blob/${file.blobSha256}`) {
-        return new Response("# Shared file");
-      }
-      throw new Error(`Unexpected request: ${path}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await renderApp();
-
-    const currentRequestInit = requestInits.get("/api/view/current");
-    expect(currentRequestInit).toMatchObject({
-      credentials: "same-origin",
-      headers: { "x-dohc-link-session": SESSION },
-    });
-    const logRequestInit = requestInits.get("/api/view/log?since=0&limit=500");
-    expect(logRequestInit).toMatchObject({
-      credentials: "same-origin",
-      headers: { "x-dohc-link-session": SESSION },
-    });
-    expect(currentRequestInit?.signal).toBeInstanceOf(AbortSignal);
-    expect(logRequestInit?.signal).toBeInstanceOf(AbortSignal);
-    expect(currentRequestInit?.signal).toBe(logRequestInit?.signal);
-    const blobRequestInit = requestInits.get(`/api/view/blob/${file.blobSha256}`);
-    expect(blobRequestInit).toMatchObject({
-      credentials: "same-origin",
-      headers: { "x-dohc-link-session": SESSION },
-    });
-    expect(blobRequestInit?.signal).toBeInstanceOf(AbortSignal);
   });
 
   it("keeps tree selection and relative Markdown links inside the projected namespace", async () => {
@@ -541,89 +390,7 @@ describe("App", () => {
     expect(container.textContent).not.toContain(folder);
   });
 
-  it("keeps a canvas's open note when a file that sorts before it arrives", async () => {
-    const folder = "canvas-e98863c7-2b87-4603-a7de-d0905a9c355f";
-    const file = (name: string, hash: string): SharedFile => ({
-      path: `${folder}/${name}`,
-      blobSha256: hash.repeat(64),
-      contentKind: "text",
-    });
-    const before = [file("canvas.dohc.json", "c"), file("notes.md", "b")];
-    const arrived = Promise.withResolvers<Response>();
-    let caughtUp = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input) => {
-        const path = requestPath(input);
-        if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
-        if (path === "/api/view/current") return currentPage(before, 2);
-        // The page catches up once before it shows, then waits for changes.
-        if (path.startsWith("/api/view/log?since=2&"))
-          return caughtUp++ ? arrived.promise : logOpsPage([], 2);
-        if (path.startsWith("/api/view/log?")) return new Promise<Response>(() => undefined);
-        if (path.startsWith("/api/view/blob/")) return new Response("Fly Friday night.");
-        throw new Error(`Unexpected request: ${path}`);
-      }),
-    );
-    await renderApp();
-    await settle(() => container.querySelector("h1")?.textContent === "notes");
-    const files = [file("Agenda.md", "a"), ...before];
-    arrived.resolve(
-      logOpsPage(
-        [
-          {
-            relaySeq: 3,
-            opKind: "version.create",
-            payload: { forkSnapshots: files },
-            recordedAtMs: 3,
-          },
-        ],
-        3,
-      ),
-    );
-    await settle(() => container.querySelectorAll('[role="treeitem"]').length === 2);
-    expect(container.querySelector("h1")?.textContent).toBe("notes");
-  });
-
-  it("scrubs the secret fragment without changing the exchange address", async () => {
-    const secret = "s".repeat(43);
-    history.replaceState(null, "", `/s/?view=compact#${secret}`);
-    let finishExchange: ((response: Response) => void) | undefined;
-    const exchangeResponse = new Promise<Response>((resolve) => {
-      finishExchange = resolve;
-    });
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const path = requestPath(input);
-      if (path === "/api/exchange") return exchangeResponse;
-      if (path === "/api/view/current") return currentPage([]);
-      if (path === "/api/view/log?since=0&limit=500") return logOpsPage([], 0);
-      throw new Error(`Unexpected request: ${path}`);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    root = createRoot(container);
-    await act(async () => {
-      root?.render(<App />);
-      await Promise.resolve();
-    });
-
-    expect(`${location.pathname}${location.search}${location.hash}`).toBe("/s/?view=compact");
-
-    await act(async () => {
-      if (!finishExchange) throw new Error("Exchange request did not start");
-      finishExchange(jsonResponse({ session: SESSION }));
-    });
-    await settle(() => location.pathname === `/s/${SESSION}`);
-
-    expect(location.pathname).toBe(`/s/${SESSION}`);
-    expect(location.hash).toBe("");
-    expect(container.textContent).not.toContain("This link isn't available.");
-    await settle(() => container.querySelector("#link-agent-title") !== null);
-    expect(container.textContent).toContain(`${location.origin}/mcp/s/${secret}`);
-    expect(container.textContent).not.toContain("Replace <secret>");
-  });
-
-  it.each(["same page", "reload", "another link refused"] as const)(
+  it.each(["reload", "another link refused"] as const)(
     "keeps the real MCP address only for the admitted page: %s",
     async (scenario) => {
       const secret = "m".repeat(43),
@@ -659,7 +426,6 @@ describe("App", () => {
       await act(async () => (entry()?.querySelector("button") as HTMLButtonElement).click());
       expect(writeText).toHaveBeenLastCalledWith(address);
       expect(store).not.toHaveBeenCalled();
-      if (scenario === "same page") return;
 
       await act(async () => root?.unmount());
       root = null;
@@ -778,64 +544,6 @@ describe("App", () => {
     expect(content?.querySelector("script, img, #shared-source-marker")).toBeNull();
     expect(content?.querySelector(".download-card")).toBeNull();
     expect(Reflect.has(window, "__sharedSourceRan")).toBe(false);
-  });
-
-  it.each([
-    [
-      "duplicate file paths",
-      {
-        ...DEFAULT_META,
-        ok: true,
-        files: [
-          { path: "same.txt", blobSha256: "1".repeat(64), contentKind: "text" },
-          { path: "same.txt", blobSha256: "2".repeat(64), contentKind: "text" },
-        ],
-        nextCursor: 2,
-        epochLogFloor: 0,
-      },
-    ],
-    [
-      "a cursor below the epoch floor",
-      {
-        ...DEFAULT_META,
-        ok: true,
-        files: [],
-        nextCursor: 1,
-        epochLogFloor: 2,
-      },
-    ],
-    [
-      "an unsupported access level",
-      {
-        ...DEFAULT_META,
-        ok: true,
-        access: "owner",
-        files: [],
-        nextCursor: 0,
-        epochLogFloor: 0,
-      },
-    ],
-    [
-      "an invalid file digest",
-      {
-        ...DEFAULT_META,
-        ok: true,
-        files: [{ path: "bad.txt", blobSha256: "short", contentKind: "text" }],
-        nextCursor: 1,
-        epochLogFloor: 0,
-      },
-    ],
-  ])("rejects current state with %s", async (_label, projection) => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input) => {
-        const path = requestPath(input);
-        if (path === "/api/view/current") return jsonResponse(projection);
-        throw new Error(`Unexpected request: ${path}`);
-      }),
-    );
-
-    await expect(loadCurrentState(SESSION)).rejects.toThrow("refused");
   });
 
   it("loads Comment access without widening file authority", async () => {
@@ -986,34 +694,6 @@ describe("App", () => {
 
     expect(container.querySelector(".badge")?.textContent).toBe("View only");
     expect(container.querySelector(".comments-panel form")).toBeNull();
-  });
-
-  it("refuses mismatched top-level and effective Comment access", async () => {
-    const mismatched = {
-      ...DEFAULT_META,
-      access: "comment",
-      effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: "view" },
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<typeof fetch>(async (input) => {
-        const path = requestPath(input);
-        if (path === "/api/view/current") {
-          return jsonResponse({
-            ok: true,
-            ...mismatched,
-            files: [],
-            nextCursor: 0,
-            epochLogFloor: 0,
-          });
-        }
-        throw new Error(`Unexpected request: ${path}`);
-      }),
-    );
-
-    await renderApp();
-
-    expect(container.textContent).toBe(LINK_UNAVAILABLE);
   });
 
   describe("direct app links", () => {

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useRef, useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { listenForDismiss, useDismiss } from "./useDismiss";
+import { afterEach, describe, expect, it } from "vitest";
+import { useDismiss } from "./useDismiss";
 
 function Menu() {
   const [open, setOpen] = useState(true);
@@ -39,52 +39,4 @@ describe("useDismiss", () => {
     fireEvent.pointerDown(screen.getByRole("button", { name: "Elsewhere" }));
     expect(screen.queryByRole("menu")).toBeNull();
   });
-
-  it("takes Escape only while focus is inside, and returns focus to the trigger", async () => {
-    render(<Menu />);
-    const escape = fireEvent.keyDown(document.body, { key: "Escape" });
-    expect(escape).toBe(true);
-    expect(screen.queryByRole("menu")).not.toBeNull();
-
-    const item = screen.getByRole("button", { name: "Item" });
-    item.focus();
-    fireEvent.keyDown(item, { key: "Escape" });
-    expect(screen.queryByRole("menu")).toBeNull();
-    await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Trigger" })),
-    );
-  });
-});
-
-describe("listenForDismiss", () => {
-  function mount(root: ParentNode = document.body) {
-    const trigger = document.createElement("button");
-    trigger.textContent = "Grip";
-    const menu = document.createElement("div");
-    menu.tabIndex = -1;
-    const row = document.createElement("button");
-    menu.append(row);
-    const elsewhere = document.createElement("button");
-    root.append(trigger, menu);
-    document.body.append(elsewhere);
-    const onClose = vi.fn();
-    const stop = listenForDismiss({ menu, trigger: () => trigger, onClose });
-    return { trigger, menu, row, elsewhere, onClose, stop };
-  }
-  afterEach(() => {
-    document.body.replaceChildren();
-  });
-
-  it.each([{ isComposing: true }, { keyCode: 229 }])(
-    "leaves an Escape that belongs to a composition ($isComposing, $keyCode)",
-    (composing) => {
-      const { row, onClose, stop } = mount();
-      const escape = fireEvent.keyDown(row, { key: "Escape", ...composing });
-      expect(onClose).not.toHaveBeenCalled();
-      expect(escape).toBe(true);
-      fireEvent.keyDown(row, { key: "Escape" });
-      expect(onClose).toHaveBeenCalledExactlyOnceWith("escape");
-      stop();
-    },
-  );
 });

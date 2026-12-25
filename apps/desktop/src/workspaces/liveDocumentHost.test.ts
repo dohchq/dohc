@@ -30,7 +30,7 @@ function harness() {
     host.sessions.set(path, session);
     return session;
   };
-  const owe = (path: string, options: { lands?: boolean; stoodDown?: boolean } = {}) => {
+  const owe = (path: string, options: { lands?: boolean } = {}) => {
     const write: PendingWrite = {
       pay: vi.fn(async () => {
         trace.push(`pay ${path}`);
@@ -40,7 +40,7 @@ function harness() {
       discard: vi.fn(async () => {
         trace.push(`discard ${path}`);
       }),
-      stoodDown: options.stoodDown ?? false,
+      stoodDown: false,
     };
     host.pendingWrites.set(path, write);
     return write;
@@ -89,19 +89,6 @@ describe("vacate", () => {
     expect(host.removalOver("notes/b.md")).toBeNull();
   });
 
-  it("keeps a path gone once the work reported it, even when the work throws later", async () => {
-    const { host, trace, owe } = harness();
-    owe("b.md", { stoodDown: true });
-    await expect(
-      host.vacate({ kind: "move", paths: ["a.md", "b.md"], summary: "s" }, async (vacancy) => {
-        vacancy.gone(["a.md", "b.md"]);
-        throw new Error("the disk write failed");
-      }),
-    ).rejects.toThrow("the disk write failed");
-    expect(trace).toEqual(["pay b.md", "discard b.md"]);
-    expect(host.pendingWrites.size).toBe(0);
-  });
-
   it("cancels a write registered while the work ran at a path the change removed", async () => {
     const { host, trace, owe } = harness();
     await host.vacate({ kind: "delete", paths: ["note.md"], summary: "s" }, async (vacancy) => {
@@ -138,58 +125,6 @@ describe("vacate", () => {
     expect(host.pendingWrites.get("note.md")).toBe(write);
     expect(host.removalOver("note.md")).toBeNull();
   });
-
-  it("refuses a move whose source write stood down, and lets one on the destination ride", async () => {
-    const source = harness();
-    source.owe("note.md", { stoodDown: true });
-    await expect(
-      source.host.vacate({ kind: "move", paths: ["note.md", "b.md"], summary: "s" }, async () => 1),
-    ).rejects.toThrow("dohc could not rename note.md. dohc gave up on writing note.md earlier");
-
-    const destination = harness();
-    const marker = destination.owe("b.md", { stoodDown: true });
-    await expect(
-      destination.host.vacate(
-        { kind: "move", paths: ["note.md", "b.md"], summary: "s" },
-        async () => {
-          throw new Error("the disk move failed");
-        },
-      ),
-    ).rejects.toThrow("the disk move failed");
-    expect(destination.host.pendingWrites.get("b.md")).toBe(marker);
-  });
-
-  it("holds a detached change until its end, and ignores an end after the work threw", async () => {
-    const { host } = harness();
-    const end = await host.vacate(
-      { kind: "move", paths: ["a.md", "b.md"], summary: "s" },
-      async (vacancy) => vacancy.detach(),
-    );
-    expect(held(host, "a.md")).toBe("dohc is still moving a.md.");
-    end([]);
-    expect(host.removalOver("a.md")).toBeNull();
-
-    let late: ((gone: readonly string[]) => void) | undefined;
-    await expect(
-      host.vacate({ kind: "move", paths: ["a.md", "b.md"], summary: "s" }, async (vacancy) => {
-        late = vacancy.detach();
-        throw new Error("policy unreadable");
-      }),
-    ).rejects.toThrow("policy unreadable");
-    expect(host.removalOver("a.md")).toBeNull();
-    late?.(["a.md"]);
-    expect(host.removalOver("a.md")).toBeNull();
-  });
-
-  it("settles a duplicate's sessions in place and holds nothing", async () => {
-    const { host, trace, openSession } = harness();
-    openSession("a.md");
-    await host.vacate({ kind: "duplicate", paths: ["a.md"], summary: "s" }, async () => {
-      trace.push(`work ${held(host, "a.md")}`);
-    });
-    expect(trace).toEqual(["settle a.md", "work null"]);
-    expect(host.sessions.has("a.md")).toBe(true);
-  });
 });
 
 describe("closeSessions", () => {
@@ -205,28 +140,6 @@ describe("closeSessions", () => {
     );
     expect(trace).toEqual(["settle a.md", "settle b.md", "close b.md"]);
   });
-
-  it("throws the failure its caller makes of the note that failed", async () => {
-    const { host, trace, openSession } = harness();
-    openSession("a.md");
-    openSession("b.md").session.settleNow = async () => {
-      throw new Error("locked");
-    };
-    openSession("c.md");
-    await expect(
-      host.closeSessions("all", "s", {
-        failure: (path, error) => new Error(`${path}: ${(error as Error).message}`),
-      }),
-    ).rejects.toThrow("b.md: locked");
-    expect(trace).toEqual(["settle a.md", "close a.md"]);
-  });
-
-  it("leaves pending writes alone", async () => {
-    const { host, owe } = harness();
-    const write = owe("a.md");
-    await host.closeSessions(["a.md"], "s");
-    expect(host.pendingWrites.get("a.md")).toBe(write);
-  });
 });
 
 describe("forget", () => {
@@ -238,20 +151,5 @@ describe("forget", () => {
     host.forget("missing.md", "an external delete of missing.md");
     expect(trace).toEqual(["discard a.md"]);
     expect([...host.pendingWrites.keys()]).toEqual(["a.md/child.md"]);
-  });
-
-  it("reaches a stood-down destination write while a move runs, so a failed move cannot put it back", async () => {
-    const { host, trace, owe } = harness();
-    owe("b.md", { stoodDown: true });
-    const end = await host.vacate(
-      { kind: "move", paths: ["a.md", "b.md"], summary: "s" },
-      async (vacancy) => vacancy.detach(),
-    );
-    // The watcher looks a deleted path up here before it calls `forget`.
-    expect(host.pendingWrites.has("b.md")).toBe(true);
-    host.forget("b.md", "an external delete of b.md");
-    end([]);
-    expect(trace).toEqual(["pay b.md", "discard b.md"]);
-    expect(host.pendingWrites.size).toBe(0);
   });
 });

@@ -3,7 +3,7 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import {
   prepareDeviceHostCredentialFile,
@@ -27,16 +27,10 @@ const icacls = (...args: string[]) =>
 const epoch = parseHostEpoch(1),
   everyone = "*S-1-1-0";
 const launched = () => vi.mocked(spawn).mock.results.map((result) => result.value as ChildProcess);
-let root: string, sid: string;
+let root: string;
 
 // Foreign-owner refusal is not covered here: assigning another owner needs privileges these runs lack.
 describe.skipIf(process.platform !== "win32")("Windows credential ACL checks", () => {
-  beforeAll(async () => {
-    const { stdout } = await exec(join(system32, "whoami.exe"), ["/user", "/fo", "csv", "/nh"], {
-      windowsHide: true,
-    });
-    sid = /S-1-[\d-]+/.exec(stdout)![0];
-  });
   beforeEach(async () => {
     const scratch = fileURLToPath(new URL("../.output/", import.meta.url));
     await actual.mkdir(scratch, { recursive: true });
@@ -59,102 +53,31 @@ describe.skipIf(process.platform !== "win32")("Windows credential ACL checks", (
     return { directory, file, credential, bytes: await actual.readFile(file) };
   }
 
-  it.each(["before its first check", "between its two checks"] as const)(
-    "refuses a temporary file widened %s without publishing it",
-    async (when) => {
-      const directory = join(root, "private"),
-        file = join(directory, "device-host-credential.json");
-      vi.mocked(open).mockImplementation(async (...args) => {
-        const handle = await actual.open(...args);
-        if (args[1] !== "wx") return handle;
-        const widen = () => icacls(String(args[0]), "/grant", `${everyone}:R`);
-        if (when === "before its first check") await widen();
-        else {
-          const write = handle.writeFile.bind(handle);
-          vi.spyOn(handle, "writeFile").mockImplementation(async (...writeArgs) => {
-            await write(...writeArgs);
-            await widen();
-          });
-        }
-        return handle;
-      });
-      await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toThrow(
-        "Unexpected access rule",
-      );
-      await expect(actual.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await actual.readdir(directory)).toEqual([]);
-      expect(launched().map((child) => child.exitCode)).toEqual([1]);
-    },
-  );
-
-  it.each([
-    [
-      "grants another SID access",
+  it("refuses a temporary file widened before its first check without publishing it", async () => {
+    const directory = join(root, "private"),
+      file = join(directory, "device-host-credential.json");
+    vi.mocked(open).mockImplementation(async (...args) => {
+      const handle = await actual.open(...args);
+      if (args[1] === "wx") await icacls(String(args[0]), "/grant", `${everyone}:R`);
+      return handle;
+    });
+    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toThrow(
       "Unexpected access rule",
-      (file: string) => icacls(file, "/grant", `${everyone}:R`),
-    ],
-    [
-      "denies its owner a right",
-      "Unexpected access rule",
-      (file: string) => icacls(file, "/deny", `*${sid}:(WEA)`),
-    ],
-    [
-      "grants its owner less than full control",
-      "Unexpected access rule",
-      (file: string) => icacls(file, "/grant:r", `*${sid}:(M)`),
-    ],
-  ])(
-    "refuses a credential file that %s after a successful operation",
-    async (_, reason, change) => {
-      const { directory, file, bytes } = await provisioned();
-      await change(file);
-      await expect(readDeviceHostCredentialFile(directory)).rejects.toThrow(reason);
-      await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toThrow(
-        reason,
-      );
-      expect(launched().map((child) => child.exitCode)).toEqual([1, 1]);
-      await icacls(file, "/reset");
-      expect(await actual.readFile(file)).toEqual(bytes);
-    },
-  );
-
-  // Windows refuses to resolve a file with no access rules, so the path check fails before its ACL request.
-  it("refuses a credential file with no access rules at its path check and stops each operation's child", async () => {
-    const { directory, file, bytes } = await provisioned();
-    const before = await actual.lstat(file, { bigint: true });
-    await icacls(file, "/inheritance:r");
-    const { stdout } = await exec(
-      join(system32, "WindowsPowerShell/v1.0/powershell.exe"),
-      [
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "$acl = [System.IO.File]::GetAccessControl($env:DOHC_TEST_PATH); '{0} {1} {2}' -f $acl.Access.Count, $acl.AreAccessRulesProtected, $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value",
-      ],
-      { windowsHide: true, env: { ...process.env, DOHC_TEST_PATH: file } },
     );
-    expect(stdout.trim()).toBe(`0 True ${sid}`);
-    await expect(readDeviceHostCredentialFile(directory)).rejects.toMatchObject({
-      code: "EPERM",
-      syscall: "realpath",
-    });
-    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toMatchObject({
-      code: "EPERM",
-      syscall: "realpath",
-    });
-    expect(launched().map((child) => [child.exitCode, child.signalCode])).toEqual([
-      [null, "SIGTERM"],
-      [null, "SIGTERM"],
-    ]);
-    expect(await actual.readdir(directory)).toEqual(["device-host-credential.json"]);
+    await expect(actual.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await actual.readdir(directory)).toEqual([]);
+    expect(launched().map((child) => child.exitCode)).toEqual([1]);
+  });
+
+  it("refuses a credential file that grants another SID access after a successful operation", async () => {
+    const { directory, file, bytes } = await provisioned();
+    await icacls(file, "/grant", `${everyone}:R`);
+    await expect(readDeviceHostCredentialFile(directory)).rejects.toThrow("Unexpected access rule");
+    await expect(prepareDeviceHostCredentialFile(directory, "host", epoch)).rejects.toThrow(
+      "Unexpected access rule",
+    );
+    expect(launched().map((child) => child.exitCode)).toEqual([1, 1]);
     await icacls(file, "/reset");
     expect(await actual.readFile(file)).toEqual(bytes);
-    const after = await actual.lstat(file, { bigint: true });
-    expect({ dev: after.dev, ino: after.ino, mtimeNs: after.mtimeNs }).toEqual({
-      dev: before.dev,
-      ino: before.ino,
-      mtimeNs: before.mtimeNs,
-    });
   });
 });

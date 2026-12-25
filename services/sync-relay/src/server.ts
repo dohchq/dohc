@@ -46,7 +46,7 @@ import {
 } from "@dohc/workspace-contracts/push-subscriptions";
 import type { AndroidPushConfig, ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
-import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
+import { jsonResponse, TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
 import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
 import {
   createCollectionWriteRateLimiter,
@@ -2305,6 +2305,12 @@ export function createSyncRelayHandler({
       respondToWorkspaceProposals(request, route, actor.userId),
     presence: (request, route, actor) =>
       respondToWorkspacePresence(request, route.workspaceId, actor.userId),
+    "owner-only-threads": (request, { workspaceId }) => {
+      if (request.method !== "GET") throw relayError("method_not_allowed");
+      const objectId = new URL(request.url).searchParams.get("objectId") ?? "";
+      const threadIds = storage.ownerOnlyThreads(workspaceId, objectId);
+      return jsonResponse({ ok: true, threadIds }, 200, { "cache-control": "no-store" });
+    },
     bootstrap: (request, route, actor) => respondToWorkspaceReplication(request, route, actor),
     epoch: (request, route, actor) =>
       respondToWorkspaceReplication(

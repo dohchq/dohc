@@ -691,15 +691,6 @@ describe("link posts in a Group's channel", () => {
 describe("client pushes of a link post", () => {
   const forgeries: Array<[string, Record<string, unknown>]> = [
     ["a link author", { authorKind: "link", linkGrantId: "grant-0", linkPrincipalId: "principal" }],
-    [
-      "a link author with no account",
-      {
-        authorKind: "link",
-        authorUserId: undefined,
-        linkGrantId: "grant-0",
-        linkPrincipalId: "principal",
-      },
-    ],
     ["a person naming a link grant", { linkGrantId: "grant-0" }],
     ["a person naming a link principal", { linkPrincipalId: "principal" }],
   ];

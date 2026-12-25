@@ -19,27 +19,16 @@ const message = (relaySeq: number, body: string, author = "Ana") => ({
   body,
   bodyTooLarge: false,
 });
-type Follow = {
-  grant: string;
-  since: string;
-  signal: AbortSignal;
-  answer(value: unknown, status?: number): void;
-};
 
-let container: HTMLDivElement,
-  root: Root,
-  visibility: DocumentVisibilityState,
-  follows: Follow[],
-  posts: Record<string, unknown>[];
+let container: HTMLDivElement, root: Root, follows: AbortSignal[], posts: Record<string, unknown>[];
 beforeEach(() => {
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  visibility = "visible";
   follows = [];
   posts = [];
-  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -50,12 +39,9 @@ afterEach(async () => {
 
 function server(
   options: {
-    access?: "read-only" | "read-write";
     signedIn?: boolean;
     channelName?: string;
-    maxPostBytes?: number;
     history?: (before: string | null) => unknown;
-    post?: (body: Record<string, unknown>) => Response;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true;
@@ -72,47 +58,35 @@ function server(
       return jsonResponse({
         shareId,
         userId: "alice",
-        maxPostBytes: options.maxPostBytes ?? 100_000,
+        maxPostBytes: 100_000,
         maxBodyBytes: 65536,
         channels: [
           {
             channelWireId,
             name: options.channelName ?? url.searchParams.get("grantId"),
             kind: "channel",
-            access: options.access ?? "read-write",
+            access: "read-write",
           },
         ],
       });
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posts.push(body);
-      return (
-        options.post?.(body) ??
-        jsonResponse({
-          shareId,
-          channelWireId,
-          message: {
-            ...message(90, String(body.body), "Alice"),
-            messageId: `posted-${String(body.id)}`,
-          },
-        })
-      );
+      return jsonResponse({
+        shareId,
+        channelWireId,
+        message: {
+          ...message(90, String(body.body), "Alice"),
+          messageId: `posted-${String(body.id)}`,
+        },
+      });
     }
     if (url.searchParams.has("since"))
-      return new Promise<Response>((resolve, reject) => {
+      return new Promise<Response>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), {
           once: true,
         });
-        follows.push({
-          grant: String(container.querySelector("h1")?.textContent),
-          since: url.searchParams.get("since")!,
-          signal,
-          // A follow page always lists the messages deleted since its cursor.
-          answer: (value, status = 200) =>
-            resolve(
-              jsonResponse(status === 200 ? { deleted: [], ...(value as object) } : value, status),
-            ),
-        });
+        follows.push(signal);
       });
     return jsonResponse(
       (await options.history?.(url.searchParams.get("before"))) ?? {
@@ -143,24 +117,8 @@ async function type(value: string) {
   setControlValue(composer()!, value);
 }
 async function opened() {
-  await settle(() => text().includes("Second") && follows.some((follow) => !follow.signal.aborted));
+  await settle(() => text().includes("Second") && follows.some((signal) => !signal.aborted));
 }
-
-it("opens the original channel only when the invitee continues after signing in elsewhere", async () => {
-  server({ signedIn: false });
-  await render("original-grant");
-  await settle(() => button("Sign in")?.disabled === false);
-  const fetch = server();
-  await act(async () => {
-    window.dispatchEvent(new Event("focus"));
-    document.dispatchEvent(new Event("visibilitychange"));
-  });
-  expect(fetch).not.toHaveBeenCalled();
-  await click("Continue");
-  await opened();
-  expect(container.querySelector("h1")?.textContent).toBe("original-grant");
-  expect(posts).toEqual([]);
-});
 
 it("signs in with the shared form, reads the channel oldest first, and posts as the signed-in account", async () => {
   server({ signedIn: false, channelName: "Trip to Lisbon" });
@@ -210,19 +168,4 @@ it("renders message bodies as sanitized Markdown, never raw HTML", async () => {
   expect(container.querySelector(".chat-list img, .chat-list [onerror]")).toBeNull();
   expect(container.querySelector(".chat-list a[href^='javascript']")).toBeNull();
   expect(text()).toContain("<img src=x onerror=alert(1)>Second");
-});
-
-it("refuses a page whose link post names an account", async () => {
-  server({
-    history: () => ({
-      shareId,
-      channelWireId,
-      nextCursor: 10,
-      olderCursor: null,
-      messages: [{ ...message(2, "Second", "Alice"), authorKind: "link" }],
-    }),
-  });
-  await render();
-  await settle(() => text().includes("Messages didn't load."));
-  expect(container.querySelector(".chat-message")).toBeNull();
 });

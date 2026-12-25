@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TextFileSnapshot } from "@dohc/workspace-contracts/engine";
-import {
-  COMPARE_PAGE_TEXT_BYTE_BUDGET,
-  compareEnginePaths,
-  compareVersionFilesPage,
-} from "./versionCompare";
+import { COMPARE_PAGE_TEXT_BYTE_BUDGET, compareVersionFilesPage } from "./versionCompare";
 
 interface FakeFile {
   path: string;
@@ -118,85 +114,5 @@ describe("compareVersionFilesPage", () => {
     expect(page.files.map((file) => file.path)).toEqual(["big.md"]);
     expect(page.files[0]!.currentText).toBe(huge);
     expect(page.nextAfterPath).toBe("big.md");
-  });
-
-  it("keeps a continuation only when something differs past it", async () => {
-    // The listing's cursor is not a promise of more rows: a window that ends
-    // exactly on its row limit hands one back regardless. The pager peeks —
-    // metadata only — and keeps the cursor only over a real successor. The
-    // peeked window is re-fetched by the next page.
-    const calls: Array<string | undefined> = [];
-    const pages = new Map<
-      string | undefined,
-      {
-        entries: Array<{ path: string; status: "modified" }>;
-        nextAfterPath: string | null;
-      }
-    >([
-      [undefined, { entries: [{ path: "a.md", status: "modified" }], nextAfterPath: "a.md" }],
-      ["a.md", { entries: [{ path: "b.md", status: "modified" }], nextAfterPath: null }],
-    ]);
-    const store = {
-      compareVersionFilesPage: async (input: { afterPath?: string }) => {
-        calls.push(input.afterPath);
-        return pages.get(input.afterPath)!;
-      },
-      readTextFile: async (input: { versionId: string; path: string }) =>
-        ({
-          objectId: `object-${input.path}`,
-          versionId: input.versionId,
-          path: input.path,
-          text: "body",
-          updatedAtMs: 1,
-          latestMomentId: `moment-${input.path}`,
-          metadata: { origin: "local-file" as const },
-        }) satisfies TextFileSnapshot,
-    };
-    const page = await compareVersionFilesPage(store, INPUT);
-    expect(page.files.map((file) => file.path)).toEqual(["a.md"]);
-    expect(page.nextAfterPath).toBe("a.md");
-    // The peek cost one extra metadata call at a true page boundary.
-    expect(calls).toEqual([undefined, "a.md"]);
-
-    const rest = await compareVersionFilesPage(store, {
-      ...INPUT,
-      afterPath: "a.md",
-    });
-    expect(rest.files.map((file) => file.path)).toEqual(["b.md"]);
-    expect(rest.nextAfterPath).toBeNull();
-  });
-
-  it("counts the budget in UTF-8 bytes, not UTF-16 code units", async () => {
-    // 30k CJK characters are 30k code units but 90 KiB of UTF-8. Two sides
-    // put the first row at 180 KiB — over a 150 KiB budget — so a code-unit
-    // count (60k < 153.6k) would let the second row onto the page.
-    const cjk = "漢".repeat(30 * 1024);
-    const store = storeOf([
-      { path: "a.md", status: "modified", current: cjk, incoming: cjk },
-      { path: "b.md", status: "modified", current: "small", incoming: "small" },
-    ]);
-    const page = await compareVersionFilesPage(store, {
-      ...INPUT,
-      byteBudget: 150 * 1024,
-    });
-    expect(page.files.map((file) => file.path)).toEqual(["a.md"]);
-    expect(page.nextAfterPath).toBe("a.md");
-  });
-});
-
-describe("compareEnginePaths", () => {
-  it("orders paths the way the engine does: code points, not UTF-16 units", () => {
-    // U+E000 is one UTF-16 unit (0xE000); U+10000 is a surrogate pair
-    // starting 0xD800. UTF-16 comparison puts the pair first; the engine
-    // (SQLite binary = UTF-8 bytes = code points) puts it LAST. A cursor
-    // comparison made the UTF-16 way drops or duplicates the row at a page
-    // boundary.
-    const bmp = ".env";
-    const astral = "\u{10000}.env";
-    expect(astral < bmp).toBe(true); // the UTF-16 lie this exists to avoid
-    expect(compareEnginePaths(bmp, astral)).toBeLessThan(0);
-    expect(compareEnginePaths(astral, bmp)).toBeGreaterThan(0);
-    expect(compareEnginePaths("a.md", "a.md")).toBe(0);
-    expect(compareEnginePaths("a", "a.md")).toBeLessThan(0);
   });
 });

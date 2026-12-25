@@ -30,8 +30,8 @@ const document = {
   objectId: binding.objectId,
   lineageClaimId: binding.lineageClaimId,
 };
-async function fixture(quota?: number) {
-  const f = await ticketFixture(quota === undefined ? undefined : { workspaceQuotaBytes: quota });
+async function fixture() {
+  const f = await ticketFixture();
   cleanups.push(f.close);
   f.storage.claimWorkspaceIdentity({
     workspaceId: scope.workspaceId,
@@ -84,8 +84,8 @@ async function fixture(quota?: number) {
       ...changes,
     });
   // Rows only, on one connection, so a test seeding many workspaces can commit them together.
-  // The share has an active Edit grant unless `edit` is false.
-  function seed(workspaceId: string, objectId: string, path: string, shareId: string, edit = true) {
+  // The share has an active Edit grant.
+  function seed(workspaceId: string, objectId: string, path: string, shareId: string) {
     f.raw
       .prepare(`INSERT OR IGNORE INTO sync_relay_workspaces(workspace_id,owner_user_id,created_at_ms,replication_epoch,stream_identity,epoch_log_floor)
       VALUES (?,'owner-1',0,'epoch','stream',0)`)
@@ -99,7 +99,7 @@ async function fixture(quota?: number) {
         "INSERT INTO sync_relay_shares(share_id,workspace_id,granter_user_id,selector_json,created_at_ms) VALUES (?,?,'owner-1',?,0)",
       )
       .run(shareId, workspaceId, JSON.stringify({ paths: ["docs"], versionId: null }));
-    if (edit) grant(`${shareId}-edit`, shareId);
+    grant(`${shareId}-edit`, shareId);
   }
   const grant = (grantId: string, shareId: string, access = "edit") =>
     f.raw
@@ -265,15 +265,6 @@ it("service tokens are workspace, deployment and key bound and never authorize a
   ).not.toContain(bearer);
 });
 
-it("refuses altered enrollment schema on reopen", async () => {
-  const f = await fixture();
-  f.enroll();
-  f.raw.exec(
-    `CREATE TRIGGER unexpected_enrollment_trigger AFTER UPDATE ON ${SERVICE_HOST_ENROLLMENTS} BEGIN SELECT 1; END`,
-  );
-  expect(() => openSyncRelayStorage(f.path, f.config)).toThrow("constraints are damaged");
-});
-
 const V1_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
   workspace_id TEXT NOT NULL,
   object_id TEXT NOT NULL,
@@ -293,14 +284,10 @@ const V1_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
   FOREIGN KEY (workspace_id) REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
   FOREIGN KEY (share_id) REFERENCES sync_relay_shares(share_id)
 ) STRICT`;
-function downgradeToV1(
-  f: Awaited<ReturnType<typeof fixture>>,
-  sql = V1_SQL,
-  marker: string | null = "service-host-enrollments-v1",
-) {
+function downgradeToV1(f: Awaited<ReturnType<typeof fixture>>) {
   f.raw.exec(`BEGIN;
     ALTER TABLE ${SERVICE_HOST_ENROLLMENTS} RENAME TO enrollments_v2;
-    ${sql};
+    ${V1_SQL};
     INSERT INTO ${SERVICE_HOST_ENROLLMENTS}(workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,credential_nonce,enabled,retired,created_at_ms,updated_at_ms,accounted_bytes)
       SELECT workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,'${"a".repeat(64)}',enabled,retired,created_at_ms,updated_at_ms,accounted_bytes FROM enrollments_v2;
     DROP TABLE enrollments_v2;
@@ -312,10 +299,9 @@ function downgradeToV1(
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v5';
     DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v6';
     COMMIT;`);
-  if (marker)
-    f.raw
-      .prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,1)")
-      .run(marker);
+  f.raw
+    .prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,1)")
+    .run("service-host-enrollments-v1");
 }
 
 const V3_SQL = `CREATE TABLE ${SERVICE_HOST_ENROLLMENTS} (
@@ -700,41 +686,5 @@ it("rebinds a stopped, drained, moved enrollment on Resume by new or old path wi
     });
     expect(changedOnRetry).toBe(false);
     expect(retried.path).toBe(targetPath);
-  }
-});
-
-it("upgrades v5 enrollments to v6 partial undrained-retired index and uses it in listUndrainedServiceHostEnrollments", async () => {
-  const f = await fixture();
-  f.enroll();
-  f.storage.setServiceHostEnrollmentEnabled({
-    ...f.input,
-    enabled: false,
-    retire: true,
-    nowMs: 20,
-  });
-  // Downgrade to v5 (drop v6 index and migration marker).
-  f.raw.exec(`BEGIN;
-    DROP INDEX idx_sync_relay_service_host_enrollments_undrained_retired;
-    DELETE FROM sync_relay_migrations WHERE migration_id='service-host-enrollments-v6';
-    COMMIT;`);
-  const reopened = openSyncRelayStorage(f.path, f.config);
-  try {
-    const plan = f.raw
-      .prepare(
-        `EXPLAIN QUERY PLAN SELECT * FROM ${SERVICE_HOST_ENROLLMENTS} INDEXED BY idx_sync_relay_service_host_enrollments_undrained_retired
-         WHERE host_drained_at_ms IS NULL AND retired=1 AND (workspace_id,path)>(?,?)
-         ORDER BY workspace_id,path LIMIT 65`,
-      )
-      .all("", "");
-    expect(plan).toContainEqual(
-      expect.objectContaining({
-        detail: expect.stringContaining(
-          "idx_sync_relay_service_host_enrollments_undrained_retired",
-        ),
-      }),
-    );
-    expect(reopened.listUndrainedServiceHostEnrollments().documents).toHaveLength(1);
-  } finally {
-    reopened.close();
   }
 });

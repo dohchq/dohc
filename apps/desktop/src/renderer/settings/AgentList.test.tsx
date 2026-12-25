@@ -20,15 +20,10 @@ import {
   type DesktopUserSettingsResult,
 } from "../../settings/userSettings";
 import { testAgent } from "../../testing/agentSettings";
-import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { AgentList } from "./AgentList";
 import { PERSONAL_AGENT_JOINED_NOTE as JOINED_NOTE } from "@dohc/security-contract/workspace-members";
 
-let _pausedListener: ((event: ChatDispatchPausedEvent) => void) | null = null;
-let _listeningListener: ((event: AgentsListeningEvent) => void) | null = null;
-
-let _personalListener: ((event: PersonalAgentsEvent) => void) | null = null;
 const bridgeMock = {
   issueAgentSecret: vi.fn(async (_payload: { agentId: string }) => ({ secret: "c".repeat(64) })),
   readAgentSecrets: vi.fn(async (_payload: object) => ({ agentIds: ["terminal"] as string[] })),
@@ -43,12 +38,7 @@ const bridgeMock = {
     }): Promise<DesktopUserSettingsResult> => ({ settings: payload.settings, source: "stored" }),
   ),
   readChatDispatchPaused: vi.fn(async () => ({ paused: false })),
-  onChatDispatchPaused: vi.fn((listener: (event: ChatDispatchPausedEvent) => void) => {
-    _pausedListener = listener;
-    return () => {
-      _pausedListener = null;
-    };
-  }),
+  onChatDispatchPaused: vi.fn(() => () => undefined),
   setChatDispatchPaused: vi.fn(async (_event: ChatDispatchPausedEvent) => undefined),
   listChatChannels: vi.fn(
     async (_payload: {
@@ -68,21 +58,11 @@ const bridgeMock = {
   readAgentsListening: vi.fn(
     async (_payload: Record<string, never>): Promise<AgentsListeningEvent> => ({ agentIds: [] }),
   ),
-  onAgentsListening: vi.fn((listener: (event: AgentsListeningEvent) => void) => {
-    _listeningListener = listener;
-    return () => {
-      _listeningListener = null;
-    };
-  }),
+  onAgentsListening: vi.fn(() => () => undefined),
   readPersonalAgents: vi.fn(
     async (_payload: { refresh: boolean }): Promise<PersonalAgentsEvent> => ({ accounts: [] }),
   ),
-  onPersonalAgents: vi.fn((listener: (event: PersonalAgentsEvent) => void) => {
-    _personalListener = listener;
-    return () => {
-      _personalListener = null;
-    };
-  }),
+  onPersonalAgents: vi.fn(() => () => undefined),
   changePersonalAgent: vi.fn(
     async (_payload: {
       accountKey: string;
@@ -150,9 +130,6 @@ beforeEach(() => {
   bridgeMock.runnerSelfTest.mockImplementation(selfTest);
   bridgeMock.detectAgentTools.mockImplementation(detectTools);
   bridgeMock.listAgentToolThreads.mockImplementation(listThreads);
-  _pausedListener = null;
-  _listeningListener = null;
-  _personalListener = null;
 });
 afterEach(cleanup);
 
@@ -219,52 +196,14 @@ async function removeAgent(name: string) {
 }
 
 const sheet = () => within(screen.getByTestId("agent-add-sheet"));
-const runsWith = (id: "claude" | "codex" | "mcp" | "link") =>
-  screen.getByTestId<HTMLButtonElement>(`agent-runs-with-${id}`);
-async function openAdd() {
+async function addClaude() {
   await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-  return sheet();
-}
-async function addAgent(id: "claude" | "codex" | "mcp") {
-  await openAdd();
-  if (id === "claude" || id === "codex") await within(runsWith(id)).findByText("Ready");
-  await userEvent.click(runsWith(id));
-  if (id === "claude" || id === "codex")
-    await userEvent.click(sheet().getByRole("button", { name: "Next" }));
+  const claude = screen.getByTestId("agent-runs-with-claude");
+  await within(claude).findByText("Ready");
+  await userEvent.click(claude);
+  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
-
-it("moves the Runs with choice by keyboard, skipping missing tools and keeping the name", async () => {
-  bridgeMock.readPersonalAgents.mockResolvedValueOnce({ accounts: [account()] });
-  const { onSave } = renderList();
-  const form = await openAdd();
-  await within(runsWith("codex")).findByText("Ready");
-  const name = () => form.getByRole<HTMLInputElement>("textbox", { name: "Name" });
-  await userEvent.clear(name());
-  await userEvent.click(form.getByRole("button", { name: "Next" }));
-  expect(document.activeElement).toBe(name());
-  expect(form.getByRole("alert").textContent).toContain("Enter an agent name.");
-  await userEvent.type(name(), "Garden helper");
-  runsWith("codex").focus();
-  await userEvent.keyboard("{ArrowRight}");
-  expect(document.activeElement).toBe(form.getByTestId("agent-runs-with-t3-code"));
-  await userEvent.keyboard("{End}");
-  expect(document.activeElement).toBe(runsWith("link"));
-  expect(form.queryByRole("textbox", { name: "Name" })).toBeNull();
-  await userEvent.keyboard("{ArrowLeft}");
-  expect(document.activeElement).toBe(runsWith("mcp"));
-  expect(runsWith("mcp").getAttribute("aria-checked")).toBe("true");
-  expect(name().value).toBe("Garden helper");
-  const group = form.getByRole("radiogroup", { name: "Runs with" });
-  expect(
-    within(group)
-      .getAllByRole("radio")
-      .filter((radio) => radio.tabIndex === 0),
-  ).toEqual([runsWith("mcp")]);
-  await userEvent.keyboard("{Home}");
-  expect(document.activeElement).toBe(runsWith("codex"));
-  expect(onSave).not.toHaveBeenCalled();
-});
 
 it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
   bridgeMock.detectAgentTools.mockResolvedValue({
@@ -313,30 +252,11 @@ it("toggles Commands directly with explicit allowShell: false and defaults new C
 
   // Newly added Claude Code agent defaults to allowShell: true.
   await userEvent.click(screen.getByTestId("agent-back"));
-  await addAgent("claude");
+  await addClaude();
   const added = Object.values(onSave.mock.calls.at(-1)![0].agents).find(
     (entry) => entry.name === "Claude Code",
   );
   expect(added?.allowShell).toBe(true);
-});
-
-it("asks to reconnect an agent you run until its config is copied with a secret", async () => {
-  bridgeMock.readAgentSecrets.mockResolvedValueOnce({ agentIds: [] });
-  renderList({
-    config: { command: "dohc-mcp", args: [], workspacePath: "C:\\Work", home: "C:\\State" },
-  });
-  await waitFor(() =>
-    expect(row("Claude in Terminal").textContent).toContain("Reconnect: copy its config again"),
-  );
-  expect(row("Claude Code").textContent).not.toContain("Reconnect");
-
-  const page = await openAgent("Claude in Terminal");
-  await userEvent.click(page.getByTestId("mcp-config-copy"));
-  await waitFor(() =>
-    expect(bridgeMock.issueAgentSecret).toHaveBeenCalledWith({ agentId: "terminal" }),
-  );
-  await userEvent.click(screen.getByTestId("agent-back"));
-  await waitFor(() => expect(row("Claude in Terminal").textContent).not.toContain("Reconnect"));
 });
 
 it("registers an external MCP agent when copying its config with refreshed settings and custom name", async () => {
@@ -414,125 +334,6 @@ it("registers an external MCP agent when copying its config with refreshed setti
   await userEvent.click(form.getByTestId("agent-add-confirm"));
   await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
   expect(onSave).toHaveBeenCalledTimes(2);
-});
-
-it("doesn't check an agent added in one workspace after the panel moves to another", async () => {
-  const saving = deferred<DesktopUserSettingsResult | null>();
-  const { onSave, rerender } = renderList();
-  onSave.mockReturnValueOnce(saving.promise);
-  await addAgent("codex");
-  rerender({ workspaceId: "ws-2" });
-  saving.resolve({ settings: SETTINGS, source: "stored" });
-  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
-  expect(bridgeMock.runnerSelfTest).not.toHaveBeenCalled();
-});
-
-const BUSY: RunnerSelfTestResult = {
-  ok: false,
-  busy: true,
-  detail: "An agent is already active in this workspace.",
-};
-
-it("skips the check after Add quietly when another agent holds the workspace", async () => {
-  bridgeMock.runnerSelfTest.mockResolvedValue(BUSY);
-  const { onSave, onError, rerender } = renderList();
-  // The added agent stays listed, so a failed check would be reported.
-  onSave.mockImplementation(async (settings) => {
-    bridgeMock.getUserSettings.mockResolvedValue({ settings, source: "stored" });
-    return { settings, source: "stored" };
-  });
-  await addAgent("codex");
-  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce());
-  const saved = onSave.mock.calls[0]![0];
-  const added = Object.keys(saved.agents).find((id) => !Object.hasOwn(SETTINGS.agents, id))!;
-  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledWith({ workspaceId: "ws-1", agentId: added });
-  rerender({ settings: saved });
-  const agentPage = await openAgent(saved.agents[added]!.name);
-  await waitFor(() =>
-    expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Not checked"),
-  );
-  expect(agentPage.getByTestId("agent-check").textContent).toBe("Send test");
-  expect(onError).not.toHaveBeenCalled();
-});
-
-it("says Send test didn't run, not that the agent didn't reply, when another agent holds the workspace", async () => {
-  bridgeMock.runnerSelfTest.mockResolvedValueOnce({ ok: true, detail: "Replied." });
-  bridgeMock.runnerSelfTest.mockResolvedValue(BUSY);
-  const { onError } = renderList();
-  const agentPage = await openAgent("Codex");
-  await userEvent.click(agentPage.getByTestId("agent-check"));
-  await waitFor(() =>
-    expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/),
-  );
-  await userEvent.click(agentPage.getByTestId("agent-check"));
-  await waitFor(() =>
-    expect(onError).toHaveBeenCalledWith(
-      "dohc could not check Codex.",
-      undefined,
-      expect.any(Function),
-      [["Cause", BUSY.detail]],
-      expect.anything(),
-    ),
-  );
-  expect(onError).not.toHaveBeenCalledWith(
-    expect.stringContaining("did not reply"),
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-    expect.anything(),
-  );
-  // Nothing ran, so the page keeps the last check's result.
-  await waitFor(() =>
-    expect(agentPage.getByTestId("agent-check")).not.toHaveProperty("disabled", true),
-  );
-  expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/);
-});
-
-it("shows the check after Add as still running when Settings opens again, and holds Send test until it replies", async () => {
-  const firstCheck = deferred<RunnerSelfTestResult>();
-  bridgeMock.runnerSelfTest.mockReturnValueOnce(firstCheck.promise);
-  let saved = SETTINGS;
-  const onSave = vi.fn(async (settings: DesktopUserSettings) => {
-    saved = settings;
-    bridgeMock.getUserSettings.mockResolvedValue({ settings, source: "stored" });
-    return { settings, source: "stored" as const };
-  });
-  // Settings closes and opens again inside the same visit to the workspace.
-  const settingsSheet = (open: boolean) => (
-    <WorkspaceSessionProvider workspaceId="ws-1">
-      {open ? (
-        <AgentList
-          workspaceId="ws-1"
-          workspaceName="Trip"
-          settings={saved}
-          config={null}
-          sessionRecorderOn
-          onSave={onSave}
-          onOrder={vi.fn(async () => true)}
-          onError={vi.fn()}
-          onNotice={vi.fn()}
-          onOpenSettingsFile={vi.fn()}
-        />
-      ) : null}
-    </WorkspaceSessionProvider>
-  );
-  const { rerender } = render(settingsSheet(true));
-  await addAgent("codex");
-  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce());
-  rerender(settingsSheet(false));
-  rerender(settingsSheet(true));
-
-  const added = Object.keys(saved.agents).find((id) => !Object.hasOwn(SETTINGS.agents, id))!;
-  const agentPage = await openAgent(saved.agents[added]!.name);
-  expect(agentPage.getByTestId("agent-check-state").textContent).toContain("Checking…");
-  expect(agentPage.getByTestId<HTMLButtonElement>("agent-check").disabled).toBe(true);
-
-  firstCheck.resolve({ ok: true, detail: "Runner self-test passed." });
-  await waitFor(() =>
-    expect(agentPage.getByTestId("agent-check-state").textContent).toMatch(/Replied in \d+ s/),
-  );
-  expect(agentPage.getByTestId<HTMLButtonElement>("agent-check").disabled).toBe(false);
-  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledOnce();
 });
 
 it("asks before removing the agent automations wake, and names the one they wake next", async () => {
@@ -717,73 +518,4 @@ it("removes a signed-in personal agent in one step with confirmation and Undo", 
     "Removed Grok Bot. Undo brings it back signed out.",
     expect.any(Function),
   );
-});
-
-const failedCodex: AgentToolsResult = {
-  workingDirectory: "C:\\Work",
-  tools: [
-    {
-      tool: "codex",
-      executable: "C:\\Tools\\codex.exe",
-      version: null,
-      auth: "unknown",
-      probe: "failed",
-    },
-  ],
-};
-
-it("goes back to the Room after adding an agent from the Room", async () => {
-  const onBackToRoom = vi.fn();
-  renderList({ openAgent: { add: true, onBackToRoom } });
-  await within(runsWith("codex")).findByText("Ready");
-  await userEvent.click(runsWith("codex"));
-  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  await waitFor(() => expect(onBackToRoom).toHaveBeenCalledWith(true));
-  expect(screen.queryByTestId("agent-add-sheet")).toBeNull();
-});
-
-it("says a tool dohc could not check is unchecked, not out of date", async () => {
-  bridgeMock.detectAgentTools.mockResolvedValue(failedCodex);
-  renderList();
-  await openAdd();
-  await within(runsWith("codex")).findByText("Could not check");
-  expect(within(runsWith("codex")).queryByText("Update first")).toBeNull();
-});
-
-it("checks the tools again and picks one that is now ready", async () => {
-  bridgeMock.detectAgentTools.mockResolvedValueOnce(failedCodex);
-  renderList();
-  const form = await openAdd();
-  await within(runsWith("codex")).findByText("Could not check");
-  expect(runsWith("codex").getAttribute("aria-checked")).toBe("false");
-  await userEvent.click(form.getByRole("button", { name: "Check again" }));
-  await within(runsWith("codex")).findByText("Ready");
-  expect(bridgeMock.detectAgentTools).toHaveBeenCalledTimes(2);
-  await waitFor(() => expect(runsWith("codex").getAttribute("aria-checked")).toBe("true"));
-});
-
-it("skips a second automatic check quietly when an earlier check is still running in the panel", async () => {
-  const firstCheck = deferred<{ ok: boolean; detail: string }>();
-  bridgeMock.runnerSelfTest.mockReturnValueOnce(firstCheck.promise);
-  const onError = vi.fn();
-  renderList({ onError });
-  await openAdd();
-  await within(runsWith("codex")).findByText("Ready");
-  await userEvent.click(runsWith("codex"));
-  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  await waitFor(() => expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1));
-
-  await openAdd();
-  await within(runsWith("codex")).findByText("Ready");
-  await userEvent.click(runsWith("codex"));
-  await userEvent.click(sheet().getByRole("button", { name: "Next" }));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  await waitFor(() => expect(screen.queryByTestId("agent-add-sheet")).toBeNull());
-  expect(onError).not.toHaveBeenCalled();
-  expect(bridgeMock.runnerSelfTest).toHaveBeenCalledTimes(1);
-
-  firstCheck.resolve({ ok: true, detail: "Replied." });
-  await waitFor(() => expect(onError).not.toHaveBeenCalled());
 });

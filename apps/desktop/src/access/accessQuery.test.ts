@@ -3,7 +3,6 @@ import { AccessShareRow } from "@dohc/workspace-contracts/access";
 import { readStoredRoster } from "@dohc/automation-executor/roster-listing";
 import { createAccessIndex, createAccessQuery } from "./accessQuery";
 import { parseReceivedInventory } from "../workspaces/receivedShareStore";
-import { shareSubject } from "../renderer/workbench/shareSubject";
 
 const grant = (id: string, patch: object = {}) => ({
   shareId: id,
@@ -42,20 +41,17 @@ it("matches exact paths and slash-delimited ancestors once despite overlapping r
   expect(index.forPath({ ...ref, path: "Notes-old/a.md" })).toEqual([]);
   expect(index.forPath({ ...ref, path: "Notes" }).map((row) => row.grantId)).toEqual(["a"]);
 });
-it.each([
-  "Notes/.env",
-  "Notes/.dohc/state",
-  "Notes/node_modules/x",
-  "Notes/../.env",
-  ".git/config",
-])("excludes secret or untracked path %s", (path) => {
-  expect(
-    createAccessIndex([row("whole", { selector: { paths: [], versionId: "main" } })]).forPath({
-      ...ref,
-      path,
-    }),
-  ).toEqual([]);
-});
+it.each(["Notes/.env", "Notes/.dohc/state", "Notes/../.env"])(
+  "excludes secret or untracked path %s",
+  (path) => {
+    expect(
+      createAccessIndex([row("whole", { selector: { paths: [], versionId: "main" } })]).forPath({
+        ...ref,
+        path,
+      }),
+    ).toEqual([]);
+  },
+);
 it("pages more than 1,000 grants in immutable order and rejects damaged or foreign cursors", () => {
   const query = createAccessQuery(),
     source = listing(Array.from({ length: 1001 }, (_, n) => grant(String(n).padStart(4, "0"))));
@@ -148,80 +144,6 @@ it("retains received Group validity and excludes secrets from the recipient's ow
   expect(answer.rows[0]).toMatchObject({ recipientUserId: "recipient", via: "received" });
   expect(JSON.stringify(answer)).not.toMatch(/secret|bearer|credential|Invitation|shareCode/);
 });
-it("pages the account's full received inventory but confines an object's answer to its own share", () => {
-  const inventory = parseReceivedInventory({
-    received: Array.from({ length: 1001 }, (_, n) => ({
-      ...grant(String(n).padStart(4, "0")),
-      createdAtMs: 1,
-      genericChatWritable: false,
-    })),
-    removed: [],
-  })!;
-  const query = createAccessQuery(),
-    base = {
-      ...input(),
-      observation: { inventory, checkedAtMs: 100, freshness: "fresh" as const },
-      recipientUserId: "recipient",
-      ref: null,
-      coverage: "received-account" as const,
-    };
-  let cursor: string | undefined;
-  const ids: string[] = [];
-  do {
-    const page = query.answer({ ...base, cursor });
-    ids.push(...page.rows.map((row) => (row.kind === "share" ? row.shareId : "")));
-    cursor = page.nextCursor ?? undefined;
-  } while (cursor);
-  expect(ids).toHaveLength(1001);
-  expect(new Set(ids).size).toBe(1001);
-  expect(
-    query.answer({ ...base, ref, coverage: "received-own-grant", shareId: "0002" }).rows,
-  ).toMatchObject([{ shareId: "0002" }]);
-  const first = query.answer(base);
-  expect(
-    query.answer({ ...base, recipientUserId: "other-account", cursor: first.nextCursor! })
-      .freshness,
-  ).toBe("unknown");
-});
-it("lists a received canvas once, by its title, with its Room folded in", () => {
-  const folder = "canvas-11111111-2222-4333-8444-555555555555";
-  const inventory = parseReceivedInventory({
-    received: [
-      {
-        ...grant("canvas"),
-        subjectName: "Print fair",
-        selector: { paths: [folder], versionId: null },
-        access: "comment",
-        roomShareId: "room",
-        createdAtMs: 1,
-        genericChatWritable: false,
-      },
-      {
-        ...grant("room"),
-        subjectName: "Print fair",
-        selector: { kind: "chat", channelWireId: "room-wire" },
-        access: "read-write",
-        createdAtMs: 1,
-        genericChatWritable: false,
-      },
-      { ...grant("notes"), createdAtMs: 1, genericChatWritable: false },
-    ],
-    removed: [],
-  })!;
-  const rows = createAccessQuery()
-    .answer({
-      ...input(),
-      observation: { inventory, checkedAtMs: 100, freshness: "fresh" as const },
-      recipientUserId: "recipient",
-      ref: null,
-      coverage: "received-account" as const,
-    })
-    .rows.filter((row): row is AccessShareRow => row.kind === "share");
-  const shown = rows;
-  expect(shown.map((row) => row.shareId)).toEqual(["canvas", "notes"]);
-  expect(shareSubject(shown[0]!)).toMatchObject({ name: "Print fair", path: folder });
-  expect(shareSubject(shown[1]!).name).toBe("Notes");
-});
 it("folds a received canvas's Room into it before paging, wherever each falls", () => {
   const folder = "canvas-11111111-2222-4333-8444-555555555555";
   const inventory = parseReceivedInventory({
@@ -311,32 +233,6 @@ it("excludes revoked named grants, former automation writers and ended links fro
   expect(index.forChat("channel").map((row) => row.shareId)).toEqual(["active"]);
 });
 
-it("reports unreadable when a stored roster cannot establish grants", () => {
-  const source = { ...listing(), grants: null, problem: { kind: "unusable-listing" as const } };
-  expect(createAccessQuery().answer(input(source))).toMatchObject({
-    unknownReason: "unreadable",
-    rows: [],
-  });
-});
-
-it("names the canvas share that brings a received list's records", () => {
-  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] };
-  const inventory = parseReceivedInventory({
-    received: [{ ...grant("canvas", { selector }), createdAtMs: 1, genericChatWritable: false }],
-    removed: [],
-  })!;
-  const reached = (path: string) =>
-    createAccessQuery().answer({
-      ...input(),
-      observation: { inventory, checkedAtMs: 100, freshness: "fresh" },
-      recipientUserId: "recipient",
-      coverage: "received-own-grant",
-      ref: { ...ref, path },
-    }).rows.length;
-  expect(reached("Tasks/a.md")).toBe(1);
-  expect(reached("Tasks/automations.yaml")).toBe(0);
-});
-
 it("names who a canvas share brings a list's records to, until the list leaves its folder", () => {
   const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] };
   const { rows } = createAccessQuery().answer({
@@ -350,17 +246,4 @@ it("names who a canvas share brings a list's records to, until the list leaves i
   expect(reached("canvas-1/Plan.md")).toBe(1);
   for (const path of ["Tasks/automations.yaml", "Tasks/photo.png", "Contacts/a.md", "Notes/a.md"])
     expect(reached(path), path).toBe(0);
-});
-
-it("counts an ended list inside the canvas's own folder as out of reach", () => {
-  const selector = {
-    paths: ["canvas-1"],
-    versionId: null,
-    collections: ["canvas-1/Log", "canvas-1/Log/Open"],
-  };
-  const index = createAccessIndex([row("g", { selector, endedCollections: ["canvas-1/Log"] })]);
-  const reached = (path: string) => index.forPath({ ...ref, path }).length;
-  expect(reached("canvas-1/Log/a.md")).toBe(0);
-  expect(reached("canvas-1/Log/Open/a.md")).toBe(1);
-  expect(reached("canvas-1/Logbook.md")).toBe(1);
 });

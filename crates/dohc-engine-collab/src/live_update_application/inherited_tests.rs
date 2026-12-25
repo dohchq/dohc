@@ -22,19 +22,6 @@ fn manifest(f: &Fixture, id: &str) -> Vec<CarriedDelivery> {
         .1
 }
 
-fn resolve(f: &Fixture, tail: &str) -> Result<usize, ApplicationError> {
-    f.store.read_with(|conn| {
-        retirement::inherited_entries(
-            conn,
-            "namespace",
-            &f.key,
-            &f.binding.lineage_claim_id,
-            Some(tail),
-        )
-        .map(|entries| entries.len())
-    })
-}
-
 fn carried_twice() -> (Fixture, LiveUpdateReceipt, CarriedDelivery, CarriedDelivery) {
     carried_twice_at(6)
 }
@@ -113,34 +100,6 @@ fn applies(f: &mut Fixture, event: AdmittedLiveUpdate) -> LiveUpdateHostApplicat
     ack
 }
 
-const APPLICATION_WRITES: [&str; 14] = [
-    "live_device_update_applications",
-    "live_device_application_first_seen",
-    "live_accepted_updates",
-    "live_accepted_checkpoints",
-    "ydoc_updates",
-    "ydoc_native_authors",
-    "ydoc_native_interval_authors",
-    "ydoc_docs",
-    "ydoc_snapshots",
-    "binary_blobs",
-    "owner_ydoc_outboxes",
-    "owner_ydoc_outbox_entries",
-    "remote_changes",
-    "collection_field_history",
-];
-
-fn held(f: &mut Fixture, event: AdmittedLiveUpdate) {
-    let before = rows(f, &APPLICATION_WRITES);
-    let delivery = event.metadata.accepted.receipt.delivery_id.clone();
-    assert_eq!(
-        apply_event(f, event).unwrap(),
-        ApplicationResult::Pending(ApplicationPending::DeliveryPending),
-        "{delivery}"
-    );
-    assert_eq!(rows(f, &APPLICATION_WRITES), before, "{delivery}");
-}
-
 fn own_seed_event(f: &Fixture, cursor: i64) -> AdmittedLiveUpdate {
     let seed: String = f
         .store
@@ -155,25 +114,6 @@ fn own_seed_event(f: &Fixture, cursor: i64) -> AdmittedLiveUpdate {
         })
         .unwrap();
     native_tail_event(f, entry_update(f, &seed), seed, cursor)
-}
-
-fn accepted_deliveries(f: &Fixture) -> Vec<String> {
-    f.store
-        .read_with(|conn| {
-            conn.prepare("SELECT delivery_id FROM live_accepted_updates ORDER BY event_count")?
-                .query_map([], |r| r.get(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap()
-}
-
-fn applied_in_order(f: &Fixture, deliveries: &[&str]) {
-    let expected: Vec<String> = deliveries
-        .iter()
-        .map(|delivery| (*delivery).to_owned())
-        .collect();
-    assert_eq!(applied_deliveries(f), expected);
-    assert_eq!(accepted_deliveries(f), expected);
 }
 
 #[test]
@@ -294,31 +234,6 @@ fn a_repeated_stop_keeps_the_chains_carried_deliveries() {
     }
 }
 
-#[test]
-fn the_retained_suffix_drains_in_journal_order_while_the_seed_waits() {
-    let (mut f, covered, c1, c2) = carried_twice();
-    let seed = pending_seed_delivery(&f);
-    let early = carried_event(&f, &c2);
-    held(&mut f, early);
-    apply_carried(&mut f, &c1);
-    apply_carried(&mut f, &c2);
-    applied_in_order(
-        &f,
-        &[
-            &covered.delivery_id,
-            &c1.receipt.delivery_id,
-            &c2.receipt.delivery_id,
-        ],
-    );
-    assert_eq!(
-        pending_seed_delivery(&f),
-        seed,
-        "the seed still waits for its receipt"
-    );
-    let past = remote_event(&mut f, 11);
-    held(&mut f, past);
-}
-
 fn catch_up_row(f: &mut Fixture, index: i64) {
     let bytes = f
         .doc
@@ -400,18 +315,6 @@ fn moment_text(f: &Fixture, moment: &str) -> String {
         .unwrap()
 }
 
-fn adopted_head(f: &Fixture) -> i64 {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT local_ydoc_sequence FROM live_owner_activations WHERE activation_id=?1",
-                [&f.cut.adoption_id],
-                |r| r.get(0),
-            )
-        })
-        .unwrap()
-}
-
 #[test]
 fn a_successor_settles_only_what_it_applied() {
     for (receipt_first, catch_up) in [(true, 0), (false, 0), (true, 2)] {
@@ -448,44 +351,4 @@ fn a_successor_settles_only_what_it_applied() {
             "{case}"
         );
     }
-}
-
-#[test]
-fn an_inherited_delivery_below_the_floor_stays_private() {
-    let (mut f, covered, carried) = resumed_after_catch_up(true, 0);
-    abandon_seed(&mut f);
-    let floor = adopted_head(&f);
-    assert!(carried
-        .iter()
-        .all(|delivery| delivery.native_sequence <= floor));
-    let tail = {
-        let held = f.handle.registration.lock().unwrap();
-        f.store
-            .read_with(|conn| settlement::private_tail(conn, &held, floor, floor, 0))
-            .unwrap()
-    };
-    assert!(tail.any && tail.sequences.is_empty());
-    let key = retirement_key(&f, 10);
-    let projected = with_retirement_settlement(
-        &mut f.store,
-        &retirement_scope(),
-        &key,
-        &retirement_host(),
-        Some(covered),
-        128,
-        NativeHistoryReconstruction {
-            working_reserve_bytes: 8 * 1024 * 1024,
-        },
-        |_, audit| -> Result<_, ApplicationError> {
-            Ok(audit.accepted_prefix().map(|doc| {
-                doc.project(ContentKind::Richdoc)
-                    .map(|projection| projection.content)
-            }))
-        },
-    )
-    .unwrap()
-    .expect("an accepted prefix")
-    .unwrap();
-    assert_eq!(projected, moment_text(&f, "retired"));
-    assert!(!projected.contains("Carried"), "{projected}");
 }

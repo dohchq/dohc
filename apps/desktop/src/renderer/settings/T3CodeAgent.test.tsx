@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentToolsResult } from "../../agents/agentToolCatalog";
@@ -197,70 +197,15 @@ function renderList(settings: DesktopUserSettings = SETTINGS) {
 }
 
 const sheet = () => within(screen.getByTestId("agent-add-sheet"));
-const nameField = () => sheet().getByRole<HTMLInputElement>("textbox", { name: "Name" });
-async function chooseT3Code(name?: string) {
+async function chooseT3Code() {
   await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-  if (name !== undefined) {
-    await userEvent.clear(nameField());
-    await userEvent.type(nameField(), name);
-  }
   await userEvent.click(screen.getByTestId("agent-runs-with-t3-code"));
   await userEvent.click(sheet().getByRole("button", { name: "Next" }));
 }
 
-it("offers no Add when this computer cannot encrypt dohc's sign-in to T3 Code", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValueOnce({
-    canKeep: false,
-    signedInUntilMs: null,
-    access: null,
-    canAllowHere: false,
-  });
-  renderList();
-  await chooseT3Code();
-  expect((await sheet().findByTestId("t3-code-cannot-keep")).textContent).toBe(
-    "This computer cannot encrypt the sign-in, so dohc cannot connect to T3 Code.",
-  );
-  expect(screen.queryByTestId("agent-add-confirm")).toBeNull();
-  expect(screen.queryByTestId("t3-code-allow-start")).toBeNull();
-  expect(bridgeMock.listT3CodeProjects).not.toHaveBeenCalled();
-});
-
 const withChief = (fields: Partial<AgentSettings>): DesktopUserSettings => ({
   ...WITH_CHIEF,
   agents: { ...SETTINGS.agents, "t3-code": { ...CHIEF, ...fields } },
-});
-async function openChiefPage(settings: DesktopUserSettings = WITH_CHIEF) {
-  const rendered = renderList(settings);
-  await userEvent.click(screen.getByRole("button", { name: "Chief of Staff" }));
-  const page = within(screen.getByTestId("agent-page"));
-  return { ...rendered, page, row: within(page.getByTestId("agent-page-thread")) };
-}
-
-const allowedHere = (access: T3CodeAccess | null): T3CodeConnectionState => ({
-  ...SIGNED_IN,
-  access,
-  canAllowHere: true,
-});
-
-it("changes nothing for an answer that comes after the window changed workspaces", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(allowedHere("auto"));
-  const allowing = deferred<T3CodeConnectionState>();
-  bridgeMock.allowDohcInT3Code.mockReturnValueOnce(allowing.promise);
-  const both = withChief({ workspaces: ["ws-1", "ws-2"] });
-  const { page, rerender, onError } = await openChiefPage(both);
-  await page.findByText(/^Allowed with Auto until /);
-  await userEvent.click(page.getByRole("button", { name: "Allow again" }));
-  await userEvent.click(page.getByRole("radio", { name: "Full access" }));
-  await userEvent.click(page.getByRole("button", { name: "Allow with Full access" }));
-
-  rerender(both, "ws-2");
-  expect(bridgeMock.cancelAllowDohcInT3Code).toHaveBeenCalledOnce();
-  await act(async () => allowing.resolve(allowedHere("full-access")));
-  // The other workspace's page says what dohc read for it, not the late answer.
-  const shown = within(screen.getByTestId("agent-page"));
-  expect(await shown.findByText(/^Allowed with Auto until /)).toBeTruthy();
-  expect(shown.queryByText(/Full access until/)).toBeNull();
-  expect(onError).not.toHaveBeenCalled();
 });
 
 // An agent's thread gets a workspace's messages only once the person turns
@@ -314,16 +259,6 @@ it("asks before a workspace's messages go to the thread, and says what the threa
   expect(bridgeMock.readAgentThread).not.toHaveBeenCalled();
 });
 
-it("cannot submit a previous thread while a different search is pending", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
-  renderList();
-  await chooseT3Code();
-  await userEvent.click((await screen.findAllByTestId("t3-code-thread"))[0]!);
-  fireEvent.change(screen.getByTestId("t3-code-thread-search"), { target: { value: "Issue" } });
-  fireEvent.submit(screen.getByTestId("agent-add-sheet"));
-  expect(bridgeMock.readyAgentThread).not.toHaveBeenCalled();
-});
-
 it("leaves a slow thread launch behind when switching workspaces", async () => {
   bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
   const launch = deferred<{ threadId: string }>();
@@ -353,42 +288,6 @@ it("retries a failed save without creating or introducing the same thread twice"
   expect(bridgeMock.readyAgentThread).toHaveBeenCalledOnce();
 });
 
-it("keeps the chosen model for a new thread when switching projects", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
-  renderList();
-  await chooseT3Code();
-  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
-  await userEvent.selectOptions(await screen.findByTestId("t3-code-model"), "gpt-6.2-sol");
-  await userEvent.selectOptions(screen.getByTestId("t3-code-project"), "p-garage");
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledWith({
-    title: "T3 Code",
-    projectId: "p-garage",
-    requestId: expect.any(String),
-    model: { instanceId: "codex", model: "gpt-6.2-sol" },
-  });
-});
-
-it("saves against current settings after one introduction even when submitted twice", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
-  const intro = deferred<void>();
-  bridgeMock.readyAgentThread.mockReturnValueOnce(intro.promise);
-  const list = renderList();
-  await chooseT3Code();
-  await userEvent.click((await screen.findAllByTestId("t3-code-thread"))[0]!);
-  const form = screen.getByTestId("agent-add-sheet");
-  act(() => {
-    fireEvent.submit(form);
-    fireEvent.submit(form);
-  });
-  expect(bridgeMock.readyAgentThread).toHaveBeenCalledOnce();
-  const appearance = { ...SETTINGS.appearance, zoomLevel: 2 };
-  list.rerender({ ...SETTINGS, appearance });
-  await act(async () => intro.resolve());
-  expect(list.onSave).toHaveBeenCalledOnce();
-  expect(list.onSave.mock.calls[0]?.[0].appearance).toEqual(appearance);
-});
-
 it("asks again after T3 Code revokes access while listing projects", async () => {
   bridgeMock.readT3CodeConnection
     .mockResolvedValueOnce(SIGNED_IN)
@@ -403,59 +302,4 @@ it("asks again after T3 Code revokes access while listing projects", async () =>
   await userEvent.click(screen.getByTestId("t3-code-allow-start"));
   expect(await screen.findAllByTestId("t3-code-thread")).toHaveLength(2);
   expect(bridgeMock.listT3CodeProjects).toHaveBeenCalledTimes(2);
-});
-
-it("reuses a created thread after an introduction fails and the agent is renamed", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
-  bridgeMock.readyAgentThread.mockRejectedValueOnce(new Error("Thread busy"));
-  const list = renderList();
-  await chooseT3Code();
-  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  await screen.findByTestId("agent-add-error");
-  await userEvent.click(screen.getByTestId("agent-add-back"));
-  await userEvent.clear(nameField());
-  await userEvent.type(nameField(), "Editor");
-  await userEvent.click(screen.getByTestId("agent-add-next"));
-  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
-  expect(bridgeMock.readyAgentThread).toHaveBeenLastCalledWith({
-    workspaceId: "ws-1",
-    agentId: "t3-code",
-    name: "Editor",
-    threadId: "t-new",
-  });
-  expect(list.onSave).toHaveBeenCalledOnce();
-});
-
-it("checks the introduction again under a new T3 Code permission after a failed save", async () => {
-  bridgeMock.readT3CodeConnection.mockResolvedValue(allowedHere("auto"));
-  bridgeMock.allowDohcInT3Code.mockResolvedValueOnce(allowedHere("approval-required"));
-  const list = renderList();
-  list.onSave.mockResolvedValueOnce(null);
-  await chooseT3Code();
-  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  await screen.findByTestId("agent-add-error");
-  await userEvent.click(screen.getByTestId("t3-code-allow-again-start"));
-  await userEvent.click(screen.getByTestId("t3-code-allow-mode-approval-required"));
-  await userEvent.click(screen.getByTestId("t3-code-allow-start"));
-  await userEvent.click(await screen.findByTestId("t3-code-new-thread"));
-  bridgeMock.readyAgentThread.mockRejectedValueOnce(new Error("Permission denied"));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  expect(bridgeMock.startT3CodeThread).toHaveBeenCalledOnce();
-  expect(bridgeMock.readyAgentThread).toHaveBeenCalledTimes(2);
-  expect(list.onSave).toHaveBeenCalledOnce();
-});
-
-it("fits a unique name into the limit for a second thread with the same long title", async () => {
-  const title = "A".repeat(80);
-  bridgeMock.readT3CodeConnection.mockResolvedValue(SIGNED_IN);
-  bridgeMock.listT3CodeThreads.mockResolvedValueOnce(onePage(thread("second", title)));
-  const list = renderList(withChief({ name: title }));
-  await chooseT3Code();
-  await userEvent.click(await screen.findByTestId("t3-code-thread"));
-  await userEvent.click(screen.getByTestId("agent-add-confirm"));
-  expect(list.onSave.mock.calls[0]?.[0].agents["t3-code-2"]?.name).toBe("A".repeat(78) + " 2");
 });

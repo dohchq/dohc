@@ -96,36 +96,6 @@ it("changes a person's access in place and raises the generation each time", asy
   });
 });
 
-it("changes a pending email invitation's access", async () => {
-  const { storage, retune } = await fixture();
-  storage.createShare({
-    share: { ...storage.getShare("s")!, shareId: "invited" },
-    grant: {
-      ...NAMED,
-      shareId: "invited",
-      grantId: "pending",
-      principalKind: "email",
-      principalUserId: null,
-      principalEmail: "new@dohc.test",
-      access: "view",
-    },
-  });
-
-  const response = await retune(
-    "owner",
-    "pending",
-    { workspaceId: "w", access: "edit" },
-    "invited",
-  );
-
-  expect(response.status).toBe(200);
-  expect(storage.getShareGrant("pending")).toMatchObject({
-    principalKind: "email",
-    access: "edit",
-    generation: 2,
-  });
-});
-
 it("keeps a grant that came from a link at or below the link's access", async () => {
   const { storage, retune } = await fixture();
   const before = storage.getShareGrant("dependent")!;

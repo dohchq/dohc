@@ -154,46 +154,21 @@ impl HostedRelay {
         text: &str,
         before_moment_id: &str,
     ) {
-        self.own_head_change(
-            "delete",
-            origin,
-            seq,
-            object_id,
-            path,
-            path,
-            text,
-            before_moment_id,
-        );
-    }
-
-    /// A change of `object_id` whose before side is its own head at `from`.
-    #[allow(clippy::too_many_arguments)]
-    fn own_head_change(
-        &mut self,
-        operation: &str,
-        origin: &str,
-        seq: i64,
-        object_id: &str,
-        from: &str,
-        to: &str,
-        text: &str,
-        before_moment_id: &str,
-    ) {
         let sha256 = hex_sha256(text.as_bytes());
         self.write(
             origin,
             seq,
             object_id,
-            to,
+            path,
             text,
             json!({
-                "operation": operation,
+                "operation": "delete",
                 "payloadBeforeBlobSha256": sha256,
-                "payloadBeforePath": from,
+                "payloadBeforePath": path,
                 "beforePresent": "present",
                 "beforeObjectId": object_id,
                 "beforeVersionId": "main",
-                "beforePath": from,
+                "beforePath": path,
                 "beforeBlobSha256": sha256,
                 "beforeContentKind": "text",
                 "beforeUpdatedAtMs": 1_500,
@@ -644,16 +619,6 @@ fn document_state(scratch: &ScratchDir, object_id: &str) -> Option<String> {
     .ok()
 }
 
-fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
-    let conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
-    conn.query_row(
-        "SELECT path FROM snapshots WHERE workspace_id=?1 AND object_id=?2",
-        [WORKSPACE, object_id],
-        |row| row.get(0),
-    )
-    .ok()
-}
-
 fn journal_live_update(scratch: &ScratchDir, object_id: &str, path: &str, update: &[u8]) -> i64 {
     let mut conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
     let tx = conn.transaction().expect("transaction");
@@ -924,6 +889,16 @@ async fn a_departed_document_parks_and_frees_its_file_for_its_replacement() {
         )
         .expect("count");
     assert_eq!((objects, heads, conflicts), (1, 0, 0));
+}
+
+fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
+    let conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
+    conn.query_row(
+        "SELECT path FROM snapshots WHERE workspace_id=?1 AND object_id=?2",
+        [WORKSPACE, object_id],
+        |row| row.get(0),
+    )
+    .ok()
 }
 
 fn disk(root: &std::path::Path) -> (BTreeMap<String, String>, Vec<String>) {

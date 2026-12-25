@@ -431,45 +431,6 @@ it("Undo reverses confirmed fields and finds an unconfirmed creation only if it 
   expect(trashed).toEqual(["Tasks/lost.md"]);
 });
 
-it("refuses a Button claim before writing when its field is no longer a Button", async () => {
-  const definition = automation(
-    "id: chain\nname: Chain\nwhen: {button: Finish}\ndo: [{set: {A: 1}}]",
-  );
-  const claim: AutomationClaim = {
-    ...added(),
-    change: { ...added().change, kind: "button", onBehalfOf: "presser" },
-  };
-  const space = workspace([task("rec_t", { A: 0 })]),
-    store = await scratchStore();
-  const checks: string[] = [];
-  const deps = Object.assign(space.dependencies(store), {
-    isButtonField: async (path: string, field: string) => {
-      checks.push(`${path}/${field}`);
-      return false;
-    },
-  });
-  const signal = new AbortController().signal;
-  const outcome = await runCollectionAutomation(deps, {
-    claim,
-    automation: definition,
-    collection: { path: "Tasks", name: "Tasks" },
-    roster: { kind: "owner", ownerUserId: null, grants: [] },
-    signal,
-    stopped: signal,
-  });
-  expect({ outcome, values: space.records.get("rec_t")!.values, writes: space.keys.size }).toEqual({
-    outcome: {
-      kind: "failed",
-      error: "Finish changed after it was pressed. Press it again.",
-      timedOut: false,
-    },
-    values: { A: 0 },
-    writes: 0,
-  });
-  expect(checks).toEqual(["Tasks/Finish"]);
-  expect((await store.runsOf(claim.automationId, claim.claimId)).runs).toEqual([]);
-});
-
 it("holds an unsent resumed post that now needs Allow, but never reauthorizes an existing message", async () => {
   for (const exists of [false, true]) {
     const definition = automation(

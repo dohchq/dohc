@@ -359,10 +359,13 @@ async function phone(keys = KEYS.slice(0, 2)) {
   // What the host does when it reads, which a test can add to, and how a test changes what it describes.
   let during: () => void = () => undefined;
   let describing = (description: DatasetDescription) => description;
+  // The list's history as the host names it, which a test replaces as restoring the list would.
+  let history = (real: string) => real;
   const reading: Pick<
     RelayDatasetHost,
-    "list" | "describe" | "invoke" | "dataUpload" | "dataReadFile"
+    "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
   > = {
+    hostEpoch: (input) => history(host.hostEpoch(input)),
     list: host.list,
     describe: (auth, input) => describing(host.describe(auth, input)),
     invoke: async (auth, input) => {
@@ -461,6 +464,9 @@ async function phone(keys = KEYS.slice(0, 2)) {
     describing: (alter: typeof describing) => {
       describing = alter;
     },
+    restoring: (alter: typeof history) => {
+      history = alter;
+    },
   };
 }
 
@@ -489,6 +495,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
       name: "Registrations",
       revision: 1,
       revisionSha256: revision.revisionSha256,
+      history: expect.stringMatching(/^[0-9a-f]{64}$/),
       tables: [
         {
           tableId: PEOPLE,
@@ -718,6 +725,113 @@ it("saves a field's change, replays its retry, and undoes it with the prior valu
   expect(
     await edit(f, { fieldId: PAID, value: null, expectedVersion: 5, idempotencyKey: id(104) }),
   ).toEqual(ok({ saved: { version: 6, priorValue: true } }));
+});
+
+/** A new guest, as the phone sends it. */
+const addGuest = (f: Awaited<ReturnType<typeof phone>>, change: Record<string, unknown> = {}) =>
+  f.op("collectionCreate", {
+    datasetId: DATASET,
+    tableId: GUESTS,
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    idempotencyKey: id(110),
+    values: { [GUEST_NAME]: "Maya" },
+    ...change,
+  });
+const guests = async (f: Awaited<ReturnType<typeof phone>>) =>
+  rowKeys(await f.op("collectionRecords", { datasetId: DATASET, tableId: GUESTS }));
+const historyOf = async (f: Awaited<ReturnType<typeof phone>>) =>
+  ((await f.op("collection", { datasetId: DATASET })).body.result as { history: string }).history;
+
+it("names a list's history the same way for its description and its records", async () => {
+  const f = await phone();
+  const before = await historyOf(f);
+  expect(before).toMatch(/^[0-9a-f]{64}$/);
+  expect((await f.records()).body.result).toMatchObject({ status: "ready", history: before });
+  await edit(f);
+  expect(await historyOf(f), "a saved change keeps it").toBe(before);
+  f.restoring(() => "restored");
+  const after = await historyOf(f);
+  expect(after).toMatch(/^[0-9a-f]{64}$/);
+  expect(after).not.toBe(before);
+  expect((await f.records()).body.result).toMatchObject({ history: after });
+});
+
+it("never answers records under a history that changed while it read them", async () => {
+  const f = await phone();
+  let restored = false;
+  f.restoring((real) => (restored ? "restored" : real));
+  expect(await historyOf(f)).toMatch(/^[0-9a-f]{64}$/);
+  f.during(() => (restored = true));
+  const answer = await f.records();
+  if (answer.status === 200)
+    expect(answer.body.result).toMatchObject({ history: await historyOf(f) });
+  else expect(answer).toEqual(notFound);
+});
+
+it("saves a change sent for the list's history, and one from a phone that names none", async () => {
+  const f = await phone();
+  const history = await historyOf(f);
+  expect(await edit(f, { history })).toEqual(
+    ok({ saved: { version: 2, priorValue: "Person r01" } }),
+  );
+  expect(await edit(f, { history }), "its retry").toEqual(
+    ok({ saved: { version: 2, priorValue: "Person r01" } }),
+  );
+  expect(await edit(f, { value: "Mia", expectedVersion: 2, idempotencyKey: id(101) })).toEqual(
+    ok({ saved: { version: 3, priorValue: "Maya" } }),
+  );
+  expect((await addGuest(f, { history })).body.result).toHaveProperty("saved");
+  expect((await addGuest(f, { idempotencyKey: id(111) })).body.result).toHaveProperty("saved");
+  expect(await guests(f)).toHaveLength(2);
+});
+
+it.each(["collectionEdit", "collectionCreate"])(
+  "%s never saves after the list was restored, wherever that lands",
+  async (operation) => {
+    // The list is restored after the first, second, ... check. The host checks again once the change has committed, so
+    // from there on the change is in the list as it was before the restore.
+    const wrote: boolean[] = [];
+    for (let checks = 0; checks < 16; checks += 1) {
+      const f = await phone();
+      const history = await historyOf(f);
+      let seen = 0;
+      f.restoring((real) => (seen++ < checks ? real : "restored"));
+      const answer =
+        operation === "collectionEdit"
+          ? await edit(f, { history })
+          : await addGuest(f, { history });
+      const written = (await r01(f)).version === 2 || (await guests(f)).length === 1;
+      if (Object.hasOwn(answer.body.result as object, "saved")) {
+        expect(written).toBe(true);
+        const before = wrote.indexOf(true) < 0 ? wrote.length : wrote.indexOf(true);
+        expect(before, "checked on arrival, at admission and in the commit").toBeGreaterThan(2);
+        expect(wrote.slice(before).every(Boolean)).toBe(true);
+        return;
+      }
+      expect(answer).toEqual(ok({ historyChanged: true }));
+      wrote.push(written);
+    }
+    expect.unreachable("the change never saved");
+  },
+  90_000,
+);
+
+it("doesn't tell someone who lost access that the list was restored", async () => {
+  const f = await phone();
+  await historyOf(f);
+  f.describing((description) => {
+    f.showOnPhone(false);
+    return description;
+  });
+  expect(await edit(f, { history: "0".repeat(64) })).toEqual(notFound);
+});
+
+it("refuses a history it can't read", async () => {
+  const f = await phone();
+  for (const history of ["", "x", 1, null])
+    expect((await edit(f, { history })).status, String(history)).toBe(400);
+  expect((await r01(f)).version).toBe(1);
 });
 
 it("opens a Collection's work links for its owner", async () => {

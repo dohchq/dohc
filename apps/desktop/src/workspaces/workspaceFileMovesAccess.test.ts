@@ -104,19 +104,3 @@ it("asks before the app's move changes the rule folders above it, and moves once
   expect(existsSync(join(f.rootPath, "Plan.md"))).toBe(false);
   await expect(readFile(join(f.rootPath, "Team/Plan.md"), "utf8")).resolves.toBe("Plan.md");
 });
-
-it("lets the app's move under the same rule folders go without asking", async () => {
-  const f = await workspace();
-  await expect(
-    moveWorkspacePathByHand(
-      f.operation,
-      { fromPath: "Team/Notes/Old.md", toPath: "Team/Old.md" },
-      person,
-      f.options,
-    ),
-  ).resolves.toMatchObject({ path: "Team/Old.md" });
-  expect(existsSync(join(f.rootPath, "Team/Notes/Old.md"))).toBe(false);
-  await expect(readFile(join(f.rootPath, "Team/Old.md"), "utf8")).resolves.toBe(
-    "Team/Notes/Old.md",
-  );
-});

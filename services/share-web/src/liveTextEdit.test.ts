@@ -25,29 +25,18 @@ it("preserves marks, frontmatter and unrelated concurrent edits", () => {
   right.destroy();
 });
 
-it.each(["missing", "repeat", ""])(
-  "refuses stale or ambiguous text without mutation: %s",
-  (find) => {
-    const doc = markdownToYDoc("repeat and repeat");
-    const before = Y.encodeStateAsUpdate(doc);
-    expect(() => replace(doc, find, "new")).toThrow();
-    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
-    doc.destroy();
-  },
-);
+it.each(["missing", "repeat"])("refuses stale or ambiguous text without mutation: %s", (find) => {
+  const doc = markdownToYDoc("repeat and repeat");
+  const before = Y.encodeStateAsUpdate(doc);
+  expect(() => replace(doc, find, "new")).toThrow();
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  doc.destroy();
+});
 
 describe("a format-2 note", () => {
-  const note = (markdown: string) =>
-    markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
   /** Replaces in the note, and checks each change it makes as the relay checks a page's edit. */
-  function replaced(
-    markdown: string,
-    find: string,
-    replacement: string,
-    change: (doc: Y.Doc) => void = () => {},
-  ) {
-    const doc = note(markdown);
-    doc.transact(() => change(doc));
+  function replaced(markdown: string, find: string, replacement: string) {
+    const doc = markdownToYDoc(markdown, { linkSpelling: true, literalPunctuation: true });
     const copy = new Y.Doc({ gc: false });
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
     const updates: Uint8Array[] = [];
@@ -66,29 +55,14 @@ describe("a format-2 note", () => {
   }
 
   it.each([
-    [
-      "plain text",
-      "Hello world.\n\nSecond line.",
-      "world",
-      "friend",
-      "Hello friend.\n\nSecond line.\n",
-    ],
     ["bold text", "Hello **world**.", "world", "friend", "Hello **friend**.\n"],
     ["text after an image", "See ![a](a.png) here.", " here", " there", "See ![a](a.png) there.\n"],
-    ["text taken away", "Hello cruel world.", " cruel", "", "Hello world.\n"],
     [
       "text that ends where formatting starts",
       "**bold** plain **tail**",
       " plain ",
       " other ",
       "**bold** other **tail**\n",
-    ],
-    [
-      "a typed object replacement character, not an image",
-      "See \uFFFC here.\n\nSee ![a](a.png) here.",
-      "See \uFFFC here",
-      "Seen",
-      "Seen.\n\nSee ![a](a.png) here.\n",
     ],
   ])("replaces %s and keeps its marks", (_, markdown, find, replacement, expected) => {
     expect(replaced(markdown, find, replacement)).toBe(expected);

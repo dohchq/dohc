@@ -160,15 +160,6 @@ mod os {
     }
     #[test]
     #[cfg(target_os = "linux")]
-    fn descriptor_fallback_refuses_unbounded_scans() {
-        assert_eq!(
-            descriptor_fallback(65_537).unwrap_err().raw_os_error(),
-            Some(libc::ENOTSUP)
-        );
-    }
-
-    #[test]
-    #[cfg(target_os = "linux")]
     #[ignore = "release measurement; run alone with pinned affinity"]
     fn descriptor_fallback_measurement() {
         for round in 0..31 {

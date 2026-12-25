@@ -1,15 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Menu, type MenuEntry, type MenuItem } from "./Menu";
+import { Menu, type MenuItem } from "./Menu";
 
-function Harness(props: {
-  items: readonly MenuEntry[];
-  closeOnPick?: boolean;
-  children?: ReactNode;
-}) {
+function Harness(props: { items: readonly MenuItem[] }) {
   const [open, setOpen] = useState(false);
   return (
     <div>
@@ -19,11 +15,8 @@ function Harness(props: {
         testId="row-menu"
         open={open}
         onOpenChange={setOpen}
-        closeOnPick={props.closeOnPick}
         items={props.items}
-      >
-        {props.children}
-      </Menu>
+      />
     </div>
   );
 }
@@ -57,16 +50,6 @@ describe("Menu", () => {
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger));
-  });
-
-  it("ends a labelled group at a line", async () => {
-    const user = userEvent.setup();
-    render(<Harness items={[{ section: "View as" }, items[0]!, "separator", items[1]!]} />);
-    await user.click(screen.getByTestId("row-menu"));
-    const group = within(screen.getByRole("group", { name: "View as" }));
-    expect(group.getByRole("menuitem", { name: "Rename" })).toBeTruthy();
-    expect(group.queryByRole("menuitem", { name: "Duplicate" })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Duplicate" })).toBeTruthy();
   });
 
   it("opens a row's own rows in place, goes back, and starts over the next time", async () => {

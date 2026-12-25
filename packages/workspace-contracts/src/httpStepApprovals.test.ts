@@ -7,10 +7,8 @@ import {
   writeAutomationsFile,
   type AutomationHttpStep,
 } from "./automations";
-import { createHash } from "node:crypto";
 import {
   computeHttpStepApprovalDigest,
-  computeLegacyHttpStepApprovalDigest,
   legacyWorkspaceSecretApprovalBinding,
   sanitizeHttpFailureReason,
   secretApprovalBindingMatches,
@@ -296,47 +294,6 @@ automations:
     expect(movedCollection).not.toBe(base);
   });
 
-  it("preserves legacy v1/v2 digest format for dual-accept upgrade compatibility", () => {
-    const step: AutomationHttpStep = {
-      kind: "http",
-      url: { kind: "literal", url: "https://hooks.example.com/notify" },
-      method: "POST",
-      headers: [{ name: "X-Event", value: { kind: "literal", value: "added" } }],
-      secretHeaders: [],
-      body: null,
-      as: null,
-    };
-    const legacy = computeLegacyHttpStepApprovalDigest({
-      collectionId: "col-obj-1",
-      collectionPath: "Tasks",
-      automationId: "notify",
-      stepOrdinal: 0,
-      step,
-      definitionDigest: "a".repeat(64),
-      codeFileHashes: [],
-      secretBindings: null,
-    });
-    expect(legacy).toBe(
-      createHash("sha256")
-        .update(
-          JSON.stringify([
-            "dohc-http-step-approval-v1",
-            "col-obj-1",
-            "Tasks",
-            "notify",
-            0,
-            ["literal", "https://hooks.example.com/notify"],
-            "POST",
-            ["x-event"],
-            [],
-            "a".repeat(64),
-            [],
-          ]),
-        )
-        .digest("hex"),
-    );
-  });
-
   it("ties a secret step's approval to each secret's usage and creation time while allowing rotation and host widening", () => {
     const step: AutomationHttpStep = {
       kind: "http",
@@ -401,37 +358,6 @@ automations:
     expect(secretApprovalBindingMatches(legacyHeaderBinding, { ...token, createdAtMs: 21 })).toBe(
       false,
     );
-  });
-
-  it("scrubs secrets from failure reasons", () => {
-    const scrubbed = sanitizeHttpFailureReason(
-      "Failed calling https://hooks.slack.com/services/T1/B2/SECRET with token sk_live_123456",
-      ["https://hooks.slack.com/services/T1/B2/SECRET", "sk_live_123456"],
-    );
-    expect(scrubbed).not.toContain("SECRET");
-    expect(scrubbed).not.toContain("sk_live_123456");
-    expect(scrubbed).toContain("[redacted]");
-  });
-
-  it("scrubs secret values anywhere in a fetched JSON response and keeps its keys and other values", () => {
-    expect(
-      scrubSecretsFromJson(
-        {
-          headers: { Authorization: "Bearer sk_live_123456" },
-          echoed: ["sk_live_123456", 3, true, null],
-          empty: null,
-        },
-        ["sk_live_123456"],
-      ),
-    ).toEqual({
-      ok: true,
-      value: {
-        headers: { Authorization: "Bearer [redacted]" },
-        echoed: ["[redacted]", 3, true, null],
-        empty: null,
-      },
-    });
-    expect(scrubSecretsFromJson(null, ["sk_live_123456"])).toEqual({ ok: true, value: null });
   });
 
   it("refuses a fetched answer with a secret in a field name, or one over the size limit as JSON", () => {

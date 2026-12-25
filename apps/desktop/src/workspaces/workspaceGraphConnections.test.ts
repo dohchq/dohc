@@ -145,9 +145,6 @@ function workspace(files: Record<string, string>, overrides: Partial<RegistryEnt
     ...overrides,
   } as Entry;
   return {
-    adapter,
-    deps,
-    approvals,
     entry,
     engines,
     reader: createWorkspaceGraphConnections(deps),
@@ -237,81 +234,14 @@ it("connects Collections, Datasets, apps, automations, and Groups from workspace
   expect(result.records).toEqual([{ collection: "collection:Tasks", paths: ["Tasks/one.md"] }]);
 });
 
-it("shows the list an app names by its id, and nothing for an id no list here has", async () => {
-  const naming = (datasetId: string) =>
-    workspace({
-      ...FILES,
-      "apps/board/app.publish.json": JSON.stringify({
-        version: 1,
-        entryPath: "index.html",
-        dataset: { kind: "dataset", datasetId, operations: ["list"] },
-      }),
-    });
-  const requested = async (datasetId: string) => {
-    const { reader, entry } = naming(datasetId);
-    return (await reader.connections(entry)).edges.filter(
-      (edge) => edge.source === "app:apps/board" && edge.target.startsWith("dataset:"),
-    );
-  };
-  expect(await requested(uuid(10))).toEqual([
-    {
-      source: "app:apps/board",
-      target: "dataset:Ledger/dataset.json",
-      kind: "app-uses-data",
-      approval: "requested",
-    },
-  ]);
-  expect(await requested(uuid(99))).toEqual([]);
-});
-
 const grant = (paths: string[]) => ({ paths, versionId: null, access: "view" as const });
-const received = (grantedSelector: unknown, extra: object = {}) => ({
+const received = (grantedSelector: unknown) => ({
   shareView: {
     shareId: "s",
     granterEmail: null,
     genericChatWritable: false,
     grantedSelector,
-    ...extra,
   } as RegistryEntry["shareView"],
-});
-
-it("shows a received share's Collections, records, and Relations from its own store", async () => {
-  const { reader, entry, adapter, deps, engines } = workspace(
-    FILES,
-    received(grant(["Tasks", "People"])),
-  );
-  const result = LinksConnectionsResult.parse(await reader.connections(entry));
-  expect(result).toEqual({
-    scope: "workspace",
-    nodes: [
-      {
-        id: "collection:People",
-        kind: "document-collection",
-        path: "People",
-        title: "People",
-        recordCount: 0,
-      },
-      {
-        id: "collection:Tasks",
-        kind: "document-collection",
-        path: "Tasks",
-        title: "Task list",
-        recordCount: 1,
-      },
-    ],
-    edges: [{ source: "collection:Tasks", target: "collection:People", kind: "relation" }],
-    records: [{ collection: "collection:Tasks", paths: ["Tasks/one.md"] }],
-    complete: true,
-    mountsCovered: true,
-  });
-  expect(engines).toEqual([
-    { workspaceId: "ws", rootPath: "root", shareMount: true, attachmentId: entry.attachmentId },
-  ]);
-  expect(adapter.listTextFileMetadata).not.toHaveBeenCalled();
-  expect(adapter.readTextFile).not.toHaveBeenCalled();
-  expect(deps.apps).not.toHaveBeenCalled();
-  expect(deps.approvals).not.toHaveBeenCalled();
-  expect(deps.groups).not.toHaveBeenCalled();
 });
 
 it("leaves out a Relation to a Collection outside the grant, with nothing of it", async () => {

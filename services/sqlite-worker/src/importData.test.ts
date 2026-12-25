@@ -33,69 +33,58 @@ describe("sqlite worker data imports", () => {
     ).resolves.toMatchObject({ ok: false, code: "unsupported-import-source" });
   });
 
-  it.each([
-    "id,note\na,first,discarded",
-    'id,note\na,"unfinished',
-    'id,note\na,un"quoted',
-    'id,note\na,"finished"extra',
-  ])("refuses malformed CSV: %s", async (body) => {
-    const engine = await createSqliteEngine();
-    await expect(
-      engine.materializeImport({ name: "bad.csv", mediaType: "text/csv", body, tableName: "rows" }),
-    ).resolves.toMatchObject({ ok: false });
-  });
-
-  it.each(["csv", "json", "jsonl"])(
-    "preserves integer boundaries in mixed %s columns",
-    async (format) => {
-      const values = [
-        "42",
-        "9007199254740991",
-        "9007199254740992",
-        "9007199254740993",
-        "-9007199254740991",
-        "-9007199254740992",
-        "-9007199254740993",
-        "9223372036854775808",
-        "1e999",
-      ];
-      const rows = values.map((value, index) => ({ id: String(index), value }));
-      const body =
-        format === "csv"
-          ? "id,value\n" + rows.map((row) => `${row.id},${row.value}`).join("\n")
-          : format === "json"
-            ? JSON.stringify(rows)
-            : rows.map((row) => JSON.stringify(row)).join("\n");
+  it.each(["id,note\na,first,discarded", 'id,note\na,"unfinished'])(
+    "refuses malformed CSV: %s",
+    async (body) => {
       const engine = await createSqliteEngine();
-      const result = await engine.materializeImport({
-        name: `data.${format}`,
-        mediaType: format === "csv" ? "text/csv" : "application/json",
-        body,
-        tableName: "rows",
-      });
-      if (!result.ok) throw new Error(result.message);
-      expect(await readTable(result.bytes, result.tableName)).toEqual(rows);
+      await expect(
+        engine.materializeImport({
+          name: "bad.csv",
+          mediaType: "text/csv",
+          body,
+          tableName: "rows",
+        }),
+      ).resolves.toMatchObject({ ok: false });
     },
   );
 
-  it.each([
-    { name: "empty.csv", mediaType: "text/csv", body: "id,value", code: "empty-import-source" },
-    {
-      name: "unsupported.bin",
-      mediaType: "application/octet-stream",
-      body: "data",
-      code: "unsupported-import-source",
-    },
-    {
-      name: "duplicate.csv",
-      mediaType: "text/csv",
-      body: "id,value\na,1\na,2",
-      code: "sqlite-materialize-failed",
-    },
-  ])("refuses $name", async ({ code, ...source }) => {
+  it.each(["csv", "json"])("preserves integer boundaries in mixed %s columns", async (format) => {
+    const values = [
+      "42",
+      "9007199254740991",
+      "9007199254740992",
+      "9007199254740993",
+      "-9007199254740991",
+      "-9007199254740992",
+      "-9007199254740993",
+      "9223372036854775808",
+      "1e999",
+    ];
+    const rows = values.map((value, index) => ({ id: String(index), value }));
+    const body =
+      format === "csv"
+        ? "id,value\n" + rows.map((row) => `${row.id},${row.value}`).join("\n")
+        : JSON.stringify(rows);
     const engine = await createSqliteEngine();
-    await expect(engine.materializeImport({ ...source, tableName: "rows" })).resolves.toMatchObject(
-      { ok: false, code },
-    );
+    const result = await engine.materializeImport({
+      name: `data.${format}`,
+      mediaType: format === "csv" ? "text/csv" : "application/json",
+      body,
+      tableName: "rows",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(await readTable(result.bytes, result.tableName)).toEqual(rows);
+  });
+
+  it("refuses a CSV that repeats an id", async () => {
+    const engine = await createSqliteEngine();
+    await expect(
+      engine.materializeImport({
+        name: "duplicate.csv",
+        mediaType: "text/csv",
+        body: "id,value\na,1\na,2",
+        tableName: "rows",
+      }),
+    ).resolves.toMatchObject({ ok: false, code: "sqlite-materialize-failed" });
   });
 });

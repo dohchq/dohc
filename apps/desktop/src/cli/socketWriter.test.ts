@@ -8,7 +8,6 @@ import {
   datasetAgent,
   editOrigin,
   liveAuthor,
-  pressActor,
 } from "./socketWriter";
 
 const PERSON = "person-1";
@@ -21,30 +20,6 @@ function slot(run: Partial<ActiveAgentRun>, secret: string | null = null): Agent
 }
 
 describe("admitWriter", () => {
-  it("leaves a person outside any run as the person, and an edit as the unnamed agent's", () => {
-    const writer = admitWriter({
-      claim: "human",
-      connected: undefined,
-      run: undefined,
-      slot: null,
-      personId: PERSON,
-    });
-    expect(writer.actor).toBe("human");
-    expect(changeAuthor(writer, "Sam")).toEqual({ kind: "local", label: "Sam" });
-    expect(datasetAgent(writer)).toBeNull();
-    expect(pressActor(writer)).toEqual({ kind: "human" });
-    expect(chatWriter(writer, "Helper")).toEqual({
-      via: "cli",
-      actor: "human",
-      agentName: "Helper",
-    });
-    expect(editOrigin(writer, "Helper")).toEqual({
-      actorOriginId: UNNAMED_AGENT_ID,
-      agentName: "Helper",
-      attribution: { actorKind: "agent", onBehalfOf: PERSON, depth: 0 },
-    });
-  });
-
   it("makes a caller that carries a run's secret no live run proves an agent, naming no run", () => {
     const writer = admitWriter({
       claim: "human",

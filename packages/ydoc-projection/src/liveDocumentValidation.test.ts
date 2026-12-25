@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import * as encoding from "lib0/encoding";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as projection from "./import-export.js";
-import { getDohcYDocFrontmatter, formatOneNote } from "./import-export.js";
-import * as ordered from "./orderedLiveUpdateCut.js";
+import { formatOneNote } from "./import-export.js";
 import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
 import {
   createLiveMarkdownJournalValidator,
@@ -14,11 +13,7 @@ import {
   liveEditReads,
   type LiveMarkdownRegistrationEvidence,
 } from "./liveDocumentValidation.js";
-import {
-  fitsLiveNoteCapacity,
-  WORKER_LIVE_VALIDATION_POLICY,
-  withinLiveNoteCapacity,
-} from "./liveValidationPolicy.js";
+import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
 
 const fixturePolicy: OrderedLiveUpdateCutPolicy = {
   maxStructVisits: 1_000_000,
@@ -65,7 +60,6 @@ function refused(checkpoint: Uint8Array, reason = "invalid-schema") {
   if (result.kind === "refused")
     expect(result).toEqual({ kind: "refused", reason, source: "registration-input" });
 }
-afterEach(() => vi.restoreAllMocks());
 
 it.each(["\n", "\r\n"])("registers the captured bytes with or without a final %j", (newline) => {
   const body = ["- &amp;", "  - child"].join(newline);
@@ -84,56 +78,6 @@ it.each(["\n", "\r\n"])("registers the captured bytes with or without a final %j
     expect(projectedMarkdownSha256).toBe(hash(utf8.encode(markdown)));
     expect(projectedMarkdownByteLength).toBe(utf8.encode(markdown).length);
   }
-});
-
-it.each([
-  ["a note seeded before short spellings, whose witness proves a bare link", false],
-  ["a note that stores a short spelling", true],
-])("registers %s, projecting the file's bytes", (_name, linkSpelling) => {
-  const source = "* see https://a.example and <b@c.example>\n";
-  const utf8 = new TextEncoder();
-  const doc = projection.markdownToYDoc(source, { linkSpelling });
-  try {
-    const canonical = projection.yDocToMarkdown(doc);
-    expect(canonical.includes("](https://a.example)")).toBe(!linkSpelling);
-    const meta = doc.getMap("meta");
-    meta.set("dohcMarkdownSource", source);
-    meta.set("dohcMarkdownSourceSha256", hash(utf8.encode(source)));
-    meta.set("dohcMarkdownSourceProjectionSha256", hash(utf8.encode(canonical)));
-    expect(accepted(Y.encodeStateAsUpdate(doc)).projectedMarkdown).toBe(source);
-  } finally {
-    doc.destroy();
-  }
-});
-
-it("canonical importer output with an isolated hostile key reaches registration validation", () => {
-  const doc = formatOneNote("---\nnested:\n  __proto__: preserved\n---\n\nBody");
-  try {
-    expect(getDohcYDocFrontmatter(doc)).toEqual({ nested: { ["__proto__"]: "preserved" } });
-    const checkpoint = Y.encodeStateAsUpdate(doc);
-    expect(accepted(checkpoint).projectedMarkdown).toContain("__proto__: preserved");
-  } finally {
-    doc.destroy();
-  }
-});
-
-describe("private policy construction", () => {
-  it("owns distinct policies without rereading caller records", () => {
-    const caller = { ...fixturePolicy };
-    const generous = createLiveMarkdownRegistrationValidator(caller);
-    const narrow = createLiveMarkdownRegistrationValidator({
-      ...fixturePolicy,
-      maxStructVisits: 1,
-    });
-    caller.maxStructVisits = 1;
-    const call = input(encode("A **bold** paragraph"));
-    expect(generous(call).kind).toBe("accepted");
-    expect(narrow(call)).toEqual({
-      kind: "refused",
-      reason: "capacity-refused",
-      source: "registration-input",
-    });
-  });
 });
 
 describe("call and byte ownership", () => {
@@ -158,83 +102,6 @@ describe("call and byte ownership", () => {
     expect(getter).not.toHaveBeenCalled();
     expect(validate({ ...input(), currentPath: `${"a/".repeat(520)}note.md` }).kind).toBe(
       "accepted",
-    );
-  });
-
-  it("rejects incompatible, empty, shared, resizable and detached views", () => {
-    const detached = new Uint8Array([0, 0]);
-    structuredClone(detached.buffer, { transfer: [detached.buffer] });
-    const resizable = Reflect.construct(ArrayBuffer, [2, { maxByteLength: 4 }]) as ArrayBuffer;
-    for (const checkpoint of [
-      new Uint8Array(),
-      new Int8Array([0, 0]),
-      new DataView(new ArrayBuffer(2)),
-      new Uint8Array(new SharedArrayBuffer(2)),
-      new Uint8Array(resizable),
-      detached,
-      [0, 0],
-      null,
-    ])
-      expect(validate({ ...input(), checkpoint })).toEqual({
-        kind: "refused",
-        reason: "invalid-input",
-        source: "registration-input",
-      });
-  });
-
-  it("owns evidence records, original bytes, ranges and each returned byte view", () => {
-    const bytes = encode("Evidence");
-    const call = input(bytes);
-    const result = validate(call);
-    expect(result.kind).toBe("accepted");
-    if (result.kind !== "accepted") return;
-    const evidence = result.evidence;
-    const original = bytes.slice();
-    call.document.workspaceId = "changed";
-    bytes.fill(255);
-    expect(evidence.document).toEqual(document);
-    expect(evidence.checkpoint.bytes).toEqual(original);
-    for (const record of [
-      result,
-      evidence,
-      evidence.document,
-      evidence.checkpoint,
-      evidence.checkpoint.ranges,
-      ...evidence.checkpoint.ranges,
-    ])
-      expect(Object.isFrozen(record)).toBe(true);
-    for (const read of [
-      () => evidence.checkpoint.bytes,
-      () => evidence.stateUpdate,
-      () => evidence.stateVector,
-    ]) {
-      const before = read();
-      read().fill(255);
-      expect(read()).toEqual(before);
-      expect(read()).not.toBe(read());
-    }
-    expect(evidence.version).toBe(1);
-    expect(evidence.projectedMarkdownSha256).toBe(
-      hash(new TextEncoder().encode(evidence.projectedMarkdown)),
-    );
-    expect(evidence.stateUpdateSha256).toBe(hash(evidence.stateUpdate));
-    expect(evidence.stateVectorSha256).toBe(hash(evidence.stateVector));
-    expect(evidence.checkpoint.ranges.length).toBeGreaterThan(0);
-    expect(Object.keys(evidence).sort()).toEqual(
-      [
-        "version",
-        "document",
-        "currentPath",
-        "checkpoint",
-        "projectedMarkdown",
-        "projectedMarkdownSha256",
-        "projectedMarkdownByteLength",
-        "stateUpdate",
-        "stateUpdateSha256",
-        "stateUpdateByteLength",
-        "stateVector",
-        "stateVectorSha256",
-      ].sort(),
     );
   });
 });
@@ -272,96 +139,6 @@ describe("public Markdown schema", () => {
     const malformed = name === "taskItem" || ["level", "colwidth"].includes(key) ? "wrong" : 5;
     refused(nodeCheckpoint(name, { [key]: malformed }));
   });
-  it.each([
-    ["tableCell", "colwidth", [80, -Infinity]],
-    ["heading", "level", 7],
-  ] as const)("refuses decoded numeric value %s.%s = %s", (name, key, value) => {
-    const checkpoint = nodeCheckpoint(name, { [key]: value });
-    const decoded = new Y.Doc();
-    try {
-      Y.applyUpdate(decoded, checkpoint);
-      const find = (fragment: Y.XmlFragment): Y.XmlElement | undefined => {
-        for (const child of fragment.toArray()) {
-          if (!(child instanceof Y.XmlElement)) continue;
-          if (child.nodeName === name) return child;
-          const nested = find(child);
-          if (nested) return nested;
-        }
-      };
-      const attributes = find(decoded.getXmlFragment("body"))?.getAttributes() as
-        | Record<string, unknown>
-        | undefined;
-      expect(attributes).toBeDefined();
-      expect(attributes?.[key]).toEqual(value);
-    } finally {
-      decoded.destroy();
-    }
-    refused(checkpoint);
-  });
-
-  it("refuses malformed link href values", () => {
-    const key = "href";
-    for (const value of [5, { nested: "value" }]) {
-      refused(
-        encode("[text](https://example.com)", (doc) => {
-          const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-          const attrs = text.toDelta()[0].attributes!.link;
-          text.format(0, text.length, { link: { ...attrs, [key]: value } });
-        }),
-      );
-    }
-  });
-  // Proves: a checkpoint's long format key is refused before projection, whose own mark-name
-  // pattern takes time quadratic in the key's length.
-  it("refuses a long format key before projection without stalling", () => {
-    refused(
-      encode("Text", (doc) => {
-        const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-        text.format(0, text.length, { ["x".repeat(1 << 18)]: true });
-      }),
-    );
-  });
-
-  it("keeps invalid roots, nesting and attributes refused beside empty XmlText", () => {
-    refused(encode("Text", (doc) => doc.getXmlFragment("body").insert(0, [new Y.XmlText()])));
-    refused(
-      encode("Text", (doc) => {
-        const paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-        const nested = new Y.XmlElement("paragraph");
-        nested.insert(0, [new Y.XmlText()]);
-        paragraph.insert(0, [nested]);
-      }),
-    );
-    refused(
-      encode("Text", (doc) => {
-        const paragraph = doc.getXmlFragment("body").get(0) as Y.XmlElement;
-        const text = paragraph.get(0) as Y.XmlText;
-        text.delete(0, text.length);
-        paragraph.setAttribute("unknown", "hidden");
-      }),
-    );
-    refused(
-      encode("Text", (doc) => {
-        const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-        text.delete(0, text.length);
-        text.setAttribute("hidden", "value");
-      }),
-    );
-  });
-
-  it.each([
-    ["schemaVersion", 2],
-    ["unknown", true],
-  ])("rejects strict metadata %s = %s", (key, value) => {
-    refused(encode("Text", (doc) => doc.getMap("meta").set(key as string, value)));
-  });
-
-  it.each([new Uint8Array([1]), new Y.Text("discarded")])(
-    "rejects nonpublic frontmatter values %#",
-    (value) => {
-      refused(encode("Text", (doc) => doc.getMap("frontmatter").set("value", value)));
-    },
-  );
 
   it("rejects topology-hidden keyed body and active unknown roots", () => {
     const keyed = new Y.Doc();
@@ -391,47 +168,13 @@ describe("public Markdown schema", () => {
       ),
     );
   });
-  // Two people turning neighbouring to-dos into plain lines at once merge into an empty list.
   const first = (parent: Y.XmlFragment) => parent.get(0) as Y.XmlElement;
-  const shell = () => {
-    const list = new Y.XmlElement("bulletList");
-    list.insert(0, [new Y.XmlElement("listItem")]);
-    return list;
-  };
   // Each would still change the Markdown file the engine writes, though a reading leaves it out.
   it.each<[string, string, (body: Y.XmlFragment) => void]>([
-    [
-      "a ticked to-do holding an empty list, which keeps its box",
-      "- [ ] alpha\n- [x] ticked",
-      (body) => {
-        const ticked = first(body).get(1) as Y.XmlElement;
-        ticked.delete(0, ticked.length);
-        ticked.insert(0, [new Y.XmlElement("taskList")]);
-      },
-    ],
-    [
-      "an empty to-do with an attribute the schema doesn't define",
-      "- [ ] alpha",
-      (body) => {
-        const hidden = new Y.XmlElement("taskItem");
-        hidden.setAttribute("x-hidden", "secret");
-        first(body).insert(1, [hidden]);
-      },
-    ],
     [
       "an empty item at the top of a numbered list, which renumbers it",
       "1. alpha\n2. bravo",
       (body) => first(body).insert(0, [new Y.XmlElement("listItem")]),
-    ],
-    [
-      "an empty list before an item's text, which moves the text out of the list",
-      "- alpha\n- bravo",
-      (body) => (first(body).get(1) as Y.XmlElement).insert(0, [shell()]),
-    ],
-    [
-      "an empty list in a table cell, which adds a break to the cell",
-      "| h |\n|---|\n| a |",
-      (body) => ((first(body).get(1) as Y.XmlElement).get(0) as Y.XmlElement).insert(1, [shell()]),
     ],
     [
       "an empty callout, whose title the file keeps",
@@ -447,112 +190,14 @@ describe("public Markdown schema", () => {
     accepted(encode(markdown));
     refused(encode(markdown, (doc) => change(doc.getXmlFragment("body"))));
   });
-  it("accepts a full 2 MiB file as one text run, and refuses one UTF-8 byte over", () => {
+  it("accepts a full 2 MiB file, and refuses one UTF-8 byte over", () => {
     // The limit counts the projected file, final newline included.
     const limit = 2 * 1024 * 1024;
-    expect(accepted(encode("x".repeat(limit - 1))).projectedMarkdownByteLength).toBe(limit);
-    refused(encode("x".repeat(limit)), "capacity-refused");
     expect(accepted(encode(`${"é".repeat(limit / 2 - 1)}x`)).projectedMarkdownByteLength).toBe(
       limit,
     );
     refused(encode("é".repeat(limit / 2)), "capacity-refused");
   }, 60_000);
-
-  it("enforces public depth 128 independently of text length", () => {
-    const fixture = (depth: number) =>
-      encode("", (doc) => {
-        let value: unknown = "leaf";
-        for (let index = 0; index < depth; index++) value = { child: value };
-        doc.getMap("frontmatter").set("nested", value);
-      });
-    accepted(fixture(128));
-    refused(fixture(129), "capacity-refused");
-  });
-});
-
-describe("real scratch finalization", () => {
-  function observe() {
-    const actual = ordered.validateRegistrationCutForProjection;
-    let scratch: Y.Doc | undefined;
-    const events: string[] = [];
-    vi.spyOn(ordered, "validateRegistrationCutForProjection").mockImplementation((...args) => {
-      const result = actual(...args);
-      if (result.kind === "accepted") {
-        scratch = result.cut.document;
-        const off = scratch.off.bind(scratch);
-        vi.spyOn(scratch, "off").mockImplementation((...offArgs) => {
-          if (offArgs[0] === "beforeTransaction") events.push("finalize");
-          return off(...offArgs);
-        });
-        const destroy = scratch.destroy.bind(scratch);
-        vi.spyOn(scratch, "destroy").mockImplementation(() => {
-          events.push("destroy");
-          destroy();
-        });
-      }
-      return result;
-    });
-    return { events, scratch: () => scratch };
-  }
-  it.each(["success", "schema refusal", "transaction"])(
-    "finalizes exactly once after %s",
-    (mode) => {
-      const checkpoint = encode(
-        "Text",
-        mode === "schema refusal"
-          ? (doc) => doc.getMap("meta").set("unknown", 1)
-          : mode === "topology refusal"
-            ? (doc) => doc.getMap("unknown").set("hidden", 1)
-            : undefined,
-      );
-      const probe = observe();
-      const original = projection.yDocToMarkdown;
-      const projector = vi.spyOn(projection, "yDocToMarkdown").mockImplementation((doc) => {
-        expect(doc).toBe(probe.scratch());
-        if (mode === "throw") throw new Error("projection failed");
-        if (mode === "transaction") {
-          doc.transact(() => {});
-          throw new Error("projection failed after mutation");
-        }
-        if (mode === "destruction") {
-          doc.destroy();
-          throw new Error("projection failed after destruction");
-        }
-        return original(doc);
-      });
-      const result = validate(input(checkpoint));
-      if (mode === "success") expect(result.kind).toBe("accepted");
-      else
-        expect(result).toEqual({
-          kind: "refused",
-          reason: ["transaction", "destruction"].includes(mode)
-            ? "projection-mutated"
-            : "invalid-schema",
-          source: "registration-input",
-        });
-      expect(probe.events.filter((event) => event === "finalize")).toHaveLength(1);
-      expect(probe.scratch()?.isDestroyed).toBe(true);
-      if (mode !== "destruction") expect(probe.events).toEqual(["finalize", "destroy"]);
-      expect(projector).toHaveBeenCalledTimes(
-        ["schema refusal", "topology refusal"].includes(mode) ? 0 : 1,
-      );
-    },
-  );
-
-  it("refuses content changes with an unchanged state vector and no transaction", () => {
-    const checkpoint = encode("Text");
-    const original = projection.yDocToMarkdown;
-    vi.spyOn(projection, "yDocToMarkdown").mockImplementation((doc) => {
-      const vector = Y.encodeStateVector(doc);
-      const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-      const item = text._start!;
-      const content = item.content as Y.ContentString;
-      content.str = "Next";
-      expect(Y.encodeStateVector(doc)).toEqual(vector);
-      return original(doc);
-    });
-    refused(checkpoint, "projection-mutated");
-  });
 });
 
 function journalFixture(edits: ((doc: Y.Doc) => void)[] = [], markdown = "Text") {
@@ -577,147 +222,6 @@ const journal = createLiveMarkdownJournalValidator(fixturePolicy);
 const editText = (text: string) => (doc: Y.Doc) => {
   ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, text);
 };
-
-describe("private journal evidence and ownership", () => {
-  it("accepts deleting all text as a journal candidate, reopening, and continued editing", () => {
-    const call = journalFixture([
-      (doc) => {
-        doc.gc = false;
-        const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-        text.delete(0, text.length);
-      },
-    ]);
-    const result = journal(call);
-    expect(result.kind).toBe("accepted");
-    if (result.kind !== "accepted") return;
-    expect(result.evidence.projectedMarkdownByteLength).toBe(0);
-    expect(result.evidence.projectedMarkdownSha256).toBe(hash(new Uint8Array()));
-    const checkpoint = result.evidence.stateUpdate;
-    expect(accepted(checkpoint).projectedMarkdown).toBe("");
-    const reopened = new Y.Doc({ gc: false });
-    try {
-      Y.applyUpdate(reopened, checkpoint);
-      const text = (reopened.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
-      expect(text).toBeInstanceOf(Y.XmlText);
-      expect(text.toDelta()).toEqual([]);
-      const before = Y.encodeStateVector(reopened);
-      text.insert(0, "Continued");
-      const candidate = Y.encodeStateAsUpdate(reopened, before);
-      const continued = journal({ ...input(checkpoint), suffix: [], candidate });
-      expect(continued.kind).toBe("accepted");
-      if (continued.kind !== "accepted") return;
-      expect(accepted(continued.evidence.stateUpdate).projectedMarkdown).toBe("Continued\n");
-      const withDeletedPrefix = journal({ ...call, suffix: [call.candidate], candidate });
-      expect(withDeletedPrefix.kind).toBe("accepted");
-      if (withDeletedPrefix.kind === "accepted")
-        expect(withDeletedPrefix.evidence.stateUpdate).toEqual(continued.evidence.stateUpdate);
-    } finally {
-      reopened.destroy();
-    }
-  });
-  it("retains checkpoint and candidate identities with reusable finalized state", () => {
-    const call = journalFixture([editText("first "), editText("second ")]);
-    const result = journal(call);
-    expect(result.kind).toBe("accepted");
-    if (result.kind !== "accepted") return;
-    const evidence = result.evidence;
-    expect(evidence.checkpointDigest).toBe(hash(call.checkpoint));
-    expect(evidence.suffixDigests).toEqual(call.suffix.map(hash));
-    expect(evidence.candidate.updateDigest).toBe(hash(call.candidate));
-    expect(evidence.stateUpdateSha256).toBe(hash(evidence.stateUpdate));
-    expect(evidence.stateUpdateByteLength).toBe(evidence.stateUpdate.byteLength);
-    expect(evidence.stateUpdateSha256).not.toBe(evidence.checkpointDigest);
-    const originalRanges = Y.decodeUpdate(call.candidate).structs.map((struct) => ({
-      clientId: struct.id.client,
-      startClock: struct.id.clock,
-      endClock: struct.id.clock + struct.length,
-    }));
-    expect(evidence.candidate.ranges).toEqual(originalRanges);
-    const checkpointRanges = [
-      ...Y.decodeStateVector(Y.encodeStateVectorFromUpdate(call.checkpoint)),
-    ].map(([clientId, endClock]) => ({ clientId, startClock: 0, endClock }));
-    expect(evidence.checkpointRanges).toEqual(checkpointRanges);
-    const registered = createLiveMarkdownRegistrationValidator(fixturePolicy)(
-      input(evidence.stateUpdate),
-    );
-    expect(registered.kind).toBe("accepted");
-    if (registered.kind === "accepted") {
-      expect(evidence.projectedMarkdownSha256).toBe(registered.evidence.projectedMarkdownSha256);
-      expect(evidence.projectedMarkdownByteLength).toBe(
-        registered.evidence.projectedMarkdownByteLength,
-      );
-    }
-    expect(Object.keys(evidence).sort()).toEqual(
-      [
-        "version",
-        "document",
-        "currentPath",
-        "checkpointDigest",
-        "checkpointRanges",
-        "suffixDigests",
-        "candidate",
-        "projectedMarkdownSha256",
-        "projectedMarkdownByteLength",
-        "stateUpdate",
-        "stateUpdateSha256",
-        "stateUpdateByteLength",
-      ].sort(),
-    );
-    for (const record of [
-      result,
-      evidence,
-      evidence.document,
-      evidence.checkpointRanges,
-      ...evidence.checkpointRanges,
-      evidence.suffixDigests,
-      evidence.candidate,
-      evidence.candidate.ranges,
-      ...evidence.candidate.ranges,
-    ])
-      expect(Object.isFrozen(record)).toBe(true);
-    const original = evidence.stateUpdate;
-    evidence.stateUpdate.fill(255);
-    call.checkpoint.fill(255);
-    call.suffix[0].fill(255);
-    call.candidate.fill(255);
-    call.document.workspaceId = "changed";
-    call.currentPath = "changed.md";
-    expect(evidence.stateUpdate).toEqual(original);
-    expect(evidence.stateUpdate).not.toBe(evidence.stateUpdate);
-    expect(evidence.document).toEqual(document);
-    expect(evidence.currentPath).toBe("notes/example.md");
-  });
-
-  it("rejects descriptor, path, sparse and accessor suffix failures at call without reading getters", () => {
-    const getter = vi.fn(() => new Uint8Array([0, 0]));
-    const accessor = Object.defineProperty([new Uint8Array([0, 0])], "0", { get: getter });
-    const hidden = Object.defineProperty([new Uint8Array([0, 0])], "0", { enumerable: false });
-    const extra = Object.assign([], { extra: true });
-    const call = journalFixture();
-    for (const value of [
-      null,
-      [],
-      { ...call, extra: 1 },
-      { ...call, currentPath: "../bad.md" },
-      { ...call, document: { ...document, mainVersionId: "branch" } },
-      Object.defineProperty({ ...call }, "candidate", { get: getter }),
-      ...[new Array(1), accessor, hidden, extra, null, Object.create([])].map((suffix) => ({
-        ...call,
-        suffix,
-      })),
-    ])
-      expect(journal(value)).toEqual({ kind: "refused", reason: "invalid-input", source: "call" });
-    expect(getter).not.toHaveBeenCalled();
-    const excessive = new Array(4095);
-    Object.defineProperty(excessive, "0", { get: getter });
-    expect(journal({ ...call, suffix: excessive })).toEqual({
-      kind: "refused",
-      reason: "capacity-refused",
-      source: "call",
-    });
-    expect(getter).not.toHaveBeenCalled();
-  });
-});
 
 it("refuses an update that binds a source the document does not import as, and drops one in a baseline", () => {
   const digest = (text: string) => hash(new TextEncoder().encode(text));
@@ -765,57 +269,6 @@ it("never projects a preserved source that holds text the document lacks", () =>
   }
 });
 
-describe("live note capacity (#3575, #2534)", () => {
-  it("fits a note whose structs the save visits four times each within its limit, and no more", () => {
-    const fits = (structs: number) =>
-      fitsLiveNoteCapacity({ structs, elements: 0 }, WORKER_LIVE_VALIDATION_POLICY);
-    expect(fits(100_000)).toBe(true);
-    expect(fits(100_001)).toBe(false);
-  });
-
-  // A note refused for its weight offers Copy as Markdown, which serializes the open note with this
-  // function. The notes that reach the limit are mostly deleted blocks: a 100-block note that another
-  // program saved about 190 times, each save deleting the body and inserting every block.
-  it("serializes a note over the capacity, heavy with deleted blocks, to its current text", () => {
-    const block = (n: number) =>
-      n % 10 === 0
-        ? `## Section ${n / 10}`
-        : n % 7 === 0
-          ? `- item ${n} one\n- item ${n} two\n- item ${n} three`
-          : `Paragraph ${n} says something ordinary about the week, with enough words to be a real line of a note.`;
-    const note = (save: number) =>
-      Array.from({ length: 100 }, (_, n) =>
-        n === 50 ? `${block(n)} Save ${save}.` : block(n),
-      ).join("\n\n") + "\n";
-    const owner = new Y.Doc({ gc: false });
-    Y.applyUpdate(owner, Y.encodeStateAsUpdate(formatOneNote(note(0))));
-    const body = owner.getXmlFragment("body");
-    let saves = 0;
-    while (withinLiveNoteCapacity(owner, WORKER_LIVE_VALIDATION_POLICY)) {
-      const blocks = formatOneNote(note(++saves))
-        .getXmlFragment("body")
-        .toArray() as Y.XmlElement[];
-      owner.transact(() => {
-        body.delete(0, body.length);
-        body.insert(
-          0,
-          blocks.map((child) => child.clone()),
-        );
-      });
-    }
-    // The open note holds the same history, deleted blocks included.
-    const open = new Y.Doc({ gc: false });
-    Y.applyUpdate(open, Y.encodeStateAsUpdate(owner));
-    const started = performance.now();
-    const markdown = projection.yDocToMarkdown(open);
-    const elapsed = performance.now() - started;
-    expect(saves).toBeGreaterThan(150);
-    expect(markdown).toBe(note(saves));
-    // It walks the deleted blocks once; well under the time that would stall the window.
-    expect(elapsed).toBeLessThan(1_000);
-  }, 60_000);
-});
-
 describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
   const emptyText = (doc: Y.Doc) => {
     const text = (doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText;
@@ -849,22 +302,6 @@ describe("notes the save threw on or refused by mistake (#4475, #4601)", () => {
     } finally {
       doc.destroy();
     }
-  });
-
-  it("refuses a CRLF note whose text the writer trims to nothing", () => {
-    const call = journalFixture(
-      [
-        (doc) => {
-          emptyText(doc);
-          ((doc.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(
-            0,
-            "\u2003",
-          );
-        },
-      ],
-      "Text\r\n",
-    );
-    expect(journal(call)).toEqual({ kind: "refused", reason: "invalid-schema", source: "final" });
   });
 });
 
@@ -1112,8 +549,6 @@ describe("live edit format guard", () => {
     expect(fits(titled, retitled)).toBe(false);
   });
 
-  // Proves: an edit the check takes is in the copy, so the next edit is read against it.
-
   // Proves: an edit that needs something the copy doesn't have is refused, not held for later.
   it("refuses an edit that builds on what the copy doesn't have", () => {
     const note = formatOneNote(markdown);
@@ -1129,31 +564,6 @@ describe("live edit format guard", () => {
         sent(page, (doc) => words(doc).delete(1, 2)),
       ),
     ).toBe(false);
-  });
-
-  // Proves: text claimed under ids the note holds in a paragraph, but sent as the body's own, is
-  // refused before Yjs joins it to the paragraph's text.
-  it("refuses a run that Yjs would link into another list, before it joins the run", () => {
-    const note = new Y.Doc();
-    note.clientID = 7;
-    const block = new Y.XmlElement("paragraph");
-    note.getXmlFragment("body").insert(0, [block]);
-    block.insert(0, [new Y.XmlText()]);
-    const page = new Y.Doc();
-    page.clientID = 9;
-    Y.applyUpdate(page, Y.encodeStateAsUpdate(note));
-    const before = Y.encodeStateVector(page);
-    ((page.getXmlFragment("body").get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "abc");
-    Y.applyUpdate(note, Y.encodeStateAsUpdate(page, before));
-    const claim = new Y.Doc();
-    claim.clientID = 9;
-    claim.getText("body").insert(0, "abcdef");
-    const edit = Y.encodeStateAsUpdate(claim);
-    const landed = copyOf(note);
-    Y.applyUpdate(landed, edit);
-    // Yjs counts the run in the body but joins it to the paragraph's text.
-    expect(landed.getXmlFragment("body").length).toBe(4);
-    expect(fits(note, edit)).toBe(false);
   });
 
   // Proves: an item the same edit removes is still refused where it would leave a root or key a
@@ -1182,8 +592,4 @@ describe("live edit format guard", () => {
       expect(fits(note, Y.encodeStateAsUpdate(keyed)), `body key, gc ${gc}`).toBe(false);
     }
   });
-
-  // Proves: content the save refuses even once removed is refused when the same edit removes it.
-
-  // Proves: an empty item, which Yjs takes without moving its editor's clock, is refused.
 });

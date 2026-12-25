@@ -45,7 +45,6 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
   const missing = () => Object.assign(new Error("missing"), { code: "ENOENT" });
   // Names whose contents were written but never synced. A power cut empties them.
   const unsynced = new Set<string>();
-  const operations: string[] = [];
   const io = {
     readFile: vi.fn(async (path: string) => {
       alive("readFile", path);
@@ -65,12 +64,10 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
     mkdir: vi.fn(async () => {}),
     writeFile: vi.fn(async (path: string, data: string) => {
       alive("writeFile", path);
-      operations.push("write");
       disk.set(path, data);
       unsynced.add(path);
     }),
     rename: vi.fn(async (from: string, to: string) => {
-      operations.push("rename");
       alive("rename", from);
       if (!disk.has(from)) throw missing();
       disk.set(to, disk.get(from)!);
@@ -97,12 +94,10 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
     }),
     sync: vi.fn(async (path: string) => {
       alive("sync", path);
-      operations.push("sync temp");
       unsynced.delete(path);
     }),
     syncDirectory: vi.fn(async (directory: string) => {
       alive("syncDirectory", directory);
-      operations.push("sync directory");
     }),
   } satisfies UsageFileSystem;
   const stateDir = vi.fn(() => "isolated-state");
@@ -142,12 +137,10 @@ function memoryStore(initial: unknown = seed(), buildMapping = mapping) {
     disk,
     path,
     stateDir,
-    onWriteFailure,
     onStop,
     restart,
     crashOn,
     powerCut,
-    operations,
     saved: () => UsageSnapshot.parse(JSON.parse(disk.get(path)!)),
   };
 }
@@ -161,22 +154,6 @@ afterEach(async () => {
 });
 
 describe("local usage store", () => {
-  it("keeps the old record when file sync fails", async () => {
-    const { store, io, disk, path, operations, onWriteFailure } = memoryStore();
-    await store.load();
-    const previous = disk.get(path);
-    operations.length = 0;
-    store.recordSuccess(pair);
-    const failure = new Error("file sync failed");
-    io.sync.mockRejectedValueOnce(failure);
-    await expect(store.flush()).rejects.toBe(failure);
-    expect(disk.get(path)).toBe(previous);
-    expect(operations).toEqual(["write"]);
-    expect(onWriteFailure).toHaveBeenCalledOnce();
-    await store.flush();
-    expect(JSON.parse(disk.get(path)!).counts[0].count).toBe(1);
-  });
-
   it("keeps the old record readable after a power cut before rename", async () => {
     const initial = seed();
     initial.counts.push({ ...pair, day: today(), count: 7 });

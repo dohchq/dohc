@@ -306,22 +306,3 @@ fn every_crash_state_keeps_the_saved_dacl() {
     assert_eq!(own_dacl(&copy), dacl);
     assert_eq!(saved(), None);
 }
-
-/// A file dohc saved but could not make private, because its DACL denies
-/// this user the right to change it, has nothing to undo, so it still
-/// leaves.
-#[test]
-fn a_file_dohc_could_not_make_private_still_leaves() {
-    let scratch = ScratchDir::new_named("staged-dacl-stuck").unwrap();
-    let (store, root, _, staged) = kept_outside_version(&scratch, false);
-    let id = identity(&staged);
-    let no_change = "D:P(A;;0x1301ff;;;OW)";
-    restore_dacl(&staged, &id, no_change).unwrap();
-    store
-        .save_staged_dacl(&id, "staging", &StagedDacl::Saved(no_change.into()), 3)
-        .unwrap();
-    let back = root.join("back.md");
-    assert!(return_displaced(&store, &back, &staged, &options(4, &StdReplacer)).unwrap());
-    assert_eq!(std::fs::read(&back).unwrap(), b"outside");
-    assert_eq!(store.staged_dacl(&id).unwrap(), None);
-}

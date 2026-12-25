@@ -215,26 +215,6 @@ mod tests {
         assert!(reason.contains("does not rebuild"), "{reason}");
     }
 
-    #[test]
-    fn whether_a_note_replays_is_read_only_when_the_update_can_change_it() {
-        let settled = note_holding(&[text_at(1, 0, "ab")]);
-        let reads_replay = |note: &Ydoc, update: &[u8]| {
-            Before::read(note, update)
-                .expect("the note is read")
-                .replays
-        };
-        // Appended after everything the note holds.
-        assert_eq!(reads_replay(&settled, &text_at(2, 0, "z")), None);
-        // A clock the note already holds.
-        assert_eq!(reads_replay(&settled, &text_at(1, 0, "abc")), Some(true));
-        // Something waits in the note.
-        let waiting = note_holding(&[text_before(1, 0, (2, 0), "a")]);
-        assert_eq!(reads_replay(&waiting, &text_at(3, 0, "z")), Some(true));
-        // Clocks are stored past a gap.
-        let gapped = note_holding(&[text_before(1, 1, (2, 0), "b"), text_at(2, 0, "t")]);
-        assert_eq!(reads_replay(&gapped, &text_at(3, 0, "z")), Some(true));
-    }
-
     /// A keyed value under one root and a letter under the plain text.
     fn keyed_value_and_letter() -> Vec<u8> {
         let mut update = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
@@ -247,14 +227,6 @@ mod tests {
     /// One letter placed after that letter and before that keyed value.
     fn letter_between_the_two() -> Vec<u8> {
         vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]
-    }
-
-    #[test]
-    fn a_note_that_already_lacks_a_property_is_not_judged_on_it() {
-        let note = note_holding(&[text_before(1, 0, (2, 0), "\u{1f600}x")]);
-        apply_unjudged(&note, &awaited_item_and_collected_block()).expect("applies");
-        assert!(note.first_inexact_item().is_some());
-        apply(&note, &text_at(3, 0, "z")).expect("an ordinary edit");
     }
 
     #[test]

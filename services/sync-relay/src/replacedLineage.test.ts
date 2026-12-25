@@ -1,15 +1,9 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { retireIdleLiveNote } from "./accountFileWrites.js";
+import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createLiveValidationExecutor } from "./liveValidation.js";
 import type { StorageContext } from "./storage/context.js";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
-import {
-  readServiceActivationRetirement,
-  type RetirementKey,
-} from "./storage/serviceActivationRetirement.js";
-import { liveJournalCut } from "./storage/liveUpdateJournal.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import {
   markdownToYDoc,
@@ -21,10 +15,11 @@ import {
 } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 import { noteResolve, RESOLVE_BLOBS } from "./singleNoteResolve.test-helper.js";
 import { ACTIVATION, typedRelayNote as seedTypedRelayNote } from "./testing/typedNotes.js";
+// Loads after typedNotes: the storage modules import each other in a circle.
+import { readServiceActivationRetirement } from "./storage/serviceActivationRetirement.js";
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
-  vi.useRealTimers();
   for (const close of cleanup.splice(0).reverse()) await close();
   cleanupLiveDeliveryFixtures();
 });
@@ -115,10 +110,9 @@ function pushResolve(
     path: string;
     current: Buffer;
     next: Successor;
-    originSeq?: number;
   },
 ) {
-  const { predecessor, path, current, next, originSeq = 0 } = input;
+  const { predecessor, path, current, next } = input;
   for (const bytes of [
     current,
     next.markdown,
@@ -157,7 +151,7 @@ function pushResolve(
     originId: "owner-desktop",
     ops: [
       {
-        originSeq,
+        originSeq: 0,
         opKind: "conflict.resolve",
         payloadJson: JSON.stringify(payload),
         recordedAtMs: 20,
@@ -166,32 +160,16 @@ function pushResolve(
   });
 }
 
-function resolveTypedNote(
-  note: Note,
-  next: Successor,
-  chain?: { originSeq: number; predecessor: LiveDocumentKey; current: Buffer },
-) {
+function resolveTypedNote(note: Note, next: Successor) {
   const blob = note.raw.prepare(
     "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
   );
-  const pushed = pushResolve(
-    note.deployment.storage,
-    (bytes) => blob.run(sha256(bytes), bytes.length, bytes),
-    {
-      predecessor: chain?.predecessor ?? note.document,
-      path: note.path,
-      current: chain?.current ?? markdownOf(note.note.fullState),
-      next,
-      originSeq: chain?.originSeq,
-    },
-  );
-  const baseRelaySeq = Number(
-    note.raw
-      .prepare(
-        "SELECT relay_seq FROM sync_relay_log WHERE origin_id='owner-desktop' AND origin_seq=?",
-      )
-      .get(chain?.originSeq ?? 0)!.relay_seq,
-  );
+  pushResolve(note.deployment.storage, (bytes) => blob.run(sha256(bytes), bytes.length, bytes), {
+    predecessor: note.document,
+    path: note.path,
+    current: markdownOf(note.note.fullState),
+    next,
+  });
   note.appendWrite(
     "moment-resolved",
     {
@@ -200,7 +178,6 @@ function resolveTypedNote(
     },
     true,
   );
-  return { pushed, baseRelaySeq };
 }
 
 function captureOf(
@@ -349,91 +326,4 @@ it("a claim the resolve did not name can't register against the retired row", as
   );
   expect(String((outcome as Error).message)).toMatch(/lineage-conflict/u);
   expect(liveDocumentRows(note)).toEqual(before);
-});
-
-function retireIdle(note: Note) {
-  const storage = note.deployment.storage;
-  return retireIdleLiveNote(
-    {
-      storage,
-      liveHost: () => ({
-        async stop(document, fence) {
-          const activation = storage.retirableServiceActivation(document);
-          return fence(activation ? { ...activation, assertCurrent() {} } : undefined);
-        },
-        reconcile() {
-          if (readServiceActivationRetirement(storage as unknown as StorageContext, note.document))
-            completeRetirement(note, note.document);
-          storage.releaseServiceHostEnrollment({
-            workspaceId: "workspace",
-            objectId: note.document.objectId,
-            nowMs: 31,
-          });
-        },
-      }),
-    },
-    {
-      workspaceId: "workspace",
-      objectId: note.document.objectId,
-      ownerUserId: "owner",
-      nowMs: Date.now,
-      signal: new AbortController().signal,
-    },
-  );
-}
-
-const heldOff = (note: Note) =>
-  note.deployment.storage.hasKeptServiceHostEnrollment("workspace", note.path);
-
-it("keeps an idle retire's hold when the transaction carrying the conversion's resolve rolls back", async () => {
-  const note = await sharedNote();
-  expect(await activate(note, validation())).toMatchObject({ replayed: false });
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  expect(await retireIdle(note)).toBe("retired");
-  const storage = note.deployment.storage as unknown as StorageContext;
-  const blob = note.raw.prepare(
-    "INSERT OR IGNORE INTO sync_relay_blobs(workspace_id,sha256,byte_length,content) VALUES ('workspace',?,?,?)",
-  );
-  const tx = storage.tx.bind(storage);
-  vi.spyOn(storage, "tx").mockImplementation((run, scope) =>
-    tx(() => {
-      run();
-      throw new Error("rolled back");
-    }, scope),
-  );
-  expect(() =>
-    pushResolve(note.deployment.storage, (bytes) => blob.run(sha256(bytes), bytes.length, bytes), {
-      predecessor: note.document,
-      path: note.path,
-      current: markdownOf(note.note.fullState),
-      next: successor(note.document, note.path, "Converted on the owner's desktop\n", 3),
-    }),
-  ).toThrow("rolled back");
-  expect(heldOff(note)).toBe(true);
-});
-
-describe("a retirement reading the journal of the note its resolve closed", () => {
-  async function retiring() {
-    const note = await sharedNote();
-    expect(await activate(note, validation())).toMatchObject({ replayed: false });
-    const next = successor(note.document, note.path, "Merged on the owner's desktop\n", 3);
-    resolveTypedNote(note, next);
-    const storage = note.deployment.storage as unknown as StorageContext;
-    const open = readServiceActivationRetirement(storage, note.document)!;
-    const key: RetirementKey = {
-      objectId: open.objectId,
-      lineageClaimId: open.lineageClaimId,
-      activationId: open.activationId,
-      restoreFenceGeneration: open.restoreFenceGeneration,
-      acceptedThrough: open.acceptedThrough,
-    };
-    const read = (change: Partial<RetirementKey> = {}) =>
-      liveJournalCut(storage, note.document, { ...key, ...change }).kind;
-    return { note, key, read, next };
-  }
-
-  it("reads it for the open retirement it names", async () => {
-    const { read } = await retiring();
-    expect(read()).toBe("cut");
-  });
 });

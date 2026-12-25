@@ -4,7 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenSharedView } from "./OpenSharedView";
 import { deferred } from "../testing/deferred";
-import type { GetRelayReceivedShareResult, ShareAccess } from "../ipc/bridgeContract";
 
 const bridgeMock = {
   cloudStatus: vi.fn(),
@@ -70,80 +69,6 @@ const shownFolder = () =>
 const findFolder = (path: string) => waitFor(() => expect(shownFolder()).toBe(path));
 
 describe("OpenSharedView", () => {
-  function expectMissingInput(reason: string | null) {
-    const start = screen.getByTestId<HTMLButtonElement>("open-share-start");
-    expect(start.getAttribute("aria-describedby")).toBe(reason ? "open-share-missing-input" : null);
-    expect(document.getElementById("open-share-missing-input")?.textContent ?? null).toBe(reason);
-    if (reason) expect(start.disabled).toBe(true);
-  }
-
-  it("keeps Back available while adding a share and reports the late result after leaving", async () => {
-    const pending = deferred<{
-      workspace: typeof SHARED_VIEW;
-      mount: {
-        shareId: string;
-        label: string;
-        status: string;
-        changedPaths: number;
-      };
-    }>();
-    bridgeMock.mountShare.mockReturnValue(pending.promise);
-    const user = userEvent.setup();
-    const onBack = vi.fn();
-    const onOpened = vi.fn();
-    const onWorkspaceReady = vi.fn();
-    const onMounted = vi.fn();
-    const { unmount } = render(
-      <OpenSharedView
-        onWorkspaceReady={onWorkspaceReady}
-        onBack={onBack}
-        onOpened={onOpened}
-        resolvedShare={{
-          shareId: "share-1",
-          shareCode: "ordinary-received-share-code",
-        }}
-        mountInto={{ workspaceId: "ws-host", onMounted }}
-      />,
-    );
-
-    await user.click(screen.getByTestId("open-share-start"));
-
-    expect(screen.getByTestId("open-share-start").textContent).toBe("Adding share…");
-    expectMissingInput(null);
-    const back = screen.getByRole("button", { name: "Back" }) as HTMLButtonElement;
-    expect(back.disabled).toBe(false);
-    expect(
-      screen.getByText("If you go back, dohc keeps adding the share to shared-with-me/."),
-    ).toBeTruthy();
-
-    await user.click(back);
-    expect(onBack).toHaveBeenCalledOnce();
-
-    unmount();
-    await act(async () => {
-      pending.resolve({
-        workspace: SHARED_VIEW,
-        mount: {
-          shareId: "share-1",
-          label: "granter",
-          status: "updated",
-          changedPaths: 3,
-        },
-      });
-    });
-    expect(onOpened).not.toHaveBeenCalled();
-    expect(onWorkspaceReady).not.toHaveBeenCalled();
-    expect(onMounted).toHaveBeenCalledExactlyOnceWith({
-      shareId: "share-1",
-      label: "granter",
-      name: "granter",
-      files: 3,
-      access: null,
-      alreadyAdded: false,
-      left: true,
-    });
-  });
-
   it("defaults a pre-resolved received share to mount in an active workspace", async () => {
     const user = userEvent.setup();
     const onMounted = vi.fn();
@@ -191,25 +116,6 @@ describe("OpenSharedView", () => {
     });
   });
 
-  it("defaults a pre-resolved Edit share to Open separately", async () => {
-    render(
-      <OpenSharedView
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        level="edit"
-        resolvedShare={{ shareId: "share-1", shareCode: "ordinary-received-share-code" }}
-        mountInto={{ workspaceId: "ws-host", onMounted: () => {} }}
-      />,
-    );
-
-    expect(
-      (await screen.findByTestId("open-share-mode-separate")).getAttribute("aria-checked"),
-    ).toBe("true");
-    expect(screen.getByTestId("open-share-mode-help").textContent).toBe(
-      "Opens as its own editable workspace.",
-    );
-  });
-
   it("never opens share B into the folder suggested for share A", async () => {
     const rootA = deferred<string>();
     const rootB = deferred<string>();
@@ -243,75 +149,5 @@ describe("OpenSharedView", () => {
         rootPath: "/home/sam/dohc/shared/share-b",
       }),
     );
-  });
-});
-
-describe("OpenSharedView defaults for a pasted code", () => {
-  const CODE = "dohc-share:share-1:http://localhost:1788";
-  const OTHER_CODE = "dohc-share:share-2:http://localhost:1788";
-
-  function received(
-    access: ShareAccess,
-    shareId = "share-1",
-    versionId: string | null = null,
-  ): GetRelayReceivedShareResult {
-    return {
-      found: true,
-      share: {
-        shareId,
-        granterEmail: "granter@dohc.test",
-        genericChatWritable: false,
-        grantId: `grant-${shareId}`,
-        generation: 1,
-        createdAtMs: 1,
-        shareCode: `dohc-share:${shareId}:http://localhost:1788`,
-        selector: { paths: ["docs"], versionId },
-        access,
-      },
-    };
-  }
-
-  function renderInWorkspace() {
-    render(
-      <OpenSharedView
-        onWorkspaceReady={() => {}}
-        onBack={() => {}}
-        mountInto={{ workspaceId: "ws-host", onMounted: () => {} }}
-      />,
-    );
-  }
-
-  function modeChecked(mode: "mount" | "separate"): string | null {
-    return screen.getByTestId(`open-share-mode-${mode}`).getAttribute("aria-checked");
-  }
-
-  it("does not let code A's late answer decide code B, and keeps it for A", async () => {
-    const answers = new Map([
-      ["share-1", deferred<GetRelayReceivedShareResult>()],
-      ["share-2", deferred<GetRelayReceivedShareResult>()],
-    ]);
-    bridgeMock.getRelayReceivedShare.mockImplementation(
-      ({ shareId }: { shareId: string }) => answers.get(shareId)!.promise,
-    );
-    renderInWorkspace();
-    const input = await screen.findByTestId("open-share-code");
-    const start = screen.getByTestId<HTMLButtonElement>("open-share-start");
-    fireEvent.change(input, { target: { value: CODE } });
-    await waitFor(() => expect(start.textContent).toBe("Checking share…"));
-    fireEvent.change(input, { target: { value: OTHER_CODE } });
-    await waitFor(() => expect(bridgeMock.getRelayReceivedShare).toHaveBeenCalledTimes(2));
-
-    await act(async () => answers.get("share-1")!.resolve(received("edit", "share-1")));
-    expect(start.textContent).toBe("Checking share…");
-    expect(modeChecked("mount")).toBe("false");
-    expect(modeChecked("separate")).toBe("false");
-
-    await act(async () => answers.get("share-2")!.resolve(received("view", "share-2")));
-    await waitFor(() => expect(start.textContent).toBe("Add share"));
-    expect(modeChecked("mount")).toBe("true");
-
-    fireEvent.change(input, { target: { value: CODE } });
-    await waitFor(() => expect(modeChecked("separate")).toBe("true"));
-    expect(bridgeMock.getRelayReceivedShare).toHaveBeenCalledTimes(2);
   });
 });

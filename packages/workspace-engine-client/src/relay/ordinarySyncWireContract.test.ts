@@ -67,6 +67,14 @@ const pull = {
 };
 
 describe("ordinary native sync contract", () => {
+  it("accepts a push whose file is still on its way", () => {
+    expect(decodeOrdinarySyncResult("sync.push", { fileSending: true })).toEqual({
+      fileSending: true,
+    });
+    for (const value of [{}, { fileSending: false }])
+      expect(() => decodeOrdinarySyncResult("sync.push", value)).toThrow(ProtocolShapeError);
+  });
+
   it("accepts only a nonempty fetched page token, or large files still arriving", () => {
     expect(
       decodeOrdinarySyncResult("sync.fetchPull", { pageToken: "batch", ignored: true }),

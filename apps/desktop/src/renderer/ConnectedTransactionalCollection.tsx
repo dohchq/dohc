@@ -27,8 +27,10 @@ import { bridge } from "./bridge";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { dirnameOf } from "./path";
+import { hasKeptRecordDraft } from "./keptRecords";
+import { useListReports } from "./accountNotices";
+import { listAccount, readSettled, useListAccount, type ListShown } from "./listAccount";
 import {
-  hasKeptRecordDraft,
   TransactionalCollectionPage,
   type TransactionalCollectionPageProps,
   type TransactionalButtons,
@@ -67,7 +69,7 @@ import {
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
-import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
+import { checkCollectionChanges } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
 import { makerOf, ownWrites } from "./canvas/ownWrites";
 import { useSeenFields, useSeenWidget } from "./canvas/seen";
@@ -79,7 +81,7 @@ import { changeEmptyField } from "./collections/changeEmptyField";
 import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
 import { collectionFieldDelivery } from "./collections/recordFieldWrites";
-import { handleOfflineWriteSessionChange, tableDelivery } from "./transactionalWriteQueue";
+import { tableDelivery } from "./transactionalWriteQueue";
 import { pastedRecords, type CsvInvokeMany, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
@@ -103,7 +105,14 @@ export interface ConnectedTransactionalCollectionProps {
   directFieldChanges?: boolean;
   placementView?: TransactionalCollectionPageProps["placementView"];
   tableId: string;
-  onError(fallback: string, error: unknown, retry?: (() => void) | null, identity?: string): void;
+  onError(
+    fallback: string,
+    error: unknown,
+    retry?: (() => void) | null,
+    identity?: string,
+    quiet?: boolean,
+    onDismiss?: () => void,
+  ): void;
   /** Keeps Collections that no computer keeps yet on this one, then runs `then`. */
   onKeepCollections?(then: () => void): void;
   /** Removes the row in Notices a report with this identity left. */
@@ -139,19 +148,24 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     workspaceId,
     datasetPath,
     tableId,
-    onError: reportError,
     onKeepCollections,
-    onSettled,
     onFormCreated,
     onLifecycleChanged,
     onTitle,
-    onNotice,
     onOpenFile,
     onOpenScheduleSettings,
     automationFocus,
     onAutomationFocused,
     role = "owner",
   } = props;
+  // The page is one account's from when it opens until it closes, and so is all it reports.
+  const { account, expired, changing } = useListAccount();
+  const {
+    onError: reportError,
+    onSettled,
+    onNotice: notify,
+  } = useListReports(workspaceId, account, props);
+  const onNotice = props.onNotice && notify;
   const owner = role === "owner",
     governs = role !== "member",
     reviewer = owner ? "owner" : governs ? "admin" : "former-admin";
@@ -167,13 +181,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const described = useRef(dataset);
   described.current = dataset;
   const onError = useCallback(
-    (...report: Parameters<typeof reportError>) => {
-      const [fallback, error, ...rest] = report;
+    (...report: Parameters<ConnectedTransactionalCollectionProps["onError"]>) => {
+      const [fallback, error, retry = null, ...rest] = report;
       reportError(
         fallback,
         described.current && waitedForCollectionMove(error)
           ? namingCollectionMove(error, described.current.name)
           : error,
+        retry,
         ...rest,
       );
     },
@@ -236,6 +251,11 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     [deleted, setDeleted] = useState(false);
   const restoreLock = useRef(false);
   const [recordsVersion, setRecordsVersion] = useState(0);
+  // The last read found the Collection on a server. Someone else's always is.
+  const [heldOnServer, setHeldOnServer] = useState(false);
+  const onServer = !owner || heldOnServer || copy !== undefined;
+  // What a change goes with. Nothing here keeps one to a Collection this page knows only from this computer.
+  const madeBy = { account, ...(!onServer && { onlyHere: true as const }) };
   // Rises when automations changed records; the table reads them again in place.
   const [recordsChanged, setRecordsChanged] = useState(0);
   // Rises with each change this page makes, which History beside the table shows.
@@ -245,9 +265,21 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const request = useRef(0);
   // Rises each time a quiet read shows its answer.
   const quietShown = useRef(0);
-  // A session is starting while the page shows a signed-out copy: the page
-  // reads nothing until it is ready.
-  const sessionChanging = useRef(false);
+  const signedOutCopy = copy?.signedOut === true;
+  const shows = useRef<ListShown>(null);
+  shows.current = !dataset
+    ? null
+    : signedOutCopy
+      ? "signed-out"
+      : onServer || copy
+        ? "server"
+        : "here";
+  /** Reads once the account of a list on a server is settled, and again if it changed meanwhile. */
+  const whenSettled = useCallback(
+    <T extends object>(read: () => Promise<T>, signal?: AbortSignal) =>
+      readSettled(read, () => shows.current, { signal, shared: !owner }),
+    [owner],
+  );
   // The page, not a dialog in it, decides whether an approval that finished still refreshes it and opens the builder.
   const pageOpen = useRef(true);
   useEffect(() => {
@@ -256,19 +288,26 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       pageOpen.current = false;
     };
   }, []);
-  // Says whether this read showed the Collection, failed, or gave way to a newer read.
-  const refresh = useCallback(async (): Promise<"read" | "failed" | "superseded"> => {
-    if (sessionChanging.current) return "failed";
-    const sequence = ++request.current,
-      shown = quietShown.current;
-    setLoading(true);
-    try {
-      const result = await bridge().dataset({
+  const describeCollection = useCallback(
+    () =>
+      bridge().dataset({
         workspaceId,
         datasetPath,
         expectedDatasetId: describedId.current,
         action: "describe",
         ...(owner ? { includeArchived: true } : {}),
+      }),
+    [workspaceId, datasetPath, owner],
+  );
+  // Says whether this read showed the Collection, failed, or gave way to a newer read.
+  const refresh = useCallback(async (): Promise<"read" | "failed" | "superseded"> => {
+    const sequence = ++request.current,
+      shown = quietShown.current;
+    setLoading(true);
+    try {
+      const result = await whenSettled(async () => {
+        if (sequence !== request.current) throw Error("A newer read replaced this one.");
+        return describeCollection();
       });
       if (sequence !== request.current) return "superseded";
       if (result.kind !== "description") throw Error("dohc could not read this Collection.");
@@ -280,6 +319,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       if (shown === quietShown.current) {
         setDataset(result.dataset);
         setCopy(result.copy);
+        setHeldOnServer(result.place?.kind === "server");
       }
       setRecordsVersion((value) => value + 1);
       return "read";
@@ -307,7 +347,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     } finally {
       if (sequence === request.current) setLoading(false);
     }
-  }, [workspaceId, datasetPath, onError, onSettled, openIdentity, openFailure, owner]);
+  }, [describeCollection, whenSettled, onError, onSettled, openIdentity, openFailure]);
   useEffect(() => {
     void refresh();
     return () => {
@@ -353,18 +393,25 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           .catch(() => {});
     };
     if (invocationId) signal.addEventListener("abort", cancel, { once: true });
+    // Only what the Collection still lists as a read is one. A change or an action tried again
+    // after someone removed it, or made the action only read, goes for its account as before.
+    const changes =
+      (cancellableAction && input.revisionSha256 !== dataset?.revisionSha256) ||
+      !dataset?.operations.some((item) => item.operationId === input.operationId && item.readOnly);
     let result;
-    const asked = performance.now();
-    const writes = dataset?.operations.some(
-      (item) => item.operationId === input.operationId && !item.readOnly,
-    );
+    let asked: number | undefined;
     try {
-      const api = writes ? ownWrites(makerOf(input, widget), bridge()) : bridge();
-      result = await api.dataset({
-        ...addressInput(input),
-        action: "invoke",
-        ...(invocationId ? { invocationId } : {}),
-      });
+      const api = changes ? ownWrites(makerOf(input, widget), bridge()) : bridge();
+      const send = () => {
+        asked = performance.now();
+        return api.dataset({
+          ...addressInput(input),
+          action: "invoke",
+          ...(invocationId ? { invocationId } : {}),
+          ...(changes && madeBy),
+        });
+      };
+      result = changes ? await send() : await whenSettled(send, signal);
     } finally {
       signal.removeEventListener("abort", cancel);
     }
@@ -373,22 +420,31 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       throw Object.assign(new Error(result.message), {
         code: "operation_refused",
         refusal: { code: result.code, message: result.message },
+        nothingSent: result.nothingSent,
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    if (sequence === request.current && !signal.aborted) setCopy(result.copy);
-    if (writes) setWrites((value) => value + 1);
+    // A change's answer says nothing of the copy, which stays as the last read found it.
+    if (result.copy && sequence === request.current && !signal.aborted) setCopy(result.copy);
+    if (changes) setWrites((value) => value + 1);
     return { ...result, asked };
   };
-  const invokeMany: CsvInvokeMany = async (input, signal) => {
-    const sequence = request.current;
-    signal.throwIfAborted();
-    const result = await ownWrites(widget, bridge()).dataset({
-      ...addressInput(input),
-      action: "invokeMany",
+  /** When a Collection taken for one on this computer turns down a file or an import, the page reads again where it is. */
+  const orReadAgain = <Result,>(sent: Promise<Result>): Promise<Result> =>
+    sent.catch((error: unknown) => {
+      if (!onServer) readQuietly(false);
+      throw error;
     });
+  const invokeMany: CsvInvokeMany = async (input, signal) => {
+    signal.throwIfAborted();
+    const result = await orReadAgain(
+      ownWrites(widget, bridge()).dataset({
+        ...addressInput(input),
+        action: "invokeMany",
+        ...madeBy,
+      }),
+    );
     signal.throwIfAborted();
     if (result.kind !== "invoked-many") throw Error("dohc could not confirm the save.");
-    if (sequence === request.current) setCopy(undefined);
     if (result.rows.some((row) => row.kind === "saved")) setWrites((value) => value + 1);
     return result.rows;
   };
@@ -458,7 +514,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         target.current?.viewId === view.viewId &&
         target.current.kind === "calendar" &&
         !target.current.dateField &&
-        !sessionChanging.current,
+        !listAccount().changing,
       openDialog: () => setEditingFields("date"),
     });
   }
@@ -521,13 +577,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     manual: true,
     load: async () => ({
       sequence: request.current,
-      result: await bridge().dataset({
-        workspaceId,
-        datasetPath,
-        expectedDatasetId: describedId.current,
-        action: "describe",
-        ...(owner ? { includeArchived: true } : {}),
-      }),
+      result: await whenSettled(describeCollection),
     }),
   });
   useEffect(() => {
@@ -541,6 +591,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     setUnreachable(null);
     setDataset(answer.result.dataset);
     setCopy(answer.result.copy);
+    setHeldOnServer(answer.result.place?.kind === "server");
     if (quietRecords.current) {
       quietRecords.current = false;
       setRecordsChanged((value) => value + 1);
@@ -560,7 +611,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   copyAway.current = copy?.offline === true;
   const readQuietly = useCallback(
     function read(records: boolean) {
-      if (sessionChanging.current) return;
       if (records) quietRecords.current = true;
       if (quietBusy.current) {
         quietAgain.current = true;
@@ -593,22 +643,22 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     void rereadApproval();
   }, [dataset, rereadApproval]);
   const approvalRead = approval.value;
-  const [sessionGen, setSessionGen] = useState(0);
   const offlineWritesIdentity = `collection-offline-read:${datasetPath}:${tableId}`;
+  // This computer keeps the owner's changes to a Collection on a server until the server confirms them.
+  const keepsChanges = owner && onServer && !!datasetId;
   const offlineWrites = useWorkspaceQuery(session, {
-    key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}\0${sessionGen}`,
-    load: async (): Promise<OfflineCollectionWritesRead | null> => {
-      if (!owner || !datasetId || copy === undefined) return null;
+    key: `${datasetId}\0${tableId}\0${keepsChanges ? "owner" : "none"}\0${signedOutCopy}`,
+    load: async (signal): Promise<OfflineCollectionWritesRead | null> => {
       const read = bridge().readOfflineCollectionWrites;
-      if (!read) return null;
-      return read({ workspaceId, datasetId, tableId });
+      if (!keepsChanges || !datasetId || !read) return null;
+      return whenSettled(() => read({ workspaceId, datasetId, tableId, account }), signal);
     },
   });
   const retryOfflineWrites = offlineWrites.retry;
   useEffect(() => {
     if (offlineWrites.error) {
       onError(
-        "dohc could not read queued offline Collection changes.",
+        "dohc could not read the changes to this Collection it kept on this computer.",
         offlineWrites.error,
         () => {
           void retryOfflineWrites();
@@ -626,47 +676,22 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     offlineWritesIdentity,
     retryOfflineWrites,
   ]);
-  const saveOfflineWrites = useMemo(
-    () =>
-      owner && datasetId && copy !== undefined
-        ? (
-            writes: Parameters<
-              NonNullable<TransactionalCollectionPageProps["onSaveOfflineWrites"]>
-            >[0],
-          ) =>
-            bridge().saveOfflineCollectionWrites?.({
-              workspaceId,
-              datasetId,
-              tableId,
-              writes: [...writes],
-            })
+  // A signed-out copy is nobody's, so discarding one of its changes goes by the copy it was read with.
+  // Once someone signs in, main takes it only as a change of the account whose file that was.
+  const { copyToken, copyOf = account } = offlineWrites.value ?? {};
+  const saveChanges = useMemo((): TransactionalCollectionPageProps["onSaveChanges"] => {
+    const save = bridge().saveOfflineCollectionWrites;
+    return keepsChanges && datasetId && save
+      ? (change) => save({ workspaceId, datasetId, tableId, account: copyOf, copyToken, change })
+      : undefined;
+  }, [keepsChanges, datasetId, workspaceId, tableId, copyOf, copyToken]);
+  // Without a kept copy, main can't ask the server, so a change that may have run waits for the person.
+  const checkChanges = useMemo(
+    (): TransactionalCollectionPageProps["onCheckChanges"] =>
+      keepsChanges && datasetId
+        ? (keys) => checkCollectionChanges({ workspaceId, datasetId, tableId, account }, keys)
         : undefined,
-    [owner, datasetId, copy !== undefined, workspaceId, tableId],
-  );
-  const replayAbort = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    const controller = new AbortController();
-    replayAbort.current = controller;
-    return () => {
-      controller.abort();
-      if (replayAbort.current === controller) replayAbort.current = null;
-    };
-  }, [workspaceId, datasetId, tableId, sessionGen]);
-  const verifyOfflineReplay = useMemo(
-    () =>
-      owner && datasetId && copy !== undefined
-        ? () => {
-            const controller = replayAbort.current;
-            if (!controller || controller.signal.aborted) {
-              return Promise.resolve({ hostEpochMismatch: false, serverOnline: false });
-            }
-            return verifyOfflineCollectionReplay(
-              { workspaceId, datasetId, tableId },
-              controller.signal,
-            );
-          }
-        : undefined,
-    [owner, datasetId, copy !== undefined, workspaceId, tableId, sessionGen],
+    [keepsChanges, datasetId, workspaceId, tableId, account],
   );
   useEffect(() => {
     if (approvalRead && !approvalRead.needsOwnerConfirmation) onSettled?.(approvalIdentity);
@@ -723,28 +748,22 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       }),
     [workspaceId, readQuietly],
   );
-  // A signed-out copy belongs to the account signed in last. When a session
-  // starts, the page drops any read under way, including its first, reads
-  // nothing until the session is ready, and then reads once. A signed-out
-  // copy it shows goes at once, so another account never sees it.
-  const signedOutCopy = useRef(false);
-  signedOutCopy.current = copy?.signedOut === true;
-  useEffect(() => {
-    const stop = bridge().onCloudSessionChanged(({ phase, sessionKey }) => {
-      replayAbort.current?.abort();
-      handleOfflineWriteSessionChange(sessionKey);
-      setSessionGen((value) => value + 1);
-      request.current++;
-      sessionChanging.current = phase === "changing";
-      if (sessionChanging.current) setTransferringCsv(false);
-      if (signedOutCopy.current) setDataset(null);
-      if (phase === "ready") void refresh();
-    });
-    return () => {
-      stop();
-      sessionChanging.current = false;
-    };
-  }, [refresh]);
+  // While its session is out or a sign-in goes on, a Collection on a server stays as it is, and then reads once,
+  // in place. A signed-out copy belongs to the account signed in last, so it goes as soon as anyone signs in.
+  const wasWaiting = useRef(false);
+  useLayoutEffect(() => {
+    if (changing && shows.current !== "here") setTransferringCsv(false);
+    if (changing && shows.current === "signed-out") {
+      setDataset(null);
+      setCopy(undefined);
+      setLoading(true);
+    }
+    const waited = wasWaiting.current;
+    wasWaiting.current = changing || expired;
+    if (changing || !waited || shows.current === "here") return;
+    if (shows.current === null) void refresh();
+    else if (!expired) readQuietly(true);
+  }, [changing, expired, refresh, readQuietly]);
   // Each read brings this computer's copy up to date from the server
   // afterwards, so an open page that shows a copy reads again now and then.
   const showsCopy = owner && copy !== undefined;
@@ -758,6 +777,15 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (mayTransfer && pasteChanged)
       onNotice?.("The Collection changed. Check which records were added before pasting again.");
   }, [mayTransfer, pasteChanged, onNotice]);
+  // The action's window goes with the page, and forgets a run that may have happened. So it doesn't come back by itself.
+  const actionLost = customAction !== null && (!dataset || !!dataset.archived);
+  useEffect(() => {
+    if (!actionLost) return;
+    setCustomAction(null);
+    onNotice?.(
+      "This Collection closed while an action was open. If you ran the action, check the records before running it again.",
+    );
+  }, [actionLost, onNotice]);
   useEffect(() => {
     if (!showsCopy || !shown) return;
     const timer = setInterval(() => readQuietly(false), COPY_READ_MS);
@@ -1203,8 +1231,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onOpenSource={() => onOpenFile(datasetPath)}
           copy={copy}
           offlineWrites={offlineWrites.value ?? undefined}
-          onSaveOfflineWrites={saveOfflineWrites}
-          onVerifyOfflineReplay={verifyOfflineReplay}
+          onServer={onServer}
+          onSaveChanges={saveChanges}
+          onCheckChanges={checkChanges}
           rulesStatus={
             shownApproval?.approvedBy?.role === "admin" ? (
               <CollectionApprovedBy approvedBy={shownApproval.approvedBy} />
@@ -1253,20 +1282,26 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             signal.throwIfAborted();
             const bytes = new Uint8Array(await file.arrayBuffer());
             signal.throwIfAborted();
-            const result = await bridge().dataset({
-              ...addressInput(input),
-              action: "upload",
-              name: file.name,
-              contentType: file.type,
-              bytes,
-            });
+            const result = await orReadAgain(
+              bridge().dataset({
+                ...addressInput(input),
+                action: "upload",
+                name: file.name,
+                contentType: file.type,
+                bytes,
+                ...madeBy,
+              }),
+            );
             signal.throwIfAborted();
             if (result.kind !== "uploaded") throw Error("dohc could not confirm the file upload.");
             return result.file;
           }}
           readFile={async (input, signal) => {
             signal.throwIfAborted();
-            const result = await bridge().dataset({ ...addressInput(input), action: "file" });
+            const result = await whenSettled(
+              () => bridge().dataset({ ...addressInput(input), action: "file" }),
+              signal,
+            );
             signal.throwIfAborted();
             if (result.kind !== "file") throw Error("dohc could not read the file.");
             return result;
@@ -1288,17 +1323,21 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             );
             if (!target || !read)
               throw Error("This related Collection has no permitted read action.");
-            const response = await bridge().dataset({
-              action: "invoke",
-              workspaceId,
-              datasetPath,
-              expectedDatasetId: datasetId,
-              revision: dataset.revision,
-              revisionSha256: dataset.revisionSha256,
-              operationId: read.operationId,
-              input: { limit: input.limit, ...(input.search ? { search: input.search } : {}) },
-              idempotencyKey: crypto.randomUUID(),
-            });
+            const response = await whenSettled(
+              () =>
+                bridge().dataset({
+                  action: "invoke",
+                  workspaceId,
+                  datasetPath,
+                  expectedDatasetId: datasetId,
+                  revision: dataset.revision,
+                  revisionSha256: dataset.revisionSha256,
+                  operationId: read.operationId,
+                  input: { limit: input.limit, ...(input.search ? { search: input.search } : {}) },
+                  idempotencyKey: crypto.randomUUID(),
+                }),
+              signal,
+            );
             signal.throwIfAborted();
             if (response.kind !== "invoked") throw Error("dohc could not read related records.");
             const page = parsePage(response.result, read.fieldIds, input.limit);

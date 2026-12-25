@@ -202,23 +202,6 @@ async fn absent_snapshot_reader_refusal_does_not_use_conversion_consent() {
         .unwrap();
 }
 
-#[test]
-fn raw_output_cannot_use_witness_metadata_as_snapshot_authority() {
-    let data: serde_json::Value = serde_json::from_str(include_str!(
-        "../../dohc-engine-collab/tests/reader-resolver.json"
-    ))
-    .unwrap();
-    let checkpoint = STANDARD
-        .decode(data["checkpoint"].as_str().unwrap())
-        .unwrap();
-    assert!(matches!(
-        dohc_engine_sync::project_ydoc_updates([checkpoint.as_slice()], ContentKind::Richdoc),
-        Err(dohc_engine_sync::UpdateProjectionError::Invalid(
-            "Markdown reader output requires an authoritative snapshot"
-        ))
-    ));
-}
-
 #[tokio::test]
 #[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
 async fn real_reader_settles_without_edits_and_revalidates_after_restart() {

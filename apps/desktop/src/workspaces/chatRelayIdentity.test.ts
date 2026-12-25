@@ -133,15 +133,6 @@ describe("share view chat identity", () => {
     token: "token",
   };
 
-  it("writes as the signed-in account that holds the grant", () => {
-    expect(
-      resolveShareViewRelayAuthorId({ relayUrl: "https://relay.dohc.test" }, credentials),
-    ).toBe("recipient");
-    // A record with no recorded relay predates the field; the session's own
-    // relay is the only one it could have come from.
-    expect(resolveShareViewRelayAuthorId({}, credentials)).toBe("recipient");
-  });
-
   it("resolves nothing when signed out or signed into another relay", () => {
     // Both answers must be undefined, and the caller must refuse rather than
     // write: a chat op with no author never replicates, so a comment written

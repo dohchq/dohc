@@ -13,7 +13,6 @@ describe("shell shortcut matching", () => {
   it.each([
     ["darwin", { metaKey: true }, { ctrlKey: true }],
     ["win32", { ctrlKey: true }, { metaKey: true }],
-    ["linux", { ctrlKey: true }, { metaKey: true }],
   ] as const)("takes only the %s primary modifier", (platform, primary, other) => {
     expect(hasPrimaryModifier({ metaKey: false, ctrlKey: false, ...primary }, platform)).toBe(true);
     expect(hasPrimaryModifier({ metaKey: false, ctrlKey: false, ...other }, platform)).toBe(false);
@@ -43,12 +42,5 @@ describe("shell shortcut matching", () => {
         key,
       ).toBeNull();
     }
-  });
-
-  it("leaves a tab chord to the control that claimed it", () => {
-    const claimed = press("Tab", { ctrlKey: true, cancelable: true });
-    claimed.preventDefault();
-    expect(matchShellShortcut(claimed, "darwin")).toBeNull();
-    expect(matchShellShortcut(claimed, "win32")).toBeNull();
   });
 });

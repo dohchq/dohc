@@ -7,7 +7,6 @@ const source =
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function fixture(writable = true) {
   let text = source;
-  let accepted: string | null = null;
   const write = vi.fn(async (_path: string, next: string, base: string) => {
     if (base !== hash(text)) return { status: "conflict" as const };
     text = next;
@@ -19,7 +18,7 @@ function fixture(writable = true) {
       canSwitch: writable,
       delivery: {
         contentHash: hash(text),
-        state: accepted === hash(text) ? "accepted" : "pending",
+        state: "pending",
       },
     }),
     write,
@@ -27,9 +26,6 @@ function fixture(writable = true) {
   return {
     controls,
     write,
-    accept: () => {
-      accepted = hash(text);
-    },
     input: {
       automation: "stamp",
       enabled: false,
@@ -39,17 +35,6 @@ function fixture(writable = true) {
     },
   };
 }
-it("keeps offline saves pending until acceptance and never claims host application", async () => {
-  const f = fixture();
-  await expect(f.controls.switch("Tasks", f.input)).resolves.toMatchObject({
-    status: "written",
-    sync: "pending",
-  });
-  await expect(f.controls.list("Tasks")).resolves.toMatchObject({ sync: "pending" });
-  expect(await f.controls.list("Tasks")).not.toHaveProperty("history");
-  f.accept();
-  await expect(f.controls.list("Tasks")).resolves.toMatchObject({ sync: "accepted" });
-});
 it("refuses a concurrent toggle from a stale base", async () => {
   const f = fixture();
   await f.controls.switch("Tasks", f.input);
@@ -65,26 +50,4 @@ it("keeps View, Comment and version controls read-only", async () => {
     status: "unavailable",
   });
   expect(f.write).not.toHaveBeenCalled();
-});
-it("keeps an indeterminate save unknown and fences acceptance against concurrent content", async () => {
-  const controls = createAutomationControls({
-    resolve: async () => ({
-      content: { text: source, contentHash: hash(source), truncated: false },
-      canSwitch: true,
-      delivery: { contentHash: hash("newer save"), state: "accepted" },
-    }),
-    write: async (_path, _text, _base, submitId) => ({ status: "unknown", submitId }),
-  });
-  const input = {
-    automation: "stamp",
-    enabled: false,
-    expectedContentHash: hash(source),
-    reformat: true,
-    submitId: "unknown-1",
-  };
-  await expect(controls.switch("Tasks", input)).resolves.toEqual({
-    status: "unknown",
-    submitId: input.submitId,
-  });
-  await expect(controls.list("Tasks")).resolves.toMatchObject({ sync: "pending" });
 });

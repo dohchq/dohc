@@ -67,12 +67,13 @@ import {
   runPhoneShareFileLink,
   type PhoneShareLinksConfig,
 } from "./phoneShareLinks";
+import { PHONE_FILE_CHANGES, runPhoneFileChanges } from "./phoneFileChanges";
 import { PHONE_PAGE_PEOPLE, runPhonePagePeople, type PeopleOnPage } from "./phonePagePeople";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
 import { parseWorkspaceId } from "./requestInputs";
-import type { ServerCopies } from "./serverCopies";
+import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import { parseLogHold } from "./workspaceReplicationRoutes";
@@ -119,7 +120,7 @@ export function accountOperationMaxBodyBytes(operation: string): number {
         ? SAVE_SKETCH_MAX_BODY_BYTES
         : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
-// How long a browser's search waits for a copy still being filled before it says so. The browser asks again.
+// How long a read waits for a copy still being filled before it says so. The browser or phone asks again.
 const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
@@ -156,6 +157,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "deletedFiles",
   "pageVersions",
   "readPageVersion",
+  "fileChanges",
   "apps",
   "appReview",
   "appSource",
@@ -361,7 +363,10 @@ export function createAccountOperationRoute(options: {
         : session(request, browser);
     const caller = await checkSignIn();
     const pagePeople = options.peopleOnPage !== undefined && route.operation === PHONE_PAGE_PEOPLE;
-    if (((page && !browser) || pagePeople) && caller.clientKind !== "phone") throw notFound();
+    // Only the owner's phone is told that a placed file changed, so only it reads what did.
+    const fileChanges = route.operation === PHONE_FILE_CHANGES;
+    if (((page && !browser) || pagePeople || fileChanges) && caller.clientKind !== "phone")
+      throw notFound();
     if (
       !limiter.allow(caller.sessionId, options.nowMs()) ||
       // An open can enroll a page, so the account's sign-ins also share one pace for it.
@@ -398,6 +403,7 @@ export function createAccountOperationRoute(options: {
       !docCollectionRead &&
       !docCollectionWrite &&
       !workReferences &&
+      !fileChanges &&
       !pagePeople &&
       !shareFileLink &&
       // The owner's browser learns that search is off for this home before it learns the server has no copies.
@@ -430,6 +436,7 @@ export function createAccountOperationRoute(options: {
         deletedFiles ||
         pageVersions ||
         workReferences ||
+        fileChanges ||
         pagePeople ||
         shareFileLink ||
         sketch ||
@@ -633,6 +640,15 @@ export function createAccountOperationRoute(options: {
           authorize,
         })),
       });
+    if (fileChanges)
+      return jsonResponse({
+        ok: true,
+        result: runPhoneFileChanges(storage, {
+          workspaceId: route.workspaceId,
+          userId: caller.userId,
+          args,
+        }),
+      });
     // It checks the sign-in again once the names are in, just before it answers.
     if (pagePeople)
       return jsonResponse(
@@ -825,54 +841,68 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
-    if (browser) {
+    /** Runs a read, or answers "preparing" once it has waited a while for a copy that is still being filled. */
+    const unlessFilling = async <T>(
+      read: (visitor: Extract<CopyVisitor, { reason: "account" }>) => Promise<T>,
+    ): Promise<T | "preparing"> => {
       const filling = new AbortController();
       const timer = setTimeout(() => {
         if (!copies.filling(route.workspaceId)) return;
-        // The copy stays for the page's next try, a second later.
+        // The copy stays for the next try, a second later.
         copies.hold(caller.userId, route.workspaceId, true);
         filling.abort();
       }, FILLING_WAIT_MS);
-      const found = await runPhoneSearch(
-        { storage, copies },
-        {
-          owner,
-          workspaceId: route.workspaceId,
-          args,
-          visitor: {
-            ...visitor,
-            signal: AbortSignal.any([visitor.signal, filling.signal]),
-            filled: true,
-          },
-          authorize,
-          opens: () => {
-            const shown = fileSideOf({
-              kind: "workspace",
-              reach: storage.ownerReach(route.workspaceId),
-            });
-            return (path, objectId) => {
-              const now = storage.currentFileObjectId({
-                workspaceId: route.workspaceId,
-                versionId: "main",
-                path,
+      try {
+        return await read({
+          ...visitor,
+          signal: AbortSignal.any([visitor.signal, filling.signal]),
+          filled: true,
+        });
+      } catch (error) {
+        if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
+        await authorize();
+        return "preparing";
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    // Phone apps from before this answer can't read it, so a phone says that it can.
+    const asksPreparing = new URL(request.url).searchParams.get("preparing") === "1";
+    if (browser) {
+      const found = await unlessFilling((visitor) =>
+        runPhoneSearch(
+          { storage, copies },
+          {
+            owner,
+            workspaceId: route.workspaceId,
+            args,
+            visitor,
+            authorize,
+            opens: () => {
+              const shown = fileSideOf({
+                kind: "workspace",
+                reach: storage.ownerReach(route.workspaceId),
               });
-              return (
-                now !== undefined &&
-                objectId === now &&
-                shown !== null &&
-                visibleSharePath(shown, path) === path
-              );
-            };
+              return (path, objectId) => {
+                const now = storage.currentFileObjectId({
+                  workspaceId: route.workspaceId,
+                  versionId: "main",
+                  path,
+                });
+                return (
+                  now !== undefined &&
+                  objectId === now &&
+                  shown !== null &&
+                  visibleSharePath(shown, path) === path
+                );
+              };
+            },
           },
-        },
-      )
-        .catch(async (error: unknown) => {
-          if (error instanceof SearchNeedsTextError) return "needs-text" as const;
-          if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
-          await authorize();
-          return "preparing" as const;
-        })
-        .finally(() => clearTimeout(timer));
+        ),
+      ).catch((error: unknown) => {
+        if (error instanceof SearchNeedsTextError) return "needs-text" as const;
+        throw error;
+      });
       if (typeof found === "string")
         return browserSearchAnswer(caller.userId, route.workspaceId, { status: found });
       const { results, indexBuilding, truncated, complete } = found.result;
@@ -885,17 +915,14 @@ export function createAccountOperationRoute(options: {
       });
     }
     if (search) {
-      const { result, cursor } = await runPhoneSearch(
-        { storage, copies },
-        {
-          owner,
-          workspaceId: route.workspaceId,
-          args,
-          visitor,
-          authorize,
-        },
-      );
-      return jsonResponse({ ok: true, result, cursor });
+      const read = (from: Extract<CopyVisitor, { reason: "account" }>) =>
+        runPhoneSearch(
+          { storage, copies },
+          { owner, workspaceId: route.workspaceId, args, visitor: from, authorize },
+        );
+      const found = asksPreparing ? await unlessFilling(read) : await read(visitor);
+      if (found === "preparing") return jsonResponse({ ok: true, preparing: true });
+      return jsonResponse({ ok: true, result: found.result, cursor: found.cursor });
     }
     if (deletedFiles) {
       const { result, cursor } = await runDeletedFiles(
@@ -945,6 +972,7 @@ export function createAccountOperationRoute(options: {
           route.operation === "searchWorkspace" ||
           route.operation === "deletedFiles" ||
           isPageVersionsOperation(route.operation) ||
+          route.operation === PHONE_FILE_CHANGES ||
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>

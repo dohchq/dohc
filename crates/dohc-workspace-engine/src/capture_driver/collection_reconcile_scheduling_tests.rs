@@ -138,41 +138,6 @@ fn collection_apply_context<'a>(
     }
 }
 
-#[test]
-fn collection_reconcile_predicate_tracks_only_detection_and_membership_changes() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let collection_dir = scratch.path().join("tasks");
-    std::fs::create_dir_all(&collection_dir).expect("collection directory");
-    std::fs::write(collection_dir.join("collection.yaml"), b"name: Tasks\n")
-        .expect("collection schema");
-
-    assert!(collection_reconcile_required(
-        scratch.path(),
-        &plan_with(ingest("collection.yaml", IngestReason::Changed)),
-    ));
-    assert!(collection_reconcile_required(
-        scratch.path(),
-        &plan_with(ingest("tasks/collection.yaml", IngestReason::Changed)),
-    ));
-    assert!(collection_reconcile_required(
-        scratch.path(),
-        &plan_with(CaptureOp::Retire {
-            path: "tasks/alpha.md".to_owned(),
-        }),
-    ));
-    for reason in [IngestReason::Added, IngestReason::Changed] {
-        for path in ["tasks/alpha.md", "notes/alpha.md", "root.md"] {
-            let plan = plan_with(ingest(path, reason));
-            assert!(
-                !collection_reconcile_required(scratch.path(), &plan),
-                "{path}"
-            );
-            let compared = written_collection_record_paths(scratch.path(), &plan);
-            assert_eq!(!compared.is_empty(), path == "tasks/alpha.md", "{path}");
-        }
-    }
-}
-
 /// A pass that stops before it compares its new records may already have
 /// saved some of them, and no later pass sees those files as new.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

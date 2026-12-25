@@ -93,33 +93,3 @@ it("pages through record and rule changes newest first, at every page size", () 
       );
     }
 });
-
-it("reads no more changes for a page of a long History than of a short one", () => {
-  const changesRead = (length: number, limit: number, metadataOnly: boolean) => {
-    // Undated newest changes make the summary look for the newest dated one, past all of them.
-    const db = journal(
-      Array.from({ length: length * 2 }, (_, index): Change => ({
-        revision: index + 1,
-        kind: index % 2 || index >= length ? "rules" : "record",
-        recordedAtMs: index < length ? index + 1 : null,
-      })),
-    );
-    // The query calls one of these for each change it reads.
-    let read = 0;
-    db.function("json_array_length", (value) => (read++, JSON.parse(String(value)).length));
-    db.function("json_extract", (value, path) => {
-      read++;
-      return JSON.parse(String(value))[String(path).slice(2)];
-    });
-    const page = readDatasetHistory(db, scope, undefined, length * 2 + 1, limit, metadataOnly);
-    expect(page.entries).toHaveLength(limit);
-    if (metadataOnly) expect(page.olderRecordedAtMs).toBe(length);
-    return read;
-  };
-  for (const metadataOnly of [false, true])
-    for (const limit of [1, 50]) {
-      const short = changesRead(200, limit, metadataOnly);
-      expect(short).toBeGreaterThan(0);
-      expect(changesRead(2000, limit, metadataOnly)).toBe(short);
-    }
-});

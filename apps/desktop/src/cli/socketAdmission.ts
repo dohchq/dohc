@@ -37,7 +37,7 @@ import { isInside } from "../security/pathContainment";
 import { isReceivedListRequest } from "@dohc/cli/dataset";
 import { isPersonalAppRequest } from "@dohc/cli/app-publication";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
-import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import { folderAround, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import { roomRunReads } from "../workspaces/roomReads";
@@ -83,20 +83,7 @@ export async function resolveCliWorkspace(
   cwd: string,
   workspaces: readonly CliRegistryWorkspace[],
 ): Promise<CliRegistryWorkspace | null> {
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const absoluteCwd = await realpath(resolve(cwd)).catch(() => null);
-  if (absoluteCwd === null) return null;
-  const roots = (
-    await Promise.all(
-      workspaces.map(async (workspace) => {
-        const root = await realpath(resolve(workspace.rootPath)).catch(() => null);
-        return root === null ? [] : [{ entry: workspace, path: root }];
-      }),
-    )
-  ).flat();
-  // The deepest root among the cwd's folders, matched on disk when Linux
-  // keeps another spelling of a folder that ignores capitals.
-  return (await deepestRoot(absoluteCwd, roots))?.entry ?? null;
+  return folderAround(cwd, workspaces);
 }
 
 // Answers a verb gives both from a received share's folder and when its
@@ -126,10 +113,25 @@ export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
   return (UPDATE_VERBS as readonly string[]).includes(request.verb);
 }
 
+const ENDED_RUN = "This agent run ended. Start a new run to try again.";
 const ENDED_COPY_VERBS = ["endedCopyPreview", "endedCopyTrash", "endedCopyKeep"] as const;
 export type EndedCopyRequest = Extract<CliRequest, { verb: (typeof ENDED_COPY_VERBS)[number] }>;
 export function isEndedCopyRequest(request: CliRequest): request is EndedCopyRequest {
   return (ENDED_COPY_VERBS as readonly string[]).includes(request.verb);
+}
+
+const PRIVATE_COPY_VERBS = [
+  "privateCopyCreate",
+  "privateCopyList",
+  "privateCopyUpdate",
+  "privateCopyReview",
+  "privateCopyResolve",
+  "privateCopyMerge",
+  "privateCopyFinish",
+] as const;
+export type PrivateCopyRequest = Extract<CliRequest, { verb: (typeof PRIVATE_COPY_VERBS)[number] }>;
+export function isPrivateCopyRequest(request: CliRequest): request is PrivateCopyRequest {
+  return (PRIVATE_COPY_VERBS as readonly string[]).includes(request.verb);
 }
 
 type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
@@ -140,11 +142,13 @@ function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
 type DeviceRequest =
   | UpdateRequest
   | EndedCopyRequest
+  | PrivateCopyRequest
   | Extract<CliRequest, { verb: "accountDeletePreview" | "accountDelete" | "workspaceStatus" }>;
 function isDeviceRequest(request: CliRequest): request is DeviceRequest {
   return (
     isUpdateRequest(request) ||
     isEndedCopyRequest(request) ||
+    isPrivateCopyRequest(request) ||
     request.verb === "accountDeletePreview" ||
     request.verb === "accountDelete" ||
     request.verb === "workspaceStatus"
@@ -399,7 +403,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   versionList: versionsInOwner,
   versionCompare: versionsInOwner,
   versionConflicts: versionsInOwner,
-  versionCreate: versionsInOwner,
   versionSwitch: versionsInOwner,
   versionMerge: versionsInOwner,
   versionUpdate: versionsInOwner,
@@ -480,7 +483,13 @@ export type AdmittedCall =
   | { at: "refused"; answer: unknown }
   // `workspace` is the caller's registry entry when the received-share rule
   // looked it up (update verbs), else null.
-  | { at: "device"; request: DeviceRequest; workspace: CliRegistryWorkspace | null }
+  // `runIn` is the workspace of the run dohc started, when that is who calls.
+  | {
+      at: "device";
+      request: DeviceRequest;
+      workspace: CliRegistryWorkspace | null;
+      runIn?: string;
+    }
   // `open` checks the caller and opens the workspace, for a read that needs it.
   | {
       at: "registry";
@@ -545,6 +554,7 @@ export async function admitSocketCall(
   }
   if (isDeviceRequest(request)) {
     await proveAgentYouRun(request, caller.agentSecret, options);
+    let runIn: string | undefined;
     if (admission.ownerOnly) {
       const callerRun =
         caller.runSecret === undefined ? null : options.agentRunBySecret(caller.runSecret);
@@ -558,8 +568,17 @@ export async function admitSocketCall(
         },
         options,
       );
+      if (callerRun) {
+        runIn = options.agentRunWorkspace(callerRun.run.agentRunId);
+        if (runIn === undefined) throw new CliCommandError(ENDED_RUN);
+      }
     }
-    return { at: "device", request, workspace: workspace ?? null };
+    return {
+      at: "device",
+      request,
+      workspace: workspace ?? null,
+      ...(runIn !== undefined && { runIn }),
+    };
   }
   if (workspace === undefined)
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
@@ -665,8 +684,7 @@ interface OwnerOnlyCaller {
   busyHere?: boolean;
 }
 function refuseRoomAndAutomation(caller: OwnerOnlyCaller, options: CliServerOptions): void {
-  if (caller.ended)
-    throw new CliCommandError("This agent run ended. Start a new run to try again.");
+  if (caller.ended) throw new CliCommandError(ENDED_RUN);
   if (isRoomOrAutomationRun(caller.callerRun)) throw new CliCommandError(OWNER_ONLY_REFUSAL);
   if (caller.proven || caller.connected) return;
   if (caller.busyHere || options.anyRoomOrAutomationRun())

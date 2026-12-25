@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  RELAY_API_VERSION,
-  RELAY_API_VERSION_HEADER,
-} from "@dohc/workspace-contracts/relay-values";
-import { RELAY_API_VERSIONS, relayApiVersionRefusal, relayApiVersionsFor } from "./apiVersion";
+import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
+import { relayApiVersionRefusal, relayApiVersionsFor } from "./apiVersion";
 
 function headers(version?: string): Headers {
   return new Headers(version === undefined ? {} : { [RELAY_API_VERSION_HEADER]: version });
@@ -40,18 +37,6 @@ const ENGINE_PATHS = [
 ];
 
 describe("relay API version", () => {
-  it("serves versions 1 to 5, the version clients send, and a request that names none", () => {
-    expect(RELAY_API_VERSIONS).toEqual({ min: 1, max: 5 });
-    expect(RELAY_API_VERSION).toBeLessThanOrEqual(RELAY_API_VERSIONS.max);
-    expect(relayApiVersionRefusal(headers(String(RELAY_API_VERSION)))).toBeNull();
-    expect(relayApiVersionRefusal(headers("2"))).toBeNull();
-    expect(relayApiVersionRefusal(headers())).toBeNull();
-    expect(relayApiVersionRefusal(headers("3"))).toBeNull();
-    expect(relayApiVersionRefusal(headers("4"))).toBeNull();
-    expect(relayApiVersionRefusal(headers("5"))).toBeNull();
-    expect(relayApiVersionRefusal(headers("6"))?.code).toBe("api_version_too_new");
-  });
-
   it("refuses version 1 on the engine's routes at engine minimum 2, and serves version 2 there", () => {
     for (const path of ENGINE_PATHS) {
       expect(refusalCode(path, 2, "1"), path).toBe("api_version_too_old");

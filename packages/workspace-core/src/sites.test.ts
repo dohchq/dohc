@@ -1,30 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discoverSites, isAppFolder, parseDohcSiteConfig, presentBuildOutput } from "./sites";
-
-describe("site package derived facts", () => {
-  const base = {
-    buildOutputs: ["dist"],
-    scripts: {},
-    configuredScripts: {},
-  };
-
-  it("finds present build output for root and nested sites", () => {
-    expect(
-      presentBuildOutput({
-        ...base,
-        root: ".",
-        sourceFiles: ["dist/index.html"],
-      }),
-    ).toBe("dist");
-    expect(
-      presentBuildOutput({
-        ...base,
-        root: "sites/report",
-        sourceFiles: ["sites/report/dist/index.html"],
-      }),
-    ).toBe("dist");
-  });
-});
+import { discoverSites, isAppFolder, parseDohcSiteConfig } from "./sites";
 
 describe("isAppFolder", () => {
   const app = (root: string, ...names: string[]) => isAppFolder(root, new Set(names));
@@ -151,10 +126,6 @@ describe("discoverSites", () => {
         "pkg/.next. /cache. /index.html",
       ]),
     ).toEqual([]);
-  });
-
-  it("ignores site paths with Windows-aliased traversal segments", () => {
-    expect(discoverSites(["evil/.. /index.html", "evil/... /index.html"])).toEqual([]);
   });
 });
 

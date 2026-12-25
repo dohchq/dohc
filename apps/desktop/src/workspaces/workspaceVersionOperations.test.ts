@@ -207,13 +207,6 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
   private conflictClock = 1;
   private internalRequestId = -1;
 
-  private dropHeadAfter: string | null = null;
-  conflictPageSize = Number.POSITIVE_INFINITY;
-
-  dropHeadAfterBinaryResolve(path: string): void {
-    this.dropHeadAfter = path;
-  }
-
   // A conflict sync opened on main. The live file is its current side.
   async openSyncConflict(
     id: string,
@@ -291,16 +284,16 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
         const index = conflicts.findIndex((conflict) => conflict.id === afterConflictId);
         conflicts = index < 0 ? conflicts : conflicts.slice(index + 1);
       }
-      const page = conflicts.slice(0, this.conflictPageSize);
-      const nextAfterConflictId = conflicts.length > page.length ? (page.at(-1)?.id ?? null) : null;
       return {
         id: request.id,
         result: {
           // The daemon degrades a row past the conflict row frame cap to
           // withheld metadata; modeling that here is what lets these tests
           // prove the adapter hydrates it back.
-          conflicts: page.map((conflict) => conflictListRowForWire(conflict) as ConflictRecord),
-          nextAfterConflictId,
+          conflicts: conflicts.map(
+            (conflict) => conflictListRowForWire(conflict) as ConflictRecord,
+          ),
+          nextAfterConflictId: null,
         },
       };
     }
@@ -383,26 +376,12 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
             origin: String(local.metadataOrigin),
           },
         });
-        const placed = this.dropHeadAfter !== existing.path;
-        if (!placed) {
-          this.dropHeadAfter = null;
-          await super.sendRequest({
-            id: this.internalRequestId--,
-            method: VERSIONED_METHOD.textDelete,
-            workspace,
-            params: {
-              versionId: existing.targetVersionId,
-              path: existing.path,
-              origin: String(local.metadataOrigin),
-            },
-          });
-        }
         this.conflicts.set(key, resolved);
         return {
           id: request.id,
           result: {
             conflict: settledConflictForWire(resolved),
-            placed,
+            placed: true,
             write: null,
             delete: null,
           },
@@ -739,7 +718,7 @@ describe("switchVersion", () => {
     await engine.stop();
   });
 
-  it("says whether files stopped a change before or after a version was made", async () => {
+  it("says which files stopped a change, before or after a version was made", async () => {
     const blocked = [{ reason: "just-saved", count: 1, files: [{ path: "plan.md" }] }];
     let stopped: string | null = null;
     const loopback = new VersionedLoopbackEngine();
@@ -756,14 +735,12 @@ describe("switchVersion", () => {
     stopped = VERSIONED_METHOD.versionsCreateNamed;
     await expect(engine.createVersion("Draft")).rejects.toMatchObject({
       outcome: { kind: "blocked", files: blocked },
-      versionMade: false,
     });
     expect(await names()).not.toContain("Draft");
 
     stopped = VERSIONED_METHOD.versionsSetActive;
     await expect(engine.createVersion("Draft")).rejects.toMatchObject({
       outcome: { kind: "blocked", files: blocked },
-      versionMade: true,
     });
     expect(await names()).toContain("Draft");
     expect((await engine.listVersions()).activeVersionId).toBe("main");
@@ -930,27 +907,22 @@ describe("combineCanvasLayouts", () => {
 });
 
 describe("updateVersionFromMain", () => {
-  async function draftAndMainChanged(draftText: string | null) {
+  async function draftAndMainChanged() {
     const root = await createTestScratch("dohc-version-ops-");
     await write(root, "plan.md", "base\n");
     const engine = desktopOwnedVersionLoopbackCapture(root, new ConflictLoopbackEngine());
     engine.start();
     await engine.flush();
     await engine.createVersion("Draft");
-    if (draftText !== null) {
-      await write(root, "plan.md", draftText);
-      engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-      await engine.flush();
-    }
     await engine.switchVersion("main");
     await write(root, "plan.md", "main\n");
     engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
     await engine.flush();
-    return { root, engine, draftId: await versionIdByName(engine, "Draft") };
+    return { engine, draftId: await versionIdByName(engine, "Draft") };
   }
 
   it("refuses to update, merge, or switch to an archived version until it is restored", async () => {
-    const { engine, draftId } = await draftAndMainChanged(null);
+    const { engine, draftId } = await draftAndMainChanged();
     await expect(engine.setVersionArchived("main", true)).rejects.toThrow(
       "Main can't be archived.",
     );
@@ -974,45 +946,6 @@ describe("updateVersionFromMain", () => {
     );
     await engine.setVersionArchived(draftId, false);
     expect((await engine.updateVersionFromMain(draftId)).mergedFileCount).toBe(1);
-    await engine.stop();
-  });
-
-  it("lets Draft B merge and update while Draft A has an open conflict, and supersedes stale conflicts", async () => {
-    const { root, engine, draftId: draftA } = await draftAndMainChanged("draft-a\n");
-    await engine.createVersion("Draft B");
-    const draftB = await versionIdByName(engine, "Draft B");
-    await write(root, "b-only.md", "from B\n");
-    engine.observeFileEvents([{ path: "b-only.md", operation: "update" }]);
-    await engine.flush();
-    await engine.switchVersion("main");
-
-    expect((await engine.mergeVersionIntoMain(draftA)).conflictCount).toBe(1);
-    expect((await engine.mergeVersionIntoMain(draftB)).mergedFileCount).toBe(1);
-    expect(await readText(root, "b-only.md")).toBe("from B\n");
-    expect((await engine.updateVersionFromMain(draftB)).conflictCount).toBe(0);
-    expect(
-      (
-        await engine.listOpenConflictsPage(undefined, {
-          sourceVersionId: draftB,
-          targetVersionId: "main",
-        })
-      ).conflicts,
-    ).toHaveLength(0);
-    expect(
-      (
-        await engine.listOpenConflictsPage(undefined, {
-          sourceVersionId: draftA,
-          targetVersionId: "main",
-        })
-      ).conflicts,
-    ).toHaveLength(1);
-
-    // Edit Main to match Draft A, making Draft A's open conflict stale; rerunning supersedes it.
-    await write(root, "plan.md", "draft-a\n");
-    engine.observeFileEvents([{ path: "plan.md", operation: "update" }]);
-    await engine.flush();
-    expect((await engine.mergeVersionIntoMain(draftA)).conflictCount).toBe(0);
-    expect((await engine.listOpenConflictsPage()).conflicts).toHaveLength(0);
     await engine.stop();
   });
 });

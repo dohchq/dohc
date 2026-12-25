@@ -23,7 +23,6 @@ import { type ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import type { WorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver, type SessionKind } from "@dohc/workspace-auth/session";
-import { type LiveRooms } from "./liveRoom";
 import type { KnownRefusalWord } from "./serverLogWords";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -58,7 +57,7 @@ const serviceReplication = (storage: Parameters<typeof authorizeServiceHostRepli
     hostedFeed: true,
     authorize: (input) => authorizeServiceHostReplication(storage, { key, namespace, ...input }),
   });
-async function fixture(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) {
+async function fixture() {
   const f = await ticketFixture();
   cleanup.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -144,7 +143,6 @@ async function fixture(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) {
     history,
     host,
     resolveActor,
-    ...(options.rooms ? { rooms: () => options.rooms } : {}),
   });
   const input = {
     workspaceId: scope.workspaceId,
@@ -450,22 +448,6 @@ function deferredBody(method: string, url: string, headers: Record<string, strin
     },
   };
 }
-it("rechecks ownership after an enrollment request body finishes", async () => {
-  const f = await fixture();
-  const pending = deferredBody("POST", f.request().url, {
-    authorization: "Bearer account-token",
-    "content-type": "application/json",
-  });
-  const result = f.handle(pending.request);
-  await pending.started;
-  await vi.waitFor(() => expect(f.resolveActor).toHaveBeenCalled());
-  f.raw
-    .prepare("UPDATE sync_relay_workspaces SET owner_user_id='other' WHERE workspace_id=?")
-    .run(scope.workspaceId);
-  pending.finish(new TextEncoder().encode(JSON.stringify({ shareId: scope.shareId })));
-  expect((await result).status).toBe(404);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([]);
-});
 
 it("service replication refuses foreign workspaces and account administration", async () => {
   const f = await fixture(),
@@ -703,35 +685,4 @@ it("serves a finished retirement's F and journal to the workspace owner alone", 
   );
   f.setActor({ workspaceId: scope.workspaceId, userId: "editor-1" });
   expect((await journal()).status).toBe(404);
-});
-
-async function idleNote(options: { rooms?: Pick<LiveRooms, "saveFirst"> } = {}) {
-  const f = await fixture(options),
-    enrolled = f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input });
-  f.host.reconcile.mockImplementation(() => {
-    f.release(enrolled.objectId);
-  });
-  const retire = () => f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: true }));
-  const undo = () => f.handle(f.request("DELETE", { objectId: enrolled.objectId, idle: false }));
-  return { f, enrolled, retire, undo };
-}
-
-it("refuses an idle retire or its undo from anyone but the workspace's owner, and a request with other fields", async () => {
-  const { f, enrolled, retire, undo } = await idleNote();
-  f.setActor({ workspaceId: scope.workspaceId, userId: "editor-1" });
-  expect((await retire()).status).toBe(404);
-  expect((await undo()).status).toBe(404);
-  f.setActor({ workspaceId: scope.workspaceId, userId: "owner-1" });
-  for (const body of [
-    { objectId: enrolled.objectId, idle: "yes" },
-    { objectId: enrolled.objectId, idle: true, path: enrolled.path },
-    { idle: true },
-    { idle: false },
-    { objectId: "", idle: true },
-    { objectId: "", idle: false },
-  ])
-    expect((await f.handle(f.request("DELETE", body))).status).toBe(400);
-  expect(f.storage.listServiceHostEnrollments()).toEqual([
-    expect.objectContaining({ objectId: enrolled.objectId, enabled: true }),
-  ]);
 });

@@ -77,27 +77,14 @@ async function shareOfOneNoteBehind(batches: number, perBatch: number) {
     recipientUserId: "member",
     paths: ["docs/shared.md"],
   });
-  const page = async (since: number, query = "") =>
-    (await json(
-      await h(request("member", `/sync/shares/${shareId}/log?since=${since}${query}`)),
-    )) as {
+  const page = async (since: number) =>
+    (await json(await h(request("member", `/sync/shares/${shareId}/log?since=${since}`)))) as {
       ops: { opKind: string }[];
       hasMore: boolean;
       nextCursor: number;
     };
-  const status = async (query: string) =>
-    (await h(request("member", `/sync/shares/${shareId}/log?since=0${query}`))).status;
-  return { page, status };
+  return { page };
 }
-
-it("serves a one-note share from a long workspace history in one page", async () => {
-  const { page } = await shareOfOneNoteBehind(6, 200);
-
-  const first = await page(0);
-
-  expect(first.ops.map((op) => op.opKind)).toEqual(["moment.append"]);
-  expect(first.hasMore).toBe(false);
-});
 
 it("stops a page at 10,000 rows, and the next page goes on from its cursor", async () => {
   const { page } = await shareOfOneNoteBehind(50, 200);

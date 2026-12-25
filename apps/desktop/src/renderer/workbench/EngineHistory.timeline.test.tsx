@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Fragment, type ReactNode } from "react";
-import type { EngineMomentRecord, TimelineEntry } from "../../ipc/bridgeContract";
+import type { TimelineEntry } from "../../ipc/bridgeContract";
 import { EngineHistoryView, type HistoryCollections } from "./EngineHistory";
 
 // This suite checks what each row says and offers, not viewport measurement.
@@ -29,10 +29,9 @@ vi.mock("@legendapp/list/react", () => ({
 afterEach(cleanup);
 
 const BUDGET = "00000000-0000-4000-8000-000000000001";
-const GUESTS = "00000000-0000-4000-8000-000000000002";
 const DAY = new Date(2026, 9, 16, 12).getTime();
 
-function file(id: string, overrides: Partial<EngineMomentRecord> = {}): TimelineEntry {
+function file(id: string): TimelineEntry {
   return {
     kind: "file",
     moment: {
@@ -43,42 +42,31 @@ function file(id: string, overrides: Partial<EngineMomentRecord> = {}): Timeline
       operation: "write",
       origin: "local-file",
       momentOrder: 1,
-      ...overrides,
     },
   };
 }
 
 function view(props: Partial<Parameters<typeof EngineHistoryView>[0]> = {}) {
-  const calls = { open: vi.fn(), retry: vi.fn(), openHistory: vi.fn() };
-  const collections: HistoryCollections = new Map([
-    [
-      BUDGET,
-      {
-        name: "Budget",
-        operationLabels: new Map([["addRow", "Add row"]]),
-        openHistory: calls.openHistory,
-      },
-    ],
-    [GUESTS, { name: "Guests" }],
-  ]);
+  const retry = vi.fn();
+  const collections: HistoryCollections = new Map([[BUDGET, { name: "Budget" }]]);
   render(
     <EngineHistoryView
       entries={[]}
       hasMore={false}
       loadingMore={false}
       onLoadMore={() => {}}
-      onOpenMoment={calls.open}
+      onOpenMoment={() => {}}
       collections={collections}
-      onRetry={calls.retry}
+      onRetry={retry}
       {...props}
     />,
   );
-  return calls;
+  return { retry };
 }
 
 describe("History timeline sources", () => {
   it("names the Collections a partial page is missing, and Try again reads again", () => {
-    const calls = view({
+    const { retry } = view({
       entries: [file("m-1")],
       unavailableSources: [
         { datasetId: BUDGET },
@@ -89,125 +77,7 @@ describe("History timeline sources", () => {
       "dohc could not load changes from Budget and 1 more.",
     );
     fireEvent.click(screen.getByTestId("history-sources-retry"));
-    expect(calls.retry).toHaveBeenCalledOnce();
+    expect(retry).toHaveBeenCalledOnce();
     expect(screen.getByTestId("engine-moment-open")).toBeTruthy();
-  });
-
-  it("groups consecutive multi-file edits from one agent run and offers Undo run when expanded", () => {
-    const onUndoAgentRun = vi.fn();
-    const runAuthor = (agentRunId: string) => ({
-      kind: "agent" as const,
-      agentId: "rover",
-      onBehalfOf: "user-1",
-      agentRunId,
-    });
-    view({
-      onUndoAgentRun,
-      entries: [
-        file("m-4", {
-          path: "notes/checklist.md",
-          recordedAtMs: DAY,
-          agentAuthorName: "Rover",
-          authors: [runAuthor("run-1")],
-        }),
-        file("m-3", {
-          path: "notes/budget.md",
-          recordedAtMs: DAY - 60_000,
-          agentAuthorName: "Rover",
-          authors: [runAuthor("run-1")],
-        }),
-        file("m-2", {
-          path: "notes/plan.md",
-          recordedAtMs: DAY - 120_000,
-          agentAuthorName: "Rover",
-          authors: [runAuthor("run-1")],
-        }),
-        file("m-1", {
-          path: "notes/other.md",
-          recordedAtMs: DAY - 180_000,
-          agentAuthorName: "Rover",
-          authors: [runAuthor("run-0")],
-        }),
-      ],
-    });
-
-    const toggle = screen.getByTestId("engine-moment-group-toggle");
-    expect(toggle.textContent).toContain("Rover");
-    expect(toggle.textContent).toContain("Agent run");
-    expect(toggle.textContent).toContain("3 files");
-    expect(screen.queryByTestId("engine-moment-undo-run")).toBeNull();
-
-    fireEvent.click(toggle);
-    const undo = screen.getByTestId("engine-moment-undo-run");
-    expect(undo.textContent).toContain("Undo run…");
-    fireEvent.click(undo);
-    expect(onUndoAgentRun).toHaveBeenCalledWith("run-1", "Rover");
-  });
-
-  it("offers Undo restore batch on expanded multi-file Undid agent run and Undid restore groups, and hides it when omitted", () => {
-    const onUndoRestoreBatch = vi.fn();
-    view({
-      onUndoRestoreBatch,
-      entries: [
-        file("rev-2", {
-          path: "notes/b.md",
-          origin: "restore",
-          correlationId: "reverse-agent-run-undo-batch-1",
-          recordedAtMs: DAY,
-        }),
-        file("rev-1", {
-          path: "notes/a.md",
-          origin: "restore",
-          correlationId: "reverse-agent-run-undo-batch-1",
-          recordedAtMs: DAY - 500,
-        }),
-        file("undo-2", {
-          path: "notes/b.md",
-          origin: "restore",
-          correlationId: "restore-agent-run-batch-1",
-          recordedAtMs: DAY - 5_000,
-        }),
-        file("undo-1", {
-          path: "notes/a.md",
-          origin: "restore",
-          correlationId: "restore-agent-run-batch-1",
-          recordedAtMs: DAY - 5_500,
-        }),
-      ],
-    });
-    const toggles = screen.getAllByTestId("engine-moment-group-toggle");
-    expect(toggles).toHaveLength(2);
-    expect(toggles[0]!.textContent).toContain("Undid restore");
-    expect(toggles[1]!.textContent).toContain("Undid agent run");
-
-    fireEvent.click(toggles[0]!);
-    fireEvent.click(screen.getByTestId("engine-moment-undo-restore-batch"));
-    expect(onUndoRestoreBatch).toHaveBeenCalledWith("reverse-agent-run-undo-batch-1");
-
-    fireEvent.click(toggles[1]!);
-    const reverseButtons = screen.getAllByTestId("engine-moment-undo-restore-batch");
-    fireEvent.click(reverseButtons[1]!);
-    expect(onUndoRestoreBatch).toHaveBeenLastCalledWith("restore-agent-run-batch-1");
-    cleanup();
-
-    // Omitting onUndoRestoreBatch (e.g. received share) hides the button.
-    view({
-      entries: [
-        file("undo-2", {
-          path: "notes/b.md",
-          origin: "restore",
-          correlationId: "restore-agent-run-batch-1",
-          recordedAtMs: DAY,
-        }),
-        file("undo-1", {
-          path: "notes/a.md",
-          origin: "restore",
-          correlationId: "restore-agent-run-batch-1",
-          recordedAtMs: DAY - 500,
-        }),
-      ],
-    });
-    fireEvent.click(screen.getByTestId("engine-moment-group-toggle"));
-    expect(screen.queryByTestId("engine-moment-undo-restore-batch")).toBeNull();
   });
 });

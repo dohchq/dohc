@@ -9,3 +9,11 @@ declare class SharedTextModule extends NativeModule<{ onShared(): void }> {
 
 /** Text another app shared on Android. Null on iOS. */
 export const SharedText = requireOptionalNativeModule<SharedTextModule>("SharedText");
+
+declare class CaptureCameraModule extends NativeModule {
+  readonly available: boolean;
+}
+
+/** False on an Apple device with no camera. Android's camera app answers for itself. */
+export const hasCamera =
+  requireOptionalNativeModule<CaptureCameraModule>("CaptureCamera")?.available ?? true;

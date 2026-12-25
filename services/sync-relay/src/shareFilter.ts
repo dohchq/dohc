@@ -41,6 +41,7 @@ import {
   type WorkspaceShareSelector,
 } from "./workspaceReach";
 import type { SharedCollections } from "./storage/sharedCollections";
+import type { ThreadShown } from "./storage/sharedComments";
 export type { StoredWorkspaceShareSelector, WorkspaceShareSelector };
 
 // Share grants: the server-side filter that decides which replicated ops (and
@@ -88,6 +89,8 @@ export interface PathShareSelector extends StoredShareSelector {
   // The Document Collections a canvas share includes. Never stored in the
   // selector: only share authorization adds them, for a person the owner named.
   collections?: SharedCollections;
+  // Whether this share reads a thread on its files. Added in the same way, so a link reads none.
+  threadShown?: ThreadShown;
 }
 
 export interface WorkspaceFileSelector extends StoredShareSelector {
@@ -1461,6 +1464,13 @@ function filterFileChatOpForPathShare(
   // The NORMALIZED spelling it proved is what gets served and stored.
   const servedPath = visibleSharePath(selector, path);
   if (servedPath === null) return { allowed: false };
+  // A thread the file brought into a shared place stays with the owner (`storage/sharedComments.ts`).
+  if (!selector.wholeWorkspace) {
+    const file = bound ?? threadCreateBinding(record);
+    const objectId = file?.kind === "object" ? file.objectId : chat.objectIdAtPath(path);
+    const shown = "threadShown" in selector ? selector.threadShown : undefined;
+    if (!objectId || !shown?.(objectId, threadId, servedPath)) return { allowed: false };
+  }
 
   if (opKind === "chat.thread.create") {
     const served = pickServed(record, ["threadId", "title", "createdAtMs", "linkedAtMs"]);

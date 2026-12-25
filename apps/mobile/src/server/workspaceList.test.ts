@@ -129,3 +129,45 @@ describe("a read again", () => {
     expect(list.state()).toMatchObject({ workspaces: [A, { ...B, name: "Costs" }] });
   });
 });
+
+describe("photos in a capture", () => {
+  it("are offered once the server says so in this session, never from the list saved last", async () => {
+    const server = testServer();
+    const answer = deferred<Answer>();
+    server.on("GET", "/sync/account/workspaces", () => answer.promise);
+    const saved = [
+      {
+        workspaceId: "ws-a",
+        name: "A",
+        canOpen: true,
+        showOnPhone: true,
+        photoCaptureAvailable: true,
+      },
+    ];
+    const list = createWorkspaceList(
+      {
+        client: createServerClient({
+          origin: server.origin,
+          token: "tok",
+          fetch: server.fetch,
+          signal: new AbortController().signal,
+        }),
+        isCurrent: () => true,
+      },
+      {
+        load: async () => saved,
+        listed: () => undefined,
+        loadChosen: async () => null,
+        chose: () => undefined,
+      },
+    );
+    const offered = () => {
+      const state = list.state();
+      return state.status === "ready" ? state.workspaces.map((w) => w.photoCaptureAvailable) : null;
+    };
+    list.reload();
+    await vi.waitFor(() => expect(offered()).toEqual([undefined]));
+    answer.resolve(listed({ ...A, photoCaptureAvailable: true }, B));
+    await vi.waitFor(() => expect(offered()).toEqual([true, false]));
+  });
+});

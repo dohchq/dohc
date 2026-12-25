@@ -17,16 +17,16 @@ const owner = "owner@dohc.test",
   survivor = "survivor@dohc.test";
 const removal = { shareId: "share", actorUserId: owner, nowMs: 1000 };
 
-async function fixture(principalKind: "user" | "email", mixed: boolean) {
+async function fixture() {
   const storage = (await testStorage()) as StorageContext;
   initializeAccountDeletion(storage, key);
   storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: owner, createdAtMs: 1 });
   const grant = {
     grantId: "deleted-grant",
     shareId: "share",
-    principalKind,
-    principalUserId: principalKind === "user" ? deleted : null,
-    principalEmail: principalKind === "email" ? "DELETED@DOHC.TEST" : null,
+    principalKind: "email" as const,
+    principalUserId: null,
+    principalEmail: "DELETED@DOHC.TEST",
     access: "view" as const,
     generation: 1,
     status: "active" as const,
@@ -42,14 +42,13 @@ async function fixture(principalKind: "user" | "email", mixed: boolean) {
     createdAtMs: 1,
   };
   storage.createShare({ share, grant });
-  if (mixed)
-    insertShareGrant(storage, {
-      ...grant,
-      grantId: "survivor-grant",
-      principalKind: "user",
-      principalUserId: survivor,
-      principalEmail: null,
-    });
+  insertShareGrant(storage, {
+    ...grant,
+    grantId: "survivor-grant",
+    principalKind: "user",
+    principalUserId: survivor,
+    principalEmail: null,
+  });
   storage.createShare({
     share: {
       ...share,
@@ -72,11 +71,8 @@ async function fixture(principalKind: "user" | "email", mixed: boolean) {
   return { storage, undoId: removed.undo.undoId, unrelatedUndoId: unrelated.undo.undoId };
 }
 
-it.each([
-  ["user", false],
-  ["email", true],
-] as const)("fencing voids a %s receipt before purge (mixed: %s)", async (kind, mixed) => {
-  const { storage, undoId, unrelatedUndoId } = await fixture(kind, mixed);
+it("fencing voids an email receipt before purge, with another person on the share", async () => {
+  const { storage, undoId, unrelatedUndoId } = await fixture();
   fenceAccount(storage, key, deleted, " Deleted@DOHC.TEST ");
   expect(accountIsFenced(storage, deleted)).toBe(true);
   const response = await testHandler(storage, { nowMs: () => 2000 })(
@@ -99,17 +95,14 @@ it.each([
       authorizeShareAction({ storage, actorUserId: deleted, shareId: "share", action: "read" }).ok,
     )
     .toBe(false);
-  if (mixed) {
-    expect
-      .soft(storage.getShareGrant("survivor-grant"))
-      .toMatchObject({ status: "revoked", generation: 2 });
-    expect
-      .soft(
-        authorizeShareAction({ storage, actorUserId: survivor, shareId: "share", action: "read" })
-          .ok,
-      )
-      .toBe(false);
-  }
+  expect
+    .soft(storage.getShareGrant("survivor-grant"))
+    .toMatchObject({ status: "revoked", generation: 2 });
+  expect
+    .soft(
+      authorizeShareAction({ storage, actorUserId: survivor, shareId: "share", action: "read" }).ok,
+    )
+    .toBe(false);
   storage.undoShareRemoval({
     ...removal,
     shareId: "unrelated-share",

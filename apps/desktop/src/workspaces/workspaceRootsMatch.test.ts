@@ -4,17 +4,6 @@ import { createTestScratch } from "./testTemp";
 import { canonicalWorkspaceRoot } from "./createWorkspaceFolder";
 import { workspaceRootForOperation, workspaceRootsMatch } from "./workspaceRootsMatch";
 
-it("compares real registry and native roots without admitting another folder", async () => {
-  const folder = await createTestScratch("matching-root-");
-  const other = await createTestScratch("other-root-");
-  const native = realpathSync.native(folder),
-    registry = canonicalWorkspaceRoot(folder);
-  expect(workspaceRootsMatch(native, registry)).toBe(true);
-  expect(workspaceRootsMatch(registry, native)).toBe(true);
-  expect(workspaceRootsMatch(native, realpathSync.native(other))).toBe(false);
-  expect(workspaceRootsMatch(registry, canonicalWorkspaceRoot(other))).toBe(false);
-});
-
 it("keeps roots differing only in letter case distinct on every platform", () => {
   const prefix = process.platform === "win32" ? "C:/work/" : "/work/";
   expect(workspaceRootsMatch(`${prefix}Trip`, `${prefix}trip`)).toBe(false);

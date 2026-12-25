@@ -16,6 +16,8 @@ mod chats;
 mod chats_agent_state;
 #[path = "chats_attachments_and_mentions.rs"]
 mod chats_attachments_and_mentions;
+#[path = "chats_open_questions.rs"]
+mod chats_open_questions;
 #[path = "chats_reactions_decisions_summaries.rs"]
 mod chats_reactions_decisions_summaries;
 #[path = "chats_stream.rs"]

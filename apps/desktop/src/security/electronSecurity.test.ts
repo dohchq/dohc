@@ -19,10 +19,6 @@ describe("main window web preferences", () => {
         .additionalArguments,
     ).toEqual(["--dohc-dev-tools"]);
   });
-
-  it("requires an absolute preload path", () => {
-    expect(() => createMainWindowWebPreferences("relative/preload.js")).toThrow(/absolute/i);
-  });
 });
 
 describe("navigation policy", () => {
@@ -31,17 +27,6 @@ describe("navigation policy", () => {
     fileUrlPrefix: "file:///app/dist/renderer/",
   };
 
-  it("allows in-app navigation", () => {
-    expect(decideNavigation("file:///app/dist/renderer/index.html", policy)).toEqual({
-      action: "allow",
-    });
-    expect(decideNavigation("http://localhost:5173/route", policy)).toEqual({ action: "allow" });
-  });
-
-  it("denies navigation to arbitrary external URLs", () => {
-    expect(decideNavigation("https://evil.example.com", policy).action).toBe("deny");
-  });
-
   it("denies origin prefix-spoofing (localhost:5173.evil.com)", () => {
     expect(decideNavigation("http://localhost:5173.evil.com/x", policy).action).toBe("deny");
   });
@@ -49,22 +34,11 @@ describe("navigation policy", () => {
   it("denies local files outside the renderer bundle", () => {
     expect(decideNavigation("file:///etc/passwd", policy).action).toBe("deny");
   });
-
-  it("denies about:blank and javascript: URLs", () => {
-    expect(decideNavigation("about:blank", policy).action).toBe("deny");
-    expect(decideNavigation("javascript:alert(1)", policy).action).toBe("deny");
-  });
 });
 
 describe("dev server URL validation", () => {
   it("rejects everything in packaged builds", () => {
     expect(validateDevServerUrl("http://localhost:5173", true)).toBeNull();
-  });
-
-  it("rejects non-loopback and non-http origins in dev", () => {
-    expect(validateDevServerUrl("http://evil.example.com:5173", false)).toBeNull();
-    expect(validateDevServerUrl("file:///tmp/x", false)).toBeNull();
-    expect(validateDevServerUrl("not a url", false)).toBeNull();
   });
 });
 

@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
+import type { AgentRunResult } from "@dohc/workspace-contracts/relay";
 import { noticeRecord, type NoticeRecord } from "../server/notices";
 import { NO_QUESTIONS, type OpenQuestionList } from "../server/openQuestions";
 import type { OutboxState } from "../server/outbox";
-import { agentState, createAgentStates, spokenState, type AgentStates } from "./agentState";
+import {
+  agentState,
+  createAgentStates,
+  spokenState,
+  type AgentStates,
+  DONE_MS,
+  HANDOFF_MS,
+} from "./agentState";
 
 const NOW = 1_000_000_000;
 
@@ -62,6 +70,8 @@ function world() {
   let rows: readonly NoticeRecord[] = [];
   let answers: OutboxState["records"] = [];
   let reads = 1;
+  const recheckRuns = vi.fn();
+  const wantQuestions = vi.fn(() => () => undefined);
   const create = (): AgentStates =>
     createAgentStates({
       workspaceId: "w1",
@@ -69,12 +79,13 @@ function world() {
       wakes: {
         wantRuns: () => () => undefined,
         runs: () => runs,
+        recheckRuns,
         subscribe,
       },
       questions: {
         state: () => list,
         subscribe,
-        want: () => () => undefined,
+        want: wantQuestions,
         reread: () => ++reads,
       },
       notices: {
@@ -94,13 +105,36 @@ function world() {
     });
   const states = create();
   const changes = vi.fn();
+  const finishes = vi.fn();
   states.subscribe(changes);
+  // As a screen with each of these chats on it plays them.
+  let screen: string[][] = [["t-1"]];
+  states.subscribe(() => {
+    for (const threads of screen) {
+      const finish = agentState(states.facts(), threads)?.finish;
+      if (finish !== undefined && states.claim(finish)) finishes();
+    }
+  });
   const end = states.start();
-  const leave = states.want();
+  let unwant = states.want();
+  /** The one screen goes, and none takes over. */
+  const leave = () => {
+    unwant();
+    vi.advanceTimersByTime(HANDOFF_MS);
+  };
   return {
     states,
     changes,
+    finishes,
+    wantQuestions,
+    recheckRuns,
+    shows: (...chats: string[][]) => void (screen = chats),
     leave,
+    /** One screen goes as another comes, as React runs them: every cleanup, then every effect. */
+    handOver(next = states.want) {
+      unwant();
+      unwant = next();
+    },
     end,
     listening: () => listeners.size,
     publish,
@@ -330,4 +364,199 @@ it("stays quiet through a lost connection for any answer that may have gone, or 
   waiting.asks([question("q-1")]);
   waiting.answers(["q-1", "queued", { attempted: false, withheld: true }]);
   expect(waiting.says()).toBe("Needs you");
+});
+
+const mine: AgentRunResult = { outcome: "finished", askedBy: "owner" };
+
+it("gives a job this person watched finish its one moment, then nothing", async () => {
+  const w = world();
+  w.runs(run("r-1"));
+  // Nothing is published while it goes on, however long.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  w.runs();
+  expect(w.finishes).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(4_000);
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  expect(w.says()).toBe("Nova is done");
+  w.publish();
+  await vi.advanceTimersByTimeAsync(DONE_MS - 1);
+  expect(w.says()).toBe("Nova is done");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(w.says()).toBeNull();
+  // Read again, as after a refresh, or run through the server's last answer once more.
+  w.notices(ended("r-1", { runResult: mine, readAtMs: NOW }));
+  w.runs(run("r-1"));
+  w.runs();
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("has it when the Notice comes before the server's next word on runs", () => {
+  const w = world();
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"));
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  expect(w.says("t-1", "t-2"), "another still works in the chat").toBe("Ada is working");
+  expect(w.says("t-1")).toBe("Nova is done");
+});
+
+it("has it only where the finish shows, and one for finishes heard of together", () => {
+  const w = world();
+  w.shows(["t-2"]);
+  w.runs(run("r-1"));
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes, "another chat's").not.toHaveBeenCalled();
+  // The chat says another agent still works, so it shows no finish.
+  w.shows(["t-1", "t-2"]);
+  w.runs(run("r-2"), run("r-3", "t-2", "Ada"));
+  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.says("t-1", "t-2")).toBe("Ada is working");
+  expect(w.finishes).not.toHaveBeenCalled();
+  w.shows(["t-1"], ["t-2"]);
+  w.runs(run("r-4"), run("r-5", "t-2", "Ada"));
+  w.notices(ended("r-4", { runResult: mine }), ended("r-5", { runResult: mine }));
+  expect([w.says("t-1"), w.says("t-2")]).toEqual(["Nova is done", "Ada is done"]);
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("shows a chat's newest finish, though an older one there was never seen", () => {
+  const w = world();
+  w.shows(["t-1", "t-2"], ["t-3"]);
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"), run("r-3", "t-3", "Kai"));
+  const over = ["r-1", "r-3", "r-2"].map((runId) => ended(runId, { runResult: mine }));
+  w.notices(...over.slice(0, 1));
+  expect(w.finishes, "Ada still works there").not.toHaveBeenCalled();
+  w.notices(...over.slice(0, 2));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  w.notices(...over);
+  expect(w.says("t-1", "t-2")).toBe("Ada is done");
+  expect(w.finishes).toHaveBeenCalledTimes(2);
+});
+
+it("keeps a finish and what it watches from one screen to the next", () => {
+  const w = world();
+  w.shows();
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"));
+  w.notices(ended("r-1", { runResult: mine }));
+  // Ada's run went, and its Notice is still to come.
+  w.runs();
+  w.shows(["t-1"], ["t-2"]);
+  w.handOver(w.states.watch);
+  expect(w.says()).toBe("Nova is done");
+  w.handOver();
+  w.notices(ended("r-1", { runResult: mine }), ended("r-2", { runResult: mine }));
+  expect(w.says("t-2")).toBe("Ada is done");
+  // The app goes in the middle of one.
+  w.handOver(() => {
+    w.states.pause();
+    return w.states.want();
+  });
+  expect(w.says("t-1", "t-2")).toBeNull();
+});
+
+it("has no moment for a job that ended between two visits, however short", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  w.leave();
+  // The runs outlive a visit for a moment, and the first answer of the next says this one went.
+  w.states.want();
+  expect(w.says()).toBe("Nova is working");
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says()).toBeNull();
+});
+
+it("has no moment for a job that ends once the app is away, though no screen has heard", () => {
+  const w = world();
+  const [first, second] = [run("r-1"), run("r-2", "t-2")];
+  w.shows(["t-1"], ["t-2"]);
+  w.runs(first, second);
+  w.states.pause();
+  expect(w.says(), "still going").toBe("Nova is working");
+  w.notices(ended("r-1", { runResult: mine }));
+  // Back within a moment, with the runs held from before, one of which ended meanwhile.
+  w.states.resume();
+  w.publish();
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }), ended("r-2", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says("t-1", "t-2")).toBeNull();
+  // One the server names anew is watched again.
+  w.runs(run("r-3"));
+  w.states.pause();
+  w.recheckRuns.mockClear();
+  w.states.resume();
+  expect(w.recheckRuns).toHaveBeenCalledTimes(1);
+  w.runs(run("r-3"));
+  w.notices(ended("r-3", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("asks for no open questions while only a conversation watches", () => {
+  const w = world();
+  w.leave();
+  w.wantQuestions.mockClear();
+  const unwatch = w.states.watch();
+  w.runs(run("r-1"));
+  expect(w.says()).toBe("Nova is working");
+  expect(w.wantQuestions).not.toHaveBeenCalled();
+  unwatch();
+  vi.advanceTimersByTime(HANDOFF_MS);
+  expect(w.says()).toBeNull();
+});
+
+it("has no moment for an automation's job, one that went wrong, or one an older computer reports", () => {
+  for (const runResult of [
+    { outcome: "finished", askedBy: "automation" },
+    { outcome: "finished" },
+    { outcome: "no-reply", askedBy: "owner" },
+    { outcome: "failed", askedBy: "owner" },
+    { outcome: "stopped", askedBy: "owner" },
+    undefined,
+  ]) {
+    const w = world();
+    w.runs(run("r-1"));
+    w.notices(ended("r-1", runResult ? { runResult: runResult as AgentRunResult } : {}));
+    expect(w.finishes, JSON.stringify(runResult)).not.toHaveBeenCalled();
+    expect(w.says()).toBeNull();
+  }
+});
+
+it("has no moment for a job that ended unwatched, or whose Notice comes late", async () => {
+  const w = world();
+  w.notices(ended("r-0", { runResult: mine }));
+  expect(w.finishes, "never seen going").not.toHaveBeenCalled();
+  // Away, as in the background, and back to find it done.
+  w.runs(run("r-1"));
+  w.leave();
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }));
+  const again = w.states.want();
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says()).toBeNull();
+  // Its computer slept, and told much later.
+  w.runs(run("r-2"));
+  w.runs();
+  await vi.advanceTimersByTimeAsync(30_001);
+  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  // A moment on screen doesn't wait for the next visit.
+  w.runs(run("r-3"));
+  w.notices(ended("r-3", { runResult: mine }));
+  expect(w.says()).toBe("Nova is done");
+  again();
+  vi.advanceTimersByTime(HANDOFF_MS);
+  w.states.want();
+  expect(w.says()).toBeNull();
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a run's result through the phone's saved list, and only one it knows", () => {
+  const notice = ended("r-1", { runResult: mine });
+  expect(noticeRecord(JSON.parse(JSON.stringify(notice)))).toEqual(notice);
+  expect(noticeRecord({ ...notice, runResult: { outcome: "ascended" } })).not.toHaveProperty(
+    "runResult",
+  );
+  expect(noticeRecord({ ...notice, kind: "mention" })).not.toHaveProperty("runResult");
 });

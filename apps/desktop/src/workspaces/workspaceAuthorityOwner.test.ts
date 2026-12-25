@@ -35,31 +35,6 @@ function testOwner(initial: Workspace | null) {
 }
 
 describe("workspace authority owner", () => {
-  it("canonicalizes one registry binding once and owns its state", async () => {
-    const test = testOwner({
-      workspaceId: "workspace",
-      rootPath: "alias",
-      label: "A",
-    });
-
-    await test.owner.withAuthority("workspace", async (first) => {
-      first.state.values.push("kept");
-      expect(first.binding).toMatchObject({
-        workspaceId: "workspace",
-        registeredRootPath: "alias",
-        canonicalRootPath: "real:alias",
-      });
-      expect(first.binding).not.toHaveProperty("workspace");
-      await test.owner.withAuthority("workspace", async (second) => {
-        expect(second.binding).toBe(first.binding);
-        expect(second.state).toBe(first.state);
-        expect(second.state.values).toEqual(["kept"]);
-      });
-    });
-
-    expect(test.canonicalizeRoot).toHaveBeenCalledOnce();
-  });
-
   it("keeps the registry and tombstone until every finalizer finishes", async () => {
     let workspace: Workspace | null = {
       workspaceId: "workspace",
@@ -160,25 +135,6 @@ describe("workspace authority owner", () => {
     expect(persist).toHaveBeenCalledOnce();
   });
 
-  it("does not create authority after closing begins", async () => {
-    const workspace = {
-      workspaceId: "workspace",
-      rootPath: "root",
-      label: "registered but unopened",
-    };
-    const createState = vi.fn(() => ({}));
-    const owner = createWorkspaceAuthorityOwner({
-      findWorkspace: (workspaceId) => (workspaceId === workspace.workspaceId ? workspace : null),
-      canonicalizeRoot: (rootPath) => `real:${rootPath}`,
-      createState,
-    });
-
-    const closing = owner.close();
-    expect(() => owner.acquire(workspace.workspaceId)).toThrow("closing");
-    await closing;
-    expect(createState).not.toHaveBeenCalled();
-  });
-
   it("refuses an existing workspace id before persistence", () => {
     const existing = {
       workspaceId: "workspace",
@@ -247,22 +203,6 @@ describe("workspace authority owner on a Linux folder that ignores capitals", ()
       owner.reserveBinding({ workspaceId: "third", rootPath: "/home/sam/NOTES" }),
     ).toThrow("This folder is already attached as workspace first.");
     first.release();
-    await owner.close();
-  });
-
-  it("lists a folder that is still being set up for nobody else, and lets it go after", async () => {
-    const { owner, registry, add } = linuxOwner();
-    const folder = { workspaceId: "copy", rootPath: "/home/sam/Notes", label: "copy" };
-    const register = () =>
-      owner.registerBinding(folder, {
-        persist: () => add(folder.workspaceId, folder.rootPath),
-        rollback: () => void registry.delete(folder.workspaceId),
-      });
-    const reservation = owner.reserveBinding(folder);
-    expect(register).toThrow("dohc is still setting up this workspace.");
-    expect(registry.size).toBe(0);
-    await owner.releaseReservation(reservation, () => undefined);
-    expect(register()).toMatchObject({ workspaceId: "copy" });
     await owner.close();
   });
 });

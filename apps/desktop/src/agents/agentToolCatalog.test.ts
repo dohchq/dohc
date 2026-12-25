@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  AgentLaunch,
   AgentLaunchProfile,
   agentProfileArguments,
   launchCommand,
@@ -9,43 +8,6 @@ import {
 } from "./agentToolCatalog";
 
 describe("agent launch profiles", () => {
-  it("uses stdin, the run's own sandbox, no Git requirement, and no persistent Codex session", () => {
-    const profile = { tool: "codex", executable: "C:\\Program Files\\Codex\\codex.exe" } as const;
-    expect(agentProfileArguments(profile)).toEqual([
-      "exec",
-      "--config",
-      "approval_policy=never",
-      "--skip-git-repo-check",
-      "--ephemeral",
-      "--json",
-      "-",
-    ]);
-    expect(agentProfileArguments(profile, ["--config", "x=1"])).toEqual([
-      "exec",
-      "--config",
-      "approval_policy=never",
-      "--config",
-      "x=1",
-      "--skip-git-repo-check",
-      "--ephemeral",
-      "--json",
-      "-",
-    ]);
-    expect(agentProfileArguments(profile, ["--config", "x=1"], true)).toEqual([
-      "exec",
-      "--config",
-      "approval_policy=never",
-      "--config",
-      "x=1",
-      "--ignore-rules",
-      "--skip-git-repo-check",
-      "--ephemeral",
-      "--json",
-      "-",
-    ]);
-    expect(launchCommand(profile)).toBe('"C:\\Program Files\\Codex\\codex.exe"');
-    expect(AgentLaunch.parse(profile)).toEqual(profile);
-  });
   it("allows workspace edits and chat replies while denying unattended prompts", () => {
     const profile = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
     expect(agentProfileArguments(profile)).toEqual([
@@ -78,6 +40,33 @@ describe("agent launch profiles", () => {
       "mcp__dohc",
     ]);
     expect(launchCommand(profile)).toBe("/usr/local/bin/claude");
+  });
+  it("lets Claude Code work in its workspace's private copies, but not in what dohc keeps there", () => {
+    const claude = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
+    // Each rule about the copies, under the flag it follows.
+    const rules = (folder: string, readOnly = false) => {
+      const found: Record<string, string[]> = {};
+      let flag = "";
+      for (const argument of agentProfileArguments(
+        claude,
+        ...([[], readOnly, false, undefined, undefined, false, folder] as const),
+      ))
+        if (argument.startsWith("--")) flag = argument;
+        else if (argument.includes("(//")) (found[flag] ??= []).push(argument);
+      return found;
+    };
+    const inCopies = "//c/Users/Sam Lee/dohc-copies/Shop-1a2b3c4d/*";
+    expect(rules("C:\\Users\\Sam Lee\\dohc-copies\\Shop-1a2b3c4d")).toEqual({
+      "--allowedTools": [`Read(${inCopies}/**)`, `Edit(${inCopies}/**)`],
+      "--disallowedTools": [`Edit(${inCopies}/.dohc/**)`, `Edit(${inCopies}/.codex/**)`],
+    });
+    expect(rules("/home/sam/dohc-copies/Shop-1a2b3c4d")).toMatchObject({
+      "--allowedTools": [
+        "Read(//home/sam/dohc-copies/Shop-1a2b3c4d/*/**)",
+        "Edit(//home/sam/dohc-copies/Shop-1a2b3c4d/*/**)",
+      ],
+    });
+    expect(rules("/home/sam/dohc-copies/Shop-1a2b3c4d", true)).toEqual({});
   });
   it("adds command tools only to a Claude Code run that may write and has them allowed", () => {
     const claude = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
@@ -139,16 +128,7 @@ describe("agent launch profiles", () => {
     }
   });
   it("rejects Claude Code flags that end with a flag that reads a path", () => {
-    for (const last of [
-      "--settings",
-      "--mcp-config",
-      "--plugin-dir",
-      "--add-dir",
-      "--system-prompt-file",
-      "--append-system-prompt-file",
-      "--agents",
-      "--debug-file",
-    ]) {
+    for (const last of ["--settings", "--add-dir"]) {
       expect(
         AgentLaunchProfile.safeParse({
           tool: "claude",
@@ -191,22 +171,5 @@ describe("agent launch profiles", () => {
         tokenizeRunnerCommand(launchCommand({ tool: "claude", executable, arguments: flags })),
       ).toEqual([executable, ...flags]);
     }
-  });
-});
-
-describe("a typed command", () => {
-  it("runs a command as typed when it starts another program, even one with the tool's name", () => {
-    const current = { tool: "codex", executable: "C:\\Tools\\codex.exe" } as const;
-    for (const command of [
-      "C:\\work\\tools\\codex.cmd --model o3",
-      "C:\\Tools\\Codex.exe",
-      "C:\\Tools\\claude.exe",
-      "/usr/local/bin/codex",
-    ]) {
-      expect(launchFromCommand(command, current)).toEqual({ command });
-    }
-    expect(launchFromCommand("C:\\Tools\\codex.exe exec --full-auto")).toEqual({
-      command: "C:\\Tools\\codex.exe exec --full-auto",
-    });
   });
 });

@@ -59,6 +59,7 @@ export function shareRefreshSummary(
   const changed = results.reduce((sum, row) => sum + row.changedPaths, 0);
   const ended = results.filter((row) => row.status === "ended");
   const damaged = results.filter((row) => row.status === "damaged");
+  const arriving = results.filter((row) => row.status === "arriving");
   const refreshedCount = results.filter(
     (row) => row.status !== "failed" && row.status !== "damaged",
   ).length;
@@ -72,8 +73,14 @@ export function shareRefreshSummary(
       : refreshedCount === 0
         ? `dohc could not refresh ${shares}.`
         : `Refreshed ${refreshedCount} of ${shares}. ${updated}`;
-  if (damaged.length === 0) return refreshed;
-  return `${refreshed} dohc cannot read what ${damaged
+  const summary =
+    arriving.length === 0
+      ? refreshed
+      : `${refreshed} A large file is still downloading in ${arriving
+          .map((row) => row.label)
+          .join(", ")}.`;
+  if (damaged.length === 0) return summary;
+  return `${summary} dohc cannot read what ${damaged
     .map((row) => row.label)
     .join(", ")} ${damaged.length === 1 ? "grants" : "grant"}. Remove ${
     damaged.length === 1 ? "it" : "them"

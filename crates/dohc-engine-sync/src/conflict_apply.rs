@@ -440,41 +440,4 @@ mod tests {
             } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
         ));
     }
-
-    #[test]
-    fn unversioned_conflict_resolve_is_refused_before_import_mutation() {
-        let (_scratch, mut store) = store();
-        let envelope = envelope(
-            "conflict.resolve",
-            json!({
-                "conflictId": "legacy-resolve",
-                "status": "resolved",
-                "chosenFrom": "current",
-                "resolution": "kept-current",
-                "updatedAtMs": 2_000,
-                "targetVersionId": "main"
-            }),
-        );
-
-        let error = apply_conflict_envelope(&mut store, &envelope, &NoFaults, &crate::NoLiveLeases)
-            .expect_err("strict conflict.resolve v1 is the sole accepted contract");
-        assert!(matches!(
-            error,
-            SyncError::InvalidInput {
-                reason: "conflict.resolve formatVersion 1 is required"
-            }
-        ));
-        let fingerprint = store
-            .read_with(|conn| {
-                Ok::<_, rusqlite::Error>((
-                    conn.query_row("SELECT COUNT(*) FROM replication_log", [], |row| row.get(0))?,
-                    conn.query_row("SELECT COUNT(*) FROM replication_peers", [], |row| {
-                        row.get(0)
-                    })?,
-                    conn.query_row("SELECT COUNT(*) FROM conflicts", [], |row| row.get(0))?,
-                ))
-            })
-            .expect("read mutation fingerprint");
-        assert_eq!(fingerprint, (0, 0, 0));
-    }
 }

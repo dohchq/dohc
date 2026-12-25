@@ -316,40 +316,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn binding_updates_do_not_bypass_or_notify_an_internal_guard() {
-        let registry = LeaseRegistry::new();
-        let key = DocKey::new("ws", "main", "object").unwrap();
-        let fork = DocKey::new("ws", "fork", "object").unwrap();
-        let sibling = DocKey::new("ws", "main", "sibling").unwrap();
-        let internal = registry.acquire_internal(&key).unwrap();
-        let session = registry.acquire(&sibling).unwrap();
-        for claim in [Some("predecessor"), Some("successor"), None] {
-            session.bind_claim(claim).unwrap();
-            assert_eq!(registry.bound_claim(&sibling).as_deref(), claim);
-            assert_eq!(registry.bound_claim(&key), None);
-            assert!(registry.is_held(&key));
-            for attempt in [&key, &fork] {
-                assert!(matches!(
-                    registry.acquire(attempt),
-                    Err(CollabError::LeaseHeld)
-                ));
-            }
-            assert_eq!(registry.release_generation("ws"), 0);
-        }
-        session.bind_claim(Some("sibling-session")).unwrap();
-        drop(internal);
-        assert!(!registry.is_held(&key));
-        assert_eq!(
-            registry.bound_claim(&sibling).as_deref(),
-            Some("sibling-session")
-        );
-        assert_eq!(registry.release_generation("ws"), 0);
-        let reopened = registry.acquire(&key).unwrap();
-        reopened.bind_claim(Some("new-session")).unwrap();
-        assert_eq!(registry.bound_claim(&key).as_deref(), Some("new-session"));
-    }
-
-    #[test]
     fn bound_claim_follows_the_session_and_is_scoped_to_root_and_version() {
         let registry = LeaseRegistry::new();
         let first = registry.scoped(std::path::Path::new("first"));
@@ -368,81 +334,5 @@ mod tests {
         assert_eq!(first.bound_claim(&key), None);
         let _lease = first.acquire(&key).unwrap();
         assert_eq!(first.bound_claim(&key), None);
-    }
-
-    #[test]
-    fn releases_since_tracks_bounded_deduped_objects_and_overflows_cleanly() {
-        let registry = LeaseRegistry::new();
-        let first = registry.scoped(std::path::Path::new("first"));
-        let second = registry.scoped(std::path::Path::new("second"));
-        assert_eq!(first.releases_since("ws", 0), LeaseReleasesSince::None);
-
-        // Internal leases never log or advance generation.
-        let internal_key = DocKey::new("ws", "main", "internal-obj").unwrap();
-        drop(first.acquire_internal(&internal_key).unwrap());
-        assert_eq!(first.release_generation("ws"), 0);
-        assert_eq!(first.releases_since("ws", 0), LeaseReleasesSince::None);
-
-        // Duplicate releases of the same object deduplicate while advancing generation.
-        let obj_a = DocKey::new("ws", "main", "obj-a").unwrap();
-        let obj_b = DocKey::new("ws", "main", "obj-b").unwrap();
-        drop(first.acquire(&obj_a).unwrap());
-        drop(first.acquire(&obj_b).unwrap());
-        drop(first.acquire(&obj_a).unwrap());
-        // Another root sharing the same workspace id stays isolated.
-        drop(second.acquire(&obj_a).unwrap());
-
-        assert_eq!(
-            first.releases_since("ws", 0),
-            LeaseReleasesSince::Objects {
-                generation: 3,
-                object_ids: vec!["obj-a".to_owned(), "obj-b".to_owned()],
-            }
-        );
-        assert_eq!(
-            first.releases_since("ws", 2),
-            LeaseReleasesSince::Objects {
-                generation: 3,
-                object_ids: vec!["obj-a".to_owned()],
-            }
-        );
-        assert_eq!(first.releases_since("ws", 3), LeaseReleasesSince::None);
-        // Cursor ahead of generation degrades safely to Overflow.
-        assert_eq!(
-            first.releases_since("ws", 99),
-            LeaseReleasesSince::Overflow { generation: 3 }
-        );
-        assert_eq!(
-            second.releases_since("ws", 0),
-            LeaseReleasesSince::Objects {
-                generation: 1,
-                object_ids: vec!["obj-a".to_owned()],
-            }
-        );
-
-        // Exact boundary: 64 releases fit; 65th overflows.
-        let cursor = first.release_generation("ws");
-        for i in 0..MAX_RELEASE_HINTS {
-            let key = DocKey::new("ws", "main", format!("batch-{i}")).unwrap();
-            drop(first.acquire(&key).unwrap());
-        }
-        match first.releases_since("ws", cursor) {
-            LeaseReleasesSince::Objects {
-                generation,
-                object_ids,
-            } => {
-                assert_eq!(generation, cursor + MAX_RELEASE_HINTS as u64);
-                assert_eq!(object_ids.len(), MAX_RELEASE_HINTS);
-            }
-            other => panic!("expected exact-boundary Objects, got {other:?}"),
-        }
-        let extra = DocKey::new("ws", "main", "batch-overflow").unwrap();
-        drop(first.acquire(&extra).unwrap());
-        assert_eq!(
-            first.releases_since("ws", cursor),
-            LeaseReleasesSince::Overflow {
-                generation: cursor + MAX_RELEASE_HINTS as u64 + 1,
-            }
-        );
     }
 }

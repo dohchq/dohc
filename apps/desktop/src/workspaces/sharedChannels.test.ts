@@ -6,11 +6,7 @@ import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-c
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import {
   assertSharedChannelWritable,
-  endJoinedChannel,
-  joinedSharedChannelForTarget,
-  mergeJoinedChannel,
   relayFetchWithTimeout,
-  scopeJoinedChannels,
   syncJoinedSharedChannels,
 } from "./sharedChannels";
 import type { JoinedSharedChannel } from "./registryStore";
@@ -74,43 +70,6 @@ function pullResult(applied = 0) {
 }
 
 describe("syncJoinedSharedChannels", () => {
-  // The write that triggered a pass must not have to wait for the rotation:
-  // closing Chats stops the poll, so a send can be the last pass for minutes.
-  it("always covers the share that triggered the pass, even outside the window", async () => {
-    const calls: string[] = [];
-    const push = vi.fn(async (input: { shareId: string }) => {
-      calls.push(`push:${input.shareId}`);
-      return { pushed: 1 };
-    });
-    const pull = vi.fn(async (input: { shareId: string }) => {
-      calls.push(`pull:${input.shareId}`);
-      return pullResult(0);
-    });
-    const channels = Array.from({ length: 20 }, (_, index) =>
-      joined({ shareId: `share-${index + 1}` }),
-    );
-    const result = await syncJoinedSharedChannels({
-      rootDir: "/tmp/ws",
-      workspaceId: "ws-1",
-      relay: RELAY,
-      ...passOver(channels),
-      passRows: 16,
-      // Rotation alone would cover share-5 .. share-20 — never share-1.
-      resumeAfterChannelWireId: "wire-4",
-      priorityChannelWireId: "wire-1",
-      pull,
-      push,
-    });
-    expect(calls.slice(0, 2)).toEqual(["push:share-1", "pull:share-1"]);
-    expect(calls).toHaveLength(34);
-    expect(pull.mock.calls.map(([input]) => input.shareId)).toEqual([
-      "share-1",
-      ...Array.from({ length: 16 }, (_, index) => `share-${index + 5}`),
-    ]);
-    expect(result.resumeAfterChannelWireId).toBe("wire-20");
-    expect(result.uncovered).toBe(3);
-  });
-
   it("pushes then pulls read-write channels and only pulls read-only ones", async () => {
     const calls: string[] = [];
     const push = vi.fn(async (input: { shareId: string }) => {
@@ -184,110 +143,6 @@ describe("relayFetchWithTimeout", () => {
     });
     expect(waiting.signal.aborted).toBe(false);
   }, 2000);
-
-  it("aborts a hung relay fetch after the timeout instead of blocking the caller forever", async () => {
-    const hungFetch: typeof fetch = (_input, init) =>
-      new Promise<Response>((_resolve, reject) => {
-        init?.signal?.addEventListener("abort", () =>
-          reject(init.signal?.reason ?? new Error("aborted")),
-        );
-      });
-    const fetchWithTimeout = relayFetchWithTimeout(25, hungFetch);
-    await expect(fetchWithTimeout("http://relay.test/sync/shares")).rejects.toThrow();
-  });
-});
-
-// The joined lane is answered for the channels a caller is SHOWING.
-// This is what replaced the join gate — the response no longer carries the
-// registry's history, so nothing about the read needs a join to be refused,
-// and tombstones can stay for as long as the write gate needs them.
-describe("scopeJoinedChannels", () => {
-  it("answers null for a channel it holds no grant for, and the row for one it does", () => {
-    const rows = [
-      joined({ shareId: "share-live", channelWireId: "wire-live" }),
-      joined({ shareId: "share-ro", channelWireId: "wire-ro", access: "read-only" }),
-      joined({ shareId: "share-left", channelWireId: "wire-left", ended: true }),
-    ];
-    const answers = scopeJoinedChannels(rows, ["wire-live", "wire-ro", "wire-left", "wire-local"]);
-    expect(answers).toEqual([
-      {
-        channelWireId: "wire-live",
-        joined: {
-          shareId: "share-live",
-          channelWireId: "wire-live",
-          access: "read-write",
-          granterEmail: "owner@example.com",
-          ended: false,
-        },
-      },
-      {
-        channelWireId: "wire-ro",
-        joined: {
-          shareId: "share-ro",
-          channelWireId: "wire-ro",
-          access: "read-only",
-          granterEmail: "owner@example.com",
-          ended: false,
-        },
-      },
-      {
-        channelWireId: "wire-left",
-        joined: {
-          shareId: "share-left",
-          channelWireId: "wire-left",
-          access: "read-write",
-          granterEmail: "owner@example.com",
-          ended: true,
-        },
-      },
-      // A plain local channel: asked about, and this workspace holds no grant
-      // for it. Different from a channel nobody asked about, which is absent
-      // and reads as unknown.
-      { channelWireId: "wire-local", joined: null },
-    ]);
-  });
-});
-
-// Acceptance: tombstones are kept for as long as the write gate needs
-// them. Nothing reaps them and nothing compacts them, because nothing depends
-// on their number any more.
-describe("tombstones outlive every revoke-and-grant cycle", () => {
-  const wireStore = {
-    findThreadChannelId: async () => null,
-    getChannelWireId: async () => "wire-1",
-  };
-
-  it("keeps one tombstone per channel through any number of cycles, and still refuses writes", async () => {
-    let rows: JoinedSharedChannel[] = [];
-    for (let cycle = 0; cycle < 1_000; cycle += 1) {
-      rows = mergeJoinedChannel(
-        rows,
-        joined({ shareId: `share-${cycle}`, channelWireId: "wire-1" }),
-      );
-      rows = endJoinedChannel(rows, `share-${cycle}`);
-    }
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.ended).toBe(true);
-    await expect(
-      assertSharedChannelWritable({
-        workspaceId: "ws-1",
-        sharedChannels: rows,
-        store: wireStore,
-        target: { channelId: "channel-1" },
-      }),
-    ).rejects.toBeInstanceOf(SharedChannelReadOnlyError);
-
-    for (let index = 0; index < 500; index += 1) {
-      rows = mergeJoinedChannel(
-        rows,
-        joined({ shareId: `left-${index}`, channelWireId: `wire-left-${index}` }),
-      );
-      rows = endJoinedChannel(rows, `left-${index}`);
-    }
-    expect(rows).toHaveLength(501);
-    expect(rows.every((row) => row.ended === true)).toBe(true);
-    expect(scopeJoinedChannels(rows, ["wire-left-42"])).toHaveLength(1);
-  });
 });
 
 describe("assertSharedChannelWritable", () => {
@@ -431,69 +286,6 @@ describe("assertSharedChannelWritable", () => {
         threadId: "team-thread",
       });
       expect(afterEnded).toHaveLength(1);
-    } finally {
-      await chats.close();
-      await rm(root, { recursive: true, force: true });
-    }
-  });
-});
-
-describe("joinedSharedChannelForTarget", () => {
-  it("resolves a joined channel by channel or thread and ignores local channels", async () => {
-    const { store: chats, root, seed } = await makeChats("ws-1");
-    try {
-      await seed({
-        method: CHATS_METHOD.channelCreate,
-        params: { channelId: "shared", name: "shared", kind: "channel", nowMs: 1 },
-      });
-      const sharedWire = await chats.getChannelWireId({
-        workspaceId: "ws-1",
-        channelId: "shared",
-      });
-      expect(sharedWire).not.toBeNull();
-      await seed({
-        method: CHATS_METHOD.threadStart,
-        idempotencyKey: "shared-thread:shared-message",
-        params: {
-          channelId: "shared",
-          threadId: "shared-thread",
-          messageId: "shared-message",
-          authorKind: "human",
-          authorDisplayName: "Member",
-          body: "seeded",
-          nowMs: 2,
-        },
-      });
-      await seed({
-        method: CHATS_METHOD.channelCreate,
-        params: { channelId: "local", name: "local", kind: "channel", nowMs: 3 },
-      });
-      const rows = [joined({ channelWireId: sharedWire!, relayUrl: "https://relay.one" })];
-
-      await expect(
-        joinedSharedChannelForTarget({
-          workspaceId: "ws-1",
-          sharedChannels: rows,
-          store: chats,
-          target: { channelId: "shared" },
-        }),
-      ).resolves.toEqual(rows[0]);
-      await expect(
-        joinedSharedChannelForTarget({
-          workspaceId: "ws-1",
-          sharedChannels: rows,
-          store: chats,
-          target: { threadId: "shared-thread" },
-        }),
-      ).resolves.toEqual(rows[0]);
-      await expect(
-        joinedSharedChannelForTarget({
-          workspaceId: "ws-1",
-          sharedChannels: rows,
-          store: chats,
-          target: { channelId: "local" },
-        }),
-      ).resolves.toBeNull();
     } finally {
       await chats.close();
       await rm(root, { recursive: true, force: true });

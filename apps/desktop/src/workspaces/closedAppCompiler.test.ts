@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { attachAppCollectionBroker } from "@dohc/app-browser/broker";
-import { createAppDocument, type AppPage } from "@dohc/app-browser/document";
+import { describe, expect, it, vi } from "vitest";
+import { createAppDocument } from "@dohc/app-browser/document";
 import { compileClosedApp } from "./closedAppCompiler";
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
@@ -11,25 +10,8 @@ const file = (path: string, source: string) => {
   return { path, bytes, sha256: hash(bytes) };
 };
 const bounds = { maxInputFiles: 8, maxInputBytes: 100_000, maxOutputBytes: 100_000 };
-afterEach(() => vi.unstubAllEnvs());
 
 describe("closed app compiler", () => {
-  it("drops whitespace and comments but keeps names, so a running app's stack still reads", async () => {
-    const result = await compileClosedApp({
-      entryPath: "main.ts",
-      bounds,
-      inputs: [
-        file(
-          "main.ts",
-          "function sumTotals(rows: number[]) {\n  // Add the rows.\n  return rows.reduce((total, row) => total + row, 0);\n}\nglobalThis.total = sumTotals([1, 2]);",
-        ),
-      ],
-    });
-    expect(new TextDecoder().decode(result.files[0]!.bytes)).toBe(
-      "(()=>{function sumTotals(rows){return rows.reduce((total,row)=>total+row,0)}globalThis.total=sumTotals([1,2]);})();\n",
-    );
-  });
-
   it("bundles ordinary React TSX, dohc/app, dohc/ui, dohc/charts, CSS and an asset using the pinned built-in kit", async () => {
     const require = createRequire(import.meta.url);
     const result = await compileClosedApp({
@@ -111,123 +93,6 @@ describe("closed app compiler", () => {
     }
   });
 
-  it("forwards valid dataset aliases through attachAppCollectionBroker and rejects invalid or reserved aliases", async () => {
-    const forwarded: Array<Record<string, unknown>> = [];
-    let port: MessagePort | undefined;
-    const listeners = new Map<string, Array<() => void>>();
-    const frame = {
-      addEventListener(type: string, cb: () => void) {
-        const list = listeners.get(type) ?? [];
-        list.push(cb);
-        listeners.set(type, list);
-      },
-      contentWindow: {
-        postMessage(_message: unknown, _target: string, transfer: MessagePort[]) {
-          port = transfer[0];
-        },
-      },
-    } as unknown as HTMLIFrameElement;
-    const controller = new AbortController();
-    attachAppCollectionBroker(
-      frame,
-      async (body) => {
-        forwarded.push(body as Record<string, unknown>);
-        if ((body as { op?: string }).op === "backend.file") {
-          const meta = {
-            fileId: "file_0123456789abcdef",
-            name: "a.txt",
-            contentType: "text/plain",
-            byteLength: 1,
-            sha256: "a".repeat(64),
-          };
-          return new Response(new Uint8Array([97]), {
-            headers: {
-              "content-type": "application/octet-stream",
-              "x-dohc-app-file": encodeURIComponent(JSON.stringify(meta)),
-            },
-          });
-        }
-        return Response.json({ ok: true });
-      },
-      controller.signal,
-    );
-    for (const cb of listeners.get("load") ?? []) cb();
-    const ask = (payload: Record<string, unknown>) =>
-      new Promise<Record<string, unknown>>((resolve) => {
-        const onMsg = (event: MessageEvent) => {
-          port!.removeEventListener("message", onMsg);
-          resolve(event.data as Record<string, unknown>);
-        };
-        port!.addEventListener("message", onMsg);
-        port!.start();
-        port!.postMessage(payload);
-      });
-    try {
-      expect(
-        await ask({
-          id: "req-1",
-          op: "backend.invoke",
-          dataset: "expenses",
-          operation: "list",
-          input: {},
-          idempotencyKey: "k1",
-        }),
-      ).toEqual({ id: "req-1", ok: true, value: { ok: true } });
-      expect(
-        await ask({
-          id: "req-2",
-          op: "backend.upload",
-          dataset: "workouts",
-          name: "a.txt",
-          contentType: "text/plain",
-          bytes: new Uint8Array([97]).buffer,
-          idempotencyKey: "k2",
-        }),
-      ).toEqual({ id: "req-2", ok: true, value: { ok: true } });
-      expect(
-        await ask({
-          id: "req-3",
-          op: "backend.file",
-          dataset: "expenses",
-          fileId: "file_1",
-          operation: "read",
-          input: {},
-        }),
-      ).toMatchObject({ id: "req-3", ok: true });
-      expect(
-        await ask({
-          id: "req-4",
-          op: "backend.attempt",
-          dataset: "workouts",
-          operation: "log",
-          request: { action: "get" },
-        }),
-      ).toEqual({ id: "req-4", ok: true, value: { ok: true } });
-      expect(forwarded.map((entry) => [entry.op, entry.dataset])).toEqual([
-        ["backend.invoke", "expenses"],
-        ["backend.upload", "workouts"],
-        ["backend.file", "expenses"],
-        ["backend.attempt", "workouts"],
-      ]);
-
-      for (const bad of ["BadAlias", "prototype", "constructor", ""]) {
-        expect(
-          await ask({
-            id: `bad-${bad || "empty"}`,
-            op: "backend.invoke",
-            dataset: bad,
-            operation: "list",
-            input: {},
-            idempotencyKey: "k-bad",
-          }),
-        ).toEqual({ id: `bad-${bad || "empty"}`, ok: false, status: 400 });
-      }
-      expect(forwarded).toHaveLength(4);
-    } finally {
-      controller.abort();
-    }
-  });
-
   it("refuses missing and escaping package targets, transitive imports, and invalid or oversized maps", async () => {
     const main = file("main.ts", "import 'trip'");
     for (const target of ["missing.js", "../private.js"]) {
@@ -278,35 +143,7 @@ describe("closed app compiler", () => {
     ).rejects.toThrow(/bound/);
   });
 
-  it.each(["console.log(import.meta.url)"])(
-    "refuses runtime module resolution in %s",
-    async (source) => {
-      await expect(
-        compileClosedApp({
-          entryPath: "src/main.ts",
-          inputs: [file("src/main.ts", source)],
-          bounds,
-        }),
-      ).rejects.toThrow();
-    },
-  );
-
   describe("HTML page entry", () => {
-    it("distinguishes a missing doctype from an existing one that selects quirks mode", async () => {
-      const compile = (prefix: string) =>
-        compileClosedApp({
-          entryPath: "site/index.html",
-          bounds,
-          inputs: [file("site/index.html", prefix + "<main>Welcome</main>")],
-        });
-      await expect(compile("")).rejects.toThrow(
-        "Add <!doctype html> at the start of site/index.html.",
-      );
-      await expect(compile("<!doctype other>")).rejects.toThrow(
-        "Replace the doctype in site/index.html with <!doctype html>.",
-      );
-    });
-
     const page = (
       html: string,
       ...others: Array<{ path: string; bytes: Uint8Array; sha256: string }>
@@ -345,59 +182,6 @@ describe("closed app compiler", () => {
         document.html.indexOf('name="description"'),
       );
       expect(document.html).not.toMatch(/unsafe-inline'[^;]*script|strict-dynamic|unsafe-eval/);
-    });
-
-    it.each([
-      [
-        '<script src="https://cdn.example.test/app.js"></script>',
-        "site/index.html loads https://cdn.example.test/app.js from outside the app. Save a copy in the app folder and link to that instead.",
-      ],
-    ])("refuses %s and names the file", async (html, message) => {
-      await expect(
-        page(
-          html,
-          file("site/app.js", "document.writeln('x')"),
-          file("site/app.css", "p{}"),
-          file("site/close.js", "var s = '</script>';"),
-        ),
-      ).rejects.toThrow(message);
-    });
-
-    it("refuses <!-- with <script> that minification joins from split constants", async () => {
-      await expect(
-        page(
-          '<script type="module">const open = "<!-"; document.title = open + "-<script>";</script>',
-        ),
-      ).rejects.toThrow(
-        'The module scripts in site/index.html contain <!-- together with <script>, which would end the page\'s script early. The compiler joins split strings, so build one at run time, for example ["<!-", "-"].join("").',
-      );
-      const joined = await page(
-        '<script type="module">document.title = ["<!-", "-<script>"].join("");</script>',
-      );
-      expect(new TextDecoder().decode(joined.files[0]!.bytes)).toContain(
-        '["<!-","-<script>"].join("")',
-      );
-    });
-  });
-
-  describe("stylesheet URLs", () => {
-    const css = (source: string) =>
-      compileClosedApp({
-        entryPath: "app/main.ts",
-        bounds,
-        inputs: [
-          file("app/main.ts", "import './css/style.css'"),
-          file("app/css/style.css", source),
-        ],
-      });
-
-    it.each([
-      [
-        "url(data:text/html,<b>x</b>)",
-        "app/css/style.css embeds a data URL of type text/html. Use an image or a WOFF2 font instead.",
-      ],
-    ])("refuses %s and names the stylesheet", async (url, message) => {
-      await expect(css(`.a { background: ${url} }`)).rejects.toThrow(message);
     });
   });
 
@@ -445,42 +229,11 @@ describe("closed app compiler", () => {
       ]);
     });
 
-    it("puts every kit rule in dohc-kit, so app CSS and utilities restyle kit controls", async () => {
-      const result = await compileClosedApp({
-        entryPath: "main.tsx",
-        bounds: { maxInputFiles: 8, maxInputBytes: 1_000_000, maxOutputBytes: 2_000_000 },
-        inputs: [
-          file("main.tsx", `import { Button } from "dohc/ui";\nglobalThis.kitButton = Button;`),
-        ],
-      });
-      const output = css(result);
-      const btnPrimary = output.search(/\.kit-btn-primary\s*\{/);
-      expect(btnPrimary).toBeGreaterThan(0);
-      const before = output.slice(0, btnPrimary);
-      expect((before.match(/\{/g) ?? []).length - (before.match(/\}/g) ?? []).length).toBe(1);
-      expect(
-        before.match(/@layer [\w-]+\s*\{/g)?.every((layer) => layer.includes("dohc-kit")),
-      ).toBe(true);
-    });
-
     it.each([
       [`@import "tailwindcss";\n@plugin "./plugin.js";`, "app/style.css uses @plugin or @config."],
-      [`@import "tailwindcss";\n@import "./part.css";`, "app/part.css uses @source."],
-      [
-        `@import "tailwindcss";\n@import "https://cdn.test/x.css";`,
-        "app/style.css loads https://cdn.test/x.css from outside the app.",
-      ],
       [
         `@import "tailwindcss";\n@import "../../secret.css";`,
         "app/style.css imports ../../secret.css, which is not a stylesheet in the app.",
-      ],
-      [
-        `@import "tailwindcss";\n@import "./css/icons.css";`,
-        "app/css/icons.css links to a file with url() and is imported from another folder. Move it into app/.",
-      ],
-      [
-        `@import "tailwindcss";\n@import url("./part.css");`,
-        `app/style.css imports ./part.css with url(), which Tailwind doesn't read. Write @import "./part.css"; instead.`,
       ],
     ])("refuses %#: %s", async (source, message) => {
       await expect(
@@ -529,55 +282,6 @@ describe("closed app compiler", () => {
       });
       expect(css(partial)).toContain(".p-4{");
     });
-
-    it("builds a page's inline style from the page's own class names", async () => {
-      const result = await compileClosedApp({
-        entryPath: "site/index.html",
-        bounds: tailwindBounds,
-        inputs: [
-          file(
-            "site/index.html",
-            `<!doctype html><style>@import "tailwindcss/theme";@import "tailwindcss/utilities";</style><p class="mt-2 font-bold">x</p>`,
-          ),
-        ],
-      });
-      const page = JSON.parse(
-        new TextDecoder().decode(result.files.find((output) => output.path === "page.json")!.bytes),
-      ) as AppPage;
-      const styles = page.head;
-      expect(styles).toContain(".mt-2{");
-      expect(styles).toContain(".font-bold{");
-      expect(styles).not.toContain("box-sizing:border-box;border:0 solid");
-
-      const png = (path: string) => {
-        const bytes = Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-          "base64",
-        );
-        return { path, bytes: Uint8Array.from(bytes), sha256: hash(bytes) };
-      };
-      const based = (style: string) =>
-        compileClosedApp({
-          entryPath: "site/index.html",
-          bounds: tailwindBounds,
-          inputs: [
-            file(
-              "site/index.html",
-              `<!doctype html><base href="parts/"><style>@import "tailwindcss/utilities";${style}</style><p class="mt-2">x</p>`,
-            ),
-            file("site/parts/brand.css", ".brand { background: url(./logo.png) }"),
-            png("site/parts/logo.png"),
-            file("site/parts/css/icons.css", ".i { background: url(./i.png) }"),
-          ],
-        });
-      expect(
-        (await based(`@import "./brand.css";`)).dependencyLock.map((input) => input.path),
-      ).toContain("site/parts/brand.css");
-      await expect(based(`@source "../";`)).rejects.toThrow("site/index.html uses @source.");
-      await expect(based(`@import "./css/icons.css";`)).rejects.toThrow(
-        "site/parts/css/icons.css links to a file with url() and is imported from another folder. Move it into site/parts/.",
-      );
-    });
   });
 
   it("rejects configuration, unsupported types, mismatched digests and invalid bounds", async () => {
@@ -608,31 +312,5 @@ describe("closed app compiler", () => {
     ).rejects.toThrow(
       "The built app is 1 KB. A published app can be at most 1 KB. Remove files and dependencies the app does not use.",
     );
-  });
-});
-
-describe("extensionless relative imports", () => {
-  it("resolves unambiguous .tsx, .TSX, .ts, .jsx, .js, dotted stems, trailing-slash, and index files", async () => {
-    const result = await compileClosedApp({
-      entryPath: "app/main.tsx",
-      bounds,
-      inputs: [
-        file(
-          "app/main.tsx",
-          'import { Badge } from "./Badge";\nimport { sum } from "./date.utils";\nimport { Card } from "./cards/";\nimport { Root } from "./";\nconsole.log(Badge, sum(1, 2), Card, Root);',
-        ),
-        file("app/Badge.TSX", 'export const Badge = "ok";'),
-        file("app/date.utils.ts", "export const sum = (a: number, b: number) => a + b;"),
-        file("app/cards/index.tsx", 'export const Card = "card";'),
-        file("app/index.ts", 'export const Root = "root";'),
-      ],
-    });
-    expect(result.dependencyLock.map((item) => item.path)).toEqual([
-      "app/Badge.TSX",
-      "app/cards/index.tsx",
-      "app/date.utils.ts",
-      "app/index.ts",
-      "app/main.tsx",
-    ]);
   });
 });

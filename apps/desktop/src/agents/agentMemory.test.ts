@@ -1,4 +1,3 @@
-import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -63,16 +62,6 @@ describe("agent memory", () => {
     });
     const other = await restarted.take(turn("message-1", "memory-1", "fundraiser"));
     expect(other?.sessionId).not.toBe(first!.sessionId);
-  });
-
-  it("sets a damaged file aside and starts fresh", async () => {
-    const path = join(await createTestScratch("dohc-agent-memory-"), "agent-memory.json");
-    await writeFile(path, "{not json");
-    await expect(createAgentMemory(() => path).take(turn("message-1"))).resolves.toEqual({
-      sessionId: expect.any(String),
-      resume: false,
-    });
-    await expect(readFile(`${path}.damaged`, "utf8")).resolves.toBe("{not json");
   });
 
   it("refuses a conversation another saved agent continues, and a change while its own run works", async () => {

@@ -165,25 +165,6 @@ describe("workspaceInbox", () => {
     expect(second.path).not.toBe(added.path);
   });
 
-  it("leaves an Inbox folder from before the rename alone and adds to Incoming", async () => {
-    const { rootPath, operation, host } = await makeWorkspace();
-    const oldSchema = "version: 1\nname: Inbox\nfields:\n  Title:\n    type: text\n";
-    await mkdir(join(rootPath, "Inbox"), { recursive: true });
-    await writeFile(join(rootPath, "Inbox", "collection.yaml"), oldSchema);
-    await writeFile(join(rootPath, "Inbox", "old.md"), "---\nTitle: Old\nStatus: New\n---\n");
-
-    const added = await addInboxItem(operation, { title: "New note" }, personAuthor, "cli", host);
-
-    expect(added.path).toMatch(/^Incoming\/\d{4}-\d{2}-\d{2}-new-note\.md$/);
-    expect(await readFile(join(rootPath, "Incoming", "collection.yaml"), "utf8")).toContain(
-      "name: Incoming",
-    );
-    expect(await readFile(join(rootPath, "Inbox", "collection.yaml"), "utf8")).toBe(oldSchema);
-    expect(await readFile(join(rootPath, "Inbox", "old.md"), "utf8")).toContain("Title: Old");
-    const listed = await listInboxItems(operation.workspace, {}, host);
-    expect(listed.items.map((item) => item.path)).toEqual([added.path]);
-  });
-
   it("refuses to turn a person's own Incoming folder into a Collection", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     await mkdir(join(rootPath, "Incoming"), { recursive: true });

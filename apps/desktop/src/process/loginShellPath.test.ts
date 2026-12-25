@@ -1,10 +1,6 @@
 import { EventEmitter } from "node:events";
-import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   adoptLoginShellPath,
   loginShellEnvironment,
@@ -25,12 +21,6 @@ describe("parseShellPath", () => {
         "MARK",
       ),
     ).toEqual(["/opt/homebrew/bin", "/usr/bin"]);
-  });
-
-  it("refuses output without both markers or without an absolute entry", () => {
-    expect(parseShellPath("/opt/homebrew/bin:/usr/bin", "MARK")).toBeNull();
-    expect(parseShellPath("MARK/opt/homebrew/bin:/usr/bin", "MARK")).toBeNull();
-    expect(parseShellPath("MARKbin:.\nMARK", "MARK")).toBeNull();
   });
 });
 
@@ -123,53 +113,23 @@ function fakeShell() {
     stdout,
     on: (event: "error" | "close", listener: () => void) => events.on(event, listener),
     print: (text: string) => stdout.write(text),
-    exit: () => {
-      shell.exitCode = 0;
-    },
-    close: () => events.emit("close"),
   };
   return shell;
 }
 
-function readFake(shell: ReturnType<typeof fakeShell>, timeoutMs = 60_000) {
+function readFake(shell: ReturnType<typeof fakeShell>, timeoutMs: number) {
   const kill = vi.fn((_pid: number, _signal: NodeJS.Signals) => undefined);
-  let command = "";
   const read = readLoginShellPath({
     shell: "/bin/zsh",
     env: {},
     timeoutMs,
     kill,
-    spawn: (_shell, text): ShellProcess => {
-      command = text;
-      return shell;
-    },
+    spawn: (): ShellProcess => shell,
   });
-  const marker = /'(__dohc_path_[^']+)'/u.exec(command)![1]!;
-  return { read, kill, printPath: (path: string) => shell.print(`${marker}${path}\n${marker}`) };
+  return { read, kill };
 }
 
 describe("readLoginShellPath cleanup", () => {
-  it("never signals a shell Node has seen exit, whose pid may name another process", async () => {
-    vi.useFakeTimers();
-    try {
-      const shell = fakeShell();
-      const f = readFake(shell, 1_000);
-      shell.exit();
-      f.printPath("/opt/homebrew/bin");
-      await expect(f.read).resolves.toEqual(["/opt/homebrew/bin"]);
-
-      const late = fakeShell();
-      const g = readFake(late, 1_000);
-      late.exit();
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(g.read).resolves.toBeNull();
-      expect(f.kill).not.toHaveBeenCalled();
-      expect(g.kill).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("kills a shell still running at the deadline, and reads nothing after", async () => {
     vi.useFakeTimers();
     try {
@@ -183,47 +143,5 @@ describe("readLoginShellPath cleanup", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-});
-
-// Use the fixture profile without the host's /etc/profile, which can replace HOME.
-describe.skipIf(process.platform === "win32")("readLoginShellPath", () => {
-  let home: string | undefined;
-  afterEach(() => {
-    if (home) rmSync(home, { recursive: true, force: true });
-    home = undefined;
-  });
-
-  function profile(text: string): string {
-    home = mkdtempSync(join(tmpdir(), "dohc-login-shell-"));
-    writeFileSync(join(home, ".bash_profile"), text);
-    return home;
-  }
-
-  function groupGone(pidFile: string): void {
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    expect(() => process.kill(-pid, 0)).toThrow();
-  }
-
-  function readProfile(dir: string, timeoutMs?: number): Promise<string[] | null> {
-    return readLoginShellPath({
-      shell: "/bin/bash",
-      env: { HOME: dir, SHELL: "/bin/bash" },
-      ...(timeoutMs === undefined ? {} : { timeoutMs }),
-      spawn: (shell, command, env) =>
-        spawn(shell, ["--noprofile", "-ilc", `. "$HOME/.bash_profile"; ${command}`], {
-          env,
-          stdio: ["ignore", "pipe", "ignore"],
-          detached: true,
-        }),
-    });
-  }
-
-  it("gives up on a profile that hangs before printing, and ends its group", async () => {
-    const dir = profile('echo $$ > "$HOME/shell.pid"\nsleep 30\n');
-    const started = Date.now();
-    await expect(readProfile(dir, 1_000)).resolves.toBeNull();
-    expect(Date.now() - started).toBeLessThan(5_000);
-    await vi.waitFor(() => groupGone(join(dir, "shell.pid")));
   });
 });

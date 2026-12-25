@@ -1,15 +1,30 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { chmod, link, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  link,
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { DatabaseSync } from "node:sqlite";
+import { afterEach, expect, it } from "vitest";
 import {
   acquireSupervisorOwnership,
   acquireWorkerLease,
   type SupervisorOwnership,
 } from "./worker-ownership.ts";
 
+const LOCK = ".dohc-worker-lock.sqlite",
+  RECORD = ".dohc-worker.json";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -77,6 +92,9 @@ it("refuses startup while an orphan worker still owns its local lock", async () 
   const run = await child(
     `import {acquireWorkerLease} from ${JSON.stringify(moduleUrl)};const lease=acquireWorkerLease(${JSON.stringify(path)},${JSON.stringify({ root: owner.root, session: owner.session })});process.send('locked');process.on('message',()=>lease.close());`,
   );
+  // Holding the lock writes nothing, so it works on a full disk.
+  expect((await readdir(path)).sort()).toEqual([LOCK, RECORD, "app.sqlite"]);
+  expect((await stat(join(path, LOCK))).size).toBe(0);
   owner.close();
   await expect(acquireSupervisorOwnership(root).then(owned)).rejects.toThrow(
     "Another copy of dohc is using this Collection folder",
@@ -114,21 +132,6 @@ it("never deletes a directory whose ownership manifest is unknown", async () => 
   );
   expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
 });
-it("removes a worker folder whose creation stopped before its lock, and only that", async () => {
-  const root = await fixture(),
-    owner = owned(await acquireSupervisorOwnership(root)),
-    stopped = await owner.createDirectory(),
-    used = await owner.createDirectory();
-  owner.close();
-  // What a Windows folder too deep for the lock left: the manifest alone.
-  for (const path of [stopped, used]) await rm(join(path, ".dohc-worker-lock.sqlite"));
-  await writeFile(join(used, "app.sqlite"), "keep");
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("ENOENT");
-  expect(await readFile(join(used, "app.sqlite"), "utf8")).toBe("keep");
-  await rm(used, { recursive: true });
-  owned(await acquireSupervisorOwnership(root));
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-});
 it("starts after a full disk left owner files with nothing in them, and removes only those", async () => {
   const root = await fixture(),
     id = "4e6ff8bb-8410-46d8-84f1-fc1736bccd4b",
@@ -142,6 +145,7 @@ it("starts after a full disk left owner files with nothing in them, and removes 
   await expect(acquireSupervisorOwnership(root)).rejects.toThrow("missing or damaged");
   expect(await readFile(join(worker, "app.sqlite"), "utf8")).toBe("keep");
   await rm(join(worker, "app.sqlite"));
+  await writeFile(join(worker, `${RECORD}.backup.tmp`), "", { mode: 0o600 });
   await writeFile(session, "", { mode: 0o600 });
   owned(await acquireSupervisorOwnership(root));
   expect((await readdir(root)).sort()).toEqual([
@@ -149,94 +153,173 @@ it("starts after a full disk left owner files with nothing in them, and removes 
     ".dohc-worker-session.json",
   ]);
 });
-it.skipIf(process.platform === "win32").each(["session record", "lock", "worker's owner record"])(
-  "refuses a %s another user could change, and removes nothing",
-  async (kind) => {
+it.skipIf(process.platform === "win32")(
+  "refuses a session record another user could change, and removes nothing",
+  async () => {
     const root = await fixture(),
       owner = owned(await acquireSupervisorOwnership(root)),
       path = await owner.createDirectory();
     await writeFile(join(path, "app.sqlite"), "keep");
     owner.close();
-    const file =
-      kind === "session record"
-        ? join(root, ".dohc-worker-session.json")
-        : kind === "lock"
-          ? join(root, ".dohc-worker-lock.sqlite")
-          : join(path, ".dohc-worker.json");
-    await chmod(file, 0o666);
+    await chmod(join(root, ".dohc-worker-session.json"), 0o666);
     await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
     expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
   },
 );
-it("refuses a worker's owner record with a second name, and removes nothing", async () => {
+it.each([RECORD, LOCK])(
+  "refuses a worker's %s with a second name, and removes nothing",
+  async (name) => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory();
+    await writeFile(join(path, "app.sqlite"), "keep");
+    owner.close();
+    await link(join(path, name), join(root, "second-name"));
+    await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
+    expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  },
+);
+it.skipIf(process.platform === "win32")(
+  "makes a worker's lock and record files only this user can open",
+  async () => {
+    const owner = owned(await acquireSupervisorOwnership(await fixture())),
+      path = await owner.createDirectory();
+    for (const name of [LOCK, RECORD])
+      expect((await stat(join(path, name))).mode & 0o777).toBe(0o600);
+  },
+);
+// dohc removes a leftover folder only when its record and lock show nobody uses it, or when it never
+// got a record or any data. It refuses the rest, whether or not a stopped process can leave them.
+it.each([
+  { record: true, lock: "empty", data: true, refused: "" },
+  { record: true, lock: "empty", data: false, refused: "" },
+  { record: true, lock: "journal", data: true, refused: "" },
+  { record: true, lock: "journal", data: false, refused: "" },
+  { record: true, lock: "none", data: true, refused: "ENOENT" },
+  { record: true, lock: "none", data: false, refused: "" },
+  { record: false, lock: "empty", data: true, refused: "missing or damaged" },
+  { record: false, lock: "empty", data: false, refused: "" },
+  { record: false, lock: "journal", data: true, refused: "missing or damaged" },
+  { record: false, lock: "journal", data: false, refused: "missing or damaged" },
+  { record: false, lock: "none", data: true, refused: "missing or damaged" },
+  { record: false, lock: "none", data: false, refused: "" },
+])(
+  "starts over a leftover folder with record $record, lock $lock and data $data, or refuses: $refused",
+  async ({ record, lock, data, refused }) => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory();
+    owner.close();
+    if (!record) await rm(join(path, RECORD));
+    if (lock === "none") await rm(join(path, LOCK));
+    if (lock === "journal")
+      await writeFile(join(path, `${LOCK}-journal`), Buffer.alloc(512), { mode: 0o600 });
+    if (data) await writeFile(join(path, "app.sqlite"), "keep");
+    const next = acquireSupervisorOwnership(root).then(owned);
+    if (refused) await expect(next).rejects.toThrow(refused);
+    else await next;
+    const left = (await readdir(root)).filter((name) => name.startsWith("worker-"));
+    expect(left).toHaveLength(refused ? 1 : 0);
+    if (data && refused) expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  },
+);
+// SQLite writes one byte to an empty file on a Mac's FAT disk. Its Windows code never does.
+it.skipIf(process.platform === "win32").each([true, false])(
+  "starts over a leftover lock with one byte in it, with record %s",
+  async (record) => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory();
+    owner.close();
+    if (!record) await rm(join(path, RECORD));
+    await writeFile(join(path, LOCK), "S");
+    owned(await acquireSupervisorOwnership(root));
+    expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+  },
+);
+it("starts after a creation stopped before its record was named", async () => {
+  const root = await fixture(),
+    owner = owned(await acquireSupervisorOwnership(root)),
+    path = await owner.createDirectory();
+  owner.close();
+  await rename(
+    join(path, RECORD),
+    join(path, `${RECORD}.4e6ff8bb-8410-46d8-84f1-fc1736bccd4b.tmp`),
+  );
+  owned(await acquireSupervisorOwnership(root));
+  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+});
+it.each([
+  { name: `${RECORD}.backup.tmp`, size: 4 },
+  { name: `${RECORD}.${"a".repeat(36)}.tmp`, size: 4 },
+  { name: `${RECORD}.4e6ff8bb-8410-46d8-84f1-fc1736bccd4b.tmp`, size: 4097 },
+])("keeps a file dohc did not make: $name with $size bytes", async ({ name, size }) => {
+  const root = await fixture(),
+    worker = join(root, "worker-4e6ff8bb-8410-46d8-84f1-fc1736bccd4b");
+  await mkdir(worker);
+  await writeFile(join(worker, name), Buffer.alloc(size), { mode: 0o600 });
+  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("missing or damaged");
+  expect((await stat(join(worker, name))).size).toBe(size);
+});
+it.each([0, 1])(
+  "opens the longest path SQLite can, and leaves nothing behind past it: %i over",
+  async (over) => {
+    // SQLite's longest path, less its "-journal" and, on Windows, the "\\\\?\\" dohc adds.
+    const longest = process.platform === "win32" ? 1040 - 8 - 4 : 512 - 8,
+      worker = `/worker-4e6ff8bb-8410-46d8-84f1-fc1736bccd4b/${LOCK}`;
+    let root = await realpath(await fixture());
+    for (let left; (left = longest + over - worker.length - Buffer.byteLength(root)) > 0;)
+      root = join(root, "d".repeat(left > 200 ? 198 : left - 1));
+    await mkdir(root, { recursive: true });
+    const owner = owned(await acquireSupervisorOwnership(root));
+    if (over) await expect(owner.createDirectory()).rejects.toThrow("too long");
+    else acquireWorkerLease(await owner.createDirectory(), owner).close();
+    owner.close();
+    owned(await acquireSupervisorOwnership(root));
+    expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+  },
+);
+it("honors a lock an older dohc made, and removes the folder once it is free", async () => {
   const root = await fixture(),
     owner = owned(await acquireSupervisorOwnership(root)),
     path = await owner.createDirectory();
   await writeFile(join(path, "app.sqlite"), "keep");
   owner.close();
-  await link(join(path, ".dohc-worker.json"), join(root, "second-name.json"));
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("not one only you can change");
-  expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
-});
-it("refuses unexpected worker folders and preserves unrelated host files", async () => {
-  const root = await fixture();
-  await writeFile(join(root, "owner-notes.txt"), "keep");
-  await mkdir(join(root, "worker-unknown"));
-  await expect(acquireSupervisorOwnership(root)).rejects.toThrow(
-    "outside the folder dohc keeps Collections in",
-  );
-  expect(await readFile(join(root, "owner-notes.txt"), "utf8")).toBe("keep");
-});
-it("holds child ownership until explicit close and supports Windows cleanup afterward", async () => {
-  const root = await fixture(),
-    owner = owned(await acquireSupervisorOwnership(root)),
-    path = await owner.createDirectory(),
-    lease = acquireWorkerLease(path, owner);
-  await expect(owner.removeDirectory(path)).rejects.toThrow(
-    "Another copy of dohc is using this Collection folder",
-  );
-  lease.close();
-  await owner.removeDirectory(path);
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-});
-it("reclaims actual supervisor materialization after host death and IPC worker exit", async () => {
-  const directory = await fixture(),
-    root = join(directory, "workers");
-  const supervisorUrl = new URL("../dist/supervisor.mjs", import.meta.url).href,
-    journalUrl = new URL("../dist/journal.mjs", import.meta.url).href;
-  const childSource = JSON.stringify("globalThis.operations={run(){return 'saved';}};");
-  const run =
-    await child(`import {createDatasetSupervisor} from ${JSON.stringify(supervisorUrl)};import {createDatasetJournal} from ${JSON.stringify(journalUrl)};
-    import {DatabaseSync} from 'node:sqlite';import {mkdir,readFile} from 'node:fs/promises';import {join} from 'node:path';import {spawn} from 'node:child_process';
-    const directory=${JSON.stringify(directory)},root=${JSON.stringify(root)};const schemaSql='CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL);';
-    const seed=new DatabaseSync(join(directory,'seed.sqlite'));seed.exec(schemaSql);seed.close();const db=new DatabaseSync(join(directory,'authority.sqlite'));
-    function transaction(work){db.exec('BEGIN IMMEDIATE');try{const result=work();db.exec('COMMIT');return result;}catch(error){db.exec('ROLLBACK');throw error;}}
-    const journal=createDatasetJournal({db,transaction}),scope={workspaceId:'workspace',datasetId:'data'};
-    journal.initialize({scope,hostEpoch:'host',approvedRevisionHash:'a'.repeat(64),source:${childSource},schemaSql,definitionJson:'{}',checkpoint:await readFile(join(directory,'seed.sqlite')),authorize(){}});
-    let workerPid;
-    const supervisor=await createDatasetSupervisor({journal,directory:async()=>{await mkdir(root,{recursive:true});return root;},runtime:{launch(options){
-      const child=spawn(process.execPath,[options.entryPath],{cwd:options.cwd,env:options.env,stdio:['ignore','ignore','ignore','ipc'],serialization:'advanced',windowsHide:true});workerPid=child.pid;
-      child.on('message',options.onMessage);child.on('error',options.onError);child.on('close',options.onExit);return{postMessage(message){child.send(message);},kill(){child.kill('SIGKILL');}};
-    }}});
-    await supervisor.invoke({scope,tables:['items'],operation:'run',caller:{kind:'owner'},callerKey:'owner',input:null,idempotencyKey:'retry',payloadSha256:'b'.repeat(64),readOnly:false,authorize(){}});
-    process.send({workerPid});process.on('message',()=>{});`);
-  expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toHaveLength(1);
-  const exit = once(run.child, "exit");
-  run.child.kill("SIGKILL");
-  await exit;
-  await vi.waitFor(
-    () => {
-      try {
-        process.kill(run.message.workerPid, 0);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
-        throw error;
-      }
-      throw Error("Worker still exiting after IPC disconnect.");
-    },
-    { timeout: 10000 },
-  );
+  await rm(join(path, LOCK));
+  const worker = new DatabaseSync(join(path, LOCK));
+  try {
+    worker.exec("CREATE TABLE ownership(singleton INTEGER PRIMARY KEY); BEGIN EXCLUSIVE");
+    await expect(acquireSupervisorOwnership(root)).rejects.toThrow("Another copy of dohc");
+    expect(await readFile(join(path, "app.sqlite"), "utf8")).toBe("keep");
+  } finally {
+    worker.close();
+  }
   owned(await acquireSupervisorOwnership(root));
   expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
-  expect((await readFile(join(directory, "authority.sqlite"))).length).toBeGreaterThan(0);
 });
+// Root can delete from a read-only folder, so nothing would stop the removal.
+it.skipIf(process.getuid?.() === 0)(
+  "starts after a removal that could not delete the data",
+  async () => {
+    const root = await fixture(),
+      owner = owned(await acquireSupervisorOwnership(root)),
+      path = await owner.createDirectory(),
+      // Windows can't delete an open database. Elsewhere, a read-only folder keeps what is in it.
+      windows = process.platform === "win32",
+      data = windows ? path : join(path, "data");
+    if (!windows) await mkdir(data);
+    const open = new DatabaseSync(join(data, "app.sqlite"));
+    try {
+      open.exec("CREATE TABLE kept(value)");
+      if (!windows) await chmod(data, 0o500);
+      await expect(owner.removeDirectory(path)).rejects.toThrow();
+      expect((await readdir(path)).sort()).toEqual([LOCK, RECORD, windows ? "app.sqlite" : "data"]);
+    } finally {
+      open.close();
+      if (!windows) await chmod(data, 0o700);
+      owner.close();
+    }
+    owned(await acquireSupervisorOwnership(root));
+    expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
+  },
+);

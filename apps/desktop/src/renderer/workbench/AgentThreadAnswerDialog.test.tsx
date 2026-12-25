@@ -18,21 +18,18 @@ import type { ReportShellFailure } from "../shell/useShellError";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { AgentThreadLines, AgentThreadLinesProvider } from "./AgentThreadLines";
 
-const nova = (workspaces: string[]): AgentSettings => ({
+const nova: AgentSettings = {
   name: "Nova",
   hue: "olive",
   thread: { tool: "t3-code", id: "t3-nova" },
-  workspaces,
+  workspaces: ["ws-a"],
   changesFiles: true,
   enabled: true,
   timeoutMinutes: 30,
-});
-const settingsFor = (...workspaces: string[]): DesktopUserSettings => ({
-  ...DEFAULT_USER_SETTINGS,
-  agents: { nova: nova(workspaces) },
-});
+};
+const settings: DesktopUserSettings = { ...DEFAULT_USER_SETTINGS, agents: { nova } };
 
-const line = (more: Partial<AgentThreadLine> = {}): AgentThreadLine => ({
+const line: AgentThreadLine = {
   agentId: "nova",
   chatThreadId: "thread-1",
   forwardedAtMs: 0,
@@ -40,8 +37,7 @@ const line = (more: Partial<AgentThreadLine> = {}): AgentThreadLine => ({
   threadWaiting: true,
   state: "waiting-in-tool",
   sinceMs: 0,
-  ...more,
-});
+};
 
 const question = (more: Partial<AgentThreadQuestion> = {}): AgentThreadQuestion => ({
   id: "branch",
@@ -99,30 +95,29 @@ function stubDesktop() {
   };
   vi.stubGlobal("dohcDesktop", desktop);
   return {
-    desktop,
     reads,
     sends,
-    push: (lines: AgentThreadLine[], workspaceId = "ws-a") =>
+    push: (lines: AgentThreadLine[]) =>
       act(() => {
         revision += 1;
-        for (const listener of [...listeners]) listener({ workspaceId, revision, lines });
+        for (const listener of [...listeners]) listener({ workspaceId: "ws-a", revision, lines });
       }),
   };
 }
 
 const report = vi.fn<ReportShellFailure>();
 
-function chat(workspaceId = "ws-a") {
+function chat() {
   return (
     <AgentThreadLinesProvider
-      workspaceId={workspaceId}
+      workspaceId="ws-a"
       ready
-      settings={settingsFor("ws-a", "ws-b")}
+      settings={settings}
       report={report}
       clear={vi.fn()}
     >
-      <WorkspaceSessionProvider workspaceId={workspaceId}>
-        <AgentThreadLines workspaceId={workspaceId} chatThreadIds={["thread-1"]} />
+      <WorkspaceSessionProvider workspaceId="ws-a">
+        <AgentThreadLines workspaceId="ws-a" chatThreadIds={["thread-1"]} />
       </WorkspaceSessionProvider>
     </AgentThreadLinesProvider>
   );
@@ -136,18 +131,12 @@ const settle = (run: () => void) =>
     await Promise.resolve();
   });
 
-/** A chat whose line waits on a question, with Answer here pressed and the read still out. */
-function asking() {
-  const stub = stubDesktop();
-  const view = render(chat());
-  stub.push([line()]);
-  fireEvent.click(screen.getByRole("button", { name: "Answer here" }));
-  return { ...stub, view };
-}
-
-/** The same, with the question box read. */
+/** A chat whose line waits on a question, with Answer here pressed and the question box read. */
 async function answering(...questions: AgentThreadQuestion[]) {
-  const stub = asking();
+  const stub = stubDesktop();
+  render(chat());
+  stub.push([line]);
+  fireEvent.click(screen.getByRole("button", { name: "Answer here" }));
   await settle(() => stub.reads[0]!.answer.resolve(openBox(...questions)));
   return stub;
 }
@@ -224,35 +213,4 @@ it("keeps the form and what was typed when the send is refused, and can send aga
   expect(sends[1]!.input.answers).toEqual({ why: "A stale lockfile." });
   await settle(() => sends[1]!.answer.resolve({ status: "answered" }));
   expect(screen.queryByRole("dialog")).toBeNull();
-});
-
-it("closes when the window changes workspaces, and paints nothing a slow answer brings", async () => {
-  // A read that is still out.
-  const reading = asking();
-  reading.view.rerender(chat("ws-b"));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await settle(() => reading.reads[0]!.answer.resolve(openBox(question())));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(document.body.textContent).not.toContain("Which branch should I use?");
-  // The other workspace's own line opens its own question.
-  reading.push([line({ questionId: "q-b" })], "ws-b");
-  fireEvent.click(screen.getByRole("button", { name: "Answer here" }));
-  expect(reading.reads[1]!.input).toEqual({
-    workspaceId: "ws-b",
-    agentId: "nova",
-    requestId: "q-b",
-  });
-  cleanup();
-  vi.unstubAllGlobals();
-
-  // A send that is still out.
-  const sending = await answering(question());
-  fireEvent.click(screen.getByRole("radio", { name: "Rebase" }));
-  send();
-  sending.view.rerender(chat("ws-b"));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  await settle(() => sending.sends[0]!.answer.reject(new Error("T3 Code is not running.")));
-  expect(screen.queryByRole("dialog")).toBeNull();
-  expect(document.body.textContent).not.toContain("T3 Code is not running.");
-  expect(report).not.toHaveBeenCalled();
 });

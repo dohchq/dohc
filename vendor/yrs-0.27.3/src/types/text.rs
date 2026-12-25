@@ -967,13 +967,26 @@ fn remove(txn: &mut TransactionMut, pos: &mut ItemPosition, len: u32) {
     if let (Some(start), Some(start_attrs), Some(end_attrs)) =
         (start, start_attrs, pos.current_attrs.as_mut())
     {
+        // The cleanup reads the formatting items after `pos`, and can delete
+        // some before it. What is written at `pos` next stands after those
+        // left before it, and before the others.
+        let mut read_ahead = end_attrs.clone();
         clean_format_gap(
             txn,
             Some(start),
             pos.right,
             start_attrs.as_ref(),
-            end_attrs.as_mut(),
+            read_ahead.as_mut(),
         );
+        *end_attrs = start_attrs;
+        let mut passed = Some(start);
+        while passed != pos.right {
+            let Some(item) = passed.as_deref() else { break };
+            if let (ItemContent::Format(key, value), false) = (&item.content, item.is_deleted()) {
+                update_current_attributes(end_attrs, key, value);
+            }
+            passed = item.right;
+        }
     }
 }
 

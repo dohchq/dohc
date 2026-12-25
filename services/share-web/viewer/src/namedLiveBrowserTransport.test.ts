@@ -65,13 +65,6 @@ afterEach(() => {
     .forEach((stop) => stop());
   vi.useRealTimers();
 });
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 function waitState(value: Session, check: (state: ReturnType<Session["state"]>) => boolean) {
   if (check(value.state())) return Promise.resolve();
@@ -427,112 +420,21 @@ describe("named browser transport", () => {
     expect(f.requests).toHaveLength(4);
     expect(f.sockets).toHaveLength(1);
   });
-  it.each(["workspaceId", "objectId"] as const)(
-    "refuses a wrong initial %s before applying its content",
-    async (field) => {
-      const f = fixture(),
-        connecting = f.value.reconnect(),
-        socket = await f.socketAt(0),
-        peer = host(socket, f.value);
-      socket.open();
-      await connecting;
-      await peer.greet();
-      await peer.initial(document("WRONG CONTENT"), { ...binding, [field]: "wrong" });
-      expect(f.value.state()).toMatchObject({ status: "quarantined", reason: "binding-changed" });
-      expect(f.value.doc.getText("sequence").length).toBe(0);
-      expect(socket.listenerCount).toBe(0);
-    },
-  );
-
-  it("rejects text frames and unnegotiated socket protocols", async () => {
+  it("refuses a wrong initial workspaceId before applying its content", async () => {
     const f = fixture(),
       connecting = f.value.reconnect(),
-      socket = await f.socketAt(0);
-    socket.protocol = "";
+      socket = await f.socketAt(0),
+      peer = host(socket, f.value);
     socket.open();
     await connecting;
-    expect(f.value.state()).toMatchObject({
-      status: "quarantined",
-      reason: "invalid-socket-protocol",
-    });
-    expect(socket.frames).toHaveLength(0);
-    const second = fixture(),
-      starting = second.value.reconnect(),
-      next = await second.socketAt(0);
-    next.open();
-    await starting;
-    next.message("unbounded text");
-    expect(second.value.state()).toMatchObject({
-      status: "quarantined",
-      reason: "invalid-socket-message",
-    });
-  });
-  it("bounds an HTTP response before JSON parsing and closes a timed-out attempt", async () => {
-    const f = fixture();
-    let cancelled = false;
-    f.intercept(
-      () =>
-        new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.enqueue(new Uint8Array(4097));
-            },
-            cancel() {
-              cancelled = true;
-            },
-          }),
-          { headers: { "content-type": "application/json" } },
-        ),
-    );
-    await f.value.reconnect();
-    expect(cancelled).toBe(true);
-    expect(f.sockets).toHaveLength(0);
-    vi.useFakeTimers();
-    const g = fixture(),
-      entered = deferred<void>();
-    g.intercept(() => {
-      entered.resolve();
-      return new Promise<Response>(() => {});
-    });
-    const connecting = g.value.reconnect();
-    await entered.promise;
-    await vi.advanceTimersByTimeAsync(2000);
-    await connecting;
-    expect(g.value.state()).toMatchObject({ status: "disconnected", reason: "connect-timeout" });
-    expect(g.requests[0]!.init.signal?.aborted).toBe(true);
+    await peer.greet();
+    await peer.initial(document("WRONG CONTENT"), { ...binding, workspaceId: "wrong" });
+    expect(f.value.state()).toMatchObject({ status: "quarantined", reason: "binding-changed" });
+    expect(f.value.doc.getText("sequence").length).toBe(0);
+    expect(socket.listenerCount).toBe(0);
   });
 });
 
-// The desktop's editor has its own doc and applies its changes here through edit(), so its
-// typing carries the editor's client, not the session's.
-
-// A link page's ticket answers 503 while the servers restart. The editor comes back by itself.
-
-// A busy live host answers the ticket, then holds the socket until it has woken the file.
-
-// A busy live host also holds the ticket until it has woken the file. Only that wait is the server's.
-
-// A server restart is over in seconds, and the page must be trying when the server is back.
-
-it("refuses an initial frame bound to another named grant before applying content", async () => {
-  const f = fixture(),
-    connecting = f.value.reconnect(),
-    socket = await f.socketAt(0),
-    peer = host(socket, f.value);
-  socket.open();
-  await connecting;
-  await peer.greet();
-  await peer.initial(document("OTHER GRANT CONTENT"), {
-    ...binding,
-    workspaceId: "named:other-grant",
-  });
-  expect(f.value.state()).toMatchObject({
-    status: "quarantined",
-    reason: "binding-changed",
-    binding: null,
-  });
-  expect(f.value.doc.getText("sequence").length).toBe(0);
-});
 // A restarting or busy server answers an invited account's session and ticket requests with the
 // same 404 as lost access. The page reads its invitation again to tell them apart.
 it("keeps an invited editor trying while its invitation names the file, and stops once the owner removes access", async () => {

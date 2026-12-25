@@ -15,7 +15,8 @@ export function syncFailureWords(failure: Pick<CloudSyncFailure, "cause" | "deta
   code: CloudSyncFailure["cause"] | "conflict-wait-limit";
   message: string;
 } {
-  if (failure.cause === "claim-refused") return { code: failure.cause, message: failure.detail };
+  if (failure.cause === "claim-refused" || failure.cause === "files-blocked")
+    return { code: failure.cause, message: failure.detail };
   if (failure.detail.startsWith(CONFLICT_WAIT_LIMIT)) {
     const sentences = failure.detail.slice(CONFLICT_WAIT_LIMIT.length);
     const end = sentences.indexOf(CONFLICT_WAIT_LIMIT_END);

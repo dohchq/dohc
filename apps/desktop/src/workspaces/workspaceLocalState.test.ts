@@ -11,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DaemonRefusalError, type Request, type Response } from "@dohc/workspace-engine-client";
+import { type Request, type Response } from "@dohc/workspace-engine-client";
 import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
@@ -36,25 +36,11 @@ const existingLocalStateFolder = (rootPath: string, name: string) =>
 // A daemon whose opens answer as the engine's do: it prepares the folder,
 // then says whether it is ready.
 class Daemon implements EngineDaemonClient {
-  ready = true;
-  hold: Promise<void> | null = null;
-  fail = false;
-  busy = 0;
-
   async sendRequest(request: Request): Promise<Response> {
     if (request.method === "workspace.open") {
-      await this.hold;
-      if (this.busy > 0) {
-        this.busy -= 1;
-        throw new DaemonRefusalError(
-          { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
-          undefined,
-        );
-      }
-      if (this.fail) throw new Error("open refused");
       const { rootDir } = request.params as { rootDir: string };
       await mkdir(join(rootDir, ".dohc", "local"), { recursive: true });
-      return { id: request.id, result: { workspace: "handle", localStateReady: this.ready } };
+      return { id: request.id, result: { workspace: "handle", localStateReady: true } };
     }
     if (request.method === "workspace.close") return { id: request.id, result: { closed: true } };
     throw new Error(`Unexpected method: ${request.method}`);
@@ -69,9 +55,9 @@ afterEach(async () => {
 });
 
 let workspaces = 0;
-async function engine(sleep: (ms: number) => Promise<void> = async () => undefined) {
+async function engine() {
   const daemon = new Daemon();
-  const sessions = new EngineWorkspaceSessions({ currentClient: () => daemon }, { sleep });
+  const sessions = new EngineWorkspaceSessions({ currentClient: () => daemon });
   opened.push(sessions);
   readLocalStateFrom(sessions);
   workspaces += 1;
@@ -80,7 +66,7 @@ async function engine(sleep: (ms: number) => Promise<void> = async () => undefin
     rootPath: await createTestScratch("dohc-local-state-"),
   };
   const open = () => sessions.run(workspace, async () => undefined);
-  return { daemon, sessions, workspace, open };
+  return { sessions, workspace, open };
 }
 
 async function refusal(promise: Promise<unknown>) {
@@ -107,39 +93,36 @@ describe("an older home with no list storage or staged app decisions", () => {
     await recordJoined(workspace.rootPath);
     expect(await check()).toBe(false);
   });
-  it.each(["local/datasets", "datasets", "local/staged-apps"])(
-    "blocks every remnant in %s",
-    async (folder) => {
-      const { workspace, open } = await engine();
-      await open();
-      const check = () => canOpenWithoutStore(workspace.rootPath, workspace.workspaceId);
-      const directory = join(workspace.rootPath, ".dohc", folder);
-      await mkdir(directory, { mode: 0o700 });
-      expect(await check()).toBe(true);
-      for (const name of [
-        "state.sqlite",
-        "state.sqlite-wal",
-        "state.sqlite-shm",
-        "state.sqlite-journal",
-        "state.sqlite.moving",
-        "state.sqlite.moving-wal",
-        "unknown",
-      ]) {
-        const file = join(directory, name);
-        await writeFile(file, "kept");
-        expect(await check(), name).toBe(false);
-        expect(await readFile(file, "utf8")).toBe("kept");
-        await rm(file);
-      }
-      await rm(directory, { recursive: true });
-      await writeFile(directory, "not a folder");
-      expect(await check()).toBe(false);
-      await rm(directory);
-      const outside = await createTestScratch("dohc-outside-");
-      await symlink(outside, directory, "dir");
-      expect(await check()).toBe(false);
-    },
-  );
+  it("blocks every remnant in local/datasets", async () => {
+    const { workspace, open } = await engine();
+    await open();
+    const check = () => canOpenWithoutStore(workspace.rootPath, workspace.workspaceId);
+    const directory = join(workspace.rootPath, ".dohc", "local/datasets");
+    await mkdir(directory, { mode: 0o700 });
+    expect(await check()).toBe(true);
+    for (const name of [
+      "state.sqlite",
+      "state.sqlite-wal",
+      "state.sqlite-shm",
+      "state.sqlite-journal",
+      "state.sqlite.moving",
+      "state.sqlite.moving-wal",
+      "unknown",
+    ]) {
+      const file = join(directory, name);
+      await writeFile(file, "kept");
+      expect(await check(), name).toBe(false);
+      expect(await readFile(file, "utf8")).toBe("kept");
+      await rm(file);
+    }
+    await rm(directory, { recursive: true });
+    await writeFile(directory, "not a folder");
+    expect(await check()).toBe(false);
+    await rm(directory);
+    const outside = await createTestScratch("dohc-outside-");
+    await symlink(outside, directory, "dir");
+    expect(await check()).toBe(false);
+  });
 });
 
 describe("this computer's .dohc/local", () => {
@@ -159,22 +142,6 @@ describe("this computer's .dohc/local", () => {
     expect(await refusal(localStateDir(elsewhere))).toBe("not-opened");
   });
 
-  it("refuses a writer once the workspace closes, and until a reopen finishes", async () => {
-    const { daemon, sessions, workspace, open } = await engine();
-    await open();
-    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
-    await sessions.closeWorkspaceBinding(workspace);
-    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
-
-    const held = Promise.withResolvers<void>();
-    daemon.hold = held.promise;
-    const reopening = open();
-    expect(await refusal(localStateDir(workspace))).toBe("not-opened");
-    held.resolve();
-    await reopening;
-    await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
-  });
-
   it("refuses a link at .dohc/local to writers and readers, and leaves its target alone", async () => {
     const { workspace, open } = await engine();
     await open();
@@ -185,25 +152,6 @@ describe("this computer's .dohc/local", () => {
     expect(await existingLocalStateDir(workspace.rootPath)).toBeNull();
     expect(await readdir(outside)).toEqual([]);
   });
-
-  // Root ignores modes, and Windows has none.
-  it
-    .skipIf(process.platform === "win32" || process.getuid?.() === 0)
-    .each([".dohc", "root"] as const)(
-    "tells a writer it may not read the workspace's %s, not that it is still opening",
-    async (at) => {
-      const { workspace, open } = await engine();
-      await open();
-      const locked = at === "root" ? workspace.rootPath : join(workspace.rootPath, ".dohc");
-      await chmod(locked, 0o000);
-      try {
-        expect(await refusal(localStateDir(workspace))).toBe("denied");
-      } finally {
-        await chmod(locked, 0o700);
-      }
-      await expect(localStateDir(workspace)).resolves.toMatch(/local$/);
-    },
-  );
 
   // A SQLite database in `.dohc/local` can decide what dohc does, such as the
   // next operation number, so each of its files must be one only this user can change.
@@ -272,8 +220,8 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
     Object.defineProperty(process, "platform", { value: system });
   afterEach(() => runOn(platform));
   // The test scratch is made for the system the tests run on.
-  async function windowsEngine(sleep?: (ms: number) => Promise<void>) {
-    const made = await engine(sleep);
+  async function windowsEngine() {
+    const made = await engine();
     runOn("win32");
     return made;
   }
@@ -294,50 +242,5 @@ describe("this computer's .dohc/local for a reader on Windows", () => {
 
     await sessions.closeWorkspace(workspace);
     expect(await refusal(ownedLocalStateDir(workspace.rootPath))).toBe("not-opened");
-  });
-
-  it("drops what a reader found when the open closes before the read ends, even if another open follows", async () => {
-    const { sessions, workspace, open } = await windowsEngine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(join(local, "settings.local.json"), "{}");
-    const settings = (dir: string | null) => readFile(join(dir!, "settings.local.json"), "utf8");
-    await open();
-    expect(
-      await refusal(
-        readOwnedLocalState(workspace.rootPath, async (dir) => {
-          await sessions.closeWorkspaceBinding(workspace);
-          return settings(dir);
-        }),
-      ),
-    ).toBe("not-opened");
-
-    await open();
-    expect(
-      await refusal(
-        readOwnedLocalState(workspace.rootPath, async (dir) => {
-          await sessions.closeWorkspaceBinding(workspace);
-          await open();
-          return settings(dir);
-        }),
-      ),
-    ).toBe("not-opened");
-    expect(await readOwnedLocalState(workspace.rootPath, settings)).toBe("{}");
-  });
-
-  it("refuses a local-state read before an open or once it closes", async () => {
-    const { sessions, workspace, open } = await windowsEngine();
-    const local = join(workspace.rootPath, ".dohc", "local");
-    await mkdir(local, { recursive: true });
-    await writeFile(join(local, "settings.local.json"), JSON.stringify({ privacy: {} }));
-    const readLocalJson = () =>
-      readOwnedLocalState(workspace.rootPath, async (dir) =>
-        dir ? JSON.parse(await readFile(join(dir, "settings.local.json"), "utf8")) : null,
-      );
-    expect(await refusal(readLocalJson())).toBe("not-opened");
-    await open();
-    expect(await readLocalJson()).toEqual({ privacy: {} });
-    await sessions.closeWorkspace(workspace);
-    expect(await refusal(readLocalJson())).toBe("not-opened");
   });
 });

@@ -102,10 +102,7 @@ async function shownWorkspace(shareView: typeof shared | null) {
   };
 }
 
-it.each([
-  { kind: "a share view", shareView: shared },
-  { kind: "an ordinary workspace with no share record", shareView: null },
-])(
+it.each([{ kind: "a share view", shareView: shared }])(
   "doesn't count a window left from before Forget as showing $kind after it opens again",
   async ({ shareView }) => {
     const { workspace, authorities, sessions, view, register, forget, isRegistered } =

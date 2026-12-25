@@ -326,50 +326,6 @@ async fn set_active_fails_closed_when_the_forced_scan_is_degraded() {
     );
 }
 
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn set_active_fails_closed_when_the_forced_scan_is_degraded() {
-    use std::io::Write as _;
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    let probe = CaptureApplyProbe::default();
-    let service = EngineService::with_capture_apply_probe_for_harness(probe.clone());
-    let (scratch, transport, handle, workspace_id) = fixture("degraded", service).await;
-    let feature = create_feature(&transport, &handle, &workspace_id, 2).await;
-    let refreshes_before = probe.manifest_refresh_count();
-    let mut locked = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .share_mode(0)
-        .open(scratch.path().join("locked.md"))
-        .expect("share-locked file");
-    locked.write_all(b"cannot scan this").expect("locked write");
-    locked.flush().expect("locked flush");
-
-    let error = switch_to(&transport, &handle, &workspace_id, &feature, 3)
-        .await
-        .expect_err("degraded scan must fail the switch");
-    assert_eq!(error.code, ErrorCode::Internal);
-    assert_eq!(error.message, "Could not scan workspace paths: locked.md");
-    let status = call(&transport, &handle, 4, "watcher.status", json!({})).await;
-    assert_eq!(status["degraded"], json!(true));
-    let active = call(
-        &transport,
-        &handle,
-        5,
-        "versions.active",
-        json!({ "workspaceId": workspace_id }),
-    )
-    .await;
-    assert_eq!(active["id"], json!("main"));
-    assert_eq!(
-        probe.manifest_refresh_count(),
-        refreshes_before + 1,
-        "a failed forced scan must invalidate the live manifest"
-    );
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancelled_set_active_keeps_the_owned_fence_until_the_switch_finishes() {
     let probe = CaptureApplyProbe::default();

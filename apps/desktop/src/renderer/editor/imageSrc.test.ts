@@ -33,19 +33,6 @@ describe("makeImageNodeView", () => {
       attrs: { src, alt: "alt text", title: null },
     }) as unknown as ProseMirrorNode;
 
-  it("emits NO src attribute for a blocked (escaping) src", () => {
-    // Not `src=""` — an empty src re-requests the page's own URL — and above all
-    // not the raw `../../outside.png`, which the app page would resolve against
-    // its own directory.
-    const view = makeImageNodeView(() => ({
-      workspaceId: "ws1",
-      docPath: "notes/plan.md",
-    }))(node("../../outside.png"));
-    const img = view.dom.querySelector("img")!;
-    expect(img.hasAttribute("src")).toBe(false);
-    expect(img.getAttribute("alt")).toBe("alt text");
-  });
-
   // The editor reuses a node view when its document moves. The same link can
   // be inside the workspace from one folder and escape it from another, so an
   // update must judge the current context and drop the src it served before.

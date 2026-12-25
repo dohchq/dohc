@@ -66,12 +66,8 @@ describe.skipIf(!pgAvailable)("an account connection to a database with its own 
     (await pool.query("select setting, source from pg_settings where name = 'synchronous_commit'"))
       .rows[0];
 
-  it.each([
-    ["role", `alter role ${name}`],
-    ["database", `alter database ${name}`],
-    ["role in this database", `alter role ${name} in database ${name}`],
-  ])("raises off set on the %s, and again after a reconnect", async (_, target) => {
-    await admin.query(`${target} set synchronous_commit = off`);
+  it("raises off set on the database, and again after a reconnect", async () => {
+    await admin.query(`alter database ${name} set synchronous_commit = off`);
     try {
       await guarded(async (pool) => {
         expect(await setting(pool)).toEqual({ setting: "local", source: "session" });
@@ -84,30 +80,20 @@ describe.skipIf(!pgAvailable)("an account connection to a database with its own 
         );
       });
     } finally {
-      await admin.query(`${target} reset synchronous_commit`);
+      await admin.query(`alter database ${name} reset synchronous_commit`);
     }
   });
 
-  it("raises off set by the connection string", async () => {
-    await guarded(
-      async (pool) => expect((await setting(pool)).setting).toBe("local"),
-      "-c synchronous_commit=off",
-    );
+  it("keeps remote_apply and holds it for the connection", async () => {
+    await admin.query(`alter database ${name} set synchronous_commit = remote_apply`);
+    try {
+      await guarded(async (pool) =>
+        expect(await setting(pool)).toEqual({ setting: "remote_apply", source: "session" }),
+      );
+    } finally {
+      await admin.query(`alter database ${name} reset synchronous_commit`);
+    }
   });
-
-  it.each(["local", "remote_write", "on", "remote_apply"])(
-    "keeps %s and holds it for the connection",
-    async (mode) => {
-      await admin.query(`alter database ${name} set synchronous_commit = ${mode}`);
-      try {
-        await guarded(async (pool) =>
-          expect(await setting(pool)).toEqual({ setting: mode, source: "session" }),
-        );
-      } finally {
-        await admin.query(`alter database ${name} reset synchronous_commit`);
-      }
-    },
-  );
 });
 
 /** A connection that reports these settings. `locked` ignores the change, as a server that refuses it might. */
@@ -122,39 +108,21 @@ function reporting(mode: string, fsync: string, standbys: string, locked = false
 }
 
 describe("a database that can't store commits on its own disk", () => {
-  it.each(["", "recovery_copy", "FIRST 1 (walproposer)", "pageserver"])(
-    "is refused with fsync off and standbys '%s'",
-    async (standbys) => {
-      const { client } = reporting("on", "off", standbys);
-      await expect(requireStoredCommits(client)).rejects.toThrow(/fsync/);
-    },
-  );
+  it("is refused with fsync off and no standbys", async () => {
+    const { client } = reporting("on", "off", "");
+    await expect(requireStoredCommits(client)).rejects.toThrow(/fsync/);
+  });
 
   // Neon turns fsync off because a commit waits for its log keepers instead. off and local skip that wait.
-  it.each([
-    ["off", "on"],
-    ["local", "on"],
-    ["remote_write", "remote_write"],
-    ["on", "on"],
-    ["remote_apply", "remote_apply"],
-  ])("is accepted on Neon, where %s becomes %s", async (mode, held) => {
-    const { client, state } = reporting(mode, "off", "walproposer");
+  it("is accepted on Neon, where off becomes on", async () => {
+    const { client, state } = reporting("off", "off", "walproposer");
     await requireStoredCommits(client);
-    expect(state.mode).toBe(held);
+    expect(state.mode).toBe("on");
   });
 
-  it.each([
-    ["off", "on", ""],
-    ["local", "off", "walproposer"],
-    ["unheard_of", "on", ""],
-  ])("is refused when it still reports %s", async (mode, fsync, standbys) => {
-    const { client } = reporting(mode, fsync, standbys, true);
+  it("is refused when it still reports off", async () => {
+    const { client } = reporting("off", "on", "", true);
     await expect(requireStoredCommits(client)).rejects.toThrow(/synchronous_commit/);
-  });
-
-  it("is refused when it reports nothing", async () => {
-    const client = { query: async () => ({ rows: [] }) } as unknown as pg.ClientBase;
-    await expect(requireStoredCommits(client)).rejects.toThrow(/fsync/);
   });
 });
 

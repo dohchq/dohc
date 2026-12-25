@@ -12,7 +12,7 @@ import {
   type Stats,
   writeFileSync,
 } from "node:fs";
-import { mkdir, readdir, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import { basename, isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 // Tests load this file directly in Node, which needs the .ts name.
@@ -33,6 +33,13 @@ export interface SupervisorOwnership extends WorkerOwnership {
 const SESSION = ".dohc-worker-session.json",
   MANIFEST = ".dohc-worker.json",
   LOCK = ".dohc-worker-lock.sqlite";
+const PENDING =
+  /^\.dohc-worker\.json\.[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.tmp$/;
+/**
+ * The longest path SQLite opens, in bytes, with room for its "-journal" file. A lock past it could
+ * be neither taken nor cleaned up, so the next start would be refused.
+ */
+const LONGEST_PATH = (process.platform === "win32" ? 1040 : 512) - "-journal".length;
 const format = "dohc-dataset-worker-v1";
 // A record or lock decides which process owns a folder, so it counts only if
 // this user owns it, no other user can write it, and it has one name: the
@@ -121,12 +128,48 @@ function durableJson(path: string, value: unknown): void {
   }
   renameSync(temporary, path);
 }
+/** Saves a new file to the disk. The app keeps running while the disk works. */
+async function saveNew(path: string, text: string): Promise<void> {
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.writeFile(text, "utf8");
+    await file.sync();
+  } finally {
+    await file.close();
+  }
+}
+/** Saves a folder's list of names to the disk. As in SQLite, some mounts refuse it and Windows is left out. */
+async function saveNames(path: string): Promise<void> {
+  if (process.platform === "win32") return;
+  const folder = await open(path, "r");
+  try {
+    await folder.sync();
+  } catch (error) {
+    if (!["EISDIR", "EINVAL", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? ""))
+      throw error;
+  } finally {
+    await folder.close();
+  }
+}
 /** Whether this is the unfinished record a full disk or a stopped process left: it names no owner and holds nothing. */
 function emptyPending(path: string, record: string): boolean {
   if (!basename(path).startsWith(`${record}.`) || !path.endsWith(".tmp")) return false;
   const info = lstatSync(path);
   owned(info, path);
   return info.size === 0;
+}
+/**
+ * Whether a creation that stopped before its record was named left this in a worker's folder: the
+ * empty lock, or the record's pending file. No worker opens a folder without a record. On a Mac's
+ * FAT disk SQLite writes one byte to an empty file it opens, and still counts it as empty.
+ */
+function unfinished(path: string): boolean {
+  if (emptyPending(path, MANIFEST)) return true;
+  const name = basename(path);
+  if (name !== LOCK && !PENDING.test(name)) return false;
+  const info = lstatSync(path);
+  owned(info, path);
+  return info.size <= (name === LOCK ? 1 : 4096);
 }
 function lock(path: string, create: boolean): WorkerLease {
   for (const candidate of [path, `${path}-journal`, `${path}-wal`, `${path}-shm`])
@@ -139,6 +182,8 @@ function lock(path: string, create: boolean): WorkerLease {
       db.exec(
         "CREATE TABLE IF NOT EXISTS ownership(singleton INTEGER PRIMARY KEY CHECK(singleton=1));",
       );
+    // A worker's lock is an empty file. Locking one would write a journal, which a full disk refuses.
+    else db.exec("PRAGMA journal_mode=MEMORY;");
     db.exec("BEGIN EXCLUSIVE");
     let closed = false;
     return {
@@ -225,14 +270,16 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
   async function removeDirectory(path: string): Promise<void> {
     standing();
     const dir = child(root, path);
+    const names = await readdir(dir);
     // A creation that stopped before its manifest leaves a folder nothing has used.
-    if (!(await readdir(dir)).every((name) => emptyPending(join(dir, name), MANIFEST))) {
-      manifest(root, dir);
+    const unused = names.every((name) => unfinished(join(dir, name)));
+    if (!unused) manifest(root, dir);
+    if (!unused || names.includes(LOCK)) {
       try {
         lock(join(dir, LOCK), false).close();
       } catch (error) {
-        // A creation that stopped before the lock leaves only the manifest. No
-        // child can lease a folder without its lock, so nothing uses this one.
+        // An older dohc made the lock last, so a creation that stopped there leaves only the
+        // manifest. No child can lease a folder without its lock, so nothing uses this one.
         if (
           (error as NodeJS.ErrnoException).code !== "ENOENT" ||
           (await readdir(dir)).some((name) => name !== MANIFEST)
@@ -241,7 +288,11 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
       }
     }
     // Only old-session children can race startup cleanup; their session check now fails.
-    await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+    const options = { recursive: true, force: true, maxRetries: 8, retryDelay: 25 };
+    // The lock and record go last, so the next start can finish a removal that stopped part-way.
+    const data = names.filter((name) => name !== LOCK && name !== MANIFEST);
+    for (const name of [...data, LOCK, MANIFEST]) await rm(join(dir, name), options);
+    await rm(dir, options);
   }
   try {
     regular(join(root, SESSION), true);
@@ -270,12 +321,28 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
       ...ownership,
       async createDirectory() {
         standing();
-        const path = join(root, `worker-${randomUUID()}`);
+        const path = join(root, `worker-${randomUUID()}`),
+          record = join(path, MANIFEST),
+          pending = `${record}.${randomUUID()}.tmp`,
+          bytes = Buffer.byteLength(sqliteFilePath(join(path, LOCK)));
+        if (bytes > LONGEST_PATH)
+          throw new Error(
+            `This Collection folder's path is too long. dohc can open ${LONGEST_PATH} bytes, and this is ${bytes}: ${path}`,
+          );
         await mkdir(path);
         standing();
-        durableJson(join(path, MANIFEST), { format, root, session, directory: basename(path) });
-        const worker = lock(join(path, LOCK), true);
-        worker.close();
+        // Both are on the disk before the record gets its name, so a folder with a record has its lock.
+        const saves = await Promise.allSettled([
+          saveNew(join(path, LOCK), ""),
+          saveNew(pending, JSON.stringify({ format, root, session, directory: basename(path) })),
+        ]);
+        const failed = saves.find((save) => save.status === "rejected");
+        if (failed) throw failed.reason;
+        standing();
+        await rename(pending, record);
+        // Data comes next. Without this, a power cut could keep the data and lose the record's name.
+        await saveNames(path);
+        standing();
         return path;
       },
       removeDirectory,

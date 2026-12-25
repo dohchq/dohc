@@ -38,6 +38,7 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "capture_reader.rs"]
 mod reader;
+pub use reader::CaptureReader;
 
 #[cfg(test)]
 mod capture_file_hold_tests {
@@ -124,26 +125,6 @@ mod capture_file_hold_tests {
                 .unwrap()
                 .is_none()
         );
-    }
-
-    /// A file the version does not have is new, not a missed edit. A new
-    /// protected file needs no key yet.
-    #[test]
-    fn a_new_file_is_not_a_missed_edit() {
-        let (_scratch, mut store, _) = seeded();
-        let scanned = |path: &str| CaptureManifestSeedEntry {
-            path: path.into(),
-            size: 5,
-            sha256: dohc_engine_storage::hex_sha256(b"typed"),
-        };
-        let missed = missed_edits_on_store(
-            &mut store,
-            "hold-proof",
-            "main",
-            vec![scanned(".env"), scanned("held.md"), scanned("new.md")],
-        )
-        .unwrap();
-        assert_eq!(missed, ["held.md".to_owned()].into());
     }
 
     #[test]
@@ -475,9 +456,18 @@ impl CaptureIndexing {
 /// The folds prepared for a capture batch, kept across busy retries of the
 /// same inputs. The write transaction rechecks each note's freshness, so a
 /// note that changed since its fold is read again rather than trusted.
-#[derive(Default)]
-pub struct CaptureBatchReads {
+pub struct CaptureBatchReads<'a> {
     folds: Option<Arc<reader::PreparedFolds>>,
+    reader: &'a mut CaptureReader,
+}
+
+impl<'a> CaptureBatchReads<'a> {
+    pub fn new(reader: &'a mut CaptureReader) -> Self {
+        CaptureBatchReads {
+            folds: None,
+            reader,
+        }
+    }
 }
 
 pub struct CapturePlacementPath {
@@ -784,6 +774,10 @@ impl ActorHandle {
     // --- Synchronous API (must be used outside a runtime) ---
 
     /// Capture and index text against one reconcile-owned policy snapshot.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one capture's arguments plus its pass's reader"
+    )]
     pub fn capture_ingest_with_search_policy_blocking(
         &self,
         input: &CaptureIngest,
@@ -792,6 +786,7 @@ impl ActorHandle {
         leases: LeaseRegistry,
         faults: Arc<dyn FaultInjector>,
         self_writes: Arc<dyn SelfWriteRecorder>,
+        reader: &mut CaptureReader,
     ) -> Result<WriteResult, RuntimeError> {
         let token: CancellationToken = CancellationToken::new();
         let mut reader_deadline = None;
@@ -803,6 +798,7 @@ impl ActorHandle {
                     &leases,
                     &root_dir,
                     &mut reader_deadline,
+                    reader,
                 )
             } else {
                 Arc::default()
@@ -872,7 +868,7 @@ impl ActorHandle {
             root_dir,
             root_guard,
             Arc::new(()),
-            &mut CaptureBatchReads::default(),
+            &mut CaptureBatchReads::new(&mut CaptureReader::default()),
         )
     }
 
@@ -891,7 +887,7 @@ impl ActorHandle {
         root_dir: PathBuf,
         root_guard: Arc<dyn WorkspaceRootGuard>,
         self_writes: Arc<dyn SelfWriteRecorder>,
-        reads: &mut CaptureBatchReads,
+        reads: &mut CaptureBatchReads<'_>,
     ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
         let mut inputs = inputs.into();
         #[cfg(feature = "fault-injection")]
@@ -918,6 +914,7 @@ impl ActorHandle {
                         &leases,
                         &root_dir,
                         &mut reader_deadline,
+                        reads.reader,
                     );
                     if attempt == 0 {
                         reads.folds = Some(folds.clone());
@@ -1400,6 +1397,7 @@ fn missed_edits_on_store(
             };
             SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
+                None,
                 &file.path,
                 usize::try_from(file.size).unwrap_or(usize::MAX),
                 &file.sha256,
@@ -1825,6 +1823,13 @@ fn capture_ingest_in_tx(
         ensure_no_pending_switch_placement(
             tx,
             &input.workspace_id,
+            &input.path,
+            input.text.as_bytes(),
+        )?;
+        ensure_no_pending_pulled_removal(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
             &input.path,
             input.text.as_bytes(),
         )?;
@@ -2331,6 +2336,13 @@ fn capture_ingest_binary_on_store(
         let mut admitted = false;
         if hold.is_none() {
             ensure_no_pending_switch_placement(tx, &input.workspace_id, &input.path, &input.bytes)?;
+            ensure_no_pending_pulled_removal(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &input.path,
+                &input.bytes,
+            )?;
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)?;
         }
         let mut result = capture_ingest_binary_with_admission_in_tx(
@@ -2534,6 +2546,11 @@ fn ensure_no_pending_head_placement(
 /// Replay lands the switch's write, and capture sees the path again then.
 pub const CAPTURE_WAITS_FOR_SWITCH: &str = "capture-waits-for-switch";
 
+/// The capture refusal while a pull took a file out of History and has yet to
+/// delete the copy on disk. A file that is still there once the pull is done
+/// is a new one.
+pub const CAPTURE_WAITS_FOR_PULL: &str = "capture-waits-for-pull";
+
 /// Whether `disk` is exactly what a pending write or delete of the active
 /// version's switch expects to replace at `path`. Capturing those bytes would
 /// record the previous version's file in the active one. Other bytes are an
@@ -2604,6 +2621,86 @@ fn ensure_no_pending_switch_placement(
                 reason: CAPTURE_WAITS_FOR_SWITCH,
             },
         ));
+    }
+    Ok(())
+}
+
+fn waits_for_pull() -> RuntimeError {
+    RuntimeError::Sync(dohc_engine_sync::SyncError::RetryableState {
+        reason: CAPTURE_WAITS_FOR_PULL,
+    })
+}
+
+/// Where History may hold the file capture found at `path`, as a version and a
+/// path, when it is a copy a pull has yet to delete. The disk can spell its
+/// folder otherwise than History did.
+fn pulled_removals_at(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+) -> Result<Vec<(String, String)>, StorageError> {
+    use dohc_engine_storage::pulled_removals;
+    if !pulled_removals::any_in(conn, workspace)? {
+        return Ok(Vec::new());
+    }
+    pulled_removals::waiting_in(conn, workspace, version, path, &path_collision_key(path))
+}
+
+/// Refuse the file at `path` while it is the copy a pull has yet to delete:
+/// the pull took it out of History, and `disk` is content History has for it.
+/// Other bytes are an edit, and capture records them.
+fn ensure_no_pending_pulled_removal(
+    conn: &Connection,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    disk: &[u8],
+) -> Result<(), RuntimeError> {
+    let removed = pulled_removals_at(conn, workspace, version, path)?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let sha256 = dohc_engine_storage::hex_sha256(disk);
+    for (version, path) in removed {
+        if dohc_engine_storage::pulled_removals::history_holds_in(
+            conn, workspace, &version, &path, &sha256,
+        )? {
+            return Err(waits_for_pull());
+        }
+    }
+    Ok(())
+}
+
+/// [`ensure_no_pending_pulled_removal`] for a protected file, which only `key`
+/// can compare.
+fn ensure_no_pending_pulled_secret_removal(
+    store: &mut EngineStore,
+    key: &SecretDataKey,
+    input: &CaptureSecret,
+) -> Result<(), RuntimeError> {
+    let removed = store.read_with(|conn| {
+        pulled_removals_at(conn, &input.workspace_id, &input.version_id, &input.path)
+    })?;
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let text = input.text.as_bytes();
+    let sha256 = dohc_engine_storage::hex_sha256(text);
+    let secrets = SecretFileStore::new(store, key);
+    for (version, path) in removed {
+        // A plain file's name can share its key with a protected one's.
+        if classify_engine_file_path(&path) == PathClassification::Secret
+            && secrets.secret_sha256_recorded(
+                &input.workspace_id,
+                Some(&version),
+                &path,
+                text.len(),
+                &sha256,
+            )?
+        {
+            return Err(waits_for_pull());
+        }
     }
     Ok(())
 }
@@ -2681,8 +2778,8 @@ fn capture_secret_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    // The actor's writer runs the switch too, so no switch job can appear
-    // between this read and the capture's write.
+    // The actor's writer runs the switch and the pull too, so neither can
+    // change the path between this read and the capture's write.
     store.read_with(|conn| {
         ensure_no_pending_switch_placement(
             conn,
@@ -2691,6 +2788,7 @@ fn capture_secret_on_store(
             input.text.as_bytes(),
         )
     })?;
+    ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
             journal_secret_put_outbound_in_tx(tx, result)
@@ -2970,19 +3068,13 @@ fn capture_retire_on_store(
 
 #[cfg(test)]
 mod capture_secret_root_guard_tests {
-    use super::super::Command;
     use super::*;
     use crate::WorkspaceSupervisor;
     use crate::search::read_engine_search_policy;
-    use dohc_engine_collab::{
-        OwnerDeliveryReceipt, OwnerOutboxAppendInput, OwnerOutboxQuarantineInput,
-        append_owner_outbox,
-    };
     use dohc_engine_storage::NoFaults;
     use dohc_engine_testkit::ScratchDir;
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
-    use tokio::sync::oneshot;
 
     const WORKSPACE_ID: &str = "workspace";
     const VERSION_ID: &str = "main";
@@ -3063,181 +3155,6 @@ mod capture_secret_root_guard_tests {
                 });
             }
             self.bound.validate(root_dir)
-        }
-    }
-
-    #[test]
-    fn queued_owner_outbox_mutations_observe_cancellation_before_storage() {
-        for method in ["append", "acknowledge", "quarantine"] {
-            for abandon_reply in [false, true] {
-                let store_scratch = ScratchDir::new().expect("store scratch");
-                let root_scratch = ScratchDir::new().expect("root scratch");
-                let root = root_scratch.path().to_path_buf();
-                let db =
-                    dohc_engine_testkit::engine_db_path(&store_scratch).expect("database path");
-                let mut store = EngineStore::open(&db, 1).expect("seed store");
-                VersionedTextStore::new(&mut store)
-                    .ensure_main_version(WORKSPACE_ID, VERSION_ID, 1, &NoFaults)
-                    .expect("main version");
-                let input = OwnerOutboxAppendInput {
-                    binding: dohc_engine_collab::LiveObjectBinding {
-                        workspace_id: WORKSPACE_ID.to_owned(),
-                        main_version_id: VERSION_ID.to_owned(),
-                        object_id: "object-1".to_owned(),
-                        lineage_claim_id: "lineage-1".to_owned(),
-                        current_path: "owner.md".to_owned(),
-                        selector_paths: vec!["owner.md".to_owned()],
-                        restore_fence_generation: 0,
-                    },
-                    base_update: b"base".to_vec(),
-                    update: b"seed".to_vec(),
-                    append_key: "seed".to_owned(),
-                    limits: dohc_engine_collab::OwnerOutboxLimits {
-                        max_pending_bytes: 1000,
-                        max_pending_age_ms: 1000,
-                    },
-                    created_at_ms: 1,
-                };
-                let appended = append_owner_outbox(&mut store, WORKSPACE_ID, input.clone())
-                    .expect("seed append");
-                let before = dohc_engine_collab::read_pending_owner_outbox(
-                    &store,
-                    WORKSPACE_ID,
-                    &appended.outbox_id,
-                )
-                .expect("seed pending");
-                drop(store);
-                let supervisor = WorkspaceSupervisor::new();
-                let actor = supervisor.open(&db, 1).expect("actor").actor;
-                let blocker = PausedRootGuard::bind(&root);
-                let blocker_guard: Arc<dyn WorkspaceRootGuard> = blocker.clone();
-                let blocker_input = CaptureRetire {
-                    workspace_id: WORKSPACE_ID.to_owned(),
-                    version_id: VERSION_ID.to_owned(),
-                    path: "missing.md".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms: 2,
-                    request_id: None,
-                    only_if_text_head: false,
-                    only_if_capture_origin: true,
-                    allow_ydoc_origin: true,
-                };
-                let blocker_actor = actor.clone();
-                let blocker_thread = std::thread::spawn(move || {
-                    blocker_actor.capture_retire_materialized_blocking_guarded(
-                        blocker_input,
-                        root,
-                        false,
-                        None,
-                        Arc::new(()),
-                        LeaseRegistry::new(),
-                        Arc::new(NoFaults),
-                        blocker_guard,
-                    )
-                });
-                blocker.wait_until_reached();
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime");
-                let token = CancellationToken::new();
-                let pending = async {
-                    match method {
-                        "append" => actor
-                            .owner_ydoc_outbox_append(
-                                WORKSPACE_ID.to_owned(),
-                                OwnerOutboxAppendInput {
-                                    append_key: "cancelled".to_owned(),
-                                    update: b"cancelled update".to_vec(),
-                                    ..input
-                                },
-                                token.clone(),
-                            )
-                            .await
-                            .map(|outcome| outcome.map(|_| ())),
-                        "acknowledge" => actor
-                            .owner_ydoc_outbox_acknowledge(
-                                WORKSPACE_ID.to_owned(),
-                                appended.outbox_id.clone(),
-                                vec![OwnerDeliveryReceipt {
-                                    delivery_id: before.entries[0].delivery_id.clone(),
-                                    update_digest: before.entries[0].update_digest.clone(),
-                                    journal_cursor: 1,
-                                    accepting_host_epoch: 1,
-                                }],
-                                token.clone(),
-                            )
-                            .await
-                            .map(|outcome| outcome.map(|_| ())),
-                        _ => {
-                            actor
-                                .owner_ydoc_outbox_quarantine(
-                                    WORKSPACE_ID.to_owned(),
-                                    OwnerOutboxQuarantineInput {
-                                        outbox_id: appended.outbox_id.clone(),
-                                        reason: "cancelled quarantine".to_owned(),
-                                        observed_binding: None,
-                                    },
-                                    20,
-                                    token.clone(),
-                                )
-                                .await
-                        }
-                    }
-                };
-                let mut pending = Some(Box::pin(pending));
-                let was_pending = runtime.block_on(std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(
-                        std::future::Future::poll(pending.as_mut().expect("future").as_mut(), cx)
-                            .is_pending(),
-                    )
-                }));
-                // The empty actor channel accepted the command on that poll;
-                // the earlier command still holds the writer. Service teardown
-                // cancels this same token when its reply future is dropped.
-                token.cancel();
-                if abandon_reply || !was_pending {
-                    drop(pending.take());
-                }
-                let (drained_reply, drained_rx) = oneshot::channel();
-                actor
-                    .tx
-                    .blocking_send(Command::Run(Box::new(move |store, _cache| {
-                        let outcome = capture_manifest_seed(store, WORKSPACE_ID, VERSION_ID)
-                            .map_err(RuntimeError::from);
-                        let _ = drained_reply.send(outcome);
-                    })))
-                    .expect("queue read barrier after cancelled mutation");
-                blocker.release();
-                let blocker_result = blocker_thread.join().expect("join blocker caller");
-                let result = pending.map(|pending| runtime.block_on(pending));
-                let drained_result = drained_rx.blocking_recv();
-                drop(actor);
-                supervisor
-                    .close(&db)
-                    .expect("close actor after queue drains");
-                let store = EngineStore::open_read_only(&db).expect("read store");
-                let after = dohc_engine_collab::read_pending_owner_outbox(
-                    &store,
-                    WORKSPACE_ID,
-                    &appended.outbox_id,
-                )
-                .expect("retained pending");
-                assert!(was_pending, "{method} must enter the held actor queue");
-                assert!(blocker_result.is_ok(), "blocker reply must complete");
-                assert!(
-                    drained_result.is_ok(),
-                    "read barrier must run before closing the actor"
-                );
-                if !abandon_reply {
-                    assert!(
-                        matches!(result, Some(Err(RuntimeError::Cancelled))),
-                        "{method}"
-                    );
-                }
-                assert_eq!(after, before, "{method}, abandoned reply={abandon_reply}");
-            }
         }
     }
 

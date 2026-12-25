@@ -7,25 +7,24 @@ export type VersionFilesOutcome =
   | { kind: "unwritten"; files: readonly VersionUnwrittenFiles[] };
 
 /**
- * A version change that files stopped, or that left files unwritten. It is
- * thrown, so no caller takes either for a finished change.
+ * A version change that files stopped, or that left files unwritten. Files that
+ * stop a received change from being written throw it too. It is thrown, so no
+ * caller takes either for a finished change.
  */
 export class VersionFilesError extends DaemonRefusalError {
-  /** True when a new version was made before files stopped the switch to it. */
-  versionMade = false;
-
   constructor(
     readonly outcome: VersionFilesOutcome,
-    // The refusal that named one file, whose code and message this keeps.
-    refusal?: DaemonRefusalError,
+    // What named one file. This keeps an engine refusal's code and message.
+    cause?: unknown,
   ) {
+    const refusal = cause instanceof DaemonRefusalError ? cause : undefined;
     super(
       {
         code: refusal?.wireCode ?? "INTERNAL",
         message: refusal?.message ?? "file-write-incomplete",
         retry: refusal?.retry ?? "no",
       },
-      refusal,
+      cause,
     );
   }
 }

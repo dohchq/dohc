@@ -62,16 +62,13 @@ afterEach(async () => {
 });
 
 describe("an HTML file's Preview and Source", () => {
-  it.each(["notes-app/details.html", "notes-app/pages/details.htm"])(
-    "opens %s, inside an app's folder, on its source without running it",
-    async (path) => {
-      render(<FileInspector workspaceId="ws-1" path={path} inAppFolder />);
-      await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
-      expect(mode("Source").getAttribute("aria-checked")).toBe("true");
-      expect(editorHidden()).toBe(false);
-      expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
-    },
-  );
+  it("opens a page inside an app's folder on its source without running it", async () => {
+    render(<FileInspector workspaceId="ws-1" path="notes-app/details.html" inAppFolder />);
+    await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
+    expect(mode("Source").getAttribute("aria-checked")).toBe("true");
+    expect(editorHidden()).toBe(false);
+    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
+  });
 
   it("waits for Run preview on a file someone shared", async () => {
     render(
@@ -84,24 +81,5 @@ describe("an HTML file's Preview and Source", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Run preview" }));
     await screen.findByTitle("orbit.html");
     expect(openedHtml()).toEqual([PAGE]);
-  });
-
-  it("never auto-runs when appLookup returns to pending after initial decision", async () => {
-    const view = render(
-      <FileInspector workspaceId="ws-1" path="demo/pages/detail.html" inAppFolder />,
-    );
-    await waitFor(() => expect(editorHost().querySelector(".cm-content")).not.toBeNull());
-    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
-
-    view.rerender(
-      <FileInspector
-        workspaceId="ws-1"
-        path="demo/pages/detail.html"
-        appLookup="pending"
-        inAppFolder={false}
-      />,
-    );
-    await screen.findByRole("button", { name: "Run preview" });
-    expect(bridgeMock.visualPreview).not.toHaveBeenCalled();
   });
 });

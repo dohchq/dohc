@@ -7,7 +7,10 @@ import {
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
 
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  generateDatasetOperations,
+  unfilledCreateField,
+} from "@dohc/security-contract/dataset-operations";
 import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 export { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
 export { generateDatasetSchema };
@@ -46,23 +49,10 @@ export function generateDatasetSources(value: DatasetDefinition): {
     )
   )
     throw new Error("The field column _record_version is reserved. Choose another column name.");
-  for (const operation of definition.operations.filter(
-    (operation) => operation.kind === "create",
-  )) {
-    const table = definition.tables.find((table) => table.tableId === operation.tableId)!;
-    for (const field of datasetColumnFields(table)) {
-      if (
-        field.required &&
-        !Object.hasOwn(field, "default") &&
-        !operation.fieldIds.includes(field.fieldId) &&
-        !(field.sqlColumn === table.primaryKey && field.type === "text")
-      ) {
-        throw new Error(
-          "A create operation cannot fill a required field. Expose the field or define a default.",
-        );
-      }
-    }
-  }
+  if (definition.operations.some((operation) => unfilledCreateField(definition, operation)))
+    throw new Error(
+      "A create operation cannot fill a required field. Expose the field or define a default.",
+    );
   const descriptor = posix.join(datasetBaseFolder(definition), "dataset.json");
   const prettyDescriptor = JSON.stringify(definition, null, 2) + "\n";
   const descriptorContent =

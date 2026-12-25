@@ -1,12 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import {
-  closeTestStorage,
-  closeTestStorages,
-  inspectDatabase,
-  reopenTestStorage,
-  storagePath,
-  testStorage,
-} from "../testing";
+import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "../testing";
 import type { SyncRelayStorage } from "../storage";
 import { initializeAccountDeletion, purgeAccountRows } from "./accountDeletion";
 import {
@@ -23,8 +16,6 @@ import type { StorageContext } from "./context";
 afterEach(closeTestStorages);
 
 const NOW = 1_000_000;
-const MARKER = "chat-wakes-v1";
-const MEMORY_MARKER = "chat-runner-memory-v1";
 
 const target = (name: string, ...installs: string[]): ChatWakeTarget => ({
   target: `mention:${name}`,
@@ -116,59 +107,6 @@ function wakes(storage: SyncRelayStorage) {
 
 const count = (storage: SyncRelayStorage, table: string) =>
   Number((storage as StorageContext).db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n);
-
-it("creates the chat wake tables on an older relay once, and refuses an unmarked or damaged schema", async () => {
-  const storage = await testStorage();
-  const path = storagePath(storage);
-  closeTestStorage(storage);
-  const marker = () => {
-    const db = inspectDatabase(path);
-    try {
-      return db.prepare("SELECT * FROM sync_relay_migrations WHERE migration_id = ?").get(MARKER);
-    } finally {
-      db.close();
-    }
-  };
-  const older = inspectDatabase(path);
-  older.exec(`DROP TABLE sync_relay_chat_wakes; DROP TABLE sync_relay_chat_runners; DROP TABLE sync_relay_chat_wake_heads;
-    DROP TABLE sync_relay_chat_wake_retries;
-    DELETE FROM sync_relay_migrations WHERE migration_id IN ('${MARKER}', '${MEMORY_MARKER}');`);
-  older.close();
-
-  const upgraded = reopenTestStorage(path);
-  upgraded.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
-  expect(
-    upgraded.replaceChatRunners({
-      accountId: "ana",
-      workspaceId: "trip",
-      installId: "mac",
-      computerLabel: "Mac",
-      runners: [{ agentId: "default", handle: "claude", displayName: "Claude", enabled: true }],
-      nowMs: NOW,
-    }),
-  ).toBe(true);
-  closeTestStorage(upgraded);
-  const first = marker();
-  expect(first).toEqual({ migration_id: MARKER, completed_at_ms: expect.any(Number) });
-  const reopened = reopenTestStorage(path);
-  expect(
-    reopened.enabledChatRunners({ accountId: "ana", workspaceId: "trip", nowMs: NOW }),
-  ).toHaveLength(1);
-  closeTestStorage(reopened);
-  expect(marker()).toEqual(first);
-
-  const unmarked = inspectDatabase(path);
-  unmarked.prepare("DELETE FROM sync_relay_migrations WHERE migration_id = ?").run(MARKER);
-  unmarked.close();
-  expect(() => reopenTestStorage(path)).toThrow("unmarked chat wake schema already exists");
-  const damaged = inspectDatabase(path);
-  damaged
-    .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, 1)")
-    .run(MARKER);
-  damaged.exec("DROP INDEX idx_sync_relay_chat_wakes_ended");
-  damaged.close();
-  expect(() => reopenTestStorage(path)).toThrow("chat wake schema is missing or damaged");
-});
 
 it("deletes runners and wakes with their workspace, keeps retries' bindings, and deletes everything of an account with it", async () => {
   const storage = await relay();

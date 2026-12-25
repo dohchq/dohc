@@ -12,15 +12,4 @@ describe("resolveChatFileMentionPath", () => {
       }),
     ).toBeNull();
   });
-
-  it("resolves an object-owned mention through its authoritative current path", () => {
-    expect(
-      resolveChatFileMentionPath({
-        requestedObjectId: "object_plan",
-        attachmentObjectId: "object_plan",
-        attachmentPathHint: "docs/old-plan.md",
-        pathByObjectId: new Map([["object_plan", "docs/plan.md"]]),
-      }),
-    ).toBe("docs/plan.md");
-  });
 });

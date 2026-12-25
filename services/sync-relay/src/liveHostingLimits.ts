@@ -1,5 +1,4 @@
 // The self-hosted live host's capacity, and the limits of a held personal open.
-// `liveHosting.perf.test.ts` measures the costs these bound.
 
 /** Unretired enrollments the host keeps, across every workspace. */
 export const SERVICE_HOST_MAX_DOCUMENTS = 64;

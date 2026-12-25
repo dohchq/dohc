@@ -645,6 +645,46 @@ describe("metadata-only access checks", () => {
 });
 
 describe("registered received-view handlers", () => {
+  it("opens a share once its large file has arrived", async () => {
+    const h = await harness();
+    const arriving = {
+      kind: "refresh" as const,
+      outcome: {
+        ok: false as const,
+        changedPaths: 0,
+        errorKind: "file-arriving" as const,
+        errorMessage: "still downloading",
+      },
+    };
+    for (let refresh = 0; refresh < 3; refresh += 1) h.reconcile.mockResolvedValueOnce(arriving);
+    h.reconcile.mockClear();
+    await h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload);
+    expect(h.reconcile).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not open a share as complete once another account signs in during its download", async () => {
+    const h = await harness();
+    h.reconcile.mockClear();
+    h.reconcile.mockResolvedValueOnce({
+      kind: "refresh" as const,
+      outcome: {
+        ok: true as const,
+        status: "unchanged" as const,
+        changedPaths: 0,
+        excludedPaths: [],
+        unjournalablePaths: [],
+        collisionRecordQuarantined: false,
+        refusedOps: 0,
+        refusedDetail: null,
+      },
+      notAsked: true as const,
+    });
+    await expect(
+      h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload),
+    ).rejects.toThrow("could not open the share");
+    expect(h.reconcile).toHaveBeenCalledOnce();
+  });
+
   it("registers open before refresh and rejects untrusted or malformed inputs before work", async () => {
     const h = await harness();
     expect([...h.handlers.keys()]).toEqual([

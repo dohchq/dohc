@@ -191,7 +191,7 @@ fn lane_conflict_resolution_after_unsynced_settle_uses_the_exported_preimage() {
             |tx, conflict, _| {
                 Ok(
                     crate::conflict_resolve_v1::prepare_local_conflict_resolve_v1_in_tx(
-                        tx, &input, conflict,
+                        tx, &input, conflict, false,
                     )
                     .unwrap(),
                 )

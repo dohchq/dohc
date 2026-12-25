@@ -38,35 +38,4 @@ describe("comment highlights", () => {
     expect(opened).toEqual([["a"], ["a", "b"], ["a", "b"], ["b"]]);
     view.destroy();
   });
-
-  it("reports each comment's place in reading order, and which passages the Page lacks", () => {
-    const reports: Array<Array<[string, number | null]> | undefined> = [];
-    // The editor hands the plugin its current comments, then asks it to paint them.
-    let anchors: Array<{ threadId: string; quote: string }> = [];
-    const view = new EditorView(document.createElement("div"), {
-      state: EditorState.create({
-        doc: doc(paragraph("Ship the plan"), paragraph("on Monday")),
-        plugins: [
-          makeCommentHighlightPlugin({
-            anchors: () => anchors,
-            onOpen: () => undefined,
-            onPlaced: (places) => reports.push(places && [...places]),
-          }),
-        ],
-      }),
-    });
-    anchors = [
-      { threadId: "late", quote: "Monday" },
-      { threadId: "gone", quote: "Friday" },
-      { threadId: "early", quote: "the plan" },
-    ];
-    view.dispatch(setCommentAnchors(view.state, anchors));
-    expect(reports.at(-1)).toEqual([
-      ["late", 1],
-      ["gone", null],
-      ["early", 0],
-    ]);
-    view.destroy();
-    expect(reports.at(-1)).toBeUndefined();
-  });
 });

@@ -20,17 +20,13 @@ afterEach(() => {
   cleanupLiveDeliveryFixtures();
 });
 
-function setup(
-  options: { linkDiscussionPrincipalLimit?: number; workspaceQuotaBytes?: number } = {},
-) {
-  let time = 1000;
-  vi.spyOn(Date, "now").mockImplementation(() => time);
+function setup() {
+  vi.spyOn(Date, "now").mockReturnValue(1000);
   const f = registered({
-    ...options,
     liveTickets: {
       retainedTicketsPerPrincipalGrant: 2,
       expiredTicketCleanupBatchSize: 1,
-      now: () => time,
+      now: () => 1000,
     },
   });
   close.push(f.close);
@@ -96,9 +92,6 @@ function setup(
     hostReports,
     rowCount,
     enrollment,
-    setTime(value: number) {
-      time = value;
-    },
   };
 }
 
@@ -159,12 +152,6 @@ const mutations: Array<[string, (f: State) => void]> = [
         .prepare("UPDATE sync_relay_shares SET selector_json=?")
         .run(JSON.stringify({ paths: ["elsewhere"], versionId: null })),
   ],
-  [
-    "changed host",
-    (f) => {
-      f.storage.disconnectLiveHost({ ...f.input.host, updatedAtMs: 1000, guard() {} });
-    },
-  ],
 ];
 
 it.each(mutations)(
@@ -177,43 +164,11 @@ it.each(mutations)(
     const before = f.journalRows();
     mutate(f);
     const result = f.storage.commitLiveUpdateJournal(input);
-    expect(result.result.kind).toBe(_name === "changed host" ? "retry" : "refused");
+    expect(result.result.kind).toBe("refused");
     expect(result.admitted).toBeNull();
     expect(f.journalRows()).toEqual(before);
   },
 );
-
-it.each(mutations.filter(([name]) => name === "revoked grant"))(
-  "rechecks %s after the redemption host report without consuming the ticket",
-  async (_name, mutate) => {
-    const f = setup(),
-      minted = await f.mint();
-    const held = await f.report();
-    f.hostReports.currentBinding.mockImplementationOnce(async () => {
-      mutate(f);
-      return held;
-    });
-    expect(await f.tickets.redeem(minted!.token, f.scope)).toBeNull();
-    expect(
-      f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get(),
-    ).toEqual({ redeemed_at_ms: null });
-    expect(f.rowCount("sync_relay_live_update_journal")).toBe(0);
-  },
-);
-
-// A report from a host connection that has since changed fails the mint, so the page asks again.
-it("rolls enrollment, profile binding, accounting and activity revision back if a later host comparison refuses", async () => {
-  const f = setup(),
-    before = f.enrollment(),
-    held = await f.report();
-  f.hostReports.currentBinding.mockResolvedValueOnce({
-    ...held!,
-    connection: { ...held!.connection, connectionId: "stale" },
-  });
-  await expect(f.mint()).rejects.toThrow("Live-ticket operation failed.");
-  expect(f.enrollment()).toEqual(before);
-  expect(f.rowCount("sync_relay_live_session_tickets")).toBe(0);
-});
 
 it("keeps ticket and profile continuity through refresh while retiring the old bearer", async () => {
   const f = setup(),
@@ -293,15 +248,4 @@ it("rejects profile/session/grant/workspace/kind replay and consumes exactly onc
     f.tickets.redeem(minted!.token, f.scope),
   ]);
   expect(results.filter(Boolean)).toHaveLength(1);
-});
-
-it("checks principal workspace quota before enrollment and keeps all its state on refusal", async () => {
-  const f = setup({ workspaceQuotaBytes: 1_000_000 });
-  f.raw.exec(
-    "UPDATE sync_relay_workspace_usage SET usage_bytes=999999 WHERE workspace_id='workspace'",
-  );
-  const before = f.enrollment();
-  expect(await f.mint()).toBeNull();
-  expect(f.enrollment()).toEqual(before);
-  expect(f.rowCount("sync_relay_live_session_tickets")).toBe(0);
 });

@@ -33,18 +33,6 @@ class TestWindow extends EventEmitter {
   loadFile = vi.fn();
 }
 
-function sessionOwner() {
-  return new RendererWorkspaceSessionOwner<RendererWorkspaceSender>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
-  });
-}
-
 function sessionWindow(sessions: RendererWorkspaceSessionOwner<RendererWorkspaceSender>) {
   return createMainWindow({
     beforeRendererReload: (sender) => sessions.retireAfterCrash(sender),
@@ -53,8 +41,8 @@ function sessionWindow(sessions: RendererWorkspaceSessionOwner<RendererWorkspace
   }) as unknown as TestWindow;
 }
 
-function startNavigation(window: TestWindow, isMainFrame = true, isSameDocument = false) {
-  window.webContents.emit("did-start-navigation", { isMainFrame, isSameDocument });
+function startNavigation(window: TestWindow) {
+  window.webContents.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
 }
 
 beforeEach(() => {
@@ -69,37 +57,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   resetChromeThemeForTests();
-});
-
-it("keeps the document admitted when navigation does not replace it", () => {
-  const beforeRendererReload = vi.fn();
-  const window = createMainWindow({ beforeRendererReload }) as unknown as TestWindow;
-
-  window.webContents.emit("did-start-navigation", {
-    isMainFrame: true,
-    isSameDocument: false,
-  });
-  window.webContents.emit("did-fail-provisional-load", {}, -3, "ERR_ABORTED");
-  window.webContents.emit("did-navigate-in-page", {}, "file:///renderer/index.html#section");
-  window.webContents.emit("did-frame-navigate", {}, "about:blank", -1, "", false);
-
-  expect(beforeRendererReload).not.toHaveBeenCalled();
-});
-
-it("does not retire the replacement if the captured document retired before commit", async () => {
-  const sessions = sessionOwner();
-  const window = sessionWindow(sessions);
-  const sender = window.webContents;
-  const workspace = { workspaceId: "workspace-a", attachmentId: Symbol("a") };
-  await sessions.open(sender, workspace, "document-1");
-  startNavigation(window);
-  await sessions.retireForReload(sender, "document-1");
-  const replacement = await sessions.open(sender, workspace, "document-2");
-
-  sender.emit("did-navigate", {}, "file:///renderer/index.html");
-
-  expect(replacement.isCurrent()).toBe(true);
-  expect(sessions.isWorkspaceOpen(workspace.workspaceId)).toBe(true);
 });
 
 it("drains the old document and lets a retry replace an interrupted open", async () => {

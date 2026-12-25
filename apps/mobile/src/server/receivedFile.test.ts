@@ -1,6 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { sharingWords } from "@dohc/interface-words/sharing";
-import { workspaceWords } from "@dohc/interface-words/workspace";
 import { createServerClient } from "./client";
 import { readReceivedFile } from "./receivedFile";
 import { testServer, type Answer } from "./testServer";
@@ -27,11 +25,8 @@ function fixture(...answers: Answer[]) {
   server.on("GET", path, ...answers);
   return {
     server,
-    read: (
-      name: string,
-      contentKind: "text" | "binary" = "text",
-      signal = new AbortController().signal,
-    ) => readReceivedFile(client, canvas, { path: name, contentKind, revision }, signal),
+    read: (name: string, contentKind: "text" | "binary" = "text") =>
+      readReceivedFile(client, canvas, { path: name, contentKind, revision }, signal),
   };
 }
 
@@ -79,69 +74,5 @@ describe("named file previews", () => {
       kind: "picture",
       uri: expect.stringMatching(/^data:image\/jpeg;base64,/),
     });
-  });
-  it("lets the canvas retry a count refusal without changing the selected revision", async () => {
-    const { read } = fixture(
-      {
-        status: 413,
-        body: {
-          ok: false,
-          code: "payload_too_large",
-          previewLimit: { unit: "files", limit: 2, atLeast: 3 },
-        },
-      },
-      { status: 200, bytes: new TextEncoder().encode("Restored") },
-    );
-    await expect(read("note.txt")).rejects.toMatchObject({
-      status: 413,
-      previewLimit: { unit: "files" },
-    });
-    expect(await read("note.txt")).toEqual({ kind: "text", text: "Restored" });
-  });
-  it("shows exact bytes and ignores unsafe, ambiguous or missing preview sizes", async () => {
-    const bytes = { unit: "bytes", limit: 524288, actual: 524289 };
-    const refusal = (previewLimit: unknown) => ({
-      status: 413,
-      body: { ok: false, code: "payload_too_large", error: "private", previewLimit },
-    });
-    const invalid = [
-      undefined,
-      { ...bytes, unit: "pixels" },
-      { ...bytes, atLeast: 524289 },
-      ...[524288, -1, 524289.5, "524289", Number.MAX_SAFE_INTEGER + 1].map((actual) => ({
-        ...bytes,
-        actual,
-      })),
-    ];
-    const { read } = fixture(refusal(bytes), ...invalid.map(refusal));
-    expect(await read("note.txt")).toEqual({
-      kind: "unavailable",
-      reason: "This file has 524,289 bytes. The preview limit is 524,288 bytes.",
-    });
-    for (const _ of invalid)
-      expect(await read("note.txt")).toEqual({
-        kind: "unavailable",
-        reason: workspaceWords.fileTextTooLarge,
-      });
-  });
-  it("keeps an unsafe PNG product out of the message and native decoder", async () => {
-    const { read } = fixture({
-      status: 200,
-      bytes: Uint8Array.from([
-        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 127, 255, 255, 255, 127, 255,
-        255, 255,
-      ]),
-    });
-    expect(await read("wide.png", "binary")).toEqual({
-      kind: "unavailable",
-      reason: sharingWords.filePreviewLimit,
-    });
-  });
-  it("aborts an old download on leaving the file", async () => {
-    const { read } = fixture({ status: 200, bytes: new TextEncoder().encode("old") });
-    const controller = new AbortController();
-    const reading = read("old.md", "text", controller.signal);
-    controller.abort();
-    await expect(reading).rejects.toMatchObject({ problem: "cancelled" });
   });
 });

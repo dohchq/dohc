@@ -34,6 +34,7 @@ import type { AutomationButtonState } from "@dohc/automation-executor/automation
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
+import { useCreateCollectionRecord } from "./collections/useCreateCollectionRecord";
 import { deferred } from "../testing/deferred";
 import { TextNotSavedError } from "./shell/copyDetails";
 import {
@@ -540,69 +541,6 @@ describe("records read alongside the schema", () => {
     nextCursor: null,
   });
 
-  it("coalesces record paths and keeps broad activity broad", async () => {
-    const first = record("rec-1", "First");
-    const second = record("rec-2", "Plan");
-    const bridge = makeBridge([first, second]);
-    renderPage(bridge);
-    await screen.findByText("Plan");
-    vi.useFakeTimers();
-    const edit = { ...record(second.id, "Updated"), path: second.path };
-    bridge.queryCollectionRecords.mockResolvedValueOnce({ ...result("Updated"), records: [edit] });
-    const activity = { workspaceId: "ws-1", paths: [second.path] };
-    bridge.emitWorkspaceActivity(activity);
-    bridge.emitWorkspaceActivity(activity);
-    bridge.emitWorkspaceActivity({ ...activity, workspaceId: "ws-2", paths: [first.path] });
-    await act(() => vi.advanceTimersByTimeAsync(250));
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
-    expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith({
-      workspaceId: "ws-1",
-      collectionPath: "tasks",
-      resolveRelations: true,
-      limit: 1,
-      cursor: { sortValues: [], recordPath: first.path, recordId: first.id },
-    });
-    expect(screen.queryByText("First")).toBeTruthy();
-    expect(screen.queryByText("Updated")).toBeTruthy();
-
-    for (const event of [
-      { namedPaths: [second.path] },
-      { paths: ["tasks/collection.yaml"] },
-      { paths: [second.path], pathSetChanged: true },
-    ]) {
-      bridge.emitWorkspaceActivity({ workspaceId: "ws-1", ...event });
-      bridge.emitWorkspaceActivity(activity);
-      await act(() => vi.advanceTimersByTimeAsync(250));
-      expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith({
-        workspaceId: "ws-1",
-        collectionPath: "tasks",
-        resolveRelations: true,
-      });
-    }
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(5);
-  });
-
-  it("refreshes other records when a relation can display the edited record’s name", async () => {
-    const bridge = makeBridge([record("rec-1", "Plan")], {
-      ...SCHEMA,
-      fields: [
-        ...SCHEMA.fields,
-        { type: "relation", name: "parent", collection: "tasks", many: false },
-      ],
-    });
-    renderPage(bridge);
-    await screen.findByText("Plan");
-    vi.useFakeTimers();
-    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/Plan.md"] });
-    await act(() => vi.advanceTimersByTimeAsync(250));
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
-    expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith({
-      workspaceId: "ws-1",
-      collectionPath: "tasks",
-      resolveRelations: true,
-    });
-  });
-
   it("keeps a pending record refresh when the file window rerenders", async () => {
     const bridge = makeBridge([record("rec-1", "Plan")]);
     const page = renderPage(bridge);
@@ -692,37 +630,6 @@ const CHECKBOX_SCHEMA: CollectionSchema = {
 };
 
 describe("cell write queue", () => {
-  it.each([false, true])(
-    "retires a settled edit even when the index returns the old value (broad activity %s)",
-    async (broad) => {
-      const doc = new Y.Doc();
-      doc.getMap("frontmatter").set("id", "rec-1");
-      docMock.current = engineDocState({ available: true, doc });
-      const bridge = makeBridge([record("rec-1", "Plan")], CHECKBOX_SCHEMA);
-      const page = renderPage(bridge);
-      const checkbox = await screen.findByRole("checkbox");
-      vi.useFakeTimers();
-      fireEvent.click(checkbox);
-      expect(doc.getMap("frontmatter").get("done")).toBe(true);
-      docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saving" } });
-      page.rerender(pageWithHost());
-      docMock.current = engineDocState({ available: true, doc, saveState: { kind: "saved-here" } });
-      page.rerender(pageWithHost());
-      expect(fieldCell(1).querySelector("[data-cell-status=pending]")).toBeTruthy();
-      if (broad) bridge.emitWorkspaceActivity({ workspaceId: "ws-1" });
-      await act(() => vi.advanceTimersByTimeAsync(250));
-      expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
-      expect(bridge.queryCollectionRecords).toHaveBeenLastCalledWith({
-        workspaceId: "ws-1",
-        collectionPath: "tasks",
-        resolveRelations: true,
-        ...(broad ? {} : { limit: 1 }),
-      });
-      expect(bridge.getCollection).toHaveBeenCalledTimes(broad ? 2 : 1);
-      expect(fieldCell(1).querySelector("[data-cell-status=pending]")).toBeNull();
-    },
-  );
-
   it("keeps a queued edit and finishes it after the page unmounts", async () => {
     const withCheckbox = (id: string, title: string): CollectionRecord => {
       const base = record(id, title);
@@ -870,24 +777,6 @@ describe("a relation to another Collection", () => {
     ],
   });
 
-  it("refreshes resolved labels when a related edit arrives separately from a local edit", async () => {
-    const ship = record("rec-2", "Ship");
-    const bridge = makeBridge([task("rec-p1", "Ada"), ship], RELATION_SCHEMA);
-    renderPage(bridge);
-    await screen.findByRole("link", { name: "Ada" });
-    const read = bridge.queryCollectionRecords.getMockImplementation()!;
-    bridge.queryCollectionRecords.mockImplementation(async (params) => ({
-      ...(await read(params)),
-      records: "cursor" in params ? [ship] : [task("rec-p1", "Grace"), ship],
-    }));
-    vi.useFakeTimers();
-    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["people/Ada.md"] });
-    bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: [ship.path] });
-    await act(() => vi.advanceTimersByTimeAsync(250));
-    expect(screen.queryByRole("link", { name: "Grace" })).toBeTruthy();
-    expect(bridge.queryCollectionRecords).toHaveBeenCalledTimes(2);
-  });
-
   it("opens the related record as its own Page from its chip", async () => {
     const bridge = makeBridge([task("rec-p1", "Ada")], RELATION_SCHEMA, {
       related: { people: [person("rec-p2", "Grace"), person("rec-p1", "Ada")] },
@@ -900,76 +789,6 @@ describe("a relation to another Collection", () => {
 
     await waitFor(() => expect(onOpenRecord).toHaveBeenCalledWith("people/Ada.md"));
     expect(onOpenRecord).toHaveBeenCalledTimes(1);
-  });
-
-  it("says so when the related record is no longer in its Collection", async () => {
-    const bridge = makeBridge([task("rec-p9", "Linus")], RELATION_SCHEMA, {
-      related: { people: [person("rec-p1", "Ada")] },
-    });
-    const onOpenRecord = vi.fn();
-    const onError = vi.fn();
-    renderPage(bridge, undefined, onOpenRecord, { onError });
-    await screen.findByText("Plan");
-
-    fireEvent.click(within(screen.getByRole("grid")).getByRole("link", { name: "Linus" }));
-
-    await waitFor(() =>
-      expect(onError).toHaveBeenCalledWith(
-        "That record is no longer in its Collection.",
-        expect.any(Error),
-        null,
-      ),
-    );
-    expect(onOpenRecord).not.toHaveBeenCalled();
-  });
-
-  it("keeps a record opened here after an earlier chip's lookup answers late", async () => {
-    const schema: CollectionSchema = {
-      ...RELATION_SCHEMA,
-      fields: [
-        ...RELATION_SCHEMA.fields,
-        { name: "next", type: "relation", collection: "tasks", many: false },
-      ],
-    };
-    const plan = task("rec-p1", "Ada");
-    plan.values.push({
-      field: "next",
-      value: "rec-2",
-      validation: { status: "valid" },
-      resolvedRelations: [{ recordId: "rec-2", label: "Ship" }],
-    });
-    const ship: CollectionRecord = {
-      id: "rec-2",
-      path: "tasks/Ship.md",
-      conflicted: false,
-      values: [
-        { field: "title", value: "Ship", validation: { status: "valid" }, resolvedRelations: [] },
-      ],
-    };
-    const bridge = makeBridge([plan, ship], schema, {
-      related: { people: [person("rec-p1", "Ada")] },
-    });
-    const read = bridge.queryCollectionRecords.getMockImplementation()!;
-    const held = deferred();
-    bridge.queryCollectionRecords.mockImplementation(async (params) => {
-      if (params.collectionPath === "people") await held.promise;
-      return read(params);
-    });
-    const onOpenRecord = vi.fn();
-    renderPage(bridge, undefined, onOpenRecord);
-    await screen.findByText("Plan");
-    const grid = within(screen.getByRole("grid"));
-
-    fireEvent.click(grid.getByRole("link", { name: "Ada" }));
-    await waitFor(() =>
-      expect(bridge.queryCollectionRecords).toHaveBeenCalledWith(
-        expect.objectContaining({ collectionPath: "people" }),
-      ),
-    );
-    fireEvent.click(grid.getByRole("link", { name: "Ship" }));
-    await act(async () => held.resolve());
-
-    expect(onOpenRecord).not.toHaveBeenCalled();
   });
 });
 
@@ -1038,8 +857,13 @@ describe("Button fields", () => {
 
 describe("a new record in the table", () => {
   // The window shows the page's workspace: its shell is open, so a row that goes unsaved reports there.
-  beforeEach(() => void openCollectionChangeShell("ws-1", { onError: () => undefined }));
+  const onError = vi.fn();
+  beforeEach(() => {
+    onError.mockClear();
+    openCollectionChangeShell("ws-1", { onError });
+  });
   afterEach(() => closeCollectionChangeShellsForTests());
+  const NO_FILES: never[] = [];
   const TWO_FIELDS: CollectionSchema = {
     ...SCHEMA,
     fields: [
@@ -1076,8 +900,7 @@ describe("a new record in the table", () => {
   it("makes the other two when one of three records is not made, and reports that one in a notice with what was typed", async () => {
     const bridge = makeBridge([], TWO_FIELDS);
     const onNewRecord = vi.fn<CollectionPageProps["onNewRecord"]>();
-    const onError = vi.fn();
-    renderPage(bridge, onNewRecord, undefined, { onError });
+    renderPage(bridge, onNewRecord);
     await startRow("One", "Enter");
     typeNext("Two");
     typeNext("Three");
@@ -1105,6 +928,70 @@ describe("a new record in the table", () => {
     ]);
     expect(onNewRecord).toHaveBeenCalledTimes(3);
     expectFreshRow();
+  });
+
+  it("reports each row that was not made to the shell open by then, in a notice no other one replaces", async () => {
+    const creations: Array<(error: Error) => void> = [];
+    vi.stubGlobal("dohcDesktop", {
+      ...makeBridge([], TWO_FIELDS),
+      createCollectionRecord: () => new Promise((_, reject) => creations.push(reject)),
+    });
+    const closed = vi.fn();
+    function Shell() {
+      const create = useCreateCollectionRecord({
+        workspaceId: "ws-1",
+        files: NO_FILES,
+        onOpenPath: closed,
+        report: closed,
+      });
+      return pageWithHost(create, undefined, { onError: closed });
+    }
+    const view = render(<Shell />);
+    await startRow("One", "Enter");
+    typeNext("Two");
+    expect(creations).toHaveLength(2);
+    // The person leaves the workspace and comes back, so its shell is a new one.
+    view.unmount();
+    onError.mockClear();
+    const reopened = vi.fn();
+    openCollectionChangeShell("ws-1", { onError: reopened });
+    await act(async () => {
+      for (const fail of creations) fail(new Error("The window changed workspaces."));
+    });
+
+    expect(reopened.mock.calls.map(([, error]) => (error as TextNotSavedError).typed)).toEqual([
+      "title: One",
+      "title: Two",
+    ]);
+    // What makes a record went with the page, so neither offers Try again.
+    expect(reopened.mock.calls.map(([, , retry]) => retry)).toEqual([null, null]);
+    // Notices show the start of a long message, so two can read the same.
+    const identities = reopened.mock.calls.map(([, , , identity]) => identity);
+    expect(identities).toEqual([expect.any(String), expect.any(String)]);
+    expect(new Set(identities).size).toBe(2);
+    expect(closed).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("reports what a row held to the shell when its field goes away", async () => {
+    const bridge = makeBridge([], TWO_FIELDS);
+    const own = vi.fn();
+    renderPage(bridge, undefined, undefined, { onError: own });
+    await startRow("One", "Tab");
+    bridge.getCollection.mockResolvedValue({
+      path: "tasks",
+      objectId: "object-test",
+      status: "valid",
+      reasons: [],
+      schema: { ...TWO_FIELDS, fields: TWO_FIELDS.fields.slice(1) },
+      recordCount: 0,
+    });
+    act(() =>
+      bridge.emitWorkspaceActivity({ workspaceId: "ws-1", paths: ["tasks/collection.yaml"] }),
+    );
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect((onError.mock.calls[0]![1] as TextNotSavedError).typed).toBe("title: One");
+    expect(own).not.toHaveBeenCalled();
   });
 });
 

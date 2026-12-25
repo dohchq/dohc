@@ -42,10 +42,12 @@ for (const subset of ["latin", "latin-ext", "vietnamese"]) {
   });
 }
 
+// As many as ARRIVAL_CUES in arrivalCue.ts.
+const arrivals = Array.from({ length: 32 }, (_, name) => `arrived-${name}`);
 const css = `
 ${faces.join("\n")}
-:root { color-scheme: light dark; --ink: #1c1b18; --muted: #55524a; --subtle: #6c685d; --paper: #faf9f5; --panel: #f3f1ea; --selected: #dfdcd3; --pressed: rgba(28, 27, 24, 0.12); --accent: #2d342e; --rule: #e4e1d8; }
-@media (prefers-color-scheme: dark) { :root { --ink: #f6f4ee; --muted: #aba79b; --subtle: #969184; --paper: #131211; --panel: #181715; --selected: #2f2d28; --pressed: rgba(246, 244, 238, 0.12); --accent: #d7d0c0; --rule: #2a2925; } }
+:root { color-scheme: light dark; --ink: #1c1b18; --muted: #55524a; --subtle: #6c685d; --paper: #faf9f5; --panel: #f3f1ea; --selected: #dfdcd3; --pressed: rgba(28, 27, 24, 0.12); --accent: #2d342e; --rule: #e4e1d8; --arrived: rgba(28, 27, 24, 0.07); }
+@media (prefers-color-scheme: dark) { :root { --ink: #f6f4ee; --muted: #aba79b; --subtle: #969184; --paper: #131211; --panel: #181715; --selected: #2f2d28; --pressed: rgba(246, 244, 238, 0.12); --accent: #d7d0c0; --rule: #2a2925; --arrived: rgba(246, 244, 238, 0.1); } }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--paper); color: var(--ink); -webkit-text-size-adjust: 100%; }
 html { font-size: calc(17px * var(--text-scale, 1)); }
 body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
@@ -91,6 +93,10 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 /* An image shows its alt text, quietly, until it loads, and for good if it can't; then it fits the page, as on the desktop. */
 .markdown .dohc-image { color: var(--subtle); }
 .markdown .dohc-image > img { display: block; max-width: 100%; height: auto; border-radius: 6px; }
+/* A block that a change from elsewhere just rewrote (arrivalCue.ts): a neutral tint that fades, never a person's colour.
+   One cue under ARRIVAL_CUES names, so a block that changes again plays it again. ARRIVAL_CUE_MS is its length. It is
+   faint enough to keep a ticked to-do's words at 4.5:1. */
+${arrivals.map((name) => `@keyframes ${name} { 0%, 45% { background-color: var(--arrived); } }\n.markdown .${name} { animation: ${name} 2.4s ease-out; }`).join("\n")}
 .toolbar { position: fixed; left: 0; right: 0; bottom: var(--keyboard, 0px); z-index: 10; display: flex; flex-direction: column-reverse;
   border-top: 1px solid var(--rule); padding: 3px 6px; background: var(--panel); user-select: none; -webkit-user-select: none; }
 .toolbar[hidden] { display: none; }
@@ -115,7 +121,8 @@ body { font: 1rem/1.6 "Inter Variable", -apple-system, system-ui, sans-serif; }
 .toolbar-button:disabled { opacity: 0.35; }
 .toolbar-button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .toolbar-icon { position: relative; width: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); height: clamp(18px, calc(18px * var(--text-scale, 1)), 24px); display: block; flex: none; }
-@media (prefers-reduced-motion: reduce) { .toolbar-button { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .toolbar-button { transition: none; }
+  .markdown [class*="arrived-"] { animation-timing-function: step-end; } }
 `;
 
 const head = `<!doctype html><html><head><meta charset="utf-8">

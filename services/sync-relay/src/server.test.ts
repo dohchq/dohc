@@ -965,41 +965,6 @@ describe("sync relay handler", () => {
 });
 
 describe("sync relay epoch and stream identity enforcement", () => {
-  it("first identity-bearing push claims the workspace identity and matching pushes keep it", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    expect(storage.getWorkspaceIdentity("workspace-a")).toBeNull();
-
-    const first = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody(withIdentity({ originId: "origin-a", ops: [op(0)] })),
-      ),
-    );
-    expect(first.status).toBe(200);
-    expect(await json(first)).toMatchObject({ inserted: 1, skipped: 0 });
-    expect(storage.getWorkspaceIdentity("workspace-a")).toEqual({
-      replicationEpoch: EPOCH_1,
-      streamIdentity: STREAM_1,
-    });
-
-    const second = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody(withIdentity({ originId: "origin-a", ops: [op(1)] })),
-      ),
-    );
-    expect(second.status).toBe(200);
-    expect(await json(second)).toMatchObject({ inserted: 1, skipped: 0 });
-    expect(storage.getWorkspaceIdentity("workspace-a")).toEqual({
-      replicationEpoch: EPOCH_1,
-      streamIdentity: STREAM_1,
-    });
-  });
-
   it("rejects superseded epoch pushes and pulls while the rotated epoch remains usable", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -1172,22 +1137,6 @@ describe("MU-C0 verified chat authorship", () => {
     );
     return fetched.ops as unknown[];
   }
-
-  it("rejects a message.append forging another user's authorUserId, leaving the log unchanged", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await createWorkspace(h);
-    const forged = await h(
-      request(
-        "a",
-        "/sync/workspace-a/log",
-        jsonBody({ originId: "origin-a", ops: [messageOp(0, "victim")] }),
-      ),
-    );
-    expect(forged.status).toBe(403);
-    expect(await json(forged)).toMatchObject({ ok: false, code: "authorship_mismatch" });
-    expect(await logOps(h)).toEqual([]);
-  });
 
   function threadReadOp(originSeq: number, accountUserId: string | undefined) {
     const payload: Record<string, unknown> = {

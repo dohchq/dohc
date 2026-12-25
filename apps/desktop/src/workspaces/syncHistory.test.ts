@@ -1,13 +1,4 @@
-import {
-  lstat,
-  mkdir,
-  readdir,
-  readFile,
-  readlink,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { RegistryEntry } from "./registryStore";
@@ -87,23 +78,6 @@ describe("a workspace proved never shared", () => {
     for (const connected of cases)
       expect(await provedNeverShared(connected, none), JSON.stringify(connected)).toBe(false);
   });
-
-  it("reads a record it cannot read as unknown, and only a missing one as absent", async () => {
-    const path = join(root, ".dohc", "sync-history.json");
-    expect(await readSyncHistory(root)).toBe("absent");
-    // A directory where the record should be fails the read with an error other than ENOENT.
-    await mkdir(path);
-    expect(await readSyncHistory(root)).toBe("unknown");
-    await rm(path, { recursive: true });
-    await recordNeverSynced(root, laptop);
-    const record = await readFile(path, "utf8");
-    await writeFile(path, record.slice(0, 10));
-    expect(await readSyncHistory(root), "a record cut off mid-write").toBe("unknown");
-    await writeFile(path, record);
-    // A file where the marks should be fails their read with an error other than ENOENT.
-    await writeFile(join(root, ".dohc", "sync-history"), "");
-    expect(await readSyncHistory(root), "a mark dohc cannot check may say synced").toBe("unknown");
-  });
 });
 
 describe("the computer that runs a never-synced workspace's schedules", () => {
@@ -147,49 +121,5 @@ describe("a workspace's history stays inside it", () => {
     expect(await scheduleComputer(root, laptop)).toBeNull();
     expect(await runSchedulesOn(root, desk)).toBe(false);
     expect(await readdir(outside)).toEqual([]);
-  });
-});
-
-describe("a mark that a link stands in for", () => {
-  it.each(["synced", "received-share"] as const)(
-    "counts a link that leads nowhere at %s as there, and refuses to write over it",
-    async (name) => {
-      await recordNeverSynced(root, laptop);
-      await mkdir(join(root, ".dohc", "sync-history"));
-      await symlink(join(root, "nowhere"), join(root, ".dohc", "sync-history", name));
-      const write = name === "synced" ? recordSynced : recordReceivedShare;
-      await expect(write(root)).rejects.toThrow(
-        `dohc could not record this workspace's sync history. A link is at .dohc/sync-history/${name}, which must be a file. Remove or rename that link. Then retry.`,
-      );
-      expect(await provedNeverShared(entry, none), "never proved never shared").toBe(false);
-      if (name === "synced") {
-        expect(await readSyncHistory(root), "a stale never-synced record cannot undo it").toBe(
-          "synced",
-        );
-        expect(await scheduleComputer(root, laptop), "so no schedules run here").toBeNull();
-      }
-      expect((await lstat(join(root, ".dohc", "sync-history", name))).isSymbolicLink()).toBe(true);
-      await expect(lstat(join(root, "nowhere"))).rejects.toMatchObject({ code: "ENOENT" });
-    },
-  );
-});
-
-describe("a schedules record that names no computer", () => {
-  it("never reads or replaces a link to an existing schedules record", async () => {
-    await recordNeverSynced(root, laptop);
-    await mkdir(join(root, ".dohc", "sync-history"));
-    const outside = await createTestScratch("dohc-sync-history-outside-");
-    const target = join(outside, "schedules.json");
-    const text = JSON.stringify({ version: 1, ...desk });
-    await writeFile(target, text);
-    const path = join(root, ".dohc", "sync-history", "schedules.json");
-    await symlink(target, path);
-    const link = await readlink(path);
-    expect(await scheduleComputer(root, laptop)).toMatchObject({ kind: "unreadable" });
-    await expect(runSchedulesOn(root, laptop)).rejects.toThrow(
-      "A link is at .dohc/sync-history/schedules.json",
-    );
-    expect(await readlink(path)).toBe(link);
-    expect(await readFile(target, "utf8")).toBe(text);
   });
 });

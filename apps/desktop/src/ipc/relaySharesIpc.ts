@@ -1854,8 +1854,12 @@ export function createRelaySharesIpcHandlers<
     return ownerRelayShareOperation(
       operation,
       async (operation, credentials, session) => {
+        // Naming the person shares the files' comments, by where the server has each file.
+        const { workspaceId } = operation.workspace;
+        await pushRecordedFirst(() => dependencies.pushRecorded(workspaceId), "a share");
+        session.assertCurrent();
         const relayResult = await session.run(
-          changingGrants(operation.workspace.workspaceId, () =>
+          changingGrants(workspaceId, () =>
             relayShareJsonWithCredentials<unknown>(
               credentials,
               `/sync/shares/${encodeURIComponent(input.shareId)}/grants/${encodeURIComponent(input.grantId)}/promote`,

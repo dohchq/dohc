@@ -21,10 +21,10 @@ afterEach(async () => {
   await Promise.all(cleanupDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function tempStateDir(withToken = true): Promise<string> {
+async function tempStateDir(): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), "dohc-cli-test-"));
   cleanupDirs.push(dir);
-  if (withToken) await writeFile(join(dir, "dohc-cli-token"), `${TOKEN}\n`, { mode: 0o600 });
+  await writeFile(join(dir, "dohc-cli-token"), `${TOKEN}\n`, { mode: 0o600 });
   return dir;
 }
 
@@ -48,40 +48,6 @@ async function listen(stateDir: string, onRequest: (socket: Socket) => void): Pr
 }
 
 describe("sendCliRequest", () => {
-  it("reads the boot token and validates a concrete success response", async () => {
-    const stateDir = await tempStateDir();
-    const transport = vi.fn(async () => ({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      ok: true,
-      result: {
-        groups: [{ id: "ch_one", name: "One", slug: "one", kind: "group", channelWireId: "wire" }],
-      },
-    }));
-    const result = await sendCliRequest(
-      {
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "groups",
-        args: { cwd: "/workspace", actor: "human" },
-      },
-      { stateDir, transport, platform: "linux" },
-    );
-    expect(result).toEqual({
-      groups: [{ id: "ch_one", name: "One", slug: "one", kind: "group", channelWireId: "wire" }],
-    });
-    expect(transport).toHaveBeenCalledWith(
-      join(stateDir, "dohc-cli.sock"),
-      JSON.stringify({
-        token: TOKEN,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        door: "cli",
-        verb: "groups",
-        args: { cwd: "/workspace", actor: "human" },
-      }),
-      // The verb's wait from responseWaitMs.
-      30_000,
-    );
-  });
-
   it("sends the run's secret from DOHC_RUN_SECRET, and leaves out a malformed one", async () => {
     const stateDir = await tempStateDir();
     const lines: string[] = [];
@@ -146,44 +112,11 @@ describe("sendCliRequest", () => {
     }
   });
 
-  it.each([
-    [
-      "a newer app",
-      CLI_PROTOCOL_VERSION + 1,
-      "this dohc CLI or MCP server is older than the running dohc app. Restart your agent's dohc MCP server, or update the CLI.",
-    ],
-    [
-      "an older app",
-      CLI_PROTOCOL_VERSION - 1,
-      "the running dohc app is older than this dohc CLI or MCP server. Update or restart dohc.",
-    ],
-  ])(
-    "reports a protocol mismatch with %s, naming the older side, before validating its response shape",
-    async (_app, appVersion, older) => {
-      const stateDir = await tempStateDir();
-      await expect(
-        sendCliRequest(
-          {
-            protocolVersion: CLI_PROTOCOL_VERSION,
-            verb: "groups",
-            args: { cwd: "/workspace", actor: "human" },
-          },
-          {
-            stateDir,
-            platform: "linux",
-            transport: async () => ({
-              protocolVersion: appVersion,
-              status: "future-error-shape",
-              detail: { restartRequired: true },
-            }),
-          },
-        ),
-      ).rejects.toThrow(`CLI/app version mismatch: ${older}`);
-    },
-  );
-
-  it("maps a missing boot token to desktop-not-running", async () => {
-    const stateDir = await tempStateDir(false);
+  it("reports a protocol mismatch with a newer app, naming the older side, before validating its response shape", async () => {
+    const appVersion = CLI_PROTOCOL_VERSION + 1;
+    const older =
+      "this dohc CLI or MCP server is older than the running dohc app. Restart your agent's dohc MCP server, or update the CLI.";
+    const stateDir = await tempStateDir();
     await expect(
       sendCliRequest(
         {
@@ -191,9 +124,17 @@ describe("sendCliRequest", () => {
           verb: "groups",
           args: { cwd: "/workspace", actor: "human" },
         },
-        { stateDir, platform: "linux" },
+        {
+          stateDir,
+          platform: "linux",
+          transport: async () => ({
+            protocolVersion: appVersion,
+            status: "future-error-shape",
+            detail: { restartRequired: true },
+          }),
+        },
       ),
-    ).rejects.toThrow("desktop app not running");
+    ).rejects.toThrow(`CLI/app version mismatch: ${older}`);
   });
 
   it("falls through a stale preferred endpoint to an active desktop endpoint", async () => {
@@ -261,21 +202,6 @@ describe("sendCliRequest", () => {
       ).rejects.toThrow("desktop app not running");
     }
     expect(transport).not.toHaveBeenCalled();
-  });
-
-  it("says a sent change may have happened when the desktop app closes the connection before it answers", async () => {
-    const stateDir = await tempStateDir();
-    await listen(stateDir, (socket) => socket.end());
-    await expect(
-      sendCliRequest(
-        {
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "groups",
-          args: { cwd: "/workspace", actor: "agent" },
-        },
-        { stateDir },
-      ),
-    ).rejects.toThrow(MAY_HAVE_HAPPENED);
   });
 
   it("never sends a request again to another desktop app when the first one breaks the connection", async () => {

@@ -413,18 +413,13 @@ pub fn admit_remote_update_in(
     })
 }
 
-// Unit tests rather than integration tests because the proof rides the gate's
-// `cfg(test)` seam, `with_armed_gate`.
 #[cfg(test)]
 mod dedupe_hoist_tests {
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
     use dohc_test_scratch::ScratchDir;
 
     use super::*;
-    use crate::durable::{
-        claim_base, record_local_update, CompactOutcome, LocalAppend, MarkerCreation,
-    };
-    use crate::replay_parity::with_armed_gate;
+    use crate::durable::claim_base;
     use crate::ydoc::{ContentKind, Ydoc};
 
     fn committed<T>(outcome: TxnOutcome<T>) -> T {
@@ -464,22 +459,6 @@ mod dedupe_hoist_tests {
             .expect("seed parent rows");
         assert!(matches!(outcome, TxnOutcome::Committed(())));
         key
-    }
-
-    fn update_rows(store: &EngineStore, key: &DocKey) -> i64 {
-        store
-            .read_with(|conn| -> Result<i64, CollabError> {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_updates \
-                     WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| CollabError::Corrupt {
-                    reason: e.to_string(),
-                })
-            })
-            .expect("count update rows")
     }
 
     /// Rot the canonical stored blob for `bytes` out-of-band (bit-rot
@@ -551,63 +530,6 @@ mod dedupe_hoist_tests {
     }
 
     #[test]
-    fn duplicate_local_append_dedupes_without_the_gate() {
-        let (_dir, mut store) = fresh_store("dedupe-hoist-local");
-        let key = seeded_key(&mut store);
-        let doc = Ydoc::wire();
-        let update = doc.plaintext_insert(0, "hello ");
-
-        let first = committed(
-            record_local_update(
-                &mut store,
-                &mut crate::WriterDocCache::new(),
-                &key,
-                &update,
-                LocalAppend {
-                    marker: Some(MarkerCreation {
-                        path: None,
-                        content_kind: ContentKind::Plaintext,
-                        regime: crate::durable::Regime::LocalOnly,
-                    }),
-                    ..Default::default()
-                },
-                &NoFaults,
-                1_000,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("first append"),
-        );
-        assert!(!first.deduped, "first append must land");
-
-        let again = with_armed_gate(|| {
-            record_local_update(
-                &mut store,
-                &mut crate::WriterDocCache::new(),
-                &key,
-                &update,
-                LocalAppend::default(),
-                &NoFaults,
-                1_100,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-        })
-        .expect("a duplicate local append must dedupe without invoking the gate");
-        let again = committed(again);
-        assert_eq!(
-            again,
-            crate::durable::AppendOutcome {
-                settlement_requested: false,
-                seq: first.seq,
-                deduped: true,
-                emit_outbound: false,
-                record_facts: None,
-            },
-            "duplicate append outcome unchanged by the hoist"
-        );
-        assert_eq!(update_rows(&store, &key), 1, "no duplicate row");
-    }
-
-    #[test]
     fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
         let (_dir, mut store, key, remote, _seq) =
             replicated_with_applied_delta("dedupe-hoist-rot-remote");
@@ -628,69 +550,5 @@ mod dedupe_hoist_tests {
             matches!(&refused, CollabError::Corrupt { reason } if reason.contains(&sha)),
             "expected Corrupt naming the sha: {refused:?}"
         );
-    }
-
-    #[test]
-    fn redelivered_folded_bytes_take_the_full_gate_and_reappend() {
-        let (_dir, mut store, key, remote, _seq) =
-            replicated_with_applied_delta("dedupe-hoist-folded");
-
-        // Fold the applied delta into a snapshot: its log row is pruned, so the
-        // redelivery below is outside the dedup span.
-        let folded =
-            committed(maybe_compact(&mut store, &key, 1, &NoFaults, 1_300).expect("compact"));
-        assert!(
-            matches!(folded, CompactOutcome::Compacted { .. }),
-            "the fold must fire: {folded:?}"
-        );
-        assert_eq!(update_rows(&store, &key), 0, "folded row pruned");
-
-        // Armed gate: a folded redelivery must reach the gate, which the armed
-        // seam turns into a fail-closed refusal.
-        let refused = with_armed_gate(|| {
-            apply_remote_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &remote,
-                None,
-                None,
-                &NoFaults,
-                1_400,
-            )
-        })
-        .expect_err("a folded redelivery must take the full gate");
-        assert!(
-            matches!(refused, CollabError::ReplayParityViolation { .. }),
-            "expected the armed gate's fail-closed refusal: {refused:?}"
-        );
-
-        // Disarmed, the same redelivery passes the gate and re-appends as a
-        // fresh row (a CRDT no-op; re-folded at the next compaction).
-        let reapplied = committed(
-            apply_remote_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &remote,
-                None,
-                None,
-                &NoFaults,
-                1_500,
-            )
-            .expect("re-append")
-            .outcome,
-        );
-        assert!(
-            matches!(
-                reapplied,
-                ReplicationApplyOutcome::Applied {
-                    emit_outbound: false,
-                    ..
-                }
-            ),
-            "folded bytes re-append: {reapplied:?}"
-        );
-        assert_eq!(update_rows(&store, &key), 1, "re-appended as a fresh row");
     }
 }

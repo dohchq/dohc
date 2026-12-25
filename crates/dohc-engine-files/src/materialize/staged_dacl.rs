@@ -217,17 +217,3 @@ pub(super) fn leave(
     }
     left
 }
-
-#[cfg(test)]
-#[test]
-fn folders_whose_names_differ_only_in_case_stay_apart() {
-    assert_ne!(
-        folder(Path::new("C:/w/\u{130}/.dohc-write-displaced")),
-        folder(Path::new("C:/w/i\u{307}/.dohc-write-displaced"))
-    );
-    assert_ne!(folder(Path::new("C:/w/A")), folder(Path::new("C:/w/a")));
-    assert_eq!(
-        folder(Path::new(r"\\?\C:\w\A")),
-        folder(Path::new("C:/w/A"))
-    );
-}

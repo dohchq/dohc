@@ -94,6 +94,7 @@ function engineState(
     deletedDraftId: null,
     recoveryAssets: null,
     permanentFailureWhileEditing: false,
+    saveUnanswered: false,
     permanentFailureDraftId: null,
     changedOutside,
     unsavedEditsPending: () => false,

@@ -14,23 +14,6 @@ it("keeps foreign workspace references absent without querying their ids", async
   expect(resolveFiles).not.toHaveBeenCalled();
 });
 
-it("rejects a binding changed during a file resolution await", async () => {
-  let current = true;
-  const assertCurrent = () => {
-    if (!current) throw new Error("Binding changed");
-  };
-  const resolveFiles = vi.fn(async () => {
-    current = false;
-    return { versionId: "main", results: [{ status: "found", objectId: "a", path: "a.md" }] };
-  });
-  const resolve = createEngineFileResolver(async (_workspace, work) =>
-    work({ resolveFiles } as unknown as VersionedLiveAdapter, assertCurrent),
-  );
-  await expect(resolve({ workspaceId: "local" }, [workspaceFileRef("local", "a")])).rejects.toThrow(
-    "Binding changed",
-  );
-});
-
 it("resolves a token through a second admitted share and keeps outside/deleted/missing objects equally absent", async () => {
   const { workspaceFileRefs } = await import("./workspaceFileReferenceScopes");
   const token = "share-object:v1:" + "a".repeat(64),

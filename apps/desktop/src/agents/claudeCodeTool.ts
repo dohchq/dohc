@@ -12,13 +12,25 @@ const CLAUDE_PATH_FLAGS = new Set([
   "--debug-file",
 ]);
 
+// In a rule, // starts at the top of the disk, and a Windows drive is a folder there.
+function copyRules(copiesFolder: string) {
+  const path = copiesFolder
+    .replaceAll("\\", "/")
+    .replace(/^([a-z]):/iu, (_, drive: string) => `/${drive.toLowerCase()}`);
+  const inCopy = (files: string) => `/${path}/*/${files}`;
+  return {
+    allowed: [`Read(${inCopy("**")})`, `Edit(${inCopy("**")})`],
+    refused: [`Edit(${inCopy(".dohc/**")})`, `Edit(${inCopy(".codex/**")})`],
+  };
+}
+
 export const claudeCodeTool = {
   id: "claude",
   name: "Claude Code",
   command: "claude",
   authArgs: ["auth", "status"],
   permissions:
-    "Edits workspace files and uses dohc's tools without asking. Commands follow the Commands setting. Other actions use your Claude permissions; approval requests are denied.",
+    "Edits files in the workspace and its private copies, and uses dohc's tools without asking. Commands follow the Commands setting. Other actions use your Claude permissions; approval requests are denied.",
   auth(output) {
     try {
       const value: unknown = JSON.parse(output.stdout);
@@ -45,7 +57,7 @@ export const claudeCodeTool = {
   // dohc server. --restricted drops the person's settings files too, and with
   // them their hooks and plugins; --disable-slash-commands drops their skills.
   // On Windows, Claude Code runs commands through a separate PowerShell tool.
-  arguments: ({ own, runArguments, readOnly, shell, memory, privateAsk }) => [
+  arguments: ({ own, runArguments, readOnly, shell, memory, privateAsk, copiesFolder }) => [
     "-p",
     ...own,
     // If the person's last flag needs a value, it takes this one, which dohc
@@ -72,11 +84,13 @@ export const claudeCodeTool = {
       : [
           "--allowedTools",
           "Edit(/**)",
+          ...(copiesFolder === undefined ? [] : copyRules(copiesFolder).allowed),
           "mcp__dohc",
           ...(shell ? ["Bash", "PowerShell"] : []),
           "--disallowedTools",
           "Edit(/.dohc/**)",
           "Edit(/.codex/**)",
+          ...(copiesFolder === undefined ? [] : copyRules(copiesFolder).refused),
         ]),
   ],
   serverName: "dohc",

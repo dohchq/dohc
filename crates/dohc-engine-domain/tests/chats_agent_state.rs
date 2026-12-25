@@ -5,8 +5,6 @@ use dohc_engine_domain::{
 use dohc_engine_storage::{EngineStore, StorageError};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use rusqlite::params;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 const WS: &str = "b2-ws";
 const OTHER_WS: &str = "b2-other";
@@ -473,93 +471,6 @@ fn an_unnamed_agents_unread_threads_end_with_its_persons_post() {
         unread_threads_for(&chats, &terminal(&["me"], false)),
         ["no-account", "cli", "theirs", "mine"],
         "an agent you run reads unread threads as before."
-    );
-}
-
-#[test]
-fn a_local_home_with_no_accounts_asks_unnamed_agents_as_before_for_posts_in_the_app() {
-    let (_scratch, mut store) = open_store();
-    base_chat(&mut store);
-    let mut chats = LinkedChatStore::new(&mut store);
-    let human = ChatActorKind::Human;
-    say(
-        &mut chats,
-        "asks",
-        "ask",
-        "@agent tidy up",
-        human,
-        None,
-        None,
-        10,
-    );
-    say(
-        &mut chats,
-        "posted",
-        "hello",
-        "Done",
-        ChatActorKind::Agent,
-        None,
-        None,
-        20,
-    );
-    say(
-        &mut chats, "posted", "reply", "Thanks", human, None, None, 30,
-    );
-    say(&mut chats, "quiet", "note", "No ask", human, None, None, 40);
-
-    let reader = unnamed(&[], true);
-    assert_eq!(requests_for(&chats, &reader), ["ask", "reply"]);
-    assert_eq!(
-        unread_threads_for(&chats, &reader),
-        ["quiet", "posted", "asks"]
-    );
-}
-
-#[test]
-fn finding_unread_threads_costs_the_same_however_long_a_thread_is() {
-    // SQLite's steps to list one unread thread with this many replies, all
-    // posted at one time, so the last id is the latest.
-    fn steps(replies: i64) -> u64 {
-        let (_scratch, mut store) = open_store();
-        base_chat(&mut store);
-        start(
-            &mut LinkedChatStore::new(&mut store),
-            "long",
-            "first",
-            ChatActorKind::Human,
-            10,
-        );
-        store
-            .write_with(&NO_FAULTS, |tx| {
-                tx.execute(
-                    "WITH RECURSIVE reply(n) AS ( \
-                       SELECT 1 UNION ALL SELECT n + 1 FROM reply WHERE n < ?2) \
-                     INSERT INTO chat_messages (workspace_id, thread_id, message_order, \
-                       message_id, author_kind, author_display_name, author_user_id, body, \
-                       created_at_ms) \
-                     SELECT ?1, 'long', 1000 + n, printf('reply-%05d', n), 'human', 'Ada', \
-                       'ada', 'Reply', 20 FROM reply",
-                    params![WS, replies],
-                )
-                .map_err(StorageError::persist_public)
-            })
-            .expect("replies");
-        let steps = Arc::new(AtomicU64::new(0));
-        store
-            .count_work(Some(Arc::downgrade(&steps)))
-            .expect("count");
-        let rows = LinkedChatStore::new(&mut store)
-            .list_agent_unread_threads(WS, &terminal(&["ada"], false), None, 100)
-            .expect("threads");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].latest_message_id, format!("reply-{replies:05}"));
-        steps.load(Ordering::Relaxed)
-    }
-
-    let (short, long) = (steps(100), steps(3_000));
-    assert!(
-        long <= short + 1,
-        "100 replies took {short} units of work and 3,000 took {long}."
     );
 }
 

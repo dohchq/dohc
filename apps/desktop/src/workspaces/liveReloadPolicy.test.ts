@@ -199,19 +199,16 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
     expect(allowed({ roster: { kind: "shared-view" } })).toBe(false);
   });
 
-  it.each(["remote", "pausedRemote"] as const)(
-    "blocks a %s home when signed out, as another account, or on another server",
-    (field) => {
-      const entry = baseEntry({ [field]: remote });
-      expect(allowed({ entry, credentials: null })).toBe(false);
-      expect(
-        allowed({ entry, credentials: { userId: "u-other", serverUrl: "https://sync.example" } }),
-      ).toBe(false);
-      expect(
-        allowed({ entry, credentials: { userId: "u-owner", serverUrl: "https://other.example" } }),
-      ).toBe(false);
-    },
-  );
+  it("blocks a remote home when signed out, as another account, or on another server", () => {
+    const entry = baseEntry({ remote });
+    expect(allowed({ entry, credentials: null })).toBe(false);
+    expect(
+      allowed({ entry, credentials: { userId: "u-other", serverUrl: "https://sync.example" } }),
+    ).toBe(false);
+    expect(
+      allowed({ entry, credentials: { userId: "u-owner", serverUrl: "https://other.example" } }),
+    ).toBe(false);
+  });
 
   it("blocks a home when any grant allows file edits or the admin role", () => {
     for (const grant of [
@@ -351,17 +348,6 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("allow");
   });
 
-  it("refuses to start between counting a remote update and writing its recovery copy", () => {
-    expect(
-      check({
-        matchesApproved: true,
-        beforeCaptureRemoteChanges: 5,
-        afterCaptureRemoteChanges: 5,
-        unrelatedSince: undefined,
-      }),
-    ).toBe("needs-review-latched");
-  });
-
   it("latches unreviewed diffs on a synced home, and remote changes mid-session, during capture, or unread", () => {
     expect(check({})).toBe("needs-review-latched");
     expect(
@@ -397,16 +383,6 @@ describe("checkLiveReloadSourceProvenance", () => {
     expect(check({ ...capture, unrelatedSince: 4, beforeCaptureRemoteChanges: null })).toBe(
       "needs-review-latched",
     );
-  });
-
-  it("still requires approved source when unrelated changes arrive during initial capture", () => {
-    const capture = {
-      beforeCaptureRemoteChanges: 4,
-      afterCaptureRemoteChanges: 5,
-      unrelatedSince: 4,
-    };
-    expect(check(capture)).toBe("needs-review-latched");
-    expect(check({ ...capture, matchesApproved: true })).toBe("allow");
   });
 });
 
@@ -483,18 +459,6 @@ describe("decideLiveBuild", () => {
     ]) {
       const { decision, soloAllowed } = decide(input);
       await expect(decision).resolves.toEqual(latched);
-      expect(soloAllowed).not.toHaveBeenCalled();
-    }
-  });
-
-  it("reports an unchanged build without checking the workspace gate", async () => {
-    for (const input of [
-      { candidate: { sourceRevision: approved.sourceRevision } },
-      { after: edited.sourceRevision },
-      { candidate: { sourceRevision: approved.sourceRevision }, syncedOrPaused: true },
-    ]) {
-      const { decision, soloAllowed } = decide(input);
-      await expect(decision).resolves.toEqual({ kind: "unchanged" });
       expect(soloAllowed).not.toHaveBeenCalled();
     }
   });

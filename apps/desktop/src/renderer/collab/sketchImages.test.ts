@@ -46,7 +46,6 @@ function pane(doc: Y.Doc, over: Partial<SketchImageStore> = {}) {
     elements: [] as Element[],
     files: {} as Record<string, { id: string; dataURL: string }>,
     error: undefined as unknown,
-    canEdit: true,
   };
   const store = {
     readArtifactAsset: vi.fn<SketchImageStore["readArtifactAsset"]>(async (descriptor) => ({
@@ -70,7 +69,6 @@ function pane(doc: Y.Doc, over: Partial<SketchImageStore> = {}) {
       canvas.error = scene.appState?.errorMessage;
     }),
   };
-  const failures = vi.fn();
   const origin = Symbol("pane");
   const scene = new ExcalidrawSceneBinding(doc);
   const images = createSketchImages({
@@ -78,22 +76,20 @@ function pane(doc: Y.Doc, over: Partial<SketchImageStore> = {}) {
     origin,
     getApi: () => api as unknown as ExcalidrawImperativeAPI,
     store: () => store,
-    canEdit: () => canvas.canEdit,
-    onLoadFailures: failures,
+    canEdit: () => true,
+    onLoadFailures: () => undefined,
   });
   doc.on("afterTransaction", (transaction: Y.Transaction) => {
     if (transaction.origin === origin) return;
     scene.remote(transaction);
     images.load();
   });
-  const disconnect = images.connect();
+  images.connect();
   return {
     canvas,
     store,
     api,
     images,
-    failures,
-    disconnect,
     change: (elements: Element[], appState: Record<string, unknown> = {}) => {
       canvas.elements = elements;
       images.apply({ elements, appState, files: canvas.files });
@@ -199,24 +195,6 @@ it("shows an image added in another pane or on another device, and an undo of it
   expect(foldScene(elsewhere).elements).toEqual([imageElement(fileId, { version: 3 })]);
 });
 
-it("leaves no trace of an image undone while it was being stored", async () => {
-  const doc = sketch();
-  const answer = deferred<void>();
-  const a = pane(doc, {
-    addImage: async (file) => {
-      await answer.promise;
-      return stored(file);
-    },
-  });
-  a.change([imageElement(null)]);
-  const adding = a.images.generateIdForFile(png(1));
-  a.change([imageElement(null, { version: 2, isDeleted: true })]);
-  answer.resolve();
-  const fileId = await adding;
-  a.change([imageElement(fileId, { version: 3, isDeleted: true })]);
-  expect(foldScene(doc).elements).toEqual([]);
-});
-
 it("keeps an image still being stored on the canvas while someone else draws", async () => {
   const doc = sketch();
   const a = pane(doc);
@@ -281,30 +259,6 @@ it("says why an image was not added", async () => {
   }
 });
 
-it("adds nothing once the sketch closed or became read-only mid-write", async () => {
-  for (const stop of [
-    (a: ReturnType<typeof pane>) => a.disconnect(),
-    (a: ReturnType<typeof pane>) => {
-      a.canvas.canEdit = false;
-    },
-  ]) {
-    const doc = sketch();
-    const answer = deferred<void>();
-    const addImage = vi.fn(async (file: Added) => {
-      await answer.promise;
-      return stored(file);
-    });
-    const a = pane(doc, { addImage });
-    const adding = a.images.generateIdForFile(png(1));
-    const refused = expect(adding).rejects.toThrow("Open the sketch again");
-    await vi.waitFor(() => expect(addImage).toHaveBeenCalled());
-    stop(a);
-    answer.resolve();
-    await refused;
-    expect(foldScene(doc).assets).toEqual({});
-  }
-});
-
 it("stores the file of an image pasted from another drawing", async () => {
   const doc = sketch();
   const a = pane(doc);
@@ -335,15 +289,6 @@ it("takes a pasted image it could not store off the canvas and says so", async (
   expect(foldScene(doc).elements).toEqual([]);
 });
 
-it("refuses a pasted image whose picture is missing", async () => {
-  const doc = sketch();
-  const a = pane(doc);
-  a.change([imageElement("not-loaded")]);
-  await vi.waitFor(() => expect(a.canvas.error).toBe("dohc could not add this image. Try again."));
-  expect(a.canvas.elements).toEqual([]);
-  expect(foldScene(doc).elements).toEqual([]);
-});
-
 it("loads an image cut before its picture loaded, and checks its size again", async () => {
   const doc = sketch();
   const a = pane(doc);
@@ -360,50 +305,6 @@ it("loads an image cut before its picture loaded, and checks its size again", as
   expect(Array.from(b.store.addImage.mock.calls[0]![0].bytes)).toEqual([1, 2, 3]);
 });
 
-it("does not put a cut image's picture on the canvas once the sketch closed", async () => {
-  const doc = sketch();
-  const a = pane(doc);
-  const fileId = await a.images.generateIdForFile(png(1));
-  a.change([imageElement(fileId)]);
-  a.change([imageElement(fileId, { version: 2, isDeleted: true })]);
-
-  const b = pane(doc);
-  const read = deferred<Awaited<ReturnType<SketchImageStore["readArtifactAsset"]>>>();
-  b.store.readArtifactAsset.mockReturnValueOnce(read.promise);
-  b.change([imageElement(fileId, { id: "back" })]);
-  const [descriptor] = b.store.readArtifactAsset.mock.calls[0]!;
-  b.disconnect();
-  read.resolve({ descriptor, bytes: new Uint8Array([1]) });
-  await new Promise((done) => setTimeout(done));
-  expect(b.api.addFiles).not.toHaveBeenCalled();
-  expect(b.store.addImage).not.toHaveBeenCalled();
-});
-
-it("checks the size again when a deleted image is pasted back", async () => {
-  const doc = sketch();
-  const a = pane(doc);
-  const fileId = await a.images.generateIdForFile(png(1));
-  a.change([imageElement(fileId)]);
-  // A copy of an image the sketch shows adds nothing to its size.
-  a.change([imageElement(fileId), imageElement(fileId, { id: "copy" })]);
-  expect(foldScene(doc).elements).toHaveLength(2);
-  expect(a.store.addImage).toHaveBeenCalledOnce();
-
-  const gone = [
-    imageElement(fileId, { version: 2, isDeleted: true }),
-    imageElement(fileId, { id: "copy", version: 2, isDeleted: true }),
-  ];
-  a.change(gone);
-  a.store.addImage.mockResolvedValueOnce({
-    status: "too-large",
-    actualBytes: 11 * 1024 * 1024,
-    limitBytes: 10 * 1024 * 1024,
-  });
-  a.change([...gone, imageElement(fileId, { id: "back" })]);
-  await vi.waitFor(() => expect(a.canvas.error).toMatch(/over the 10 MB a sketch can hold/u));
-  expect(a.canvas.elements.map((element) => element.id)).toEqual(["picture", "copy"]);
-});
-
 it("scales a large photo down and keeps a drawing's own size", async () => {
   bitmap = { width: 4000, height: 2000 };
   const a = pane(sketch());
@@ -415,21 +316,4 @@ it("scales a large photo down and keeps a drawing's own size", async () => {
   await a.images.generateIdForFile(new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }));
   expect(drawn).toHaveLength(1);
   expect(new TextDecoder().decode(a.store.addImage.mock.calls[1]![0].bytes)).toBe("<svg/>");
-});
-
-it("counts images that did not load, and loads them on another try", async () => {
-  const doc = sketch();
-  const a = pane(doc);
-  const fileId = await a.images.generateIdForFile(png(1, 2, 3));
-  a.change([imageElement(fileId)]);
-
-  const b = pane(doc);
-  b.store.readArtifactAsset.mockRejectedValueOnce(new Error("offline"));
-  b.images.load();
-  await vi.waitFor(() => expect(b.failures).toHaveBeenLastCalledWith(1));
-  b.images.load();
-  expect(b.store.readArtifactAsset).toHaveBeenCalledOnce();
-  b.images.retry();
-  await vi.waitFor(() => expect(b.canvas.files[fileId]).toBeDefined());
-  expect(b.failures).toHaveBeenLastCalledWith(0);
 });

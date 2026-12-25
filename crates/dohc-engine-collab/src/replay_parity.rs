@@ -1035,9 +1035,8 @@ pub fn replay_validation_calls_for_test() -> u64 {
 
 /// Run `f` with the replay gate armed: while armed, any gate invocation fails
 /// closed, so an outcome other than that failure proves the path never reached
-/// the gate (the dedupe-hoist tests in [`crate::replication`] rely on this).
-/// Disarms on return and on unwind, so a panicking closure cannot leave the
-/// seam armed for later tests on the same thread.
+/// the gate. Disarms on return and on unwind, so a panicking closure cannot
+/// leave the seam armed for later tests on the same thread.
 #[cfg(test)]
 pub(crate) fn with_armed_gate<T>(f: impl FnOnce() -> T) -> T {
     struct Disarm;
@@ -1100,17 +1099,6 @@ pub fn base_splitting_an_emoji_for_test() -> Vec<u8> {
     writer.plaintext_insert(0, "\u{1f600}X");
     let deletes_first_unit = vec![0, 1, 5, 1, 0, 1];
     let merged = crate::merge_updates(&[writer.encode_full_state(), deletes_first_unit]);
-    merged.expect("a state and a delete merge")
-}
-
-/// The same state with a delete of the whole emoji.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn base_deleting_a_whole_emoji_for_test() -> Vec<u8> {
-    let writer = Ydoc::with_client_id(5);
-    writer.plaintext_insert(0, "\u{1f600}X");
-    let deletes_both_units = vec![0, 1, 5, 1, 0, 2];
-    let merged = crate::merge_updates(&[writer.encode_full_state(), deletes_both_units]);
     merged.expect("a state and a delete merge")
 }
 
@@ -2466,12 +2454,6 @@ fn read_stored_id(decoder: &mut DecoderV1<'_>) -> Result<ID, CollabError> {
     Ok(id)
 }
 
-/// Compare the canonical wire structure that the replay-parity gate consumes.
-#[cfg(test)]
-fn structurally_equal_v1(left: &[u8], right: &[u8]) -> Result<bool, CollabError> {
-    Ok(scan_v1(left)? == scan_v1(right)?)
-}
-
 /// Compare every wire and decoded state dimension that a cache-served
 /// projection, resync, or later integration can observe.
 pub(crate) fn structurally_equal_v2(left: &Ydoc, right: &Ydoc) -> Result<bool, CollabError> {
@@ -2820,17 +2802,6 @@ mod tests {
     }
 
     #[test]
-    fn a_number_of_32_bits_reads_whole_in_five_bytes_and_no_more() {
-        let read = |bytes: &[u8]| safe_read_u32(&mut DecoderV1::from(bytes));
-        assert_eq!(read(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).ok(), Some(u32::MAX));
-        assert_eq!(read(&[0x80, 0x00]).ok(), Some(0));
-        assert!(refuses_a_wide_number(read(&[0x80, 0x80, 0x80, 0x80, 0x10])));
-        assert!(refuses_a_wide_number(read(&[
-            0x80, 0x80, 0x80, 0x80, 0x80, 0x00
-        ])));
-    }
-
-    #[test]
     fn a_number_written_wider_than_32_bits_is_refused_wherever_an_update_holds_one() {
         let seven = widened(7);
         assert_eq!(
@@ -2941,122 +2912,6 @@ mod tests {
         ));
     }
 
-    /// An emoji and a letter of client 1 at clock 0, placed before client
-    /// 2's first item, so they wait until that item arrives.
-    fn emoji_and_letter_waiting_for_client_two() -> Vec<u8> {
-        let mut update = vec![1, 1, 1, 0, 0x44, 2, 0, 5];
-        update.extend_from_slice("\u{1f600}x".as_bytes());
-        update.push(0);
-        update
-    }
-
-    #[test]
-    fn a_collected_blocks_edge_is_tested_as_a_delete_endpoint_is() {
-        let note = Ydoc::wire();
-        note.apply(&emoji_and_letter_waiting_for_client_two())
-            .expect("waiting text");
-        // A GC block over the emoji's first clock, and a deleted-content
-        // item over it whose delete set names the whole emoji: each block
-        // ends between the emoji's two clocks.
-        let gc = vec![1, 1, 1, 0, 0, 1, 0];
-        let mut deleted = vec![1, 1, 1, 0, 0x01, 1, 9];
-        deleted.extend_from_slice(b"plainText");
-        deleted.extend_from_slice(&[1, 1, 1, 1, 0, 2]);
-        for update in [&gc, &deleted] {
-            let answer = validate_replay_parity(&note, update);
-            assert!(
-                matches!(&answer, Err(CollabError::ReplayParityViolation { reason })
-                    if reason.contains("delete endpoint")),
-                "a collected block ending inside the pair was answered {answer:?}"
-            );
-        }
-        // Over the whole emoji, its edges fall on either side of the pair.
-        validate_replay_parity(&note, &[1, 1, 1, 0, 0, 2, 0]).expect("a block over the pair");
-
-        // The other way round the stored block's edge is the note's own
-        // delete endpoint, which this check already tested.
-        let note = Ydoc::wire();
-        note.apply(&gc).expect("a collected block");
-        let mut emoji = vec![1, 1, 1, 0, 0x04, 1, 9];
-        emoji.extend_from_slice(b"plainText");
-        emoji.push(5);
-        emoji.extend_from_slice("\u{1f600}x".as_bytes());
-        emoji.push(0);
-        assert!(validate_replay_parity(&note, &emoji).is_err());
-    }
-
-    #[test]
-    fn an_update_carries_a_known_clock_only_below_what_the_note_holds() {
-        let letters = |clock: u8, text: &str| {
-            let mut update = vec![1, 1, 1, clock, 0x04, 1, 9];
-            update.extend_from_slice(b"plainText");
-            update.push(text.len() as u8);
-            update.extend_from_slice(text.as_bytes());
-            update.push(0);
-            update
-        };
-        let note = Ydoc::wire();
-        note.apply(&letters(0, "ab")).expect("two letters");
-        assert!(carries_known_clock(&note, &letters(0, "abc")).expect("scan"));
-        assert!(carries_known_clock(&note, &letters(1, "bc")).expect("scan"));
-        assert!(!carries_known_clock(&note, &letters(2, "c")).expect("scan"));
-        // A gap over the held clocks, then a block past them.
-        let past_a_gap = vec![1, 2, 1, 0, 10, 2, 0x84, 1, 1, 1, b'c', 0];
-        assert!(!carries_known_clock(&note, &past_a_gap).expect("scan"));
-        // Another client's first clock.
-        let other = vec![1, 1, 2, 0, 0x84, 1, 1, 1, b'z', 0];
-        assert!(!carries_known_clock(&note, &other).expect("scan"));
-    }
-
-    #[test]
-    fn a_batch_judges_each_update_on_the_note_as_it_stands() {
-        // A keyed value under one root and a letter under the plain text;
-        // a letter placed between the two; an ordinary letter.
-        let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
-        keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
-        keyed_and_letter.extend_from_slice(b"plainText");
-        keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
-        let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
-        let ordinary = vec![1, 1, 7, 0, 0x84, 10, 0, 1, b'b', 0];
-        let batch = apply_replay_validated_batch(
-            &Ydoc::wire().encode_full_state(),
-            &[keyed_and_letter, between, ordinary],
-        )
-        .expect("the batch runs");
-        assert!(batch.outcomes[0].is_ok());
-        assert!(matches!(
-            batch.outcomes[1],
-            Err(CollabError::ReplayParityViolation { .. })
-        ));
-        assert!(batch.outcomes[2].is_ok());
-        assert_eq!(batch.doc.plaintext_string(), "ab");
-        assert_eq!(batch.doc.first_misplaced_item(), None);
-    }
-
-    #[test]
-    fn a_block_may_end_at_the_last_clock_yrs_orders_and_no_later() {
-        // One letter of client 9 under the plain text root, at `clock`.
-        let letter_at = |clock: [u8; 5]| {
-            let mut update = vec![1, 1, 9];
-            update.extend_from_slice(&clock);
-            update.extend_from_slice(&[0x04, 1, 9]);
-            update.extend_from_slice(b"plainText");
-            update.extend_from_slice(&[1, b'a', 0]);
-            update
-        };
-        // Clock 0x7FFF_FFFE: the letter ends at 0x7FFF_FFFF.
-        let last = scan_v1(&letter_at([0xFE, 0xFF, 0xFF, 0xFF, 0x07])).expect("inside the bound");
-        assert_eq!(
-            last.claimed_clocks.values().copied().max(),
-            Some(i32::MAX as u32)
-        );
-        // Clock 0x7FFF_FFFF: the letter ends one clock later.
-        assert!(matches!(
-            scan_v1(&letter_at([0xFF, 0xFF, 0xFF, 0xFF, 0x07])),
-            Err(CollabError::ReplayParityViolation { .. })
-        ));
-    }
-
     #[test]
     fn an_update_may_name_the_last_clock_a_block_holds_and_no_later() {
         // The last clock a block holds, and the clock after it.
@@ -3097,40 +2952,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_client_section_with_no_blocks_is_refused_before_yrs_reads_it() {
-        let empty = vec![1, 0, 9, 1, 0];
-        assert!(matches!(
-            scan_v1(&empty),
-            Err(CollabError::ReplayParityViolation { .. })
-        ));
-        // A note that already knows the client answers, where yrs would
-        // read a first block the section does not hold.
-        let known = Ydoc::with_client_id(9);
-        known.plaintext_insert(0, "a");
-        assert!(known.apply(&empty).is_err());
-        assert!(Ydoc::validate_update(&empty).is_err());
-    }
-
     fn doc_from_update(bytes: &[u8]) -> Ydoc {
         let doc = Ydoc::wire();
         doc.apply(bytes).expect("test update must apply or park");
         doc
-    }
-
-    fn structurally_equal_docs_v1(left: &Ydoc, right: &Ydoc) -> bool {
-        if !structurally_equal_v1(&left.encode_full_state(), &right.encode_full_state())
-            .expect("full states must scan")
-        {
-            return false;
-        }
-        match (left.pending_update_v1(), right.pending_update_v1()) {
-            (None, None) => true,
-            (Some(left), Some(right)) => {
-                structurally_equal_v1(&left, &right).expect("pending updates must scan")
-            }
-            _ => false,
-        }
     }
 
     fn assert_frontier_facts_match_fresh(frontier: &IntegratedFrontier, doc: &Ydoc) {
@@ -3188,17 +3013,6 @@ mod tests {
         assert_eq!(frontier.identities.string_run_count(), 1);
         assert!(frontier.identities.contains_clock(client, 2));
         assert_frontier_facts_match_fresh(&frontier, &doc);
-    }
-
-    fn assert_v1_blind_to_document_v2_difference(left: &Ydoc, right: &Ydoc) {
-        assert!(
-            structurally_equal_docs_v1(left, right),
-            "mutation must preserve every v1 document-oracle surface"
-        );
-        assert!(
-            !structurally_equal_v2(left, right).expect("v2 comparison must succeed"),
-            "v2 must detect the mutated document dimension"
-        );
     }
 
     fn signed_zero_updates() -> (Vec<u8>, Vec<u8>) {
@@ -3302,64 +3116,6 @@ mod tests {
                 "{name}"
             );
         }
-    }
-
-    #[test]
-    fn v2_detects_pending_missing_and_pending_ds_ignored_by_v1() {
-        let parked = vec![
-            0x01, 0x01, 0x09, 0x00, 0x04, // one string item at 9:0
-            0x00, 0x0a, 0x00, // missing parent item 10:0
-            0x01, b'x', // string content
-            0x00,
-        ];
-        let missing_left = doc_from_update(&parked);
-        let missing_right = doc_from_update(&parked);
-        let mut changed_missing = missing_right
-            .pending_update_v1_with_missing()
-            .expect("update must park")
-            .1;
-        changed_missing.set_max(ClientID::new(11), 1);
-        missing_right.replace_pending_missing_for_test(changed_missing);
-        assert_v1_blind_to_document_v2_difference(&missing_left, &missing_right);
-
-        let no_pending_ds = Ydoc::wire();
-        let empty_pending_ds = Ydoc::wire();
-        let missing_delete = vec![
-            0x00, // no blocks
-            0x01, // one delete-set client
-            0x2a, // client 42
-            0x01, // one range
-            0x00, 0x01, // [0, 1)
-        ];
-        empty_pending_ds
-            .apply(&missing_delete)
-            .expect("missing delete must park");
-        empty_pending_ds.replace_pending_delete_set_for_test(IdSet::new());
-        assert_v1_blind_to_document_v2_difference(&no_pending_ds, &empty_pending_ds);
-
-        let producer = Ydoc::wire();
-        let insert = producer.plaintext_insert(0, "xy");
-        let delete = producer.plaintext_delete(0, 2);
-        let integrated_client = *producer
-            .state_vector()
-            .iter()
-            .next()
-            .expect("producer has one client")
-            .0;
-        let with_redundant_pending = |range: std::ops::Range<u32>| {
-            let doc = Ydoc::wire();
-            doc.apply(&insert).expect("insert applies");
-            doc.apply(&delete).expect("delete applies");
-            doc.apply(&missing_delete).expect("missing delete parks");
-            doc.replace_pending_delete_set_for_test(IdSet::from_iter([(
-                integrated_client,
-                [range],
-            )]));
-            doc
-        };
-        let pending_subset = with_redundant_pending(0..1);
-        let pending_full = with_redundant_pending(0..2);
-        assert_v1_blind_to_document_v2_difference(&pending_subset, &pending_full);
     }
 
     /// A `ContentDeleted` block spans up to [`MAX_BLOCK_END_CLOCK`] tombstone

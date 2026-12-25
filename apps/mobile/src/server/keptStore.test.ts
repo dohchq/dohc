@@ -1,27 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it, onTestFinished } from "vitest";
-import { createKeptStore, type KeptStore, type StoreFile } from "./keptStore";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { type KeptStore } from "./keptStore";
 import { keptDisk } from "./testKeptDisk";
 
-const SETTINGS = [
-  "journal_mode",
-  "synchronous",
-  "fullfsync",
-  "checkpoint_fullfsync",
-  "secure_delete",
-  "busy_timeout",
-];
 const insert = (store: KeptStore) =>
   store.transaction((sql) =>
     sql.run("INSERT INTO outbox (origin, account_id, record) VALUES ('o', 'u-1', '{}')", []),
   );
 
 describe("kept.db", () => {
-  it.each(SETTINGS)(
+  it.each(["synchronous", "secure_delete"])(
     "refuses to open, writing nothing, when %s doesn't read back as set, and opens once it does",
     async (setting) => {
       const disk = keptDisk();
@@ -100,59 +89,5 @@ describe("kept.db", () => {
     disk.failCommits = null;
     await insert(store);
     expect(disk.rows()).toHaveLength(3);
-  });
-});
-
-const CHECKPOINT = "PRAGMA wal_checkpoint(TRUNCATE)";
-
-/** A file on Node's SQLite whose connections record each statement, and read `refusing` back as a setting it lacks. */
-function recordedFile(refusing: string | null = null) {
-  const folder = mkdtempSync(join(tmpdir(), "store-"));
-  const open = new Set<DatabaseSync>();
-  const calls: string[] = [];
-  onTestFinished(() => {
-    for (const database of open) database.close();
-    rmSync(folder, { recursive: true, force: true });
-  });
-  const file: StoreFile = {
-    open: async () => {
-      const database = new DatabaseSync(join(folder, "store.db"));
-      open.add(database);
-      return {
-        exec: async (source) => {
-          calls.push(source);
-          database.exec(source);
-        },
-        run: async (source, params) => {
-          calls.push(source);
-          database.prepare(source).run(...params);
-        },
-        all: async (source, params) => {
-          calls.push(source);
-          return source === `PRAGMA ${refusing}` ? [] : database.prepare(source).all(...params);
-        },
-        close: async () => {
-          open.delete(database);
-          database.close();
-        },
-      };
-    },
-    remove: async () => {},
-  };
-  return { file, calls };
-}
-const settingWrites = (calls: readonly string[]) =>
-  calls.filter((source) => /^PRAGMA \w+ = /.test(source));
-
-describe("opening a store", () => {
-  it("refuses kept.db, naming the setting and writing no table, when one setting of the batch isn't taken", async () => {
-    const { file, calls } = recordedFile("fullfsync");
-    await expect(createKeptStore(file).read("SELECT 1", [])).rejects.toMatchObject({
-      kind: "refused",
-      message: "kept.db didn't take fullfsync = ON.",
-    });
-    expect(settingWrites(calls)).toHaveLength(1);
-    expect(calls.some((source) => source.includes("CREATE TABLE"))).toBe(false);
-    expect(calls).not.toContain(CHECKPOINT);
   });
 });

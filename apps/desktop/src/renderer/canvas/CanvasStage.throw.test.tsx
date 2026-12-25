@@ -4,6 +4,9 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CanvasStage } from "./CanvasStage";
 import type { Move, Placement } from "./types";
+import { playSound } from "../sound";
+
+vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
 type Props = ComponentProps<typeof CanvasStage>;
 const card = (id: string, x: number, y: number, width = 200, height = 100): Placement => ({
@@ -212,4 +215,15 @@ it("drops a widget on a canvas tab however fast it arrives", () => {
   expect(onMove).not.toHaveBeenCalled();
   tab.remove();
   delete (document as Partial<Document>).elementFromPoint;
+});
+
+it("sounds a throw as it is let go, like any drop, and not again where it lands", () => {
+  const { toss, to, x, frame } = setup();
+  const played = vi.mocked(playSound);
+  played.mockClear();
+  toss([20, 0]);
+  expect(played.mock.calls).toEqual([["drop"]]);
+  frame(40);
+  expect(x()).toBe(to()!.x);
+  expect(played.mock.calls).toEqual([["drop"]]);
 });

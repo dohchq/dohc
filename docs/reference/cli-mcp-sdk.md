@@ -16,7 +16,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 
 Agent prompts and scripts depend on these names. During early alpha, a rename replaces the old name outright, with no alias.
 
-- The desktop MCP server reports its version as `0.4.0`. A rename or removal of a tool, argument, or result field raises it.
+- The desktop MCP server reports its version as `0.5.0`. A rename or removal of a tool, argument, or result field raises it.
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.
 - The CLI and the desktop MCP server must speak the running app's protocol. Otherwise they stop with `CLI/app version mismatch` and name the older side: restart your agent's dohc MCP server or update the CLI when they are older, or update or restart dohc when the app is older.
 
@@ -38,7 +38,7 @@ When an agent connects, the server sends short instructions and serves the skill
 | **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_update_widget`](#dohc_update_widget), [`dohc_remove_widget`](#dohc_remove_widget) |
 | **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_delete_message`](#dohc_delete_message), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
-| **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
+| **Private copies and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo), [`dohc_create_private_copy`](#dohc_create_private_copy), [`dohc_list_private_copies`](#dohc_list_private_copies), [`dohc_update_private_copy`](#dohc_update_private_copy), [`dohc_review_private_copy`](#dohc_review_private_copy), [`dohc_resolve_private_copy`](#dohc_resolve_private_copy), [`dohc_merge_private_copy`](#dohc_merge_private_copy), [`dohc_finish_private_copy`](#dohc_finish_private_copy) |
 | **Sharing and connected agents** | [`dohc_share_canvas`](#dohc_share_canvas), [`dohc_set_share_level`](#dohc_set_share_level), [`dohc_end_share`](#dohc_end_share), [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_collection_access`](#dohc_collection_access) |
 | **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_resume_live_editing`](#dohc_resume_live_editing) |
 | **dohc app updates** | [`dohc_check_for_update`](#dohc_check_for_update), [`dohc_download_update`](#dohc_download_update), [`dohc_restart_to_update`](#dohc_restart_to_update) |
@@ -200,7 +200,7 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal, for an app that stays within its active approval or a new one that uses no data. A person approves any other access in dohc under App access; approve refuses it here, so say what is waiting and stop. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal, for an app that stays within its active approval or a new one that uses no data. A person approves any other access in dohc under App access; approve refuses it here, so say what is waiting and stop. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. Neither gives people more than the live version does: a person shares a first app that uses data, or wider access, in dohc. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
 
 - `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, approvalRevision?: integer, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId: string, grantId: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
@@ -650,14 +650,14 @@ Returns `{ ok: true, group: { id, name, slug, kind, purpose? } }`.
 
 ### `dohc_read_chat`
 
-Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.
+Read one dohc Chat thread, or one group's stream. With `threadId`: its messages (with author kind, display name, and the product, version, and model an agent reported, in `authorReported`), whether agent replies are paused and the latest run outcome, and a read-only text projection. `ownerOnly` is true when it is on a shared file and nobody but the file's owner can read it. With `group` (a name, #slug, or id): its posts and conversation messages in one order, oldest first, a page at a time from the newest end. Each post says how many replies it has, who replied, and the latest agent reply. A message an agent reported work with has `work`, and a post whose thread has such a report has its Work card in `post.work`. Pass `nextBefore` back as `before` for the older page; `limit` is 50 by default, at most 100. Messages name the agents still asked to answer them in `agentRequests`.
 
 - `threadId`: `string`
 - `group`: `string`
 - `before`: `{ createdAtMs: integer, lane: "posts" | "chat", id: string }`
 - `limit`: `integer`
 
-Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint? }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
+Returns `{ ok: true, thread: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, threadId, authorKind, authorDisplayName, authorOwnerDisplayName?, authorUserId?, body, createdAtMs, parentMessageId?, attachments, needsDecision, decisionState?, options?, optionDetails?, chosenOption?, resolvedByMessageId?, reactions?, agentRequests?, authorReported?, work?, deletedAtMs? }[], projection: { path, readOnly: true, text } } | { ok: true, stream: { group, items, nextBefore, readPosition } } | { ok: false, reason }`.
 
 ### `dohc_start_group_chat`
 
@@ -722,11 +722,11 @@ Returns `{ ok: true, threadId, messageId, deleted: true }`.
 
 ### `dohc_list_file_chats`
 
-List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. Requires the workspace engine.
+List the dohc Chats linked to a workspace file, which the person reads beside the file as Comments. Chats follow the file's stable dohc identity across renames. Each has `quote`, the passage it is on, when it is on one, and `resolved`, true while a ✅ is on its latest message. `ownerOnly` is true when the file is shared and nobody but its owner can read that chat. Requires the workspace engine.
 
 - `path`: `string`. Required.
 
-Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] } | { ok: false, reason }`.
+Returns `{ ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] } | { ok: false, reason }`.
 
 ### `dohc_start_file_chat`
 
@@ -977,7 +977,7 @@ Returns `{ ok: true, status: "applied", recordPath, field, shared } | { ok: fals
 
 ---
 
-**Versions and History.** Work in parallel workspace Versions, resolve merge conflicts, and inspect or undo History.
+**Private copies and History.** Try a change in a private copy, settle Versions made before copies replaced them, and inspect or undo History.
 
 ### `dohc_list_versions`
 
@@ -988,16 +988,6 @@ A shared view keeps no versions of its own, so it does not offer this tool.
 - `includeArchived`: `boolean`
 
 Returns `{ ok: true, versions: { kind, id, name, createdAtMs, canMergeIntoMain, madeFromVersionId?, archivedAtMs? }[], activeVersionId } | { ok: false, reason }`.
-
-### `dohc_create_version`
-
-Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the active version's files and the edits open in dohc. When dohc can tell which file stopped that, the reason names it and says whether the version was made. Owner workspace only.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `name`: `string`. Required.
-
-Returns `{ ok: true, version: { id, name }, keptPages? } | { ok: false, reason }`.
 
 ### `dohc_switch_version`
 
@@ -1028,7 +1018,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_update_version`
 
@@ -1038,7 +1028,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_archive_version`
 
@@ -1059,18 +1049,18 @@ A shared view keeps no versions of its own, so it does not offer this tool.
 
 - `afterConflictId`: `string`
 
-Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_resolve_version_conflict`
 
-Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.
+Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. For a sync conflict, pass review set to its review.id: the answer is then given to the sides as you read them, and is refused if they changed since. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `conflictId`: `string`. Required.
-- `resolution`: `{ keep: "current" | "incoming" } | { keep: "combined", text: string }`. Required.
+- `resolution`: `{ keep: "current" | "incoming", review?: string } | { keep: "combined", text: string, review?: string }`. Required.
 
-Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_list_changes`
 
@@ -1124,6 +1114,80 @@ Only the original workspace plans an agent run undo. Shared profiles do not offe
 - `kind`: `"agent-run" | "restore-batch"`
 
 Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorable: { action, objectId, path, earliestMomentId, latestMomentId, momentCount }[], skipped: { path, reason, detail }[], policyUnreadable? }`.
+
+### `dohc_create_private_copy`
+
+Copy this workspace's files, and its Collections' records as this computer has them now, into a folder of their own, to try a change without touching the workspace. Returns the folder. Work there with your own file tools and dohc-dev: dohc's other tools keep working on the workspace, never on the copy. leftOut and recordsLeftOut list what the copy lacks. Set empty to leave the records out. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+- `empty`: `boolean`
+
+Returns `{ ok: true, name, workspace, folder, files, leftOut, leftOutTotal, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] } | { ok: false, code, reason, paths? }`.
+
+### `dohc_list_private_copies`
+
+List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. lastMerge says what a person answered the last time dohc asked them to merge it. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+No arguments.
+
+Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] } | { ok: false, code, reason, paths? }`.
+
+### `dohc_update_private_copy`
+
+Bring the workspace's file changes and current records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. recordsLeftOut lists what didn't come, and the copy keeps the records it had there. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+
+Returns `{ ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] } | { ok: false, code, reason, paths? }`.
+
+### `dohc_review_private_copy`
+
+List the files the private copy called name changed since its last update, the conflicts that update left open, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes no files. A merge updates the copy first, so it can still find a new conflict. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+
+Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } } | { ok: false, code, reason, paths? }`.
+
+### `dohc_resolve_private_copy`
+
+Settle one file that the workspace and the private copy called name both changed. Give file as dohc_update_private_copy lists it. keep copy keeps the copy's file as it is now, so to combine both, edit it there first. keep workspace takes the workspace's. Returns the conflicts that remain. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+- `file`: `string`. Required.
+- `keep`: `"copy" | "workspace"`. Required.
+
+Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths? }`.
+
+### `dohc_merge_private_copy`
+
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome nothing means the copy had nothing to merge, so dohc asked nobody. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+
+Returns `{ ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "nothing", name, workspace, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged } | { ok: false, code, reason, paths? }`.
+
+### `dohc_finish_private_copy`
+
+Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. A Data Collection's records don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
+
+Private copies are the workspace owner's, so a shared view does not offer this tool.
+
+- `name`: `string`. Required.
+- `discard`: `boolean`
+
+Returns `{ ok: true, name, folder, trashed } | { ok: false, code, reason, paths? }`.
 
 ---
 
@@ -1757,6 +1821,103 @@ Run dohc ended-copy preview first. The files stay in their folder. The copy's Hi
 
 With `--json`, prints `{ schemaVersion, ok: true, name, folder, warning? }` or `{ schemaVersion, ok: false, code, reason }`.
 
+### `dohc copy`
+
+Work on a private copy of a workspace, then ask a person to merge it.
+
+A copy is a folder with the workspace's files. The workspace changes only when a person approves a merge in dohc. In a copy's folder you can leave its name out. For code in git, use a git worktree instead. For you and agents you run only.
+
+#### `dohc copy create`
+
+```sh
+dohc copy create <name> [options]
+```
+
+Copy this workspace's files and records into a folder of their own.
+
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Data Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
+
+- `--empty`: Leave the records out, so Collections start empty in the copy.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files, leftOut, leftOutTotal, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy list`
+
+```sh
+dohc copy list [options]
+```
+
+List this workspace's private copies.
+
+Outside every workspace, it lists all the copies on this computer.
+
+With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy update`
+
+```sh
+dohc copy update [name] [options]
+```
+
+Bring the workspace's changes and current records into the copy.
+
+Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy review`
+
+```sh
+dohc copy review [name] [options]
+```
+
+List what the copy changed since its last update.
+
+It changes no files. Compare the two folders it names to see each change. To find new conflicts, run dohc copy update first. A merge does too.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy resolve`
+
+```sh
+dohc copy resolve <path> [options]
+```
+
+Settle a file the workspace and the copy both changed.
+
+To combine both, edit the file in the copy's folder first. Then use --keep copy. Give the path as dohc copy update lists it.
+
+- `--keep <copy|workspace>`: Keep the copy's file as it is now, or take the workspace's. Required.
+- `--copy <name>`: The copy, when you aren't in its folder.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, path, conflicts }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy merge`
+
+```sh
+dohc copy merge [name] [options]
+```
+
+Ask to merge the copy's changes into the workspace.
+
+It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. In a run dohc started, the command ends with exit code 1 once dohc has asked. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+
+With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged }` or `{ schemaVersion, ok: true, outcome: "nothing", name, workspace, notMerged }` or `{ schemaVersion, ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
+#### `dohc copy finish`
+
+```sh
+dohc copy finish [name] [options]
+```
+
+Move a copy's folder to the trash.
+
+It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. A Data Collection's records don't count, as they never merge. It doesn't look inside node_modules folders. Run it from the workspace's folder. The files stay in the trash until you empty it.
+
+- `--discard`: Finish it even if the workspace lacks some changes.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, folder, trashed }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+
 ### `dohc update`
 
 Check for, download, and restart into a dohc update.
@@ -2226,9 +2387,9 @@ dohc document chats <path> [options]
 
 List chats linked to a workspace file.
 
-Chats follow the file across renames. Use chat show --peek with a thread ID to read it without marking it read.
+Chats follow the file across renames. ownerOnly is true on a chat that nobody else the file is shared with can read. Use chat show --peek with a thread ID to read it without marking it read.
 
-With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, path, fileObjectId, threads: { id, title, createdAtMs, updatedAtMs, linkedPathHint?, ownerOnly?: true, quote?, resolved }[] }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc document comment`
 
@@ -2524,7 +2685,7 @@ Show a thread or message and mark the thread read, or show a group's posts and c
 - `--before <position>`: For a group, show the page older than this position, as printed after older:.
 - `--limit <count>`: For a group, show at most this many items. The default is 50, the most 100.
 
-With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
+With `--json`, prints `{ schemaVersion, thread: { id, title, group, commentCount, openDecisionCount, ownerOnly?: true }, dispatch: { paused, lastRun }, messages: { id, author, body, createdAtMs, parentMessageId?, decisionState?, decisionOptions?, decisionOptionDetails?, decisionChosenOption?, attachments, runId?, agentRequests?, authorReported?, work? }[] }` or `{ schemaVersion, stream: { group, items, nextBefore, readPosition } }`.
 
 #### `dohc chat post`
 
@@ -2755,8 +2916,25 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 - `expectedDatasetId`: `UUID`
 - `beforeRevision`: `integer`
 - `limit`: `integer`
+- `tables`: `boolean`
 
-Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+
+#### `dohc dataset watch`
+
+Wait for a Collection's records or rules to change. Repeat until interrupted.
+
+Set `afterRevision` to `afterRevision` from `watch`. Prints one line of JSON for each batch of changes, oldest first. Each change has its revision, operation and time, and its author and the tables it changed when History knows them. Read the records with call or sql. Pass afterRevision to start with the changes since that revision, such as headRevision from history. A change to rules, or one on the workspace's server, can take up to 25 seconds to show.
+
+- `--once`: Return after the first changes. With timeoutMs, up to 25000, return when the time runs out too.
+
+- `workspaceId`: `string`. Required.
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `afterRevision`: `integer`
+- `timeoutMs`: `integer`
+
+Returns `{ kind: "changes", datasetId, changes: { revision, operation, recordedAtMs, tableIds?, automation?, actor? }[], afterRevision }`.
 
 #### `dohc dataset historyRevision`
 
@@ -3265,7 +3443,7 @@ Each verb takes one JSON object that names workspaceId (or - to read the JSON fr
 
 Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.
 
-Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle). For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle). For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal, then approve an update within its access, or say that it waits for the person in Your apps on that canvas. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
@@ -3299,12 +3477,12 @@ Returns `{ kind: "linkCreated", shareId, grantId, selector: { paths, versionId }
 
 Show your Personal app folder for a canvas shared with you, and the apps in it.
 
-Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
+Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. missing marks an approved app whose folder is gone; the person can stop it in Your apps. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows, and reviewReactivation takes one from its history. approve opens an app that asks for nothing, and an update within the access its person gave. Anything else, and a list's changed rules, waits for the person in dohc: Your apps on that canvas, then App access. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
 
 - `workspaceId`: `string`. Required.
 - `open`: `boolean`
 
-Returns `{ kind: "personalFolder", path, apps: { appRoot }[] }`.
+Returns `{ kind: "personalFolder", path, apps: { appRoot, missing?: true }[] }`.
 
 #### `dohc app offer`
 
@@ -3377,7 +3555,7 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[], incomplete?: true }`.
 
 #### `dohc app approveStaged`
 
@@ -3443,7 +3621,7 @@ Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenanc
 
 Prepare an app for a link or a canvas recipient.
 
-For a link, shareId and grantId come from createLink. Review the result, then approve. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.
+For a link, shareId and grantId come from createLink. Review the result, then approve. Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3471,7 +3649,7 @@ Returns `{ kind: "published", publicationId, authorityRevision, local?: true, ap
 
 Verify an app and publish it on its share link in one step.
 
-Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true. Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged, likelySecrets, or collectionAuthorityChanged. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest. A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link. Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's. needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true. Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged (it uses less or its lists changed), or likelySecrets. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest. Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop. A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link. Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's. needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3490,7 +3668,7 @@ Returns `{ kind: "deployed", first, unchanged?: true, publicationId, authorityRe
 
 Put an app link's previous version back live.
 
-Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another. Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents. Refused while the server operator holds your app publishing, and when another device or agent changed the live version first. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another. Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents. An earlier version that uses more than the live one waits for a person, who publishes it from the app’s widget menu in dohc. Refused while the server operator holds your app publishing, and when another device or agent changed the live version first. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
@@ -3704,7 +3882,7 @@ With `--json`, prints `{ schemaVersion, agentRunId, agentName, planToken, trunca
 
 ### `dohc version`
 
-Read and change the workspace's versions and their open conflicts.
+Compare, merge and archive the workspace's older versions, and settle conflicts. For new work, use dohc copy.
 
 Versions belong to the owning workspace. A change first saves the edits open in dohc, or refuses when dohc can't.
 
@@ -3744,21 +3922,11 @@ dohc version conflicts [options]
 
 List open conflicts from merges and from sync.
 
-With --json, print each conflict's sides.
+With --json, print each conflict's sides, and the review id of a sync conflict.
 
 - `--after <conflict>`: Continue after this conflict ID from the previous page.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
-
-#### `dohc version create`
-
-```sh
-dohc version create <name> [options]
-```
-
-Create a version from the active one and switch to it.
-
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, keptPages? }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version switch`
 
@@ -3782,7 +3950,7 @@ Merge a version into Main.
 
 Only versions made from Main can merge into Main. Prints the open conflicts the merge leaves.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version update`
 
@@ -3794,7 +3962,7 @@ Bring Main's changes into a version made from Main.
 
 Prints the open conflicts the update leaves. A protected file both sides changed stays as the version has it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version archive`
 
@@ -3832,8 +4000,9 @@ Use - to read the combined text from stdin. Give exactly one of --keep, --text o
 
 - `--keep <side>`: Keep current or incoming, as version conflicts names the sides.
 - `--text <text>`: Replace both sides with this combined text.
+- `--review <review>`: Answer the sides as version conflicts printed them with this review id. Needed when the file changed after a sync conflict opened. Refuses if it changed again since.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, incomingPath?, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc automation`
 

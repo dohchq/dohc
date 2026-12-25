@@ -290,9 +290,6 @@ It retains the trace and validation receipt, closes its own process, and removes
 
 The orchestrator owns packaged measurements and the final performance verdict.
 
-Run `node --test tools/perf-profiling/packaged-benchmark.test.mjs` for CLI, lifecycle, fixture, and summary checks. The fixture contract check imports the automation executor, so build `@dohc/app-backend-runtime` first, as the JS gate does.
-These tests also run through the canonical root test command. They do not launch the GUI workload.
-
 This harness profiles the desktop renderer on seeded workspaces. Each scenario
 opens its file from the canvas Files list, and measures:
 
@@ -473,7 +470,6 @@ node --import ./services/sync-relay/node_modules/tsx/dist/loader.mjs tools/perf-
 
 Smoke uses separate/shared two-session 2 MiB documents and three updates/session.
 Without engineBinary it proves storage/worker/client plumbing, not native or GUI paths.
-Run the harness suite with node --test tools/perf-profiling/packaged-benchmark.test.mjs.
 
 ## Run the full profiles
 
