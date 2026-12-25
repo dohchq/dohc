@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { declareSceneRoots, insertElementRevision } from "@dohc/excalidraw-scene";
+import { declareSceneRoots, foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 import type { PresenceTransport } from "./collab/presenceChannel";
 
@@ -78,6 +78,7 @@ vi.mock("@excalidraw/excalidraw", () => {
 
 import ExcalidrawCanvas from "./ExcalidrawCanvas";
 import { EMPTY_EXCALIDRAW_DOCUMENT, parseExcalidrawDocument } from "./excalidrawDocument";
+import { hasPendingYDocDeliveries, settleYDocDeliveries } from "./pendingYDocDeliveries";
 
 const animationFrames = new Map<number, FrameRequestCallback>();
 let nextAnimationFrame = 1;
@@ -158,6 +159,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   excalidraw.updateScene.mockReset();
   excalidraw.view.elements = [];
@@ -294,4 +296,131 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
     expect(presence.activePolls()).toBe(0);
   });
   expect(presence.leaveCalls()).toBe(1);
+});
+
+type Change = (
+  elements: readonly unknown[],
+  appState: Record<string, unknown>,
+  files: Record<string, unknown>,
+) => void;
+
+const SKETCH = parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT);
+
+/** A canvas on its own document, with the clock and every write to the document in hand. */
+async function drawingCanvas() {
+  const doc = new Y.Doc();
+  declareSceneRoots(doc);
+  const view = render(<ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} />);
+  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const writes: number[] = [];
+  const began = Date.now();
+  doc.on("update", () => writes.push(Date.now() - began));
+  const stroke = (version: number) => ({ ...rectangle(version, version, version), id: "stroke" });
+  return {
+    doc,
+    view,
+    writes,
+    stroke,
+    /** One frame of the stroke, as Excalidraw reports it. */
+    draw(version: number, cursorButton: "down" | "up" = "down") {
+      excalidraw.view.elements = [stroke(version)];
+      act(() =>
+        (excalidraw.props?.onChange as Change)(excalidraw.view.elements, { cursorButton }, {}),
+      );
+      flushAnimationFrame();
+    },
+    drawn: () => foldScene(doc).elements.find(({ id }) => id === "stroke")?.version,
+  };
+}
+
+it("writes a stroke at once, then twice a second, and in full when it ends", async () => {
+  const { draw, drawn, writes } = await drawingCanvas();
+  for (let frame = 1; frame <= 300; frame += 1) {
+    draw(frame);
+    if (frame === 1) expect(drawn()).toBe(1);
+    act(() => vi.advanceTimersByTime(1000 / 60));
+  }
+  // Excalidraw reports the button up before it adds the last point.
+  draw(300, "up");
+  draw(301, "up");
+  expect(drawn()).toBe(301);
+  expect(writes.length).toBeLessThanOrEqual(12);
+  // The engine saves the whole file 800 ms after the last update it gets.
+  const gaps = writes.slice(1).map((at, index) => at - writes[index]!);
+  expect(Math.max(...gaps)).toBeLessThan(600);
+});
+
+it("writes the rest of a stroke whose end is never reported", async () => {
+  const { draw, drawn } = await drawingCanvas();
+  draw(1);
+  draw(2);
+  expect(drawn()).toBe(1);
+  act(() => vi.advanceTimersByTime(500));
+  expect(drawn()).toBe(2);
+});
+
+it("keeps a stroke the document lacks and drops what someone else deleted", async () => {
+  const { doc, draw, drawn, stroke } = await drawingCanvas();
+  act(() => insertElementRevision(doc, rectangle(1, 10, 20)));
+  const change = excalidraw.props?.onChange as Change;
+  // The pen goes down with nothing drawn yet, so the stroke waits for the next write.
+  act(() => change([rectangle(1, 10, 20)], { cursorButton: "down" }, {}));
+  flushAnimationFrame();
+  excalidraw.view.elements = [rectangle(1, 10, 20), stroke(5)];
+  act(() => change(excalidraw.view.elements, { cursorButton: "down" }, {}));
+  flushAnimationFrame();
+  expect(drawn()).toBeUndefined();
+
+  const shown = () =>
+    (excalidraw.updateScene.mock.lastCall as unknown as [{ elements: unknown[] }])[0].elements;
+  act(() => insertElementRevision(doc, { ...rectangle(2, 11, 20), isDeleted: true }));
+  expect(shown()).toEqual([expect.objectContaining({ id: "shape", isDeleted: true }), stroke(5)]);
+  // A shape can also leave the document without leaving a deleted element behind.
+  const { revisions } = declareSceneRoots(doc);
+  act(() => doc.transact(() => [...revisions.keys()].forEach((key) => revisions.delete(key))));
+  expect(shown()).toEqual([stroke(5)]);
+  draw(6, "up");
+  expect(drawn()).toBe(6);
+});
+
+it("writes the rest of a stroke when the sketch closes", async () => {
+  const { draw, drawn, view } = await drawingCanvas();
+  draw(1);
+  draw(2);
+  view.unmount();
+  expect(drawn()).toBe(2);
+});
+
+it("writes the rest of a stroke to its own sketch when another replaces it", async () => {
+  const { draw, drawn, view } = await drawingCanvas();
+  const other = new Y.Doc();
+  declareSceneRoots(other);
+  draw(1);
+  draw(2);
+  view.rerender(<ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={other} />);
+  act(() => vi.advanceTimersByTime(1000));
+  expect(drawn()).toBe(2);
+  expect(foldScene(other).elements).toEqual([]);
+});
+
+it("drops the rest of a stroke when editing stops", async () => {
+  const { doc, draw, drawn, view } = await drawingCanvas();
+  draw(1);
+  draw(2);
+  view.rerender(<ExcalidrawCanvas document={SKETCH} readOnly sceneDoc={doc} />);
+  act(() => vi.advanceTimersByTime(1000));
+  view.unmount();
+  expect(drawn()).toBe(1);
+});
+
+it("writes the rest of a stroke before dohc quits", async () => {
+  const { draw, drawn } = await drawingCanvas();
+  draw(1);
+  expect(hasPendingYDocDeliveries()).toBe(false);
+  draw(2);
+  expect(hasPendingYDocDeliveries()).toBe(true);
+  await settleYDocDeliveries();
+  expect(drawn()).toBe(2);
+  expect(hasPendingYDocDeliveries()).toBe(false);
 });
