@@ -21,8 +21,9 @@ async function fakeS3(
     pageSize?: number;
     /** Looks whether a name is free, then stores a little later, as storage without a real condition would. */
     lateStoreMs?: number;
-    /** Waits this long in the middle of an object that is read, whose size it doesn't tell. */
+    /** Waits this long in the middle of an object that is read. */
     slowReadMs?: number;
+    tellsSize?: boolean;
     ignoresCondition?: boolean;
     /** Answers "taken" but replaces the object anyway. */
     replacesOnRefusal?: boolean;
@@ -105,7 +106,7 @@ async function fakeS3(
         if (!there) return fail(404, "NoSuchKey");
         const stored = objects.get(name)!;
         if (!behavior.slowReadMs) return answer(200, stored);
-        response.writeHead(200);
+        response.writeHead(200, behavior.tellsSize ? { "content-length": stored.length } : {});
         response.write(stored.subarray(0, stored.length / 2));
         await pause(behavior.slowReadMs);
         return void response.end(stored.subarray(stored.length / 2));
@@ -240,10 +241,14 @@ describe("second copy storage calls", () => {
     await expect(bucket.put("log/1", small)).rejects.toThrow(/in time/);
     expect(await bucket.put("log/2", large)).toBe("created");
 
-    const s3 = await fakeS3({ slowReadMs: 600 }),
+    const behavior: Parameters<typeof fakeS3>[0] = { slowReadMs: 600 },
+      s3 = await fakeS3(behavior),
       reader = s3.open({ tryForMs: 200 });
     s3.objects.set("log/1", small).set("log/2", large);
     await expect(reader.get("log/1")).rejects.toThrow(/in time/);
+    expect((await reader.get("log/2"))?.equals(large)).toBe(true);
+    // The size counts from the start, so a slow first half may take some of the second half's time.
+    Object.assign(behavior, { slowReadMs: 1_600, tellsSize: true });
     expect((await reader.get("log/2"))?.equals(large)).toBe(true);
   });
 
