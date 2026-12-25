@@ -237,6 +237,24 @@ it("stays closed when the workspace closes while automations are still being rea
   }
 });
 
+it("stays closed when the workspace closes between an open that failed and its retry", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-before-retry-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(
+    new AutomationStoreNotOpenedError("The workspace has not finished opening."),
+  );
+  try {
+    const closing = executor.open().then(() => executor.close());
+    await Promise.all([closing, executor.workspaceOpened()]);
+    expect(executor.schedules()).toBeNull();
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("keeps private reach reasons out of a recipient's direct press and retry", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),

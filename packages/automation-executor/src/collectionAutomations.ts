@@ -2146,8 +2146,8 @@ export class CollectionAutomations {
     if (this.state !== "open") {
       // A close during an engine restart also cancels its reopen.
       this.reopenAfterRestart = false;
-      // An open still reading would otherwise finish after this close.
-      if (this.state === "closed" && this.opened !== null) {
+      // An open still reading, or about to try again, would otherwise finish after this close.
+      if (this.state === "closed") {
         this.generation += 1;
         this.opened = null;
       }
