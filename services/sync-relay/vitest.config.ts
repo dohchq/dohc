@@ -2,6 +2,7 @@ import { lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineConfig } from "vitest/config";
+import { checkWorkers } from "../../scripts/verification/heavy-check.mjs";
 
 // macOS $TMPDIR is a link into /private. Tests that make folders under
 // os.tmpdir() must hold the path that code resolving links sees.
@@ -30,6 +31,7 @@ function privateShortTmpdir(): string {
 export default defineConfig({
   test: {
     testTimeout: 30_000,
+    maxWorkers: await checkWorkers(),
     maxConcurrency: 2,
     setupFiles: ["./vitest.setup.ts"],
     // expect.poll's own default is 1 s; a loaded host needs the same 10 s as desktop.

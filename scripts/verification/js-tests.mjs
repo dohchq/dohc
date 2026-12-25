@@ -15,7 +15,7 @@ import {
   slowest,
   testRecordReporter,
 } from "./flaky.mjs";
-import { affectedPackages, packageReferences } from "./selection.mjs";
+import { affectedPackages, packageReferences, scriptCommand } from "./selection.mjs";
 
 const databasePackages = new Set([
   "@dohc/workspace-postgres",
@@ -249,7 +249,10 @@ export async function testWorkspace({
       // A test that failed in an earlier command of the script stopped the commands after it, which never ran.
       let script;
       try {
-        script = JSON.parse(readLog(join(rerun, "package.json"))).scripts?.[args.at(-1)];
+        script = scriptCommand(
+          JSON.parse(readLog(join(rerun, "package.json"))).scripts,
+          args.at(-1),
+        );
       } catch {
         return [];
       }

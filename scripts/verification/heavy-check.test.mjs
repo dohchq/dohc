@@ -1,0 +1,333 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { checkLimit, checkRoot, focusedRun } from "./heavy-check.mjs";
+
+const repoRoot = resolve(import.meta.dirname, "../..");
+const wrapper = join(import.meta.dirname, "heavy-check.mjs");
+const slotCode = new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url).href;
+// Reports that it runs, then exits once the test creates its release file.
+const holdCommand = `
+  const { existsSync, writeFileSync } = require("node:fs");
+  const [name, code] = process.argv.slice(1);
+  writeFileSync(name + ".started", String(process.pid));
+  setInterval(() => existsSync(name + ".release") && process.exit(Number(code ?? 0)), 20);
+`;
+
+async function until(condition, what) {
+  const deadline = Date.now() + 30_000;
+  while (!condition()) {
+    assert.ok(Date.now() < deadline, `Timed out waiting for ${what}.`);
+    await sleep(20);
+  }
+}
+
+/** A private slot root, and commands that use it. Nothing here can see the host's own slots. */
+function fixture(t, limit = 1) {
+  const root = mkdtempSync(join(tmpdir(), "dohc-heavy-check-"));
+  const slots = join(root, "slots");
+  const children = [];
+  mkdirSync(slots);
+  writeFileSync(join(slots, "heavy-checks"), `${limit}\n`);
+  const env = {
+    ...process.env,
+    CI: "",
+    DOHC_BUILD_SLOT_ROOT: slots,
+    DOHC_CHECK_SLOT: "",
+    npm_lifecycle_event: "fixture-check",
+  };
+  const start = (args, extra = {}) => {
+    const child = spawn(process.execPath, args, { cwd: root, env: { ...env, ...extra } });
+    const run = { child, stdout: "", stderr: "", closed: once(child, "close") };
+    child.stdout.on("data", (chunk) => (run.stdout += chunk));
+    child.stderr.on("data", (chunk) => (run.stderr += chunk));
+    children.push(run);
+    return run;
+  };
+  t.after(async () => {
+    for (const { child, closed } of children) {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await closed;
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
+  return {
+    root,
+    slots,
+    start,
+    check: (args, extra) => start([wrapper, "node", ...args], extra),
+    hold: (name, code = 0) =>
+      start([wrapper, "node", "-e", holdCommand, join(root, name), String(code)]),
+    started: (name) => existsSync(join(root, `${name}.started`)),
+    release: (name) => writeFileSync(join(root, `${name}.release`), ""),
+    held: () => readdirSync(slots).filter((name) => /^check-slot-\d+$/u.test(name)),
+  };
+}
+
+// Each test has its own slot root, so they run side by side.
+describe("heavy check slots", { concurrency: 4 }, () => {
+  test("only the configured number of checks run at once, and a waiter says who holds the slots", async (t) => {
+    const host = fixture(t, 2);
+    const [first, second] = [host.hold("first"), host.hold("second")];
+    await until(() => host.started("first") && host.started("second"), "two checks");
+    const third = host.hold("third");
+    await until(() => /waiting for a check slot/u.test(third.stderr), "the third check to wait");
+    assert.match(third.stderr, /check-slot-1: pid \d+.*fixture-check/u);
+    assert.equal(third.stdout, "");
+    assert.equal(host.started("third"), false);
+    assert.equal(host.held().length, 2);
+    host.release("first");
+    await until(() => host.started("third"), "the third check to start");
+    host.release("second");
+    host.release("third");
+    await Promise.all([first.closed, second.closed, third.closed]);
+    assert.deepEqual(host.held(), []);
+  });
+
+  test("the command's arguments, output, and exit code pass through, and a failure frees the slot", async (t) => {
+    const host = fixture(t);
+    const script =
+      "console.log(JSON.stringify(process.argv.slice(1)));console.error('err');process.exit(7)";
+    const run = host.check(["-e", script, "two words", "--grep=@a|@b"]);
+    assert.deepEqual(await run.closed, [7, null]);
+    assert.deepEqual(JSON.parse(run.stdout), ["two words", "--grep=@a|@b"]);
+    assert.equal(run.stderr.trim(), "err");
+    assert.deepEqual(host.held(), []);
+  });
+
+  test("a check started by a check shares its slot", async (t) => {
+    const host = fixture(t);
+    const run = host.check([wrapper, "node", wrapper, "node", "-e", "console.log('inner')"]);
+    assert.deepEqual(await run.closed, [0, null]);
+    assert.equal(run.stdout.trim(), "inner");
+    assert.doesNotMatch(run.stderr, /waiting/u);
+  });
+
+  test("an inherited marker counts only while its owner lives and holds the slot", async (t) => {
+    const host = fixture(t);
+    const holder = host.hold("holder");
+    await until(() => host.started("holder"), "the holder");
+    const gone = host.start(["-e", ""]);
+    await gone.closed;
+    const slot = join(host.slots, "check-slot-1");
+    const stale = [
+      { pid: gone.child.pid }, // Its process ended.
+      { pid: process.pid, slot }, // Another process owns the slot now.
+      { pid: process.pid, slot: join(host.slots, "check-slot-2") }, // The slot was released.
+    ].map((marker, index) =>
+      host.check(["-e", holdCommand, join(host.root, `stale-${index}`)], {
+        DOHC_CHECK_SLOT: JSON.stringify(marker),
+      }),
+    );
+    await until(() => stale.every((run) => /waiting/u.test(run.stderr)), "stale markers to wait");
+    // The verifier's marker names no slot: its lane is its admission.
+    const lane = host.check(["-e", "console.log('lane')"], {
+      DOHC_CHECK_SLOT: JSON.stringify({ pid: process.pid }),
+    });
+    assert.deepEqual(await lane.closed, [0, null]);
+    assert.equal(lane.stdout.trim(), "lane");
+    for (const name of ["holder", "stale-0", "stale-1", "stale-2"]) host.release(name);
+    await Promise.all([holder, ...stale].map((run) => run.closed));
+  });
+
+  test("a crashed check's slot goes to the next check", async (t) => {
+    const host = fixture(t);
+    const crashed = host.hold("crashed");
+    await until(() => host.started("crashed"), "the check that crashes");
+    crashed.child.kill("SIGKILL");
+    await once(crashed.child, "exit");
+    host.release("crashed"); // Its own command may outlive it.
+    const owner = join(host.slots, "check-slot-1", "owner.json");
+    assert.ok(existsSync(owner), "a crash leaves the slot behind");
+    const past = new Date(Date.now() - 10 * 60_000);
+    utimesSync(owner, past, past);
+    const next = host.check(["-e", "console.log('next')"]);
+    assert.deepEqual(await next.closed, [0, null]);
+    assert.equal(next.stdout.trim(), "next");
+  });
+
+  test(
+    "an interrupted check frees its slot after its command stops",
+    { skip: process.platform === "win32" && "Windows cannot send a signal to one process" },
+    async (t) => {
+      const host = fixture(t);
+      const run = host.hold("interrupted");
+      await until(() => host.started("interrupted"), "the check");
+      run.child.kill("SIGINT");
+      assert.deepEqual(await run.closed, [130, null]);
+      assert.deepEqual(host.held(), []);
+    },
+  );
+
+  test("a check that waits for a build slot does not deadlock with the build", async (t) => {
+    const host = fixture(t);
+    const takeBuildSlot = `
+    const { acquireBuildSlot } = await import(${JSON.stringify(slotCode)});
+    const slot = await acquireBuildSlot({ root: ${JSON.stringify(host.slots)}, slots: 1 });
+  `;
+    const build = host.start([
+      "--input-type=module",
+      "-e",
+      `${takeBuildSlot}
+     const { existsSync, writeFileSync } = await import("node:fs");
+     writeFileSync("build.started", "");
+     const timer = setInterval(() => {
+       if (!existsSync("build.release")) return;
+       clearInterval(timer);
+       slot.release();
+     }, 20);`,
+    ]);
+    await until(() => host.started("build"), "the build");
+    const check = host.check([
+      "--input-type=module",
+      "-e",
+      `${takeBuildSlot} slot.release(); console.log("checked");`,
+    ]);
+    await until(() => /waiting for a build slot/u.test(check.stdout), "the check to wait");
+    assert.equal(host.held().length, 1);
+    host.release("build");
+    assert.deepEqual(await build.closed, [0, null]);
+    assert.deepEqual(await check.closed, [0, null]);
+    assert.match(check.stdout, /checked/u);
+  });
+
+  test("a check that gets no slot in time does not run and says so", async (t) => {
+    const host = fixture(t);
+    const holder = host.hold("holder");
+    await until(() => host.started("holder"), "the holder");
+    const late = host.start([
+      "--input-type=module",
+      "-e",
+      `const { takeCheckSlot } = await import(${JSON.stringify(new URL("./heavy-check.mjs", import.meta.url).href)});
+     await takeCheckSlot("late check", { wait: 200 }).catch((error) => {
+       console.error(error.message);
+       process.exitCode = error.exitCode;
+     });`,
+    ]);
+    assert.deepEqual(await late.closed, [75, null]);
+    assert.match(late.stderr, /late check did not run, so it has no result/u);
+    assert.match(late.stderr, /check-slot-1: pid \d+/u);
+    host.release("holder");
+    await holder.closed;
+  });
+
+  test("CI, a computer without the queue, and a limit of 0 take no slot", async (t) => {
+    const host = fixture(t);
+    const holder = host.hold("holder");
+    await until(() => host.started("holder"), "the holder");
+    const ci = host.check(["-e", "console.log('ci')"], { CI: "true" });
+    assert.deepEqual(await ci.closed, [0, null]);
+    assert.equal(ci.stdout.trim(), "ci");
+    assert.equal(ci.stderr, "");
+    const windows = (installed) => checkRoot({}, { platform: "win32", installed: () => installed });
+    assert.equal(windows(false), null);
+    assert.equal(windows(true), "C:\\w\\_locks");
+    assert.equal(checkRoot({ CI: "true" }, { platform: "win32", installed: () => true }), null);
+    writeFileSync(join(host.slots, "heavy-checks"), "0");
+    const unlimited = host.check(["-e", "console.log('unlimited')"]);
+    assert.deepEqual(await unlimited.closed, [0, null]);
+    assert.deepEqual(host.held(), ["check-slot-1"]);
+    host.release("holder");
+    await holder.closed;
+  });
+
+  test("the limit is 3 unless the slot root says otherwise", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "dohc-heavy-limit-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.mock.method(console, "error", () => {});
+    assert.equal(checkLimit(root), 3);
+    for (const [setting, limit] of [
+      ["5\n", 5],
+      ["0", 0],
+      ["9", 3],
+      ["many", 3],
+    ]) {
+      writeFileSync(join(root, "heavy-checks"), setting);
+      assert.equal(checkLimit(root), limit, setting);
+    }
+  });
+
+  test("a run of a few named files is focused; a folder, a name pattern, or no name is a suite", () => {
+    const desktop = join(repoRoot, "apps/desktop");
+    for (const args of [
+      ["src/a.test.ts"],
+      ["FileInspector", "--retry=0"],
+      ["-t", "saves a note", "src/a.test.ts"],
+      ["--no-file-parallelism", "src/a.test.ts"],
+    ])
+      assert.equal(focusedRun(args, desktop), true, args.join(" "));
+    for (const args of [
+      [],
+      ["src"],
+      ["-t", "saves a note"],
+      ["--reporter", "json"],
+      Array.from({ length: 6 }, (_, index) => `src/${index}.test.ts`),
+    ])
+      assert.equal(focusedRun(args, desktop), false, args.join(" "));
+  });
+
+  test("a vitest suite holds a slot until vitest exits; a focused run takes none and gets two workers", async (t) => {
+    const host = fixture(t);
+    // Stands in for vitest's own entry, which loads a config in the process that runs the suite.
+    mkdirSync(join(host.root, "cli"));
+    const cli = join(host.root, "cli/vitest.mjs");
+    writeFileSync(
+      cli,
+      `import { existsSync, writeFileSync } from "node:fs";
+     import { checkWorkers } from ${JSON.stringify(new URL("./heavy-check.mjs", import.meta.url).href)};
+     console.log("workers", await checkWorkers(8));
+     if (process.argv.includes("--hold")) {
+       writeFileSync("suite.started", "");
+       const timer = setInterval(() => existsSync("suite.release") && clearInterval(timer), 20);
+     }`,
+    );
+    const suite = host.start([cli, "run", "--hold"]);
+    await until(() => host.started("suite"), "the suite");
+    await until(() => /workers 8/u.test(suite.stdout), "the suite's worker count");
+    const focused = host.start([cli, "run", "src/a.test.ts"]);
+    assert.deepEqual(await focused.closed, [0, null]);
+    assert.match(focused.stdout, /workers 2/u);
+    const second = host.start([cli, "run"]);
+    await until(() => /waiting for a check slot/u.test(second.stderr), "the second suite to wait");
+    host.release("suite");
+    assert.deepEqual(await suite.closed, [0, null]);
+    assert.deepEqual(await second.closed, [0, null]);
+    assert.match(second.stdout, /workers 8/u);
+    assert.deepEqual(host.held(), []);
+    const ci = host.start([cli, "run", "src/a.test.ts"], { CI: "true" });
+    await ci.closed;
+    assert.match(ci.stdout, /workers 8/u);
+  });
+
+  test("the commands agents run take a slot, and the verifier's lane is exempt", () => {
+    const { scripts } = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+    for (const name of [
+      "test",
+      "typecheck",
+      "qa:smoke",
+      "qa:e2e",
+      "test:repo",
+      "test:repo:tree",
+      "test:repo:source",
+    ])
+      assert.match(scripts[name], /^node scripts\/verification\/heavy-check\.mjs (?:node|pnpm) /u);
+    assert.match(
+      readFileSync(join(import.meta.dirname, "verify.mjs"), "utf8"),
+      /process\.env\.DOHC_CHECK_SLOT = JSON\.stringify\(\{ pid: process\.pid \}\)/u,
+    );
+  });
+});

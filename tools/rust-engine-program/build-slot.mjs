@@ -1206,7 +1206,7 @@ export class TicketEvidenceError extends Error {}
  * While `hold()` returns a reason, the waiter says it once and waits without a
  * ticket, so it reserves no slot. Its wait limit starts again when the hold ends.
  */
-async function acquireSlot({
+export async function acquireSlot({
   root,
   slots,
   maxSlots = slots,

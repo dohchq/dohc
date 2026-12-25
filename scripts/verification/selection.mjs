@@ -52,6 +52,12 @@ export function readWorkspacePackages(root) {
  * `references` are [target, importer] package names from packageReferences: a
  * package whose files another package reaches into affects that package too.
  */
+/** The command a package script runs. A script that only holds a check slot (heavy-check.mjs) stands for the script it starts. */
+export function scriptCommand(scripts, name) {
+  const held = /^node \S*heavy-check\.mjs pnpm (\S+)$/u.exec(scripts?.[name] ?? "")?.[1];
+  return scripts?.[held ?? name];
+}
+
 export function affectedPackages(files, packages, references = []) {
   // With no changed file to attribute, as in an explicit job on an unchanged branch, every package runs.
   if (!files.length) return null;
