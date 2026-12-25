@@ -99,28 +99,31 @@ describe("a page that lost its connection", () => {
   it.each([
     ["at once", 0],
     ["just short of steady", STEADY_MS - 1],
-  ])("stops when each connection closes %s, and then connects once for each tap or return", async (_when, after) => {
-    const t = await steady(ready());
-    t.drop();
-    await closing(t, after);
-    expect(t.live.state()).toMatchObject({ phase: "lost", reason: "connection" });
-    expect(t.asks()).toBe(1 + SHORT_CONNECTIONS);
+  ])(
+    "stops when each connection closes %s, and then connects once for each tap or return",
+    async (_when, after) => {
+      const t = await steady(ready());
+      t.drop();
+      await closing(t, after);
+      expect(t.live.state()).toMatchObject({ phase: "lost", reason: "connection" });
+      expect(t.asks()).toBe(1 + SHORT_CONNECTIONS);
 
-    // The server answering again doesn't lift the stop.
-    t.reconnect.answering();
-    await wait(60_000);
-    expect(t.asks()).toBe(1 + SHORT_CONNECTIONS);
+      // The server answering again doesn't lift the stop.
+      t.reconnect.answering();
+      await wait(60_000);
+      expect(t.asks()).toBe(1 + SHORT_CONNECTIONS);
 
-    t.reconnect.tryAgain();
-    expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
-    await closing(t, after);
-    expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
+      t.reconnect.tryAgain();
+      expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
+      await closing(t, after);
+      expect(t.asks()).toBe(2 + SHORT_CONNECTIONS);
 
-    t.reconnect.front(false);
-    t.reconnect.front(true);
-    await closing(t, after);
-    expect(t.asks()).toBe(3 + SHORT_CONNECTIONS);
-  });
+      t.reconnect.front(false);
+      t.reconnect.front(true);
+      await closing(t, after);
+      expect(t.asks()).toBe(3 + SHORT_CONNECTIONS);
+    },
+  );
 
   it("starts over after a steady connection", async () => {
     const t = await steady(ready());
