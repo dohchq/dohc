@@ -167,11 +167,15 @@ fn edited(state: &[u8], edit: impl FnOnce(&mut yrs::TransactionMut, &yrs::TextRe
 fn page(state: &[u8], markdown: &str) -> Vec<u8> {
     let mut note = Ydoc::wire();
     note.apply(state).unwrap();
-    if note.note_schema_version() != 2 {
+    let new = note.note_schema_version() != 2;
+    if new {
         note = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     }
     note.rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, markdown)
         .unwrap();
+    if !new {
+        return note.encode_full_state();
+    }
     let line = edited(&note.encode_full_state(), |txn, sequence| {
         let end = sequence.len(txn);
         let line = sequence.insert_embed(txn, end, yrs::XmlElementPrelim::empty("block"));

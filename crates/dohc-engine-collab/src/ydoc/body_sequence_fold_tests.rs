@@ -703,6 +703,97 @@ fn typing_at_the_end_of_a_changed_line_stays_there_beside_empty_lines() {
     }
 }
 
+#[test]
+fn a_save_keeps_what_a_peer_types_in_the_empty_line_below_the_last() {
+    let live = seeded(2, "One\n\nTwo\n");
+    add_empty_line(&live);
+    let (ours, theirs) = peers(&live);
+    fold(&ours, "One\n\nTwo more\n\nThree\n");
+    edited(&theirs, |txn, sequence, _| {
+        let end = sequence.len(txn);
+        sequence.insert(txn, end, "Typed");
+    });
+    let whole = "One\n\nTwo more\n\nThree\n\nTyped\n";
+    assert_eq!(merged(&ours, &theirs), [whole, whole]);
+}
+
+/// Saves two computers make of one live page, which keeps an empty line below
+/// its last one. Merged in either order, both are whole.
+#[test]
+fn saves_beside_a_live_empty_line_and_equal_lines_come_out_whole() {
+    let math = |tex: &[&str]| {
+        let blocks = tex.iter().map(|tex| format!("$$\n{tex}\n$$\n"));
+        blocks.collect::<Vec<_>>().join("\n")
+    };
+    let lines = |lines: &[&str]| lines.join("\n\n") + "\n";
+    let cases = [
+        (
+            "a line added at the end",
+            lines(&["A", "B", "C"]),
+            [lines(&["A", "B", "C", "D"]), lines(&["X", "B", "C"])],
+            lines(&["X", "B", "C", "D"]),
+        ),
+        (
+            "an equation removed",
+            math(&["x", "y", "z"]),
+            [math(&["y", "z"]), math(&["x", "y", "w"])],
+            math(&["y", "w"]),
+        ),
+        (
+            "an equation added",
+            math(&["x", "y", "z"]),
+            [math(&["n", "x", "y", "z"]), math(&["x", "y", "w"])],
+            math(&["n", "x", "y", "w"]),
+        ),
+        (
+            "an image removed",
+            lines(&["![](x.png)", "![](y.png)", "![](z.png)"]),
+            [
+                lines(&["![](y.png)", "![](z.png)"]),
+                lines(&["![](x.png)", "![](y.png)", "![](w.png)"]),
+            ],
+            lines(&["![](y.png)", "![](w.png)"]),
+        ),
+        (
+            "a repeated line changed and one added",
+            lines(&["xx"; 5]),
+            [
+                lines(&["AA", "xx", "xx", "xx", "xx", "New"]),
+                lines(&["xx", "xx", "BB", "xx", "xx"]),
+            ],
+            lines(&["AA", "xx", "BB", "xx", "xx", "New"]),
+        ),
+        (
+            "a line above one paragraph that repeats its first",
+            "yy\nn1\nxx\nxx\nyy\n".to_owned(),
+            [
+                "New\nyy\nn1\nxx\nxx\nend\n".to_owned(),
+                "yy\nn1\nBB\nxx\nyy\n".to_owned(),
+            ],
+            "New\nyy\nn1\nBB\nxx\nend\n".to_owned(),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, base, saves, whole) in cases {
+        for empty in [false, true] {
+            for order in [[1, 2], [2, 1]] {
+                let live = seeded(2, &base);
+                if empty {
+                    add_empty_line(&live);
+                }
+                let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
+                fold(&ours, &saves[0]);
+                fold(&theirs, &saves[1]);
+                let merged = merged(&ours, &theirs);
+                if merged != [whole.clone(), whole.clone()] {
+                    wrong.push(format!("{name}, empty line {empty}, {order:?}: {merged:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Random saves over every kind of line: each reads as its file, and what two
 /// computers saved reads the same on both.
 #[test]
@@ -731,7 +822,7 @@ fn random_saves_read_as_their_file_and_merge_alike() {
             let word = |random: &mut dyn FnMut(usize) -> usize| {
                 format!("{}{}", words[random(9)], random(9))
             };
-            match random(17) {
+            match random(18) {
                 0 => format!("# {}", word(random)),
                 1 => format!(
                     "- {}\n- {}\n  - {}",
@@ -754,6 +845,7 @@ fn random_saves_read_as_their_file_and_merge_alike() {
                 12 => format!("a{}  \nb", random(9)),
                 13 => format!("![a{}](p{}.png)", random(3), random(3)),
                 14 => format!("a{}\nb{}\nc{}", random(9), random(3), random(9)),
+                16 => ["#", "```\n```", "- ", "&nbsp;"][random(4)].to_owned(),
                 15 => format!("See [[Note {}]] and $x_{}$", random(3), random(3)),
                 _ => word(random),
             }
@@ -805,6 +897,9 @@ fn random_saves_read_as_their_file_and_merge_alike() {
             if note.project(ContentKind::Richdoc).is_err() {
                 continue;
             }
+        }
+        if round % 2 == 0 {
+            add_empty_line(&note);
         }
         let (ours, theirs) = peers(&note);
         for (doc, file) in [(&ours, &saves[0]), (&theirs, &saves[1])] {
@@ -919,7 +1014,9 @@ fn bold_taken_off_by_a_peer_does_not_come_back_past_new_paragraphs() {
 }
 
 /// Two saves whose changes stand at least two lines apart merge into exactly
-/// both, in every kind of block that holds lines.
+/// both, in every kind of block that holds lines, also beside the empty line a live
+/// editor keeps below the last one. Beside lines that repeat, a file can't always
+/// say which of them changed, so there the lines may come in another order.
 #[test]
 fn random_saves_of_lines_apart_merge_into_exactly_both() {
     let mut state = 0x1234_5677_u64;
@@ -940,27 +1037,34 @@ fn random_saves_of_lines_apart_merge_into_exactly_both() {
     ];
     let (mut wrong, mut checked) = (Vec::new(), 0);
     for round in 0..1_500 {
-        let kind = round % 6;
+        let kind = round % 7;
         let file = |lines: &[String]| match kind {
             0 => lines.join("\n\n") + "\n",
             1 => format!("```js\n{}\n```\n", lines.join("\n")),
             2 => lines.join("\n") + "\n",
             3 => lines.join("  \n") + "\n",
             4 => lines.iter().map(|line| format!("- {line}\n")).collect(),
-            _ => lines.iter().map(|line| format!("> {line}\n")).collect(),
+            5 => lines.iter().map(|line| format!("> {line}\n")).collect(),
+            _ => format!("$$\n{}\n$$\n", lines.join("\n$$\n\n$$\n")),
         };
         let mut names = 0;
         let mut line = |random: &mut dyn FnMut(usize) -> usize| {
             names += 1;
-            let word = if kind == 1 {
-                "ab"
-            } else {
-                marked[random(marked.len())]
+            let word = match kind {
+                1 | 6 => "ab",
+                _ => marked[random(marked.len())],
             };
             format!("{word} n{names}")
         };
-        let base: Vec<String> = (0..5 + random(5)).map(|_| line(&mut random)).collect();
-        // What each save makes of each line: itself, nothing, another, or one more above it.
+        let repeats = round % 3 == 0;
+        let base: Vec<String> = (0..5 + random(5))
+            .map(|_| match repeats && random(3) > 0 {
+                true => ["xx", "yy"][random(2)].to_owned(),
+                false => line(&mut random),
+            })
+            .collect();
+        // What each save makes of each line: itself, nothing, another, or one more
+        // above it or below the last. Which of some equal lines went, no file says.
         let mut edits: [Vec<Option<Vec<String>>>; 2] =
             [vec![None; base.len()], vec![None; base.len()]];
         for _ in 0..2 + random(4) {
@@ -969,9 +1073,11 @@ fn random_saves_of_lines_apart_merge_into_exactly_both() {
             if edits[1 - who][near].iter().any(Option::is_some) {
                 continue;
             }
-            edits[who][at] = Some(match random(3) {
-                0 => Vec::new(),
-                1 => vec![line(&mut random)],
+            let once = base.iter().filter(|line| **line == base[at]).count() == 1;
+            edits[who][at] = Some(match random(4) {
+                0 if once => Vec::new(),
+                0 | 1 => vec![line(&mut random)],
+                2 if at + 1 == base.len() => vec![base[at].clone(), line(&mut random)],
                 _ => vec![line(&mut random), base[at].clone()],
             });
         }
@@ -990,13 +1096,22 @@ fn random_saves_of_lines_apart_merge_into_exactly_both() {
         if round % 4 < 2 {
             add_empty_line(&live);
         }
-        let (ours, theirs) = peers(&live);
-        fold(&ours, &file(&mine));
-        fold(&theirs, &file(&other));
         checked += 1;
-        let merged = merged(&ours, &theirs);
-        if merged != [both.clone(), both.clone()] {
-            wrong.push(format!("{round} kind {kind}: {base:?}\n  {mine:?}\n  {other:?}\n  gave {:?}\n  want {both:?}", merged[0]));
+        for order in [[1, 2], [2, 1]] {
+            let [ours, theirs] = order.map(|client| copy(&live, CLIENTS[client]));
+            fold(&ours, &file(&mine));
+            fold(&theirs, &file(&other));
+            let merged = merged(&ours, &theirs);
+            let lines = |text: &str| {
+                let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+                if repeats {
+                    lines.sort_unstable();
+                }
+                lines
+            };
+            if merged[0] != merged[1] || lines(&merged[0]) != lines(&both) {
+                wrong.push(format!("{round} kind {kind} {order:?}: {base:?}\n  {mine:?}\n  {other:?}\n  gave {:?}\n  want {both:?}", merged[0]));
+            }
         }
     }
     let some = wrong.iter().take(6).cloned().collect::<Vec<_>>().join("\n");
@@ -1042,5 +1157,26 @@ fn only_a_block_that_takes_too_much_work_is_written_as_one_range() {
         fold(&theirs, &file("", " one"));
         let both = file("!", " one");
         assert_eq!(merged(&ours, &theirs), [both.clone(), both]);
+    }
+}
+
+/// Changes of formatting alone count as work too.
+#[test]
+fn a_block_with_too_many_changes_of_formatting_is_written_as_one_range() {
+    for (words, apart) in [(1_000, true), (8_000, false)] {
+        let file = |bold: &str| {
+            format!("word {bold}word{bold} ")
+                .repeat(words)
+                .trim_end()
+                .to_owned()
+                + "\n"
+        };
+        let doc = seeded(2, &file(""));
+        let update = doc
+            .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &file("**"))
+            .expect("the fold");
+        assert_eq!(markdown_of(&doc), file("**"));
+        let letters = update.windows(4).any(|bytes| bytes == b"word");
+        assert_eq!(letters, !apart, "{words} words");
     }
 }

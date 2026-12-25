@@ -131,6 +131,50 @@ fn same(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
     }
 }
 
+fn lettered(tag: &str) -> bool {
+    matches!(tag, PARAGRAPH | "heading" | "codeBlock")
+}
+
+/// `same`, but a block that holds no letters, such as an equation, is one only
+/// with its own settings.
+fn alike(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
+    let (Slot::Line(had), Wanted::Line(given)) = (&before.slots[at], &target.slots[wanted]) else {
+        return same(before, target, at, wanted);
+    };
+    let (had, given) = (&before.lines[*had], &target.lines[*given]);
+    let mut settings = given.attributes.iter();
+    (lettered(had.tag) && lettered(given.tag))
+        || had.tag == given.tag
+            && settings.all(|(name, value)| {
+                matches!(*name, "type" | "path") || had.attributes.get(name) == Some(value)
+            })
+}
+
+type Same = fn(&Trace, &Target, usize, usize) -> bool;
+
+/// Where the note's slots end for a fold: before the empty line a live editor
+/// keeps below the last one, which no file shows.
+fn end_of(before: &Trace, target: &Target) -> usize {
+    let have = before.slots.len();
+    let shown = match target.slots.last() {
+        Some(Wanted::Line(line)) => !lettered(target.lines[*line].tag),
+        last => last.is_some(),
+    };
+    match before.lines.last() {
+        Some(line)
+            if shown
+                && before.lines.len() > 1
+                && line.slot + 1 == have
+                && line.tag == PARAGRAPH
+                && line.frames.is_empty()
+                && line.boundary.is_some() =>
+        {
+            have - 1
+        }
+        _ => have,
+    }
+}
+
 fn unit_in(slot: &Slot, surrogates: Range<u16>) -> bool {
     matches!(slot, Slot::Unit(unit, _) if surrogates.contains(unit))
 }
@@ -153,7 +197,7 @@ struct Change {
 }
 
 /// `change` without what both of its sides start and end with.
-fn trimmed(before: &Trace, target: &Target, change: Change) -> Change {
+fn trimmed(before: &Trace, target: &Target, change: Change, same: Same) -> Change {
     let Change { had, given } = change;
     let shorter = had.len().min(given.len());
     let mut start = 0;
@@ -255,7 +299,7 @@ fn lines_in<'a>(
     let hashed = |line: &[usize]| {
         let (first, holds) = (part(line[0]), line[1] > line[0] + 1);
         let from = match first {
-            Part::Boundary(..) if holds => line[0] + 1,
+            _ if holds && first.starts_a_line() => line[0] + 1,
             Part::Boundary(tag, _) if tag != PARAGRAPH => line[0],
             _ if holds => line[0],
             _ => return (line[0], None),
@@ -266,23 +310,31 @@ fn lines_in<'a>(
     starts.windows(2).map(hashed).collect()
 }
 
+/// How often a line stands on the two sides.
+#[derive(Clone, Copy)]
+enum Standing {
+    Once,
+    AsOften,
+    More,
+}
+
 /// Every range the fold replaces, in order. Lines that hold the same on both
 /// sides stay and split what changed around them: first each line that stands
 /// once on each side, then, between two of those, each one that stands as
 /// often on both. Where lines were added or taken away, one that stands more
-/// often on one side stays too, matched from both ends. Between two lines that
-/// stay, as many lines as there were are each changed on their own. An empty
-/// line counts only where it makes both sides as long.
-fn changed(before: &Trace, target: &Target) -> Vec<Change> {
-    let (have, want) = (before.slots.len(), target.slots.len());
+/// often on one side stays too: matched from both ends, or where it stands from
+/// the start or the end when that changes fewer lines. Between two lines that
+/// stay, as many lines as there were are each changed on their own.
+fn changed(before: &Trace, target: &Target, have: usize) -> Vec<Change> {
     let whole = Change {
         had: 0..have,
-        given: 0..want,
+        given: 0..target.slots.len(),
     };
-    let whole = trimmed(before, target, whole);
+    let whole = trimmed(before, target, whole, alike);
     if whole.had.is_empty() || whole.given.is_empty() {
         let changes = whole.had.len() != whole.given.len();
-        return Vec::from_iter(changes.then_some(whole));
+        let changes = Vec::from_iter(changes.then_some(whole));
+        return within_work(before, target, changes, have);
     }
     let had = |at: usize| match &before.slots[at] {
         Slot::Line(at) => Part::Boundary(before.lines[*at].tag, &before.lines[*at].attributes),
@@ -303,21 +355,30 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
     let given = lines_in(start..given_end, given);
     let had_at = |line: usize| had.get(line).map_or(end, |line| line.0);
     let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.0);
-    let stay = |lines: Range<usize>, wanted: Range<usize>, once: bool| {
-        let grew = lines.len() != wanted.len();
+    let equal = |&(line, wanted): &(usize, usize)| {
+        let (at, to) = (had_at(line), given_at(wanted));
+        let length = had_at(line + 1) - at;
+        length == given_at(wanted + 1) - to
+            && (0..length).all(|slot| alike(before, target, at + slot, to + slot))
+    };
+    let stay = |lines: Range<usize>, wanted: Range<usize>, by: Standing| {
+        if matches!(by, Standing::More) && lines.len() == wanted.len() {
+            return Vec::new();
+        }
         let mut places: HashMap<u64, [Vec<usize>; 2]> = HashMap::new();
-        for (side, lines, all) in [(0, lines, &had), (1, wanted, &given)] {
+        for (side, lines, all) in [(0, lines.clone(), &had), (1, wanted.clone(), &given)] {
             for line in lines {
                 if let Some(hash) = all[line].1 {
                     places.entry(hash).or_default()[side].push(line);
                 }
             }
         }
-        let mut pairs: Vec<(usize, usize)> = places
+        let mut from_ends: Vec<(usize, usize)> = places
             .into_values()
-            .filter(|[had, given]| match once {
-                true => (had.len(), given.len()) == (1, 1),
-                false => grew || had.len() == given.len(),
+            .filter(|[had, given]| match by {
+                Standing::Once => (had.len(), given.len()) == (1, 1),
+                Standing::AsOften => had.len() == given.len(),
+                Standing::More => true,
             })
             .flat_map(|[had, given]| {
                 let both = had.len().min(given.len());
@@ -327,23 +388,45 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
                     false => (had[past[0] + at], given[past[1] + at]),
                 })
             })
-            .filter(|&(line, wanted)| {
-                let (at, to) = (had_at(line), given_at(wanted));
-                let length = had_at(line + 1) - at;
-                length == given_at(wanted + 1) - to
-                    && (0..length).all(|slot| same(before, target, at + slot, to + slot))
-            })
             .collect();
-        pairs.sort_unstable();
-        in_order(&pairs)
+        from_ends.sort_unstable();
+        let mut stays = in_order(&from_ends);
+        if matches!(by, Standing::More) {
+            let held = |&(line, wanted): &(usize, usize)| {
+                had[line].1.is_some() && had[line].1 == given[wanted].1
+            };
+            let from_start = lines.clone().zip(wanted.clone()).filter(held).collect();
+            let from_end = lines.clone().rev().zip(wanted.clone().rev());
+            let mut from_end: Vec<_> = from_end.filter(held).collect();
+            from_end.reverse();
+            let changed = |stays: &Vec<(usize, usize)>| {
+                let (mut line, mut to, mut changed) = (lines.start, wanted.start, 0);
+                for &(stay, stay_wanted) in stays.iter().chain([&(lines.end, wanted.end)]) {
+                    changed += (stay - line).max(stay_wanted - to);
+                    (line, to) = (stay + 1, stay_wanted + 1);
+                }
+                changed
+            };
+            for other in [from_start, from_end] {
+                if changed(&other) < changed(&stays) {
+                    stays = other;
+                }
+            }
+        }
+        stays.retain(equal);
+        stays
     };
     let past = (had.len(), given.len());
-    let mut stays = Vec::new();
-    let (mut line, mut wanted) = (0, 0);
-    for once in stay(0..past.0, 0..past.1, true).into_iter().chain([past]) {
-        stays.extend(stay(line..once.0, wanted..once.1, false));
-        stays.push(once);
-        (line, wanted) = (once.0 + 1, once.1 + 1);
+    let mut stays = vec![past];
+    for by in [Standing::Once, Standing::AsOften, Standing::More] {
+        let (mut line, mut wanted) = (0, 0);
+        let between = |next: (usize, usize)| {
+            let mut found = stay(line..next.0, wanted..next.1, by);
+            found.push(next);
+            (line, wanted) = (next.0 + 1, next.1 + 1);
+            found
+        };
+        stays = stays.into_iter().flat_map(between).collect();
     }
     let mut changes: Vec<Change> = Vec::new();
     let mut add = |lines: Range<usize>, wanted: Range<usize>| {
@@ -351,7 +434,7 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
             had: had_at(lines.start)..had_at(lines.end),
             given: given_at(wanted.start)..given_at(wanted.end),
         };
-        let change = trimmed(before, target, change);
+        let change = trimmed(before, target, change, same);
         match changes.last_mut() {
             Some(last)
                 if (last.had.end, last.given.end) == (change.had.start, change.given.start) =>
@@ -364,73 +447,73 @@ fn changed(before: &Trace, target: &Target) -> Vec<Change> {
     };
     let (mut line, mut wanted) = (0, 0);
     for (stay, stay_wanted) in stays {
-        let pairs: Vec<(usize, usize)> = if stay - line == stay_wanted - wanted {
-            (line..stay).zip(wanted..stay_wanted).collect()
-        } else {
-            let had: Vec<usize> = (line..stay).filter(|&at| had[at].1.is_some()).collect();
-            let given = (wanted..stay_wanted).filter(|&at| given[at].1.is_some());
-            let given: Vec<usize> = given.collect();
-            match had.len() == given.len() {
-                true => had.into_iter().zip(given).collect(),
-                false => Vec::new(),
+        if stay - line == stay_wanted - wanted {
+            for (line, wanted) in (line..stay).zip(wanted..) {
+                add(line..line + 1, wanted..wanted + 1);
             }
-        };
-        for (at, to) in pairs {
-            add(line..at, wanted..to);
-            add(at..at + 1, to..to + 1);
-            (line, wanted) = (at + 1, to + 1);
+        } else {
+            add(line..stay, wanted..stay_wanted);
         }
-        add(line..stay, wanted..stay_wanted);
         (line, wanted) = (stay + 1, stay_wanted + 1);
     }
-    let changes = within_work(before, target, changes);
+    let changes = within_work(before, target, changes, have);
     match changes.len() > MOST_CHANGES {
-        true => vec![whole],
+        true => {
+            let whole = trimmed(before, target, whole, same);
+            within_work(before, target, vec![whole], have)
+        }
         false => changes,
     }
 }
 
-/// `changes`, with those of a block that takes too much work made one.
-fn within_work(before: &Trace, target: &Target, changes: Vec<Change>) -> Vec<Change> {
-    let block = |change: &Change| {
+/// `changes`, with those of a block that takes too much work made one. Letters
+/// that stay but change their marks are cut out of the string too.
+fn within_work(before: &Trace, target: &Target, changes: Vec<Change>, have: usize) -> Vec<Change> {
+    let mut cuts: Vec<(Change, bool)> = Vec::new();
+    let mut last = None;
+    for (at, wanted) in kept(&changes, have) {
+        let (Slot::Unit(_, had), Wanted::Unit(_, given)) =
+            (&before.slots[at], &target.slots[wanted])
+        else {
+            continue;
+        };
+        if before.marks[*had as usize] == target.marks[*given] {
+            continue;
+        }
+        let marks = Some((had, given));
+        match cuts.last_mut() {
+            Some((run, _)) if marks == last && run.had.end == at => {
+                (run.had.end, run.given.end) = (at + 1, wanted + 1);
+            }
+            _ => {
+                let (had, given) = (at..at + 1, wanted..wanted + 1);
+                cuts.push((Change { had, given }, false));
+            }
+        }
+        last = marks;
+    }
+    cuts.extend(changes.into_iter().map(|change| (change, true)));
+    cuts.sort_by_key(|(change, _)| (change.had.start, change.given.start));
+    let block = |(change, _): &(Change, bool)| {
         before
             .lines
             .partition_point(|line| line.slot <= change.had.start)
     };
-    let end = |block: usize| {
-        before
-            .lines
-            .get(block)
-            .map_or(before.slots.len(), |line| line.slot)
-    };
-    let mut bounded = Vec::with_capacity(changes.len());
-    for group in changes.chunk_by(|a, b| block(a) == block(b)) {
-        // Letters that stay but change their marks are cut out of the string too.
-        let restyled = |pair: &[Change]| {
-            let kept = (pair[0].had.end..pair[1].had.start).zip(pair[0].given.end..);
-            let mut last = None;
-            kept.filter(|&(at, wanted)| {
-                let marks = match (&before.slots[at], &target.slots[wanted]) {
-                    (Slot::Unit(_, had), Wanted::Unit(_, given)) => Some((*had, *given)),
-                    _ => None,
-                };
-                std::mem::replace(&mut last, marks) != marks
-                    && marks.is_some_and(|(had, given)| {
-                        before.marks[had as usize] != target.marks[given]
-                    })
-            })
-            .count()
-        };
-        let cuts = group.len() + group.windows(2).map(restyled).sum::<usize>();
-        let (first, last) = (&group[0], &group[group.len() - 1]);
-        let line = block(first);
+    let end = |block: usize| before.lines.get(block).map_or(have, |line| line.slot);
+    let mut bounded = Vec::new();
+    for group in cuts.chunk_by(|a, b| block(a) == block(b)) {
+        let line = block(&group[0]);
         let letters = end(line) - line.checked_sub(1).map_or(0, end);
-        match group.len() > 1 && cuts * letters > MOST_BLOCK_WORK {
+        let (first, last) = (&group[0].0, &group[group.len() - 1].0);
+        match group.len() > 1 && group.len() * letters > MOST_BLOCK_WORK {
             true => bounded.push(Change {
                 had: first.had.start..last.had.end,
                 given: first.given.start..last.given.end,
             }),
-            false => bounded.extend_from_slice(group),
+            false => {
+                let changes = group.iter().filter(|(_, change)| *change);
+                bounded.extend(changes.map(|(change, _)| change.clone()));
+            }
         }
     }
     bounded
@@ -484,9 +567,9 @@ pub(super) fn plan<T: ReadTxn>(
     if before.unknown_width {
         return Err(refused());
     }
-    let have = before.slots.len();
-    let changes = changed(&before, &target);
-    let mut offsets = Vec::with_capacity(have + 1);
+    let have = end_of(&before, &target);
+    let changes = changed(&before, &target, have);
+    let mut offsets = Vec::with_capacity(before.slots.len() + 1);
     let mut offset = 0_u32;
     for slot in &before.slots {
         offsets.push(offset);
