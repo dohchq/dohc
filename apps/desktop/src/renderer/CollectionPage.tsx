@@ -69,7 +69,7 @@ import {
 import { FieldsDialog } from "./collections/FieldsDialog";
 import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFilter";
 import { ViewsDialog } from "./collections/ViewsDialog";
-import { collectionChangeShell } from "./collectionChangeShells";
+import { collectionChangeShell, type CollectionChangeReports } from "./collectionChangeShells";
 import {
   collectionFieldWriteLandings,
   collectionWritesPaused,
@@ -203,6 +203,8 @@ export interface NewRecordOptions {
     recordId?: string;
     /** No answer came, as with no connection, so nothing said no. */
     unanswered?: boolean;
+    /** What makes records here went away with its page, so asking it again makes none. */
+    gone?: boolean;
   }): boolean;
 }
 
@@ -276,6 +278,24 @@ export interface CollectionPageProps {
   // The page reports when it has taken the ask.
   automationFocus: AutomationFocus | null;
   onAutomationFocused: () => void;
+}
+
+/**
+ * Files a notice that holds what a person typed and dohc did not save. Notices shows only the start of a long
+ * message, so each has an identity of its own: one that reads the same never replaces it.
+ */
+function noticeTyped(
+  reports: Pick<CollectionChangeReports, "onError">,
+  message: string,
+  typed: string,
+  retry: (() => void) | null = null,
+): void {
+  reports.onError(
+    message,
+    new TextNotSavedError(message, typed),
+    retry,
+    `collection-typed:${crypto.randomUUID()}`,
+  );
 }
 
 function DraftRow(props: { refused: boolean; children: ReactNode }) {
@@ -974,11 +994,12 @@ export function CollectionPage({
       unanswered = false,
     ) => {
       if (!unanswered) refused({});
-      if (collectionChangeShell(workspaceId)) {
+      const shell = collectionChangeShell(workspaceId);
+      if (shell) {
         const message = made
           ? `${reason} You typed: ${typed}`
           : `dohc did not create a record in ${rowHost.current.collectionName}. ${reason} You typed: ${typed}`;
-        rowHost.current.onError(message, new TextNotSavedError(message, typed), retry);
+        noticeTyped(shell, message, typed, retry);
         // The kept row holds everything typed: its values, and text an editor held that its field cannot take, under that field.
       } else
         retainUnsavedCollectionRecord(
@@ -1058,12 +1079,13 @@ export function CollectionPage({
             }
             // No row is left to say why, so what it held is kept with the failure. A file that exists and is not
             // finished keeps the shell's own resume, which writes these values when it finishes. Where nothing
-            // was made, Try again makes the record again.
+            // was made, Try again makes the record again, while there is something to make it.
             keep(
               values,
               typed,
               failure.reason,
-              failure.retry ?? (failure.partial ? null : () => void save(values, made)),
+              failure.retry ??
+                (failure.partial || failure.gone ? null : () => void save(values, made)),
               undefined,
               failure.partial,
               failure.unanswered,
@@ -1098,7 +1120,7 @@ export function CollectionPage({
           );
         const why = mayNotWrite.current() ?? "The field changed, or this view no longer shows it.";
         const message = `dohc did not save what you typed in the ${field} field of the new record. ${why} You typed: ${typed}`;
-        rowHost.current.onError(message, new TextNotSavedError(message, typed));
+        noticeTyped(collectionChangeShell(workspaceId) ?? rowHost.current, message, typed);
         return `The ${field} field changed, so its value left this row. A notice has what you typed.`;
       },
     };
@@ -1323,8 +1345,8 @@ export function CollectionPage({
     ])
       knownRecords.current.set(record.id, record);
   }, [state.records, state.groups]);
-  const leftWith = useRef({ enqueueCellChange, onError });
-  leftWith.current = { enqueueCellChange, onError };
+  const enqueueLeft = useRef(enqueueCellChange);
+  enqueueLeft.current = enqueueCellChange;
   /**
    * Text still in an editor that went away with no press, as with its tab or its record. It is saved as a press
    * away saves it. What its field cannot take, or this page may not write, is reported with the text and never sent.
@@ -1338,7 +1360,7 @@ export function CollectionPage({
           : null) ??
         (value === undefined ? `Enter a value ${field} can take.` : null);
       if (refusal === null && value !== undefined) {
-        leftWith.current.enqueueCellChange({
+        enqueueLeft.current({
           recordId: record.id,
           recordPath: record.path,
           field,
@@ -1350,7 +1372,8 @@ export function CollectionPage({
       const said = `dohc did not save what you typed in the ${field} field of ${recordLabel(record)}. ${refusal}`;
       // The window shows another workspace by now, so this workspace's shell takes no notice. The list of unsaved
       // changes outlives it, and keeps the text for its own workspace.
-      if (!collectionChangeShell(workspaceId)) {
+      const shell = collectionChangeShell(workspaceId);
+      if (!shell) {
         retainUnsavedFieldText(
           workspaceId,
           collectionPath,
@@ -1362,7 +1385,7 @@ export function CollectionPage({
       }
       // The text comes last, so a long one is all a cut takes from the message. Copy details has all of it.
       const message = `${said} You typed: ${text}`;
-      leftWith.current.onError(message, new TextNotSavedError(message, text));
+      noticeTyped(shell, message, text);
     },
     [workspaceId, collectionPath],
   );

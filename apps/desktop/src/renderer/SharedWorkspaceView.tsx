@@ -30,6 +30,7 @@ import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
 import { listGrant } from "./canvas/listGrant";
+import { useCanvasListChanges } from "./canvas/canvasListChanges";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -1056,10 +1057,13 @@ function View(props: SharedWorkspaceViewProps) {
       reportShellError(fallback, error, retry ?? null, undefined, identity),
     [reportShellError],
   );
-  const changeReports = useMemo(
-    () => ({ reportError: reportShellError, clearIdentity, showSuccess: showSuccessNotice }),
-    [reportShellError, clearIdentity, showSuccessNotice],
-  );
+  // On the canvas and in Files alike, a shared list's changes report here. They go only at Edit:
+  // below it, the server runs none, whatever the list itself was shared with.
+  useCanvasListChanges(workspaceId, ready && writable, {
+    reportError: reportShellError,
+    clearIdentity,
+    showSuccess: showSuccessNotice,
+  });
   const createCollectionRecord = useCreateCollectionRecord({
     workspaceId,
     files: allFiles,
@@ -1342,7 +1346,6 @@ function View(props: SharedWorkspaceViewProps) {
                 renderCollection={(folder) => collectionPage(folder, true)}
                 report={report}
                 notice={showSuccessNotice}
-                changeReports={changeReports}
               />
             ) : (
               <div className="flex min-h-0 flex-1">
