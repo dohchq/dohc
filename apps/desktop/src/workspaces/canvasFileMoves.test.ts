@@ -140,10 +140,16 @@ async function home(at = "Trips/Menu.md") {
     draftsSaved,
     movePath: owner.movePath,
   });
-  const move = (file: CanvasFile = { reference: MENU, path: at }, moveId = "m1") =>
-    moves.move({}, { workspaceId: "home", canvasId: CANVAS, moveId, file });
-  const check = async (file: CanvasFile = { reference: MENU, path: at }) =>
-    (await moves.check(workspace, { canvasId: CANVAS, files: [file] }))[0];
+  const move = (
+    file: CanvasFile = { reference: MENU, path: at },
+    moveId = "m1",
+    people: string[] = [],
+  ) => moves.move({}, { workspaceId: "home", canvasId: CANVAS, moveId, file, people });
+  const checked = async (file: CanvasFile = { reference: MENU, path: at }) => {
+    const { stays, people } = await moves.check(workspace, { canvasId: CANVAS, files: [file] });
+    return { stays: stays[0], people: people[0] };
+  };
+  const check = async (file?: CanvasFile) => (await checked(file)).stays;
   /** The button and the click give the same reason, and nothing moved. */
   const stays = async (why: string, file: CanvasFile = { reference: MENU, path: at }) => {
     expect.soft(await check(file)).toBe(why);
@@ -164,6 +170,7 @@ async function home(at = "Trips/Menu.md") {
     moves,
     move,
     check,
+    checked,
     stays,
     has,
     read,
@@ -184,7 +191,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
 
   describe("who can open it", () => {
     it.each([
-      ["the canvas", [folder], "canvas-shared"],
+      ["the canvas and where the file is", [folder, "Trips"], "shared"],
       ["the file where it is", ["Trips/Menu.md"], "shared"],
       ["the folder it is in", ["Trips"], "shared"],
       // A share is kept by path and outlives its file, so nothing is there to ask about.
@@ -216,6 +223,69 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       await h.stays("shared");
     });
 
+    describe("on a canvas people already have", () => {
+      const ana = { recipientUserId: "ana", recipientEmail: "ana@dohc.test" };
+      /** Ana and Ben have the canvas, each by their own share, and Ben twice. */
+      function given(...more: Selector[]): RosterListing {
+        const canvas = { paths: [folder], versionId: null };
+        const listing = shares(canvas, canvas, canvas, ...more);
+        const grants = listing.grants!.map((grant, n) => (n === 0 ? { ...grant, ...ana } : grant));
+        return { ...listing, grants } as RosterListing;
+      }
+      const both = ["ana@dohc.test", "ben@dohc.test"];
+
+      it("names them, moves the file once the click names them too, and takes it back", async () => {
+        const h = await home();
+        h.world.listing = given();
+        expect(await h.checked()).toEqual({ stays: null, people: both });
+        expect(await h.move(menu, "m1", both.toReversed())).toEqual({ path: `${folder}/Menu.md` });
+        h.names.set(MENU, `${folder}/Menu.md`);
+        expect(await h.checked(menuBack)).toEqual({ stays: null, people: both });
+        expect(await h.move(menuBack, "m2", both)).toEqual({ path: "Trips/Menu.md" });
+      });
+
+      it.each([
+        ["nobody", []],
+        ["one of them", ["ben@dohc.test"]],
+        ["someone who left", [...both, "cara@dohc.test"]],
+      ])("stays when the dialog named %s", async (_what, people) => {
+        const h = await home();
+        h.world.listing = given();
+        expect(await h.move(menu, "m1", people)).toEqual({ stays: "people-changed" });
+        expect(h.has("Trips/Menu.md")).toBe(true);
+      });
+
+      it("stays when someone gets the canvas between the dialog and the click", async () => {
+        const h = await home();
+        expect(await h.checked()).toEqual({ stays: null, people: [] });
+        h.world.listing = given();
+        expect(await h.move()).toEqual({ stays: "people-changed" });
+      });
+
+      it("stays when the canvas has a link, or a person came by one", async () => {
+        const h = await home();
+        const listing = given() as Extract<RosterListing, { links: unknown[] }>;
+        const [first, ...rest] = listing.grants!;
+        const link = { ...first!, grantId: "link", recipientUserId: null, recipientEmail: null };
+        const links = [{ grant: link, ended: false, automationsGeneration: null }];
+        h.world.listing = { ...listing, links } as unknown as RosterListing;
+        await h.stays("canvas-shared");
+        // The link ended, and what it opened did not.
+        const ended = [{ ...links[0], ended: true }];
+        h.world.listing = { ...listing, grants: [first, ...rest], links: ended } as never;
+        await h.stays("canvas-shared");
+      });
+
+      it("stays when someone without the canvas could open the path it lands on", async () => {
+        const h = await home();
+        h.world.listing = given({ paths: [`${folder}/Menu.md`], versionId: null });
+        await h.stays("shared-there");
+        const inside = await home(`${folder}/Menu.md`);
+        inside.world.listing = given({ paths: [`${folder}/Menu.md`], versionId: null });
+        await inside.stays("shared", menuBack);
+      });
+    });
+
     it("ignores a share of a named version, which a move in Main doesn't change", async () => {
       const h = await home();
       h.world.listing = shares({ paths: ["Trips"], versionId: "v1" });
@@ -223,7 +293,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     });
 
     it.each([
-      ["the canvas", [folder], "canvas-shared"],
+      ["the canvas and its old folder", [folder, "Trips"], "shared-there"],
       ["the file in the canvas", [`${folder}/Menu.md`], "shared"],
       ["its old folder", ["Trips"], "shared-there"],
       ["its old, empty path", ["Trips/Menu.md"], "shared-there"],
@@ -273,7 +343,10 @@ describe("a file the owner moves into a canvas before sharing it", () => {
             files: [menu, budget],
           },
         ),
-      ).toEqual([null, null]);
+      ).toEqual({
+        stays: [null, null],
+        people: [[], []],
+      });
       expect(h.sharesNow).toHaveBeenCalledTimes(1);
       await h.move();
       expect(h.sharesNow).toHaveBeenCalledTimes(2);

@@ -138,12 +138,11 @@ it.skipIf(engine.missing)(
           ],
         }),
       );
-      const move = (moved: Parameters<typeof moves.move>[1]["file"]) =>
-        moves.move({}, { workspaceId, canvasId: CANVAS, moveId: "m", file: moved });
+      const move = (moved: Parameters<typeof moves.move>[1]["file"], people: string[] = []) =>
+        moves.move({}, { workspaceId, canvasId: CANVAS, moveId: "m", file: moved, people });
 
-      expect(await moves.check(workspace, { canvasId: CANVAS, files: [file] })).toEqual([
-        "shared-there",
-      ]);
+      const check = () => moves.check(workspace, { canvasId: CANVAS, files: [file] });
+      expect(await check()).toEqual({ stays: ["shared-there"], people: [[]] });
       expect(await move(file)).toEqual({ stays: "shared-there" });
       expect(existsSync(join(rootPath, landing))).toBe(false);
 
@@ -155,6 +154,25 @@ it.skipIf(engine.missing)(
       expect(await move({ reference, path: landing, backTo: "Trips/Menu.md" })).toEqual({
         path: "Trips/Menu.md",
       });
+
+      // Someone gets the canvas. The same click then needs their name.
+      const given = await ask(`/sync/${workspaceId}/shares`, {
+        recipientEmail: "ana@dohc.test",
+        access: "edit",
+        paths: [folder],
+      });
+      expect(given.status).toBe(200);
+      const [people] = (await check()).people;
+      expect(people).toEqual(["ana@dohc.test"]);
+      expect(await move(file)).toEqual({ stays: "people-changed" });
+      expect(await move(file, people)).toEqual({ path: landing });
+      const back = { reference, path: landing, backTo: "Trips/Menu.md" };
+      expect(await move(back, people)).toEqual({ path: "Trips/Menu.md" });
+      const { shareId: canvasShare, grantId: canvasGrant } = given.body as typeof shared.body & {
+        shareId: string;
+        grantId: string;
+      };
+      await ask(`/sync/shares/${canvasShare}/grants/${canvasGrant}/revoke`, { workspaceId });
 
       // The server remembers a list that was at the canvas's top, and leaves its files out for good.
       const definition = `${folder}/collection.yaml`;

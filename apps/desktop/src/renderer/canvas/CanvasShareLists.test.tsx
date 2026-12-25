@@ -25,6 +25,7 @@ const bridgeMock = {
   checkCanvasFileMoves: vi.fn(),
   createRelayShare: vi.fn(),
   dataset: vi.fn(),
+  listFileComments: vi.fn(),
   listWorkspaceFiles: vi.fn(),
   moveCanvasFile: vi.fn(),
   stopCanvasFileMove: vi.fn(),
@@ -83,6 +84,7 @@ beforeEach(() => {
   bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
   bridgeMock.checkCanvasFileMoves.mockImplementation(async ({ files }: { files: unknown[] }) => ({
     stays: files.map(() => null),
+    people: files.map(() => []),
   }));
   bridgeMock.stopCanvasFileMove.mockResolvedValue(undefined);
   store.readRoomWire.mockResolvedValue("room-wire");
@@ -514,7 +516,7 @@ describe("What this invitation includes", () => {
       visibility: { status: "ready", rules: [] },
     });
     bridgeMock.listWorkspaceFiles.mockResolvedValue(listing(...files));
-    bridgeMock.checkCanvasFileMoves.mockResolvedValue({ stays: ["part-of"] });
+    bridgeMock.checkCanvasFileMoves.mockResolvedValue({ stays: ["part-of"], people: [[]] });
     live();
     await screen.findByRole("button", { name: "Include Leads" });
     expect(detail("Leads")).toContain("List left out");
@@ -550,9 +552,12 @@ describe("What this invitation includes", () => {
     let at: string[];
     // Main's answer for a file at a path, and what a click on it does.
     let stays: Record<string, CanvasFileStay | null>;
+    // Who already has the canvas.
+    let people: string[];
     function place(...paths: string[]) {
       at = paths;
       stays = {};
+      people = [];
       store.readLayout.mockResolvedValue({
         layout: { cards: paths.map((_, n) => placed(ref(n), n)) },
       });
@@ -568,6 +573,7 @@ describe("What this invitation includes", () => {
       bridgeMock.checkCanvasFileMoves.mockImplementation(
         async ({ files }: { files: CanvasFile[] }) => ({
           stays: files.map(({ path }) => stays[path] ?? null),
+          people: files.map(({ path }) => (stays[path] ? [] : people)),
         }),
       );
       bridgeMock.moveCanvasFile.mockImplementation(async ({ file }: { file: CanvasFile }) => {
@@ -594,6 +600,48 @@ describe("What this invitation includes", () => {
       });
     });
 
+    it("says who will see each file on a shared canvas, sends those names, and asks again when they changed", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md", "Trips/Budget.md");
+      people = ["Ana", "Ben"];
+      const said = (path: string, bodies: number) => ({
+        fileObjectId: path,
+        canComment: true,
+        comments: [{ messages: Array.from({ length: bodies }, () => ({})) }],
+      });
+      bridgeMock.listFileComments.mockImplementation(async ({ path }: { path: string }) =>
+        // A comment that was never sent has no message.
+        said(path, path === "Trips/Budget.md" ? 0 : 2),
+      );
+      live();
+      await button("Move Lisbon plan here");
+      const row = async (name: string) =>
+        within(await section())
+          .getAllByRole("listitem")
+          .find((each) => each.textContent!.startsWith(name))!.textContent;
+      expect(await row("Lisbon plan")).toContain(
+        "Ana and Ben will see it. Its earlier comments stay with you.",
+      );
+      expect(await row("Budget")).toMatch(/Ana and Ben will see it\.$/);
+      expect((await section()).textContent).toContain("They don’t see Budget or Lisbon plan.");
+
+      // Cara got the canvas since.
+      bridgeMock.moveCanvasFile.mockResolvedValueOnce({ stays: "people-changed" });
+      people = ["Ana", "Ben", "Cara"];
+      await u.click(await button("Move Lisbon plan here"));
+      expect(bridgeMock.moveCanvasFile.mock.lastCall![0].people).toEqual(["Ana", "Ben"]);
+      expect((await within(await section()).findByRole("alert")).textContent).toBe(
+        "It didn’t move. Other people have this canvas now.",
+      );
+      await waitFor(async () => expect(await row("Budget")).toContain("Ana, Ben, and Cara will"));
+      await u.click(await button("Move Lisbon plan here"));
+      expect(bridgeMock.moveCanvasFile.mock.lastCall![0].people).toEqual(["Ana", "Ben", "Cara"]);
+      await button("Move Lisbon plan back");
+      await waitFor(async () =>
+        expect(await row("Lisbon plan")).toMatch(/Ana, Ben, and Cara see it\.$/),
+      );
+    });
+
     it("moves only the named file on one click, and back, and keeps keyboard focus", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md", "Trips/Budget.md");
@@ -607,6 +655,7 @@ describe("What this invitation includes", () => {
             canvasId: CANVAS,
             moveId: expect.any(String),
             file: { reference: ref(0), path: "Trips/Lisbon plan.md" },
+            people: [],
           },
         ],
       ]);
@@ -629,13 +678,13 @@ describe("What this invitation includes", () => {
     it("offers nothing until main answers, and says what couldn't be checked", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
-      const slow = Promise.withResolvers<{ stays: CanvasFileStay[] }>();
+      const slow = Promise.withResolvers<{ stays: CanvasFileStay[]; people: string[][] }>();
       bridgeMock.checkCanvasFileMoves.mockReturnValueOnce(slow.promise);
       live();
       await section();
       noButtons();
       expect((await section()).textContent).not.toContain("Move a file here");
-      await act(async () => slow.resolve({ stays: ["unchecked"] }));
+      await act(async () => slow.resolve({ stays: ["unchecked"], people: [[]] }));
       noButtons();
       // Try again asks again at once.
       await u.click(within(screen.getByTestId("canvas-share-files-unchecked")).getByRole("button"));
@@ -665,7 +714,7 @@ describe("What this invitation includes", () => {
       stays["Trips/Lisbon plan.md"] = "canvas-shared";
       await u.click(here);
       expect((await within(await section()).findByRole("alert")).textContent).toBe(
-        "It didn’t move. Someone already has this canvas.",
+        "It didn’t move. This canvas is shared by a link.",
       );
       await waitFor(noButtons);
       expect(at).toEqual(["Trips/Lisbon plan.md"]);
@@ -678,7 +727,7 @@ describe("What this invitation includes", () => {
       stays["Trips/Lisbon plan.md"] = "canvas-shared";
       sheet.sharesChanged("a link was made");
       await waitFor(noButtons);
-      expect((await section()).textContent).toContain("Someone already has this canvas");
+      expect((await section()).textContent).toContain("This canvas is shared by a link");
     });
 
     it("offers nothing on the old answer while main is asked again", async () => {
@@ -687,7 +736,7 @@ describe("What this invitation includes", () => {
       const sheet = live();
       await u.click(await button("Move Lisbon plan here"));
       await waitFor(() => expect(document.activeElement?.ariaDisabled).toBeNull());
-      const slow = Promise.withResolvers<{ stays: null[] }>();
+      const slow = Promise.withResolvers<{ stays: null[]; people: string[][] }>();
       bridgeMock.checkCanvasFileMoves.mockReturnValueOnce(slow.promise);
       sheet.sharesChanged("a link was made");
       await waitFor(() => expect(screen.queryByRole("button", { name: /Budget/ })).toBeNull());
@@ -697,7 +746,7 @@ describe("What this invitation includes", () => {
       const moves = bridgeMock.moveCanvasFile.mock.calls.length;
       await u.click(pressed);
       expect(bridgeMock.moveCanvasFile).toHaveBeenCalledTimes(moves);
-      await act(async () => slow.resolve({ stays: [null, null] }));
+      await act(async () => slow.resolve({ stays: [null, null], people: [[], []] }));
       await button("Move Budget here");
       expect(document.activeElement).toBe(await button("Move Lisbon plan back"));
     });

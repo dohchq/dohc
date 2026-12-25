@@ -20,6 +20,7 @@ export const CanvasFileStay = z.enum([
   "changed",
   "unsaved",
   "canvas-shared",
+  "people-changed",
   "shared",
   "shared-there",
   "unchecked",
@@ -56,7 +57,11 @@ export const canvasFileMoveOperations = {
     guard: "active-workspace",
     inactiveMessage,
     payload: z.object({ workspaceId, canvasId: z.uuid(), files: z.array(CanvasFile) }),
-    result: z.object({ stays: z.array(CanvasFileStay.nullable()) }),
+    // `people`: who can open each file in the canvas's folder, by name, when it can move.
+    result: z.object({
+      stays: z.array(CanvasFileStay.nullable()),
+      people: z.array(z.array(z.string())),
+    }),
   },
   moveCanvasFile: {
     capabilityId: "file.move",
@@ -69,7 +74,14 @@ export const canvasFileMoveOperations = {
       reason:
         "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
     },
-    payload: z.object({ workspaceId, canvasId: z.uuid(), moveId: z.uuid(), file: CanvasFile }),
+    // `people`: whom the dialog named for this file. Anyone else, and it stays.
+    payload: z.object({
+      workspaceId,
+      canvasId: z.uuid(),
+      moveId: z.uuid(),
+      file: CanvasFile,
+      people: z.array(z.string()),
+    }),
     result: z.union([z.object({ path }).strict(), z.object({ stays: CanvasFileStay }).strict()]),
   },
   // The dialog that asked for the move closed. A move already on disk stays.

@@ -32,7 +32,8 @@ const STAYS: Record<CanvasFileStay, string> = {
   "not-main": "Open Main to move it",
   changed: "Changed since you opened this",
   unsaved: "Has edits that aren’t saved yet",
-  "canvas-shared": "Someone already has this canvas",
+  "canvas-shared": "This canvas is shared by a link",
+  "people-changed": "Other people have this canvas now",
   shared: "Shared where it is",
   "shared-there": "An older share would show it",
   unchecked: "Couldn’t check who can open it",
@@ -40,11 +41,14 @@ const STAYS: Record<CanvasFileStay, string> = {
 };
 
 export type PlacedFile = Pick<CanvasFile, "reference" | "path">;
+type Answer = { stays: CanvasFileStay | null; people: string[]; comments: boolean };
+
+const AND = new Intl.ListFormat("en", { type: "conjunction" });
 
 /**
  * The files on a canvas that a share of it doesn't reach, each with one click that moves it into
- * the canvas's folder, and back. A move shares nothing by itself. Main decides, for the buttons
- * and again as it moves the file, so nobody's access changes.
+ * the canvas's folder, and back. Each file names the people who have the canvas, as they get it.
+ * Main decides, for the buttons and again as it moves the file, so nobody else does.
  */
 export function CanvasShareFiles(props: {
   workspaceId: string;
@@ -84,9 +88,27 @@ export function CanvasShareFiles(props: {
   const checked = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([canvasId, files, revision]),
     load: async () => {
-      if (!files.length) return new Map<string, CanvasFileStay | null>();
-      const { stays } = await bridge().checkCanvasFileMoves({ workspaceId, canvasId, files });
-      return new Map(files.map(({ reference }, n) => [reference, stays[n]!]));
+      if (!files.length) return new Map<string, Answer>();
+      const { stays, people } = await bridge().checkCanvasFileMoves({
+        workspaceId,
+        canvasId,
+        files,
+      });
+      const answers = files.map(async ({ reference, path, backTo }, n) => {
+        // What was said before a file comes to people stays with the owner.
+        const arrives = stays[n] === null && people[n]!.length > 0 && backTo === undefined;
+        const listed = arrives
+          ? await bridge()
+              .listFileComments({ workspaceId, path })
+              .catch(() => null)
+          : null;
+        const comments =
+          !!listed &&
+          "comments" in listed &&
+          listed.comments.some(({ messages }) => messages.length > 0);
+        return [reference, { stays: stays[n]!, people: people[n]!, comments }] as const;
+      });
+      return new Map<string, Answer>(await Promise.all(answers));
     },
   });
   const { retry } = checked;
@@ -106,7 +128,7 @@ export function CanvasShareFiles(props: {
   // Only the newest check's answer counts: none while it runs, and none once it failed.
   const settling = checked.error === null && (checked.pending || checked.value === undefined);
   const answered = settling || checked.error !== null ? undefined : checked.value;
-  const stays = (file: CanvasFile) => answered?.get(file.reference);
+  const stays = (file: CanvasFile) => answered?.get(file.reference)?.stays;
   const unchecked = checked.error !== null || files.some((file) => stays(file) === "unchecked");
   // The button just pressed keeps its place, and keyboard focus, while main checks the other way.
   const shown = (file: CanvasFile) =>
@@ -120,6 +142,7 @@ export function CanvasShareFiles(props: {
   async function move(file: CanvasFile) {
     if (moving !== null || settling) return;
     const { reference, path, backTo } = file;
+    const people = answered?.get(reference)?.people ?? [];
     const id = crypto.randomUUID();
     moveId.current = id;
     setMoving(reference);
@@ -127,7 +150,13 @@ export function CanvasShareFiles(props: {
     setFailed(null);
     props.onMoving(true);
     try {
-      const result = await bridge().moveCanvasFile({ workspaceId, canvasId, moveId: id, file });
+      const result = await bridge().moveCanvasFile({
+        workspaceId,
+        canvasId,
+        moveId: id,
+        file,
+        people,
+      });
       if ("stays" in result) {
         setFailed({ reference, why: result.stays });
         await retry();
@@ -159,6 +188,8 @@ export function CanvasShareFiles(props: {
   });
   const left = rows.filter(({ file }) => file.backTo === undefined);
   const answers = left.map(({ file }) => stays(file));
+  // Someone has the canvas already, so this isn't only about whom the owner invites next.
+  const had = [...(answered?.values() ?? [])].some(({ people }) => people.length > 0);
   return (
     <section
       ref={section}
@@ -173,7 +204,7 @@ export function CanvasShareFiles(props: {
         {left.length ? (
           <p className="m-0 text-[12px] leading-4 text-muted">
             <span className="text-ink">
-              They won’t see{" "}
+              They {had ? "don’t" : "won’t"} see{" "}
               {left.length <= 2
                 ? left.map(({ name }) => name).join(" or ")
                 : left.length === rows.length
@@ -197,6 +228,7 @@ export function CanvasShareFiles(props: {
           const { reference, path, backTo } = file;
           const back = backTo !== undefined;
           const why = stays(file);
+          const { people = [], comments } = answered?.get(reference) ?? {};
           return (
             <li key={reference} className="flex flex-col gap-1" onClickCapture={onlyFirstClick}>
               <div className="flex items-center gap-2 text-[13px]">
@@ -223,6 +255,13 @@ export function CanvasShareFiles(props: {
                   </SecondaryButton>
                 ) : null}
               </div>
+              {people.length ? (
+                <p className="m-0 text-[12px] leading-4 text-muted">
+                  {AND.format(people)}{" "}
+                  {!back ? "will see it." : people.length === 1 ? "sees it." : "see it."}
+                  {comments ? " Its earlier comments stay with you." : null}
+                </p>
+              ) : null}
               {failed?.reference === reference ? (
                 <p role="alert" className="m-0 text-[12px] leading-4 text-danger">
                   {failed.words ??
