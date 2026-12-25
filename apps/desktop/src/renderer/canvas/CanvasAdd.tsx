@@ -972,8 +972,7 @@ export function CanvasAdd({
 
   // Enter can come before a row knows which widget it opens. The row that was on top then opens
   // once it does, unless the person does something else first.
-  const entered = useRef<{ session: WorkspaceSession; version?: string; row: string }>(undefined);
-  const version = ctx.openVersion?.id;
+  const entered = useRef<string>(undefined);
   useEffect(() => {
     const forget = (event: Event) => {
       if (event instanceof KeyboardEvent && event.key === "Enter" && event.repeat) return;
@@ -985,15 +984,22 @@ export function CanvasAdd({
       for (const act of acts) window.removeEventListener(act, forget, true);
     };
   }, []);
+  // Another home, version or use of this dialog is something else too.
+  useLayoutEffect(
+    () => () => {
+      entered.current = undefined;
+    },
+    [session, ctx.openVersion?.id, spotlight],
+  );
   useEffect(() => {
     if (locating) return;
     // Opening a widget draws its canvas at once, which React allows only after this effect.
     queueMicrotask(() => {
-      const held = entered.current;
+      const wanted = entered.current;
       entered.current = undefined;
-      if (!spotlight || held?.session !== session || held.version !== version) return;
+      if (!wanted) return;
       const rows = results.current?.querySelectorAll<HTMLButtonElement>(".cv-add-entry") ?? [];
-      [...rows].find((row) => row.dataset.row === held.row)?.click();
+      [...rows].find((row) => row.dataset.row === wanted)?.click();
     });
   }, [locating]);
 
@@ -1302,8 +1308,8 @@ export function CanvasAdd({
                   );
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    if (first?.disabled) movedOn.current = true;
-                    else first?.focus();
+                    if (!first || first.disabled) movedOn.current = true;
+                    else first.focus();
                   }
                   // Until a first read finishes, an empty result must not create something new.
                   if (
@@ -1315,8 +1321,7 @@ export function CanvasAdd({
                     event.preventDefault();
                     if (event.repeat) return;
                     if (!first.disabled) first.click();
-                    else if (!movedOn.current)
-                      entered.current = { session, version, row: first.dataset.row! };
+                    else if (!movedOn.current) entered.current = first.dataset.row;
                   }
                 }}
               />

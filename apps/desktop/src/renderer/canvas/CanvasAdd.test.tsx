@@ -2532,6 +2532,20 @@ it.each<[string, (on: SlowPlaces) => void]>([
   ["Ctrl+K closes", ({ unmount }) => unmount()],
   ["the home changes", ({ show }) => show({}, "other")],
   ["the version changes", ({ ctx, show }) => show({ ctx: { ...ctx, openVersion: { id: "v2" } } })],
+  [
+    "the version changes and changes back",
+    ({ ctx, show }) => {
+      show({ ctx: { ...ctx, openVersion: { id: "v2" } } });
+      show();
+    },
+  ],
+  [
+    "the widgets go and Add to canvas opens at once",
+    ({ show }) => {
+      show({ findCanvases: [] });
+      show({ search: false, findCanvases: undefined });
+    },
+  ],
   ["the row goes", ({ ctx, show }) => show({ ctx: { ...ctx, files: ctx.files.slice(1) } })],
 ])("forgets an Enter when %s before the places are read", async (_, change) => {
   const on = slowPlaces();
@@ -2578,6 +2592,18 @@ it("takes no Enter for the top row once the arrows were pressed for another", as
   type("garden.");
   enter();
   expect(jump).toHaveBeenCalledOnce();
+});
+
+it("takes no Enter for the top row once the arrows were pressed before any row", async () => {
+  const { ctx, type, enter, input, show, found, nothingOpened } = slowPlaces();
+  show({ ctx: { ...ctx, files: [] } });
+  type("garden");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  show();
+  enter();
+  await found();
+  nothingOpened();
 });
 
 it("takes no Enter for the top row when the row the arrows had reached goes", async () => {
