@@ -23,7 +23,7 @@ import {
   packPostgresImage,
   receivePostgresImage,
 } from "./postgres-image.mjs";
-import { selectedGates } from "./selection.mjs";
+import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
@@ -629,11 +629,15 @@ test("main saves its Android app for each native input, and whatever the native 
     .split("\0")
     .filter(Boolean);
   assert.ok(tracked.includes("apps/mobile/plugins/androidLaunchTheme.js"));
-  for (const file of tracked)
+  const checks = workflow("pr-checks.yml");
+  for (const file of tracked) {
+    // Otherwise a pull request that changes only this file would skip this test, and main would fail it.
+    assert.ok(selectsRepositoryTests([file], checks), `${file} runs every repository test`);
     for (const [, path] of readFileSync(join(repoRoot, file), "utf8").matchAll(
       /["'](\.\.\/[^"'\n]+)["']/gu,
     ))
       assert.ok(isNativeInput(posix.join(posix.dirname(file), path)), `${file} reads ${path}`);
+  }
 });
 
 test("a reused Android app gets every changed asset, or is built whole", () => {

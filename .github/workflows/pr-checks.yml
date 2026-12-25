@@ -346,6 +346,9 @@ jobs:
               - 'apps/desktop/src/shutdownBudgets.ts'
               # shards.test.mjs plans the native proofs from this list of files.
               - 'services/share-web/vitest.self-host-native.config.ts'
+              # verification.test.mjs checks the files that these read by path.
+              - 'apps/mobile/plugins/**'
+              - 'apps/mobile/modules/*/android/**/*.gradle'
 
   javascript-prepare:
     name: shared preparation
