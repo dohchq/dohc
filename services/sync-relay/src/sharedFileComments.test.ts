@@ -249,18 +249,32 @@ describe("a file the server has at two paths", () => {
     });
 });
 
-// The desktop never sends one. A file that another client moved to .env isn't read where it was.
-it("keeps the comments of a file that moved to a path the server doesn't track with the owner", async () => {
-  const r = await relay();
-  await owner(r, put("docs/page.md"), start("t"), say("m", "t"));
-  const shareId = await share(r, BEN, ["docs"]);
-  expect((await read(r, BEN, shareId)).messages).toEqual(["m"]);
-  await owner(r, move("docs/page.md", ".env"), say("on-env", "t"));
-  expect((await read(r, BEN, shareId)).chat).toEqual([]);
-  expect(await write(r, BEN, shareId, say("ben", "t", { authorUserId: BEN }))).toBe(403);
-  expect(r.storage.objectIdAtPath(WS, "docs/page.md")).toBeUndefined();
-  expect(commentFileOf(r.storage, WS, "t")).toBeNull();
-  expect(threadShownOnPhone(r.storage as unknown as StorageContext, WS, "t")).toBe(false);
+// No dohc app sends one, and no computer takes it: the file stays, and so do its comments.
+it("keeps a file and its comments where they are when a change would move it to .env", async () => {
+  const LATER = "what the desktop saved";
+  const outdated = { objectId: FILE, beforePath: "docs/page.md", beforeContent: LATER };
+  for (const later of [
+    remove("docs/page.md"),
+    moment("docs/other.md", LATER, { ...outdated, operation: "rename" }),
+  ]) {
+    const r = await relay();
+    await putBlob(r.h, OWNER, WS, LATER);
+    await owner(r, put("docs/page.md"), start("t"), say("m", "t"));
+    const shareId = await share(r, BEN, ["docs"]);
+    await owner(r, move("docs/page.md", ".env"), say("on-env", "t"));
+    const { messages, text } = await read(r, BEN, shareId);
+    expect(messages).toEqual(["m", "on-env"]);
+    expect(text).not.toContain(".env");
+    expect(await write(r, BEN, shareId, say("ben", "t", { authorUserId: BEN }))).toBe(200);
+    expect(r.storage.objectIdAtPath(WS, "docs/page.md")).toBe(FILE);
+    expect(commentFileOf(r.storage, WS, "t")?.filePath).toBe("docs/page.md");
+    expect(threadShownOnPhone(r.storage as unknown as StorageContext, WS, "t")).toBe(true);
+    // What comes after goes by the file as it is. A delete made from it is taken, and an outdated move isn't.
+    await owner(r, later);
+    const gone = later.payload.operation === "delete";
+    expect(r.storage.objectCurrentPath(WS, FILE)).toBe(gone ? null : "docs/page.md");
+    expect((await read(r, BEN, shareId)).messages).toEqual(gone ? [] : ["m", "on-env", "ben"]);
+  }
 });
 
 // Each ends with the file gone from every shared folder, after it was read in one and discussed elsewhere.
@@ -303,19 +317,6 @@ describe("a file that left for good", () => {
         from("private/page.md", TEXT, "private/page.md", LATER),
         secret,
         gone("private/page.md", LATER),
-      ],
-    ],
-    [
-      "moved to .env, then an old delete",
-      [save, from("docs/page.md", LATER, ".env"), secret, gone("docs/page.md", TEXT)],
-    ],
-    [
-      "moved to .env, then an old move",
-      [
-        save,
-        from("docs/page.md", LATER, ".env"),
-        secret,
-        from("docs/page.md", TEXT, "docs/other.md"),
       ],
     ],
   ] as const)

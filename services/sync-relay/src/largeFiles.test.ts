@@ -444,7 +444,7 @@ describe("access", () => {
     const share = (access: string) =>
       createShare(f.h, OWNER, HOME, { recipientUserId: access, paths: ["docs"], access });
     const shares = { view: await share("view"), edit: await share("edit") };
-    const log = async (reader: "view" | "edit", compared = true) => {
+    const log = async (reader: "view" | "edit") => {
       const response = await f.h(request(reader, `/sync/shares/${shares[reader]}/log?since=0`));
       const text = await response.text();
       expect(response.status, text).toBe(200);
@@ -452,7 +452,7 @@ describe("access", () => {
       const { ops } = JSON.parse(text) as { ops: Parameters<typeof replayNamedShare>[1] };
       // Each reader makes of these exactly the small files that are there now.
       const shown = [...replayNamedShare(new Map(), ops)];
-      if (compared) expect(shown.sort()).toEqual(smallFiles(f.storage));
+      expect(shown.sort()).toEqual(smallFiles(f.storage));
       // Neither is told of a file and then refused it.
       for (const [path, sha256] of shown) {
         const blob = `/sync/shares/${shares[reader]}/blobs/${String(sha256)}`;
@@ -994,14 +994,14 @@ describe("access", () => {
   });
 
   // No dohc app sends a change without its time.
-  it("stops sharing the comments of a large file that moved to a path the server doesn't track", async () => {
+  it("leaves a large file where it is when a change would move it to a name dohc doesn't keep", async () => {
     const untimed = { recordedAtMs: undefined };
     const [clip, first] = ["docs/clip.mov", sha256Hex("first")];
     for (const moved of [{}, untimed]) {
       const large = await shared();
       await large.write(clip, first, file.sha256);
       await large.write(".env", file.sha256, file.sha256, "clip", clip, moved);
-      expect(large.storage.objectCurrentPath(HOME, "clip")).toBeNull();
+      expect(large.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
 
       // It is small here and large in another version, and no index knows this change.
       const small = await shared();
@@ -1009,7 +1009,7 @@ describe("access", () => {
       await small.write(clip, null, file.sha256, "clip", clip, { versionId: "copy" });
       expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
       await small.write(".env", sha256Hex("last"), sha256Hex("last"), "clip", clip, moved);
-      expect(small.storage.objectCurrentPath(HOME, "clip")).toBeNull();
+      expect(small.storage.objectCurrentPath(HOME, "clip")).toBe(clip);
     }
   });
 
@@ -1028,13 +1028,12 @@ describe("access", () => {
     await write(clip, first, last);
     await write(clip, first, sha256Hex("note"));
     expect(refused()).toEqual([2]);
-    // Once large, small again, and then moved to a path the server doesn't track.
+    // Once large, small again, and then moved to a name dohc doesn't keep.
     await write(clip, last, file.sha256);
     await write(clip, file.sha256, first);
     await write(".env", first, first, "clip", clip);
-    expect(refused()).toEqual([2]);
-    for (const reader of ["view", "edit"] as const)
-      expect((await log(reader, false)).at(-1)?.slice(0, 2)).toEqual(["delete", clip]);
+    expect(refused()).toEqual([2, 5]);
+    for (const reader of ["view", "edit"] as const) await log(reader);
   });
 
   it("tells a phone to list the files again when a file starts or stops being large", async () => {

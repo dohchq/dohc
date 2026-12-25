@@ -493,9 +493,11 @@ describe("any mix of changes", () => {
     let reused = 0;
     let pages = 0;
     let takenLater = 0;
-    for (let seed = 1; seed <= 12; seed += 1) {
+    for (let seed = 1; seed <= 20; seed += 1) {
       resetOpSeq();
       const { next, pick } = randomFrom(seed);
+      // The last ones also try a name that dohc keeps no file under.
+      const names = seed > 12 ? [...PATHS, ".env"] : PATHS;
       const storage = await testStorage();
       const h = relay(storage);
       await claimWorkspace(h, GRANTER, WORKSPACE);
@@ -553,6 +555,7 @@ describe("any mix of changes", () => {
         const page = await readLog(h, reader.access, reader.shareId, since);
         const text = JSON.stringify(page.body);
         expect(text).not.toContain("private");
+        expect(text).not.toContain(".env");
         // Nobody is told of a file and then refused it.
         for (const { payload } of page.ops)
           if (payload.payloadAfterBlobSha256 && payload.operation !== "delete") {
@@ -612,7 +615,7 @@ describe("any mix of changes", () => {
         const states = known.get(objectId) ?? [null];
         // Often what the file is now, and otherwise what it was for a computer that is behind.
         const before = next() < 0.45 ? states.at(-1)! : pick(states);
-        const path = next() < 0.4 && before ? before.path : pick(PATHS);
+        const path = next() < 0.4 && before ? before.path : pick(names);
         const after: State =
           before && next() < 0.2
             ? null
@@ -692,5 +695,99 @@ describe("any mix of changes", () => {
     expect(Math.min(taken, refused, reused)).toBeGreaterThan(40);
     expect(takenLater).toBeGreaterThan(4);
     if (at === "main") expect(pages).toBeGreaterThan(40);
+  });
+});
+
+// dohc keeps no file under some names, such as .env. No computer takes a move to one, so neither does the server.
+describe("a move to a name dohc doesn't keep", () => {
+  const files = (storage: SyncRelayStorage, versionId: string) =>
+    storage
+      .readCurrentFileState({ workspaceId: WORKSPACE, versionId, selectorPaths: [], limit: 9 })
+      .files.map((file) => [file.path, file.blobSha256]);
+
+  it.each(
+    [".env", "docs/prod.env", "node_modules/a.txt", "docs/.git/a.txt"].flatMap((name) =>
+      ["main", "copy"].map((at) => [name, at] as const),
+    ),
+  )("leaves the file where it is for everyone: %s in %s", async (name, at) => {
+    const storage = await testStorage();
+    const h = relay(storage);
+    await claimWorkspace(h, GRANTER, WORKSPACE);
+    for (const body of ["old", "new"]) await putBlob(h, GRANTER, WORKSPACE, body);
+    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+    const old = { objectId: "object-a", beforePath: "docs/a.txt", beforeContent: "old" };
+    await appendLog(h, GRANTER, WORKSPACE, [
+      logOp("version.create", { ...version, forkSnapshots: [] }),
+      ...[
+        moment("docs/a.txt", "old", { objectId: "object-a" }),
+        moment(name, "old", { ...old, operation: "rename" }),
+      ].map((op) => ({ ...op, payload: { ...op.payload, versionId: at } })),
+    ]);
+    const check = async (body: string) => {
+      const expected = [["docs/a.txt", sha256(body)]];
+      expect(files(storage, at)).toEqual(expected);
+      for (const access of ["view", "edit"]) {
+        const reader = `${access}-${body}`;
+        const recipient = { recipientEmail: `${reader}@dohc.test`, paths: ["docs"], access };
+        const versionId = at === "main" ? {} : { versionId: at };
+        const shareId = await createShare(h, GRANTER, WORKSPACE, { ...recipient, ...versionId });
+        const { ops, body: page } = await readLog(h, reader, shareId);
+        expect([...replayNamedShare(new Map(), ops)]).toEqual(expected);
+        expect(JSON.stringify(page)).not.toContain(name);
+        if (access === "edit") continue;
+        const capability = await openLink(h, shareId, access);
+        const listed = await json(await h(linkRequest(capability, "/sync/link/current")));
+        expect(listed.files).toMatchObject([{ path: "docs/a.txt", blobSha256: sha256(body) }]);
+      }
+    };
+    await check("old");
+    const saved = moment("docs/a.txt", "new", old);
+    await appendLog(h, GRANTER, WORKSPACE, [
+      { ...saved, payload: { ...saved.payload, versionId: at } },
+    ]);
+    await check("new");
+  });
+
+  // Builds from before 2026-10-18 kept .DS_Store and such, and a home sends its whole history when it connects.
+  it("takes the upload of a home whose old history has one", async () => {
+    const storage = await testStorage();
+    const h = relay(storage);
+    await claimWorkspace(h, GRANTER, WORKSPACE);
+    for (const body of ["plan", "view state", "later"]) await putBlob(h, GRANTER, WORKSPACE, body);
+    const finder = { objectId: "object-finder" };
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment("Team/plan.txt", "plan", { objectId: "object-plan" }),
+      moment("Team/.DS_Store", "view state", finder),
+      moment("Moved/.DS_Store", "view state", {
+        ...finder,
+        operation: "rename",
+        beforePath: "Team/.DS_Store",
+        beforeContent: "view state",
+      }),
+      moment("Moved/plan.txt", "plan", {
+        objectId: "object-plan",
+        operation: "rename",
+        beforePath: "Team/plan.txt",
+        beforeContent: "plan",
+      }),
+    ]);
+    // The home goes on from there.
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment("Moved/plan.txt", "later", {
+        objectId: "object-plan",
+        beforePath: "Moved/plan.txt",
+        beforeContent: "plan",
+      }),
+    ]);
+    const expected = [["Moved/plan.txt", sha256("later")]];
+    expect(files(storage, "main")).toEqual(expected);
+    const shareId = await createShare(h, GRANTER, WORKSPACE, {
+      recipientEmail: "edit@dohc.test",
+      paths: ["Moved", "Team"],
+      access: "edit",
+    });
+    const { ops, body } = await readLog(h, "edit", shareId);
+    expect([...replayNamedShare(new Map(), ops)]).toEqual(expected);
+    expect(JSON.stringify(body)).not.toContain(".DS_Store");
   });
 });
