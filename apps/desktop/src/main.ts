@@ -2741,7 +2741,8 @@ const roomRosters = roomWiring(() => shareRosters, signalChatWrite);
 // reach check.
 const sharedAppWaits = createSharedAppWaits({
   store: noticeStore,
-  shares: (workspaceId) => shareRosters.observation(workspaceId).listing,
+  shares: (workspaceId) => shareRosters.observation(workspaceId),
+  refresh: (workspaceId) => shareRosters.sharesNow(workspaceId),
   canvasTitle: async (workspaceId, folder) => {
     const root = findWorkspace(workspaceId)?.rootPath;
     return (root && (await readCanvasLayout(root, folder))?.layout.title) || folder;

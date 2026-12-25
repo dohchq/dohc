@@ -706,6 +706,7 @@ function InvitedPersonRow(props: {
           workspaceId={workspaceId}
           canvasId={appCanvas.id}
           person={person}
+          focus={appCanvas.appsFor === person.grantId}
           close={() => setAppsOpen(false)}
         />
       ) : null}

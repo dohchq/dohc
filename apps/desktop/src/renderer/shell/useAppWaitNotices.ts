@@ -4,12 +4,18 @@ import type { MarkNoticesPayload, NoticeRow } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { useShellError } from "./useShellError";
 
-export const waitsIn = (workspaceId: string) => (notice: NoticeRow) =>
-  notice.kind === APP_WAITS_KIND && notice.workspaceId === workspaceId;
+/** A shared app's row can name a person, so it shows only while its own account is signed in here. */
+export const waitsIn =
+  (workspaceId: string, sessionKey?: string | null) =>
+  ({ kind, workspaceId: home, sharedApp }: NoticeRow) =>
+    kind === APP_WAITS_KIND &&
+    home === workspaceId &&
+    (!sharedApp || sharedApp.account === sessionKey);
 
 /** One notice for each app here that waits for a person, until main says that it waits no more. */
 export function useAppWaitNotices(input: {
   workspaceId: string;
+  sessionKey?: string | null | undefined;
   /** The window's list, from useSentNotices. */
   notices: readonly NoticeRow[] | undefined;
   /** Where a person allows what the app asks for, and what opens it there. A shared app has its own place. */
@@ -18,11 +24,11 @@ export function useAppWaitNotices(input: {
   report: ReturnType<typeof useShellError>["reportShellFailure"];
   clear: ReturnType<typeof useShellError>["clearIdentity"];
 }) {
-  const { workspaceId, notices, place, report, clear } = input;
+  const { workspaceId, sessionKey, notices, place, report, clear } = input;
   const open = useEffectEvent(input.open);
   const shown = useRef(new Map<string, string>());
   useEffect(() => {
-    const here = notices?.filter(waitsIn(workspaceId));
+    const here = notices?.filter(waitsIn(workspaceId, sessionKey));
     const waits = new Map(
       here?.map((row) => [`${APP_WAITS_KIND}:${row.target?.path}:${row.target?.share}`, row]),
     );
@@ -56,7 +62,7 @@ export function useAppWaitNotices(input: {
       tell(readAtMs !== null);
       if (readAtMs === null) void mark("read").catch(() => undefined);
     }
-  }, [workspaceId, notices, place, report, clear]);
+  }, [workspaceId, sessionKey, notices, place, report, clear]);
   const forget = useEffectEvent(() => {
     shown.current.forEach((_id, identity) => clear(identity));
     shown.current.clear();

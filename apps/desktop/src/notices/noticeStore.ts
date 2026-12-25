@@ -124,7 +124,8 @@ export interface NoticeStore {
   // One row for each app and place that waits. The same request again changes nothing, also
   // once dismissed. Answers whether anything changed.
   setAppWaits(workspaceId: string, appRoot: string, asks: AppWaits | null): Promise<boolean>;
-  settleSharedApps(workspaceId: string, settled: SettledApps): Promise<void>;
+  // Leaves what was asked after `sinceMs`, when the answer that settles them started.
+  settleSharedApps(workspaceId: string, sinceMs: number, settled: SettledApps): Promise<void>;
   // The rows and the key of the signed-in account they belong to, read
   // from one session.
   list(): Promise<{ account: string | null; notices: NoticeRow[] }>;
@@ -1069,6 +1070,7 @@ export function createNoticeStore(deps: {
   async function setLocalNotice(
     { kind, workspaceId, target }: Pick<LocalRow, "kind" | "workspaceId" | "target">,
     words: Pick<LocalRow, "title" | "body" | "detail" | "sharedApp"> | null,
+    createdAtMs = nowMs(),
   ): Promise<boolean> {
     const matches = (row: LocalRow) =>
       row.kind === kind &&
@@ -1081,7 +1083,7 @@ export function createNoticeStore(deps: {
       if (held ? words && held.detail === words.detail : !words) return false;
       const next = { ...local, rows: local.rows.filter((row) => !matches(row)) };
       const noticeId = kind + ":" + randomUUID();
-      if (words) addLocal(next, { noticeId, kind, workspaceId, ...words, target }, nowMs());
+      if (words) addLocal(next, { noticeId, kind, workspaceId, ...words, target }, createdAtMs);
       // One row that can't be read back would cost the whole list.
       if (!LocalFile.safeParse(next).success) return false;
       await saveLocal(next);
@@ -1114,15 +1116,20 @@ export function createNoticeStore(deps: {
         detail: asks.request,
         sharedApp,
       },
+      asks?.askedAtMs,
     );
   }
 
   // `settled` may read files, so it runs outside the lock.
-  async function settleSharedApps(workspaceId: string, settled: SettledApps): Promise<void> {
+  async function settleSharedApps(
+    workspaceId: string,
+    sinceMs: number,
+    settled: SettledApps,
+  ): Promise<void> {
     const ids = new Set<string>();
-    for (const { workspaceId: home, noticeId, target, sharedApp } of (await locked(loadLocal)).rows)
-      if (home === workspaceId && sharedApp && (await settled(target.path!, sharedApp)))
-        ids.add(noticeId);
+    for (const { noticeId, target, sharedApp, ...row } of (await locked(loadLocal)).rows)
+      if (row.workspaceId === workspaceId && row.createdAtMs <= sinceMs && sharedApp)
+        if (await settled(target.path!, sharedApp)) ids.add(noticeId);
     if (!ids.size) return;
     await locked(async () => {
       const local = await loadLocal();

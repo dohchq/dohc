@@ -44,12 +44,13 @@ const row = (appRoot: string, body: string, more: Partial<NoticeRow> = {}): Noti
   ...more,
 });
 const open = vi.fn();
-const start = (workspaceId = "w") =>
+const start = (workspaceId = "w", sessionKey: string | null = "me") =>
   renderHook(
-    () => {
+    ({ sessionKey }) => {
       const shell = useShellError(workspaceId, () => {});
       useAppWaitNotices({
         workspaceId,
+        sessionKey,
         notices: useSentNotices(true).notices,
         place: "App access",
         open,
@@ -59,6 +60,7 @@ const start = (workspaceId = "w") =>
       return shell;
     },
     {
+      initialProps: { sessionKey },
       wrapper: ({ children }: { children: ReactNode }) => (
         <WorkspaceSessionProvider workspaceId={workspaceId}>{children}</WorkspaceSessionProvider>
       ),
@@ -148,6 +150,30 @@ it("keeps a row for each place an app waits, and opens that one", async () => {
   rows = rows.slice(0, 2);
   await changed();
   await waitFor(() => expect(seen(view)).toHaveLength(2));
+});
+
+it("takes a person's address off the screen the moment the account goes, though no new list loads", async () => {
+  const sharedApp = { account: "me", grantId: "g", live: null, reference: "r", canvas: "c" };
+  const target = { path: "board", share: "g" };
+  rows = [row("board", "For ana@example.test.", { target, sharedApp }), row("own", "Its access.")];
+  const view = start();
+  await waitFor(() => expect(seen(view)).toHaveLength(2));
+  await settle();
+  api.listNotices.mockRejectedValue(new Error("The disk is full."));
+  try {
+    const own = [["own waits for you", "Its access.", expect.anything()]];
+    for (const sessionKey of [null, "someone-else"]) {
+      view.rerender({ sessionKey });
+      expect(seen(view)).toEqual(own);
+      await changed();
+      expect(seen(view)).toEqual(own);
+    }
+    view.rerender({ sessionKey: "me" });
+    // It comes back to its own account, without another toast.
+    expect(seen(view)).toContainEqual(["board waits for you", "For ana@example.test.", false]);
+  } finally {
+    api.listNotices.mockImplementation(async () => ({ account: null, notices: rows }));
+  }
 });
 
 it("shows only this workspace's apps, and nothing else in the list", async () => {

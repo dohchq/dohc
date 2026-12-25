@@ -6,7 +6,7 @@ import { createTestScratch } from "../workspaces/testTemp";
 import { AppWaitsError } from "../workspaces/appApproval";
 import type { WorkspaceSummary } from "../ipc/bridgeContract";
 import { agentNotices } from "./agentNotices";
-import { createNoticeStore } from "./noticeStore";
+import { createNoticeStore, type SettledApps } from "./noticeStore";
 import { createSharedAppWaits } from "./sharedAppWaits";
 
 const canvas = "11111111-2222-4333-8444-555555555555";
@@ -18,6 +18,13 @@ const grant = (grantId: string, recipientEmail: string | null) =>
     status: "active",
     selector: { paths: [`canvas-${canvas}`], versionId: null },
   }) as unknown as ListedGrant;
+
+const shares = (grants: string[], links: string[] = []): RosterListing => ({
+  grants: grants.map((id) => grant(id, id === "ben" ? null : `${id}@example.test`)),
+  links: links.map((id) => ({ grant: grant(id, null), ended: false, automationsGeneration: null })),
+  formerGrants: [],
+  endedGrants: [],
+});
 
 const opened = async (directory?: string) => {
   let account: string | null = "owner";
@@ -35,15 +42,12 @@ const opened = async (directory?: string) => {
     installId: () => "install-laptop",
     onChanged: vi.fn(),
   });
-  let listing: RosterListing | null = {
-    grants: [grant("ana", "ana@example.test"), grant("ben", null)],
-    links: [],
-    formerGrants: [],
-    endedGrants: [],
-  };
+  let listing: RosterListing | null = shares(["ana", "ben"]);
+  const refresh = vi.fn(async (): Promise<unknown> => null);
   const waits = createSharedAppWaits({
     store: () => store,
-    shares: () => listing,
+    shares: () => ({ listing, checkedAtMs: Date.now() }),
+    refresh,
     canvasTitle: async () => "Team plan",
   });
   const app = { appRoot: "apps/board", capabilities: [] } as unknown as AppPublicationCandidate;
@@ -53,11 +57,13 @@ const opened = async (directory?: string) => {
     store,
     ask: (grantId: string | null, live: string | null = null, reference?: string) =>
       waits.ask("w", refused, { account: "owner", grantId, live, reference }),
+    refresh,
     list: async (next: RosterListing | null) => {
       listing = next;
       await waits.sharesListed("w");
     },
-    settle: waits.settle,
+    settle: (workspaceId: string, settled: SettledApps, sinceMs = Date.now()) =>
+      waits.settle(workspaceId, sinceMs, settled),
     signIn: (next: string | null) => (account = next),
     rows: async () => (await store.list()).notices,
     bodies: async () => (await store.list()).notices.map(({ body }) => body).sort(),
@@ -113,17 +119,65 @@ it("settles only this workspace's shared apps that wait no more", async () => {
   expect(await h.bodies()).toEqual([LINK, "It asks."]);
 });
 
-it("drops the row of a person who left, and none while it can't read the shares", async () => {
+it("drops the row of a person who left or of a link that ended, and none while it can't read the shares", async () => {
   const h = await opened();
-  await h.ask(null);
+  await h.list(shares(["ana", "ben"], ["link"]));
   await h.ask("ana", null, "ref");
+  await h.ask("link");
   await h.list(null);
+  await h.list(shares(["ana"], ["link"]));
   expect(await h.bodies()).toEqual([ANA, LINK]);
-  await h.list({ grants: [grant("ben", null)], links: [], formerGrants: [], endedGrants: [] });
+  await h.list(shares(["ben"], ["link"]));
   expect(await h.bodies()).toEqual([LINK]);
-  // Without the person's canvas there is no place to open.
+  await h.list(shares(["ben"], ["other"]));
+  expect(await h.bodies()).toEqual([]);
+  // A first publication has no link that could end.
+  await h.ask(null);
+  await h.list(shares([]));
+  expect(await h.bodies()).toEqual([LINK]);
+});
+
+it("keeps what was asked after a listing or an answer started", async () => {
+  const h = await opened();
+  const before = Date.now() - 1;
   await h.ask("ana", null, "ref");
-  expect(await h.bodies()).toEqual([LINK]);
+  await h.settle("w", () => true, before);
+  expect(await h.bodies()).toEqual([ANA]);
+  await h.settle("w", () => true);
+  expect(await h.bodies()).toEqual([]);
+});
+
+it("asks once for a share made elsewhere, without holding up the agent", async () => {
+  const h = await opened();
+  const asked = async (listing: RosterListing | null) => {
+    const answer = Promise.withResolvers<unknown>();
+    h.refresh.mockReturnValueOnce(answer.promise);
+    await h.ask("cai", null, "ref");
+    expect(await h.rows()).toEqual([]);
+    return async () => {
+      if (listing) await h.list(listing);
+      answer.resolve(null);
+      await new Promise((done) => setImmediate(done));
+    };
+  };
+  // The listing fails, so there is no canvas to open.
+  await (
+    await asked(null)
+  )();
+  expect(await h.rows()).toEqual([]);
+  // The person got the app before the listing answered.
+  const late = await asked(shares(["cai"]));
+  await h.settle("w", (_app, { grantId }) => grantId === "cai");
+  await late();
+  expect(await h.rows()).toEqual([]);
+  await h.list(shares(["ana"]));
+  await (
+    await asked(shares(["cai"]))
+  )();
+  await vi.waitFor(async () =>
+    expect(await h.bodies()).toEqual(["For cai@example.test, it asks to use Stock."]),
+  );
+  expect(h.refresh).toHaveBeenCalledTimes(3);
 });
 
 it("shows a person's address only to the account that shares with them, never to agents", async () => {

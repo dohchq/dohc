@@ -341,6 +341,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       const apps = page.getByRole("region", { name: `Apps for ${PERSON}` });
       await expect(apps.getByText(BOARD, { exact: true })).toBeInViewport({ ratio: 1 });
       await expect(apps.getByRole("button", { name: "Done" })).toBeInViewport({ ratio: 1 });
+      await expect(apps).toBeFocused();
       await expect(
         page.getByTestId("share-dialog").getByRole("heading", { name: `Share ${CANVAS}` }),
       ).toBeVisible();

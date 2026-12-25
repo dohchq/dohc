@@ -9,13 +9,12 @@ import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/securit
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { waitingApps } from "../testing/waitingApps";
 import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { keptRule, type KeptRules } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
-import type { SharedAppWaits } from "../notices/sharedAppWaits";
-import type { SharedAppWait } from "./bridgeContract";
 import { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
 
@@ -294,19 +293,7 @@ function harness(
       _next: AppPublicationCandidate,
     ): Promise<KeptRules> => ({ kept: new Set(), unread: [] }),
   );
-  /** The apps that wait here, as the notice store keeps them. */
-  const waiting = new Map<string, { says: string; at: SharedAppWait }>();
-  const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
-    async ask(_workspaceId, { appRoot, waits: { words } }, { account, grantId, live, reference }) {
-      expect(account).toBe("https://account.example#https://relay.example#owner");
-      waiting.set(appRoot, { says: words, at: { account, grantId, live, reference } });
-    },
-    async settle(_workspaceId, settled) {
-      for (const [appRoot, { at }] of waiting)
-        if (await settled(appRoot, { ...at, ...(at.reference ? { canvas: "c" } : {}) }))
-          waiting.delete(appRoot);
-    },
-  };
+  const { waiting, waits } = waitingApps();
   const create = (fromWindow?: true) =>
     createOwnerAppPublicationHandler({
       waits,
@@ -576,7 +563,12 @@ describe("deploy", () => {
     await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
     const first = {
       says,
-      at: { account: expect.any(String), grantId: null, live: null, reference: undefined },
+      at: {
+        account: "https://account.example#https://relay.example#owner",
+        grantId: null,
+        live: null,
+        reference: undefined,
+      },
     };
     expect(h.waiting.get("app")).toEqual(first);
     // Opening Publish app settles nothing by itself.
@@ -643,10 +635,54 @@ describe("deploy", () => {
     await expect(approveDirectly(h)).rejects.toThrow("This app was unpublished from this link.");
     expect(h.waiting.get("app")).toEqual({
       says: "It asks to be published again and use more of app/responses.",
-      at: { account: expect.any(String), grantId: "g1", live: null, reference: undefined },
+      at: {
+        account: "https://account.example#https://relay.example#owner",
+        grantId: "g1",
+        live: null,
+        reference: undefined,
+      },
     });
     await h.share();
     expect(h.waiting.size).toBe(0);
+  });
+
+  it("keeps what an agent asked for after the list or the publication that answers started", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const h = harness();
+      const first = await h.publishFirst();
+      const relay = h.server.relay.getMockImplementation()!;
+      /** An agent asks for more once `path` is on its way, and the request answers with what it had read. */
+      const askDuring = (matches: (path: string, method?: string) => boolean) =>
+        h.server.relay.mockImplementation(async (credentials, path, init) => {
+          const answer = await relay(credentials, path, init);
+          if (!matches(path, init?.method)) return answer;
+          h.server.relay.mockImplementation(relay);
+          vi.advanceTimersByTime(5);
+          useCollection(h);
+          await expect(h.deploy()).rejects.toThrow(ONLY_A_PERSON);
+          return answer;
+        });
+      h.server.publications.get(first.publicationId)!.active = false;
+      askDuring((path) => path.includes("app-publications?"));
+      // The old answer has no version, and the agent compared with one published since.
+      const stale = h.click(listed);
+      h.server.publications.get(first.publicationId)!.active = true;
+      await stale;
+      expect(h.waiting.get("app")?.at.live).toBe(first.publicationId);
+
+      vi.advanceTimersByTime(5);
+      h.source.set("app/app.publish.json", manifest());
+      h.edit("document.body.textContent='v2';");
+      expect(await h.deploy()).toMatchObject({ kind: "deployed" });
+      expect(h.waiting.size).toBe(0);
+      h.edit("document.body.textContent='v3';");
+      askDuring((path, method) => method === "POST" && path.endsWith("/app-publications"));
+      await h.share();
+      expect(h.waiting.size).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("stops waiting once the app is gone", async () => {

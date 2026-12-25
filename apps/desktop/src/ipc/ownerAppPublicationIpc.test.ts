@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { waitingApps } from "../testing/waitingApps";
 import {
   APP_PUBLICATION_MAX_REQUEST_BYTES,
   parseAppPublicationCandidate,
@@ -15,8 +16,6 @@ import {
   createOwnerAppPublicationHandler,
   registerOwnerAppPublicationIpc,
 } from "./ownerAppPublicationIpc";
-import type { SharedAppWaits } from "../notices/sharedAppWaits";
-import type { SharedAppWait } from "./bridgeContract";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
@@ -137,19 +136,7 @@ function harness() {
   );
   let handler!: (event: { sender: { id: number } }, payload: unknown) => unknown;
   const sharesChanged = vi.fn<(workspaceId: string) => void>();
-  /** The apps that wait here, as the notice store keeps them. */
-  const waiting = new Map<string, { says: string; at: SharedAppWait }>();
-  const waits: Pick<SharedAppWaits, "ask" | "settle"> = {
-    async ask(_workspaceId, { appRoot, waits: { words } }, { account, grantId, live, reference }) {
-      expect(account).toBe("https://account.example#https://relay.example#owner");
-      waiting.set(appRoot, { says: words, at: { account, grantId, live, reference } });
-    },
-    async settle(_workspaceId, settled) {
-      for (const [appRoot, { at }] of waiting)
-        if (await settled(appRoot, { ...at, ...(at.reference ? { canvas: "c" } : {}) }))
-          waiting.delete(appRoot);
-    },
-  };
+  const { waiting, waits } = waitingApps();
   const shared = {
     waits,
     sharesChanged,
@@ -480,8 +467,13 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
     `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
   );
   expect(h.upload).not.toHaveBeenCalled();
-  const at = { account: expect.any(String), grantId: "g", live: null, reference: canvas.reference };
-  expect([...h.waiting]).toEqual([["app", { says: "It asks to use Responses.", at }]]);
+  const at = {
+    account: "https://account.example#https://relay.example#owner",
+    grantId: "g",
+    live: null,
+    reference: canvas.reference,
+  };
+  expect([...h.waiting]).toEqual([["app for g", { says: "It asks to use Responses.", at }]]);
 
   const first = await include(h.invoke, null);
   if (first.kind !== "published") throw Error("Expected a publication");
@@ -501,7 +493,7 @@ it("lets an agent update what a canvas recipient has, and leaves the first inclu
     await expect(include(agent, first.publicationId)).rejects.toThrow(
       `which the version people have now can't. ${refusal}`,
     );
-    expect(h.waiting.get("app")?.at).toEqual({ ...at, live: first.publicationId });
+    expect(h.waiting.get("app for g")?.at).toEqual({ ...at, live: first.publicationId });
   };
   /** Opens Manage apps for a person who has these apps. */
   const manage = async (canvasGrantId: string, publicationIds: string[]) => {

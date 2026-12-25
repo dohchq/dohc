@@ -1422,6 +1422,7 @@ describe("people and links on one surface", () => {
     const apps = within(asked).getByRole("region", { name: /^Apps for / });
     await within(apps).findByText(/^Place an app/);
     expect(scroll.mock.contexts).toContain(apps);
+    expect(document.activeElement).toBe(apps);
     cleanup();
     Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
     window.removeEventListener("error", crashed);

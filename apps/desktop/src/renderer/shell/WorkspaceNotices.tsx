@@ -523,6 +523,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
 
   useAppWaitNotices({
     workspaceId,
+    sessionKey: props.sessionKey,
     notices: props.sentNotices?.notices,
     place: "App access",
     open: props.onOpenAppAccess,

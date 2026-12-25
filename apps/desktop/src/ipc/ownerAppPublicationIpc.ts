@@ -298,6 +298,7 @@ export function createOwnerAppPublicationHandler<
     const request = OwnerAppPublicationRequest.parse(raw);
     const callerKey = dependencies.callerKey(caller);
     const room = dependencies.inRoom?.(caller) === true;
+    const startedAtMs = Date.now();
     /** Where this request shares its app, and which waiting apps its answer settles. */
     let at: (SharedAppWait & { appRoot: string }) | undefined;
     let settled: SettledApps | undefined;
@@ -947,29 +948,30 @@ export function createOwnerAppPublicationHandler<
           );
         const result = parsed.data;
         // What people have changed since the agent asked, or the app is gone.
+        const canvas = result.kind === "canvasApps" ? result.apps : null;
+        const links = result.kind === "listed" ? result.publications : [];
         settled = async (under, { grantId, live, reference }) =>
-          (result.kind === "canvasApps"
-            ? grantId === input.canvasGrantId &&
-              live !==
-                (result.apps.find((app) => app.reference === reference)?.publicationId ?? null)
-            : result.kind === "listed" &&
-              reference === undefined &&
-              result.publications.some(
+          (canvas
+            ? grantId === input.canvasGrantId
+            : reference === undefined && (input.appRoot ?? under) === under) &&
+          ((canvas
+            ? live !== (canvas.find((app) => app.reference === reference)?.publicationId ?? null)
+            : links.some(
                 (row) =>
                   !row.manifestUnavailable &&
                   row.appRoot === under &&
                   row.grantId === (grantId ?? row.grantId) &&
                   (row.active && row.linkCurrent) === (row.publicationId !== live),
               )) ||
-          (
-            await dependencies.withAdapter(operation.workspace, (adapter) =>
-              adapter.listTextFileMetadata({
-                workspaceId: input.workspaceId,
-                versionId: "main",
-                under,
-              }),
-            )
-          )?.length === 0;
+            (
+              await dependencies.withAdapter(operation.workspace, (adapter) =>
+                adapter.listTextFileMetadata({
+                  workspaceId: input.workspaceId,
+                  versionId: "main",
+                  under,
+                }),
+              )
+            )?.length === 0);
         if (result.kind === "canvasApps") return result;
         if (
           result.kind !== "listed" ||
@@ -1891,7 +1893,7 @@ export function createOwnerAppPublicationHandler<
     return dependencies.withWorkspaceOperation(caller, request.workspaceId, async (operation) => {
       try {
         const result = await run(operation, request);
-        if (settled) await dependencies.waits?.settle(request.workspaceId, settled);
+        if (settled) await dependencies.waits?.settle(request.workspaceId, startedAtMs, settled);
         return result;
       } catch (error) {
         // A Room's app waits on its canvas.

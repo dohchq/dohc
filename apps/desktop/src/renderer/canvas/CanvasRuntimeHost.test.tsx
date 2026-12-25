@@ -1284,7 +1284,14 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("opens Publish app, or a person's apps in Share, for a shared app that waits", async () => {
-    setupBridge();
+    const status = { connected: true, sessionKey: "me", settled: true, workspaceSynced: true };
+    const cloudStatus = vi.fn(async (): Promise<unknown> => status);
+    const session = new Set<(event: object) => void>();
+    const onCloudSessionChanged = vi.fn((listener: (event: object) => void) => {
+      session.add(listener);
+      return () => session.delete(listener);
+    });
+    setupBridge({ cloudStatus, onCloudSessionChanged });
     const showPublish = vi.fn();
     const canvas = "11111111-2222-4333-8444-555555555555";
     const wait = (share: string, sharedApp: NoticeRow["sharedApp"]) =>
@@ -1318,6 +1325,17 @@ describe("CanvasRuntimeHost", () => {
       }),
     );
     expect(await screen.findByTestId("share-dialog")).toBeTruthy();
+    fireEvent.click(
+      within(screen.getByTestId("share-dialog")).getByRole("button", { name: "Close" }),
+    );
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    expect(await screen.findAllByText("board waits for you")).toHaveLength(2);
+    // Another account signs in. Its list and status haven't loaded, so the window still holds the old rows.
+    cloudStatus.mockReturnValue(new Promise(() => {}));
+    act(() =>
+      session.forEach((tell) => tell({ sessionKey: "other", phase: "changing", settled: false })),
+    );
+    expect(screen.queryByText("board waits for you")).toBeNull();
   });
 
   // A Notice from another workspace, such as a mention, names the message but
