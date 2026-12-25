@@ -3,7 +3,8 @@
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{
     CaptureIngest, CaptureRetire, ChangeActorKind, ChangeAttribution, CreateNamedVersion,
-    DeleteTextFile, ListMomentsQuery, RollbackTextFileMutation, WriteText, write_text_in_tx,
+    DeleteTextFile, ListMomentsQuery, RollbackTextFileMutation, WriteBinary, WriteText,
+    write_text_in_tx,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, CancellationToken, NoFaults, RuntimeError, VersionSwitch,
@@ -16,6 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{path::PathBuf, sync::Arc};
 
 const WS: &str = "set-aside";
+const PICTURE: &[u8] = &[0, 1, 2, 0xff];
 const RULES: &str = "[[rule]]\npath = \"renders/**\"\ntracked = false\n";
 
 /// Too long for a name on every system.
@@ -127,6 +129,55 @@ impl Home {
                     now_ms: 41,
                 },
                 Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Write a picture here, in the folder too when `main` is shown.
+    async fn add_picture(&self, path: &str, moment: &str) {
+        self.actor
+            .versioned_binary_write(
+                WriteBinary {
+                    workspace_id: WS.into(),
+                    version_id: "main".into(),
+                    object_id: format!("object-{moment}"),
+                    path: path.into(),
+                    bytes: PICTURE.into(),
+                    moment_id: moment.into(),
+                    metadata_origin: "api".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 45,
+                    request_id: None,
+                },
+                self.scratch.path().into(),
+                Arc::new(()),
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Undo the change `moment` made at `path`.
+    async fn undo(&self, version: &str, path: &str, moment: &str, faults: Arc<dyn FaultInjector>) {
+        self.actor
+            .versioned_text_rollback(
+                RollbackTextFileMutation {
+                    workspace_id: WS.into(),
+                    version_id: version.into(),
+                    path: path.into(),
+                    mutation_moment_id: moment.into(),
+                    request_id: None,
+                    metadata_origin: "api".into(),
+                    author_json: None,
+                },
+                self.scratch.path().into(),
+                Arc::new(()),
+                faults,
                 CancellationToken::new(),
             )
             .await
@@ -1329,26 +1380,54 @@ async fn undoing_a_change_elsewhere_sets_nothing_aside() {
         .await
         .unwrap();
 
-    home.actor
-        .versioned_text_rollback(
-            RollbackTextFileMutation {
-                workspace_id: WS.into(),
-                version_id: "draft".into(),
-                path: "plan.md".into(),
-                mutation_moment_id: "edited".into(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                author_json: None,
-            },
-            home.scratch.path().into(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+    home.undo("draft", "plan.md", "edited", Arc::new(NoFaults))
+        .await;
 
     assert_eq!(home.set_aside().await, []);
+}
+
+/// dohc can stop between undoing a new file and deleting it from the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undoing_a_new_file_that_is_set_aside_leaves_the_persons_own() {
+    let home = Home::new().await;
+    let path = "renders/picture.png";
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("draft").await;
+    home.allow_everything();
+    home.add_picture(path, "added").await;
+    home.switch("draft").await;
+    std::fs::write(home.disk(".dohc/files.toml"), RULES).unwrap();
+    home.switch("main").await;
+    assert_eq!(home.set_aside().await, [("rules", vec![path.to_owned()])]);
+    let stop = ScriptedFaults::crash_at(FaultPoint::RollbackBeforeActiveVersionLookup);
+    home.undo("main", path, "added", stop).await;
+    std::fs::create_dir_all(home.disk("renders")).unwrap();
+    std::fs::write(home.disk(path), PICTURE).unwrap();
+
+    home.replay().await;
+
+    assert_eq!(std::fs::read(home.disk(path)).unwrap(), PICTURE);
+}
+
+/// Programs that use the engine choose the ids of their own changes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn undoing_a_new_file_is_never_taken_for_another_change() {
+    let home = Home::new().await;
+    let path = "renders/a.md";
+    home.receive("main", "plan.md", "sync").await;
+    home.named_version("draft").await;
+    home.receive("draft", path, "sync").await;
+    home.switch("draft").await;
+    assert_eq!(home.set_aside().await, [("rules", vec![path.to_owned()])]);
+    home.switch("main").await;
+    home.allow_everything();
+    let moment = format!("mat_moment-draft-{path}");
+    home.add_picture(path, &moment).await;
+    assert!(home.disk(path).exists());
+
+    home.undo("main", path, &moment, Arc::new(NoFaults)).await;
+
+    assert!(!home.disk(path).exists());
 }
 
 /// dohc can stop between writing the file and ending its row.

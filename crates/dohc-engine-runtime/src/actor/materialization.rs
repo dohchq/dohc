@@ -645,7 +645,7 @@ const ROLLBACK_RESTORE_PREFIX: &str = "rollback-restore_\u{1f}";
 
 /// The rollback identity a materialization job belongs to, if it is one
 /// `binary_rollback_job_identity` minted (bare or wrapped in a rename pair).
-fn rollback_restore_identity(job_id: &str) -> Option<&str> {
+pub(super) fn rollback_restore_identity(job_id: &str) -> Option<&str> {
     if job_id.starts_with(ROLLBACK_RESTORE_PREFIX) {
         return Some(job_id);
     }

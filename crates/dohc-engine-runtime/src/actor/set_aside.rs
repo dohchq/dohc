@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use dohc_engine_collab::{DocKey, author_coverage};
 use dohc_engine_domain::{
-    DomainError, FileContentKind, SetAsideFile, VersionedTextStore, deleted_while_set_aside_in,
-    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
-    was_set_aside_in,
+    DomainError, FileContentKind, SetAsideFile, VersionedTextStore,
+    decode_binary_rollback_job_identity, deleted_while_set_aside_in, held_paths_in,
+    is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in, was_set_aside_in,
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::reconcile::is_access_marker;
@@ -25,6 +25,7 @@ use dohc_engine_sync::MomentMaterializationChange;
 use rusqlite::Transaction;
 
 use super::ActorHandle;
+use super::materialization::rollback_restore_identity;
 use crate::error::RuntimeError;
 
 /// What a pulled page does with one of its files, when it is not simply
@@ -400,14 +401,24 @@ pub(super) fn sets_aside_write(
     }
     let path = job.target_path.as_str();
     if job.operation == MaterializationOperation::Delete {
-        // A switch planned its deletions with the rows in view. Any other is
-        // named by its moment, and can wait for a version not shown now.
-        let aside = match job.job_id.split_once("mat_") {
-            Some((family, moment_id)) if !family.starts_with("version-switch-") => store
-                .read_with(|conn| {
-                    deleted_while_set_aside_in(conn, workspace_id, moment_id, path)
-                })?,
-            _ => false,
+        // A switch planned its deletions with the rows in view. Any other can
+        // wait for a version not shown now. An undo is named by that version,
+        // because the moment it undid is gone. The rest are named by a moment.
+        let undone = rollback_restore_identity(&job.job_id);
+        let aside = if let Some(id) = undone {
+            match decode_binary_rollback_job_identity(id) {
+                Some((_, version_id, _)) => store
+                    .read_with(|conn| was_set_aside_in(conn, workspace_id, version_id, path))?,
+                None => false,
+            }
+        } else {
+            match job.job_id.split_once("mat_") {
+                Some((family, moment_id)) if !family.starts_with("version-switch-") => store
+                    .read_with(|conn| {
+                        deleted_while_set_aside_in(conn, workspace_id, moment_id, path)
+                    })?,
+                _ => false,
+            }
         };
         if !aside && name_fits(root_dir, path) {
             return Ok(QueuedWrite::Runs);
