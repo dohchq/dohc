@@ -1080,6 +1080,9 @@ export async function readT3CodeQuestion(
   }
 }
 
+/** What became of an answer. A question that is `closed` can come back, as when an approval hid it. */
+export type T3CodeAnswered = "answered" | "already-answered" | "closed";
+
 /**
  * Answers a thread's question box. T3 Code lets this call answer a question
  * and never an approval. The first answer wins: one that comes second, from
@@ -1088,7 +1091,7 @@ export async function readT3CodeQuestion(
 export async function answerT3CodeQuestion(
   session: T3CodeSession,
   input: { threadId: string; requestId: string; answers: T3CodeAnswers },
-): Promise<"answered" | "already-answered" | "closed"> {
+): Promise<T3CodeAnswered> {
   try {
     await session.call("t3_pending_request", { action: "respond", ...input });
     return "answered";

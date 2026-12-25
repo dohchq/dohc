@@ -194,7 +194,7 @@ async function setup() {
       canvasExists: async ({ canvasId }) => canvases.has(canvasId),
       open: async () => {},
       changed: () => void waits.look(),
-      answered: (requestId) => waits.answered(requestId),
+      answered: (requestId, status) => waits.answered(requestId, status),
     });
     const waits = createThreadWaits({
       t3: connection,
@@ -955,7 +955,7 @@ it("says something may be missing when the answer comes while the thread is aske
   // T3 Code gave the question as it was before the answer.
   t3.tools.t3_pending_request = (args) => {
     const was = pending(args);
-    if (args.action === "list" && answers-- > 0) app.waits.answered("q1");
+    if (args.action === "list" && answers-- > 0) app.waits.answered("q1", "answered");
     return was;
   };
   ask("a", "q1", "q2");
@@ -997,7 +997,7 @@ it("posts no second Notice for a home here while it keeps the one of a home it c
   const later = start();
   await later.waits.look();
   ask("a");
-  later.waits.answered("q1");
+  later.waits.answered("q1", "answered");
   await vi.waitFor(async () => expect(await later.listed()).toEqual([]));
   ask("a", "q2");
   await later.waits.look();
@@ -1056,7 +1056,7 @@ it("goes through every thread after an answer here, since an older list may not 
   await app.waits.look();
   // T3 Code still gives the time of before the answer.
   put("a", { asks: { questions: ["q2"], approval: null }, updatedAtMs: 1_700_000_000_000 });
-  app.waits.answered("q1");
+  app.waits.answered("q1", "answered");
   await vi.waitFor(async () =>
     expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q2" }], complete: true }),
   );
@@ -1140,7 +1140,7 @@ it("gives both questions while a Room and a widget name different ones, and one 
   ask("a");
   state.room = { ...state.room, complete: true };
   await app.waits.look();
-  app.waits.answered("q1");
+  app.waits.answered("q1", "answered");
   // The Room's thread may ask something else by now.
   await vi.waitFor(async () =>
     expect(await app.read()).toMatchObject({ waiting: [], complete: false }),
@@ -1298,7 +1298,7 @@ it("says at once that something may be missing after an answer or a new link, th
   const list = t3.tools.t3_thread_list!;
   for (const change of [
     // Only the widget saw this question, and no look did.
-    async () => app.waits.answered("q1"),
+    async () => app.waits.answered("q1", "answered"),
     async () => void (await app.link(canvas("Plans"), "b")),
   ]) {
     let go = () => {};
@@ -1335,6 +1335,85 @@ it("says at once that something may be missing for a home's first link, though n
   await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: false }));
   go();
   await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: true }));
+});
+
+it("tells of a question again once the approval that hid it from an answer is over", async () => {
+  const { t3, put, ask, canvas, start, state, context } = await setup();
+  ask("a", "q1");
+  const app = start();
+  const target = await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  const pending = t3.tools.t3_pending_request!;
+  // An approval comes just as the person sends, so T3 Code takes no answer.
+  t3.tools.t3_pending_request = (args) => {
+    if (args.action !== "respond") return pending(args);
+    put("a", { asks: { questions: ["q1"], approval: "approval" } });
+    throw new Error("The request is no longer pending.");
+  };
+  expect(
+    await app.handlers.answerCanvasThreadQuestion(
+      { ...target, requestId: "q1", answers: { q: "Yes" } },
+      context,
+    ),
+  ).toEqual({ status: "closed" });
+  await vi.waitFor(async () =>
+    expect(await app.read()).toMatchObject({ waiting: [{ requestId: null }], complete: true }),
+  );
+  ask("a", "q1");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+  expect(await app.listed()).toHaveLength(1);
+  // A Room that follows the thread tells of it too.
+  const source = { from: "room" as const, chatThreadId: "chat", agentId: "chief" };
+  const room = { id: "room", source, title: "Chief", requestId: "q1", sinceMs: 1 };
+  state.room = { waiting: [{ ...room, toolThreadId: "a" }], complete: true };
+  expect((await app.read()).waiting).toMatchObject([{ source: { from: "room" } }]);
+});
+
+it("tells each home of a child's question at its own nearest link", async () => {
+  const { t3, put, ask, canvas, own, start, context } = await setup();
+  own.add("other");
+  put("parent");
+  put("child", { parent: "parent" });
+  ask("child", "q1");
+  const app = start();
+  const parent = await app.link(canvas("Launch"), "parent");
+  const child = await app.link({ ...canvas("Plans"), workspaceId: "other" }, "child");
+  await app.waits.look();
+  const read = async (home: string) => WaitingAgentQuestions.parse(await app.waits.read(home));
+  const atParent = {
+    waiting: [{ source: { linkId: parent.linkId, childId: expect.any(String) }, requestId: "q1" }],
+    complete: true,
+  };
+  expect(await read("home")).toMatchObject(atParent);
+  const [atChild, ...others] = (await read("other")).waiting;
+  expect(others).toEqual([]);
+  expect(atChild).toMatchObject({ source: { linkId: child.linkId }, requestId: "q1" });
+  expect(atChild!.source).not.toHaveProperty("childId");
+  // One thread, so one Notice, which moves to the link that is left.
+  expect(await app.listed()).toHaveLength(1);
+  await app.handlers.unlinkCanvasThread(child, context);
+  await app.waits.look();
+  expect(await read("home")).toMatchObject(atParent);
+  expect(await app.listed()).toMatchObject([{ workspaceId: "home" }]);
+
+  // T3 Code won't say what the child belongs to, so only its own link is sure of it.
+  await app.link({ ...canvas("Plans"), workspaceId: "other" }, "child");
+  put("top");
+  put("parent", { parent: "top", settled: true });
+  const look = t3.tools.t3_thread_read!;
+  t3.tools.t3_thread_read = (args) => {
+    if (args.threadId === "parent") throw new Error("runtime_mode_escalation_denied");
+    return look(args);
+  };
+  app.waits.stop();
+  const later = start();
+  await later.waits.look();
+  expect(WaitingAgentQuestions.parse(await later.waits.read("other"))).toMatchObject({
+    waiting: [{ requestId: "q1" }],
+    complete: false,
+  });
+  expect(await later.read()).toMatchObject({ complete: false });
 });
 
 it("looks by itself, less often after a failure, and gives up on a T3 Code that never answers", async () => {

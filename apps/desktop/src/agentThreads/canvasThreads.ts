@@ -6,7 +6,7 @@ import { movedBack, sameBounds } from "../canvasPlacement";
 import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
 import { actionRefusedError } from "../ipc/errorWords";
 import type { OperationHandlers } from "../ipc/operationTable";
-import { T3CodeError } from "./t3Code";
+import { T3CodeError, type T3CodeAnswered } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 import { createThreadWork } from "./threadWork";
 
@@ -59,8 +59,8 @@ export function createCanvasThreads(deps: {
   canvasExists(scope: Scope): Promise<boolean>;
   open(url: string): Promise<void>;
   changed(): void;
-  /** T3 Code took the person's answer to a question, or says it no longer waits. */
-  answered?(requestId: string): void;
+  /** The person sent an answer to a question, and T3 Code said what became of it. */
+  answered?(requestId: string, status: T3CodeAnswered): void;
 }) {
   const t3 = deps.connection;
   const threadWork = createThreadWork(t3);
@@ -303,7 +303,7 @@ export function createCanvasThreads(deps: {
     async answerCanvasThreadQuestion(target, { operation }) {
       const id = await question(target, operation);
       const status = id ? await t3.answer(id, target.requestId, target.answers) : "closed";
-      if (id) deps.answered?.(target.requestId);
+      if (id) deps.answered?.(target.requestId, status);
       return { status };
     },
   };

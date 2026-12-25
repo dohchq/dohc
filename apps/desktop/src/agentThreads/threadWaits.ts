@@ -5,7 +5,7 @@ import { isNoticeLine, NOTICE_TITLE_MAX_CHARS } from "@dohc/workspace-contracts/
 import type { WaitingAgentQuestion, WaitingAgentQuestions } from "../ipc/bridgeContract";
 import type { NoticeStore } from "../notices/noticeStore";
 import { THREAD_WIDGET_NOTICE_PREFIX } from "../notices/noticeTarget";
-import { T3CodeError, type T3CodeThreadActivity } from "./t3Code";
+import { T3CodeError, type T3CodeAnswered, type T3CodeThreadActivity } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 import { bounded } from "./threadStates";
 import { each, unlessRefused } from "./threadWork";
@@ -59,7 +59,8 @@ interface Checked {
   runId: string | null;
   updatedAtMs: number;
   atMs: number;
-  // The thread and those above it, up to the nearest one that is linked.
+  // The thread and those above it, up to the nearest one that is linked, or to
+  // the top while more than one home has links.
   above: string[];
   wait: Wait | null;
 }
@@ -172,13 +173,13 @@ export function createThreadWaits(deps: {
   function placed(): Placed[] {
     return [...checked].flatMap(([threadId, { above, wait }]) => {
       if (!wait || isAnswered(wait)) return [];
-      const at = above.findIndex((id) => links.some((link) => link.threadId === id));
-      if (at === -1) return [];
-      const first = new Map<string, Link>();
-      for (const link of links)
-        if (link.threadId === above[at] && !first.has(link.workspaceId))
-          first.set(link.workspaceId, link);
-      return [...first.values()].map((link) => {
+      // Each home shows it at its own nearest link.
+      const first = new Map<string, { link: Link; at: number }>();
+      for (const [at, id] of above.entries())
+        for (const link of links)
+          if (link.threadId === id && !first.has(link.workspaceId))
+            first.set(link.workspaceId, { link, at });
+      return [...first.values()].map(({ link, at }) => {
         const id = waitId(link.id, threadId, wait.mark);
         return {
           id,
@@ -242,20 +243,27 @@ export function createThreadWaits(deps: {
     return new Set([...linked, ...[...parents.keys()].filter(under)].map((id) => hash(id)));
   }
 
-  // The thread and those above it, up to one that is linked. Empty when none is, null when T3 Code could not say.
+  // The thread and those above it: up to one that is linked, or to the top
+  // while more than one home has links. Empty when none is linked, and not
+  // `sure` when T3 Code could not say what is further up.
   async function chain(threadId: string, linked: ReadonlySet<string>, signal: AbortSignal) {
+    const toTop = links.some((link) => link.workspaceId !== links[0]?.workspaceId);
     const above: string[] = [];
+    let sure = true;
     for (let at: string | null = threadId; at !== null && !above.includes(at);) {
       above.push(at);
-      if (linked.has(at)) return above;
+      if (linked.has(at) && !toTop) break;
       if (!parents.has(at)) {
         const is = await unlessRefused(t3.look(at, signal));
-        if (is instanceof T3CodeError && is.problem !== "thread-gone") return null;
+        if (is instanceof T3CodeError && is.problem !== "thread-gone") {
+          sure = false;
+          break;
+        }
         parents.set(at, is instanceof T3CodeError ? null : is.subagentOf);
       }
       at = parents.get(at) ?? null;
     }
-    return [];
+    return { above: above.some((id) => linked.has(id)) ? above : [], sure };
   }
 
   /**
@@ -309,6 +317,7 @@ export function createThreadWaits(deps: {
     const ask = [...rows.values()].filter((row) => row.waiting);
     const asked = new Set(ask.map((row) => row.threadId));
     const nothing = new Set<string>();
+    let sure = true;
     const cannotTell = (threadId: string) => {
       unsure.add(threadId);
       doubt();
@@ -320,9 +329,14 @@ export function createThreadWaits(deps: {
         wait && !asked.has(id) && (all || rows.has(id) || nowMs() - atMs >= CHECK_MS),
     );
     const check = async (threadId: string, row: T3CodeThreadActivity | undefined) => {
-      const above = await chain(threadId, linked, signal);
+      const { above, sure: whole } = await chain(threadId, linked, signal);
       signal.throwIfAborted();
-      if (!above) return cannotTell(threadId);
+      if (!whole) {
+        if (!above.length) return cannotTell(threadId);
+        // It waits at the link dohc found. Another home may have one further up.
+        sure = false;
+        doubt();
+      }
       if (!above.length) {
         checked.delete(threadId);
         return;
@@ -384,7 +398,7 @@ export function createThreadWaits(deps: {
     await each(left, ([threadId]) => check(threadId, undefined));
     for (const [threadId, { wait }] of checked)
       if (!wait && !asked.has(threadId)) checked.delete(threadId);
-    return { unsure, newest, nothing };
+    return { unsure, newest, nothing, sure };
   }
 
   /**
@@ -559,7 +573,7 @@ export function createThreadWaits(deps: {
     try {
       const said = await bounded((late) => read(AbortSignal.any([late, superseded])), READ_MS);
       if (said) ({ unsure: maybe, newest: seen, nothing } = said);
-      whole = !!said && !said.unsure.size;
+      whole = !!said && said.sure && !said.unsure.size;
     } catch (error) {
       if (superseded.aborted) return null;
       if (error instanceof T3CodeError && error.problem === "not-allowed") {
@@ -620,9 +634,12 @@ export function createThreadWaits(deps: {
   return {
     look: lookNow,
     resume,
-    /** The person answered this question here, so it waits no longer. */
-    answered(requestId: string): void {
-      answered.add(requestId);
+    /** The person sent an answer to this question here. Unless T3 Code said it was closed, it waits no longer. */
+    answered(requestId: string, status: T3CodeAnswered): void {
+      if (status === "closed") {
+        // An approval can hide a question for a while, so its thread is asked again.
+        for (const was of checked.values()) if (was.wait?.requestId === requestId) was.atMs = 0;
+      } else answered.add(requestId);
       if (answered.size > ANSWERED_MAX) answered.delete(answered.values().next().value!);
       // Its thread may ask something else, also when no look has seen the question yet.
       doubt();

@@ -2054,7 +2054,7 @@ function canvasThreads() {
       agentThreads().canvasLinksChanged();
       void threadWaits().look();
     },
-    answered: (requestId) => threadWaits().answered(requestId),
+    answered: (requestId, status) => threadWaits().answered(requestId, status),
   }));
 }
 function agentThreads(): ReturnType<typeof createAgentThreads> {
@@ -15003,7 +15003,7 @@ function registerIpcHandlers(): AgentDoors {
       );
       // The thread goes on, or someone answered first: the line is looked at again now.
       agentThreads().look(workspaceId);
-      threadWaits().answered(requestId);
+      threadWaits().answered(requestId, status);
       return { status };
     },
     readT3CodeConnection: t3CodeConnectionState,
