@@ -92,22 +92,20 @@ export function insideFolders(folders: ReadonlySet<string> | undefined, path: st
 }
 
 // A search's last answer, while the next words are searched. It goes when a
-// search fails, the box is emptied, or the home or `scope` changes.
+// search fails, the box is emptied, or the home changes.
 function useLastAnswer<T>(
   session: WorkspaceSession,
-  scope: string,
   phrase: string,
   { value, error }: Pick<WorkspaceQuery<T>, "value" | "error">,
 ): T | undefined {
   const [last, keep] = useState<{
     session: WorkspaceSession;
-    scope: string;
     value: T;
     failed: boolean;
   }>();
   if (value !== undefined && value !== last?.value) {
-    keep({ session, scope, value, failed: false });
-  } else if (last && (!phrase || last.session !== session || last.scope !== scope)) {
+    keep({ session, value, failed: false });
+  } else if (last && (!phrase || last.session !== session)) {
     keep(undefined);
   } else if (last && error !== null && !last.failed) {
     // A retry clears the error but not the answer from before it.
@@ -117,9 +115,9 @@ function useLastAnswer<T>(
 }
 
 const recordKey = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
+// Rows stay in place, with their newest match, and new ones come after them.
 function withNew(shown: LibraryItem[], more: LibraryItem[]) {
-  const keys = new Set(shown.map(recordKey));
-  return [...shown, ...more.filter((item) => !keys.has(recordKey(item)))];
+  return [...new Map([...shown, ...more].map((item) => [recordKey(item), item])).values()];
 }
 
 function NewBrowser({
@@ -542,9 +540,11 @@ export function CanvasAdd({
     findCanvases?.flatMap(({ roomId }) => (roomId ? [roomId] : [])).sort() ?? [];
   const excludedRoots = [...(deletedFolders ?? [])].sort();
   const recallScope = JSON.stringify([channelWireIds, excludedRoots]);
-  // Anything that changes in the home may end a conversation or record, so an
-  // answer from before it is not kept while the next words are searched.
-  const [changes, setChanges] = useState(0);
+  // Anything that changes in the home, or in which canvases it has, may end a
+  // conversation or record. So an answer is kept for the next words only while
+  // this is what it was when its search began.
+  const [asOf, setAsOf] = useState({ scope: recallScope });
+  if (asOf.scope !== recallScope) setAsOf({ scope: recallScope });
   const recall = useWorkspaceQuery(session, {
     key: JSON.stringify([phrase, recallScope]),
     manual: true,
@@ -558,18 +558,18 @@ export function CanvasAdd({
         includeNeighbors: false,
         limit: 50,
       })),
-      changes,
+      asOf,
     }),
   });
-  const keptRecall = useLastAnswer(session, recallScope, phrase, recall);
-  const lastRecall = keptRecall?.changes === changes ? keptRecall : undefined;
+  const keptRecall = useLastAnswer(session, phrase, recall);
+  const lastRecall = keptRecall?.asOf === asOf ? keptRecall : undefined;
   const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
-  const lastContent = useLastAnswer(session, "", phrase, content);
+  const lastContent = useLastAnswer(session, phrase, content);
   const searchingText = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
   // Until the new words are searched, the last matches that also hold them stay.
   const matched = useMemo(() => {
@@ -585,11 +585,11 @@ export function CanvasAdd({
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
   // What the tables that have answered hold, while others still search, and
-  // what they held for the words before these.
+  // what tables held for the words typed before these.
   const [soFar, setSoFar] = useState<{
     session: WorkspaceSession;
     phrase: string;
-    changes: number;
+    asOf: { scope: string };
     items: LibraryItem[];
     before: LibraryItem[];
   }>();
@@ -607,55 +607,41 @@ export function CanvasAdd({
           setSoFar((last) => ({
             session,
             phrase,
-            changes,
+            asOf,
             items,
-            before:
-              last?.changes !== changes
-                ? []
-                : last.phrase === phrase
-                  ? last.before
-                  : withNew(last.before, last.items),
+            before: last?.asOf === asOf ? last.before : [],
           }));
         },
       );
-      if (!signal.aborted) setSoFar({ session, phrase, changes, items: answer.items, before: [] });
+      if (!signal.aborted) setSoFar({ session, phrase, asOf, items: answer.items, before: [] });
       return answer;
     },
   });
-  if (soFar && (!phrase || soFar.session !== session || records.error !== null))
+  if (soFar && (!phrase || soFar.session !== session || records.error !== null)) {
     setSoFar(undefined);
+  } else if (soFar && soFar.phrase !== phrase) {
+    const before = soFar.asOf === asOf ? withNew(soFar.before, soFar.items) : [];
+    setSoFar({ session, phrase, asOf, items: [], before });
+  }
   const foundRecords = useMemo(() => {
     if (!canFindRecords) return;
     const last = records.value?.items;
     if (!soFar || (last && !records.pending)) return last;
-    const current = soFar.phrase === phrase;
     // A new search keeps the last one's records in place and adds what has answered since.
-    if (last) return current ? withNew(last, soFar.items) : last;
-    if (soFar.changes !== changes) return current ? soFar.items : undefined;
+    if (last) return withNew(last, soFar.items);
+    if (soFar.asOf !== asOf) return soFar.items;
     // New words keep the records that also hold them, in tables still listed.
     const listed = new Set(tables.value?.map((table) => sourceKey(table.source)));
-    const older = (current ? soFar.before : withNew(soFar.before, soFar.items)).filter(
+    const older = soFar.before.filter(
       ({ found, source }) =>
-        found &&
-        foldCase(found).includes(needle) &&
-        listed.has(sourceKey(source)) &&
-        !(source.kind === "table" && insideFolders(deletedFolders, source.path)),
+        found && foldCase(found).includes(needle) && listed.has(sourceKey(source)),
     );
-    return current ? withNew(older, soFar.items) : older;
-  }, [
-    canFindRecords,
-    records.value,
-    records.pending,
-    soFar,
-    changes,
-    phrase,
-    needle,
-    tables.value,
-    deletedFolders,
-  ]);
+    return withNew(older, soFar.items);
+  }, [canFindRecords, records.value, records.pending, soFar, asOf, needle, tables.value]);
   useEffect(() => {
-    if (!phrase || phrase.length > 1000) return;
+    if (!phrase) return;
     const searchWork = () => {
+      if (phrase.length > 1000) return;
       void content.retry();
       if (canRecall) void recall.retry();
       if (canFindRecords) void records.retry();
@@ -665,9 +651,8 @@ export function CanvasAdd({
     const refresh = createActivityCoalescer(searchWork);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
-      if (!activityAffectsFiles(event) && !(canRecall && event.chatChanged)) return;
-      setChanges((count) => count + 1);
-      refresh.schedule();
+      setAsOf((now) => ({ ...now }));
+      if (activityAffectsFiles(event) || (canRecall && event.chatChanged)) refresh.schedule();
     });
     return () => {
       clearTimeout(timer);
@@ -844,27 +829,30 @@ export function CanvasAdd({
     const recalled = recall.value ?? lastRecall;
     if (canRecall && recalled) {
       // Until the new words are searched, the last matches that also hold them stay.
-      const matching = (...texts: (string | null | undefined)[]) =>
-        !!recall.value || texts.some((text) => text && foldCase(text).includes(needle));
+      const matching = (...texts: string[]) =>
+        !!recall.value || texts.some((text) => foldCase(text).includes(needle));
       const visible = new Set(fileIndex.filter((file) => !file.inDeleted).map((file) => file.path));
       const rooms = new Map(findCanvases?.map((layout) => [layout.roomId, layout.title]));
       for (const hit of recalled.results) {
         if (hit.kind === "record" && hit.path && visible.has(hit.path)) {
-          const held = hit.matchedFields?.map((field) => field.value) ?? [];
-          if (!matching(hit.title, hit.snippet, ...held)) continue;
-          recordPaths.add(hit.path);
           const name = hit.matchedFields?.find((field) => /^(name|title)$/i.test(field.name));
           const fields = hit.matchedFields
             ?.filter((field) => field !== name)
             .map((field) => field.name + " · " + field.value)
             .join(", ");
+          const title = name?.value || hit.title;
+          const excerpt = foldCase(hit.snippet).includes(needle)
+            ? hit.snippet
+            : fields || hit.snippet;
+          if (!matching(title, excerpt)) continue;
+          recordPaths.add(hit.path);
           ranked.push({
-            title: name?.value || hit.title,
+            title,
             detail:
               hit.collectionPath && hit.collectionPath !== "."
                 ? "Record · " + basenameOf(hit.collectionPath)
                 : "Record",
-            excerpt: foldCase(hit.snippet).includes(needle) ? hit.snippet : fields || hit.snippet,
+            excerpt,
             source: { kind: "file", path: hit.path },
           });
         } else if (hit.kind === "chat" && hit.threadId) {
@@ -967,7 +955,9 @@ export function CanvasAdd({
   // A row the keys had reached may go, and they go on from the box.
   const inResults = useRef(false);
   useLayoutEffect(() => {
-    if (inResults.current && document.activeElement === document.body) search.current?.focus();
+    if (!inResults.current || document.activeElement !== document.body) return;
+    inResults.current = false;
+    search.current?.focus();
   }, [list]);
 
   // Names that need a second line to tell their entries apart.

@@ -1788,15 +1788,17 @@ function slowMatches(placed: Record<string, string>[] = []) {
   api.workspaceSearch.mockImplementation(
     () => new Promise<never>((done, fail) => recalls.push({ done: done as never, fail })),
   );
-  const reads: { table: string; search: string; done: (answer: unknown) => void }[] = [];
+  let reads: { id: unknown; table: string; search: string; done: (answer: unknown) => void }[] = [];
   let unlisted = "";
   api.dataset.mockImplementation(async (input) => {
-    const asked = input as unknown as Read & { datasetPath: string };
-    if (asked.action === "cancelInvoke") return { kind: "cancelled" };
+    const asked = input as unknown as Read & { datasetPath: string; invocationId: string };
+    const { datasetPath: table, invocationId: id } = asked;
+    if (asked.action === "cancelInvoke") {
+      reads = reads.filter((read) => read.id !== id);
+      return { kind: "cancelled" };
+    }
     if (asked.action === "invoke")
-      return new Promise((done) =>
-        reads.push({ table: asked.datasetPath, search: asked.input.search, done }),
-      );
+      return new Promise((done) => reads.push({ id, table, search: asked.input.search, done }));
     const answer = (await listed(input)) as { datasets: Record<string, unknown>[] };
     const [stock] = answer.datasets.filter(({ datasetId }) => datasetId === "stock");
     const other = { ...stock, datasetId: "other", datasetPath: "other/dataset.json" };
@@ -1962,6 +1964,19 @@ it("takes the keys back to the box when the kept row they had reached goes", asy
   expect(document.activeElement).toBe(screen.getByLabelText("Clear search"));
 });
 
+it("keeps a record only for words its row shows", async () => {
+  const { type, answer, rows } = slowMatches();
+  type("mar");
+  const name = { name: "Name", value: "White marigolds" };
+  const record = { ...marigolds[2], title: "stall.md", snippet: "For the fair" };
+  await answer(1, [{ ...record, matchedFields: [name] }]);
+  type("marig");
+  expect(rows()).toEqual([expect.stringMatching(/^White marigolds.*For the fair/)]);
+  // The file is found by its own name instead.
+  type("stall");
+  expect(rows()).toEqual([expect.stringMatching(/^stall\.md/)]);
+});
+
 it("opens a kept record from a click", async () => {
   const { type, answer } = slowMatches();
   type("mar");
@@ -2094,8 +2109,19 @@ it("opens nothing kept from before a message, record or access went", async () =
     expect(rows()).toHaveLength(3);
     changed(gone);
     nothing();
+    // Nor for the words that had found them.
+    type("mar");
+    nothing();
     await search();
     changed(gone);
+    type("marig");
+    nothing();
+  }
+  // While the box holds words that are not searched.
+  for (const words of ["-", "a".repeat(1001)]) {
+    await search();
+    type(words);
+    changed({ workspaceId: "home", chatChanged: true, paths: [] });
     type("marig");
     nothing();
   }
@@ -2147,11 +2173,20 @@ it("keeps table records from tables that had answered, while they are still list
     type(words);
     expect(rows()).toEqual([expect.stringContaining("Open late")]);
   }
-  show({ deleted: ["other"] });
-  expect(rows()).toEqual([]);
-  show();
-  expect(rows()).toHaveLength(1);
+  // They go for good with a deleted folder or another set of canvases.
+  for (const gone of [{ deleted: ["other"] }, { canvases: [] }]) {
+    show(gone);
+    expect(rows()).toEqual([]);
+    show();
+    expect(rows()).toEqual([]);
+    type("Open");
+    await answerTable(other, "Open", ["Open late"]);
+    type("Ope");
+    expect(rows()).toHaveLength(1);
+  }
   await unlist("other");
+  expect(rows()).toEqual([]);
+  type("Open");
   expect(rows()).toEqual([]);
   type("Op");
   await answerTable(stock, "Op", ["Open"]);
@@ -2174,6 +2209,13 @@ it("keeps table records from tables that had answered, while they are still list
   await screen.findByText("Some tables couldn’t be searched.");
   type("Open");
   expect(rows()).toEqual([]);
+  // A record's newest match is the one kept.
+  type("Op");
+  await answerTable(stock, "Op", ["Opal"]);
+  type("Ope");
+  await answerTable(stock, "Ope", ["Open late"]);
+  type("Open");
+  expect(rows()).toEqual([expect.stringContaining("Open late")]);
   // Enter opens one that still holds the words.
   type("Op");
   await answerTable(stock, "Op", ["Open"]);
