@@ -395,7 +395,7 @@ async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, max
   const directory = await mkdtemp(join(tmpdir(), "dohc-dataset-host-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   db.exec(
-    "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE permissions(user TEXT PRIMARY KEY,active INTEGER); INSERT INTO permissions VALUES('owner',1),('helper',1),('friend',1); CREATE TABLE accounting(bytes INTEGER); INSERT INTO accounting VALUES(0); COMMIT;",
+    "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE permissions(user TEXT PRIMARY KEY,active INTEGER); INSERT INTO permissions VALUES('owner',1),('helper',1),('friend',1); COMMIT;",
   );
   const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
@@ -440,7 +440,8 @@ async function fixture(overrides: Partial<DatasetHostOptions<Context>> = {}, max
       };
     },
     accountCreation(_context, allocation) {
-      db.prepare("UPDATE accounting SET bytes=bytes+?").run(allocation.bytes);
+      expect(db.isTransaction).toBe(true);
+      expect(allocation.bytes).toBeGreaterThan(0);
     },
     recovery: {
       directory: privateFolder(join(directory, "recovery")),

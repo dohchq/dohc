@@ -164,15 +164,10 @@ async function fixture() {
     definition.tables
       .find((t) => t.sqlName === table)!
       .fields.find((f) => f.type !== "button" && f.sqlColumn === column)!.fieldId;
-  return { host, db, scope, definition, revision, binding, operation, call, result, field };
+  return { host, db, scope, operation, call, result, field };
 }
 
-const group = (sessionId: string, count = 1) => ({
-  sessionId,
-  players: Array.from({ length: count }, (_, index) => `Player Person${index}`),
-  spectators: [],
-});
-function registration(sessions: AppBackendJson[] = [group("s1")]) {
+function registration(sessions: AppBackendJson[]) {
   return {
     fullName: "Synthetic Contact",
     mobile: "0917 123 4567",
@@ -193,7 +188,7 @@ it("shares fundraiser records and rules across the public app, admin app, and Co
       players: ["First Player", "Second Player"],
       spectators: ["Watching Friend"],
     },
-    group("s2"),
+    { sessionId: "s2", players: ["Player Person0"], spectators: [] },
   ]);
   const accepted = await f.call("register", input, "friend", "form", "submission");
   const saved = accepted.result as Result;
