@@ -3,11 +3,7 @@
 //!
 //! Classification is by content hash and size, never mtime. The manifest's
 //! recorded mtime feeds only the scanner's hash-reuse short-circuit (see
-//! [`crate::scan::FileEntry`]). The classification predicate is factored into
-//! [`diff_core`] behind a seam so the seeded-bug proof (a flipped hash
-//! comparison) exercises the real machinery with only the predicate mutated.
-//! A differential test whose two sides share the predicate passes against a
-//! flipped comparison, so the harness must catch exactly this class of bug.
+//! [`crate::scan::FileEntry`]).
 
 use crate::bounds::ScanBounds;
 use crate::error::FilesError;
@@ -197,40 +193,16 @@ pub fn diff_scans(
     current: &ScanListing,
     bounds: &ScanBounds,
 ) -> Result<ScanDiff, FilesError> {
-    diff_core(prior, current, is_unchanged, bounds.max_diff_entries)
-}
-
-/// The real change predicate: a file is unchanged iff both its size and its
-/// content hash match the prior manifest. Comparing size too is a cheap guard,
-/// but the hash is the authority.
-fn is_unchanged(prior: &ManifestEntry, current: &FileEntry) -> bool {
-    prior.size == current.size && prior.sha256 == current.sha256
-}
-
-/// The diff engine, generic over the "unchanged" predicate so a seeded-bug test
-/// can flip the hash comparison and prove the differential harness catches it.
-///
-/// The `max_entries` cap bounds the WORKING SET during construction, not after:
-/// `added + changed + removed` is checked as each entry is classified, so a
-/// runaway diff fails closed with [`FilesError::DiffTooLarge`] before it
-/// allocates the whole result (retained-unread is a no-op disposition and does
-/// not count against the cap).
-fn diff_core<F>(
-    prior: &ScanManifest,
-    current: &ScanListing,
-    is_unchanged: F,
-    max_entries: usize,
-) -> Result<ScanDiff, FilesError>
-where
-    F: Fn(&ManifestEntry, &FileEntry) -> bool,
-{
+    // Bound the working set as each change is classified.
+    let max_entries = bounds.max_diff_entries;
     let too_large = || FilesError::DiffTooLarge { cap: max_entries };
 
     let mut added = Vec::new();
     let mut changed = Vec::new();
     for file in &current.files {
         match prior.entries.get(&file.path) {
-            Some(prior_entry) if is_unchanged(prior_entry, file) => {}
+            Some(prior_entry)
+                if prior_entry.size == file.size && prior_entry.sha256 == file.sha256 => {}
             Some(_) => changed.push(file.clone()),
             None => added.push(file.clone()),
         }
@@ -241,16 +213,8 @@ where
 
     // Presence is both tracked files and the skipped (over-cap or evicted)
     // set: a path present in either still exists on disk.
-    let present: BTreeMap<&str, ()> = current
-        .files
-        .iter()
-        .map(|f| (f.path.as_str(), ()))
-        .collect();
-    let skipped_present: BTreeMap<&str, ()> = current
-        .skipped
-        .iter()
-        .map(|s| (s.path.as_str(), ()))
-        .collect();
+    let present: BTreeSet<&str> = current.files.iter().map(|f| f.path.as_str()).collect();
+    let skipped_present: BTreeSet<&str> = current.skipped.iter().map(|s| s.path.as_str()).collect();
 
     let failed_paths: Vec<&str> = current
         .failed
@@ -262,10 +226,10 @@ where
     let mut retained_unread = Vec::new();
     let mut unconfirmed_removed = Vec::new();
     for path in prior.entries.keys() {
-        if present.contains_key(path.as_str()) {
+        if present.contains(path.as_str()) {
             continue; // classified unchanged/changed above
         }
-        if skipped_present.contains_key(path.as_str()) {
+        if skipped_present.contains(path.as_str()) {
             // Still on disk, only unread (over the cap or evicted) → retain,
             // never remove.
             retained_unread.push(path.clone());
@@ -284,9 +248,6 @@ where
 
     added.sort_by(|a, b| a.path.cmp(&b.path));
     changed.sort_by(|a, b| a.path.cmp(&b.path));
-    removed.sort();
-    retained_unread.sort();
-    unconfirmed_removed.sort();
     Ok(ScanDiff {
         added,
         changed,

@@ -18,9 +18,6 @@ pub const ENGINE_STORAGE_SEGMENT: &str = ".dohc";
 
 /// Reserved directory/segment names, matched case- and alias-insensitively at
 /// any depth. `.dohc` at any depth is the engine's own storage floor.
-///
-/// This is public so filesystem tooling which must mirror the capture floor
-/// can consume the canonical names instead of copying the list.
 pub const RESERVED_SEGMENTS: &[&str] = &[ENGINE_STORAGE_SEGMENT, ".git", "node_modules"];
 
 /// Write-temp file prefixes: an in-progress `.dohc-write-*` staging file is
