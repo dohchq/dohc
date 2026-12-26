@@ -81,8 +81,8 @@ export function useCreateCollectionRecord(params: {
       let made = false;
       const moved = () => !mountedRef.current;
 
-      const execute = async (recordId?: string): Promise<void> => {
-        const resume = recordId === undefined ? null : () => void execute(recordId);
+      const execute = async (recordId?: string, recordName = name): Promise<void> => {
+        const resume = recordId === undefined ? null : () => void execute(recordId, recordName);
         const shownInPage = (
           reason: string,
           retry: (() => void) | null = resume,
@@ -119,7 +119,7 @@ export function useCreateCollectionRecord(params: {
           result = await bridge().createCollectionRecord({
             workspaceId,
             collectionPath,
-            name,
+            name: recordName,
             recordId,
           });
         } catch (error) {
@@ -148,7 +148,9 @@ export function useCreateCollectionRecord(params: {
           for (const createdPath of partial.created) pendingRecordPaths.current.add(createdPath);
           made ||= partial.created.length > 0;
           const next =
-            partial.retry.mode === "resume" ? () => void execute(partial.retry.recordId) : null;
+            partial.retry.mode === "resume"
+              ? () => void execute(partial.retry.recordId, partial.retryName ?? recordName)
+              : null;
           const shown = shownInPage(creationPartialNotice(partial), next, true);
           if (!moved() && (!shown || next === null)) {
             report("dohc could not finish this record.", new CreationPartialError(partial), next);

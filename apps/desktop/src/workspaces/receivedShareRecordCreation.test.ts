@@ -65,6 +65,39 @@ function fixture() {
 const input = { workspaceId: "recipient", collectionPath: "trip/Tasks", name: "One", recordId: id };
 
 describe("received-share record drafts", () => {
+  it.each([
+    ["One", "One 2"],
+    ["a".repeat(197) + "🌱b", "a".repeat(197) + " 2"],
+  ])("resumes numbered %s after losing the create reply", async (name, numbered) => {
+    const f = fixture();
+    f.texts.set("trip/Tasks/" + name + ".md", "existing");
+    vi.mocked(f.host.files.change).mockImplementationOnce(async (_lease, _target, change) => {
+      if (change.kind !== "create") throw Error("Expected create");
+      f.texts.set(change.path, change.initialText);
+      return {
+        status: "indeterminate",
+        kind: "create",
+        possibleEffects: [],
+        projection: "pending",
+        message: "reply lost",
+      };
+    });
+    const partial = await createReceivedShareRecord(
+      { ...input, name, recordId: undefined },
+      f.host,
+    );
+    if (!("kind" in partial)) throw Error("Expected a retry");
+    const retry = await createReceivedShareRecord(
+      { ...input, recordId: partial.retry.recordId, name: partial.retryName ?? name },
+      f.host,
+    );
+    expect(retry).toMatchObject({
+      path: "trip/Tasks/" + numbered + ".md",
+      recordId: partial.retry.recordId,
+    });
+    expect(f.host.files.change).toHaveBeenCalledOnce();
+  });
+
   // A joined workspace's grant is the whole workspace, with no paths.
   it("creates no record in a copy left from a membership", async () => {
     const f = fixture();

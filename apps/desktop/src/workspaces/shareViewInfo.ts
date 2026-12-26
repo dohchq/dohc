@@ -4,7 +4,6 @@ import {
   type ShareAccess,
   isShareAccessValue,
   isShareablePathList,
-  isValidShareVersionId,
 } from "@dohc/security-contract/share-selector";
 import {
   ShareUnavailableError,
@@ -15,7 +14,7 @@ import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
 import { parseListedReach, type ListedReach } from "@dohc/security-contract/listed-reach";
 import { relayRequest } from "./relayRequest";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
-import { isSharedCollectionFolders } from "./shareViewRecords";
+import { statedShareSelector } from "./shareViewRecords";
 import { isRecord } from "@dohc/workspace-core/records";
 
 export interface ShareViewSelector {
@@ -33,8 +32,6 @@ export interface ShareViewSelector {
   // `paths` keeps naming the canvas alone.
   collectionFolders?: string[];
 }
-
-export type WorkspaceRole = "admin" | "member";
 
 // A restriction's display snapshot. Capture and pull must not use these paths.
 export interface ShareUnconfirmedChanges {
@@ -113,6 +110,7 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
   }
   const record = value as {
     kind?: unknown;
+    role?: unknown;
     paths?: unknown;
     versionId?: unknown;
     collections?: unknown;
@@ -120,7 +118,7 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
   if (record.kind === "chat") return null;
   if (record.kind === "workspace") {
     if (
-      readWorkspaceRole(value) === null ||
+      (record.role !== "admin" && record.role !== "member") ||
       "paths" in record ||
       "versionId" in record ||
       !isShareAccessValue(access)
@@ -148,49 +146,13 @@ function parseSelector(value: unknown, access: unknown, shareId: string): ShareV
       access: access === "read-write" ? "edit" : "view",
     };
   }
-  if (!Array.isArray(record.paths)) throw new ShareSelectorInvalidError(shareId);
-  // Same shared rule as the registry read-back: a path the relay could not
-  // have issued is a response this client cannot enforce.
-  if (!isShareablePathList(record.paths)) {
-    throw new ShareSelectorInvalidError(shareId);
-  }
-  // The version dimension is held to the relay's own rule, from the one
-  // place that states it. A version id the relay could not have issued is a
-  // response this client cannot enforce, not a share that follows main:
-  // reading it as `null` would silently downgrade a version share.
-  if (record.versionId !== null && record.versionId !== undefined) {
-    if (!isValidShareVersionId(record.versionId)) {
-      throw new ShareSelectorInvalidError(shareId);
-    }
-  }
-  const versionId = isValidShareVersionId(record.versionId) ? record.versionId : null;
-  // The relay refuses to CREATE a selector that selects nothing, so a
-  // response carrying one is not a grant — it is a relay this client cannot
-  // enforce anything against.
-  if (record.paths.length === 0 && versionId === null) {
-    throw new ShareSelectorInvalidError(shareId);
-  }
-  // The level is held to the relay's own rule, from the same one place as the
-  // version dimension. A missing or unrecognized level is refused, never read
-  // as `view`: the narrowest guess is still a guess, and the record it would
-  // pin outlives the response it came from.
-  if (!isShareAccessValue(access)) {
-    throw new ShareSelectorInvalidError(shareId);
-  }
-  if (record.collections !== undefined && !isSharedCollectionFolders(record.collections)) {
-    throw new ShareSelectorInvalidError(shareId);
-  }
-  return {
-    paths: record.paths as string[],
-    versionId,
+  // Only a workspace grant above can select the whole workspace. Older path grants omit versionId on main.
+  const selector = statedShareSelector(
+    { paths: record.paths, versionId: record.versionId ?? null, collections: record.collections },
     access,
-    ...(record.collections === undefined ? {} : { collectionFolders: record.collections }),
-  };
-}
-
-function readWorkspaceRole(selector: unknown): WorkspaceRole | null {
-  if (!selector || typeof selector !== "object" || !("role" in selector)) return null;
-  return selector.role === "admin" || selector.role === "member" ? selector.role : null;
+  );
+  if (selector === null) throw new ShareSelectorInvalidError(shareId);
+  return selector;
 }
 
 export async function fetchShareViewInfo(input: {

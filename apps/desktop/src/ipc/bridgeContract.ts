@@ -10171,7 +10171,7 @@ export interface DohcDesktopBridge
         delivery?: "pending" | "accepted" | "refused";
         reason?: string;
       }
-    | import("@dohc/cli/creation").CreationPartial
+    | (import("@dohc/cli/creation").CreationPartial & { retryName?: string })
   >;
   // OS drag-in: maps dropped File objects to absolute paths via
   // webUtils.getPathForFile in the PRELOAD (sandboxed renderers have no

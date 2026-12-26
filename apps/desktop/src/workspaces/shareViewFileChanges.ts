@@ -1,6 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { isUtf8 } from "node:buffer";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import type { Stats } from "node:fs";
 import { lstat, readdir, realpath, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
@@ -236,10 +236,7 @@ async function applyShareViewTextWrite(
     versionId: main.id,
     path,
   });
-  const current =
-    snapshot === null
-      ? null
-      : (snapshot.sha256 ?? createHash("sha256").update(snapshot.text, "utf8").digest("hex"));
+  const current = snapshot === null ? null : (snapshot.sha256 ?? sha256Hex(snapshot.text));
   if (current !== input.expectedContentHash) {
     return { status: "conflict", currentContentHash: current };
   }
@@ -250,10 +247,7 @@ async function applyShareViewTextWrite(
       path,
     });
     // The file changed since the read above.
-    if (
-      bytes === null ||
-      createHash("sha256").update(bytes).digest("hex") !== input.expectedContentHash
-    )
+    if (bytes === null || sha256Hex(bytes) !== input.expectedContentHash)
       return { status: "conflict", currentContentHash: null };
     if (!isUtf8(bytes)) throw new Error(documentWords.notUtf8);
   }
@@ -271,7 +265,7 @@ async function applyShareViewTextWrite(
   });
   return {
     status: "written",
-    contentHash: createHash("sha256").update(input.text).digest("hex"),
+    contentHash: sha256Hex(input.text),
   };
 }
 

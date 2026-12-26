@@ -142,7 +142,7 @@ export class SharePinInvalidError extends Error {
 }
 
 /** Whether `value` is a list of folders the relay could have stated as a canvas share's Document Collections. */
-export function isSharedCollectionFolders(value: unknown): value is string[] {
+function isSharedCollectionFolders(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&
     value.length > 0 &&

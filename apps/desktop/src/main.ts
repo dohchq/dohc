@@ -87,7 +87,6 @@ import {
 import { listCanvasLayouts, readCanvasLayout } from "./workspaces/roomLayout";
 import { describeAutomationDataset } from "./workspaces/automationDatasetDescription";
 import {
-  addressDatasets,
   datasetPathOf,
   invalidateDatasetAddresses,
   isDatasetDescriptor,
@@ -5798,13 +5797,7 @@ async function createShareViewRecord(
           if (generation !== credentialCacheGeneration)
             throw new Error("The shared file session changed.");
           if (!info.selector) throw new Error("This Collection does not have Edit access.");
-          if (info.selector.wholeWorkspace !== true) return { selector: info.selector };
-          // The stored reach can predate the grant: the relay's reach now decides.
-          const reach = await fetchShareViewReach({ relay, shareId: resolved.shareId!, signal });
-          operation.assertCurrent();
-          if (generation !== credentialCacheGeneration)
-            throw new Error("The shared file session changed.");
-          return { selector: info.selector, reach };
+          return { selector: info.selector };
         } catch (error) {
           operation.assertCurrent();
           if (generation !== credentialCacheGeneration)
@@ -12965,18 +12958,7 @@ function registerIpcHandlers(): AgentDoors {
             lifetime: operation.signal,
             onChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
             data: (dataSignal) => datasetDependencies.namedDataForWorkspace(current(), dataSignal),
-            edits: async (datasetId, editSignal) => {
-              const signal = AbortSignal.any([editSignal ?? operation.signal, operation.signal]);
-              return personalAppEdits(current().shareView, async () => {
-                const data = await datasetDependencies.namedDataForWorkspace(current(), signal);
-                const description = await data.describe(datasetId);
-                const [address] =
-                  (await withEngineAdapter(bound, (adapter) =>
-                    addressDatasets(adapter, bound.workspaceId, [description], signal),
-                  )) ?? [];
-                return address?.datasetPath ?? undefined;
-              });
-            },
+            edits: () => personalAppEdits(current().shareView),
           });
           operation.signal.addEventListener("abort", () => void apps.close(), { once: true });
           const launcher = await createLocalAppLaunchHost({

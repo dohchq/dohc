@@ -171,6 +171,8 @@ export function createShareMountCommands<WorkspaceSummary>(
           granterEmail: target.granterEmail,
           relayUrl: target.relayUrl,
           recipientEmail: target.recipientEmail ?? null,
+          recipientUserId: target.recipientUserId,
+          receivedIdentity: target.receivedIdentity,
           grantedSelector: target.grantedSelector,
         };
         await dependencies.updateMounts(target.workspaceId, (mounts) => [...mounts, mount]);
@@ -342,6 +344,8 @@ export function createShareMountCommands<WorkspaceSummary>(
             granterEmail: mount.granterEmail,
             relayUrl: mount.relayUrl,
             recipientEmail: mount.recipientEmail,
+            recipientUserId: mount.recipientUserId,
+            receivedIdentity: mount.receivedIdentity,
             grantedSelector: mount.grantedSelector,
             ended: false,
           };
