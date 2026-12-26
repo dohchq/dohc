@@ -2,7 +2,8 @@ import { budget, id, TABLE, STATUS } from "./testInvoices";
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
-import { datasetFindOf } from "./automationPlan";
+import { datasetFindOf, reachByStep } from "./automationPlan";
+import type { AutomationTarget } from "./automationTargets";
 import { reachStepId } from "./automationReach";
 import {
   datasetEffectKey,
@@ -30,29 +31,28 @@ function datasetOperationsOf(automation: Automation, rules: DatasetRules) {
     grants: [],
   }).flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : []));
 }
-function datasetAutomationProblem(automation: Automation, { definition, generated }: DatasetRules) {
+function datasetTarget({ definition, generated }: DatasetRules): AutomationTarget {
   const path = datasetBaseFolder(definition);
+  return {
+    kind: "dataset",
+    collection: { path, name: definition.name },
+    generated,
+    approved: {
+      datasetId: definition.datasetId,
+      definition,
+      revision: 1,
+      revisionSha256: "",
+      definitionSha256: "",
+      schemaSha256: "",
+      operationsSha256: "",
+    },
+    grants: { workspaceId: "workspace", grants: [] },
+  };
+}
+function datasetAutomationProblem(automation: Automation, rules: DatasetRules) {
+  const target = datasetTarget(rules);
   try {
-    automationInventory(
-      automation,
-      path,
-      () => ({
-        kind: "dataset",
-        collection: { path, name: definition.name },
-        generated,
-        approved: {
-          datasetId: definition.datasetId,
-          definition,
-          revision: 1,
-          revisionSha256: "",
-          definitionSha256: "",
-          schemaSha256: "",
-          operationsSha256: "",
-        },
-        grants: { workspaceId: "workspace", grants: [] },
-      }),
-      null,
-    );
+    automationInventory(automation, target.collection.path, () => target, null);
     return null;
   } catch (error) {
     if (!(error instanceof Error)) throw error;
@@ -156,6 +156,55 @@ function automation(steps: string, when = "field-changed: Status"): Automation {
 }
 
 describe("dataset automation steps", () => {
+  const resolve = (path: string): AutomationTarget =>
+    path === "Budget"
+      ? datasetTarget(generated)
+      : { kind: "document", collection: { path, name: path }, fields: null };
+
+  it("labels repeated operations and both branches without moving or renaming checks", () => {
+    const mixed = automation(`      - set: {Status: Open}
+        operation: invoices.status
+      - if: 'true'
+        do:
+          - post: Hi
+            group: Team
+        otherwise:
+          - add-record: {Title: Seen}
+            collection: Log
+      - set: {Status: Closed}
+        operation: invoices.status
+      - post: Bye
+        group: Team
+`);
+    const { reach } = automationInventory(mixed, "Budget", resolve, null);
+    expect(reach.slice(0, 5).map(reachStepId)).toEqual([
+      "0",
+      "1",
+      "document:0",
+      JSON.stringify(["operation", definition.datasetId, id(10)]),
+      JSON.stringify(["operation", definition.datasetId, id(11)]),
+    ]);
+    expect(reachByStep(mixed, reach)).toEqual([[3, 4], [], [0], [2], [3, 4], [1]]);
+  });
+
+  it("keeps a document's Post separate from a Find in another dataset", () => {
+    const mixed = automation(`      - set: {Status: Open}
+      - find: 'true'
+        collection: Budget
+        as: found
+        operation: invoices.list
+      - post: Done
+        group: Team
+`);
+    const { reach } = automationInventory(mixed, "Tasks", resolve, null);
+    expect(reach.slice(0, 3).map(reachStepId)).toEqual([
+      "0",
+      "2",
+      JSON.stringify(["operation", definition.datasetId, id(10)]),
+    ]);
+    expect(reachByStep(mixed, reach)).toEqual([[0], [2], [1]]);
+  });
+
   it("keeps only fields read by destination Find and reread operations, with stable verdict identities", () => {
     const narrow: DatasetRules = {
       definition: {
@@ -254,6 +303,9 @@ describe("dataset automation steps", () => {
         grants: [],
       }).flatMap((step) => (step.kind === "dataset-field" ? [step.field.name] : [])),
     ).toEqual(["ID", "Status", "Notes", "Finished on"]);
+    expect(
+      reachByStep(nightly, automationInventory(nightly, "Budget", resolve, null).reach),
+    ).toEqual([[0, 1, 2, 3]]);
     // Code never picks an action, so a press of its button has none to warn about.
     expect(datasetIrreversibleActions(code, definition)).toEqual([]);
   });

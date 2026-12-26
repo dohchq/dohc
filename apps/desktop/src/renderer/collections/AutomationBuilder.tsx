@@ -909,7 +909,7 @@ interface StepEntry {
   key: number;
   step: AutomationStep;
   rows: Row[];
-  verdict: string | null;
+  places: number[];
   /** An If's Do and Otherwise steps, which the draft holds instead of the step's own lists; null for any other step. */
   branches: Record<Branch, StepEntry[]> | null;
   /** A code step's other source while the step uses this one: its code while it runs a file, or its file while it runs code. */
@@ -953,7 +953,7 @@ function findConditionOf(step: FindStep, dataset: boolean): ConditionDraft {
 
 function entryOf(
   step: AutomationStep,
-  verdict: string | null,
+  places: number[],
   findKind: FindKind,
   branches: StepEntry["branches"] = null,
 ): StepEntry {
@@ -978,39 +978,31 @@ function entryOf(
     key: newKey(),
     step,
     rows: values.map((value) => ({ key: newKey(), value })),
-    verdict,
+    places,
     branches,
     condition,
   };
 }
 
-/**
- * Entries for `steps`, each with its saved verdict. `first` is the place of
- * the list's first verdict among the automation's, which counts an If's
- * steps after the If and before the steps that follow it.
- */
-function entriesOf(
-  steps: readonly AutomationStep[],
-  reach: Reach | null,
-  first: number,
-  findKind: FindKind,
-): StepEntry[] {
-  let next = first;
-  return reachPlaces(steps, first).map((places, index) => {
-    const step = steps[index]!;
-    const start = next;
-    next += places.length;
-    if (step.kind !== "if") return entryOf(step, verdictOf(places, reach), findKind);
-    return entryOf(step, null, findKind, {
-      do: entriesOf(step.do, reach, start, findKind),
-      otherwise: entriesOf(
-        step.otherwise,
-        reach,
-        start + reachPlaces(step.do).flat().length,
-        findKind,
-      ),
+/** Consume the same depth-first ordinals as the executor, including each If itself. */
+function entriesOf(automation: Automation, reach: Reach | null, findKind: FindKind): StepEntry[] {
+  const byStep = reach?.kind === "checked" ? reach.byStep : undefined;
+  let next = 0;
+  let legacyPlace = automation.when.kind === "group-message" ? 1 : 0;
+  const visit = (steps: readonly AutomationStep[]): StepEntry[] =>
+    steps.map((step) => {
+      const ordinal = next++;
+      if (step.kind === "if")
+        return entryOf(step, [], findKind, {
+          do: visit(step.do),
+          otherwise: visit(step.otherwise),
+        });
+      const places =
+        byStep === undefined ? reachPlaces([step], legacyPlace)[0]! : (byStep[ordinal] ?? []);
+      legacyPlace += places.length;
+      return entryOf(step, places, findKind);
     });
-  });
+  return visit(automation.do);
 }
 
 /**
@@ -1380,12 +1372,7 @@ function draftOf(automation: Automation, reach: Reach | null, findKind: FindKind
     matching: conditionDraftOf(
       automation.when.kind === "starts-matching" ? automation.when.condition : null,
     ),
-    steps: entriesOf(
-      automation.do,
-      reach,
-      automation.when.kind === "group-message" ? 1 : 0,
-      findKind,
-    ),
+    steps: entriesOf(automation, reach, findKind),
   };
 }
 
@@ -1414,7 +1401,7 @@ export function AutomationBuilder(props: {
   leaveRequested: boolean;
   onLeave: () => void;
   onStay: () => void;
-  onDraftChange: (draft: { automation: Automation; dirty: boolean }) => void;
+  onDraftChange: (draft: { automation: Automation; dirty: boolean; reach: Reach | null }) => void;
   onSave: (automation: Automation) => void;
   onCancel: () => void;
   /** Opens a workspace file: the automations file, or a file a code step runs. */
@@ -1457,6 +1444,7 @@ export function AutomationBuilder(props: {
   );
   // The other Collections whose fields or tables this builder asked for, while it still waits or once they came.
   const requested = useRef(new Set<string>());
+  const [fieldAttempt, setFieldAttempt] = useState(0);
   // The Groups a Group trigger or a Post in a Group step can name: null until main answers, "failed" when it
   // could not, and "unavailable" in a shared view, whose automations run on the owner's computer.
   const [groupList, setGroupList] = useState<readonly Group[] | null | "failed" | "unavailable">(
@@ -1822,8 +1810,14 @@ export function AutomationBuilder(props: {
   const latestCandidate = useRef(candidate);
   latestCandidate.current = candidate;
   useEffect(() => {
-    props.onDraftChange({ automation, dirty });
-  }, [draftKey, dirty]);
+    // A kept draft can move or remove steps. Keep each surviving step's
+    // saved checks with it, just as we do while the builder stays open.
+    const reach =
+      props.reach?.kind === "checked"
+        ? { ...props.reach, byStep: ordered.map(({ entry }) => entry.places) }
+        : props.reach;
+    props.onDraftChange({ automation, dirty, reach });
+  }, [draftKey, dirty, draft.steps, props.reach]);
 
   // A schedule's next run moves on once it comes due, and when the window
   // gets focus, as after the computer sleeps or changes time zone. A wait
@@ -2032,11 +2026,16 @@ export function AutomationBuilder(props: {
             );
         })
         .catch((error: unknown) => {
-          if (scope.isCurrent(epoch))
-            onError(`dohc could not read the fields of ${collectionName(path)}.`, error);
+          if (!scope.isCurrent(epoch)) return;
+          requested.current.delete(path);
+          onError(`dohc could not read the fields of ${collectionName(path)}.`, error, () => {
+            // Recheck the current draft. The step may have moved to another Collection.
+            if (scope.isCurrent(epoch) && !requested.current.has(path))
+              setFieldAttempt((attempt) => attempt + 1);
+          });
         });
     }
-  }, [targetPaths.join("\n"), targets]);
+  }, [targetPaths.join("\n"), targets, fieldAttempt]);
 
   /** Main's check of this exact automation: what the file contract refuses, each formula's syntax, and each Find its Collection cannot query. */
   const check = async (target: Automation, key: string) => {
@@ -2398,7 +2397,7 @@ export function AutomationBuilder(props: {
     setDraft((current) => ({ ...current, steps: changeList(current.steps, id, change) }));
   const setStep = (key: number, change: (entry: StepEntry) => StepEntry) =>
     setSteps(placedByKey.get(key)!.listId, (list) =>
-      list.map((entry) => (entry.key === key ? { ...change(entry), verdict: null } : entry)),
+      list.map((entry) => (entry.key === key ? { ...change(entry), places: [] } : entry)),
     );
   const moveStep = (key: number, by: -1 | 1) => {
     const { list, listId, index } = placedByKey.get(key)!;
@@ -2428,13 +2427,13 @@ export function AutomationBuilder(props: {
     const added: StepEntry =
       step.kind === "if"
         ? {
-            ...entryOf(step, null, findKind, { do: [], otherwise: [] }),
+            ...entryOf(step, [], findKind, { do: [], otherwise: [] }),
             // A trigger with no record has no fields to compare, so its If starts as a formula.
             condition: noRecord
               ? { mode: "formula", formula: "", rows: [], saved: null }
               : { mode: "rows", formula: "", rows: [newCondition()], saved: null },
           }
-        : entryOf(step, null, findKind);
+        : entryOf(step, [], findKind);
     focusAfter(step.kind === "if" ? `if-${added.key}-mode` : `step-${added.key}-first`, () =>
       setSteps(id, (current) => [...current, added]),
     );
@@ -2758,6 +2757,7 @@ export function AutomationBuilder(props: {
     const destination = destinationAt(targetPath);
     const tables = destination?.kind === "dataset" ? destination.tables : null;
     const target = targetPath === collectionPath ? undefined : targetAt(targetPath);
+    const verdict = verdictOf(entry.places, props.reach);
     // Why main says a step cannot reach its Collection, or the operation it names there, which shows even while the step reads as its sentence.
     const targetStopped =
       targetPath === collectionPath || targets === null
@@ -3036,9 +3036,9 @@ export function AutomationBuilder(props: {
           <StatusLine tone="warning" icon={AlertTriangle} label="Out of reach">
             {targetStopped}
           </StatusLine>
-        ) : entry.verdict !== null ? (
+        ) : verdict !== null ? (
           <StatusLine tone="warning" icon={AlertTriangle} label="Does not run">
-            {entry.verdict}
+            {verdict}
           </StatusLine>
         ) : null}
         {editable?.kind === "add-record" && keepsAdded(targetPath, datasetTableOf(entry)) ? (

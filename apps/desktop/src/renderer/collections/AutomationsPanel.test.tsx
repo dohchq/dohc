@@ -408,6 +408,85 @@ describe("the builder", () => {
     name = "Stamp the finish date",
   ) => await user.click(await screen.findByRole("button", { name }));
 
+  it("retries reading another Collection's fields without reopening the builder", async () => {
+    const { bridge } = makeBridge(read([summary(stamp)]));
+    const unavailable = new Error("Unavailable");
+    bridge.getCollection.mockRejectedValueOnce(unavailable);
+    const onError = vi.fn();
+    const user = userEvent.setup();
+    render(<Panel onError={onError} />);
+    await openBuilder(user);
+    await user.click(screen.getByRole("button", { name: "Add a record" }));
+    const target = screen.getByRole("combobox", { name: "Step 2, Collection" });
+    await user.selectOptions(target, "Log");
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        "dohc could not read the fields of Log.",
+        unavailable,
+        expect.any(Function),
+      ),
+    );
+    const retry = onError.mock.calls.at(-1)![2];
+    await act(async () => retry());
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Step 2, field 1" }).textContent).toContain(
+        "Entry",
+      ),
+    );
+    expect(bridge.getCollection).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows each saved verdict on its own step when checks were grouped by target", async () => {
+    const set = stamp.do[0]!;
+    const post = { kind: "post" as const, group: "Trip", text: "Hi" };
+    const mixed = {
+      ...stamp,
+      do: [set, post, set, post, { kind: "run-file" as const, file: "step.js", as: null }],
+    };
+    makeBridge(
+      read([
+        summary(mixed, {
+          reach: {
+            kind: "checked",
+            steps: [
+              { verdict: "stopped", reason: "Cannot post in Trip." },
+              { verdict: "allowed" },
+              { verdict: "allowed" },
+              { verdict: "stopped", reason: "Cannot change the record." },
+            ],
+            byStep: [[2, 3], [0], [2, 3], [1], [2, 3]],
+          },
+        }),
+      ]),
+    );
+    const user = userEvent.setup();
+    const panel = (
+      <Panel
+        table={{
+          name: "Tasks",
+          tables: new Map([["Tasks", { fields: FIELDS, operations: [] }]]),
+          actions: [],
+        }}
+      />
+    );
+    const view = render(panel);
+    await openBuilder(user);
+    const step = (at: number) => screen.getByTestId("builder-step-" + at).textContent;
+    expect(step(0)).toContain("Cannot change the record.");
+    expect(step(1)).toContain("Cannot post in Trip.");
+    expect(step(2)).toContain("Cannot change the record.");
+    expect(step(3)).not.toContain("Does not run");
+    expect(step(4)).toContain("Cannot change the record.");
+
+    await user.click(screen.getByRole("button", { name: "Move step 2 up" }));
+    expect(step(0)).toContain("Cannot post in Trip.");
+    view.unmount();
+    render(panel);
+    await screen.findByTestId("builder-step-0");
+    expect(step(0)).toContain("Cannot post in Trip.");
+    expect(step(1)).toContain("Cannot change the record.");
+  });
+
   it("updates the fields offered by an Add step as this Collection changes", async () => {
     makeBridge(read([summary(stamp)]));
     const user = userEvent.setup();
