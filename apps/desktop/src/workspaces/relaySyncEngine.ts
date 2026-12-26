@@ -289,8 +289,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // A queued edit or an unfinished batch needs a send. A pending count alone
   // can also mean the last pull failed, which should not bypass a refusal.
   let largeFilesPending = false;
-  // A new edit can already have its own timer while a batch is unfinished.
-  let largeFilesUnfinished = false;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -770,7 +768,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         }, retryMs);
         largeFilesTimer = timer;
       }
-      largeFilesUnfinished = !!sent?.accepted && sent.hasMore;
       if (!sent?.accepted) return;
       largeFilesPending ||= sent.hasMore;
       if (sent.hasChanges) await push();
@@ -916,9 +913,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     standing = { ...standing, sharingDeclined };
     if (uploadRefused) throw uploadRefused;
     // Sharing and waiting moves can take the next pass without sending parts.
-    // A later edit can schedule the continuation, but it can't finish a batch.
+    // A new edit may be outside the scan that just finished. Its own timer
+    // schedules the next pass, but the intervening push cannot clear it.
     const continuePush = pushHasMore || (largeFilesPending && debounceTimer === undefined);
-    pushHasMore = continuePush || largeFilesUnfinished;
+    pushHasMore ||= largeFilesPending;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(

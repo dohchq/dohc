@@ -298,22 +298,25 @@ describe("large files", () => {
     await sync.stop();
   });
 
-  it("keeps an unfinished upload pending during a newer edit's debounce", async () => {
-    const sync = engine({ capture: capture() });
-    sendLargeFilesMock.mockImplementationOnce(async () => {
-      sync.queueSync();
-      return { ...sent, hasChanges: true, hasMore: true };
-    });
-    await sync.start();
-    expect(pushMock).toHaveBeenCalledTimes(2);
-    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
-    await vi.advanceTimersByTimeAsync(99);
-    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
-    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
-    await sync.stop();
-  });
+  it.each([true, false])(
+    "keeps a newer edit pending during its debounce, previous scan hasMore=%s",
+    async (hasMore) => {
+      const sync = engine({ capture: capture() });
+      sendLargeFilesMock.mockImplementationOnce(async () => {
+        sync.queueSync();
+        return { ...sent, hasChanges: true, hasMore };
+      });
+      await sync.start();
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      await sync.stop();
+    },
+  );
 
   it("resume after an ordinary push during a long download", async () => {
     sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
@@ -1264,25 +1267,39 @@ describe("relaySyncEngine", () => {
   // relay before its first successful pull — pushing first could seed
   // boilerplate into the remote workspace or mint conflicts against it.
   describe("while large files take several fetches to arrive", () => {
-    it("sends edits made meanwhile, and counts them as sent", async () => {
-      const operations = mockOperations();
-      const sync = engine({
-        capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            sync.queueSync();
-            expect(sync.snapshot().pendingChangeCount).toBe(1);
-            await filesArriving();
-            expect(pushMock).toHaveBeenCalledTimes(2);
-            return await operations.pull(runBatch, filesArriving);
+    it.each([false, true])(
+      "sends edits made meanwhile and counts them after every sender has run, large files=%s",
+      async (large) => {
+        const operations = mockOperations();
+        if (!large) delete operations.sendLargeFiles;
+        let first = true;
+        const sync = engine({
+          capture: capture(),
+          operations: {
+            ...operations,
+            pull: async (runBatch, filesArriving) => {
+              if (first) {
+                first = false;
+                sync.queueSync();
+                expect(sync.snapshot().pendingChangeCount).toBe(1);
+                await filesArriving();
+                expect(pushMock).toHaveBeenCalledTimes(2);
+              }
+              return await operations.pull(runBatch, filesArriving);
+            },
           },
-        },
-      });
-      await sync.start();
-      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
-      await sync.stop();
-    });
+        });
+        await sync.start();
+        if (large) {
+          expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+          expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(100);
+          expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+        }
+        expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+        await sync.stop();
+      },
+    );
 
     it("doesn't repeat an upload that failed, and still receives the files", async () => {
       const operations = mockOperations();
