@@ -1,3 +1,4 @@
+import { budget, id, TABLE, STATUS } from "./testInvoices";
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
@@ -59,10 +60,7 @@ function datasetAutomationProblem(automation: Automation, { definition, generate
   }
 }
 
-const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-const TABLE = id(2),
-  STATUS = id(4),
-  NOTES = id(5),
+const NOTES = id(5),
   FINISHED = id(6);
 const operation = (
   number: number,
@@ -82,46 +80,24 @@ const operation = (
   ...(reversible ? { reversible: true as const } : {}),
 });
 const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Budget",
-  schemaPath: "Budget/schema.sql",
-  operationsPath: "Budget/operations.js",
-  tables: [
+  ...budget(
     {
-      tableId: TABLE,
-      name: "Invoices",
-      sqlName: "invoices",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: STATUS,
-          name: "Status",
-          sqlColumn: "status",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: NOTES,
-          name: "Notes",
-          sqlColumn: "notes",
-          type: "text",
-          required: false,
-          unique: false,
-        },
-        {
-          fieldId: FINISHED,
-          name: "Finished on",
-          sqlColumn: "finished",
-          type: "date",
-          required: false,
-          unique: false,
-        },
-      ],
+      fieldId: NOTES,
+      name: "Notes",
+      sqlColumn: "notes",
+      type: "text",
+      required: false,
+      unique: false,
     },
-  ],
+    {
+      fieldId: FINISHED,
+      name: "Finished on",
+      sqlColumn: "finished",
+      type: "date",
+      required: false,
+      unique: false,
+    },
+  ),
   operations: [
     operation(10, "invoices.list", "read", [STATUS, NOTES, FINISHED]),
     operation(11, "invoices.status", "edit", [STATUS]),

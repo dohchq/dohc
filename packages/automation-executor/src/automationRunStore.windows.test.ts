@@ -1,8 +1,9 @@
+import { storedRun } from "./testStoredRun";
 import * as disk from "node:fs/promises";
 import { join } from "node:path";
 import * as timers from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createAutomationRunStore, type StoredRun } from "./automationRunStore";
+import { createAutomationRunStore } from "./automationRunStore";
 import { createTestScratch, testStoreFolder } from "./testScratch";
 
 const io = vi.hoisted(() => ({
@@ -39,31 +40,7 @@ afterEach(() => {
 async function savedRun(withWake = false) {
   const root = await createTestScratch("dohc-run-store-windows-");
   const store = createAutomationRunStore(testStoreFolder(root));
-  const run: StoredRun = {
-    durableEffects: 0,
-    version: 13,
-    claimId: "reader",
-    automationId: "collection:Tasks#bump",
-    definitionHash: "0123456789abcdef",
-    keySeed: "0123456789abcdef",
-    startedAtMs: 1,
-    finishedAtMs: 1,
-    steps: [],
-    applied: [],
-    created: [],
-    replans: [],
-    undoRequests: [],
-    undoCalls: [],
-    undoCovers: [],
-    readableFields: null,
-    collections: [],
-    rules: null,
-    superseded: false,
-    undo: null,
-    undoKept: [],
-    settled: false,
-    outcome: { state: "done" },
-  };
+  const run = storedRun("reader", "collection:Tasks#bump");
   if (withWake) {
     run.steps = [
       {
@@ -86,15 +63,12 @@ async function savedRun(withWake = false) {
     folder,
     (await actual.readdir(folder)).find((name) => name.endsWith(".json"))!,
   );
-  io.rename.mockClear();
-  const progressPath = path;
-  return { root, store, run, folder, path, progressPath };
+  return { root, store, run, folder, path };
 }
 
 describe.skipIf(process.platform !== "win32")("Windows run-store replacement", () => {
   it("saves state after an open snapshot reader releases the destination", async () => {
-    const { store, run, path, folder } = await savedRun();
-    const destination = path;
+    const { store, run, path: destination, folder } = await savedRun();
     const saved = await actual.readFile(destination, "utf8");
     const reader = await actual.open(destination, "r");
     const before = await reader.readFile("utf8");
@@ -123,7 +97,7 @@ describe.skipIf(process.platform !== "win32")("Windows run-store replacement", (
   });
 
   it("retries an append open after EPERM", async () => {
-    const { store, run, progressPath } = await savedRun();
+    const { store, run, path: progressPath } = await savedRun();
     const error = Object.assign(new Error("reader refuses writes"), { code: "EPERM" });
     let attempts = 0;
     io.open.mockImplementation(async (path, flags, mode) => {

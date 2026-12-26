@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
 import type { JsonValue } from "@dohc/app-backend-runtime/automation";
-import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
+import type { Automation } from "@dohc/workspace-contracts/automations";
+import { automation } from "./testAutomation";
 import type {
   CollectionRecord,
   CollectionSummary,
@@ -33,15 +34,6 @@ const shared = createAutomationFormulaEvaluator();
 afterAll(async () => {
   await shared.close();
 });
-
-function automation(yaml: string): Automation {
-  const [first, ...rest] = yaml.split("\n");
-  const item = [`  - ${first}`, ...rest.map((line) => `    ${line}`)].join("\n");
-  const parsed = parseAutomationsFile(`version: 1\nautomations:\n${item}\n`);
-  if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid")
-    throw new Error(`Not a valid automation: ${JSON.stringify(parsed)}`);
-  return parsed.entries[0].automation;
-}
 
 type Doc = { id: string; path: string; collection: string; values: Record<string, JsonValue> };
 
@@ -120,15 +112,10 @@ type Fault = { at: number; when: "before" | "mid" | "after" };
  * A workspace's Collections in memory. `fault` stops the process at one
  * durable point: before it, after it, or for a whole save, midway, once the
  * run's progress is written and before its state is. Every write after it
- * throws, as if nothing ran after the crash. `files` are code files by path.
+ * throws, as if nothing ran after the crash.
  */
-function workspace(
-  docs: readonly Doc[],
-  fault: Fault | null = null,
-  files = new Map<string, string>(),
-) {
+function workspace(docs: readonly Doc[], fault: Fault | null = null) {
   const records = new Map(docs.map((doc) => [doc.id, structuredClone(doc)]));
-  const metadataReads: string[] = [];
   const keys = new Map<string, JsonValue>();
   let events = 0;
   let dead = false;
@@ -153,14 +140,6 @@ function workspace(
   };
   // What the last whole save said of the run's outcome, which a save cut short leaves in place.
   let savedOutcome: StoredRun["outcome"] = null;
-  // Runs once, after the first record read that follows a Find.
-  let afterFind: (() => void) | null = null;
-  let found = false;
-  const hooks = {
-    afterFindRead: (change: () => void) => {
-      afterFind = change;
-    },
-  };
   const summary = (path: string): CollectionSummary => ({
     path,
     objectId: path,
@@ -182,20 +161,14 @@ function workspace(
     async getCollectionRecord({ collectionPath, recordId }) {
       const doc = records.get(recordId);
       if (!doc || doc.collection !== collectionPath) throw new Error(RECORD_NOT_FOUND);
-      const answer = {
+      return {
         collection: summary(collectionPath),
         record: asRecord(doc),
         history: [],
         nextBeforeHistoryId: null,
       };
-      if (found && afterFind) {
-        afterFind();
-        afterFind = null;
-      }
-      return answer;
     },
     async queryCollectionRecords({ collectionPath, filter, limit = 50 }) {
-      found = true;
       const matched = [...records.values()].filter(
         (doc) =>
           doc.collection === collectionPath &&
@@ -286,9 +259,6 @@ function workspace(
   return {
     records,
     keys,
-    files,
-    metadataReads,
-    hooks,
     events: () => events,
     restart: () => {
       dead = false;
@@ -319,18 +289,11 @@ function workspace(
       targets: createAutomationTargets({
         revisionOf: () => 0,
         isCollection: (path) => path === "Tasks" || path === "Log",
-        readText: async (path) => {
-          metadataReads.push(path);
-          return null;
-        },
-        readSchemaFields: async (path) => {
-          metadataReads.push(`${path}/collection.yaml`);
-          return null;
-        },
+        readText: async () => null,
+        readSchemaFields: async () => null,
         withHost: async () => null,
       }),
-      readCode: async (path) =>
-        files.has(path) ? { text: files.get(path)!, truncated: false } : null,
+      readCode: async () => null,
       personName: () => "Ice",
       evaluator: shared.forWorkspace("workspace"),
       store: guard(store),
@@ -384,10 +347,6 @@ const task = (id: string, values: Record<string, JsonValue>): Doc => ({
   values,
 });
 
-/**
- * Runs the claim to its end, starting it again after each crash, as the
- * engine hands a crashed claim out again under the same run.
- */
 const scratchStore = async () =>
   createAutomationRunStore(testStoreFolder(await createTestScratch("dohc-stepwise-")));
 
@@ -493,13 +452,15 @@ it("holds an unsent resumed post that now needs Allow, but never reauthorizes an
   }
 });
 
+/**
+ * Runs the claim to its end, starting it again after each crash, as the
+ * engine hands a crashed claim out again under the same run.
+ */
 async function runToEnd(
   space: ReturnType<typeof workspace>,
   definition: Automation,
-  onCrash: () => void = () => undefined,
-  store?: AutomationRunStore,
 ): Promise<CollectionAutomationRunOutcome> {
-  store ??= await scratchStore();
+  const store = await scratchStore();
   const signal = new AbortController().signal;
   for (let attempt = 0; attempt < 40; attempt += 1) {
     try {
@@ -514,7 +475,6 @@ async function runToEnd(
       if (outcome.kind !== "wait") return outcome;
     } catch (error) {
       if (!(error instanceof Crash)) throw error;
-      onCrash();
     }
     space.restart();
   }

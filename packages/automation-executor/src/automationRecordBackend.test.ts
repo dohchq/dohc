@@ -24,8 +24,8 @@ import {
   type DatasetAutomationRunDependencies,
 } from "./datasetAutomationRun";
 import type { AutomationClaim } from "@dohc/workspace-engine-client";
-import { undoAutomationRuns, automationUndoReach } from "./automationUndo";
-import { planDatasetUndo, type DatasetUndoHost } from "./datasetAutomationUndo";
+import { automationUndoReach } from "./automationUndo";
+import { DATASET_UNDO_RULES_CHANGED } from "./datasetAutomationUndo";
 import { createTestScratch, testStoreFolder } from "./testScratch";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { ReachRoster } from "./automationReach";
@@ -135,27 +135,23 @@ function automation(source: string): Automation {
     throw new Error(JSON.stringify(parsed));
   return parsed.entries[0].automation;
 }
-const find = (path: string, dataset: boolean, as = "found") =>
-  '      - find: record.Status == "Open"\n        collection: ' +
-  path +
-  "\n        as: " +
-  as +
-  "\n" +
-  (dataset ? "        operation: rows.read\n" : "");
-const add = (path: string, dataset: boolean, as = "added") =>
-  "      - add-record:\n          Status: Open\n        collection: " +
-  path +
-  "\n        as: " +
-  as +
-  "\n" +
-  (dataset ? "        operation: rows.create\n" : "");
-const set = (dataset: boolean, records: string, value = "Closed") =>
-  "      - set:\n          Status: " +
-  value +
-  "\n        records: " +
-  records +
-  "\n" +
-  (dataset ? "        operation: rows.edit\n" : "");
+const find = (path: string, as = "found") =>
+  `      - find: record.Status == "Open"\n        collection: ${path}\n        as: ${as}\n        operation: rows.read\n`;
+const set = (records: string) =>
+  `      - set:\n          Status: Closed\n        records: ${records}\n        operation: rows.edit\n`;
+const sourceEditor = (user = "editor") => ({
+  kind: "owner" as const,
+  ownerUserId: "owner",
+  grants: [
+    {
+      grantId: "editor",
+      recipientUserId: user,
+      recipientEmail: `${user}@example.com`,
+      files: { paths: ["Source"], versionId: null, access: "edit" as const },
+      chat: null,
+    },
+  ],
+});
 
 async function fixture(sourceDataset = false, targetDataset = true) {
   const scratch = await createTestScratch("static-automation-");
@@ -172,13 +168,9 @@ async function fixture(sourceDataset = false, targetDataset = true) {
   const calls: DatasetInvocation[] = [];
   const keys = new Set<string>();
   const hooks: {
-    hideDatasetLocations?: boolean;
-    beforeRead?: () => void;
     afterEffect?: () => void;
-    beforeEffect?: () => void;
-    hostDown: boolean;
     crashAppend: boolean;
-  } = { hostDown: false, crashAppend: false };
+  } = { crashAppend: false };
   for (const [path, dataset] of [
     ["Source", sourceDataset],
     ["Target", targetDataset],
@@ -275,7 +267,6 @@ async function fixture(sourceDataset = false, targetDataset = true) {
       return { recordId, path: docs.get(key)!.path };
     },
     async setFields({ recordPath, fields, expectedBefore, idempotencyKeyPrefix }) {
-      hooks.beforeEffect?.();
       const doc = [...docs.values()].find((doc) => doc.path === recordPath)!;
       const key = idempotencyKeyPrefix + "/Status";
       if (idempotencyKeyPrefix && keys.has(key)) return { replaced: {}, kept: {} };
@@ -291,10 +282,7 @@ async function fixture(sourceDataset = false, targetDataset = true) {
       };
     },
   };
-  const invoke = async (
-    request: DatasetInvocation,
-    caller: unknown = { kind: "owner" },
-  ): Promise<DatasetInvocationResult> => {
+  const invoke: DatasetRunHost["invoke"] = async (caller, request) => {
     calls.push(structuredClone({ ...request, signal: undefined }));
     const key = JSON.stringify([request.datasetId, caller, request.idempotencyKey]);
     const payload = JSON.stringify([
@@ -321,10 +309,8 @@ async function fixture(sourceDataset = false, targetDataset = true) {
             (operation) => operation.operationId === request.operationId,
           )
         : undefined;
-    const own =
-      rows.get(`${request.datasetId}/${operation?.tableId}`) ?? rows.get(request.datasetId)!;
+    const own = rows.get(request.datasetId)!;
     if (operation?.kind === "read") {
-      hooks.beforeRead?.();
       const filters = Array.isArray(input.filters) ? input.filters : [];
       const found = [...own.values()].filter((row) =>
         filters.every(
@@ -341,43 +327,36 @@ async function fixture(sourceDataset = false, targetDataset = true) {
         replayed: false,
       };
     }
-    hooks.beforeEffect?.();
     let result: JsonValue;
     if (operation?.kind === "create") {
       const id = "new-" + own.size;
       const values = input.values as Record<string, JsonValue>;
       own.set(id, { id, version: 1, values: { id, ...values } });
       result = { id, version: 1 };
-    } else if (request.operationId === "action" || request.operationId === "reverse") {
+    } else if (request.operationId === "action") {
       const row = own.get(input.id as string | number)!;
       const before = row.values.status;
       row.values.status = input.status ?? "Acted";
       row.version += 1;
       result = { undo: { id: row.id, status: before ?? null } };
-    } else {
+    } else if (operation?.kind === "edit") {
       const row = own.get(input.id as string | number);
       if (!row) throw new AppBackendRuntimeError({ code: "not_found", message: "Gone" });
       if (row.version !== input.expectedVersion)
         throw new AppBackendRuntimeError({ code: "stale_record", message: "Changed" });
-      if (operation?.kind === "delete") {
-        own.delete(row.id);
-        result = { id: row.id };
-      } else {
-        const priorValues = structuredClone(row.values);
-        Object.assign(row.values, input.values);
-        row.version += 1;
-        result = { id: row.id, version: row.version, priorValues };
-      }
-    }
+      const priorValues = structuredClone(row.values);
+      Object.assign(row.values, input.values);
+      row.version += 1;
+      result = { id: row.id, version: row.version, priorValues };
+    } else throw new Error("Unexpected dataset operation: " + request.operationId);
     const receipt = { result, revision: 2, replayed: false };
     receipts.set(key, { payload, result: receipt });
     hooks.afterEffect?.();
     return receipt;
   };
-  const host: DatasetRunHost & DatasetUndoHost = {
+  const host: DatasetRunHost = {
     context: (input) => input,
-    invoke: async (context, input) => invoke(input, context),
-    invokeAsOwner: invoke,
+    invoke,
     revision: (id) => {
       const target = [...targets.values()].find(
         (target) => target.kind === "dataset" && target.approved.datasetId === id,
@@ -406,19 +385,14 @@ async function fixture(sourceDataset = false, targetDataset = true) {
     makeDurable: async () => {},
     isButtonField: async () => true,
     collectionIdOf: (path) => collectionIds.get(path) ?? null,
-    collectionPathOf: (id) =>
-      hooks.hideDatasetLocations && id.endsWith("-dataset")
-        ? null
-        : ([...collectionIds].find(([, known]) => known === id)?.[0] ?? null),
+    collectionPathOf: (id) => [...collectionIds].find(([, known]) => known === id)?.[0] ?? null,
     targets: {
       resolve: async (path) =>
-        hooks.hostDown && targets.get(path)?.kind === "dataset"
-          ? { kind: "problem", code: "host-unavailable", problem: "Unavailable" }
-          : (targets.get(path) ?? { kind: "problem", code: "missing", problem: "Missing" }),
+        targets.get(path) ?? { kind: "problem", code: "missing", problem: "Missing" },
     },
     withReads: async (work) => work(reads),
     withRecordWrites: async (_signal, work) => work(writes),
-    withHost: async (work) => (hooks.hostDown ? null : work(host)),
+    withHost: async (work) => work(host),
     cachedRoster: async () => currentRoster,
     checkReach: async () => false,
     evaluator: evaluator.forWorkspace("workspace"),
@@ -506,40 +480,6 @@ async function fixture(sourceDataset = false, targetDataset = true) {
       : runDatasetAutomation(dependencies, { ...input, held });
   };
   const runs = async () => (await store.runsOf(claim.automationId, claim.claimId)).runs;
-  const undo = async () => {
-    const restored = await runs();
-    const planned = await planDatasetUndo(
-      host,
-      { roster: currentRoster, collection: { path: "Source", name: "Source" } },
-      claim.claimId,
-      restored,
-      restored,
-      signal,
-    );
-    const holder = restored.at(-1)!;
-    holder.undoCalls.push(...planned.send([])!);
-    return undoAutomationRuns(
-      {
-        collectionPathOf: dependencies.collectionPathOf,
-        withReads: dependencies.withReads,
-        withRecordWrites: dependencies.withRecordWrites,
-        trash: async (path) => {
-          for (const [key, doc] of docs) if (doc.path === path) docs.delete(key);
-        },
-      },
-      host,
-      { path: "Source", name: "Source" },
-      async () => currentRoster,
-      claim.claimId,
-      restored,
-      async (request) => {
-        const run = restored.at(-1)!;
-        await store.recordUndoRequest(run, request);
-        run.undoRequests.push(request);
-      },
-      signal,
-    );
-  };
   const move = (from: string, to: string) => {
     const target = targets.get(from)!;
     targets.delete(from);
@@ -559,7 +499,6 @@ async function fixture(sourceDataset = false, targetDataset = true) {
   return {
     run,
     runs,
-    undo,
     move,
     targets,
     rows,
@@ -575,7 +514,7 @@ async function fixture(sourceDataset = false, targetDataset = true) {
   };
 }
 
-function authored(f: Awaited<ReturnType<typeof fixture>>, path: string, reversible = true) {
+function authored(f: Awaited<ReturnType<typeof fixture>>, path: string) {
   const target = f.targets.get(path);
   if (target?.kind !== "dataset") throw new Error("Expected a dataset");
   target.generated = false;
@@ -589,7 +528,7 @@ function authored(f: Awaited<ReturnType<typeof fixture>>, path: string, reversib
       access: "owner",
       readOnly: false,
       fieldIds: ["status"],
-      ...(reversible ? { reversedBy: "rows.reverse" } : {}),
+      reversedBy: "rows.reverse",
     },
     {
       operationId: "reverse",
@@ -631,19 +570,7 @@ describe("cross-Collection code changes", () => {
         if (target.kind === "dataset" && salary) {
           target.approved.definition.tables[0]!.fields[1]!.name = "Salary";
         }
-        f.setRoster({
-          kind: "owner",
-          ownerUserId: "owner",
-          grants: [
-            {
-              grantId: "editor",
-              recipientUserId: "editor",
-              recipientEmail: "editor@example.com",
-              files: { paths: ["Source"], versionId: null, access: "edit" },
-              chat: null,
-            },
-          ],
-        });
+        f.setRoster(sourceEditor());
         answers.push(
           await f.run(
             changes({
@@ -750,20 +677,7 @@ describe("cross-Collection code changes", () => {
 
   it("rechecks grants before each effect and retains earlier writes", async () => {
     const f = await fixture();
-    f.hooks.afterEffect = () =>
-      f.setRoster({
-        kind: "owner",
-        ownerUserId: "owner",
-        grants: [
-          {
-            grantId: "editor",
-            recipientUserId: "editor",
-            recipientEmail: "editor@example.com",
-            files: { paths: ["Source"], versionId: null, access: "edit" },
-            chat: null,
-          },
-        ],
-      });
+    f.hooks.afterEffect = () => f.setRoster(sourceEditor());
     expect(
       await f.run(
         changes(
@@ -795,7 +709,9 @@ describe("cross-Collection authored actions", () => {
     const f = await fixture(true, false);
     authored(f, "Source");
     authored(f, "Other");
-    expect(await f.run(automation(add("Target", false) + actionStep("Other")))).toMatchObject({
+    const add =
+      "      - add-record:\n          Status: Open\n        collection: Target\n        as: added\n";
+    expect(await f.run(automation(add + actionStep("Other")))).toMatchObject({
       kind: "done",
     });
     expect(f.calls.every((call) => call.datasetId !== "Source-dataset")).toBe(true);
@@ -816,19 +732,7 @@ describe("cross-Collection authored actions", () => {
     const save = f.dependencies.store.save;
     f.dependencies.store.save = async (run) => {
       await save(run);
-      f.setRoster({
-        kind: "owner",
-        ownerUserId: "owner",
-        grants: [
-          {
-            grantId: "editor",
-            recipientUserId: "person",
-            recipientEmail: "person@example.com",
-            files: { paths: ["Source"], access: "edit", versionId: null },
-            chat: null,
-          },
-        ],
-      });
+      f.setRoster(sourceEditor("person"));
     };
     expect(await f.run(automation(actionStep("Target")))).toMatchObject({ kind: "failed" });
     expect(f.calls).toEqual([]);
@@ -858,23 +762,17 @@ it("does not reuse another destination's grants for matching operation and field
     };
   }
   expect(
-    await f.run(
-      automation(
-        find("Target", true) +
-          set(true, "found") +
-          find("Other", true, "other") +
-          set(true, "other"),
-      ),
-    ),
+    await f.run(automation(find("Target") + set("found") + find("Other", "other") + set("other"))),
   ).toMatchObject({ kind: "failed" });
   expect(f.calls).toEqual([]);
 });
 
 it("Undo refuses a changed destination revision before any reversal", async () => {
   const f = await fixture();
-  expect(await f.run(automation(find("Target", true) + set(true, "found")))).toEqual({
+  expect(await f.run(automation(find("Target") + set("found")))).toEqual({
     kind: "done",
   });
+  expect(f.rows.get("Target-dataset")!.get("same")!.values.status).toBe("Closed");
   const target = f.targets.get("Target")!;
   if (target.kind !== "dataset") throw new Error("fixture");
   target.approved = { ...target.approved, revision: 2, revisionSha256: "b".repeat(64) };
@@ -886,6 +784,5 @@ it("Undo refuses a changed destination revision before any reversal", async () =
       { roster, collection: { path: "Source", name: "Source" } },
       f.host,
     ),
-  ).rejects.toThrow();
-  expect(f.rows.get("Target-dataset")!.get("same")!.values.status).toBe("Closed");
+  ).rejects.toThrow(DATASET_UNDO_RULES_CHANGED);
 });
