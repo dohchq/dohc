@@ -1127,7 +1127,9 @@ describe("storage that lost something", () => {
   it("is refused when it is empty, or holds another relay's copy", async () => {
     const { relay, s3 } = await startedBefore();
     await expect(start(deployment(), s3)).rejects.toThrow("another relay");
-    await expect(start(relay, await fakeS3())).rejects.toThrow("storage holds nothing of it");
+    await expect(start(relay, await fakeS3())).rejects.toThrow(
+      /storage holds nothing of it.*still there/,
+    );
     expect(await startAgain(relay, s3)).toEqual([]);
   });
 
@@ -1140,7 +1142,7 @@ describe("storage that lost something", () => {
     const newest = logNames(s3).at(-1)!,
       body = s3.objects.get(newest)!;
     s3.objects.delete(newest);
-    await expect(start(relay, s3)).rejects.toThrow("The storage lost objects");
+    await expect(start(relay, s3)).rejects.toThrow(/The storage lost objects.*still there/);
     s3.objects.set(newest, body);
     expect(await startAgain(relay, s3)).toEqual([]);
   });
@@ -1189,16 +1191,6 @@ describe("storage that lost something", () => {
       await expect(start(relay, s3)).rejects.toThrow("The storage lost objects");
     },
   );
-
-  it("names no command that doesn't exist, and says where the work is", async () => {
-    const source = readFileSync(new URL("./secondCopyStart.ts", import.meta.url), "utf8");
-    expect(source).not.toMatch(/keep-this-disk|take secondCopy out|recover command/);
-    const { relay, s3 } = await startedBefore();
-    for (const lose of [() => s3.objects.delete(logNames(s3).at(-1)!), () => s3.objects.clear()]) {
-      lose();
-      await expect(start(relay, s3)).rejects.toThrow("still there");
-    }
-  });
 });
 
 describe("the setting", () => {

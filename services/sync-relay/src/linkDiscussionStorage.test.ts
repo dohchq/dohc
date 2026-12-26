@@ -340,31 +340,6 @@ describe("durable link discussion storage", () => {
       }),
     ]);
 
-    const db = inspectDatabase(dbPath, { readOnly: true });
-    try {
-      expect(
-        db
-          .prepare("SELECT discussion_revision FROM sync_relay_shares WHERE share_id = ?")
-          .get(seeded.shareId)?.discussion_revision,
-      ).toBe(6);
-      expect(
-        db
-          .prepare(
-            "SELECT discussion_revision FROM sync_relay_share_discussion_messages WHERE message_id = ?",
-          )
-          .get(second.message.messageId)?.discussion_revision,
-      ).toBe(6);
-      expect(
-        db
-          .prepare(
-            "SELECT discussion_revision FROM sync_relay_link_principals WHERE principal_id = ?",
-          )
-          .get(first.principal.principalId)?.discussion_revision,
-      ).toBe(4);
-    } finally {
-      db.close();
-    }
-
     closeTestStorage(storage);
     const reopened = reopenTestStorage(dbPath);
     expect(

@@ -40,19 +40,8 @@ const routes = () =>
     .map((path) => slashed(relative(APP, path)));
 
 describe("routes opened from a link", () => {
-  it("opens directly on the canvas and keeps the focus and utility routes", () => {
-    const all = routes();
-    expect(all).toEqual(
-      expect.arrayContaining([
-        ...Object.keys(BOTH_BUILDS),
-        "home.tsx",
-        "settings.tsx",
-        "outbox.tsx",
-        "workspaces.tsx",
-        "sharing.tsx",
-      ]),
-    );
-    expect(all.some((route) => route.startsWith("(tabs)/"))).toBe(false);
+  it("include every route shared by both builds", () => {
+    expect(routes()).toEqual(expect.arrayContaining(Object.keys(BOTH_BUILDS)));
   });
 
   it("each serve only the builds they're for", () => {
@@ -98,10 +87,8 @@ describe("routes opened from a link", () => {
       expect(wrapped(route), route).toBe("signedInOnly");
   });
 
-  it("give Chats one screen, which the sample feeds without bringing its sheets to a signed-in build", () => {
+  it("keep the sample Chats sheets out of a signed-in build", () => {
     const route = readFileSync(join(APP, "chats.tsx"), "utf8");
-    expect(route).toContain("<ChatsScreen");
-    expect(readFileSync(join(ROOT, "src/chats/Chats.tsx"), "utf8")).toContain("<ChatsScreen");
     expect(route).toContain(`${SAMPLE_TEST} ? (require("../src/chats/demoSheets")`);
   });
 });

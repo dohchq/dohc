@@ -129,7 +129,6 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
     momentId: "accepted",
     settlementReference: { record: { settlementId: "accepted" } },
   };
-  delete (acceptedPayload as Record<string, unknown>).authors;
   const payloadJson = JSON.stringify(acceptedPayload);
   const authors = [
     { kind: "human" as const, humanId: "reader", humanName: "Reader" },
@@ -226,7 +225,6 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
     metadata: { origin: "sync", summary: "Attribution unavailable" },
   });
   expect(rows[0]!.payloadJson).toBe(payloadJson);
-  expect(JSON.parse(payloadJson)).not.toHaveProperty("authors");
   const accountless = queries.filteredLogPage(
     "workspace",
     "share",

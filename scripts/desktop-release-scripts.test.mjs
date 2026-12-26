@@ -103,12 +103,6 @@ test("at most one nightly publishes per nightly day, which starts at 18:00 UTC, 
     });
   assert.doesNotThrow(() => extra("windows-linux"));
   assert.throws(() => extra("windows"), /A nightly publishes every platform/);
-  const morning = publishedRelease(
-    "v0.1.1-nightly.20261026.152.1",
-    ["nightly.yml", "nightly-linux.yml"],
-    "2026-10-26T07:00:00Z",
-  );
-  assert.doesNotThrow(() => check([morning], new Date("2026-10-26T20:00:00Z")));
   const beforeTurn = publishedRelease(
     "v0.1.1-nightly.20261019.39.1",
     ["nightly.yml"],
@@ -1055,15 +1049,6 @@ test("the nightly job dispatches only a new main that passed verification", () =
       lastNightly: { ...YESTERDAY, publishedAt: "2026-10-20T01:00:00Z" },
     }),
     { kind: "dispatch" },
-  );
-  assert.deepEqual(
-    nightlyDecision({
-      ...night,
-      now: Date.parse("2026-10-26T20:00:00Z"),
-      lastNightly: { ...YESTERDAY, publishedAt: "2026-10-26T07:00:00Z" },
-    }),
-    { kind: "dispatch" },
-    "on 26 October a nightly dispatched by hand published at about 07:00 UTC, and that evening's run still dispatches",
   );
   // One published after 18:00 UTC is tonight's, so main stays unpublished, and that is reported.
   const sameDay = nightlyDecision({

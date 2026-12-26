@@ -664,60 +664,24 @@ it("opens a ticket only for the connection it was minted for", async () => {
   expect(f.unredeemed()).toBe(0);
 });
 
-// Each fresh read begins after the engine read the update or the route
-// validated the edit, so a change Postgres committed while either ran is seen.
-const accessChanges: [string, (f: Fixture) => void, boolean][] = [
-  [
-    "the agent's token expired",
-    (f) => {
-      f.setClock(TOKEN_EXPIRES_AT_MS);
-    },
-    false,
-  ],
-];
-
-it.each(accessChanges)(
-  "reads the agent's access again before admitting its next edit: %s",
-  async (_change, change, continues) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    const commit = f.admitting();
-    let answer!: () => void;
-    f.holdValidation(
-      new Promise<void>((resolve) => {
-        answer = resolve;
-      }),
-    );
-    submit(socket, "edit", 2);
-    await vi.waitFor(() => expect(f.validations()).toBe(1));
-    change(f);
-    answer();
-    if (continues) {
-      await vi.waitFor(() => expect(resultFor(socket, "edit")).toBeDefined());
-      expect(commit).toHaveBeenCalledOnce();
-      expect(commit.mock.calls[0]![0]).toMatchObject({
-        actor: {
-          kind: "personal",
-          workspaceId: scope.workspaceId,
-          agentId: helper.agentId,
-          connectionId: helper.connectionId,
-          fenceEpoch: 0,
-        },
-        expectedAuthority: {
-          principalKind: "personal",
-          principalId: helper.agentId,
-          grantId: null,
-          grantGeneration: null,
-        },
-      });
-      expect(socket.ws.readyState).toBe(WebSocket.OPEN);
-    } else {
-      await socket.closed;
-      expect(commit).not.toHaveBeenCalled();
-    }
-  },
-);
+it("refuses an edit when the agent's token expires during validation", async () => {
+  const f = await fixture(),
+    helper = f.agent("helper");
+  const socket = await editing(f, helper);
+  const commit = f.admitting();
+  let answer!: () => void;
+  f.holdValidation(
+    new Promise<void>((resolve) => {
+      answer = resolve;
+    }),
+  );
+  submit(socket, "edit", 2);
+  await vi.waitFor(() => expect(f.validations()).toBe(1));
+  f.setClock(TOKEN_EXPIRES_AT_MS);
+  answer();
+  await socket.closed;
+  expect(commit).not.toHaveBeenCalled();
+});
 
 it("refuses a mint, an open, an initial sync and an admission while Postgres can't answer, and serves each once it can", async () => {
   const f = await fixture(),

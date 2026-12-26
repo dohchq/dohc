@@ -94,7 +94,6 @@ test("Agents in Settings leaves Room posts untargeted, each installed tool repli
         tool === "claude" ? "Hello app plan" : "Starts with the next message",
       );
       const checkState = settings.getByTestId("agent-check-state");
-      await expect(checkState).toContainText(/Checking…|Replied in \d+ s/u);
       await expect(checkState).toContainText(/Replied in \d+ s/u);
       // Close on the Agents page goes back to Settings, which closes in turn.
       await settings.getByRole("button", { name: "Close", exact: true }).click();

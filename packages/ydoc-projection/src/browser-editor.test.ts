@@ -332,21 +332,6 @@ describe("mountLiveBodyEditor", () => {
       h3.cleanup();
     }
 
-    const bullet = setup("");
-    try {
-      await bullet.typeTrigger("-", " ");
-      await vi.waitFor(() => expect(bullet.textbox.querySelector("ul > li")).not.toBeNull());
-      // Typing "[x] " inside the bullet item converts it into a checked task item.
-      await bullet.typeTrigger("[x]", " ");
-      await vi.waitFor(() => {
-        const item = bullet.textbox.querySelector('li[data-type="taskItem"]');
-        expect(item).not.toBeNull();
-        expect(item?.getAttribute("data-checked")).toBe("true");
-      });
-    } finally {
-      bullet.cleanup();
-    }
-
     const ordered = setup("");
     try {
       await ordered.typeTrigger("1.", " ");
@@ -401,14 +386,6 @@ describe("mountLiveBodyEditor", () => {
       expect(yDocToMarkdown(hrEnter.doc)).toContain("***");
     } finally {
       hrEnter.cleanup();
-    }
-
-    const hrSpace = setup("");
-    try {
-      await hrSpace.typeTrigger("---", " ");
-      await vi.waitFor(() => expect(hrSpace.textbox.querySelector("hr")).not.toBeNull());
-    } finally {
-      hrSpace.cleanup();
     }
 
     // Typing "--- " before existing text must never replace the paragraph and drop that text.

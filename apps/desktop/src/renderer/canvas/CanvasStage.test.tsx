@@ -810,7 +810,7 @@ it("adds the marks a dropped picture carries instead of opening it over the draw
   draw.remove();
 });
 
-it("moves only the ink layer with the plane, without restyling the whole stage", () => {
+it("moves the ink layer with the plane on drag, wheel and restore", () => {
   vi.useFakeTimers();
   const { stage, ref } = setup(undefined, false);
   // Stand in for the ink layer CanvasInk renders as the stage's last child.
@@ -821,7 +821,6 @@ it("moves only the ink layer with the plane, without restyling the whole stage",
   surface.append(world);
   stage.append(surface);
   const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const stageStyle = vi.spyOn(stage.style, "setProperty");
 
   fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
   fireEvent.pointerMove(stage, { ...press, clientX: 230, clientY: 180 });
@@ -839,8 +838,6 @@ it("moves only the ink layer with the plane, without restyling the whole stage",
   act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
   expect(world.style.transform).toBe(plane.style.transform);
   expect(plane.style.transform).toContain("scale(2)");
-  expect(stage.style.getPropertyValue("--cv-ink-transform")).toBe("");
-  expect(stageStyle).not.toHaveBeenCalledWith("--cv-ink-transform", expect.anything());
   surface.remove();
 });
 

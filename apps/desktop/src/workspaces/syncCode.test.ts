@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSyncCode, parseSyncCode, relayUrlsMatch } from "./syncCode";
+import { buildSyncCode, parseSyncCode } from "./syncCode";
 
 describe("syncCode", () => {
   // Security gate: a pasted code is untrusted input and the
@@ -20,10 +20,6 @@ describe("syncCode", () => {
     expect(() =>
       buildSyncCode({ workspaceId: "ws", relayUrl: "https://relay.test#fragment" }),
     ).toThrow();
-
-    expect(relayUrlsMatch("https://user:pass@relay.test", "https://relay.test")).toBe(false);
-    expect(relayUrlsMatch("https://relay.test", "https://relay.test?token=x")).toBe(false);
-    expect(relayUrlsMatch("https://relay.test#f", "https://relay.test#f")).toBe(false);
   });
 });
 

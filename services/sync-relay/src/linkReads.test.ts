@@ -410,11 +410,10 @@ async function seed(
   };
 }
 
-async function capabilityRefusalBody(response: Response): Promise<string> {
+async function expectCapabilityRefusal(response: Response) {
   expect(response.status).toBe(404);
   const body = await response.text();
   expect(body).toBe(LINK_REFUSAL_BODY);
-  return body;
 }
 
 async function readRemainingBytes(
@@ -499,83 +498,72 @@ describe("relay capability reads", () => {
     ).toBe(true);
   });
 
-  it.each([
-    [
-      "keyed revocation",
-      async (h: SyncRelayHandler, shareId: string, grantId: string, _storage: SyncRelayStorage) =>
-        await h(
-          request(
-            OWNER,
-            `/sync/shares/${shareId}/revoke`,
-            jsonBody({
-              grantId,
-              workspaceId: WORKSPACE,
-              expectedDependentGrantIds: [],
-            }),
-          ),
-        ),
-    ],
-  ] as const)(
-    "terminates an open link blob stream after %s without affecting another grant",
-    async (_transitionName, transition) => {
-      const storage = await newStorage();
-      const h = handler(storage);
-      const content = `${"a".repeat(64 * 1024)}${"b".repeat(64 * 1024)}${"c".repeat(64 * 1024)}`;
-      expect(
-        (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
-      ).toBe(200);
-      const blobSha = await putBlob(h, content);
-      await appendMoments(h, [moment(0, "docs/large.bin", content, 1_100)]);
-      const target = await createLink(h, { paths: ["docs"], access: "view" });
-      const untouched = await createLink(h, { paths: ["docs"], access: "view" });
+  it("terminates an open link blob stream after keyed revocation without affecting another grant", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const content = `${"a".repeat(64 * 1024)}${"b".repeat(64 * 1024)}${"c".repeat(64 * 1024)}`;
+    expect(
+      (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
+    ).toBe(200);
+    const blobSha = await putBlob(h, content);
+    await appendMoments(h, [moment(0, "docs/large.bin", content, 1_100)]);
+    const target = await createLink(h, { paths: ["docs"], access: "view" });
+    const untouched = await createLink(h, { paths: ["docs"], access: "view" });
 
-      const targetResponse = await h(linkRequest(target.capability, `/sync/link/blobs/${blobSha}`));
-      const untouchedResponse = await h(
-        linkRequest(untouched.capability, `/sync/link/blobs/${blobSha}`),
-      );
-      expect(targetResponse.status).toBe(200);
-      expect(untouchedResponse.status).toBe(200);
-      expect(targetResponse.headers.get("content-length")).toBe(String(Buffer.byteLength(content)));
-      expect(untouchedResponse.headers.get("content-length")).toBe(
-        String(Buffer.byteLength(content)),
-      );
-      const targetReader = targetResponse.body!.getReader();
-      const untouchedReader = untouchedResponse.body!.getReader();
-      const targetFirst = await targetReader.read();
-      const untouchedFirst = await untouchedReader.read();
-      expect(targetFirst.done).toBe(false);
-      expect(untouchedFirst.done).toBe(false);
-      if (targetFirst.done || untouchedFirst.done) return;
-      expect(targetFirst.value.byteLength).toBe(64 * 1024);
-      expect(untouchedFirst.value.byteLength).toBe(64 * 1024);
+    const targetResponse = await h(linkRequest(target.capability, `/sync/link/blobs/${blobSha}`));
+    const untouchedResponse = await h(
+      linkRequest(untouched.capability, `/sync/link/blobs/${blobSha}`),
+    );
+    expect(targetResponse.status).toBe(200);
+    expect(untouchedResponse.status).toBe(200);
+    expect(targetResponse.headers.get("content-length")).toBe(String(Buffer.byteLength(content)));
+    expect(untouchedResponse.headers.get("content-length")).toBe(
+      String(Buffer.byteLength(content)),
+    );
+    const targetReader = targetResponse.body!.getReader();
+    const untouchedReader = untouchedResponse.body!.getReader();
+    const targetFirst = await targetReader.read();
+    const untouchedFirst = await untouchedReader.read();
+    expect(targetFirst.done).toBe(false);
+    expect(untouchedFirst.done).toBe(false);
+    if (targetFirst.done || untouchedFirst.done) return;
+    expect(targetFirst.value.byteLength).toBe(64 * 1024);
+    expect(untouchedFirst.value.byteLength).toBe(64 * 1024);
 
-      const changed = await transition(h, target.shareId, target.grantId, storage);
-      expect(changed.status).toBe(200);
-
-      const targetOutcome = await targetReader.read().then(
-        () => ({ kind: "delivered" as const }),
-        (error: unknown) => ({
-          kind: "terminated" as const,
-          message: error instanceof Error ? error.message : String(error),
+    const changed = await h(
+      request(
+        OWNER,
+        `/sync/shares/${target.shareId}/revoke`,
+        jsonBody({
+          grantId: target.grantId,
+          workspaceId: WORKSPACE,
+          expectedDependentGrantIds: [],
         }),
-      );
-      expect(targetOutcome).toEqual({
-        kind: "terminated",
-        message: "link grant changed during stream",
-      });
-      const untouchedBytes = await readRemainingBytes(untouchedReader, untouchedFirst.value);
-      expect(new TextDecoder().decode(untouchedBytes)).toBe(content);
-    },
-  );
+      ),
+    );
+    expect(changed.status).toBe(200);
+
+    const targetOutcome = await targetReader.read().then(
+      () => ({ kind: "delivered" as const }),
+      (error: unknown) => ({
+        kind: "terminated" as const,
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    );
+    expect(targetOutcome).toEqual({
+      kind: "terminated",
+      message: "link grant changed during stream",
+    });
+    const untouchedBytes = await readRemainingBytes(untouchedReader, untouchedFirst.value);
+    expect(new TextDecoder().decode(untouchedBytes)).toBe(content);
+  });
 
   it("makes revoked, rotated, expired, and unknown capability refusals byte-identical", async () => {
     let now = 2_000;
     const storage = await newStorage();
     const h = handler(storage, { nowMs: () => now });
     const first = await seed(h);
-    const unknown = await capabilityRefusalBody(
-      await h(linkRequest(UNKNOWN_CAPABILITY, "/sync/link/share")),
-    );
+    await expectCapabilityRefusal(await h(linkRequest(UNKNOWN_CAPABILITY, "/sync/link/share")));
 
     expect(
       (
@@ -588,9 +576,7 @@ describe("relay capability reads", () => {
         )
       ).status,
     ).toBe(200);
-    expect(
-      await capabilityRefusalBody(await h(linkRequest(first.capability, "/sync/link/current"))),
-    ).toBe(unknown);
+    await expectCapabilityRefusal(await h(linkRequest(first.capability, "/sync/link/current")));
 
     const secondLink = await json(
       await h(
@@ -619,11 +605,9 @@ describe("relay capability reads", () => {
         )
       ).status,
     ).toBe(200);
-    expect(
-      await capabilityRefusalBody(
-        await h(linkRequest(String(secondExchange.capabilityToken), "/sync/link/current")),
-      ),
-    ).toBe(unknown);
+    await expectCapabilityRefusal(
+      await h(linkRequest(String(secondExchange.capabilityToken), "/sync/link/current")),
+    );
 
     const thirdLink = await json(
       await h(
@@ -638,13 +622,11 @@ describe("relay capability reads", () => {
       ),
     );
     now += LINK_SESSION_TTL_MS;
-    expect(
-      await capabilityRefusalBody(
-        await h(
-          linkRequest(String(thirdExchange.capabilityToken), `/sync/link/blobs/${first.sharedSha}`),
-        ),
+    await expectCapabilityRefusal(
+      await h(
+        linkRequest(String(thirdExchange.capabilityToken), `/sync/link/blobs/${first.sharedSha}`),
       ),
-    ).toBe(unknown);
+    );
   });
 
   it("rate-limits only after capability authentication", async () => {
@@ -842,7 +824,7 @@ describe("a link's visitor who already holds the file", () => {
     const missing = "0".repeat(64);
     const refused = async (sha: string) => {
       for (const tag of [`"${sha}"`, "*"])
-        await capabilityRefusalBody(await h(linkRequest(capability, ...held(sha, tag))));
+        await expectCapabilityRefusal(await h(linkRequest(capability, ...held(sha, tag))));
     };
     await refused(hiddenSha);
     await refused(missing);
@@ -907,7 +889,7 @@ describe("a link's visitor who already holds the file", () => {
     );
     expect(retuned.status).toBe(200);
     for (const tag of [`"${sharedSha}"`, "*"])
-      await capabilityRefusalBody(await h(linkRequest(capability, ...held(sharedSha, tag))));
+      await expectCapabilityRefusal(await h(linkRequest(capability, ...held(sharedSha, tag))));
     expect(await status(h(linkRequest(capability, ...held(editedSha))))).toBe(304);
   });
 

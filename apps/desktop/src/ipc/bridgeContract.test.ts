@@ -60,14 +60,12 @@ describe("owner relay share link IPC contract", () => {
       links: [
         {
           ...readable,
-          url: readable.url,
           secret: "must-not-cross",
           credential: { token: "must-not-cross" },
         },
         {
           ...damaged,
           selectorKind: "chat",
-          url: damaged.url,
           secret: "must-not-cross",
           credentialId: "must-not-cross",
         },
@@ -84,7 +82,7 @@ describe("owner relay share link IPC contract", () => {
       ],
     });
 
-    expect(parsed).toEqual({
+    expect(parsed).toStrictEqual({
       links: [readable, damaged],
       supportedLinkAccess: ["view", "comment"],
       independentGrants: [
@@ -99,12 +97,6 @@ describe("owner relay share link IPC contract", () => {
       nextCursor: "next-page",
       nextIndependentGrantCursor: "next-grant-page",
     });
-    for (const row of parsed.links) {
-      expect(row).toHaveProperty("url");
-      expect(row).not.toHaveProperty("secret");
-      expect(row).not.toHaveProperty("credential");
-      expect(row).not.toHaveProperty("credentialId");
-    }
     expect(
       ListRelayShareLinksPayload.parse({
         workspaceId: "workspace-1",

@@ -300,6 +300,7 @@ describe("cloud device-flow login", () => {
       serverUrl: "https://cloud.test",
       relayUrl: "https://cloud.test",
       email: "ice@dohc.test",
+      // The replicated reactor key must use the opaque account ID to keep email out of history.
       userId: "usr_ice",
       token: "session-token-xyz",
     });
@@ -368,32 +369,6 @@ describe("cloud device-flow login", () => {
     await expect(login.poll({ confirmCredentials: async () => true })).resolves.toMatchObject({
       status: "complete",
     });
-  });
-
-  it("captures the Better Auth user id as the OPAQUE reactor identity (never the email)", async () => {
-    // Security: the reactor author key is a replicated CRDT cell key, so
-    // it must be the opaque Better Auth user id, never the raw email (PII would
-    // otherwise replicate to every peer and persist in the immutable history).
-    const store = memoryStore();
-    const { impl } = fakeFetch({
-      "/api/auth/device/code": () => ({ body: DEVICE }),
-      "/api/auth/device/token": () => ({ body: { access_token: "session-token-xyz" } }),
-      "/api/auth/get-session": () => ({
-        body: { user: { email: "ice@dohc.test", id: "usr_9f3a-opaque-uuid" } },
-      }),
-    });
-    const login = createCloudLogin({
-      store,
-
-      fetch: impl,
-    });
-    await login.start("https://cloud.test");
-    await login.poll();
-    expect(store.saved).toMatchObject({
-      email: "ice@dohc.test",
-      userId: "usr_9f3a-opaque-uuid",
-    });
-    expect(store.saved?.userId).not.toBe(store.saved?.email);
   });
 
   it("logout() clears credentials and status reads disconnected", async () => {

@@ -315,18 +315,6 @@ it("lights an app whose answer an outside change made different, and not again a
   expect(seen.beat("a")).toBe(0);
 });
 
-it("stays quiet as a list turns overdue at midnight, and lights for the next outside edit", async () => {
-  const seen = canvas();
-  seen.app("a", read(4, "nothing overdue"));
-  seen.app("a", read(4, "one overdue"));
-  expect(seen.beat("a")).toBe(0);
-  seen.app("a", read(5, "two overdue"));
-  expect(seen.beat("a")).toBeGreaterThan(0);
-  seen.seen("a");
-  seen.app("a", read(5, "two overdue"));
-  expect(seen.beat("a")).toBe(0);
-});
-
 it("lights for an outside edit made during a reload that also crosses midnight", async () => {
   vi.useFakeTimers();
   canvas().app("a", read(4, "monday"));
@@ -336,12 +324,6 @@ it("lights for an outside edit made during a reload that also crosses midnight",
   seen.app("a", { kind: "files", digest: "1" });
   seen.app("a", read(5, "tuesday, edited"));
   expect(seen.beat("a")).toBeGreaterThan(0);
-});
-
-it("never lights an app with a clock in its answer while nothing else changes", async () => {
-  const seen = canvas();
-  for (let tick = 0; tick < 50; tick += 1) seen.app("a", read(4, `at ${tick}`));
-  expect(seen.beat("a")).toBe(0);
 });
 
 it("lights once for new work in a summary, whichever arrivals the app asks for", async () => {

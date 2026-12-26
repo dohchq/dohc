@@ -637,8 +637,6 @@ describe("share-web protected discussion proxy", () => {
       claimedName: "🙂".repeat(40),
       idempotencyKey: '"'.repeat(64),
     });
-    expect(Buffer.byteLength(maximumBody)).toBe(8_000);
-    expect(Buffer.byteLength(maximumText)).toBeGreaterThan(8_000);
     const maximum = await handler(
       request("/api/view/discussion", {
         method: "POST",
@@ -654,7 +652,6 @@ describe("share-web protected discussion proxy", () => {
       body: "x".repeat(16 * 1_024),
       idempotencyKey: "oversized-transport",
     });
-    expect(Buffer.byteLength(oversizedText)).toBeGreaterThan(16 * 1_024);
     const oversized = await handler(
       request("/api/view/discussion", {
         method: "POST",

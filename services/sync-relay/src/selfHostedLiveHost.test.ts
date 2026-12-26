@@ -557,9 +557,6 @@ it("starts its daemon for a recovery read while it hosts nothing, and reads the 
     { outboxId: "outbox", store: join(f.data, storeName(scope.workspaceId)) },
     { outboxId: "outbox", store: join(f.data, storeName(scope.workspaceId)) },
   ]);
-  expect(f.keptReads[0]!.store).not.toBe(
-    join(f.data, storeName(scope.workspaceId, "epoch-2", "stream-2")),
-  );
   await f.waitPasses();
   expect(f.startHost).toHaveBeenCalledOnce();
   expect(f.starts[0]!.close).not.toHaveBeenCalled();

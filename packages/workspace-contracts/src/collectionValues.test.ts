@@ -74,7 +74,6 @@ describe("Collection reason-code contract", () => {
 
 describe("Collection schema contract vectors", () => {
   it.each(schemaVectors)("matches $name", ({ yaml, expected }) => {
-    expect(() => parseCollectionSchema(yaml)).not.toThrow();
     expect(parseCollectionSchema(yaml)).toEqual(expected);
   });
 

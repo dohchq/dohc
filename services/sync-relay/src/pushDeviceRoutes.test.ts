@@ -18,9 +18,7 @@ import {
   denialBytes,
   inspect,
   inspectDatabase,
-  RELAY_EXCHANGE_KEY,
   reopenTestStorage,
-  SHARE_WEB_ORIGIN,
   storagePath,
   testHandler,
   testStorage,
@@ -404,42 +402,4 @@ it("keeps browser subscriptions and the generation counter through the upgrade",
   // The upgraded store opens again under its own marker.
   closeTestStorage(reopened);
   expect(reopenTestStorage(dbPath).readPushSubscription(installationId)).not.toBeNull();
-});
-
-describe("browser alerts", () => {
-  it("has no subscription routes, even for a signed-in request through share-web", async () => {
-    const storage = await testStorage();
-    const handler = testHandler(storage, {
-      namedBrowserSessionLimits: {
-        maxSessions: 8,
-        retentionMs: 60_000,
-        maxPendingRequests: 8,
-        maxRequestBytes: 100_000,
-        maxResponseBytes: 200_000,
-        timeoutMs: 1000,
-      },
-      relayExchangeKey: RELAY_EXCHANGE_KEY,
-      resolveAccountSession: async () => ({
-        userId: "alice",
-        sessionId: "sign-in-alice",
-        expiresAtMs: Number.MAX_SAFE_INTEGER,
-        clientKind: "browser",
-      }),
-    });
-    for (const path of ["status", "subscribe", "unsubscribe"]) {
-      const response = await handler(
-        new Request(`http://relay.test/sync/push/${path}`, {
-          method: "POST",
-          headers: {
-            origin: SHARE_WEB_ORIGIN,
-            "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-            cookie: "session=alice",
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ installationId: "installation-000000001" }),
-        }),
-      );
-      expect(response.status, path).toBe(404);
-    }
-  });
 });

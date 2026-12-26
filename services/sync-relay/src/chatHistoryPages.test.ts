@@ -106,10 +106,10 @@ const follow = (h: SyncRelayHandler, since: number, limit = 40) =>
   page(h, { since: String(since), limit: String(limit) });
 const ids = (page: Page) => page.messages.map((message) => message.messageId);
 
-it.each([2_500, 10_000])("opens a chat behind %i file changes with its messages", async (count) => {
+it("opens a chat behind 10,000 file changes with its messages", async () => {
   const { storage, h } = await fixture([
     ...many(30, (index) => say(`m-${index}`)),
-    ...fileChanges(count),
+    ...fileChanges(10_000),
   ]);
   const page = await read(h);
   expect(ids(page)).toEqual(many(30, (index) => `m-${29 - index}`));

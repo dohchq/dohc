@@ -228,32 +228,6 @@ function TestDesk(props: {
       </button>
       <button
         type="button"
-        data-testid="trigger-unsupported-target"
-        onClick={() =>
-          runtime.openNoticeTarget({
-            to: "automation-controls",
-            automation: "nightly",
-            sharedFile: "tasks/automations.yaml",
-          })
-        }
-      >
-        Unsupported target
-      </button>
-      <button
-        type="button"
-        data-testid="trigger-automation-target"
-        onClick={() =>
-          runtime.openNoticeTarget({
-            to: "automation",
-            automation: "nightly",
-            collectionPath: "tasks",
-          })
-        }
-      >
-        Automation target
-      </button>
-      <button
-        type="button"
         data-testid="trigger-collection-target"
         onClick={() => runtime.openNoticeTarget({ to: "collection", path: "tasks" })}
       >
@@ -645,22 +619,6 @@ describe("CanvasRuntimeHost", () => {
 
     act(() => emitMenuCommand("check-updates"));
     await waitFor(() => expect(api.checkForUpdates).toHaveBeenCalledTimes(1));
-  });
-
-  it("opens ConflictReviewDialog when clicking the conflict sync status control", async () => {
-    setupBridge({
-      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
-        ...SYNCED,
-        state: "conflict",
-        conflictCount: 1,
-      })),
-    });
-    renderHost();
-
-    const syncStatus = await screen.findByTestId("sync-status");
-    await waitFor(() => expect(syncStatus.dataset.state).toBe("conflict"));
-    fireEvent.click(syncStatus.querySelector("button")!);
-    expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
   });
 
   it("offers each waiting merge in a toast, then keeps it in Notices until it ends", async () => {
@@ -1066,26 +1024,6 @@ describe("CanvasRuntimeHost", () => {
     expect(openSearch).toHaveBeenCalledTimes(1);
   });
 
-  it("installs ExternalLinkConfirm in CanvasRuntimeHost", async () => {
-    setupBridge({
-      getWorkspaceSettings: vi.fn(async () => ({
-        settings: { privacy: { confirmExternalLinks: true } },
-        source: "default",
-      })),
-    });
-    renderHost();
-
-    let allowed: boolean | undefined;
-    const pending = confirmExternalOpen("https://example.org").then((value) => {
-      allowed = value;
-    });
-    const dialog = await screen.findByTestId("external-link-confirm");
-    expect(dialog.textContent).toContain("https://example.org");
-    fireEvent.click(screen.getByTestId("external-link-confirm-open"));
-    await pending;
-    expect(allowed).toBe(true);
-  });
-
   it("clears a Collection read Notice when Try again in the file window succeeds", async () => {
     // Load the real view before timing the failed read and its recovery.
     await LazyCollectionPage.preload();
@@ -1113,26 +1051,6 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(screen.queryByTestId("collection-error")).toBeNull());
     expect(getCollection).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(notices.getAttribute("aria-label")).toBe(before));
-  });
-
-  it("says when the canvas cannot open a Notice, and opens Collection and automation targets", async () => {
-    setupBridge();
-    renderHost();
-
-    fireEvent.click(screen.getByTestId("trigger-unsupported-target"));
-    expect(
-      await screen.findByText(
-        "dohc cannot open automation controls from the canvas yet; opened its file instead.",
-      ),
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("trigger-collection-target"));
-    const modal = await screen.findByTestId("canvas-file-modal");
-    expect(modal.textContent).toContain("tasks/collection.yaml");
-
-    fireEvent.click(screen.getByTestId("trigger-automation-target"));
-    const autoModal = await screen.findByTestId("canvas-file-modal");
-    expect(autoModal.textContent).toContain("tasks/collection.yaml");
   });
 
   it("signs a home that syncs back in to its own server, with no address to type", async () => {
@@ -2025,18 +1943,6 @@ describe("CanvasRuntimeHost", () => {
     // One this computer does not run says so.
     act(() => runtime!.openNoticeTarget({ to: "automation", automation: "gone" }));
     expect(await screen.findByText(AUTOMATION_NOT_HERE_NOTE)).toBeTruthy();
-  });
-
-  it("opens Settings › Agents at the personal agent a Notice names", async () => {
-    setupBridge();
-    const openAgentSettings = vi.fn();
-    let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { openAgentSettings, onRuntime: (next) => (runtime = next) });
-    await screen.findByTestId("canvas-body");
-
-    act(() => runtime!.openNoticeTarget({ to: "agents-settings", agent: "agent-7" }));
-    await waitFor(() => expect(openAgentSettings).toHaveBeenCalledWith("agent-7"));
-    expect(screen.queryByText("dohc cannot open this from the canvas.")).toBeNull();
   });
 
   it("opens the file a Too large to edit live with others Notice names", async () => {

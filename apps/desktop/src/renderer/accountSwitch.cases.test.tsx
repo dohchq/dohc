@@ -556,7 +556,6 @@ describe("when main doesn't say at start who is signed in", () => {
       expect(onScreen()).not.toContain("Lisbon");
       expect(names(main)).toEqual(["Porto"]);
       expect(within(document.body).queryByRole("complementary")).toBeNull();
-      fireEvent.click(document.body);
     },
     10_000,
   );

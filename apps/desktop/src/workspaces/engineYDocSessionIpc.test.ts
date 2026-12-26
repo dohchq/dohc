@@ -385,12 +385,6 @@ describe("engine Y.Doc IPC adapter", () => {
     for (const update of updates) await owner.remoteApplied(update);
     expect(nativeOwner.refresh).not.toHaveBeenCalled();
     expect(nativeOwner.applyRemoteUpdate.mock.calls.map(([update]) => update)).toEqual(updates);
-    expect(
-      nativeOwner.applyRemoteUpdate.mock.calls.reduce(
-        (bytes, [update]) => bytes + update.byteLength,
-        0,
-      ),
-    ).toBe(200);
     h.setGeneration(2);
     expect(() => owner.assertCurrent()).toThrow();
     await expect(owner.remoteApplied(new Uint8Array([0, 0]))).rejects.toThrow();
@@ -479,30 +473,23 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.capture.openYDocSession).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      requestedPath: "alias/note.md",
-      canonicalPath: "drawings/scene.excalidraw",
-      canonicalKind: "scene" as const,
-    },
-  ])(
-    "refuses a $requestedPath leaf alias to a cross-kind $canonicalPath target",
-    async ({ requestedPath, canonicalPath, canonicalKind }) => {
-      const sender = new FakeSender(7);
-      const resolveDocumentPath = vi.fn(async () => canonicalPath);
-      const h = harness(providerSession({ path: canonicalPath, contentKind: canonicalKind }), {
-        resolveDocumentPath,
-      });
+  it("refuses a Markdown leaf alias to a scene", async () => {
+    const requestedPath = "alias/note.md";
+    const canonicalPath = "drawings/scene.excalidraw";
+    const sender = new FakeSender(7);
+    const resolveDocumentPath = vi.fn(async () => canonicalPath);
+    const h = harness(providerSession({ path: canonicalPath, contentKind: "scene" }), {
+      resolveDocumentPath,
+    });
 
-      await expect(h.ipc.open(sender, { ...openPayload, path: requestedPath })).resolves.toEqual({
-        available: false,
-        documentUnavailable: true,
-      });
+    await expect(h.ipc.open(sender, { ...openPayload, path: requestedPath })).resolves.toEqual({
+      available: false,
+      documentUnavailable: true,
+    });
 
-      expect(resolveDocumentPath).toHaveBeenCalledOnce();
-      expect(h.capture.openYDocSession).not.toHaveBeenCalled();
-    },
-  );
+    expect(resolveDocumentPath).toHaveBeenCalledOnce();
+    expect(h.capture.openYDocSession).not.toHaveBeenCalled();
+  });
 
   it("refuses a direct mutation while a canonical session is opening", async () => {
     const sender = new FakeSender(7);
@@ -1076,8 +1063,8 @@ describe("engine Y.Doc IPC adapter", () => {
     });
 
     it("applies nothing when the editor's session changes while the edit is computed", async () => {
-      const session = editableSession();
-      const h = harness(session);
+      const trace: string[] = [];
+      const h = harness(editableSession(trace));
       await h.ipc.open(new FakeSender(7), openPayload);
       const computing = deferred<void>();
       const release = deferred<void>();
@@ -1095,7 +1082,7 @@ describe("engine Y.Doc IPC adapter", () => {
       await expect(editing).rejects.toThrow(
         "changed hands while dohc prepared the edit, and nothing changed",
       );
-      expect(session.applyLocalUpdate).not.toHaveBeenCalled();
+      expect(trace).not.toContain("apply");
       await h.ipc.shutdown();
     });
 

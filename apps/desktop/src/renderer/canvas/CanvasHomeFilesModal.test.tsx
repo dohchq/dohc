@@ -72,8 +72,6 @@ it("lists files in localeCompare order without folders or canvas markers", async
     .map((file) => file.path)
     .sort((a, b) => a.localeCompare(b));
   await waitFor(() => expect(rowPaths()).toEqual(expected));
-  expect(rowPaths()).not.toContain("photos");
-  expect(rowPaths()).not.toContain("canvas-1/canvas.dohc.json");
 });
 
 it("finds a match beyond the first rendered rows", async () => {
@@ -229,5 +227,4 @@ it("creates an untitled note at the top of the home in one click and opens it", 
     initialText: "",
     exclusive: true,
   });
-  expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
 });

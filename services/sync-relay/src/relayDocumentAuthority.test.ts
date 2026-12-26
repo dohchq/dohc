@@ -259,35 +259,34 @@ it("reads the baseline binding for owner and named alike, with exact named autho
   });
 });
 
-it.each([
-  [
-    "revoked grant",
-    "UPDATE sync_relay_share_grants SET status = 'revoked', revoked_at_ms = 3 WHERE grant_id = 'edit-1'",
-    "not-authorized",
-  ],
-] as const)("current named authority refuses %s", async (_label, sql, reason) => {
+it("current named authority refuses a revoked grant", async () => {
   await withBindingFixture((storage, path) => {
-    raw(path, (db) => db.exec(sql));
+    raw(path, (db) =>
+      db.exec(
+        "UPDATE sync_relay_share_grants SET status = 'revoked', revoked_at_ms = 3 WHERE grant_id = 'edit-1'",
+      ),
+    );
     expect(
       storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-    ).toEqual({ kind: "refused", reason });
+    ).toEqual({ kind: "refused", reason: "not-authorized" });
   });
 });
 
-it.each([JSON.stringify({ paths: ["outside"], versionId: null })])(
-  "refuses a named actor on selector damage or drift, which the owner never reads: %s",
-  async (selector) => {
-    await withBindingFixture((storage, path) => {
-      raw(path, (db) => db.prepare("UPDATE sync_relay_shares SET selector_json = ?").run(selector));
-      expect(
-        storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-      ).toEqual({ kind: "refused", reason: "stale-selector" });
-      expect(
-        storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: ownerActor }),
-      ).toMatchObject({ kind: "current", binding: { selectorPaths: ["docs/a.md"] } });
-    });
-  },
-);
+it("refuses a named actor on selector drift while the owner keeps the original path", async () => {
+  await withBindingFixture((storage, path) => {
+    raw(path, (db) =>
+      db
+        .prepare("UPDATE sync_relay_shares SET selector_json = ?")
+        .run(JSON.stringify({ paths: ["outside"], versionId: null })),
+    );
+    expect(
+      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
+    ).toEqual({ kind: "refused", reason: "stale-selector" });
+    expect(
+      storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: ownerActor }),
+    ).toMatchObject({ kind: "current", binding: { selectorPaths: ["docs/a.md"] } });
+  });
+});
 
 it("checks owner and workspace standing before constructing either authority envelope", async () => {
   await withBindingFixture((storage, path) => {

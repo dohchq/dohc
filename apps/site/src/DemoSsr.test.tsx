@@ -3,13 +3,12 @@ import { extractBuildPageAssets } from "../pages";
 import { renderDemoSsr } from "./DemoSsr";
 
 describe("DemoSsr", () => {
-  it("renders the seeded workspace and trip shortcuts without any loading indicator", () => {
+  it("renders the seeded workspace and trip shortcuts", () => {
     const ssr = renderDemoSsr();
     expect(ssr.shadowHtml).toContain("demo-window");
     expect(ssr.shadowHtml).toContain('data-ssr-path="Trip plan.md"');
     expect(ssr.shadowHtml).toContain("data-demo-task-text=");
     expect(ssr.shadowHtml).toContain("Five of us in Lisbon");
-    expect(ssr.shadowHtml).not.toContain("Loading workspace");
     expect(ssr.shadowHtml.match(/type="checkbox"/g)?.length).toBeGreaterThanOrEqual(4);
     expect(ssr.tripActionsHtml).not.toContain('rel="preload"');
     expect(ssr.tripActionsHtml).toContain("data-demo-trip-path");

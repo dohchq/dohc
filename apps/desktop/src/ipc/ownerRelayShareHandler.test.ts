@@ -40,18 +40,14 @@ function harness() {
     credentialGeneration: () => generation,
   });
   const relay = vi.fn(async (_token: string) => "share");
-  const write = vi.fn();
   const invoke = () =>
-    handle("sender", workspace.workspaceId, async (_operation, credentials, session) => {
-      const share = await session.run(() => relay(credentials.token));
-      write(share);
-      return share;
-    });
+    handle("sender", workspace.workspaceId, (_operation, credentials, session) =>
+      session.run(() => relay(credentials.token)),
+    );
   return {
     invoke,
     remoteForWorkspace,
     relay,
-    write,
     switchAccount: () => {
       generation += 1;
     },
@@ -74,6 +70,5 @@ describe("owner relay share handlers", () => {
     });
     await expect(result).rejects.toThrow();
     expect(h.relay).not.toHaveBeenCalled();
-    expect(h.write).not.toHaveBeenCalled();
   });
 });

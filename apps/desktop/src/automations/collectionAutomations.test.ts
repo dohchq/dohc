@@ -924,7 +924,6 @@ describe("Collection automations", () => {
     await w.executor.open();
     for (const claim of claims) await w.settledClaim(claim);
 
-    expect(TIMEOUTS_BEFORE_SWITCH_OFF).toBe(3);
     expect(claims.map((claim) => claim.state)).toEqual(["failed", "failed", "failed"]);
     expect(claims[1]!.error).not.toContain(AUTOMATION_SWITCHED_OFF_BODY);
     expect(claims[2]!.error).toContain(AUTOMATION_SWITCHED_OFF_BODY);

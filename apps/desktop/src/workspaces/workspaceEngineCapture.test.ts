@@ -75,7 +75,7 @@ function sha256Utf8(text: string): string {
 const WORKSPACE_ID = "engine-capture-test";
 const WORKSPACE_ATTACHMENT_ID = Symbol("workspace-engine-capture-test");
 
-it.each(["text"])("replays a keyed %s restore without reversing a later edit", async (kind) => {
+it("replays a keyed text restore without reversing a later edit", async () => {
   const root = await createTestScratch("dohc-keyed-restore-");
   const sessions = mockLiveSessions(new VersionedLoopbackEngine());
   const store = createCaptureLiveStores(
@@ -89,7 +89,7 @@ it.each(["text"])("replays a keyed %s restore without reversing a later edit", a
     metadata: { origin: "api" as const },
   };
   await store.ensureMainVersion({ workspaceId: WORKSPACE_ID });
-  if (kind === "text") await store.writeTextFile({ ...target, text: "old" });
+  await store.writeTextFile({ ...target, text: "old" });
   const changed = await store.writeTextFile({ ...target, text: "new" });
   await write(root, target.path, "new");
   const engine = capture(root, { store, rustEngineSessions: sessions });
@@ -236,7 +236,7 @@ async function liveMomentAuthors(
 }
 
 describe("workspaceEngineCapture batch capture", () => {
-  it.each(["moment"])("admits the %s path inside restore before any mutation", async (side) => {
+  it("admits the moment path inside restore before any mutation", async () => {
     const root = await createTestScratch("dohc-restore-path-admission-");
     const sessions = mockLiveSessions(new VersionedLoopbackEngine());
     const store = createCaptureLiveStores(
@@ -254,18 +254,7 @@ describe("workspaceEngineCapture batch capture", () => {
     const changed = await store.writeTextFile({ ...target, text: "current" });
     await write(root, target.path, "current");
     await write(root, ".dohc/files.toml", '[[rule]]\npath = "private/**"\ntracked = false\n');
-    const original = changed.moment;
-    vi.spyOn(store, "getMoment").mockResolvedValue({
-      ...original,
-      path: side === "moment" ? "private/a.md" : original.path,
-      payload: {
-        before: {
-          ...original.payload.before!,
-          path: side === "before" ? "private/a.md" : target.path,
-        },
-        after: { ...original.payload.after, path: side === "after" ? "private/a.md" : target.path },
-      },
-    });
+    vi.spyOn(store, "getMoment").mockResolvedValue({ ...changed.moment, path: "private/a.md" });
     const engine = capture(root, { store, rustEngineSessions: sessions });
     try {
       await expect(engine.restoreFileToBeforeMoment(changed.moment.id, RESTORER)).rejects.toThrow(

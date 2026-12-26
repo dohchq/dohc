@@ -743,11 +743,6 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       bytes: htmlBytes,
     });
     seedSyncedFile(storage, "trip", seq++, {
-      path: "private/secret.png",
-      objectId: "obj-priv",
-      bytes: pngBytes,
-    });
-    seedSyncedFile(storage, "trip", seq++, {
       path: ".env",
       objectId: "obj-env",
       bytes: new TextEncoder().encode("SECRET=1"),
@@ -757,6 +752,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       resolvePhoneCapableAccountSession: resolveAccountSession,
       serverCopies: () => undefined,
     });
+    const pdfEtag = `"${createHash("sha256").update(pdfBytes).digest("hex")}"`;
     for (const [path, expected] of [
       ["photos/receipt.png", pngBytes],
       ["docs/invoice.pdf", pdfBytes],
@@ -769,21 +765,14 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       expect(resp.headers.get("x-content-type-options"), path).toBe("nosniff");
       expect(resp.headers.get("cache-control"), path).toBe("private, no-cache");
       expect(resp.headers.get("etag"), path).toMatch(/^"[0-9a-f]{64}"$/);
+      if (path === "docs/invoice.pdf") expect(resp.headers.get("etag")).toBe(pdfEtag);
       expect(new Uint8Array(await resp.arrayBuffer())).toEqual(expected);
     }
 
     expect((await hNoCopies(getBytes("trip", ".env", "ana"))).status).toBe(404);
 
-    const ownerRead = await hNoCopies(getBytes("trip", "docs/invoice.pdf", "ana"));
-    expect(ownerRead.status).toBe(200);
-    expect(ownerRead.headers.get("content-type")).toBe("application/octet-stream");
-    expect(ownerRead.headers.get("cache-control")).toBe("private, no-cache");
-    const pdfEtag = ownerRead.headers.get("etag");
-    expect(pdfEtag).toBe(`"${createHash("sha256").update(pdfBytes).digest("hex")}"`);
-    expect(new Uint8Array(await ownerRead.arrayBuffer())).toEqual(pdfBytes);
-
     // Strong and weak If-None-Match return 304 post-auth with zero body bytes.
-    for (const header of [pdfEtag!, `W/${pdfEtag!}`]) {
+    for (const header of [pdfEtag, `W/${pdfEtag}`]) {
       const warm = await hNoCopies(
         new Request(
           `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
@@ -807,7 +796,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
             `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
             {
               method: "GET",
-              headers: { authorization: "Bearer bad", "if-none-match": pdfEtag! },
+              headers: { authorization: "Bearer bad", "if-none-match": pdfEtag },
             },
           ),
         )
@@ -860,7 +849,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
         `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
         {
           method: "GET",
-          headers: { authorization: "Bearer session:ana:phone", "if-none-match": pdfEtag! },
+          headers: { authorization: "Bearer session:ana:phone", "if-none-match": pdfEtag },
         },
       ),
     );

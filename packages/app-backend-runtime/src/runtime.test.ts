@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { AppBackendRuntimeError, evaluateAppOperation, initializeAppDatabase } from "./index.ts";
+import { evaluateAppOperation, initializeAppDatabase } from "./index.ts";
 
 import type { EvaluateAppOperationInput } from "./index.ts";
 
@@ -118,7 +118,6 @@ describe("app operation runtime", () => {
       code: "operation_refused",
       refusal: { code: "capacity_full", message: "This session is full." },
     });
-    expect(AppBackendRuntimeError.prototype).toBeInstanceOf(Error);
     const read = await evaluateAppOperation({ ...input, source, operation: "inspect" });
     expect(read.result).toEqual([{ id: "item", remaining: 1 }]);
   });

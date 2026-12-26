@@ -6,7 +6,6 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { ChangeAttributionWire } from "@dohc/workspace-engine-client";
 import {
   AutomationCreationSkipped,
-  actorOriginIdFor,
   createCollectionRecord,
   collectionRecordWrites,
   setCollectionRecordFields,
@@ -504,7 +503,6 @@ describe("setCollectionRecordFields", () => {
         idempotencyKey: "claim-7/1/0/status",
       },
     ]);
-    expect(actorOriginIdFor(AUTOMATION)).toBe(AUTOMATION.automationId);
   });
 
   it("keeps a field named __proto__ in the replaced values", async () => {

@@ -488,19 +488,6 @@ describe("createPhoneAppSender", () => {
     expect(other.sender.notSent("ws")).toEqual([]);
   });
 
-  it("leaves an app unfinished when its approval ends between sending and finishing it", async () => {
-    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
-    const allowed = { capabilities: [list(1)] };
-    test.state.asks["apps/trip"] = allowed;
-    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", allowed);
-    test.state.onPublish = () => {
-      test.state.approvals["apps/trip"] = null;
-    };
-    await test.sender.run("ws");
-    expect(test.posts.map(({ path }) => path)).toEqual(["/sync/ws/app-publications"]);
-    expect(test.owner.size).toBe(0);
-  });
-
   it.each(["the app", "the step that finishes it"])(
     "sends nothing more when its approval ends as the request for %s is admitted",
     async (step) => {
@@ -537,6 +524,8 @@ describe("createPhoneAppSender", () => {
       test.state.approvals["apps/trip"] = null;
     };
     await test.sender.run("ws");
+    expect(test.posts.map(({ path }) => path)).toEqual(["/sync/ws/app-publications"]);
+    expect(test.owner.size).toBe(0);
     expect(test.pending.size).toBe(1);
     await test.sender.run("ws");
     expect(test.sender.notSent("ws")).toEqual([

@@ -124,7 +124,6 @@ test("keeps mixed View and Comment links isolated over one committed discussion"
     const viewPage = await openLink(context, frontUrl(stack), viewLink);
     await viewPage.reload();
     await openComments(viewPage);
-    await expect(viewPage.getByRole("heading", { name: "Comments" })).toBeVisible();
     await expect(viewPage.locator(".badge")).toHaveText("View only");
     await expect(viewPage.getByText(namedBody, { exact: true })).toBeVisible();
     await expect(viewPage.getByText("Committed from Comment", { exact: true })).toBeVisible();

@@ -374,8 +374,7 @@ it("refuses each write outside the hosted documents at its own coordinate and le
 });
 
 const last = blob("last save"),
-  owner = blob("owner save"),
-  second = blob("second computer save");
+  owner = blob("owner save");
 it("lets the host's save after a Resume replace the file stored before it", async () => {
   const f = await fixture();
   retainServiceActivation(f.raw, namespace, true);
@@ -397,15 +396,7 @@ it("lets the host's save after a Resume replace the file stored before it", asyn
     f.storage.currentFileBlobSha256({ workspaceId: ws, versionId: "main", path: "docs/a.md" }),
   ).toBe(last.sha256);
 });
-it.each([
-  {
-    name: "the owner after a Stop",
-    retire: true,
-    userId: "owner-1",
-    saves: [[A, owner]],
-    stored: owner,
-  },
-] as const)("lets the owner's save after a Stop replace the stored file: $name", async (input) => {
+it("lets the owner's save after a Stop replace the stored file", async () => {
   const f = await fixture();
   retainServiceActivation(f.raw, namespace, true);
   f.raw
@@ -414,58 +405,55 @@ it.each([
     )
     .run(last.sha256, last.content.byteLength);
   for (const content of [A, last]) await f.upload(content);
-  for (const content of [owner, second])
-    f.storage.putBlob({ workspaceId: ws, ...content, createdAtMs: 1 });
+  f.storage.putBlob({ workspaceId: ws, ...owner, createdAtMs: 1 });
   preparedStop(f.storage, {
     workspaceId: ws,
     path: "docs/a.md",
     ownerUserId: "owner-1",
     enabled: false,
-    retire: input.retire,
+    retire: true,
     nowMs: 20,
     guard() {},
   });
   f.raw
     .prepare("UPDATE sync_relay_current_files SET blob_sha256=? WHERE path='docs/a.md'")
     .run(A.sha256);
-  const from = (before: Blob) => ({
+  const before = {
     beforePresent: true,
     payloadBeforePath: "docs/a.md",
-    payloadBeforeBlobSha256: before.sha256,
-  });
+    payloadBeforeBlobSha256: A.sha256,
+  };
   await f.push([
     [
       "moment.append",
       write(binding.objectId, "docs/a.md", last, {
         momentId: "moment-1",
         metadata: {},
-        ...from(A),
+        ...before,
       }),
     ],
   ]);
   f.storage.appendLogBatch({
     workspaceId: ws,
     originId: "owner-laptop",
-    ops: input.saves.map(([before, after], originSeq) =>
+    ops: [
       parseLogOp({
-        originSeq,
+        originSeq: 0,
         opKind: "moment.append",
         recordedAtMs: 4,
-        payload: write(binding.objectId, "docs/a.md", after, {
-          momentId: `moment-owner-${originSeq}`,
-          ...from(before),
+        payload: write(binding.objectId, "docs/a.md", owner, {
+          momentId: "moment-owner-0",
+          ...before,
         }),
       }),
-    ),
-    ...(input.userId === undefined
-      ? {}
-      : { workReferences: { userId: input.userId, references: [] } }),
+    ],
+    workReferences: { userId: "owner-1", references: [] },
   });
   expect(
     f.raw
       .prepare("SELECT blob_sha256 FROM sync_relay_current_files WHERE workspace_id=? AND path=?")
       .get(ws, "docs/a.md")!.blob_sha256,
-  ).toBe(input.stored.sha256);
+  ).toBe(owner.sha256);
 });
 
 it("fails a write naming a blob the host never fetched or uploaded as missing, and keeps it unreadable", async () => {

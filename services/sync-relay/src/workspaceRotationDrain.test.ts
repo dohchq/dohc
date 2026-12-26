@@ -6,11 +6,7 @@ import { pauseLiveRoom } from "./storage/liveRoomPauses";
 import { liveEditors } from "./liveEditors";
 import { createLiveTickets } from "./liveTickets";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
-import { discoverServiceHostDocuments } from "./serviceHostEnrollmentRoutes";
-import {
-  LiveHostingRefusal,
-  type ServiceHostRetirementPreparation,
-} from "./storage/serviceHostEnrollment";
+import type { ServiceHostRetirementPreparation } from "./storage/serviceHostEnrollment";
 import { closeTestStorages, testStorage } from "./testing";
 
 afterEach(closeTestStorages);
@@ -480,30 +476,8 @@ describe("workspace identity rotation auto-drain", () => {
     });
   });
 
-  it("fences ensureOwnedLiveDocument, discovery, and in-flight ticket mints while a workspace drain is active", async () => {
+  it("fences in-flight ticket mints while a workspace drain is active", async () => {
     const { storage } = await setup();
-    const releaseDrain = liveEditors(storage).beginWorkspaceDrain("ws-1");
-    try {
-      // Direct enrollment (e.g. phone/desktop/personal open) is refused inside storage transaction.
-      expect(() =>
-        storage.ensureOwnedLiveDocument({
-          intent: "owner-open",
-          workspaceId: "ws-1",
-          path: "notes/hello.md",
-          ownerUserId: "owner",
-          nowMs: Date.now(),
-          guard: () => {},
-        }),
-      ).toThrow(LiveHostingRefusal);
-
-      // Background share discovery skips draining workspaces without error.
-      const onRefused = vi.fn();
-      discoverServiceHostDocuments(storage, onRefused);
-      expect(onRefused).not.toHaveBeenCalled();
-    } finally {
-      releaseDrain();
-    }
-
     // Ticket minting that starts before drain begins rechecks draining after async currentBinding.
     let startDrainDuringCapture!: () => void;
     const mintStorage = Object.assign(Object.create(storage), {

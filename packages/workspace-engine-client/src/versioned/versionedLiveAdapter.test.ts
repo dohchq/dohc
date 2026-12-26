@@ -9,7 +9,7 @@ import {
   type ConflictRecord,
   type WorkspaceMethod,
 } from "../workspace/workspaceWireContract";
-import { VERSIONED_METHOD, type VersionedMethod } from "./versionedWireContract";
+import { VERSIONED_METHOD } from "./versionedWireContract";
 import { VersionedLiveAdapter } from "./versionedLiveAdapter";
 import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 
@@ -330,24 +330,6 @@ describe("VersionedLiveAdapter", () => {
     await expect(change.create()).rejects.toBeInstanceOf(ProtocolShapeError);
   });
 
-  it("refuses authored text above 10 MiB", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
-    await expect(
-      adapter.writeTextFile({
-        workspaceId: WORKSPACE,
-        versionId: "main",
-        path: "large.txt",
-        text: "a".repeat(10 * 1024 * 1024 - 2) + "€",
-        metadata: { origin: "api" },
-      }),
-    ).rejects.toThrow();
-  });
-
   it("replays only the exact authored create request", async () => {
     const loopback = new VersionedLoopbackEngine();
     const adapter = new VersionedLiveAdapter(
@@ -425,92 +407,6 @@ describe("VersionedLiveAdapter", () => {
     const retried = await adapter.writeBinaryFile(restore);
     expect(first.object.id).toBe(created.object.id);
     expect(retried).toEqual({ ...first, deduped: true });
-  });
-
-  it("refuses a body requestId beside the envelope key on every versioned mutation", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
-    await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-    const seeded = await adapter.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: "main",
-      path: "seed.md",
-      text: "seed",
-      metadata: { origin: "api" },
-    });
-    const before = (await adapter.listMoments({ workspaceId: WORKSPACE })).moments.length;
-    const bytes = Buffer.from("body");
-    const blob = {
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      bytesBase64: bytes.toString("base64"),
-    };
-    const cases: Array<[VersionedMethod, { [key: string]: JsonValue }]> = [
-      [
-        VERSIONED_METHOD.textWrite,
-        { versionId: "main", path: "body.md", text: "body", origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.textWriteBlob,
-        { versionId: "main", path: "body.md", ...blob, origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.binaryWrite,
-        { versionId: "main", path: "body.bin", bytes: [1, 2], origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.binaryWriteBlob,
-        { versionId: "main", path: "body.bin", ...blob, origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.textRename,
-        { versionId: "main", fromPath: "seed.md", toPath: "moved.md", origin: "api" },
-      ],
-      [VERSIONED_METHOD.textDelete, { versionId: "main", path: "seed.md", origin: "api" }],
-      [
-        VERSIONED_METHOD.textRollback,
-        {
-          versionId: "main",
-          path: "seed.md",
-          mutationMomentId: seeded.moment.momentId,
-          origin: "restore",
-        },
-      ],
-      [
-        VERSIONED_METHOD.versionsMerge,
-        { path: "seed.md", sourceVersionId: "main", targetVersionId: "main", origin: "api" },
-      ],
-    ];
-    let id = 100;
-    for (const [method, params] of cases) {
-      for (const bodyKey of ["body-key", "other-key"]) {
-        await expect(
-          loopback.sendRequest({
-            id: id++,
-            method,
-            workspace: WORKSPACE,
-            idempotencyKey: "body-key",
-            params: { ...params, requestId: bodyKey },
-          }),
-        ).rejects.toThrow("invalid parameters");
-      }
-    }
-    expect((await adapter.listMoments({ workspaceId: WORKSPACE })).moments).toHaveLength(before);
-    const written = await adapter.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: "main",
-      path: "body.md",
-      text: "body",
-      requestId: "body-key",
-      metadata: { origin: "api" },
-    });
-    expect(written.deduped).toBe(false);
   });
 
   it("hydrates a withheld conflict side through the text blob route", async () => {

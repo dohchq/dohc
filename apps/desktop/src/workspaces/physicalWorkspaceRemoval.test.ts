@@ -208,18 +208,15 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
 });
 
-it.each(["trash"] as const)(
-  "finishes a copy marked %s: its secrets go before its row, and its record stays as it is",
-  async (detached) => {
-    const h = harness();
-    h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached } });
-    const busy = new Error("vault is busy");
-    h.removeSecrets.mockRejectedValueOnce(busy);
-    await expect(h.forget("workspace")).rejects.toBe(busy);
-    expect(h.current()).not.toBeNull();
+it("removes a trashed copy's secrets before its row and preserves its record", async () => {
+  const h = harness();
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "trash" } });
+  const busy = new Error("vault is busy");
+  h.removeSecrets.mockRejectedValueOnce(busy);
+  await expect(h.forget("workspace")).rejects.toBe(busy);
+  expect(h.current()).not.toBeNull();
 
-    await h.forget("workspace");
-    expect(h.current()).toBeNull();
-    expect(h.remember).not.toHaveBeenCalled();
-  },
-);
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
+  expect(h.remember).not.toHaveBeenCalled();
+});

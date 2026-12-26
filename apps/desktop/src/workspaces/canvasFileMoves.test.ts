@@ -568,15 +568,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
   });
 
   describe("its unsaved text", () => {
-    it("is saved before the move waits for its turn", async () => {
-      const h = await home();
-      await h.move();
-      const [first, ...later] = h.asked;
-      expect(first).toMatchObject({ save: true, path: "Trips/Menu.md" });
-      expect(later.length).toBeGreaterThan(0);
-      expect(later.every(({ save }) => !save)).toBe(true);
-    });
-
     it("keeps the file where it is when it can't be saved", async () => {
       const h = await home();
       h.world.unsaved = true;
@@ -667,6 +658,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
   it("asks the windows once more, right before the file moves", async () => {
     const h = await home();
     await h.move();
+    expect(h.asked[0]?.path).toBe("Trips/Menu.md");
     expect(h.asked.map(({ save }) => save)).toEqual([true, false]);
   });
 

@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as requestHttp,
@@ -31,7 +31,7 @@ import {
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 import type { LaunchedDesktopApp } from "./desktopApp";
-import { momentTextsForPath, readLiveAuditRecord, type LiveAuditRecord } from "./engineDb";
+import { momentTextsForPath } from "./engineDb";
 import { reserveRelayPort, type SyncRelayLinkBoundary } from "./syncRelay";
 
 const relayRoot = fileURLToPath(new URL("../../../../services/sync-relay/", import.meta.url));
@@ -44,8 +44,7 @@ const { DatabaseSync } = createRequire(import.meta.url)(
  * `live` serves the stack over HTTPS from a fixture CA and runs the self-host
  * live service with the native engine. `trustEnv` is the environment a desktop
  * needs to trust that CA: Node reads it, and the debug engine accepts it only
- * for an HTTPS loopback relay. `refuse` answers matching requests with 503
- * before they reach a service. `linkBoundary` points the live stack's share
+ * for an HTTPS loopback relay. `linkBoundary` points the live stack's share
  * links at a test share-web, which reaches the relay at `relayInnerUrl` as the
  * self-host share-web does. `shareWeb` runs the self-host share-web itself
  * behind the same origin, routed as the self-host Caddyfile routes it.
@@ -55,7 +54,6 @@ export async function startSelfHostOnboardingStack(
   options: {
     live?: boolean;
     signal: AbortSignal;
-    refuse?: (method: string, path: string) => boolean;
     linkBoundary?: SyncRelayLinkBoundary;
     shareWeb?: boolean;
     relayMail?: boolean;
@@ -75,7 +73,7 @@ export async function startSelfHostOnboardingStack(
         DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
       }
     : {};
-  const proxy = await startServerProxy(ca, options.refuse ? { refuse: options.refuse } : {});
+  const proxy = await startServerProxy(ca);
   let account: Awaited<ReturnType<typeof startAccountServer>> | undefined;
   let relay: Awaited<ReturnType<typeof startAuthenticatedRelay>> | undefined;
   let shareWeb: Awaited<ReturnType<typeof startShareWeb>> | undefined;
@@ -137,24 +135,10 @@ export async function startSelfHostOnboardingStack(
       relayInnerUrl: relay.url,
       pause: () => proxy.pause(),
       resume: () => proxy.resume(),
-      outageState: () => proxy.outageState(),
       // The relay's recent console output, such as a failed service host pass,
       // for a failure report. Bearer values are removed.
       relayOutput: () => relay!.output().replace(/(bearer\s+)\S+/giu, "$1[redacted]"),
       shareWebOutput: () => shareWeb?.output() ?? "",
-      // Counts and cursors only, for a failure report: the live settlements the
-      // service host made, held for export, or journaled, and those the relay holds.
-      settlementEvidence: () => settlementEvidence(directory),
-      livePublication: (workspaceId: string, path: string) =>
-        livePublication(directory, workspaceId, path),
-      // The document's accepted change just before a named account's first live
-      // edit, the restore point that keeps everything the account did not write.
-      acceptedCursorBefore: (workspaceId: string, path: string, principalId: string) =>
-        acceptedCursorBefore(directory, workspaceId, path, principalId),
-      // Where one declared agent's accepted changes stand: the relay journal,
-      // the service host's accepted history and its durable audit. Read-only.
-      hostedAgentEvidence: (workspaceId: string, path: string, agentId: string) =>
-        hostedAgentEvidence(directory, workspaceId, path, agentId),
       ownerLiveBinding: (workspaceId: string, path: string) =>
         ownerLiveBinding(directory, workspaceId, path),
       // The texts the service host settled for one path, in every store it keeps.
@@ -280,7 +264,7 @@ export async function startServerProxy(
     delayMs?: number;
   } = {},
 ) {
-  let delayMs = options.delayMs ?? 0;
+  const delayMs = options.delayMs ?? 0;
   let authInternalUrl: string | undefined;
   let relayUrl: string | undefined;
   let shareWebUrl: string | undefined;
@@ -536,10 +520,6 @@ export async function startServerProxy(
     resume() {
       paused = false;
     },
-    /** Applies to requests and upgrades that start after the call. */
-    setDelayMs(value: number) {
-      delayMs = value;
-    },
     outageState() {
       return {
         paused,
@@ -671,32 +651,6 @@ export async function startServerProxy(
   };
 }
 
-function acceptedCursorBefore(
-  directory: string,
-  workspaceId: string,
-  path: string,
-  principalId: string,
-): number {
-  const db = new DatabaseSync(join(directory, "relay-data", "relay.sqlite"), { readOnly: true });
-  try {
-    const row = db
-      .prepare(
-        `SELECT MAX(journal_cursor) AS cursor FROM sync_relay_live_update_journal WHERE workspace_id=? AND current_path=?
-         AND journal_cursor < (SELECT MIN(journal_cursor) FROM sync_relay_live_update_journal
-           WHERE workspace_id=? AND current_path=? AND principal_kind='named' AND principal_id=?)`,
-      )
-      .get(workspaceId, path, workspaceId, path, principalId);
-    const cursor = Number(row?.cursor);
-    assert.ok(
-      Number.isSafeInteger(cursor) && cursor >= 1,
-      "An accepted change precedes the account's first live edit.",
-    );
-    return cursor;
-  } finally {
-    db.close();
-  }
-}
-
 /**
  * The current binding of the fixture's retained owner enrollment, read in one relay snapshot:
  * its activation's recorded binding at the live document's restore generation, as the relay
@@ -777,195 +731,6 @@ function ownerLiveBinding(directory: string, workspaceId: string, path: string) 
   }
 }
 
-// The relay's accepted changes that declared this agent, and the service
-// host's copies. Accepted history can fold into a checkpoint, so its rows are
-// reported as found; the durable audit record is what must remain.
-function hostedAgentEvidence(
-  directory: string,
-  workspaceId: string,
-  path: string,
-  agentId: string,
-) {
-  const read = <T>(file: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const relay = read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-    db
-      .prepare(
-        `SELECT j.journal_cursor AS cursor, j.delivery_id AS deliveryId, j.update_digest AS updateDigest,
-       j.principal_kind AS principalKind, j.principal_id AS principalId, j.restore_fence_generation AS fence,
-       j.accepted_event_count AS eventCount, j.accepted_evidence_digest AS evidenceDigest, j.author_snapshot_json AS authorSnapshot
-     FROM sync_relay_live_update_journal j
-     WHERE j.workspace_id=? AND j.current_path=? AND EXISTS (
-       SELECT 1 FROM json_each(j.author_snapshot_json) a
-       WHERE json_extract(a.value,'$.kind')='agent' AND json_extract(a.value,'$.agentId')=?) ORDER BY j.journal_cursor LIMIT 16`,
-      )
-      .all(workspaceId, path, agentId)
-      .map((row) => ({
-        journalCursor: Number(row.cursor),
-        deliveryId: String(row.deliveryId),
-        updateDigest: String(row.updateDigest),
-        principalKind: String(row.principalKind),
-        principalId: String(row.principalId),
-        restoreFenceGeneration: Number(row.fence),
-        eventCount: Number(row.eventCount),
-        evidenceDigest: String(row.evidenceDigest),
-        authorSnapshot: JSON.parse(String(row.authorSnapshot)) as LiveAuditRecord["authorSnapshot"],
-      })),
-  );
-  // Every accepted change of the document by authenticated kind, and how many declared any agent. Counts only.
-  const journal = read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-    db
-      .prepare(
-        `SELECT j.principal_kind AS kind, COUNT(*) AS accepted, SUM(EXISTS (
-       SELECT 1 FROM json_each(j.author_snapshot_json) a WHERE json_extract(a.value,'$.kind')='agent')) AS declared
-     FROM sync_relay_live_update_journal j
-     WHERE j.workspace_id=? AND j.current_path=? GROUP BY j.principal_kind ORDER BY j.principal_kind`,
-      )
-      .all(workspaceId, path)
-      .map((row) => ({
-        kind: String(row.kind),
-        accepted: Number(row.accepted),
-        declared: Number(row.declared),
-      })),
-  );
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  // The relay makes a store's folder before the service host creates its engine database.
-  const host = readdirSync(hostRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-    .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-    .filter((file) => existsSync(file))
-    .flatMap((file) =>
-      read(file, (db) =>
-        relay.map((change) => ({
-          deliveryId: change.deliveryId,
-          accepted: db
-            .prepare(`SELECT journal_cursor AS cursor, event_count AS eventCount, evidence_digest AS evidenceDigest,
-          json_extract(metadata_json,'$.accepted') AS accepted, json_extract(metadata_json,'$.authorSnapshot') AS authorSnapshot FROM live_accepted_updates
-          WHERE delivery_id=? AND json_extract(metadata_json,'$.accepted.binding.workspaceId')=?`)
-            .all(change.deliveryId, workspaceId)
-            .map((row) => ({
-              journalCursor: Number(row.cursor),
-              eventCount: Number(row.eventCount),
-              evidenceDigest: String(row.evidenceDigest),
-              accepted: JSON.parse(String(row.accepted)) as LiveAuditRecord["accepted"],
-              authorSnapshot: JSON.parse(
-                String(row.authorSnapshot),
-              ) as LiveAuditRecord["authorSnapshot"],
-            })),
-          audit: readLiveAuditRecord(db, change.deliveryId),
-        })),
-      ),
-    );
-  return { relay, host, journal };
-}
-
-function settlementEvidence(directory: string) {
-  const read = <T>(path: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(path, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const cursors = (db: InstanceType<typeof DatabaseSync>, sql: string) =>
-    db
-      .prepare(sql)
-      .all()
-      .map((row) => Number(row.cursor));
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  return {
-    host: readdirSync(hostRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-      .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-      .filter((file) => existsSync(file))
-      .map((file) =>
-        read(file, (db) => ({
-          settled: cursors(
-            db,
-            "SELECT terminal_cursor AS cursor FROM live_device_settlements ORDER BY terminal_cursor",
-          ),
-          heldForExport: Number(
-            db.prepare("SELECT COUNT(*) AS n FROM live_audit_pending_exports").get()?.n ?? 0,
-          ),
-          journaled: cursors(
-            db,
-            `SELECT json_extract(payload_json,'$.record.terminalCursor') AS cursor FROM replication_log
-          WHERE imported=0 AND op_kind='live.audit.settlement' ORDER BY cursor`,
-          ),
-          acceptedEvents: Number(
-            db.prepare("SELECT COUNT(*) AS n FROM live_accepted_updates").get()?.n ?? 0,
-          ),
-          // The registration the publication proof reads, and whether the proof
-          // rows agree on one binding.
-          registrations: db
-            .prepare(
-              "SELECT available, restore_fence_generation AS fence, selector_paths_json AS selectors FROM live_device_application_bindings",
-            )
-            .all()
-            .map((row) => ({
-              available: Number(row.available) === 1,
-              fence: Number(row.fence),
-              selectors: String(row.selectors),
-            })),
-          ownerBound:
-            Number(
-              db.prepare("SELECT EXISTS(SELECT 1 FROM ydoc_owner_bindings) AS n").get()?.n ?? 0,
-            ) === 1,
-          proofBindings: Number(
-            db
-              .prepare(
-                "SELECT COUNT(DISTINCT binding_json) AS n FROM (SELECT binding_json FROM live_device_settlements UNION ALL SELECT binding_json FROM live_owner_adoptions UNION ALL SELECT binding_json FROM live_device_bootstraps)",
-              )
-              .get()?.n ?? 0,
-          ),
-          // The first unpublished local operations, and which proof row holds each
-          // digest a moment references. Digests and kinds only.
-          unpublished: db
-            .prepare(
-              `SELECT l.origin_seq AS seq, l.op_kind AS kind, ${[
-                "payloadBeforeBlobSha256",
-                "payloadAfterBlobSha256",
-                "beforeBlobSha256",
-              ]
-                .map(
-                  (field) => `
-             (SELECT CASE WHEN json_extract(l.payload_json,'$.${field}') IS NULL THEN 'none'
-               WHEN EXISTS(SELECT 1 FROM live_device_settlements s WHERE s.markdown_digest=json_extract(l.payload_json,'$.${field}')) THEN 'settlement'
-               WHEN EXISTS(SELECT 1 FROM live_owner_adoptions a WHERE a.source_digest=json_extract(l.payload_json,'$.${field}')) THEN 'adoption'
-               WHEN EXISTS(SELECT 1 FROM live_device_bootstraps b WHERE b.projected_markdown_digest=json_extract(l.payload_json,'$.${field}')) THEN 'bootstrap'
-               ELSE 'unproved' END) AS ${field}`,
-                )
-                .join(",")}
-           FROM replication_log l LEFT JOIN sync_relay_push_state p ON p.workspace_id=l.workspace_id AND p.origin_id=l.origin_id
-           WHERE l.imported=0 AND l.origin_seq>COALESCE(p.pushed_seq,-1) ORDER BY l.origin_seq LIMIT 4`,
-            )
-            .all(),
-        })),
-      ),
-    relay: read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-      db
-        .prepare(
-          `SELECT json_extract(s.payload_json,'$.record.terminalCursor') AS cursor,
-         EXISTS(SELECT 1 FROM sync_relay_log m WHERE m.workspace_id=s.workspace_id AND m.op_kind='moment.append'
-           AND json_extract(m.payload_json,'$.momentId')=json_extract(s.payload_json,'$.record.momentId')) AS moment
-       FROM sync_relay_log s WHERE s.op_kind='live.audit.settlement' ORDER BY s.relay_seq`,
-        )
-        .all()
-        .map((row) => ({
-          terminalCursor: Number(row.cursor),
-          momentPublished: Number(row.moment) === 1,
-        })),
-    ),
-  };
-}
-
 function liveHostTexts(directory: string, path: string): string[] {
   const hostRoot = join(directory, "relay-deployment", "live-host");
   return readdirSync(hostRoot, { withFileTypes: true })
@@ -1004,58 +769,6 @@ function liveHosting(directory: string, workspaceId: string, path: string) {
   } finally {
     db.close();
   }
-}
-
-// How far the server's live work on one document has gone: the relay's
-// accepted head, the last cursor the service host settled, the host's
-// operations not yet pushed, and each host origin's last operation in the
-// relay log. Cursors and counts only.
-function livePublication(directory: string, workspaceId: string, path: string) {
-  const read = <T>(file: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const count = (db: InstanceType<typeof DatabaseSync>, sql: string, ...params: string[]) =>
-    Number(db.prepare(sql).get(...params)?.n ?? 0);
-  const relay = read(join(directory, "relay-data", "relay.sqlite"), (db) => ({
-    acceptedHead: count(
-      db,
-      "SELECT COALESCE(MAX(journal_cursor),0) AS n FROM sync_relay_live_update_journal WHERE workspace_id=? AND current_path=?",
-      workspaceId,
-      path,
-    ),
-    hostOrigins: Object.fromEntries(
-      db
-        .prepare(
-          "SELECT origin_id AS origin, MAX(origin_seq) AS seq FROM sync_relay_log WHERE workspace_id=? AND origin_id LIKE 'service-host:%' GROUP BY origin_id",
-        )
-        .all(workspaceId)
-        .map((row) => [String(row.origin), Number(row.seq)]),
-    ),
-  }));
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  const hosts = readdirSync(hostRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-    .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-    .filter((file) => existsSync(file))
-    .map((file) =>
-      read(file, (db) => ({
-        settledThrough: count(
-          db,
-          "SELECT COALESCE(MAX(terminal_cursor),0) AS n FROM live_device_settlements",
-        ),
-        unpushed: count(
-          db,
-          `SELECT COUNT(*) AS n FROM replication_log l LEFT JOIN sync_relay_push_state p ON p.workspace_id=l.workspace_id AND p.origin_id=l.origin_id
-        WHERE l.imported=0 AND l.origin_seq>COALESCE(p.pushed_seq,-1)`,
-        ),
-      })),
-    );
-  return { ...relay, hosts };
 }
 
 // The supported self-host profile: an initialized deployment whose service
@@ -1285,10 +998,9 @@ async function stopChild(child: ChildProcess, exited: Promise<void>) {
 
 // The OS browser dispatcher is the only substituted boundary. Desktop discovery,
 // IPC validation, device-code polling, browser approval, and credential storage run normally.
-// Without a browser page, it only returns the approval URL.
 export async function openDesktopApproval(
   desktop: LaunchedDesktopApp,
-  browserPage: Page | null,
+  browserPage: Page,
   origin: string,
   begin?: () => Promise<void>,
 ) {
@@ -1333,7 +1045,7 @@ export async function openDesktopApproval(
     await expect.poll(captured).toBeTruthy();
     const url = (await captured())!;
     expect(new URL(url).origin).toBe(origin);
-    await browserPage?.goto(url);
+    await browserPage.goto(url);
     return url;
   } finally {
     await desktop.app.evaluate(({ shell }) => {

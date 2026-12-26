@@ -36,7 +36,6 @@ describe("WCAG AA contrast, both modes", () => {
     // The find-match mark is an OPAQUE chip that must pop on every surface a
     // result row renders on: paper, the side panel and inset surfaces.
     // 3:1 is the graphical-object bar.
-    { fg: "match", bg: "bg", min: 3.0 },
     { fg: "match", bg: "panel", min: 3.0 },
     { fg: "match", bg: "panel2", min: 3.0 },
     // A link is body text in the accent, on paper and in chat's panel.

@@ -214,42 +214,40 @@ describe("persistent dataset worker", () => {
 
   it("preserves generated columns, bigint values and primary-key semantics during shadow replay", async () => {
     await fixture(async ({ open }) => {
-      for (const [primary, keyA, keyB] of [
-        ["INTEGER PRIMARY KEY", "9223372036854775806", "9223372036854775807"],
-      ]) {
-        const schemaSql = `CREATE TABLE items(id ${primary}, generated TEXT GENERATED ALWAYS AS (value || '!') STORED,value TEXT NOT NULL UNIQUE,large INTEGER NOT NULL);
-          INSERT INTO items(id,value,large) VALUES(${keyA},'a',9223372036854775806),(${keyB},'b',9223372036854775807);`;
-        const writer = await open({ schemaSql }),
-          recovered = await open({ schemaSql });
-        const prepared = await writer.prepare({
-          ...operation(),
-          source: `globalThis.operations={run(ctx){
-          ctx.db.execute("UPDATE items SET value='temp' WHERE id=${keyA}");
-          ctx.db.execute("UPDATE items SET value='a' WHERE id=${keyB}");
-          ctx.db.execute("UPDATE items SET value='b' WHERE id=${keyA}");return true;}}`,
-        });
-        const cursor = await recovered.apply(event(prepared));
-        const read = await recovered.prepare({
-          ...operation(cursor),
-          readOnly: true,
-          source:
-            "globalThis.operations={run(ctx){return ctx.db.query('SELECT CAST(id AS TEXT) AS id,value,generated,CAST(large AS TEXT) AS large FROM items ORDER BY id')}}",
-        });
-        expect(read.result).toEqual([
-          {
-            id: keyA.replaceAll("'", ""),
-            value: "b",
-            generated: "b!",
-            large: "9223372036854775806",
-          },
-          {
-            id: keyB.replaceAll("'", ""),
-            value: "a",
-            generated: "a!",
-            large: "9223372036854775807",
-          },
-        ]);
-      }
+      const keyA = "9223372036854775806",
+        keyB = "9223372036854775807";
+      const schemaSql = `CREATE TABLE items(id INTEGER PRIMARY KEY, generated TEXT GENERATED ALWAYS AS (value || '!') STORED,value TEXT NOT NULL UNIQUE,large INTEGER NOT NULL);
+        INSERT INTO items(id,value,large) VALUES(${keyA},'a',9223372036854775806),(${keyB},'b',9223372036854775807);`;
+      const writer = await open({ schemaSql }),
+        recovered = await open({ schemaSql });
+      const prepared = await writer.prepare({
+        ...operation(),
+        source: `globalThis.operations={run(ctx){
+        ctx.db.execute("UPDATE items SET value='temp' WHERE id=${keyA}");
+        ctx.db.execute("UPDATE items SET value='a' WHERE id=${keyB}");
+        ctx.db.execute("UPDATE items SET value='b' WHERE id=${keyA}");return true;}}`,
+      });
+      const cursor = await recovered.apply(event(prepared));
+      const read = await recovered.prepare({
+        ...operation(cursor),
+        readOnly: true,
+        source:
+          "globalThis.operations={run(ctx){return ctx.db.query('SELECT CAST(id AS TEXT) AS id,value,generated,CAST(large AS TEXT) AS large FROM items ORDER BY id')}}",
+      });
+      expect(read.result).toEqual([
+        {
+          id: keyA,
+          value: "b",
+          generated: "b!",
+          large: "9223372036854775806",
+        },
+        {
+          id: keyB,
+          value: "a",
+          generated: "a!",
+          large: "9223372036854775807",
+        },
+      ]);
     });
   });
 

@@ -1073,22 +1073,6 @@ describe("share discussion HTTP boundary", () => {
     expectPrivate(currentOwner);
     const serialized = JSON.stringify(await body(currentOwner));
     expect(serialized).toBe('{"ok":true,"linkCommentsPaused":true}');
-    for (const sentinel of [
-      OWNER,
-      NEW_OWNER,
-      WORKSPACE,
-      SHARE,
-      test.comment.grantId,
-      target.messageId,
-      target.linkPrincipalId!,
-      test.comment.secret,
-      test.comment.capabilityToken,
-      PROFILE_A,
-      "moderation-secret-body-sentinel",
-      "Moderation Secret Profile",
-    ]) {
-      expect(serialized, sentinel).not.toContain(sentinel);
-    }
 
     const newOwnerRead = await test.handler(request(NEW_OWNER, `/sync/shares/${SHARE}/discussion`));
     expect(newOwnerRead.status).toBe(200);

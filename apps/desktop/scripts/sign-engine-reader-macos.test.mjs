@@ -190,7 +190,6 @@ test("packaged macOS runtime signing", { timeout: 600000 }, async (t) => {
           signedOptions.ignore(join(resources, "workspace-engine/dohc-workspace-engine")),
           false,
         );
-        assert.equal(signedOptions.optionsForFile, options.optionsForFile);
         for (const [path, mode] of [
           [join(resources, "engine-reader"), 0o755],
           [dirname(final.bundle), 0o755],

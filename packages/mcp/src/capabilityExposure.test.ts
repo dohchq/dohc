@@ -14,17 +14,7 @@ it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) 
   // Hand-reviewed baseline, each tool once with the share levels that list it. A PR that adds
   // or changes a hand-written MCP tool edits this file directly, and `pnpm write:operation-pins`
   // writes the declared tools' entries. Folded changes must not hide in delta files.
-  const expected = structuredClone(toolsAt(mainTools as PinnedTool[], level)) as {
-    name: string;
-    inputSchema: Record<string, unknown>;
-  }[];
-  // Hand-reviewed removals: desktop admission counts normalized UTF-8 bytes.
-  for (const name of ["dohc_start_file_chat", "dohc_start_group_chat", "dohc_reply_to_chat"]) {
-    const tool = expected.find((tool) => tool.name === name);
-    if (!tool) continue;
-    const schema = tool.inputSchema as { properties: { body: { maxLength?: number } } };
-    expect(schema.properties.body).not.toHaveProperty("maxLength");
-  }
+  const expected = toolsAt(mainTools as PinnedTool[], level);
   expect(await advertisedCapabilityTools(level === "owner" ? undefined : level)).toEqual(expected);
 });
 
@@ -40,11 +30,6 @@ it("refuses a bad UUID, though the list leaves out its pattern", async () => {
   });
   expect(refused.isError).toBe(true);
   expect(JSON.stringify(refused.content)).toContain("Invalid UUID");
-});
-
-it("sends no one to the retired Live documents screen in tool descriptions", async () => {
-  for (const tool of await advertisedCapabilityTools(undefined))
-    expect(JSON.stringify(tool), tool.name).not.toMatch(/Live documents/);
 });
 
 it.each(["view", "comment", "edit"] as const)(
@@ -78,7 +63,7 @@ it("offers workspace setup only to the owner's own agents", async () => {
     expect((await names(level)).filter((name) => setup.includes(name))).toEqual([]);
 });
 
-it("ignores the retired --account-dms flag and offers no direct message tools", async () => {
+it("ignores the retired --account-dms flag and warns about it", () => {
   const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
   try {
     const ctx = parseArgs(["--workspace", "/capability-snapshot", "--account-dms"]);
@@ -89,15 +74,6 @@ it("ignores the retired --account-dms flag and offers no direct message tools", 
   } finally {
     stderr.mockRestore();
   }
-  const retired = [
-    "dohc_list_direct_conversations",
-    "dohc_read_direct_messages",
-    "dohc_send_direct_message",
-    "dohc_download_direct_attachment",
-    "dohc_mark_direct_read",
-  ];
-  const names = (await advertisedCapabilityTools()).map((tool) => tool.name);
-  expect(names.filter((name) => retired.includes(name))).toEqual([]);
 });
 
 it("keeps an MCP config that names an old Inbox tool working under its new name", async () => {

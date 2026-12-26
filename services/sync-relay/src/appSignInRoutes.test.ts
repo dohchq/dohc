@@ -136,7 +136,7 @@ describe("appSignInRoutes account step", () => {
       };
     };
 
-    // 1-click account sign-in works even with emails=false and produces identical appUserId as verifyCode.
+    // Account sign-in works even with emails disabled.
     const ok = await call("account", { expectedUserId: "ana" });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({
@@ -146,7 +146,10 @@ describe("appSignInRoutes account step", () => {
     });
     const verified = await call("verify", { email: "ana@dohc.test", code: "123456" });
     expect(verified.status).toBe(200);
-    expect(verified.body?.appUserId).toBe(ok.body?.appUserId);
+    expect(verified.body).toMatchObject({
+      appUserId: "00000000-0000-4000-8000-000000000001",
+      sessionToken: "V".repeat(43),
+    });
 
     // Account switched in another tab -> 409 APP_SIGN_IN_ACCOUNT_CHANGED, never disclosing the other user's email.
     const switched = await call("account", { expectedUserId: "other-user" });

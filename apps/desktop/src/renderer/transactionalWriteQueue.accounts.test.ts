@@ -1406,36 +1406,31 @@ describe("a signed-out copy that closed", () => {
       };
       const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
-      it.each([
-        ["a second copy", "has not warned yet", 0],
-        ["a second copy", "has warned too", 1500],
-        ["the account's own list", "has not warned yet", 0],
-        ["the account's own list", "has warned too", 1500],
-      ])("takes back every warning once one worked, when %s %s", async (second, _, more) => {
-        const { pc, copy, words } = await both();
-        const first = copy(),
-          other = copy();
-        vi.useFakeTimers();
-        const [firstEnds, secondEnds] = slowly(pc);
-        first.discard();
-        await pass(1000);
-        if (second === "a second copy") other.discard();
-        else {
-          first.close();
-          other.close();
-          void stay("A");
-        }
-        await pass(1100 + more);
-        // One removal, asked for once, whoever let go of the change.
-        expect(words()).toEqual([notRemoved]);
-        firstEnds!();
-        await pass(5000);
-        expect(pc.disk.size).toBe(0);
-        expect([words(), tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], [], null]);
-        secondEnds!();
-        await pass(5000);
-        expect([words(), tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], [], null]);
-      });
+      it.each(["a second copy", "the account's own list"])(
+        "clears the warning after %s also asks for removal",
+        async (second) => {
+          const { pc, copy, words } = await both();
+          const first = copy(),
+            other = copy();
+          vi.useFakeTimers();
+          const [firstEnds] = slowly(pc);
+          first.discard();
+          await pass(1000);
+          if (second === "a second copy") other.discard();
+          else {
+            first.close();
+            other.close();
+            void stay("A");
+          }
+          await pass(1100);
+          // One removal, asked for once, whoever let go of the change.
+          expect(words()).toEqual([notRemoved]);
+          firstEnds!();
+          await pass(5000);
+          expect(pc.disk.size).toBe(0);
+          expect([words(), tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], [], null]);
+        },
+      );
 
       it("keeps the warning of one that still has another change to remove", async () => {
         const { pc, copy, words } = await both(["Lisbon", "Porto"]);

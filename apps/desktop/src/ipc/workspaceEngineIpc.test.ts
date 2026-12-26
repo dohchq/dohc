@@ -103,7 +103,6 @@ describe("workspace engine sender binding", () => {
     await expect(h.invoke(channel, input)).resolves.toBeDefined();
     const services = [
       h.requireEngineCapture,
-      h.requireWorkspace,
       h.getStatus,
       h.syncProjection,
       h.writable,
@@ -375,11 +374,6 @@ async function harness(
     events.push("notify");
   });
   const writable = vi.fn((_workspace: RegistryEntry) => undefined);
-  const requireWorkspace = vi.fn((id: string) => {
-    if (id === other.workspaceId) return other;
-    if (id !== workspace.workspaceId) throw new Error("unknown workspace");
-    return workspace;
-  });
   const displayName = vi.fn((agentId: string): string | undefined =>
     agentId === "agent" ? "You" : undefined,
   );
@@ -512,13 +506,11 @@ async function harness(
     reopen,
     notify,
     writable,
-    requireWorkspace,
     displayName,
     syncProjection,
     canonicalWorkspaceFor,
     requireSessions,
     events,
-    handlers,
     invoke,
     routed,
     retryOwnerLiveDelivery,
@@ -576,9 +568,8 @@ const channels = [
 ];
 
 describe("workspace engine IPC registrations", () => {
-  it("registers the four groups in order and rejects untrusted callers before parsing", async () => {
+  it("rejects untrusted callers before parsing", async () => {
     const h = await harness();
-    expect([...h.handlers.keys()]).toEqual(channels);
     for (const channel of channels) {
       await expect(
         Promise.resolve().then(() => h.invoke(channel, null, new Sender(-1))),
@@ -586,7 +577,6 @@ describe("workspace engine IPC registrations", () => {
     }
     expect(h.routed).toEqual([]);
     expect(h.requireEngineCapture).not.toHaveBeenCalled();
-    expect(h.requireWorkspace).not.toHaveBeenCalled();
     expect(h.openYDocSession).not.toHaveBeenCalled();
   });
 

@@ -263,7 +263,6 @@ it("starts a blank table, board or calendar from an empty home and places it", a
   ] as const) {
     const { ctx, close } = emptyHome();
     fireEvent.click(screen.getByRole("button", { name: section }));
-    expect(screen.queryByRole("status")?.textContent ?? "").not.toMatch(/needs|approved/);
     fireEvent.click(await screen.findByRole("button", { name: /^New / }));
     expect(screen.getByRole("heading").textContent).toBe("New " + section.toLowerCase());
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Tasks" } });

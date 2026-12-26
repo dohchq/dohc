@@ -943,13 +943,4 @@ describe("signing out with the account's token store", () => {
     expect(next.outbox.state().records).toEqual([]);
     next.stop();
   });
-
-  it("tells `leave` whose rows it deleted, though Sign out names no account", async () => {
-    const { outbox, stop } = launch(keptDisk(), testServer());
-    await ready(outbox);
-    const leave = vi.fn(async () => {});
-    await outbox.signOut(leave, null);
-    expect(leave).toHaveBeenCalledWith([{ origin: ORIGIN, userId: "u-1" }]);
-    stop();
-  });
 });

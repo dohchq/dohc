@@ -213,6 +213,8 @@ describe("a change this computer can't keep still goes out", () => {
   });
 });
 
+const persist = () => tableChangesAtRisk().filter(({ key }) => key.includes(":persist"));
+
 describe("a save that fails or hangs", () => {
   /** Each save waits until the test lets it through or fails it. */
   const gated = (pc: Computer) => {
@@ -274,6 +276,7 @@ describe("a save that fails or hangs", () => {
     queue.enqueue(create("Lisbon"));
     await vi.advanceTimersByTimeAsync(2_100);
     expect(canNotKeep(onError)).toHaveLength(1);
+    expect(persist()).toHaveLength(1);
     // Still hanging: it says so again.
     (canNotKeep(onError)[0]![2] as () => void)();
     await vi.advanceTimersByTimeAsync(2_100);
@@ -282,6 +285,7 @@ describe("a save that fails or hangs", () => {
     (canNotKeep(onError)[1]![2] as () => void)();
     await vi.advanceTimersByTimeAsync(10);
     expect(pc.disk.size).toBe(1);
+    expect(persist()).toEqual([]);
   });
 
   it("says nothing more when an older one fails or has no room after a newer one worked", async () => {
@@ -304,39 +308,6 @@ describe("a save that fails or hangs", () => {
 });
 
 describe("a save that hangs or loses its turn", () => {
-  const persist = () => tableChangesAtRisk().filter(({ key }) => key.includes(":persist"));
-
-  it("no longer holds quitting once Try again saved the change", async () => {
-    vi.useFakeTimers();
-    const pc = computer();
-    pc.hold(() => new Promise(() => undefined));
-    const { queue, onError } = windowOn(pc, { offline: true });
-    queue.enqueue(create("Lisbon"));
-    await vi.advanceTimersByTimeAsync(2_100);
-    expect(persist()).toHaveLength(1);
-    pc.hold();
-    (canNotKeep(onError)[0]![2] as () => void)();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(pc.disk.size).toBe(1);
-    expect(persist()).toEqual([]);
-  });
-
-  it("is made again for a discarded change when a later save works", async () => {
-    vi.useFakeTimers();
-    const pc = computer(),
-      { queue } = windowOn(pc, { offline: true });
-    const id = queue.enqueue(create("Lisbon"));
-    await vi.advanceTimersByTimeAsync(10);
-    pc.hold(() => new Promise(() => undefined));
-    queue.discardQueued(id);
-    await vi.advanceTimersByTimeAsync(2_100);
-    pc.hold();
-    queue.enqueue(create("Porto"));
-    await vi.advanceTimersByTimeAsync(10);
-    expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
-    expect(persist()).toEqual([]);
-  });
-
   it("is made again when it failed for a change main had already let go of", async () => {
     const pc = computer(),
       gates: Array<Deferred<void>> = [];

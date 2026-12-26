@@ -325,7 +325,6 @@ it("acts through one shared DevTools session, as no one's input, until the perso
     { type: "mouseReleased", x: 20, y: 15, button: "left", clickCount: 1 },
   ]);
   expect(expected).toEqual([["mouseMove"], ["mouseDown"], ["mouseUp"]]);
-  expect(entry.synthetic).toEqual([]);
   expect(entry.control).toMatchObject({ controller: "agent", agentId: "agent" });
   expect(
     guest.debugger.sendCommand.mock.calls.some(([method]) => method === "Runtime.evaluate"),

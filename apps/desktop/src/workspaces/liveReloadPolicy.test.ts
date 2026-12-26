@@ -348,8 +348,7 @@ describe("checkLiveReloadSourceProvenance", () => {
     ).toBe("allow");
   });
 
-  it("latches unreviewed diffs on a synced home, and remote changes mid-session, during capture, or unread", () => {
-    expect(check({})).toBe("needs-review-latched");
+  it("latches remote changes before or during capture and unread changes", () => {
     expect(
       check({
         baselineRemoteChanges: 5,

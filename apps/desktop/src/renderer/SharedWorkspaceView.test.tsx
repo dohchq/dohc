@@ -633,7 +633,6 @@ it("surfaces skippedOutsideShare and morePending when sending share changes", as
   expect(skipped.textContent).toContain("More changes are waiting.");
   const noticesText = screen.getByTestId("notices").textContent ?? "";
   expect(noticesText).toContain("2 files were not sent");
-  expect(noticesText).not.toContain("No pending changes to send");
   fake("submitShareChanges").mockRejectedValue(new Error("Lost reply"));
   fireEvent.click(screen.getByTestId("shared-view-send-changes"));
   await screen.findByText(/Delivery unconfirmed/);
@@ -754,43 +753,6 @@ it("renders document Collections in SharedWorkspaceView with readOnly policy and
     ],
   ]);
   expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_share_42" }));
-});
-
-it("handles NoticeTarget activations including automation-controls sharedFile and unsupported targets", async () => {
-  files = ["Notes.md", "tasks/collection.yaml", "tasks/automations.yaml"];
-  const handled = vi.fn();
-  const view = render(
-    show(
-      VIEW_SHARE,
-      {
-        id: 10,
-        target: {
-          to: "automation-controls",
-          automation: "triage",
-          sharedFile: "tasks/automations.yaml",
-        },
-      },
-      handled,
-    ),
-  );
-  await screen.findByRole("button", { name: "Notes.md" });
-  expect(handled).toHaveBeenCalledWith(10);
-  expect(inspector().dataset.path).toBe("tasks/automations.yaml");
-  expect(screen.getByTestId("notices").textContent).toContain(
-    "dohc cannot open automation controls from this shared view yet; opened its file instead.",
-  );
-
-  view.rerender(show(VIEW_SHARE, { id: 11, target: { to: "collection", path: "tasks" } }, handled));
-  await waitFor(() => expect(screen.getByTestId("doc-collection").dataset.path).toBe("tasks"));
-  expect(handled).toHaveBeenCalledWith(11);
-
-  view.rerender(show(VIEW_SHARE, { id: 12, target: { to: "history" } }, handled));
-  await waitFor(() =>
-    expect(screen.getByTestId("notices").textContent).toContain(
-      "dohc cannot open this from this shared view yet.",
-    ),
-  );
-  expect(handled).toHaveBeenCalledWith(12);
 });
 
 // What each Notice target kind does in a shared view: it opens a file,

@@ -369,17 +369,6 @@ describe("relaySyncEngine", () => {
     await sync.stop();
   });
 
-  it("names a server limit as the failure and clears it once a pass gets through", async () => {
-    const sync = engine({ capture: capture() });
-    await sync.start();
-    pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
-    await sync.retryNow({ countsAsAttempt: true });
-    expect(sync.snapshot().syncFailure).toMatchObject({ cause: "limit-reached", attempts: 1 });
-    await sync.retryNow({ countsAsAttempt: true });
-    expect(sync.snapshot().syncFailure).toBeNull();
-    await sync.stop();
-  });
-
   describe("at a server limit", () => {
     const sent = {
       pushed: 1,

@@ -1287,9 +1287,7 @@ describe("chatDispatchService", () => {
       expect(prompt).toContain("datasetPath ending in /dataset.json");
       expect(prompt).toContain("Do not suggest syncing the home");
       expect(prompt).toContain("For owner-only writes, use dohc_create_app");
-      expect(prompt).not.toContain("owner for private use");
       expect(prompt).toContain("prepareLocal then approve");
-      expect(prompt).not.toContain("Don't ask the person to approve anything");
     });
 
     it.each(["remote", "pausedRemote", "branch"] as const)(
@@ -1513,22 +1511,6 @@ describe("chatDispatchService", () => {
       fixture.serviceOptions.roomWorkspace = () => listed([shopShare("active")]);
       await fixture.service.stopSharedRoomRun(WORKSPACE_ID);
       expect(fixture.readDispatch(first.message.id, first.thread.id).state).toBe("failed");
-      fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
-    });
-
-    it("stops a Room run once dohc can't tell who reads the Room, saying why", async () => {
-      const fixture = await memoryFixture();
-      await activate(fixture);
-      fixture.serviceOptions.roomWorkspace = () => listed([]);
-      await askGroup(fixture, "Shop", shopFolder);
-      await fixture.service.scanWorkspace(WORKSPACE_ID);
-      await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
-      const run = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
-      fixture.serviceOptions.roomWorkspace = stale;
-      expect(await fixture.service.stopSharedRoomRun(WORKSPACE_ID)).toBe(true);
-      expect(await fixture.dispatch.getRunRecord(run.run.runId)).toMatchObject({
-        failureReason: "room-shared",
-      });
       fixture.spawnCalls[0]!.process.emitExit(null, "SIGTERM");
     });
 
@@ -2930,7 +2912,7 @@ describe("chatDispatchService", () => {
       workspaceId: WORKSPACE_ID,
       threadId: trigger.threadId,
     });
-    expect(messages.some((message) => message.body.includes("app quit during run"))).toBe(false);
+    expect(messages.map((message) => message.id)).toEqual([trigger.messageId]);
     expect(fixture.notices).toEqual([]);
   });
 

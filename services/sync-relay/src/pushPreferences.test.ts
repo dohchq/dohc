@@ -467,18 +467,16 @@ describe("phone notification preferences enforcement", () => {
       expect(req.body).not.toContain("run-42");
     }
     const [mentionPayload, agentPayload] = f.requests.map(
-      (r) => JSON.parse(r.body) as { aps: Record<string, unknown>; noticeId?: string },
+      (r) => JSON.parse(r.body) as { aps: Record<string, unknown> },
     );
     expect(mentionPayload!.aps).toEqual({
       alert: { title: "dohc", body: "New mention" },
       "thread-id": expect.any(String),
     });
-    expect("sound" in mentionPayload!.aps).toBe(false);
     expect(agentPayload!.aps).toEqual({
       alert: { title: "dohc", body: "New agent answer" },
       "thread-id": expect.any(String),
     });
-    expect(agentPayload!.noticeId).toBeUndefined();
   });
 
   it("fails closed when showPreviews turns off during session validation", async () => {

@@ -305,65 +305,55 @@ it.each([{ agentId: "trip-agent", onBehalfOf: null, depth: 0 }])(
   },
 );
 
-it.each(["capacity-refused"])(
-  "quarantines a terminal %s without acknowledging or retrying it",
-  async (reason) => {
-    const f = fixture(3),
-      other = fixture(3);
-    // An out-of-memory check answers capacity-refused, and commit refuses the entry the same way.
-    if (reason === "capacity-refused")
-      f.validate.mockReturnValue({ kind: "refused", reason, source: "final" });
-    // Storage maps a final schema refusal to invalid-update.
-    if (reason === "invalid-update")
-      f.validate.mockReturnValue({ kind: "refused", reason: "invalid-schema", source: "final" });
-    f.storage.commitLiveUpdateJournal.mockReturnValue({
-      result: { kind: "refused", reason },
-    } as never);
-    const original = f.client.sendRequest.getMockImplementation()!;
-    f.client.sendRequest.mockImplementation(async (request) => {
-      if (request.method === "liveApplication.quarantineOwnerOutbox") {
-        expect(request.params).toEqual({
-          registrationId: 1,
-          reason,
-          deliveryId: "delivery-1",
-          refusalKey: expect.any(String),
-        });
-        f.state.value = "quarantined";
-        f.state.retryDeliveryId = null;
-        return { id: request.id, result: { state: "quarantined" } } as never;
-      }
-      return original(request);
-    });
-    // A pass visits the stuck document, then another of the owner's documents.
-    expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-    expect(await other.run()).toEqual({ admittedEntries: 3, hasMore: false });
-    // The refused head's suffix depends on it, so it waits too.
-    expect(
-      f.storage.commitLiveUpdateJournal.mock.calls.map(([input]) => input.metadata.deliveryId),
-    ).toEqual(["delivery-1"]);
-    expect(f.entries.map((entry) => entry.deliveryId)).toEqual([
-      "delivery-1",
-      "delivery-3",
-      "delivery-7",
-    ]);
-    expect(f.applyThrough).not.toHaveBeenCalled();
-    expect(f.state.value).toBe("quarantined");
-    expect(f.receipts).toEqual([]);
-    expect(f.validate).toHaveBeenCalledTimes(1);
-    f.storage.commitLiveUpdateJournal.mockClear();
-    f.validate.mockClear();
-    expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-    expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
-    expect(f.validate).not.toHaveBeenCalled();
-    expect(f.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
-    expect(
-      f.client.sendRequest.mock.calls.filter(
-        ([request]) => request.method === "liveApplication.quarantineOwnerOutbox",
-      ),
-    ).toHaveLength(1);
-    expect(f.entries).toHaveLength(3);
-  },
-);
+it("quarantines a terminal capacity refusal without acknowledging or retrying it", async () => {
+  const f = fixture(3);
+  const reason = "capacity-refused";
+  f.validate.mockReturnValue({ kind: "refused", reason, source: "final" });
+  f.storage.commitLiveUpdateJournal.mockReturnValue({
+    result: { kind: "refused", reason },
+  } as never);
+  const original = f.client.sendRequest.getMockImplementation()!;
+  f.client.sendRequest.mockImplementation(async (request) => {
+    if (request.method === "liveApplication.quarantineOwnerOutbox") {
+      expect(request.params).toEqual({
+        registrationId: 1,
+        reason,
+        deliveryId: "delivery-1",
+        refusalKey: expect.any(String),
+      });
+      f.state.value = "quarantined";
+      f.state.retryDeliveryId = null;
+      return { id: request.id, result: { state: "quarantined" } } as never;
+    }
+    return original(request);
+  });
+  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
+  // The refused head's suffix depends on it, so it waits too.
+  expect(
+    f.storage.commitLiveUpdateJournal.mock.calls.map(([input]) => input.metadata.deliveryId),
+  ).toEqual(["delivery-1"]);
+  expect(f.entries.map((entry) => entry.deliveryId)).toEqual([
+    "delivery-1",
+    "delivery-3",
+    "delivery-7",
+  ]);
+  expect(f.applyThrough).not.toHaveBeenCalled();
+  expect(f.state.value).toBe("quarantined");
+  expect(f.receipts).toEqual([]);
+  expect(f.validate).toHaveBeenCalledTimes(1);
+  f.storage.commitLiveUpdateJournal.mockClear();
+  f.validate.mockClear();
+  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
+  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false });
+  expect(f.validate).not.toHaveBeenCalled();
+  expect(f.storage.commitLiveUpdateJournal).not.toHaveBeenCalled();
+  expect(
+    f.client.sendRequest.mock.calls.filter(
+      ([request]) => request.method === "liveApplication.quarantineOwnerOutbox",
+    ),
+  ).toHaveLength(1);
+  expect(f.entries).toHaveLength(3);
+});
 
 it("quarantines an entry whose agent declaration names a personal agent without admitting it", async () => {
   const f = fixture(3, 10_000, { agentId: `p-${"a".repeat(26)}`, onBehalfOf: null, depth: 0 });

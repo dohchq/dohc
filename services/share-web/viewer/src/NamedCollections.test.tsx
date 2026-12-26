@@ -335,10 +335,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
   )!;
   act(() => benRadio.click());
   act(() => host.querySelector("form")!.requestSubmit());
-  await settle(
-    () =>
-      host.textContent!.includes("Edit Person: Ben") || button("Edit Person: Ben") !== undefined,
-  );
+  await settle(() => button("Edit Person: Ben") !== undefined);
 
   // Create new record.
   act(() => button("New record")!.click());

@@ -2057,96 +2057,87 @@ it("keeps accepted edits and queued edits when another device removes an enrolle
 // adoption from the engine's reconciliation, captures the owner's cut and
 // records the adoption, without adopting again, and retires at its boundary.
 // A daemon that stops between the capture and the record captures again.
-it.each([true])(
-  "records an adoption whose reply was lost before Stop during its retirement, after a restart: %s",
-  async (restart) => {
-    const o = await emptyServiceHost({ adopted: false });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    o.f.storage.ensureOwnedLiveDocument({
-      intent: "share",
-      workspaceId: "workspace",
-      ownerUserId: "owner",
-      shareId: "share",
-      path: o.sibling.path,
-      nowMs: 10,
-      guard() {},
-    });
-    const adopt = o.client().sendLiveOwnerAdoption,
-      adopted = adopt.getMockImplementation()! as (...values: unknown[]) => Promise<unknown>;
-    let ownersWhenLost: unknown,
-      cutsWhenLost = 0;
-    adopt.mockImplementationOnce(async (...args: unknown[]) => {
-      await adopted(...args);
-      expect(
-        preparedStop(o.f.storage, {
-          workspaceId: "workspace",
-          ownerUserId: "owner",
-          path: o.sibling.path,
-          enabled: false,
-          retire: true,
-          nowMs: 20,
-          guard() {},
-        }),
-      ).toMatchObject({ retired: true });
-      ownersWhenLost = o.raw
-        .prepare("SELECT COUNT(*) AS owners FROM sync_relay_live_delivery_owners")
-        .get();
-      cutsWhenLost = cuts.mock.calls.length;
-      throw new Error("Adoption reply lost.");
-    });
-    // Any pass after the lost reply may recover the adoption through the open retirement, so these watch from the start.
-    const cuts = vi.spyOn(LiveCommittedDeliveryStore.prototype, "captureOwnerCut");
-    const acknowledge = LiveCommittedDeliveryStore.prototype.acknowledgeOwnerAdoption;
-    let stopped = restart;
-    const acks = vi
-      .spyOn(LiveCommittedDeliveryStore.prototype, "acknowledgeOwnerAdoption")
-      .mockImplementation(function (this: LiveCommittedDeliveryStore, ...args) {
-        if (stopped) throw new Error("Daemon stopped before the adoption was recorded.");
-        return acknowledge.apply(this, args);
-      });
-    await o.host.update({ workspaces: [o.workspace], documents: [o.sibling], ...stay });
-    await vi.waitFor(() =>
-      expect(adopt.mock.settledResults).toEqual([
-        { type: "rejected", value: new Error("Adoption reply lost.") },
-      ]),
-    );
-    expect(ownersWhenLost).toEqual({ owners: 0 });
-    await o.host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] });
-    let host = o.host,
-      captured = cutsWhenLost;
-    if (restart) {
-      await vi.waitFor(() => expect(acks).toHaveBeenCalled());
-      await o.host.close();
-      captured = cuts.mock.calls.length;
-      expect(
-        o.raw.prepare("SELECT COUNT(*) AS owners FROM sync_relay_live_delivery_owners").get(),
-      ).toEqual({ owners: 0 });
-      stopped = false;
-      host = await startServiceLiveHost({ ...o.f, frameChanges: createNamedFrameChanges(16) });
-      cleanup.push(() => host.close());
-      await host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] });
-    }
-    await vi.waitFor(() => expect(host.drained("workspace")).toBe(true));
+it("recovers a lost adoption reply after a restart while Stop retires the document", async () => {
+  const o = await emptyServiceHost({ adopted: false });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  o.f.storage.ensureOwnedLiveDocument({
+    intent: "share",
+    workspaceId: "workspace",
+    ownerUserId: "owner",
+    shareId: "share",
+    path: o.sibling.path,
+    nowMs: 10,
+    guard() {},
+  });
+  const adopt = o.client().sendLiveOwnerAdoption,
+    adopted = adopt.getMockImplementation()! as (...values: unknown[]) => Promise<unknown>;
+  let ownersWhenLost: unknown;
+  adopt.mockImplementationOnce(async (...args: unknown[]) => {
+    await adopted(...args);
     expect(
-      o.raw
-        .prepare(
-          "SELECT retired_at_ms IS NOT NULL AS retired,retired_boundary_json FROM sync_relay_service_activations",
-        )
-        .get(),
-    ).toEqual({
-      retired: 1,
-      retired_boundary_json: JSON.stringify({
-        terminalReceipt: null,
-        eventCount: 0,
-        historyEvidenceDigest: initialAcceptedHistoryDigest(o.f.history.namespace, o.document),
+      preparedStop(o.f.storage, {
+        workspaceId: "workspace",
+        ownerUserId: "owner",
+        path: o.sibling.path,
+        enabled: false,
+        retire: true,
+        nowMs: 20,
+        guard() {},
       }),
+    ).toMatchObject({ retired: true });
+    ownersWhenLost = o.raw
+      .prepare("SELECT COUNT(*) AS owners FROM sync_relay_live_delivery_owners")
+      .get();
+    throw new Error("Adoption reply lost.");
+  });
+  // Any pass after the lost reply may recover the adoption through the open retirement, so these watch from the start.
+  const cuts = vi.spyOn(LiveCommittedDeliveryStore.prototype, "captureOwnerCut");
+  const acknowledge = LiveCommittedDeliveryStore.prototype.acknowledgeOwnerAdoption;
+  let stopped = true;
+  const acks = vi
+    .spyOn(LiveCommittedDeliveryStore.prototype, "acknowledgeOwnerAdoption")
+    .mockImplementation(function (this: LiveCommittedDeliveryStore, ...args) {
+      if (stopped) throw new Error("Daemon stopped before the adoption was recorded.");
+      return acknowledge.apply(this, args);
     });
-    expect(acks.mock.results.filter((result) => result.type === "return")).toHaveLength(1);
-    expect(cuts).toHaveBeenCalledTimes(captured + 1);
-    expect(adopt).toHaveBeenCalledTimes(1);
-    if (restart) expect(o.client().sendLiveOwnerAdoption).not.toHaveBeenCalled();
-  },
-);
+  await o.host.update({ workspaces: [o.workspace], documents: [o.sibling], ...stay });
+  await vi.waitFor(() =>
+    expect(adopt.mock.settledResults).toEqual([
+      { type: "rejected", value: new Error("Adoption reply lost.") },
+    ]),
+  );
+  expect(ownersWhenLost).toEqual({ owners: 0 });
+  await o.host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] });
+  await vi.waitFor(() => expect(acks).toHaveBeenCalled());
+  await o.host.close();
+  const captured = cuts.mock.calls.length;
+  expect(
+    o.raw.prepare("SELECT COUNT(*) AS owners FROM sync_relay_live_delivery_owners").get(),
+  ).toEqual({ owners: 0 });
+  stopped = false;
+  const host = await startServiceLiveHost({ ...o.f, frameChanges: createNamedFrameChanges(16) });
+  cleanup.push(() => host.close());
+  await host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] });
+  await vi.waitFor(() => expect(host.drained("workspace")).toBe(true));
+  expect(
+    o.raw
+      .prepare(
+        "SELECT retired_at_ms IS NOT NULL AS retired,retired_boundary_json FROM sync_relay_service_activations",
+      )
+      .get(),
+  ).toEqual({
+    retired: 1,
+    retired_boundary_json: JSON.stringify({
+      terminalReceipt: null,
+      eventCount: 0,
+      historyEvidenceDigest: initialAcceptedHistoryDigest(o.f.history.namespace, o.document),
+    }),
+  });
+  expect(acks.mock.results.filter((result) => result.type === "return")).toHaveLength(1);
+  expect(cuts).toHaveBeenCalledTimes(captured + 1);
+  expect(adopt).toHaveBeenCalledTimes(1);
+  expect(o.client().sendLiveOwnerAdoption).not.toHaveBeenCalled();
+});
 
 // Proves: a diverged replica stops and detaches, its documents stay retained,
 // and no later update attaches its store again on this daemon. A new

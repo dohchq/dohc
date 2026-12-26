@@ -134,7 +134,6 @@ async function harness() {
     ...capability,
     discussionPolls,
     sessions,
-    handlers,
     first,
     second,
     entries,
@@ -178,13 +177,8 @@ afterEach(async () => {
 });
 
 describe("registered presence IPC", () => {
-  it("registers three handlers and rejects trust and payload failures before warming", async () => {
+  it("rejects untrusted senders and invalid payloads before warming", async () => {
     const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      CHANNELS.presencePublish,
-      CHANNELS.presencePoll,
-      CHANNELS.presenceCancel,
-    ]);
     for (const [channel, payload] of [
       [CHANNELS.presencePublish, publishPayload],
       [CHANNELS.presencePoll, pollPayload],

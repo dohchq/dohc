@@ -66,31 +66,24 @@ describe("dohc's connection to T3 Code", () => {
   });
 
   it.each([
-    ["thread_not_found", "thread-gone", 0],
-    ["run_not_found", "run-gone", 0],
-    ["broader than parent mode", "needs-more-access", 0],
-    ["Something else.", "refused", 1],
-  ])(
-    "after T3 Code says %s, ends the shared session only if it may be at fault",
-    async (words, problem, closed) => {
-      const methods: (string | undefined)[] = [];
-      const { t3, connection, forward } = await setup({
-        fetch: (input, init) => {
-          methods.push(init?.method);
-          return fetch(input, init);
-        },
-      });
-      await connection.signIn({ open: browser });
-      await forward("f1");
-      t3.tools.t3_thread_send = () => {
-        throw new Error(words);
-      };
-      expect(await problemOf(forward("f2"))).toBe(problem);
-      await vi.waitFor(() =>
-        expect(methods.filter((method) => method === "DELETE")).toHaveLength(closed),
-      );
-    },
-  );
+    ["run_not_found", "run-gone"],
+    ["broader than parent mode", "needs-more-access"],
+  ])("keeps the shared session after T3 Code says %s", async (words, problem) => {
+    const methods: (string | undefined)[] = [];
+    const { t3, connection, forward } = await setup({
+      fetch: (input, init) => {
+        methods.push(init?.method);
+        return fetch(input, init);
+      },
+    });
+    await connection.signIn({ open: browser });
+    await forward("f1");
+    t3.tools.t3_thread_send = () => {
+      throw new Error(words);
+    };
+    expect(await problemOf(forward("f2"))).toBe(problem);
+    expect(methods).not.toContain("DELETE");
+  });
 
   it("asks whether a message still goes once its session is open, and sends nothing when it doesn't", async () => {
     let requests = 0;

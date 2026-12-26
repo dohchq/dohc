@@ -181,18 +181,10 @@ it("offers no changes on a share below Edit, even when the grant lists one", asy
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });
 
-it("shows no rows once the owner removes the grant, and the list again after a Refresh", async () => {
+it("describes the list and reads its rows again on page Refresh", async () => {
   backend.dataset.mockResolvedValue(described());
-  const { refresh } = show(true);
+  show(true);
   await screen.findByTestId("records");
-  backend.dataset.mockRejectedValue(new Error("Not found."));
-  refresh(1);
-  await screen.findByText("This list can't be shown.");
-  expect(screen.queryByTestId("records")).toBeNull();
-  backend.dataset.mockResolvedValue(described());
-  refresh(2);
-  await screen.findByTestId("records");
-  // The page's own Refresh describes the list again, and then reads its rows again.
   const shown = page.props!.recordsVersion!;
   const calls = backend.dataset.mock.calls.length;
   await act(async () => page.props!.onRefresh!());

@@ -134,8 +134,9 @@ describe("handleImagePaste", () => {
       writeAsset,
     });
     expect(handled).toBe(true);
-    await Promise.resolve();
-    await Promise.resolve();
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/huge\.png.*skipping/)),
+    );
     expect(writeAsset).not.toHaveBeenCalled();
     expect(dispatched).toHaveLength(0);
     warn.mockRestore();

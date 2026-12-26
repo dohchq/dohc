@@ -522,100 +522,92 @@ async function openRecordEditor(assertRecordWritable?: () => void) {
   return { owner, editor };
 }
 
-it.each(["borrowed"])(
-  "names the person who asked for a %s record write, and an automation's run person",
-  async (mode) => {
-    const opened = mode === "borrowed" ? await openRecordEditor() : null;
-    const context = recordContext("account-alice");
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: PATH,
-        fields: { Owner: "Alice" },
-        author: createLocalChangeAuthor("Alice"),
-      }),
-    ).resolves.toMatchObject({ replaced: { Owner: null } });
-    // A run Bob's synced edit started works for Bob, whoever is signed in here.
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: PATH,
-        fields: { "Finished on": "2026-10-01" },
-        author: { ...recordAutomation, onBehalfOf: "bob" },
-      }),
-    ).resolves.toMatchObject({ replaced: { "Finished on": null } });
-    // A closed record reopens with a seed, which names nobody, before each write.
-    const fieldWrites = requests
-      .filter(
-        (request) =>
-          request.method === YDOC_METHOD.recordUpdate &&
-          (request.params as { seed?: boolean }).seed !== true,
-      )
-      .slice(-2);
-    // A generated key still names each write, so a refusal reaches only its caller.
-    for (const request of fieldWrites) expect(request.idempotencyKey).toEqual(expect.any(String));
-    const params = (request: Request) =>
-      request.params as { actorOriginId?: string; attribution?: unknown };
-    expect(
-      fieldWrites.map((request) => ({
-        actorOriginId: params(request).actorOriginId,
-        attribution: params(request).attribution,
-      })),
-    ).toEqual([
-      {
-        actorOriginId: "account-alice",
-        attribution: { actorKind: "human", onBehalfOf: "account-alice", depth: 0 },
-      },
-      {
-        actorOriginId: recordAutomation.automationId,
-        attribution: {
-          actorKind: "automation",
-          onBehalfOf: "bob",
-          depth: 1,
-          run: recordAutomation.run,
-        },
-      },
-    ]);
-    if (opened) {
-      expect(opened.editor.getMap("frontmatter").get("Owner")).toBe("Alice");
-      await opened.owner.close();
-      opened.editor.destroy();
-    }
-  },
-);
-
-it.each(["update-too-large"])(
-  "refuses an unkeyed agent write without losing queued typing (%s)",
-  async (refusal) => {
-    const { owner, editor } = await openRecordEditor();
-    const entered = deferred();
-    const release = deferred();
-    beforeRecordUpdate = async () => {
-      entered.resolve();
-      await release.promise;
-    };
-    nextRecordRefusal = wireRefusal(refusal);
-    const write = setCollectionRecordFields(recordContext(), {
+it("attributes writes in an open record to the person or the automation's run person", async () => {
+  const opened = await openRecordEditor();
+  const context = recordContext("account-alice");
+  await expect(
+    setCollectionRecordFields(context, {
+      recordPath: PATH,
+      fields: { Owner: "Alice" },
+      author: createLocalChangeAuthor("Alice"),
+    }),
+  ).resolves.toMatchObject({ replaced: { Owner: null } });
+  // A run Bob's synced edit started works for Bob, whoever is signed in here.
+  await expect(
+    setCollectionRecordFields(context, {
       recordPath: PATH,
       fields: { "Finished on": "2026-10-01" },
-      author: { kind: "agent", agentId: "cli-agent", onBehalfOf: "person", depth: 1 },
-    });
-    const refused = expect(write).rejects.toThrow(refusal);
-    await entered.promise;
-    typeIntoBody(editor, "Typing queued behind the refused agent write.");
-    release.resolve();
-    await refused;
-    await owner.settleNow();
-    expect(editor.getMap("frontmatter").get("Finished on")).toBeUndefined();
-    expect(documentMarkdown(Y.encodeStateAsUpdate(owner.doc))).toContain(
-      "Typing queued behind the refused agent write.",
-    );
-    expect(captureErrors).toEqual([]);
-    expect(await readFile(join(root, PATH), "utf8")).toContain(
-      "Typing queued behind the refused agent write.",
-    );
-    await owner.close();
-    editor.destroy();
-  },
-);
+      author: { ...recordAutomation, onBehalfOf: "bob" },
+    }),
+  ).resolves.toMatchObject({ replaced: { "Finished on": null } });
+  const fieldWrites = requests
+    .filter(
+      (request) =>
+        request.method === YDOC_METHOD.recordUpdate &&
+        (request.params as { seed?: boolean }).seed !== true,
+    )
+    .slice(-2);
+  // A generated key still names each write, so a refusal reaches only its caller.
+  for (const request of fieldWrites) expect(request.idempotencyKey).toEqual(expect.any(String));
+  const params = (request: Request) =>
+    request.params as { actorOriginId?: string; attribution?: unknown };
+  expect(
+    fieldWrites.map((request) => ({
+      actorOriginId: params(request).actorOriginId,
+      attribution: params(request).attribution,
+    })),
+  ).toEqual([
+    {
+      actorOriginId: "account-alice",
+      attribution: { actorKind: "human", onBehalfOf: "account-alice", depth: 0 },
+    },
+    {
+      actorOriginId: recordAutomation.automationId,
+      attribution: {
+        actorKind: "automation",
+        onBehalfOf: "bob",
+        depth: 1,
+        run: recordAutomation.run,
+      },
+    },
+  ]);
+  expect(opened.editor.getMap("frontmatter").get("Owner")).toBe("Alice");
+  await opened.owner.close();
+  opened.editor.destroy();
+});
+
+it("refuses an oversized unkeyed agent write without losing queued typing", async () => {
+  const refusal = "update-too-large";
+  const { owner, editor } = await openRecordEditor();
+  const entered = deferred();
+  const release = deferred();
+  beforeRecordUpdate = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  nextRecordRefusal = wireRefusal(refusal);
+  const write = setCollectionRecordFields(recordContext(), {
+    recordPath: PATH,
+    fields: { "Finished on": "2026-10-01" },
+    author: { kind: "agent", agentId: "cli-agent", onBehalfOf: "person", depth: 1 },
+  });
+  const refused = expect(write).rejects.toThrow(refusal);
+  await entered.promise;
+  typeIntoBody(editor, "Typing queued behind the refused agent write.");
+  release.resolve();
+  await refused;
+  await owner.settleNow();
+  expect(editor.getMap("frontmatter").get("Finished on")).toBeUndefined();
+  expect(documentMarkdown(Y.encodeStateAsUpdate(owner.doc))).toContain(
+    "Typing queued behind the refused agent write.",
+  );
+  expect(captureErrors).toEqual([]);
+  expect(await readFile(join(root, PATH), "utf8")).toContain(
+    "Typing queued behind the refused agent write.",
+  );
+  await owner.close();
+  editor.destroy();
+});
 
 it("settles an open record before a person's delete and credits the person in History", async () => {
   await mkdir(join(root, ".dohc"), { recursive: true });

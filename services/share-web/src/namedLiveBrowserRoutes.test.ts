@@ -306,20 +306,17 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.storage.getLiveHostControl()).toBeNull();
   });
 
-  it.each([["is busy", async () => new Response("busy", { status: 503 }), 1000]])(
-    "asks the page to try again when the relay %s",
-    async (_, fetchRelay, timeoutMs) => {
-      const client = createNamedLiveBrowserClient({
-        relayUrl: "http://relay.invalid",
-        publicOrigin: origin,
-        exchangeKey,
-        limits: { ...transport, timeoutMs },
-        fetchRelay,
-      });
-      const response = await client.bootstrap(request());
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
-      expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
-    },
-  );
+  it("asks the page to try again when the relay is busy", async () => {
+    const client = createNamedLiveBrowserClient({
+      relayUrl: "http://relay.invalid",
+      publicOrigin: origin,
+      exchangeKey,
+      limits: transport,
+      fetchRelay: async () => new Response("busy", { status: 503 }),
+    });
+    const response = await client.bootstrap(request());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+    expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
+  });
 });

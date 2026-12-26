@@ -150,6 +150,7 @@ describe("page requests and read paths", () => {
     }
     for (const path of [
       "responses/nested/a.md",
+      "responses/sub\\a.md",
       "responses/a.txt",
       "responses2/a.md",
       "responses/a.md\n",
@@ -158,9 +159,6 @@ describe("page requests and read paths", () => {
       expect(isAppCollectionRecordPath("responses", path), path).toBe(false);
     }
     expect(encode(atCap)).toHaveLength(APP_COLLECTION_CURSOR_BYTES);
-  });
-  it.each(["responses/sub\\a.md"])("refuses unnormalized raw path %j", (path) => {
-    expect(isAppCollectionRecordPath("responses", path)).toBe(false);
   });
 });
 

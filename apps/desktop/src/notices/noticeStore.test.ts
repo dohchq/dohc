@@ -41,55 +41,49 @@ const REASON_SHA256 = "a".repeat(64);
 afterEach(closeTestStorages);
 
 describe("Notice save durability", () => {
-  it.each(["account"] as const)(
-    "rejects a failed %s temp sync, preserves the old file, and permits retry",
-    async (where: "local" | "account") => {
-      const server = await relay();
-      server.online = false;
-      let fail = false;
-      const error = new Error("sync failed");
-      const close = vi.fn();
-      const laptop = await computer(where === "local" ? null : account(server, "ana"), {
-        fileOperations: {
-          open: async (...args) => {
-            const handle = await open(...args);
-            return {
-              writeFile: handle.writeFile.bind(handle),
-              sync: async () => {
-                if (fail) throw error;
-                await handle.sync();
-              },
-              close: async () => {
-                close();
-                await handle.close();
-              },
-            };
-          },
+  it("rejects a failed account temp sync, preserves the old file, and permits retry", async () => {
+    const server = await relay();
+    server.online = false;
+    let fail = false;
+    const error = new Error("sync failed");
+    const close = vi.fn();
+    const laptop = await computer(account(server, "ana"), {
+      fileOperations: {
+        open: async (...args) => {
+          const handle = await open(...args);
+          return {
+            writeFile: handle.writeFile.bind(handle),
+            sync: async () => {
+              if (fail) throw error;
+              await handle.sync();
+            },
+            close: async () => {
+              close();
+              await handle.close();
+            },
+          };
         },
-      });
-      await laptop.store.postNotice(notice({ noticeId: "first" }));
-      await laptop.store.sync();
-      const name = (await readdir(laptop.directory)).find((entry) => entry.endsWith(".json"))!;
-      const prior = await readFile(join(laptop.directory, name), "utf8");
-      close.mockClear();
-      fail = true;
-      await expect(laptop.store.postNotice(notice({ noticeId: "failed:0" }))).rejects.toBe(error);
-      expect(close).toHaveBeenCalledOnce();
-      expect(await readFile(join(laptop.directory, name), "utf8")).toBe(prior);
-      expect(await readdir(laptop.directory)).toEqual([name]);
-      expect((await laptop.store.list()).notices.map((row) => row.noticeId)).toEqual(["first"]);
-      fail = false;
-      await laptop.store.postNotice(notice({ noticeId: "failed:0" }));
-      await laptop.store.sync();
-      expect(
-        (
-          await computer(laptop.signedIn, { directory: laptop.directory }).then((c) =>
-            c.store.list(),
-          )
-        ).notices,
-      ).toHaveLength(2);
-    },
-  );
+      },
+    });
+    await laptop.store.postNotice(notice({ noticeId: "first" }));
+    await laptop.store.sync();
+    const name = (await readdir(laptop.directory)).find((entry) => entry.endsWith(".json"))!;
+    const prior = await readFile(join(laptop.directory, name), "utf8");
+    close.mockClear();
+    fail = true;
+    await expect(laptop.store.postNotice(notice({ noticeId: "failed:0" }))).rejects.toBe(error);
+    expect(close).toHaveBeenCalledOnce();
+    expect(await readFile(join(laptop.directory, name), "utf8")).toBe(prior);
+    expect(await readdir(laptop.directory)).toEqual([name]);
+    expect((await laptop.store.list()).notices.map((row) => row.noticeId)).toEqual(["first"]);
+    fail = false;
+    await laptop.store.postNotice(notice({ noticeId: "failed:0" }));
+    await laptop.store.sync();
+    expect(
+      (await computer(laptop.signedIn, { directory: laptop.directory }).then((c) => c.store.list()))
+        .notices,
+    ).toHaveLength(2);
+  });
 });
 
 const WORKSPACE = "workspace-trip";
@@ -251,37 +245,34 @@ async function titles(computer: Computer): Promise<string[]> {
 }
 
 describe("Notices passes requested by a shared view", () => {
-  it.each(["account"] as const)(
-    "drops a late pull after the %s changes without starting a pass for another account",
-    async (change) => {
-      const server = await relay();
-      const signedIn = account(server, "owner");
-      const owner = await computer(signedIn);
-      await owner.store.postNotice(notice());
-      await owner.store.sync();
-      const recipient = await computer(signedIn);
-      const started = deferred();
-      const response = deferred<Response>();
-      const fetch = signedIn.relay.fetch!;
-      signedIn.relay.fetch = async (input, init) => {
-        const result = await fetch(input, init);
-        started.resolve();
-        return response.promise.then(() => result);
-      };
-      let current = true;
-      const changes = recipient.changes;
-      const syncing = recipient.store.sync(() => current);
-      await started.promise;
-      current = false;
-      if (change === "account") switchTo(recipient, account(server, "ben"));
-      response.resolve(Response.json({}));
-      await syncing;
-      expect(recipient.changes).toBe(changes);
-      expect((await recipient.store.list()).notices).toEqual([]);
-      switchTo(recipient, signedIn);
-      expect((await recipient.store.list()).notices).toEqual([]);
-    },
-  );
+  it("drops a late pull after the account changes without starting a pass for another account", async () => {
+    const server = await relay();
+    const signedIn = account(server, "owner");
+    const owner = await computer(signedIn);
+    await owner.store.postNotice(notice());
+    await owner.store.sync();
+    const recipient = await computer(signedIn);
+    const started = deferred();
+    const response = deferred<Response>();
+    const fetch = signedIn.relay.fetch!;
+    signedIn.relay.fetch = async (input, init) => {
+      const result = await fetch(input, init);
+      started.resolve();
+      return response.promise.then(() => result);
+    };
+    let current = true;
+    const changes = recipient.changes;
+    const syncing = recipient.store.sync(() => current);
+    await started.promise;
+    current = false;
+    switchTo(recipient, account(server, "ben"));
+    response.resolve(Response.json({}));
+    await syncing;
+    expect(recipient.changes).toBe(changes);
+    expect((await recipient.store.list()).notices).toEqual([]);
+    switchTo(recipient, signedIn);
+    expect((await recipient.store.list()).notices).toEqual([]);
+  });
 });
 
 describe("notices on one person's computers", () => {

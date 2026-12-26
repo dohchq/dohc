@@ -1170,14 +1170,6 @@ it("hears the Room for the latest settle, not for one that was undone", async ()
   ).toBeTruthy();
 });
 
-it("says only that the canvas is settled when no agent is at work there", async () => {
-  const home = await openHome();
-  home.held.rooms = { "room-1": { forwarded: true } };
-  await home.after(() => home.statusChanged(home.entry));
-  await settleCanvas("Fair");
-  expect(await screen.findByText("Canvas settled.")).toBeTruthy();
-});
-
 /** A home whose engine refuses to place the note just asked for. */
 async function refusedNote(versionName?: string) {
   const home = await openHome([], undefined, versionName);

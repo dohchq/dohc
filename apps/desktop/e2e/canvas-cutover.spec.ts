@@ -422,15 +422,6 @@ test("@canvas-cutover @canvas-cutover-home existing home with zero canvases open
     // Create a canvas and verify Notices bell in the top toolbar never covers the floating Add button.
     await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
     const addButton = reopened.getByRole("button", { name: "Add", exact: true });
-    const nameInput = reopened.getByLabel("Canvas name");
-    const created = await Promise.race([
-      nameInput.waitFor({ state: "visible", timeout: 15_000 }).then(() => "dialog" as const),
-      addButton.waitFor({ state: "visible", timeout: 15_000 }).then(() => "canvas" as const),
-    ]);
-    if (created === "dialog") {
-      await nameInput.fill("Main");
-      await reopened.getByRole("button", { name: "Create", exact: true }).click();
-    }
     await expect(addButton).toBeVisible({ timeout: 15_000 });
     const independent = await openHomeFile(reopened, "notes/legacy.md");
     await expect(independent.getByTestId("markdown-editor")).toContainText("Updated in canvas.");

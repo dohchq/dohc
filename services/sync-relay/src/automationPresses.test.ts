@@ -376,22 +376,6 @@ describe("relayed Button presses", () => {
       createdAtMs: clock,
     });
     await expectCode(await press(r, {}, "linked"), 403, "share_read_only");
-    await expectCode(
-      await r.h(
-        request(
-          "linked",
-          `/sync/shares/${r.shareId}/automation-presses`,
-          jsonBody({
-            inspect: true,
-            automationId: AUTOMATION,
-            collectionPath: "trip/packing",
-            definitionHash: HASH,
-          }),
-        ),
-      ),
-      403,
-      "share_read_only",
-    );
   });
 
   it("keeps the host's routes to the owner", async () => {

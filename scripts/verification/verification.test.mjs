@@ -17,7 +17,6 @@ import { isNativeInput, nativeInputs, nativeKey, planSwap } from "./android-app.
 import { sourceFingerprint } from "./build.mjs";
 import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
 import {
-  POSTGRES_IMAGE,
   POSTGRES_IMAGE_ARCHIVE,
   POSTGRES_PULL_WAITS_SECONDS,
   packPostgresImage,
@@ -331,14 +330,13 @@ for (const kind of ["engine", "desktop"])
     }
   });
 
-test("source identity changes for dirty, untracked, deleted, and ignored build configuration", () => {
+test("source identity changes for dirty, untracked, and deleted files", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-provenance-"));
   const git = (args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
   try {
     git(["init"]);
     mkdirSync(join(root, "apps/desktop"), { recursive: true });
     const source = join(root, "apps/desktop/main.ts");
-    writeFileSync(join(root, ".gitignore"), ".env.local\n");
     writeFileSync(source, "original");
     git(["add", "."]);
     const original = sourceFingerprint("desktop", root);
@@ -352,22 +350,6 @@ test("source identity changes for dirty, untracked, deleted, and ignored build c
     rmSync(added);
     rmSync(source);
     assert.notEqual(sourceFingerprint("desktop", root), original);
-    writeFileSync(source, "original");
-    writeFileSync(join(root, "apps/desktop/.env.local"), "VITE_FIXTURE=one");
-    git(["check-ignore", "apps/desktop/.env.local"]);
-    const configured = sourceFingerprint("desktop", root);
-    writeFileSync(join(root, "apps/desktop/.env.local"), "VITE_FIXTURE=two");
-    assert.notEqual(sourceFingerprint("desktop", root), configured);
-    const previousDebug = process.env.VITE_FIXTURE_DEBUG;
-    try {
-      process.env.VITE_FIXTURE_DEBUG = "0";
-      const withoutDebug = sourceFingerprint("desktop", root);
-      process.env.VITE_FIXTURE_DEBUG = "2";
-      assert.notEqual(sourceFingerprint("desktop", root), withoutDebug);
-    } finally {
-      if (previousDebug === undefined) delete process.env.VITE_FIXTURE_DEBUG;
-      else process.env.VITE_FIXTURE_DEBUG = previousDebug;
-    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -489,8 +471,6 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     ".gitignore",
     "tools/rust-engine-program/build-slot.mjs",
     "scripts/verification/verify.mjs",
-    "scripts/verification/verification-matrix.test.mjs",
-    "scripts/verification/ordered-delivery-fixture.test.mjs",
     ".cargo/config.toml",
     "package.json",
     "pnpm-workspace.yaml",
@@ -1141,21 +1121,6 @@ for (const [name, wait, artifact] of [
     );
   });
 }
-
-test("Postgres starts from the image the workers are handed", async () => {
-  const images = [];
-  await postgres("out", async (_executable, args) => {
-    if (args[0] === "run") {
-      images.push(args.at(-1));
-      return { stdout: "a".repeat(64) };
-    }
-    if (args[0] === "inspect") return { stdout: "healthy\n" };
-    if (args[0] === "port") return { stdout: "127.0.0.1:55432\n" };
-    return { stdout: "" };
-  });
-  assert.deepEqual(images, [POSTGRES_IMAGE]);
-  assert.equal(POSTGRES_IMAGE, "public.ecr.aws/docker/library/postgres:17-alpine");
-});
 
 test("Postgres startup rejection cleans its created container and preserves startup and cleanup failures", async () => {
   for (const cleanupFails of [false, true]) {

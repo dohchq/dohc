@@ -148,83 +148,74 @@ describe("relay recovery snapshots", () => {
     await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(/continuity/);
   });
 
-  it.each(["corrupt"])(
-    "restores %s storage with leftover SQLite journals",
-    async (damage) => {
-      const f = fixture(),
-        backup = join(f.root, "backup"),
-        live = openRelayDeployment(f.configPath);
-      live.storage.workspaces.claim({
-        workspaceId: "acknowledged",
-        ownerUserId: "owner",
-        createdAtMs: 1,
-      });
-      live.storage.close();
-      await backupRelayDeployment(f.configPath, backup);
-      const child = spawnSync(
-        process.execPath,
-        [
-          "--import",
-          "tsx",
-          fileURLToPath(new URL("./relayDeploymentCrash.fixture.ts", import.meta.url)),
-          f.configPath,
-          "after-commit",
-        ],
-        { encoding: "utf8", windowsHide: true, timeout: 45_000 },
-      );
-      expect(child.error).toBeUndefined();
-      expect(child.stderr).toBe("");
-      expect(child.status).toBe(82);
-      expect(existsSync(f.relayPath + "-wal")).toBe(true);
-      const wal = readFileSync(f.relayPath + "-wal"),
-        shm = readFileSync(f.relayPath + "-shm");
-      writeFileSync(f.relayPath + "-journal", "unfinished journal");
-      if (damage === "corrupt") writeFileSync(f.relayPath, "damaged database");
-      else rmSync(f.relayPath);
-      const before = continuity(f.continuityDirectory);
-      await expect(backupRelayDeployment(f.configPath, join(f.root, "refused"))).rejects.toThrow(
-        /continuity needs settling/,
-      );
-      await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(
-        /continuity needs settling/,
-      );
-      expect(existsSync(join(f.root, "refused"))).toBe(false);
-      const result = await restoreRelayDeployment(f.configPath, backup);
-      expect(continuity(f.continuityDirectory)).toEqual(before);
-      expect(existsSync(join(result.preservedDirectory, "original.sqlite"))).toBe(
-        damage === "corrupt",
-      );
-      if (damage === "corrupt")
-        expect(readFileSync(join(result.preservedDirectory, "original.sqlite"), "utf8")).toBe(
-          "damaged database",
-        );
-      expect(readFileSync(join(result.preservedDirectory, "original.sqlite-wal"))).toEqual(wal);
-      expect(readFileSync(join(result.preservedDirectory, "original.sqlite-shm"))).toEqual(shm);
-      expect(readFileSync(join(result.preservedDirectory, "original.sqlite-journal"), "utf8")).toBe(
-        "unfinished journal",
-      );
-      const reopened = openRelayDeployment(f.configPath);
-      try {
-        expect(
-          reopened.storage.workspaces.claim({
-            workspaceId: "acknowledged",
-            ownerUserId: "owner",
-            createdAtMs: 1,
-          }),
-        ).toBe("owned");
-        expect(
-          reopened.storage.workspaces.claim({
-            workspaceId: "interrupted",
-            ownerUserId: "owner",
-            createdAtMs: 2,
-          }),
-        ).toBe("created");
-      } finally {
-        reopened.storage.close();
-      }
-    },
-    55_000,
-  );
+  it("restores corrupt storage with leftover SQLite journals", async () => {
+    const f = fixture(),
+      backup = join(f.root, "backup"),
+      live = openRelayDeployment(f.configPath);
+    live.storage.workspaces.claim({
+      workspaceId: "acknowledged",
+      ownerUserId: "owner",
+      createdAtMs: 1,
+    });
+    live.storage.close();
+    await backupRelayDeployment(f.configPath, backup);
+    const child = spawnSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        fileURLToPath(new URL("./relayDeploymentCrash.fixture.ts", import.meta.url)),
+        f.configPath,
+        "after-commit",
+      ],
+      { encoding: "utf8", windowsHide: true, timeout: 45_000 },
+    );
+    expect(child.error).toBeUndefined();
+    expect(child.stderr).toBe("");
+    expect(child.status).toBe(82);
+    expect(existsSync(f.relayPath + "-wal")).toBe(true);
+    const wal = readFileSync(f.relayPath + "-wal"),
+      shm = readFileSync(f.relayPath + "-shm");
+    writeFileSync(f.relayPath + "-journal", "unfinished journal");
+    writeFileSync(f.relayPath, "damaged database");
+    const before = continuity(f.continuityDirectory);
+    await expect(backupRelayDeployment(f.configPath, join(f.root, "refused"))).rejects.toThrow(
+      /continuity needs settling/,
+    );
+    await expect(checkRelayBackup(f.configPath, backup)).rejects.toThrow(
+      /continuity needs settling/,
+    );
+    expect(existsSync(join(f.root, "refused"))).toBe(false);
+    const result = await restoreRelayDeployment(f.configPath, backup);
+    expect(continuity(f.continuityDirectory)).toEqual(before);
+    expect(readFileSync(join(result.preservedDirectory, "original.sqlite"), "utf8")).toBe(
+      "damaged database",
+    );
+    expect(readFileSync(join(result.preservedDirectory, "original.sqlite-wal"))).toEqual(wal);
+    expect(readFileSync(join(result.preservedDirectory, "original.sqlite-shm"))).toEqual(shm);
+    expect(readFileSync(join(result.preservedDirectory, "original.sqlite-journal"), "utf8")).toBe(
+      "unfinished journal",
+    );
+    const reopened = openRelayDeployment(f.configPath);
+    try {
+      expect(
+        reopened.storage.workspaces.claim({
+          workspaceId: "acknowledged",
+          ownerUserId: "owner",
+          createdAtMs: 1,
+        }),
+      ).toBe("owned");
+      expect(
+        reopened.storage.workspaces.claim({
+          workspaceId: "interrupted",
+          ownerUserId: "owner",
+          createdAtMs: 2,
+        }),
+      ).toBe("created");
+    } finally {
+      reopened.storage.close();
+    }
+  }, 55_000);
 
   it("rejects foreign deployment snapshots and protected backup locations", async () => {
     const a = fixture(),

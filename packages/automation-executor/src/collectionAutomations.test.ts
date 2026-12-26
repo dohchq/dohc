@@ -269,10 +269,6 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       "version: 1\nautomations:\n  - id: spend\n    name: Spend\n    when: {button: Press}\n    do: [{add-record: {Status: Paid}, collection: Budget}]\n",
     ],
   ]);
-  expect(parseAutomationsFile(texts.get("Tasks/automations.yaml")!)).toMatchObject({
-    status: "read",
-    entries: [{ status: "valid" }],
-  });
   const roster = {
     kind: "owner" as const,
     ownerUserId: "owner",

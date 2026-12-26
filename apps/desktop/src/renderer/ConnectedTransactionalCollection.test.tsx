@@ -669,7 +669,7 @@ it("reads a table's automations once they open in a new home, without a failure"
     />,
   );
   await screen.findByLabelText("Collection view state");
-  expect(backend.findDatasetCollection).toHaveBeenCalledOnce();
+  await waitFor(() => expect(backend.findDatasetCollection).toHaveBeenCalledOnce());
   expect(backend.listCollectionAutomations).not.toHaveBeenCalled();
   act(() => {
     for (const listener of [...listeners]) listener({ workspaceId: "workspace-a" });

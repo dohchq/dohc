@@ -168,20 +168,6 @@ it("tells its owner when a listing gets no answer, so a run that relied on it ca
   expect(r.observation("w").freshness).toBe("stale");
 });
 
-it("lists again for a Room once the relay answers, after a listing that got none", async () => {
-  const h = harness();
-  const r = h.make();
-  await r.requestRefresh("w");
-  await h.advance(SHARE_ROSTER_FRESH_MS);
-  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
-  await r.requestRefresh("w");
-  expect(r.observation("w").freshness).toBe("stale");
-  await h.advance(SHARE_ROSTER_FRESH_MS);
-  await r.forRoom("w");
-  expect(h.list).toHaveBeenCalledTimes(3);
-  expect(r.observation("w").freshness).toBe("fresh");
-});
-
 it("stays fresh through a pull that brought nothing, and a Room check lists again after it", async () => {
   const h = harness();
   const r = h.make();

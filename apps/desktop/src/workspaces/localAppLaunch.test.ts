@@ -659,10 +659,10 @@ it.each([4, 20 * 1024 * 1024 + 1])(
   },
 );
 
-it.each(["narrow"] as const)("refuses a stale or transferred approval: %s", async (action) => {
+it("refuses a stale approval after access narrows", async () => {
   const f = await fixture(),
     opened = await f.open();
-  f[action]();
+  f.narrow();
   expect((await f.post("/backend", invoke, { "x-dohc-app-proof": opened.proof })).status).toBe(404);
   expect((await f.post("/status", undefined, { "x-dohc-app-proof": opened.proof })).status).toBe(
     404,

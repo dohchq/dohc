@@ -163,9 +163,7 @@ describe("ctx.search.fts", () => {
     await fixture(async (open, root) => {
       const writer = await open();
       const s = session(writer);
-      const first = await s.write([
-        ["INSERT INTO items VALUES(?,?,?,?)", [1, "first apple", null, 1]],
-      ]);
+      await s.write([["INSERT INTO items VALUES(?,?,?,?)", [1, "first apple", null, 1]]]);
       const checkpoint = await writer.snapshot(join(root, "checkpoint.sqlite"));
       expect(ids(await s.search("items", "apple"))).toEqual([1]);
       const second = await s.write([
@@ -177,7 +175,6 @@ describe("ctx.search.fts", () => {
         [],
       );
       copy.close();
-      expect(first.revision).toBe(1);
 
       const replica = await open({ checkpointPath: checkpoint.path, cursor: checkpoint.cursor });
       const r = session(replica, checkpoint.cursor);

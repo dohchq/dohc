@@ -488,17 +488,19 @@ async function harness() {
 }
 
 describe("registered cloud handlers", () => {
-  it("registers the original sequence and rejects untrusted senders before any work", async () => {
+  it("registers cloud channels and rejects untrusted senders before any work", async () => {
     const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      CHANNELS.cloudLoginStart,
-      CHANNELS.cloudLoginPoll,
-      CHANNELS.cloudStatus,
-      CHANNELS.cloudLogout,
-      CHANNELS.cloudEnableSync,
-      workspaceSyncOperations.cloudStopSync.channel,
-      CHANNELS.cloudJoinWorkspace,
-    ]);
+    expect(new Set(h.handlers.keys())).toEqual(
+      new Set([
+        CHANNELS.cloudLoginStart,
+        CHANNELS.cloudLoginPoll,
+        CHANNELS.cloudStatus,
+        CHANNELS.cloudLogout,
+        CHANNELS.cloudEnableSync,
+        workspaceSyncOperations.cloudStopSync.channel,
+        CHANNELS.cloudJoinWorkspace,
+      ]),
+    );
     for (const channel of h.handlers.keys())
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
     for (const method of Object.values(h.login)) expect(method).not.toHaveBeenCalled();
