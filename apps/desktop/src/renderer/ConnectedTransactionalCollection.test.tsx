@@ -345,7 +345,7 @@ it.each([
   },
 );
 describe("History recovery", () => {
-  function Canvas() {
+  function Canvas({ historyFocus }: { historyFocus?: { datasetId: string; onHandled(): void } }) {
     useCanvasFieldRemoval(
       useWorkspaceSession(),
       () => true,
@@ -360,9 +360,32 @@ describe("History recovery", () => {
         onFormCreated={vi.fn()}
         onOpenFile={vi.fn()}
         onOpenScheduleSettings={vi.fn()}
+        {...(historyFocus && { historyFocus })}
       />
     );
   }
+  it.each([true, false])(
+    "only opens History for the Collection named by the timeline (match %s)",
+    async (matches) => {
+      backend.dataset.mockImplementation(async (input) =>
+        input.action === "describe"
+          ? { kind: "description", dataset }
+          : {
+              kind: "history",
+              datasetId: id(1),
+              headRevision: 6,
+              nextBeforeRevision: null,
+              entries: [],
+            },
+      );
+      const onHandled = vi.fn();
+      render(<Canvas historyFocus={{ datasetId: id(matches ? 1 : 10), onHandled }} />);
+      await waitFor(() => expect(onHandled).toHaveBeenCalledOnce());
+      const asked = () => backend.dataset.mock.calls.some(([input]) => input.action === "history");
+      if (matches) await waitFor(() => expect(asked()).toBe(true));
+      else expect(asked()).toBe(false);
+    },
+  );
   it.each(["close", "refresh", "draft during preparation", "draft during review", "exact undo"])(
     "handles %s",
     async (mode) => {

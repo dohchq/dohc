@@ -81,7 +81,7 @@ const fileMoments = (entries: readonly TimelineEntry[]): EngineMomentRecord[] =>
 type HeldRefresh = { token: number; activeVersionId: string; commit: () => void };
 
 export type HistoryPageOwner = {
-  // Reads the newest page under a token the shell issued. Rejects only when
+  // Reads the newest page under a token the caller issued. Rejects only when
   // the newest refresh failed, so the caller's catch raises the notice for a
   // failure the surface will show.
   refresh: (token: number) => Promise<void>;
@@ -100,11 +100,7 @@ export type HistoryPageOwner = {
   observeVersion: (token: number, versionId: string) => boolean;
 };
 
-// The History page, judged by the same issue counter the shell's status
-// lanes, opening, agent observation and version callbacks share. The shell
-// issues refresh and version tokens; only pagination and cleanup take tokens
-// here. An answer must also name this hook's workspace. A received share
-// keeps only its file History.
+// A received share keeps only its file History.
 //
 // One order decides a refresh: the newest refresh ISSUED wins. Only its
 // answer may commit, and only it may call the surface unloadable. An older
@@ -280,10 +276,7 @@ export function useHistoryPage(
         // supersedes is over.
         setLoadingMore(false);
         setPage(pageOf(answer));
-        // Readiness belongs to the page that actually commits. A newer
-        // activity refresh can beat the workspace-open refresh; marking only
-        // the caller's promise left the profiler waiting even though the
-        // current History page was already visible.
+        // An activity refresh can win the race, so signal readiness on commit.
         markReady();
       };
       // Blocked by a newer pagination: hold this answer instead of throwing

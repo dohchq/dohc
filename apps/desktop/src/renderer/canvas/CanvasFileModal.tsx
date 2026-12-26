@@ -1,9 +1,11 @@
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { Plus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import type { ConnectedTransactionalCollectionProps } from "../ConnectedTransactionalCollection";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { IconButton, SecondaryButton } from "../ui/controls";
 import type { ExcalidrawPresenceFactory } from "../collab/excalidrawPresence";
 import { FILE_TABLE_GROUP } from "../collections/transactionalRecordFocus";
 import type { AutomationFocus } from "../collections/AutomationsPanel";
@@ -37,7 +39,11 @@ const NOOP = () => undefined;
 
 /** A Notice's ask to show an automation in the ⚡ panel of the Collection file at `path`, on the List `tableId` names. */
 export type CanvasAutomationFocus = AutomationFocus & { path: string; tableId: string | null };
-export type TableFocus = { tableId: string; seq: number };
+export type TableFocus = {
+  tableId: string;
+  seq: number;
+  history?: ConnectedTransactionalCollectionProps["historyFocus"];
+};
 
 export function CanvasFileModal(props: {
   workspaceId: string;
@@ -100,18 +106,13 @@ export function CanvasFileModal(props: {
     [files, folders, path, canvasTitles, kind],
   );
   const where = canvasFolderLabel(dirnameOf(path), canvasTitles);
-  const reportCollectionError = useCallback(
-    (fallback: string, error: unknown, retry?: (() => void) | null) =>
-      props.report(fallback, error, retry ?? undefined),
-    [props.report],
-  );
   const handleNewRecord = useCreateCollectionRecord({
     workspaceId,
     files,
     folders,
     onOpenPath: props.onOpenPath,
     onRefreshFiles: props.onRefreshFiles,
-    report: reportCollectionError,
+    report: props.report,
   });
   // A file in the window gets its comments; a List or a Collection does not,
   // and a received file keeps no records here.
@@ -123,9 +124,7 @@ export function CanvasFileModal(props: {
     list && !showSchema
       ? (listTitle ?? (basenameOf(dirnameOf(path)) || "List"))
       : collectionFolder !== null && !showSchema
-        ? collectionFolder
-          ? basenameOf(collectionFolder)
-          : "Collection"
+        ? basenameOf(collectionFolder)
         : basenameOf(path);
 
   return (
@@ -147,42 +146,29 @@ export function CanvasFileModal(props: {
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
           {list && showSchema ? (
-            <button
-              type="button"
-              onClick={() => setShowSchema(false)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
-            >
+            <SecondaryButton size="compact" onClick={() => setShowSchema(false)}>
               Back to list
-            </button>
+            </SecondaryButton>
           ) : null}
           {collectionFolder !== null ? (
-            <button
-              type="button"
-              onClick={() => setShowSchema((current) => !current)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
-            >
+            <SecondaryButton size="compact" onClick={() => setShowSchema((current) => !current)}>
               {showSchema ? "Back to list" : "Show source"}
-            </button>
+            </SecondaryButton>
           ) : null}
           {commentable ? <FileCommentsToggle panel={comments} /> : null}
           {props.onPlaceOnCanvas && collectionFolder === null && !list ? (
-            <button
-              type="button"
+            <SecondaryButton
+              size="compact"
+              className="inline-flex items-center gap-1"
               onClick={props.onPlaceOnCanvas}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-muted transition-colors hover:bg-hover hover:text-ink"
             >
               <Plus size={13} aria-hidden />
               Add to canvas
-            </button>
+            </SecondaryButton>
           ) : null}
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={props.onClose}
-            className="grid size-7 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-          >
+          <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">
             <X size={16} aria-hidden />
-          </button>
+          </IconButton>
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -288,7 +274,8 @@ function DatasetList(props: {
   tableFocus: TableFocus | null;
   onAutomationFocused: () => void;
 }) {
-  const { workspaceId, path, onNotList } = props;
+  const { workspaceId, path, onNotList, automationFocus, tableFocus } = props;
+  const history = tableFocus?.history;
   // An archived List still opens, so its Owner can restore it.
   const described = useWorkspaceQuery(useWorkspaceSession(), {
     key: "list:" + path,
@@ -298,6 +285,7 @@ function DatasetList(props: {
           bridge().dataset({
             workspaceId,
             datasetPath: path,
+            ...(history && { expectedDatasetId: history.datasetId }),
             action: "describe",
             includeArchived: true,
           }),
@@ -307,13 +295,12 @@ function DatasetList(props: {
   });
   // Only a descriptor no Collection reads becomes a file. Other failures, such as a
   // synced home that is offline, keep the List with Try again.
-  const notList = isNotList(described.error);
+  const notList = !history && isNotList(described.error);
   useEffect(() => {
     if (notList) onNotList();
   }, [notList, onNotList]);
   const dataset = described.value?.kind === "description" ? described.value.dataset : null;
   const tables = dataset?.tables;
-  const { automationFocus, tableFocus } = props;
   const [selected, setSelected] = useState<string | null>(
     automationFocus?.tableId ?? tableFocus?.tableId ?? null,
   );
@@ -374,6 +361,11 @@ function DatasetList(props: {
             datasetPath={path}
             expectedDatasetId={dataset?.datasetId}
             tableId={table.tableId}
+            historyFocus={
+              tableFocus?.tableId === table.tableId && history?.datasetId === dataset?.datasetId
+                ? history
+                : undefined
+            }
             placementView={{ value: view, change: setView }}
             onError={(message, cause, retry, identity) =>
               props.report(message, cause, retry, identity)
@@ -421,13 +413,9 @@ function ListUnavailable(props: { retry: () => Promise<void> }) {
   return (
     <div className="m-auto flex flex-col items-center gap-2 text-[13px] text-muted">
       <p role="status">Couldn’t open this list.</p>
-      <button
-        type="button"
-        onClick={() => void props.retry()}
-        className="inline-flex h-7 cursor-pointer items-center rounded-md border border-line px-2 text-[12px] text-ink hover:bg-hover"
-      >
+      <SecondaryButton size="compact" onClick={() => void props.retry()}>
         Try again
-      </button>
+      </SecondaryButton>
     </div>
   );
 }

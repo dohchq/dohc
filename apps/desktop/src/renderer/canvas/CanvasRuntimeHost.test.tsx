@@ -55,7 +55,7 @@ vi.hoisted(() => {
 
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
-// The automation each render of the home file modal was asked to show.
+// The automation or table each render of the home file modal was asked to show.
 const fileModalFocus = vi.hoisted(() => [] as unknown[]);
 // The file and section each render of the home file modal opened at.
 const fileModalOpened = vi.hoisted(() => [] as { path: string; heading: unknown }[]);
@@ -65,6 +65,7 @@ vi.mock("./CanvasFileModal", async (importOriginal) => {
     CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
       fileModalRevisions.push(props.revision);
       if (props.automationFocus) fileModalFocus.push(props.automationFocus);
+      if (props.tableFocus) fileModalFocus.push(props.tableFocus);
       fileModalOpened.push({ path: props.path, heading: props.headingTarget });
       return <actual.CanvasFileModal {...props} />;
     },
@@ -2272,6 +2273,50 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  it("dismisses a recovered Stop and restore notice for this workspace and target", async () => {
+    const target = { kind: "person", userId: "person-1" },
+      dismissStopAndRestore = vi.fn(async () => undefined).mockRejectedValueOnce(Error("Busy"));
+    setupBridge({
+      onCollectionAutomationsChanged: () => () => {},
+      pendingStopAndRestores: async () => [
+        {
+          target,
+          label: "Ana",
+          receipts: [],
+          filesUndone: true,
+          result: {
+            status: "restored",
+            restored: [],
+            review: [],
+            runsUndone: 1,
+            runsLeft: 0,
+            keptFields: [],
+            fieldsMissing: 0,
+            runChangesKept: 0,
+            wroteAutomations: true,
+            sendsMessages: false,
+            unfinished: { step: "runs", message: "Resolve the conflict." },
+          },
+        },
+      ],
+      dismissStopAndRestore,
+    });
+    renderHost();
+    await screen.findByText("dohc has not finished undoing runs.");
+    fireEvent.click(screen.getByRole("button", { name: /Notices/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Notices" });
+    const row = (
+      await within(dialog).findByText("dohc has not finished undoing runs.")
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Dismiss notice" }));
+    const expected = { workspaceId: WORKSPACE.workspaceId, target };
+    expect(dismissStopAndRestore).toHaveBeenCalledExactlyOnceWith(expected);
+    const failed = (
+      await within(dialog).findByText(/could not dismiss Stop and restore progress/u)
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(dismissStopAndRestore).toHaveBeenNthCalledWith(2, expected));
+  });
   it("keeps the conflict announcement stable across later sync passes", async () => {
     setupBridge({
       getSyncStatus: async (): Promise<SyncStatusResult> => ({
@@ -3205,6 +3250,108 @@ describe("CanvasRuntimeHost", () => {
       ),
     );
   });
+  it.each(["addGuest", "retiredOperation"])(
+    "opens the relevant readable List for %s from Collection History",
+    async (operation) => {
+      fileModalFocus.length = 0;
+      const datasetId = "00000000-0000-4000-8000-000000000001";
+      const datasetPath = "Budget/dataset.json";
+      const dataset = {
+        datasetId,
+        datasetPath,
+        name: "Budget",
+        tables: [
+          { tableId: "hidden", name: "Hidden" },
+          { tableId: "venues", name: "Venues" },
+          { tableId: "guests", name: "Guests" },
+        ],
+        operations: [
+          { name: "listVenues", tableId: "venues", kind: "read", readOnly: true },
+          { name: "listGuests", tableId: "guests", kind: "read", readOnly: true },
+          { name: "addGuest", label: "Add guest", tableId: "guests", kind: "create" },
+        ],
+      };
+      const archived = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000002",
+        datasetPath: "Archive/dataset.json",
+        name: "Archive",
+        archived: true,
+      };
+      const unreadable = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000003",
+        name: "Hidden",
+        datasetPath: "Hidden/dataset.json",
+        operations: dataset.operations.filter((op) => op.kind !== "read"),
+      };
+      const read = vi.fn(async ({ action, after }: { action: string; after?: string }) => {
+        if (action !== "list") return new Promise(() => {});
+        return after
+          ? { kind: "list", datasets: [dataset], nextCursor: null }
+          : {
+              kind: "list",
+              datasets: [archived, unreadable],
+              nextCursor: "next",
+            };
+      });
+      const { api } = setupBridge({
+        dataset: read,
+        listHistory: vi.fn(async () => ({
+          status: "ready",
+          workspaceId: WORKSPACE.workspaceId,
+          versionId: "main",
+          nextCursor: null,
+          entries: [dataset, archived, unreadable].map(({ datasetId, name }) => ({
+            kind: "collection",
+            datasetId,
+            name,
+            sortAtMs: 90,
+            change: {
+              revision: 2,
+              operation,
+              callerReference: null,
+              recordedAtMs: 90,
+              approvedRevisionHash: "a".repeat(64),
+              changesetBytes: 1,
+              attachmentCount: 0,
+            },
+          })),
+          unavailableSources: [],
+          omittedSources: 0,
+          completeness: "complete",
+        })),
+      });
+      let runtime: CanvasRuntimeHandle | undefined;
+      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+      await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+      act(() => runtime!.openHomeHistory());
+      const history = await screen.findByTestId("canvas-home-history-modal");
+      const link = await within(history).findByRole("button", {
+        name: "Open Collection History for Budget",
+      });
+      if (operation === "addGuest")
+        expect(within(history).getAllByText("Add guest")).toHaveLength(3);
+      expect(within(history).getAllByTestId("history-collection-open")).toHaveLength(1);
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(read).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: "describe",
+            datasetPath,
+            expectedDatasetId: datasetId,
+          }),
+        ),
+      );
+      expect(fileModalFocus).toContainEqual(
+        expect.objectContaining({
+          tableId: operation === "addGuest" ? "guests" : "venues",
+          history: expect.objectContaining({ datasetId }),
+        }),
+      );
+      expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    },
+  );
   it.each([
     ["offers", SYNCED, true],
     ["offers no", { ...SYNCED, historyCaptureFailed: true }, false],

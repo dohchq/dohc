@@ -509,13 +509,21 @@ export function CanvasRuntimeHost(props: {
     setHomeFilesModal(null);
     setHomeFileHeading(heading ?? null);
     setTableFocus(null);
+    setAutomationFocus(null);
     setHomeFileModal(path);
   }, []);
   const openTable = useCallback(
-    (path: string, tableId: string) => {
+    (path: string, tableId: string, historyDatasetId?: string) => {
       if (stoppedRef.current) return false;
       openHomeFile(path);
-      setTableFocus({ path, tableId, seq: ++fileFocusSeq.current });
+      const seq = ++fileFocusSeq.current;
+      const history = historyDatasetId
+        ? {
+            datasetId: historyDatasetId,
+            onHandled: () => setTableFocus((current) => (current?.seq === seq ? null : current)),
+          }
+        : undefined;
+      setTableFocus({ path, tableId, seq, history });
       return true;
     },
     [openHomeFile],
@@ -1092,10 +1100,31 @@ export function CanvasRuntimeHost(props: {
       );
   }, [notices.reportError]);
 
+  const noticeSession = useRef(session);
+  noticeSession.current = session;
+  function reportStopError(
+    message: string,
+    cause: unknown,
+    retry: (() => void) | null,
+    identity: string,
+  ) {
+    const dismiss = () => {
+      void stopAndRestore.dismiss(identity).catch((error: unknown) => {
+        if (!stoppedRef.current && session === noticeSession.current)
+          notices.reportError(
+            "dohc could not dismiss Stop and restore progress.",
+            error,
+            dismiss,
+            undefined,
+            identity,
+          );
+      });
+    };
+    notices.reportError(message, cause, retry, undefined, identity, false, dismiss);
+  }
   const stopAndRestore = useStopAndRestore(workspaceId, {
     ready: ready && !workspaceStopped,
-    onError: (fallback, error, retry, identity) =>
-      notices.reportError(fallback, error, retry, undefined, identity),
+    onError: reportStopError,
   });
 
   // Application menu commands, heard through one subscription.
@@ -1666,6 +1695,9 @@ export function CanvasRuntimeHost(props: {
                   }
                 : undefined,
               onOpenFile: openHomeFile,
+              onOpenCollectionHistory: (path: string, tableId: string, datasetId: string) => {
+                if (openTable(path, tableId, datasetId)) setHistoryModal(null);
+              },
               onStopAndRestore: stopAndRestore.open,
               onUndoAgentRun: historyCanUndo ? undoAgentRunFromHistory : undefined,
               onUndoRestoreBatch: historyCanUndo ? undoRestoreBatch : undefined,
@@ -1972,13 +2004,7 @@ export function CanvasRuntimeHost(props: {
             stopAndRestore.close();
             openHomeFile(path);
           }}
-          onOpenCollection={(path) => {
-            stopAndRestore.close();
-            openHomeFile(path);
-          }}
-          onError={(fallback, error, retry, identity) =>
-            notices.reportError(fallback, error, retry, undefined, identity)
-          }
+          onError={reportStopError}
           onSettled={notices.clearIdentity}
         />
       ) : null}
