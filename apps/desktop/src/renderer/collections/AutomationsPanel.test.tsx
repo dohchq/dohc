@@ -414,7 +414,7 @@ describe("the builder", () => {
     const view = render(<Panel />);
     await openBuilder(user);
     await user.click(screen.getByRole("button", { name: "Add a record" }));
-    const field = screen.getByLabelText("Step 2, field 1");
+    const field = screen.getByRole("combobox", { name: "Step 2, field 1" });
     expect(field.textContent).not.toContain("Priority");
     view.rerender(<Panel fields={[...FIELDS, { name: "Priority", type: "number" }]} />);
     expect(field.textContent).toContain("Priority");
