@@ -51,12 +51,12 @@ async function exists(path: string): Promise<boolean> {
     },
   );
 }
-async function digest(path: string): Promise<string> {
+export async function digest(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
-async function syncFile(path: string): Promise<void> {
+export async function syncFile(path: string): Promise<void> {
   // Windows rejects fsync on a read-only descriptor.
   const handle = await open(path, process.platform === "win32" ? "r+" : "r");
   try {
@@ -65,7 +65,7 @@ async function syncFile(path: string): Promise<void> {
     await handle.close();
   }
 }
-async function syncDirectory(path: string): Promise<void> {
+export async function syncDirectory(path: string): Promise<void> {
   // Windows cannot open directory handles for fsync through Node.
   if (process.platform !== "win32") await syncFile(path);
 }
@@ -105,7 +105,7 @@ export function relayDatabaseBlobs(db: DatabaseSync): RelayBlobRef[] {
   }
   return [...refs.values()];
 }
-function databaseBlobs(path: string): RelayBlobRef[] {
+export function databaseBlobs(path: string): RelayBlobRef[] {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     return relayDatabaseBlobs(db);

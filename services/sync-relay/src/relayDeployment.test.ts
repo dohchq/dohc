@@ -2,30 +2,18 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
 import { mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { afterAll, onTestFinished, beforeAll, describe, expect, it } from "vitest";
+import { openRelayDeployment } from "./relayDeployment";
+import { deploymentFixture } from "./testing/deploymentFixture";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { renewPhoneAppLaunch } from "./storage/phoneApps";
 import { buildRelayFixture } from "../scripts/build.mjs";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "relay-continuity #%-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const input = {
-    configPath: join(root, "deployment.json"),
-    relayPath: join(root, "volume", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  };
-  initializeRelayDeployment(input);
-  return { ...input, root };
+  return deploymentFixture("relay-continuity #%-", { config: "", database: "volume" });
 }
 function read(path: string, table: string, bigInts = false) {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -286,7 +274,7 @@ describe("a change that is a single statement", () => {
     const open = () => {
       const relay = openRelayDeployment(f.configPath).storage as StorageContext;
       // An open database can't be removed on Windows, which would hide why a test failed.
-      cleanups.push(() => {
+      onTestFinished(() => {
         try {
           relay.close();
         } catch {

@@ -1,11 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, constants } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   copyFile,
   link,
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   realpath,
@@ -17,6 +16,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { backup, DatabaseSync } from "node:sqlite";
 import {
+  contained,
+  normalized,
   validateRelayDeploymentMarker,
   withRelayDeploymentMaintenance,
   type DeploymentConfig,
@@ -27,7 +28,10 @@ import {
   describeRelaySnapshot,
   parseRelaySnapshotManifest,
   relayBlobBytes,
-  relayDatabaseBlobs,
+  databaseBlobs,
+  digest,
+  syncFile,
+  syncDirectory,
   relayDatasetBlobDirectory,
   relayRelease,
   type RelayBlobRef,
@@ -36,16 +40,11 @@ import {
 type Deployment = { config: Readonly<DeploymentConfig>; stamp: number; nonce: string };
 const snapshotName = "relay.sqlite";
 const blobsName = "dataset-blobs";
-const normalize = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
-function contains(parent: string, child: string): boolean {
-  const path = relative(normalize(parent), normalize(child));
-  return path === "" || (!isAbsolute(path) && path !== ".." && !path.startsWith(`..${sep}`));
-}
 async function canonical(path: string): Promise<void> {
   if (
     !isAbsolute(path) ||
     resolve(path) !== path ||
-    normalize(await realpath(path)) !== normalize(path)
+    normalized(await realpath(path)) !== normalized(path)
   ) {
     throw new Error("Recovery paths must be absolute, canonical paths without symbolic links.");
   }
@@ -65,28 +64,10 @@ async function directoryOutsideDeployment(
   ];
   if (configPath) protectedDirectories.push(dirname(configPath));
   for (const protectedDirectory of protectedDirectories) {
-    if (contains(protectedDirectory, directory) || contains(directory, protectedDirectory)) {
+    if (contained(protectedDirectory, directory) || contained(directory, protectedDirectory)) {
       throw new Error("Keep backups outside relay data and independent continuity directories.");
     }
   }
-}
-async function digest(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
-}
-async function syncFile(path: string): Promise<void> {
-  // Windows rejects fsync on a read-only descriptor.
-  const handle = await open(path, process.platform === "win32" ? "r+" : "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-async function syncDirectory(path: string): Promise<void> {
-  // Windows cannot open directory handles for fsync through Node.
-  if (process.platform !== "win32") await syncFile(path);
 }
 async function inspectSnapshot(path: string, deployment: Deployment): Promise<void> {
   await canonical(path);
@@ -115,19 +96,11 @@ async function inspectSnapshot(path: string, deployment: Deployment): Promise<vo
   }
 }
 
-function databaseBlobs(path: string): RelayBlobRef[] {
-  const db = new DatabaseSync(path, { readOnly: true });
-  try {
-    return relayDatabaseBlobs(db);
-  } finally {
-    db.close();
-  }
-}
 /** Syncs the folders new files went into, then each folder above them up to `root`'s parent. */
 async function syncFolders(root: string, files: readonly string[]): Promise<void> {
   const folders = new Set<string>();
   for (const file of files)
-    for (let folder = dirname(file); contains(root, folder); folder = dirname(folder))
+    for (let folder = dirname(file); contained(root, folder); folder = dirname(folder))
       folders.add(folder);
   for (const folder of [...folders].sort((a, b) => b.length - a.length))
     await syncDirectory(folder);
