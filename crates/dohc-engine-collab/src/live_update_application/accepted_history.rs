@@ -773,7 +773,7 @@ pub(super) fn read_inner(
     let baseline = budget.blob(conn, &c.state_digest)?;
     let doc = Ydoc::wire();
     doc.apply(&baseline)?;
-    validate_baseline(conn, held, &doc, &baseline, false)?;
+    validate_baseline(conn, held, &doc, &baseline, doc.has_reader_source())?;
     let p = parameters(held);
     let sql = format!(
         "SELECT event_count,journal_cursor,length(CAST(metadata_json AS BLOB)),update_sha256,evidence_digest FROM live_accepted_updates WHERE {DOCUMENT} AND event_count>?6 AND journal_cursor<=?7 ORDER BY event_count LIMIT ?8"
