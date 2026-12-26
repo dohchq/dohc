@@ -7,7 +7,6 @@ import type { Envelope, Request } from "../protocol";
 import {
   EngineClient,
   EngineClientError,
-  EngineFrameError,
   EngineRequestDeadlineError,
   EngineRequestError,
   FrameDecoder,
@@ -739,14 +738,14 @@ describe("private application v2 metadata transport", () => {
 describe("R03 frame codec", () => {
   it("rejects over-limit BlobChunk bytes while encoding and decoding", () => {
     expect(() => blobChunkFrame(9, Buffer.alloc(9), true, 8)).toThrowError(
-      expect.objectContaining<Partial<EngineFrameError>>({
+      expect.objectContaining({
         code: "blob-chunk-too-large",
       }),
     );
 
     const oversized = blobChunkFrame(9, Buffer.alloc(9), true, 9);
     expect(() => new FrameDecoder(128, 8).push(oversized)).toThrowError(
-      expect.objectContaining<Partial<EngineFrameError>>({
+      expect.objectContaining({
         code: "blob-chunk-too-large",
       }),
     );
@@ -886,7 +885,7 @@ describe("EngineClient", () => {
     secondPeer.acknowledge();
     await second.ready();
     const pending = second.sendRequest(request(10, "slow"));
-    second.dispose();
+    second.close();
     await expect(pending).rejects.toMatchObject({
       code: "closed",
     });
