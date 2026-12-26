@@ -1,6 +1,6 @@
-import { emojiKey, type OutboxState } from "../server/outbox";
+import { emojiKey, unfinished, type OutboxState } from "../server/outbox";
 import type { ChatReaction } from "../server/workspaceReads";
-import { type OutboxRecord, unsettled } from "./conversationWrites";
+import type { OutboxRecord } from "./conversationWrites";
 import { localMark, localState, type OutboxScope } from "./outboxMessages";
 import type { Message, Reaction, ReactionMark } from "./types";
 
@@ -90,7 +90,7 @@ export function withLocalReactions(
     const emoji = emojiKey(record.write.args.emoji);
     const state = localState(record);
     const doubted = state.kind === "saved" && unconfirmed.includes(record.operationId);
-    if (unsettled(record)) {
+    if (unfinished(record)) {
       const mine = confirmed.some(
         (reaction) => emojiKey(reaction.emoji) === emoji && reaction.mine,
       );

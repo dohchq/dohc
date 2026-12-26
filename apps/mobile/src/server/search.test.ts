@@ -11,7 +11,7 @@ const busy: Answer = { status: 503, body: { ok: false, code: "server_busy" } };
 const results = [{ path: "docs/plan.md", title: "Plan", snippet: "Alfama" }];
 const ready = { ok: true, results, indexBuilding: false, truncated: false, complete: true };
 const found: Answer = { status: 200, body: { ok: true, result: ready, cursor: "0.1.1" } };
-const answer = { results, indexBuilding: false, truncated: false, complete: true };
+const answer = { results, indexBuilding: false, complete: true };
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());

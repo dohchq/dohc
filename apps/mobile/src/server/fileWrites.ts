@@ -31,7 +31,6 @@ export type FileWriteResult =
       readonly ok: true;
       readonly path: string;
       readonly objectId: string;
-      readonly fromPath?: string;
       readonly deleteMomentId?: string;
       readonly insertedCard?: Model<typeof KnownCard>;
     }
@@ -42,11 +41,7 @@ export const canWriteFiles = (
   workspace: { readonly fileWritesAvailable?: boolean } | null | undefined,
 ): boolean => data !== null && workspace?.fileWritesAvailable === true;
 
-export function newFileRequestId(): string {
-  const randomUUID = globalThis.crypto?.randomUUID;
-  if (typeof randomUUID === "function") return randomUUID.call(globalThis.crypto);
-  return `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-}
+export const newFileRequestId = (): string => crypto.randomUUID();
 
 export const fileWriteRefusalText = (refusal: FileWriteRefusal): string => REFUSAL_TEXT[refusal]();
 
@@ -76,12 +71,9 @@ export function buildTargetPath(
 ): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly error: string } {
   const trimmed = enteredName.trim();
   if (!trimmed) return { ok: false, error: documentWords.nameRequired };
-  if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.startsWith("."))
-    return { ok: false, error: documentWords.invalidName };
   const stem = trimmed.replace(new RegExp(`\\${extension}$`, "i"), "").trim();
-  if (!stem || stem.startsWith(".")) return { ok: false, error: documentWords.invalidName };
   const fileName = `${stem}${extension}`;
-  if (workspaceNameError(fileName, "win32") !== null)
+  if (fileName.startsWith(".") || workspaceNameError(fileName, "win32") !== null)
     return { ok: false, error: documentWords.invalidName };
   const path = folder ? `${folder}/${fileName}` : fileName;
   return isCanvasFile(path) ? { ok: false, error: documentWords.invalidName } : { ok: true, path };
@@ -93,7 +85,6 @@ function readFileWriteResult(body: unknown): FileWriteResult | null {
   if (!result || typeof result.ok !== "boolean") return null;
   if (result.ok) {
     if (!text(result.path, 1024) || !text(result.objectId, 256)) return null;
-    if (result.fromPath !== undefined && !text(result.fromPath, 1024)) return null;
     if (result.deleteMomentId !== undefined && !text(result.deleteMomentId, 256)) return null;
     const insertedCard = result.insertedCard !== undefined && parse(KnownCard, result.insertedCard);
     return {
@@ -101,7 +92,6 @@ function readFileWriteResult(body: unknown): FileWriteResult | null {
       ...(insertedCard && { insertedCard }),
       path: result.path,
       objectId: result.objectId,
-      ...(result.fromPath !== undefined ? { fromPath: result.fromPath } : {}),
       ...(result.deleteMomentId !== undefined ? { deleteMomentId: result.deleteMomentId } : {}),
     };
   }

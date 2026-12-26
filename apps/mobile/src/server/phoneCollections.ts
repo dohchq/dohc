@@ -2,6 +2,7 @@ import type { WorkCard } from "@dohc/workspace-contracts/canvas";
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import { CollectionListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import {
+  count,
   accountOperations,
   each,
   isFields,
@@ -217,9 +218,6 @@ const LIST_PAGES = 200;
 const recordId = (value: unknown): value is RecordId =>
   text(value, 1024) || (typeof value === "number" && Number.isSafeInteger(value));
 
-const isCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
-
 function readBaseField(item: unknown) {
   if (
     !isFields(item) ||
@@ -317,7 +315,7 @@ export function readDescription(result: unknown, datasetId: string): CollectionD
   const history = readHistory(result);
   return tables &&
     history &&
-    isCount(revision) &&
+    count(revision, 1) &&
     text(revisionSha256, 64) &&
     /^[0-9a-f]{64}$/.test(revisionSha256)
     ? { ...collection, ...history, revision, revisionSha256, tables }
@@ -327,16 +325,21 @@ export function readDescription(result: unknown, datasetId: string): CollectionD
 /** A write's answer: its refusal, or what `readSaved` makes of what it saved. */
 function readWrite<T>(
   result: unknown,
-  readSaved: (saved: Readonly<Record<string, unknown>>) => T | null,
+  readSaved: (
+    saved: Readonly<Record<string, unknown>>,
+    result: Readonly<Record<string, unknown>>,
+  ) => T | null,
+  key: "file" | "saved" = "saved",
 ): T | WriteRefusal | null {
   if (!isFields(result)) return null;
-  const { saved, refused } = result;
+  const { refused } = result;
+  const saved = result[key];
   if (result.rulesChanged === true) return { kind: "rulesChanged" };
   if (isFields(refused))
     return text(refused.code, 64) && text(refused.message, 1024)
       ? { kind: "refused", code: refused.code, message: refused.message }
       : null;
-  return isFields(saved) ? readSaved(saved) : null;
+  return isFields(saved) ? readSaved(saved, result) : null;
 }
 
 const readHistoryChanged = (result: unknown): HistoryChanged | null =>
@@ -344,7 +347,7 @@ const readHistoryChanged = (result: unknown): HistoryChanged | null =>
 
 export const readChangeAnswer = (result: unknown): ChangeAnswer | null =>
   readWrite(result, (saved) =>
-    isCount(saved.version)
+    count(saved.version, 1)
       ? {
           kind: "saved" as const,
           version: saved.version,
@@ -357,41 +360,39 @@ export const readChangeAnswer = (result: unknown): ChangeAnswer | null =>
 
 export const readCreateAnswer = (result: unknown): CreateAnswer | null =>
   readWrite(result, (saved) =>
-    recordId(saved.id) && isCount(saved.version) ? { kind: "saved" as const, id: saved.id } : null,
+    recordId(saved.id) && count(saved.version, 1) ? { kind: "saved" as const, id: saved.id } : null,
   );
 
 export const readDeleteAnswer = (result: unknown): DeleteAnswer | null =>
   readWrite(result, () => ({ kind: "saved" as const }));
 
 export function readUploadAnswer(result: unknown): UploadAnswer | null {
-  if (!isFields(result)) return null;
-  if (result.rulesChanged === true) return { kind: "rulesChanged" };
-  if (isFields(result.refused))
-    return text(result.refused.code, 64) && text(result.refused.message, 1024)
-      ? { kind: "refused", code: result.refused.code, message: result.refused.message }
-      : null;
-  const f = result.file;
-  if (
-    !isFields(f) ||
-    !text(f.fileId, 128) ||
-    !text(f.name, 255) ||
-    !text(f.contentType, 127) ||
-    !isCount(f.byteLength) ||
-    !text(f.sha256, 64) ||
-    typeof result.replayed !== "boolean"
-  )
-    return null;
-  return {
-    kind: "uploaded",
-    file: {
-      fileId: f.fileId,
-      name: f.name,
-      contentType: f.contentType,
-      byteLength: f.byteLength,
-      sha256: f.sha256,
+  return readWrite(
+    result,
+    (f, result) => {
+      if (
+        !text(f.fileId, 128) ||
+        !text(f.name, 255) ||
+        !text(f.contentType, 127) ||
+        !count(f.byteLength, 1) ||
+        !text(f.sha256, 64) ||
+        typeof result.replayed !== "boolean"
+      )
+        return null;
+      return {
+        kind: "uploaded" as const,
+        file: {
+          fileId: f.fileId,
+          name: f.name,
+          contentType: f.contentType,
+          byteLength: f.byteLength,
+          sha256: f.sha256,
+        },
+        replayed: result.replayed,
+      };
     },
-    replayed: result.replayed,
-  };
+    "file",
+  );
 }
 
 const readCursor = (cursor: unknown): RecordCursor | null | undefined =>
@@ -439,7 +440,7 @@ export function readPage(result: unknown, table: CollectionTable): RecordPage | 
     for (const field of table.fields)
       if (Object.hasOwn(row.values, field.fieldId))
         values[field.fieldId] = row.values[field.fieldId] as RecordValue;
-    return { id: row.id, version: isCount(row.version) ? row.version : null, values };
+    return { id: row.id, version: count(row.version, 1) ? row.version : null, values };
   });
   const next = readCursor(result.nextCursor);
   const files: Record<string, string> = {};
@@ -589,5 +590,3 @@ export function collectionOperations(
       ),
   };
 }
-
-export type CollectionOperations = ReturnType<typeof collectionOperations>;

@@ -14,12 +14,8 @@ export interface ReadLane {
 
 const lanes = new WeakMap<object, ReadLane>();
 
-function start<T>(read: () => Promise<T>): Promise<T> {
-  try {
-    return read();
-  } catch (error) {
-    return Promise.reject(error);
-  }
+async function start<T>(read: () => Promise<T>): Promise<T> {
+  return read();
 }
 
 export function readLane(

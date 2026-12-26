@@ -1,3 +1,4 @@
+import { isFields, text } from "./api";
 import { exchange, ServerError, statusProblem, type Fetch } from "./client";
 
 // The phone's side of the server's device sign-in (Better Auth's device authorization). The phone asks for a code,
@@ -67,8 +68,6 @@ export async function retryConnection<T>(
   }
 }
 
-const isFields = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0;
 
@@ -84,9 +83,7 @@ export async function startDeviceSignIn(
   if (status !== 200) throw new ServerError(statusProblem(status), status);
   if (
     !isFields(body) ||
-    typeof body.device_code !== "string" ||
-    !body.device_code ||
-    body.device_code.length > 2048 ||
+    !text(body.device_code, 2048) ||
     typeof body.user_code !== "string" ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(body.user_code) ||
     !positive(body.expires_in) ||
@@ -145,12 +142,7 @@ export async function waitForDeviceToken(
     if (!answer) return { kind: "expired" };
     const { status, body } = answer;
     if (status === 200) {
-      if (
-        !isFields(body) ||
-        typeof body.access_token !== "string" ||
-        !body.access_token ||
-        body.access_token.length > 4096
-      ) {
+      if (!isFields(body) || !text(body.access_token)) {
         throw new ServerError("invalid", status);
       }
       return { kind: "token", token: body.access_token };

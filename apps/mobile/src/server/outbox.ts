@@ -1,5 +1,5 @@
 import type { AccountState, SignIn } from "./account";
-import { isFields, text } from "./api";
+import { count, isFields, text } from "./api";
 import {
   derivedMessageId,
   isRefusalReason,
@@ -57,21 +57,14 @@ import type { ChatMessage } from "./workspaceReads";
  * `stalled`: the server has answered `pending` continuously for longer than the stall threshold; it may still be saved,
  * so it's asked again, more slowly. `saved` and `refused` are settled.
  */
-type OutboxStage = "queued" | "sending" | "saved" | "stalled" | "refused";
+const STAGES = ["queued", "sending", "saved", "stalled", "refused"] as const;
+type OutboxStage = (typeof STAGES)[number];
 
 /** Why an unfinished record waits: no answer or a timeout, a 429 or 5xx, a 404, or any other failure. */
 export type OutboxPause = "offline" | "busy" | "not-found" | "failing";
 
 /** How a record settled. `missing` is a target the server can't find or hides, as reads answer one. */
-type OutboxResult =
-  | { readonly kind: "saved"; readonly threadId: string | null; readonly messageId: string | null }
-  | {
-      readonly kind: "refused";
-      readonly reason: RefusalReason;
-      readonly threadId: string | null;
-      readonly winnerMessageId: string | null;
-    }
-  | { readonly kind: "missing"; readonly reason: string };
+type OutboxResult = Exclude<WriteAnswer, { kind: "pending" }>;
 
 /** The thread, stream, or file a record waits its turn in. */
 interface Target {
@@ -308,7 +301,7 @@ const UNREACHABLE_AFTER = 3;
 /** The most messages from reads the outbox keeps for handing off writes saved later. */
 const OBSERVED_MAX = 1000;
 
-const unfinished = (record: OutboxRecord) =>
+export const unfinished = (record: OutboxRecord) =>
   record.stage === "queued" || record.stage === "sending" || record.stage === "stalled";
 /** A reply still waiting for the thread its outbox post or send will name. */
 const needsThread = (record: OutboxRecord) =>
@@ -1438,18 +1431,7 @@ function shows(
   return question === undefined || question.decisionState === "resolved";
 }
 
-const count = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-const STAGES: ReadonlySet<string> = new Set<OutboxStage>([
-  "queued",
-  "sending",
-  "saved",
-  "stalled",
-  "refused",
-]);
-const isStage = (value: unknown): value is OutboxStage =>
-  typeof value === "string" && STAGES.has(value);
+const isStage = (value: unknown): value is OutboxStage => STAGES.some((stage) => stage === value);
 const id = (value: unknown): value is string => text(value, 256);
 const idOrNull = (value: unknown): value is string | null => value === null || id(value);
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { deferred } from "../server/testServer";
 import {
   clearedBy,
   clearStatus,
@@ -64,14 +65,6 @@ function record(fields: Partial<OutboxRecord> = {}): OutboxRecord {
     result: null,
     ...fields,
   };
-}
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
 }
 
 function fakeOutbox() {
@@ -170,7 +163,7 @@ describe("answering a Notice's question in its row", () => {
   it("sends once on a double tap", async () => {
     const { editor, box } = harness();
     editor.open("relay:n1");
-    const gate = deferred();
+    const gate = deferred<void>();
     box.holdUntil(gate.promise);
     const visit = visitOf(editor);
     const first = editor.submit(visit, "Yes");

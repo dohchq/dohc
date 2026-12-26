@@ -3,7 +3,8 @@ import { defaultInboxCaptureTitle, MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace
 import type { AccountState, SignIn } from "./account";
 import { isFields, okAnswer, segment, text } from "./api";
 import { ServerError } from "./client";
-import { sleep as timerSleep } from "./deviceFlow";
+import { sha256Hex } from "./sha256Hex";
+import { sleep } from "./deviceFlow";
 import { FILE_WRITE_TIMEOUT_MS, newFileRequestId } from "./fileWrites";
 import { StoreError, type KeptStore, type Row, type SqlValue } from "./keptStore";
 
@@ -105,17 +106,20 @@ const isTerminal = (error: unknown) =>
 const isNotFound = (error: unknown) => error instanceof ServerError && error.status === 404;
 const isUncertain = (error: unknown) => error instanceof StoreError && error.kind === "uncertain";
 
-export function captureRequestBody(
-  draft: Pick<CaptureDraft, "title" | "body" | "url" | "kind">,
-  requestId: string,
-) {
+function captureFields(draft: Pick<CaptureDraft, "title" | "body" | "url" | "kind">) {
   return {
     ...(draft.title?.trim() ? { title: draft.title.trim() } : {}),
     ...(draft.body?.trim() ? { body: draft.body } : {}),
     ...(draft.url?.trim() ? { url: draft.url.trim() } : {}),
     kind: draft.kind,
-    requestId,
   };
+}
+
+export function captureRequestBody(
+  draft: Pick<CaptureDraft, "title" | "body" | "url" | "kind">,
+  requestId: string,
+) {
+  return { ...captureFields(draft), requestId };
 }
 
 export const captureTitle = (capture: Pick<QueuedCapture, "title" | "body" | "url" | "photo">) =>
@@ -123,11 +127,6 @@ export const captureTitle = (capture: Pick<QueuedCapture, "title" | "body" | "ur
     ...capture,
     ...(capture.photo && { fallback: workspaceWords.capturePhoto }),
   });
-
-const sha256 = async (text: string) => {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-};
 
 function readPhotoFields(value: unknown): QueuedPhoto | undefined {
   if (!isFields(value) || typeof value.chars !== "number" || typeof value.sha256 !== "string")
@@ -199,7 +198,6 @@ const rowDeletes = (requestId: string, origin: string, accountId: string): State
 export function createCaptureQueue(options: {
   readonly store: KeptStore;
   readonly held?: () => boolean;
-  readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   readonly retryMs?: (failures: number, photo: boolean) => number;
   readonly onSaved?: (workspaceId: string) => void;
   /** SHA-256 of a string's UTF-8, in hex. The phone's native one is quicker over a whole photo. */
@@ -207,8 +205,7 @@ export function createCaptureQueue(options: {
 }): CaptureQueue {
   const { store, onSaved } = options;
   const held = options.held ?? (() => false);
-  const sleep = options.sleep ?? timerSleep;
-  const digest = options.digest ?? sha256;
+  const digest = options.digest ?? sha256Hex;
   // A photo takes a person's data each time it is tried, so it is tried less often.
   const retryMs =
     options.retryMs ?? ((n, photo) => Math.min(1000 * 2 ** (n - 1), photo ? 15 * 60_000 : 60_000));
@@ -525,12 +522,7 @@ export function createCaptureQueue(options: {
       if (!signIn?.isCurrent() || isHeld())
         return Promise.reject(new Error("Capture queue is unavailable."));
       const requestId = input.requestId ?? newFileRequestId();
-      const fields = {
-        ...(input.title?.trim() ? { title: input.title.trim() } : {}),
-        ...(input.body?.trim() ? { body: input.body } : {}),
-        ...(input.url?.trim() ? { url: input.url.trim() } : {}),
-        kind: input.kind,
-      };
+      const fields = captureFields(input);
       const { photo } = input;
       // The JPEG signature, in base64.
       if (photo !== undefined && (!photo.startsWith("/9j/") || !photoFits(photo)))
@@ -738,7 +730,6 @@ export function createCaptureQueue(options: {
     },
     wake,
     follow(account) {
-      let stopped = false;
       const sync = () => {
         const cur = account.state();
         const next = cur.status === "signed-in" ? cur.signIn : null;
@@ -753,9 +744,8 @@ export function createCaptureQueue(options: {
       };
       void load();
       sync();
-      const unsub = account.subscribe(() => !stopped && sync());
+      const unsub = account.subscribe(sync);
       return () => {
-        stopped = true;
         session = null;
         unsub();
         abortAll();

@@ -1,15 +1,13 @@
 import type { ElementSnapshot, JsonObject } from "@dohc/excalidraw-scene";
 import { z } from "zod";
-import { each, isFields, okAnswer, parse, segment, text } from "./api";
+import { count, each, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { isCursor } from "./workspaceReads";
 
 const SKETCH_TIMEOUT_MS = 45_000;
-const isCount = (v: unknown): v is number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
-const count = z.int().nonnegative();
-const optionalCount = count.optional().catch(undefined);
+const countSchema = z.int().nonnegative();
+const optionalCount = countSchema.optional().catch(undefined);
 
 /** Keep every Excalidraw element and app state field, checking only what the phone uses. */
 const SketchScene = z.object({
@@ -21,8 +19,8 @@ const SketchScene = z.object({
         isFields(item) &&
         text(item.id, 256) &&
         text(item.type, 64) &&
-        (item.version === undefined || isCount(item.version)) &&
-        (item.versionNonce === undefined || isCount(item.versionNonce)),
+        (item.version === undefined || count(item.version)) &&
+        (item.versionNonce === undefined || count(item.versionNonce)),
     ),
   ),
   appState: z.custom<JsonObject>(isFields),
@@ -32,12 +30,12 @@ const SketchScene = z.object({
       id: z.string().min(1).max(256),
       mimeType: z.string().min(1).max(128),
       dataURL: z.string().startsWith("data:"),
-      created: count,
+      created: countSchema,
       lastRetrieved: optionalCount,
       version: optionalCount,
     }),
   ),
-  missingAssets: count,
+  missingAssets: countSchema,
   readOnly: z.literal(true).optional().catch(undefined),
 });
 export type SketchScene = Readonly<Omit<z.output<typeof SketchScene>, "elements">> & {
@@ -198,7 +196,7 @@ export const saveSketch = (
           if (!isFields(r.lostVersions)) return null;
           lostVersions = {};
           for (const [id, v] of Object.entries(r.lostVersions)) {
-            if (!text(id, 256) || !isCount(v)) return null;
+            if (!text(id, 256) || !count(v)) return null;
             lostVersions[id] = v;
           }
         }
