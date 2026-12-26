@@ -37,8 +37,8 @@ use crate::error::DomainError;
 use crate::merge::{MERGED_INTO_NAMED, MERGED_INTO_PARENT, VersionFileChangeStatus, merge_pair};
 use crate::records::{ApplySecretFileFromVersion, InbandSecret};
 use crate::store::{
-    committed, require_unarchived_version, require_writable_version, validate_identifier,
-    validate_path,
+    committed, moment_exists, require_unarchived_version, require_writable_version,
+    validate_identifier, validate_path,
 };
 use dohc_engine_crypto::{SealedSecret, SecretDataKey, SecretPlaintext, aead, seal};
 use dohc_engine_storage::{
@@ -263,6 +263,20 @@ pub struct SecretMomentRecord {
     pub metadata_correlation_id: Option<String>,
 }
 
+impl SecretMomentRecord {
+    fn job_spec(&self, content_sha256: String, preimage: Preimage) -> MaterializationJobSpec {
+        MaterializationJobSpec {
+            job_id: format!("secret-mat_{}", self.moment_id),
+            workspace_id: self.workspace_id.clone(),
+            target_path: self.path.clone(),
+            content_sha256,
+            preimage,
+            target_generation: self.moment_order,
+            now_ms: self.recorded_at_ms,
+        }
+    }
+}
+
 /// A secret-file tip stat — metadata only (byte length, not content).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretFileStat {
@@ -397,7 +411,7 @@ impl<'a> SecretFileStore<'a> {
                     return Ok(true);
                 }
             }
-            if secret_moment_exists(conn, ws, &input.moment_id)? {
+            if moment_exists(conn, ws, &input.moment_id)? {
                 return Err(DomainError::DuplicateMomentId);
             }
             Ok::<bool, DomainError>(false)
@@ -411,42 +425,32 @@ impl<'a> SecretFileStore<'a> {
         }
 
         let sealed = seal(self.key, ws, &path, input.text.as_bytes())?;
-        let moment = SecretMomentRecord {
-            moment_order: 0, // filled in-txn
-            moment_id: input.moment_id.clone(),
-            workspace_id: ws.clone(),
-            version_id: input.version_id.clone(),
-            path: path.clone(),
-            recorded_at_ms: input.now_ms,
-            operation: SecretOp::Write,
-            metadata_origin: input.metadata_origin.clone(),
-            metadata_summary: input.metadata_summary.clone(),
-            metadata_correlation_id: input.metadata_correlation_id.clone(),
-        };
-
         let outcome = self.store.write_with(faults, |tx| {
             let moment_order = next_secret_moment_order(tx, ws)?;
+            let moment = SecretMomentRecord {
+                moment_order,
+                moment_id: input.moment_id.clone(),
+                workspace_id: ws.clone(),
+                version_id: input.version_id.clone(),
+                path,
+                recorded_at_ms: input.now_ms,
+                operation: SecretOp::Write,
+                metadata_origin: input.metadata_origin.clone(),
+                metadata_summary: input.metadata_summary.clone(),
+                metadata_correlation_id: input.metadata_correlation_id.clone(),
+            };
             insert_moment(
                 tx,
                 &moment,
-                moment_order,
                 Some(&sealed),
                 matches!(disk_intent, SecretDiskIntent::AlreadyOnDisk),
             )?;
-            upsert_tip(tx, &moment, moment_order, &sealed)?;
+            upsert_tip(tx, &moment, &sealed)?;
             // Persist the ciphertext blob (never plaintext), then enqueue the
             // durable materialization intent referencing it. Blob before job so
             // the job's `content_sha256` FK is satisfied inside the txn.
             let ciphertext_sha = put_binary_blob(tx, sealed.ciphertext())?;
-            let spec = MaterializationJobSpec {
-                job_id: format!("secret-mat_{}", input.moment_id),
-                workspace_id: input.workspace_id.clone(),
-                target_path: path.clone(),
-                content_sha256: ciphertext_sha,
-                preimage: Preimage::Absent,
-                target_generation: moment_order,
-                now_ms: input.now_ms,
-            };
+            let spec = moment.job_spec(ciphertext_sha, Preimage::Absent);
             match disk_intent {
                 SecretDiskIntent::Materialize { check } => queue_secret_job(
                     tx,
@@ -459,10 +463,6 @@ impl<'a> SecretFileStore<'a> {
                     dohc_engine_storage::record_completed_job(tx, &spec)?;
                 }
             }
-            let moment = SecretMomentRecord {
-                moment_order,
-                ..moment.clone()
-            };
             let result = SecretWriteResult {
                 changed: true,
                 moment: Some(moment),
@@ -514,29 +514,24 @@ impl<'a> SecretFileStore<'a> {
         validate_identifier(&input.workspace_id, "workspace_id")?;
         validate_identifier(&input.version_id, "version_id")?;
         let path = validate_secret_path(&input.path)?;
-        let ws = input.workspace_id.clone();
+        let ws = &input.workspace_id;
         // OWNERSHIP: a tip written any other way (API, replication) may
         // legitimately have no plaintext on disk, so capture only claims it
         // when it observed the disk transition. A tip that is set aside was
         // never in the folder, so what is at its path is the person's own,
         // unless it is the tip's own text: then the folder has the file now.
-        let aside = {
-            let (ws, version, path) = (ws.clone(), input.version_id.clone(), path.clone());
-            self.store
-                .read_with(move |conn| crate::is_set_aside_in(conn, &ws, &version, &path))?
-        };
+        let aside = self
+            .store
+            .read_with(|conn| crate::is_set_aside_in(conn, ws, &input.version_id, &path))?;
         if aside {
-            let tip = self.materialize_secret_file(&ws, &input.version_id, &path)?;
+            let tip = self.materialize_secret_file(ws, &input.version_id, &path)?;
             if tip.is_none_or(|tip| tip.as_bytes() != input.text.as_bytes()) {
                 return Err(DomainError::CaptureNotOwned);
             }
         } else if !input.claim_foreign_head {
-            let version = input.version_id.clone();
-            let path = path.clone();
-            let owner_ws = ws.clone();
-            let owned = self.store.read_with(move |conn| {
-                secret_tip_capture_owned(conn, &owner_ws, &version, &path)
-            })?;
+            let owned = self
+                .store
+                .read_with(|conn| secret_tip_capture_owned(conn, ws, &input.version_id, &path))?;
             if owned == Some(false) {
                 return Err(DomainError::CaptureNotOwned);
             }
@@ -545,7 +540,7 @@ impl<'a> SecretFileStore<'a> {
         // post-write pin makes the assumption release-checked.
         let reserved = self
             .store
-            .read_with(|conn| next_secret_moment_order(conn, &ws))?;
+            .read_with(|conn| next_secret_moment_order(conn, ws))?;
         let moment_id = derive_capture_secret_moment_id(
             &input.workspace_id,
             &input.version_id,
@@ -615,19 +610,14 @@ impl<'a> SecretFileStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<(), DomainError> {
-        let ws = workspace_id.to_owned();
-        let owner_ws = workspace_id.to_owned();
-        let owner_version = version_id.to_owned();
-        let version = version_id.to_owned();
-        let secret_path = path.to_owned();
-        let tip = self.store.read_with(move |conn| {
+        let tip = self.store.read_with(|conn| {
             conn.query_row(
                 "SELECT f.latest_moment_id, f.ciphertext_base64, m.moment_order \
                  FROM secret_files f \
                  JOIN secret_moments m ON m.workspace_id = f.workspace_id \
                    AND m.moment_id = f.latest_moment_id \
                  WHERE f.workspace_id = ?1 AND f.version_id = ?2 AND f.path = ?3",
-                params![ws, version, secret_path],
+                params![workspace_id, version_id, path],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -644,22 +634,21 @@ impl<'a> SecretFileStore<'a> {
         };
         let ciphertext = dohc_engine_crypto::base64::forgiving_decode(&ciphertext_base64);
         let ciphertext_sha = dohc_engine_storage::hex_sha256(&ciphertext);
-        let target_path = path.to_owned();
-        let outcome = self.store.write_with(faults, move |tx| {
-            crate::end_set_aside_in_tx(tx, &owner_ws, &owner_version, &target_path)?;
+        let outcome = self.store.write_with(faults, |tx| {
+            crate::end_set_aside_in_tx(tx, workspace_id, version_id, path)?;
             dohc_engine_storage::record_completed_job(
                 tx,
                 &MaterializationJobSpec {
                     job_id: format!("secret-mat_{latest_moment_id}"),
-                    workspace_id: owner_ws.clone(),
-                    target_path: target_path.clone(),
-                    content_sha256: ciphertext_sha.clone(),
+                    workspace_id: workspace_id.to_owned(),
+                    target_path: path.to_owned(),
+                    content_sha256: ciphertext_sha,
                     preimage: Preimage::Absent,
                     target_generation: moment_order,
                     now_ms,
                 },
             )?;
-            dohc_engine_storage::stamp_secret_capture_owned(tx, &owner_ws, &latest_moment_id)
+            dohc_engine_storage::stamp_secret_capture_owned(tx, workspace_id, &latest_moment_id)
                 .map_err(DomainError::from)
         })?;
         committed(outcome)
@@ -1327,7 +1316,12 @@ where
                 &named_version_id,
                 &path,
                 merged_into,
-                [&source, &base, &target, if apply { &source } else { &target }],
+                [
+                    &source,
+                    &base,
+                    &target,
+                    if apply { &source } else { &target },
+                ],
             )?;
         }
         if !apply {
@@ -1339,7 +1333,7 @@ where
             after(tx, &result)?;
             return Ok(result);
         }
-        if secret_moment_exists(tx, workspace_id, moment_id)? {
+        if moment_exists(tx, workspace_id, moment_id)? {
             return Err(DomainError::DuplicateMomentId);
         }
         let moment_order = next_secret_moment_order(tx, workspace_id)?;
@@ -1348,7 +1342,7 @@ where
             moment_id: moment_id.to_owned(),
             workspace_id: workspace_id.to_owned(),
             version_id: to_version_id.to_owned(),
-            path: path.clone(),
+            path,
             recorded_at_ms: now_ms,
             operation: if source.is_some() {
                 SecretOp::Write
@@ -1359,58 +1353,18 @@ where
             metadata_summary: metadata_summary.clone(),
             metadata_correlation_id: metadata_correlation_id.clone(),
         };
-        // Cross-version apply always materializes: the plaintext has never
-        // been observed on disk here.
-        insert_moment(tx, &moment, moment_order, source.as_ref(), false)?;
-        if let Some(source) = source.as_ref() {
-            upsert_tip(tx, &moment, moment_order, source)?;
-            let ciphertext_sha = put_binary_blob(tx, source.ciphertext())?;
-            queue_secret_job(
-                tx,
-                check,
-                to_version_id,
-                MaterializationOperation::Write,
-                MaterializationJobSpec {
-                    job_id: format!("secret-mat_{moment_id}"),
-                    workspace_id: workspace_id.to_owned(),
-                    target_path: path.clone(),
-                    content_sha256: ciphertext_sha,
-                    preimage: Preimage::Absent,
-                    target_generation: moment_order,
-                    now_ms,
-                },
-            )?;
-        } else {
-            let target = target.ok_or(DomainError::StateCorrupt {
+        materialize_secret_change(tx, check, &moment, source.as_ref(), || {
+            let outgoing = target.as_ref().ok_or(DomainError::StateCorrupt {
                 reason: "secret delete apply has no target preimage",
             })?;
-            let target_text = target_text.ok_or(DomainError::StateCorrupt {
+            let text = target_text.as_ref().ok_or(DomainError::StateCorrupt {
                 reason: "secret delete apply has no target plaintext",
             })?;
-            let ciphertext_sha = put_binary_blob(tx, target.ciphertext())?;
-            queue_secret_job(
-                tx,
-                check,
-                to_version_id,
-                MaterializationOperation::Delete,
-                MaterializationJobSpec {
-                    job_id: format!("secret-mat_{moment_id}"),
-                    workspace_id: workspace_id.to_owned(),
-                    target_path: path.clone(),
-                    content_sha256: ciphertext_sha,
-                    preimage: Preimage::Present(dohc_engine_storage::hex_sha256(
-                        target_text.as_bytes(),
-                    )),
-                    target_generation: moment_order,
-                    now_ms,
-                },
-            )?;
-            tx.execute(
-                "DELETE FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                params![workspace_id, to_version_id, path],
-            )
-            .map_err(DomainError::sql_persist)?;
-        }
+            Ok((
+                outgoing,
+                Preimage::Present(dohc_engine_storage::hex_sha256(text.as_bytes())),
+            ))
+        })?;
         let result = SecretWriteResult {
             changed: true,
             moment: Some(moment),
@@ -1490,7 +1444,12 @@ where
                     lost_synced_change!(),
                     " ORDER BY m.moment_order DESC LIMIT 1",
                 ),
-                params![workspace_id, before.version_id, before.path, before.moment_order],
+                params![
+                    workspace_id,
+                    before.version_id,
+                    before.path,
+                    before.moment_order
+                ],
                 |row| {
                     Ok((
                         row.get::<_, i64>(0)?,
@@ -1506,13 +1465,27 @@ where
         let target = match previous {
             None | Some((0, _, _, _, _)) => None,
             Some((1, iv, tag, ciphertext, byte_length)) => Some(SealedSecret::from_base64(
-                iv.as_deref().ok_or(DomainError::StateCorrupt { reason: "secret moment is incomplete" })?,
-                tag.as_deref().ok_or(DomainError::StateCorrupt { reason: "secret moment is incomplete" })?,
-                ciphertext.as_deref().ok_or(DomainError::StateCorrupt { reason: "secret moment is incomplete" })?,
-                usize::try_from(byte_length.ok_or(DomainError::StateCorrupt { reason: "secret moment is incomplete" })?)
-                    .map_err(|_| DomainError::StateCorrupt { reason: "secret moment has a negative byte length" })?,
+                iv.as_deref().ok_or(DomainError::StateCorrupt {
+                    reason: "secret moment is incomplete",
+                })?,
+                tag.as_deref().ok_or(DomainError::StateCorrupt {
+                    reason: "secret moment is incomplete",
+                })?,
+                ciphertext.as_deref().ok_or(DomainError::StateCorrupt {
+                    reason: "secret moment is incomplete",
+                })?,
+                usize::try_from(byte_length.ok_or(DomainError::StateCorrupt {
+                    reason: "secret moment is incomplete",
+                })?)
+                .map_err(|_| DomainError::StateCorrupt {
+                    reason: "secret moment has a negative byte length",
+                })?,
             )?),
-            Some(_) => return Err(DomainError::StateCorrupt { reason: "secret moment has invalid presence" }),
+            Some(_) => {
+                return Err(DomainError::StateCorrupt {
+                    reason: "secret moment has invalid presence",
+                });
+            }
         };
         let current = select_tip(tx, workspace_id, &before.version_id, &before.path)?;
         let result = if target.as_ref() == current.as_ref() {
@@ -1523,68 +1496,32 @@ where
                 moment: None,
             }
         } else {
-        if secret_moment_exists(tx, workspace_id, moment_id)? {
-            return Err(DomainError::DuplicateMomentId);
-        }
-        let moment_order = next_secret_moment_order(tx, workspace_id)?;
-        let record = SecretMomentRecord {
-            moment_order,
-            moment_id: moment_id.to_owned(),
-            workspace_id: workspace_id.to_owned(),
-            version_id: before.version_id,
-            path: before.path,
-            recorded_at_ms: now_ms,
-            operation: if target.is_some() { SecretOp::Write } else { SecretOp::Delete },
-            metadata_origin: metadata_origin.to_owned(),
-            metadata_summary,
-            metadata_correlation_id,
-        };
-        // Restore always materializes; capture never observed this state.
-        insert_moment(tx, &record, moment_order, target.as_ref(), false)?;
-        if let Some(sealed) = target.as_ref() {
-            upsert_tip(tx, &record, moment_order, sealed)?;
-            let ciphertext_sha = put_binary_blob(tx, sealed.ciphertext())?;
-            queue_secret_job(
-                tx,
-                check,
-                &record.version_id,
-                MaterializationOperation::Write,
-                MaterializationJobSpec {
-                    job_id: format!("secret-mat_{moment_id}"),
-                    workspace_id: workspace_id.to_owned(),
-                    target_path: record.path.clone(),
-                    content_sha256: ciphertext_sha,
-                    preimage: Preimage::Absent,
-                    target_generation: moment_order,
-                    now_ms,
+            if moment_exists(tx, workspace_id, moment_id)? {
+                return Err(DomainError::DuplicateMomentId);
+            }
+            let moment_order = next_secret_moment_order(tx, workspace_id)?;
+            let record = SecretMomentRecord {
+                moment_order,
+                moment_id: moment_id.to_owned(),
+                workspace_id: workspace_id.to_owned(),
+                version_id: before.version_id,
+                path: before.path,
+                recorded_at_ms: now_ms,
+                operation: if target.is_some() {
+                    SecretOp::Write
+                } else {
+                    SecretOp::Delete
                 },
-            )?;
-        } else {
-            let outgoing = current.as_ref().ok_or(DomainError::StateCorrupt {
-                reason: "secret restore delete has no outgoing tip",
+                metadata_origin: metadata_origin.to_owned(),
+                metadata_summary,
+                metadata_correlation_id,
+            };
+            materialize_secret_change(tx, check, &record, target.as_ref(), || {
+                let outgoing = current.as_ref().ok_or(DomainError::StateCorrupt {
+                    reason: "secret restore delete has no outgoing tip",
+                })?;
+                Ok((outgoing, Preimage::Absent))
             })?;
-            let content_sha256 = put_binary_blob(tx, outgoing.ciphertext())?;
-            queue_secret_job(
-                tx,
-                check,
-                &record.version_id,
-                MaterializationOperation::Delete,
-                MaterializationJobSpec {
-                    job_id: format!("secret-mat_{moment_id}"),
-                    workspace_id: workspace_id.to_owned(),
-                    target_path: record.path.clone(),
-                    content_sha256,
-                    preimage: Preimage::Absent,
-                    target_generation: moment_order,
-                    now_ms,
-                },
-            )?;
-            tx.execute(
-                "DELETE FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                params![workspace_id, record.version_id, record.path],
-            )
-            .map_err(DomainError::sql_persist)?;
-        }
             SecretRestoreResult {
                 restored: if target.is_some() { "text" } else { "deleted" },
                 restored_moment_id: record.moment_id.clone(),
@@ -1596,6 +1533,38 @@ where
         Ok::<_, DomainError>(result)
     })?;
     committed(outcome)
+}
+
+/// Restore and cross-version apply both change the tip and queue disk work.
+/// For a delete the caller supplies the outgoing blob and the preimage to
+/// use when the version is inactive. The disk check still runs before removal.
+fn materialize_secret_change<'a>(
+    tx: &Transaction<'_>,
+    check: SecretDiskCheck<'_>,
+    moment: &SecretMomentRecord,
+    incoming: Option<&SealedSecret>,
+    on_delete: impl FnOnce() -> Result<(&'a SealedSecret, Preimage), DomainError>,
+) -> Result<(), DomainError> {
+    insert_moment(tx, moment, incoming, false)?;
+    let (operation, sealed, preimage) = if let Some(tip) = incoming {
+        upsert_tip(tx, moment, tip)?;
+        (MaterializationOperation::Write, tip, Preimage::Absent)
+    } else {
+        let (outgoing, preimage) = on_delete()?;
+        (MaterializationOperation::Delete, outgoing, preimage)
+    };
+    let content_sha256 = put_binary_blob(tx, sealed.ciphertext())?;
+    queue_secret_job(
+        tx,
+        check,
+        &moment.version_id,
+        operation,
+        moment.job_spec(content_sha256, preimage),
+    )?;
+    if incoming.is_none() {
+        delete_tip(tx, moment)?;
+    }
+    Ok(())
 }
 
 /// Queue the job a protected change makes for `spec`'s file. For the active
@@ -1654,7 +1623,7 @@ fn delete_secret_file_inner(
         if select_tip(conn, ws, &input.version_id, &path)?.is_none() {
             return Ok(false);
         }
-        if secret_moment_exists(conn, ws, &input.moment_id)? {
+        if moment_exists(conn, ws, &input.moment_id)? {
             return Err(DomainError::DuplicateMomentId);
         }
         Ok::<bool, DomainError>(true)
@@ -1663,79 +1632,44 @@ fn delete_secret_file_inner(
         return Ok(None);
     }
 
-    let record = SecretMomentRecord {
-        moment_order: 0,
-        moment_id: input.moment_id.clone(),
-        workspace_id: ws.clone(),
-        version_id: input.version_id.clone(),
-        path: path.clone(),
-        recorded_at_ms: input.now_ms,
-        operation: SecretOp::Delete,
-        metadata_origin: input.metadata_origin.clone(),
-        metadata_summary: input.metadata_summary.clone(),
-        metadata_correlation_id: input.metadata_correlation_id.clone(),
-    };
     let outcome = store.write_with(faults, |tx| {
         let moment_order = next_secret_moment_order(tx, ws)?;
+        let record = SecretMomentRecord {
+            moment_order,
+            moment_id: input.moment_id.clone(),
+            workspace_id: ws.clone(),
+            version_id: input.version_id.clone(),
+            path,
+            recorded_at_ms: input.now_ms,
+            operation: SecretOp::Delete,
+            metadata_origin: input.metadata_origin.clone(),
+            metadata_summary: input.metadata_summary.clone(),
+            metadata_correlation_id: input.metadata_correlation_id.clone(),
+        };
         insert_moment(
             tx,
             &record,
-            moment_order,
             None,
             matches!(disk_intent, SecretDeleteDiskIntent::AlreadyAbsent),
         )?;
-        {
-            // Deletes are anchored to the outgoing tip's ciphertext blob
-            // because they carry no bytes of their own. RPC deletes enqueue a
-            // pending delete so open replay removes the active disk
-            // projection. Capture retire records a completed marker because
-            // its triggering filesystem removal already satisfied that work.
-            let tip_sha: Option<String> = tx
-                .query_row(
-                    "SELECT ciphertext_base64 FROM secret_files                      WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-                    params![ws, input.version_id, path],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-                .map_err(DomainError::sql_corrupt)?
-                .map(|ciphertext_base64| {
-                    dohc_engine_storage::hex_sha256(&dohc_engine_crypto::base64::forgiving_decode(
-                        &ciphertext_base64,
-                    ))
-                });
-            if let Some(content_sha256) = tip_sha {
-                let spec = MaterializationJobSpec {
-                    job_id: format!("secret-mat_{}", input.moment_id),
-                    workspace_id: input.workspace_id.clone(),
-                    target_path: path.clone(),
-                    content_sha256,
-                    preimage: Preimage::Absent,
-                    target_generation: moment_order,
-                    now_ms: input.now_ms,
-                };
-                match disk_intent {
-                    SecretDeleteDiskIntent::Materialize { check } => queue_secret_job(
-                        tx,
-                        check,
-                        &input.version_id,
-                        MaterializationOperation::Delete,
-                        spec,
-                    )?,
-                    SecretDeleteDiskIntent::AlreadyAbsent => {
-                        dohc_engine_storage::record_completed_job(tx, &spec)?;
-                    }
+        // A delete carries no bytes of its own. Anchor the job to the outgoing tip.
+        let tip_sha = secret_identity(&select_tip(tx, ws, &input.version_id, &record.path)?);
+        if let Some(content_sha256) = tip_sha {
+            let spec = record.job_spec(content_sha256, Preimage::Absent);
+            match disk_intent {
+                SecretDeleteDiskIntent::Materialize { check } => queue_secret_job(
+                    tx,
+                    check,
+                    &input.version_id,
+                    MaterializationOperation::Delete,
+                    spec,
+                )?,
+                SecretDeleteDiskIntent::AlreadyAbsent => {
+                    dohc_engine_storage::record_completed_job(tx, &spec)?;
                 }
             }
         }
-        tx.execute(
-            "DELETE FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
-            params![ws, input.version_id, path],
-        )
-        .map_err(DomainError::sql_persist)?;
-        let record = SecretMomentRecord {
-            moment_order,
-            ..record.clone()
-        };
+        delete_tip(tx, &record)?;
         after(tx, &record)?;
         Ok::<SecretMomentRecord, DomainError>(record)
     })?;
@@ -1759,11 +1693,9 @@ where
     validate_identifier(&input.workspace_id, "workspace_id")?;
     validate_identifier(&input.version_id, "version_id")?;
     let path = validate_secret_path(&input.path)?;
-    let ws = input.workspace_id.clone();
-    let aside = {
-        let (ws, version, path) = (ws.clone(), input.version_id.clone(), path.clone());
-        store.read_with(move |conn| crate::is_set_aside_in(conn, &ws, &version, &path))?
-    };
+    let ws = &input.workspace_id;
+    let aside =
+        store.read_with(|conn| crate::is_set_aside_in(conn, ws, &input.version_id, &path))?;
     if aside {
         return Ok(None);
     }
@@ -1771,18 +1703,15 @@ where
     // other way (API, replication) — its plaintext may never have been on disk
     // at all, so absence proves nothing about it.
     if input.only_if_own_origin {
-        let version = input.version_id.clone();
-        let path = path.clone();
-        let owner_ws = ws.clone();
-        let owned = store
-            .read_with(move |conn| secret_tip_capture_owned(conn, &owner_ws, &version, &path))?;
+        let owned =
+            store.read_with(|conn| secret_tip_capture_owned(conn, ws, &input.version_id, &path))?;
         if owned == Some(false) {
             return Ok(None);
         }
     }
     // Single-writer: the pre-read reservation is authoritative; the post-write
     // pin makes the assumption release-checked.
-    let reserved = store.read_with(|conn| next_secret_moment_order(conn, &ws))?;
+    let reserved = store.read_with(|conn| next_secret_moment_order(conn, ws))?;
     let moment_id = derive_capture_secret_retire_moment_id(
         &input.workspace_id,
         &input.version_id,
@@ -1865,11 +1794,11 @@ pub fn derive_capture_secret_retire_moment_id(
 /// accidental deletion) must fail closed, not silently strand the history
 /// under a fresh key.
 pub fn has_secret_state(store: &mut EngineStore, workspace_id: &str) -> Result<bool, DomainError> {
-    let ws = workspace_id.to_owned();
-    store.read_with(move |conn| {
+    store.read_with(|conn| {
         conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM secret_moments WHERE workspace_id = ?1)              OR EXISTS(SELECT 1 FROM secret_files WHERE workspace_id = ?1)",
-            [ws.as_str()],
+            "SELECT EXISTS(SELECT 1 FROM secret_moments WHERE workspace_id = ?1) \
+             OR EXISTS(SELECT 1 FROM secret_files WHERE workspace_id = ?1)",
+            [workspace_id],
             |row| row.get::<_, bool>(0),
         )
         .map_err(DomainError::sql_corrupt)
@@ -2138,24 +2067,6 @@ fn require_version(
     }
 }
 
-fn secret_moment_exists(
-    conn: &Connection,
-    workspace_id: &str,
-    moment_id: &str,
-) -> Result<bool, DomainError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 WHERE \
-             EXISTS (SELECT 1 FROM secret_moments WHERE workspace_id = ?1 AND moment_id = ?2) OR \
-             EXISTS (SELECT 1 FROM moments WHERE workspace_id = ?1 AND moment_id = ?2)",
-            params![workspace_id, moment_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(found.is_some())
-}
-
 fn next_secret_moment_order(conn: &Connection, workspace_id: &str) -> Result<i64, DomainError> {
     let max: Option<i64> = conn
         .query_row(
@@ -2174,7 +2085,6 @@ fn next_secret_moment_order(conn: &Connection, workspace_id: &str) -> Result<i64
 fn insert_moment(
     tx: &Transaction<'_>,
     moment: &SecretMomentRecord,
-    moment_order: i64,
     after: Option<&SealedSecret>,
     capture_owned: bool,
 ) -> Result<(), DomainError> {
@@ -2196,7 +2106,7 @@ fn insert_moment(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             moment.workspace_id,
-            moment_order,
+            moment.moment_order,
             moment.moment_id,
             moment.version_id,
             moment.path,
@@ -2217,10 +2127,18 @@ fn insert_moment(
     Ok(())
 }
 
+fn delete_tip(tx: &Transaction<'_>, moment: &SecretMomentRecord) -> Result<(), DomainError> {
+    tx.execute(
+        "DELETE FROM secret_files WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+        params![moment.workspace_id, moment.version_id, moment.path],
+    )
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
+}
+
 fn upsert_tip(
     tx: &Transaction<'_>,
     moment: &SecretMomentRecord,
-    _moment_order: i64,
     sealed: &SealedSecret,
 ) -> Result<(), DomainError> {
     tx.execute(

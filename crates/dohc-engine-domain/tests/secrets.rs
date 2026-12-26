@@ -54,6 +54,57 @@ fn write(
 }
 
 #[test]
+fn restoring_before_the_first_write_queues_a_delete_for_the_outgoing_tip() {
+    use dohc_engine_domain::{SecretOp, restore_secret_file_verbatim_with_metadata_and_after};
+    use dohc_engine_storage::{JobStatus, MaterializationOperation, hex_sha256};
+
+    let scratch = ScratchDir::new().unwrap();
+    let db = engine_db_path(&scratch).unwrap();
+    seed_version(&db, WS);
+    let mut store = EngineStore::open(&db, 2).unwrap();
+    write(&mut store, &key(), ".env", "first", "initial", 10);
+    let original = store
+        .load_materialization_job("secret-mat_initial")
+        .unwrap()
+        .unwrap();
+    let preimage = Preimage::Present(hex_sha256(b"first"));
+    let result = restore_secret_file_verbatim_with_metadata_and_after(
+        &mut store,
+        WS,
+        ".env",
+        "initial",
+        "undo",
+        "restore",
+        None,
+        None,
+        20,
+        &|_, _, _, _| Ok(Some(preimage.clone())),
+        &NO_FAULTS,
+        |_, _| Ok(()),
+    )
+    .unwrap();
+
+    assert_eq!(result.restored, "deleted");
+    let moment = result.moment.expect("new delete moment");
+    assert_eq!(moment.operation, SecretOp::Delete);
+    assert!(
+        list_secret_files_keyless(&store, WS, "main")
+            .unwrap()
+            .is_empty()
+    );
+    let job = store
+        .load_materialization_job("secret-mat_undo")
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Pending);
+    assert_eq!(job.operation, MaterializationOperation::Delete);
+    assert_eq!(job.content_sha256, original.content_sha256);
+    assert_eq!(job.preimage, preimage);
+    assert_eq!(job.target_generation, moment.moment_order);
+    assert!(job.target_generation > original.target_generation);
+}
+
+#[test]
 fn secret_write_and_delete_refuse_non_secret_paths() {
     let scratch = ScratchDir::new().unwrap();
     let db = engine_db_path(&scratch).unwrap();
@@ -310,17 +361,8 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
     let mut store = EngineStore::open(&db, 1).expect("open");
     let key = key();
 
+    // The write carries the same origin as capture, but has no disk ownership marker.
     write(&mut store, &key, ".env", "TOKEN=from-api", "sm-api", 10);
-    store
-        .write_with(&NO_FAULTS, |tx| {
-            tx.execute(
-                "UPDATE secret_moments SET metadata_origin = 'api' WHERE moment_id = 'sm-api'",
-                [],
-            )
-            .expect("mark the tip foreign");
-            Ok::<_, dohc_engine_domain::DomainError>(())
-        })
-        .expect("mark the tip foreign");
 
     let refused = SecretFileStore::new(&mut store, &key).capture_secret(
         &CaptureSecret {
@@ -484,25 +526,7 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
     let mut store = EngineStore::open(&db, 1).expect("open");
     let key = key();
 
-    SecretFileStore::new(&mut store, &key)
-        .write_secret_file(
-            &SecretWrite {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                text: "TOKEN=mine".to_owned(),
-                moment_id: COLLIDE.to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 10,
-            },
-            SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
-            },
-            &NO_FAULTS,
-        )
-        .expect("own workspace write");
+    write(&mut store, &key, ".env", "TOKEN=mine", COLLIDE, 10);
 
     // A replicated tip in another workspace carrying the same moment id: no
     // materialization job, because its plaintext never reaches local disk.
