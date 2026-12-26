@@ -309,6 +309,16 @@ async function json(
     "application/json"
   )
     throw badRequest("Dataset requests require JSON.");
+  return readDatasetJson(request, signal, maximum, deadline, "Invalid dataset JSON.");
+}
+
+export async function readDatasetJson(
+  request: Request,
+  signal: AbortSignal,
+  maximum: number,
+  deadline: AbortSignal,
+  invalidMessage: string,
+): Promise<{ raw: unknown; requestBytes: number }> {
   try {
     const bytes = await readBoundedBytes(request, maximum, signal);
     return {
@@ -319,7 +329,7 @@ async function json(
     if (deadline.aborted && signal.reason === deadline.reason) throw relayError("server_busy");
     signal.throwIfAborted();
     if (error instanceof RangeError) throw relayError("payload_too_large", error.message);
-    throw badRequest("Invalid dataset JSON.");
+    throw badRequest(invalidMessage);
   }
 }
 export async function response(run: () => unknown, deadline?: AbortSignal): Promise<Response> {
