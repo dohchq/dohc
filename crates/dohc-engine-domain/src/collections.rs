@@ -5957,9 +5957,13 @@ pub fn get_collection(
              WHERE workspace_id=?1 AND version_id=?2 AND collection_path=?3 \
                AND record_id IS NOT NULL",
             params![workspace_id, version_id, collection_path],
-            |row| row.get::<_, usize>(0),
+            |row| row.get::<_, i64>(0),
         )
         .map_err(crate::DomainError::sql_corrupt)?;
+    let record_count =
+        usize::try_from(record_count).map_err(|_| crate::DomainError::StateCorrupt {
+            reason: "negative collection record count",
+        })?;
     Ok(Some(CollectionDetails {
         path: summary.path,
         object_id: summary.object_id,
