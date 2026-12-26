@@ -923,6 +923,26 @@ export function shownValue(
   };
 }
 
+/** A fallback name can come from a different field than the view's first column. */
+export function shownRecordName(
+  record: CollectionRecord,
+  statuses: TableCellStatuses,
+  recordName?: (record: CollectionRecord) => string,
+): string {
+  if (statuses === NO_STATUSES) return recordName?.(record) ?? recordLabel(record);
+  const values = record.values.map(
+    (entry) => shownValue(entry.field, entry, statuses.get(record.id, entry.field)) ?? entry,
+  );
+  const current = { ...record, values };
+  if (!recordName) return recordLabel(current);
+  // Hosts can look up the original row by id instead of reading the supplied values.
+  const name = recordName(current);
+  const stale = record.values.some(
+    (entry, index) => entry.value === name && entry.value !== values[index]?.value,
+  );
+  return stale ? "Untitled" : name;
+}
+
 /** The stored value the person has last seen in a cell, which one of their own unsaved values may cover. */
 export function seenValue(
   field: string,

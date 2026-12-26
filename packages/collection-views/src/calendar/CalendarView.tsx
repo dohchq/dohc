@@ -20,12 +20,12 @@ import type {
 } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { DATE_VALUE_FORMAT, parseIsoDate, nearestDay } from "./dates";
-import { recordLabel } from "../recordLabel";
 import { fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
   seenValue,
+  shownRecordName,
   shownValue,
   StatusMark,
   useStatusesChange,
@@ -252,14 +252,7 @@ export function CalendarView({
             titleField,
             shownValue(titleField.name, titleEntry, statuses.get(record.id, titleField.name)),
             personLabel,
-          ) ||
-          recordLabel({
-            ...record,
-            values: record.values.map(
-              (entry) =>
-                shownValue(entry.field, entry, statuses.get(record.id, entry.field)) ?? entry,
-            ),
-          })
+          ) || shownRecordName(record, statuses)
         : record.id;
       const dateStatus = statuses.get(record.id, dateField);
       const indexed = shownValue(dateField, dateEntry, dateStatus);

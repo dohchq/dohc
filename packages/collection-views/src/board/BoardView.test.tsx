@@ -216,6 +216,33 @@ describe("BoardView", () => {
     });
   });
 
+  it.each([false, true])(
+    "respects a pending clear behind an empty first field (host name %s)",
+    (host) => {
+      const { store, set } = statusStore();
+      render(
+        <BoardView
+          schema={makeSchema()}
+          groups={makeGroups()}
+          groupBy="status"
+          visibleFields={["due", "title"]}
+          cellStatuses={store}
+          recordName={
+            host
+              ? (record) => (record.id === "rec-a" ? "Write the spec" : "Ship the board")
+              : undefined
+          }
+          onOpenRecord={vi.fn()}
+        />,
+      );
+      expect(screen.getByRole("listitem", { name: "Write the spec" })).toBeTruthy();
+      set({ "rec-a:title": { state: "pending", value: null } });
+      const fallback = host ? "Untitled" : "rec-a";
+      expect(screen.getByRole("listitem", { name: fallback })).toBeTruthy();
+      expect(screen.getByRole("button", { name: `Open ${fallback}` })).toBeTruthy();
+    },
+  );
+
   it("repaints memoized cards when mutable cell statuses update", () => {
     const { store, set } = statusStore();
     const groups = [

@@ -15,12 +15,12 @@ import type {
 } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
-import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
   seenValue,
+  shownRecordName,
   shownValue,
   StatusMark,
   useOpenedOn,
@@ -326,10 +326,9 @@ function cardHeading(
   const indexed = field && values.get(field.name);
   const shown = field && shownValue(field.name, indexed, statuses.get(record.id, field.name));
   const title = field ? fieldDisplayText(field, shown, personLabel) : "";
-  // A host's name can still reflect the old title until a clear reaches the index.
   const name =
     title ||
-    (shown?.value !== indexed?.value ? "Untitled" : (recordName?.(record) ?? recordLabel(record)));
+    (shown?.value !== indexed?.value ? "Untitled" : shownRecordName(record, statuses, recordName));
   return { title, name };
 }
 
