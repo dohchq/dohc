@@ -25,11 +25,22 @@ fn setup_store() -> (ScratchDir, EngineStore) {
 }
 
 fn write_text(store: &mut EngineStore, object_id: &str, path: &str, text: &str, ts: i64) {
+    write_version_text(store, VER, object_id, path, text, ts);
+}
+
+fn write_version_text(
+    store: &mut EngineStore,
+    version: &str,
+    object_id: &str,
+    path: &str,
+    text: &str,
+    ts: i64,
+) {
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
                 workspace_id: WS.into(),
-                version_id: VER.into(),
+                version_id: version.into(),
                 object_id: object_id.into(),
                 path: path.into(),
                 text: text.into(),
@@ -191,6 +202,42 @@ fn reciprocal_links_count_once_even_when_displayed_via_is_full() {
         .map(|n| (n.id.as_str(), n.via.len()))
         .collect();
     assert_eq!(ranked, [("page:a", 3), ("page:z", 3)]);
+}
+
+#[test]
+fn a_fork_reads_the_inherited_head_until_its_own_first_edit() {
+    let (scratch, mut store) = setup_store();
+    let policy = read_engine_search_policy(scratch.path());
+    write_text(&mut store, "guide", "guide.md", "original", 2);
+    VersionedTextStore::new(&mut store)
+        .create_named_version(
+            &dohc_engine_domain::CreateNamedVersion {
+                workspace_id: WS.into(),
+                new_version_id: "draft".into(),
+                name: "draft".into(),
+                from_version_id: VER.into(),
+                now_ms: 3,
+                request_id: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    let head = |store: &EngineStore, version: &str| {
+        store
+            .read_with(|conn| resolve_live_file_head(conn, &policy, WS, version, "guide"))
+            .unwrap()
+            .unwrap()
+            .blob_sha256
+            .unwrap()
+    };
+    let original = head(&store, VER);
+    assert_eq!(head(&store, "draft"), original);
+    write_version_text(&mut store, "draft", "guide", "guide.md", "revised", 4);
+    assert_eq!(
+        head(&store, "draft"),
+        dohc_engine_storage::hex_sha256(b"revised")
+    );
+    assert_eq!(head(&store, VER), original);
 }
 
 #[test]
@@ -432,6 +479,48 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         "expected document collection hit: {:?}",
         coll_res.results
     );
+
+    // A collection can be found by its directory or its exact schema path.
+    // Similar directory names must stay outside the requested scope.
+    for (query, collection, prefix, matches) in [
+        ("medications", "Health/Medications", "Health", true),
+        (
+            "medications",
+            "Health/Medications",
+            "Health/Medications/collection.yaml",
+            true,
+        ),
+        (
+            "medications",
+            "Health/Medications",
+            "Health/Medication",
+            false,
+        ),
+        ("medications", "Health/Medication", "Health", false),
+        ("pharmacy receipts", "Finances/Expenses", "Finances", true),
+        (
+            "pharmacy receipts",
+            "Finances/Expenses/dataset.json",
+            "Finances/Expenses",
+            true,
+        ),
+        ("pharmacy receipts", "Finances/Expenses", "Finance", false),
+        ("pharmacy receipts", "Finances/Expense", "Finances", false),
+    ] {
+        let request = RetrievalRequest {
+            surfaces: Some(vec![RetrievalKind::Collection]),
+            collection_path: Some(collection.into()),
+            path_prefix: Some(prefix.into()),
+            include_neighbors: false,
+            ..default_req(query)
+        };
+        let scoped = retrieve(&store, root, &request).unwrap();
+        assert_eq!(
+            scoped.results.len(),
+            usize::from(matches),
+            "{collection} under {prefix}"
+        );
+    }
 
     // Query 4: includeNeighbors=false suppresses inline related and neighbors.
     let no_neighbors = retrieve(
