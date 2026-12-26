@@ -732,6 +732,22 @@ export function CollectionTable(props: {
     );
   }
 
+  // Keep what was typed and selected for Copy. Parsing belongs only to the outgoing request.
+  function createText(form: Creating, fields: readonly CreateField[]) {
+    const names = { ...latestRelations.current, ...form.createLabels };
+    const fileNames = { ...latestFiles.current, ...form.createFiles };
+    return fields
+      .map((field) => [field.name, shown(form.drafts[field.fieldId], field, fileNames, names)])
+      .filter(([, value]) => value)
+      .map(([name, value]) => `${name}: ${value}`)
+      .join("\n");
+  }
+
+  const matchesKept = (form: Creating) =>
+    form.from &&
+    JSON.stringify(form.from.drafts) === JSON.stringify(form.drafts) &&
+    form.from.text === createText(form, supportedCreateFields);
+
   // Keep Create independent of the read context. A sibling can revoke one without the other.
   function observeCreate(event: Observation) {
     const active = adding.current;
@@ -743,15 +759,13 @@ export function CollectionTable(props: {
     const fields = (
       active.rules.tables.find((t) => t.tableId === active.tableId)?.createFields ?? []
     ).filter((field) => EDITORS.has(field.type));
-    const original = form.from?.drafts ?? initialCreateDrafts(fields);
-    if (JSON.stringify(form.drafts) === JSON.stringify(original)) return setCreating(null);
-    const names = { ...latestRelations.current, ...form.createLabels };
-    const fileNames = { ...latestFiles.current, ...form.createFiles };
-    const copy = fields
-      .map((field) => [field.name, shown(form.drafts[field.fieldId], field, fileNames, names)])
-      .filter(([, value]) => value)
-      .map(([name, value]) => `${name}: ${value}`)
-      .join("\n");
+    const copy = createText(form, fields);
+    if (
+      form.from
+        ? lists?.get(form.from.id)?.request === form.from.request && copy === form.from.text
+        : JSON.stringify(form.drafts) === JSON.stringify(initialCreateDrafts(fields))
+    )
+      return setCreating(null);
     setCreating(copy ? { ...form, copy, saving: false } : null);
   }
 
@@ -1070,15 +1084,20 @@ export function CollectionTable(props: {
     (creating.copy !== undefined ||
       !creating.from ||
       creating.saving === true ||
-      JSON.stringify(creating.from.drafts) !== JSON.stringify(creating.drafts));
+      !matchesKept(creating));
   const deleteDirty =
     deleting?.saving === true ||
     (deleting?.uncertain === true && !!rows?.some((row) => row.id === deleting.rowId));
   const dirty = editDirty || createDirty || deleteDirty || uploadingField !== null;
-  const hasCreateCopy = creating?.copy !== undefined;
+  const copyValue =
+    creating?.copy ??
+    (editing && (editing.copy !== undefined || (state !== "ready" && changed(editing)))
+      ? copyText(editing)
+      : undefined);
+  const hasCopy = copyValue !== undefined;
   useLayoutEffect(() => {
-    if (hasCreateCopy) return lists?.protectCopy();
-  }, [lists, hasCreateCopy]);
+    if (hasCopy) return lists?.protectCopy();
+  }, [lists, hasCopy]);
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -1614,21 +1633,13 @@ export function CollectionTable(props: {
     setTableNotice(null);
     const sending = { ...form, saving: true, notice: undefined };
     setCreating(sending);
-    const labels = { ...relations, ...form.createLabels };
     const result = await kept.lists.submit(
       {
         kind: "create",
         accountId: kept.lists.account ?? "",
         workspaceId: target.workspaceId,
         list: collection.name,
-        text: supportedCreateFields
-          .map((field) => [
-            field.name,
-            shown(values[field.fieldId], field, form.createFiles ?? files, labels),
-          ])
-          .filter(([, value]) => value)
-          .map(([name, value]) => `${name}: ${value}`)
-          .join("\n"),
+        text: createText(form, supportedCreateFields),
         drafts: form.drafts,
         createLabels: form.createLabels,
         createFiles: form.createFiles,
@@ -1688,7 +1699,7 @@ export function CollectionTable(props: {
       !creating.saving &&
       gone(creating.from)
     ) {
-      if (JSON.stringify(creating.from!.drafts) === JSON.stringify(creating.drafts)) {
+      if (matchesKept(creating)) {
         cancelUploads();
         setCreating(null);
       } else setCreating({ ...creating, from: undefined, checkFirst: true, notice: MOVED });
@@ -1926,13 +1937,8 @@ export function CollectionTable(props: {
       ))}
     </select>
   );
-  const copyValue =
-    creating?.copy ??
-    (editing && (editing.copy !== undefined || (state !== "ready" && changed(editing)))
-      ? copyText(editing)
-      : undefined);
   const copy =
-    hidden && hasCreateCopy && snapshot?.checkFailed && lists && !lists.count ? (
+    hidden && hasCopy && snapshot?.checkFailed && lists && !lists.count ? (
       <div className="named-kept">
         <p role="alert">dohc could not check your account. Try again.</p>
         <button className="named-link" type="button" onClick={() => void lists.check()}>

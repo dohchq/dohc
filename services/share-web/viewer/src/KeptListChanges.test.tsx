@@ -1510,6 +1510,73 @@ describe("an open New record when another widget refreshes", () => {
     expect(writes).toHaveLength(1);
   });
 
+  it.each([false, true])(
+    "keeps the exact text and selected name from a reopened create (reselect %s)",
+    async (reselect) => {
+      const { first, second } = await draft();
+      fates = [{ refused: { code: "invalid", message: "Try another." } }];
+      await press("Save record", first);
+      await shows("Try another.");
+      if (button("Cancel", first)) await press("Cancel", first);
+      refreshedLabel = "Mia";
+      await press("Edit", first);
+      await settle(
+        () => first.querySelector(".named-create-form")?.textContent?.includes("Mia") === true,
+      );
+      if (reselect) {
+        const toggle = () =>
+          first.querySelector<HTMLInputElement>('.named-create-form input[type="checkbox"]')!;
+        await act(async () => toggle().click());
+        await act(async () => toggle().click());
+      }
+      denyCreates = true;
+      await press("Refresh", second);
+      const copies = [...first.querySelectorAll(".named-kept-value")].map(
+        (item) => item.textContent,
+      );
+      const original = "Item: " + typed + "\nAmount: 001.50\nDetail: Maya";
+      expect(copies).toEqual(reselect ? [original.replace("Maya", "Mia"), original] : [original]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0]?.values).toEqual({ item: typed, amount: 1.5, detail: ["person-id"] });
+      if (reselect) await press("Cancel", first);
+      expect(button("Refresh", first)?.disabled).toBe(false);
+      expect(button("Delete", first)?.disabled).toBe(false);
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal("navigator", { clipboard: { writeText } });
+      await press("Copy unsent change", first);
+      expect(writeText).toHaveBeenCalledWith(original);
+    },
+  );
+  it("can recover a later edit copy after leaving a hidden New record copy", async () => {
+    const { first, second } = await draft();
+    denyCreates = true;
+    await press("Refresh", second);
+    expect(first.textContent).toContain(typed);
+    sessionFails = true;
+    await focus();
+    expect(first.textContent).not.toContain(typed);
+    await press("Work", host.querySelector(".cv-tabs")!);
+    await asked();
+    await press("Discard", dialog()!);
+    await settle(() => !host.querySelector(".named-collection"));
+    denyCreates = false;
+    await goTo("Trip");
+    const [a, b] = host.querySelectorAll("section.cv-card");
+    await press("Edit Amount: 960", a);
+    setControlValue(a!.querySelector<HTMLInputElement>(".named-cell-editor input")!, "001.60");
+    replaced = true;
+    await press("Refresh", b);
+    expect(a!.textContent).not.toContain("001.60");
+    expect(button("Try again", a)).toBeDefined();
+    sessionFails = false;
+    await press("Try again", a);
+    await shows("001.60");
+    expect(button("Copy unsent change", a)).toBeDefined();
+    await press("Cancel", a);
+    expect(leaving()).toBe(false);
+    expect(writes).toEqual([]);
+  });
+
   it("revokes a Save waiting for an account check", async () => {
     const { first, second } = await draft();
     heldPath = "/api/account/session";
