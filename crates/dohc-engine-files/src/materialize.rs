@@ -5852,13 +5852,34 @@ fn notice_names_entry(root: &Path, receipt: &Path, path: &str) -> Result<bool, M
     }
     // A folding disk can still distinguish two names in the same bucket.
     // Compare directory entries, not file numbers shared by hard links.
-    let saved = resolve_target(root, &copy)?;
-    ensure_target_symlink_free(root, &saved)?;
-    Ok(crate::reconcile::may_share_entry_in(
-        root,
-        &saved,
-        &root.join(path),
-    ))
+    let saved = match resolve_target(root, &copy) {
+        Err(MaterializeError::Io {
+            kind: ErrorKind::NotADirectory,
+            ..
+        }) => return Ok(false),
+        result => result?,
+    };
+    if projection_has_file_ancestor(root, &saved)? {
+        return Ok(false);
+    }
+    let target = root.join(path);
+    // A delete and the next merge can both finish before the desktop
+    // polls. Neither spelling exists yet, so there is no entry to compare.
+    // The desktop still requires the placed file's identity and digest.
+    if !entry_exists(&target)? && !entry_exists(&saved)? {
+        let old_dir = saved.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+        let new_dir = target.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+        if old_dir == new_dir {
+            return Ok(true);
+        }
+        return match same_file::is_same_file(old_dir, new_dir) {
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Ok(false)
+            }
+            result => result.map_err(|err| MaterializeError::io(old_dir, &err)),
+        };
+    }
+    Ok(crate::reconcile::may_share_entry_in(root, &saved, &target))
 }
 
 fn valid_receipt_id(id: &str) -> bool {
@@ -6527,6 +6548,40 @@ mod tests {
             now_ms: 1,
             faults: &NoFaults,
         }
+    }
+
+    #[test]
+    fn a_vacated_name_does_not_match_another_folder_or_a_file_in_its_place() {
+        let scratch = Scratch::new("vacated-folder");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let receipt = root.join("notice.json");
+        let next = "Ｄir/a (kept copy).mov";
+        std::fs::write(&receipt, br#"{"copy":"Dir/a (kept copy).mov"}"#).unwrap();
+        std::fs::create_dir(root.join("Ｄir")).unwrap();
+        std::fs::create_dir(root.join("Dir")).unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::remove_dir(root.join("Dir")).unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::write(root.join("Dir"), b"now a file").unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+    }
+
+    #[test]
+    fn a_merge_can_reuse_a_vacated_name_without_claiming_a_distinct_file() {
+        let scratch = Scratch::new("reuse-after-delete");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let receipt = dir.join("moved-00000000-0000-0000-0000-000000000001.json");
+        let original = "Ａ (kept copy).mov";
+        let next = "a (kept copy).mov";
+        let notice = serde_json::json!({"copy":original});
+        std::fs::write(&receipt, notice.to_string()).unwrap();
+        std::fs::write(root.join(original), b"original").unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::remove_file(root.join(original)).unwrap();
+        assert!(notice_names_entry(&root, &receipt, next).unwrap());
+        assert!(!notice_names_entry(&root, &receipt, "b (kept copy).mov").unwrap());
     }
 
     #[test]

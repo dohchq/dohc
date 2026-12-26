@@ -105,20 +105,22 @@ it.skipIf(engine.missing)(
   60_000,
 );
 
-it.skipIf(engine.missing).each(["switch", "merge"])(
+it.skipIf(engine.missing).each(["switch", "merge", "merge after deletion"])(
   "a kept original survives a fork but its notice does not follow another version's file after a %s",
   async (operation) => {
     const home = await openRealCapture("kept-version");
     const { capture, root } = home;
     const workspace = { ...home, rootPath: root };
     const kept = "film (kept copy).mov";
-    const file = join(root, kept);
+    const incoming = operation === "merge after deletion" ? "Film (kept copy).mov" : kept;
+    const file = join(root, incoming);
     readLocalStateFrom(home.sessions);
     try {
       const draft = (await capture.createVersion("Draft")).activeVersionId;
       await writeFile(file, "unrelated");
-      await waitForPathMoments(capture, kept, 1);
+      await waitForPathMoments(capture, incoming, 1);
       await capture.switchVersion("main");
+      if (operation === "merge after deletion") await capture.createVersion("Other");
       await writeFile(join(root, "film.mov"), "local");
       await outsideWriteCopies(workspace).beforeWrite(
         "film.mov",
@@ -140,9 +142,11 @@ it.skipIf(engine.missing).each(["switch", "merge"])(
       const notices = async () => (await capture.listKeptCopies()).outsideWriteCopies;
       const original = await notices();
       expect(original).toEqual([["film.mov", kept, expect.any(String)]]);
-      await capture.createVersion("Same");
-      await capture.switchVersion("main");
-      expect(await notices()).toEqual(original);
+      if (operation !== "merge after deletion") {
+        await capture.createVersion("Same");
+        await capture.switchVersion("main");
+        expect(await notices()).toEqual(original);
+      }
       await expect(
         outsideWriteCopies(workspace).beforeWrite(
           kept,
@@ -153,6 +157,12 @@ it.skipIf(engine.missing).each(["switch", "merge"])(
       ).rejects.toThrow("Move the kept copy");
       if (operation === "switch") {
         await capture.switchVersion(draft);
+      } else if (operation === "merge after deletion") {
+        // No intervening notice poll. Neither spelling exists when the
+        // merge checks whether it can create the incoming file.
+        await capture.switchVersion("main");
+        await expect(readFile(join(root, kept))).rejects.toMatchObject({ code: "ENOENT" });
+        await capture.mergeVersionIntoMain(draft);
       } else {
         await capture.mergeVersionIntoMain(draft);
         const { conflicts } = await capture.listOpenConflictsPage();
@@ -165,7 +175,7 @@ it.skipIf(engine.missing).each(["switch", "merge"])(
       expect(await reopened.list()).toEqual([]);
       await expect(
         reopened.beforeWrite(
-          kept,
+          incoming,
           null,
           () => true,
           async () => true,
