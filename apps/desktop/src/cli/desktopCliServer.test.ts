@@ -4,11 +4,8 @@ import {
   requestDeclaredWriteTool,
   retryKeptEdits,
   saveRecoveryCopy,
-  stopAgain as stopAgainTool,
   stopLiveEditing,
-  workspaceStatus,
 } from "@dohc/mcp/tools";
-import { testRoomHome } from "../workspaces/testRoomHome";
 import { SHARE_OMITTED_CONNECTIONS } from "@dohc/workspace-contracts/links";
 import { type OwnerLiveQuarantine } from "../ipc/bridgeContract";
 import { pendingStopHarness } from "../testing/ownerLiveStop.test-helper";
@@ -31,11 +28,7 @@ import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directDocumentProjection } from "../workspaces/documentProjection";
-import {
-  VersionFilesError,
-  WORKSPACE_METHOD,
-  type VersionedLiveAdapter,
-} from "@dohc/workspace-engine-client";
+import { VersionFilesError, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { executeCli } from "@dohc/cli";
 import {
   CLI_PROTOCOL_VERSION,
@@ -44,10 +37,6 @@ import {
 } from "@dohc/cli/protocol";
 import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { createDesktopCliServer } from "./desktopCliServer";
-import {
-  createAgentRunUndoActions,
-  type AgentRunUndoActionDependencies,
-} from "../ipc/agentRunUndoActions";
 import {
   createWorkspaceVersionActions,
   type WorkspaceVersionActionDependencies,
@@ -59,7 +48,6 @@ import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { JoinedSharedChannel, RegistryEntry } from "../workspaces/registryStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { createChatWrites } from "../workspaces/chatWrites";
 import type { AuthoredPathChanges } from "../workspaces/workspaceEngineCapture";
 import { readWorkspaceEnginePolicy } from "../workspaces/workspaceEnginePolicyFile";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
@@ -70,12 +58,10 @@ import type { ShareViewWriteScope } from "../workspaces/shareWriteGate";
 
 type State = Record<string, never>;
 type Dependencies = Parameters<typeof createDesktopCliServer<State>>[0];
-// What the CLI reads from the engine, plus what the shared History undo and version changes call.
+// What the CLI reads from the engine, plus what shared version changes call.
 type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>> &
   Pick<
     WorkspaceEngineCapture,
-    | "planUndoAgentRun"
-    | "undoAgentRun"
     | "switchVersion"
     | "finishVersionSwitch"
     | "mergeVersionIntoMain"
@@ -87,6 +73,16 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
 
 // A share view of some files, at View.
 const SHARED_VIEW: ShareViewWriteScope = { access: "view", ended: false, membership: false };
+
+function requestThrough(options: () => CliServerOptions) {
+  const token = "a".repeat(64);
+  return async (input: CliRequestWithoutToken) => {
+    const line = await handleCliRequestLine(JSON.stringify({ ...input, token }), token, options());
+    const response = cliTransportResponseSchema.parse(JSON.parse(line));
+    if (!response.ok) throw Error(response.error);
+    return response.result;
+  };
+}
 
 function fixture(
   rootPath = resolve("cli-workspace"),
@@ -114,37 +110,19 @@ function fixture(
     fileObjectIdForPath: vi.fn(async () => "object"),
     keepOutsideChange: vi.fn(async (_path: string) => true),
     filePathForObjectId: vi.fn(async () => "notes.md"),
-    listMoments:
-      vi.fn<NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["listMoments"]>(),
-    readMoment:
-      vi.fn<NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["readMoment"]>(),
-    listKeptCopies:
-      vi.fn<
-        NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["listKeptCopies"]
-      >(),
-    saveKeptCopy:
-      vi.fn<
-        NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["saveKeptCopy"]
-      >(),
+    listMoments: vi.fn<Capture["listMoments"]>(),
+    readMoment: vi.fn<Capture["readMoment"]>(),
+    listKeptCopies: vi.fn<Capture["listKeptCopies"]>(),
+    saveKeptCopy: vi.fn<Capture["saveKeptCopy"]>(),
     restoreProtectedCopy: vi.fn<Capture["restoreProtectedCopy"]>(),
     discardProtectedCopy: vi.fn<Capture["discardProtectedCopy"]>(),
-    heldNoteChange:
-      vi.fn<
-        NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["heldNoteChange"]
-      >(),
-    listRetainedCopies:
-      vi.fn<
-        NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["listRetainedCopies"]
-      >(),
-    deleteRetainedCopies:
-      vi.fn<
-        NonNullable<
-          ReturnType<Dependencies["activity"]["engineCaptureFor"]>
-        >["deleteRetainedCopies"]
-      >(),
-    listVersions: vi.fn<
-      NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor"]>>["listVersions"]
-    >(async () => ({ versions: [], activeVersionId: "main" })),
+    heldNoteChange: vi.fn<Capture["heldNoteChange"]>(),
+    listRetainedCopies: vi.fn<Capture["listRetainedCopies"]>(),
+    deleteRetainedCopies: vi.fn<Capture["deleteRetainedCopies"]>(),
+    listVersions: vi.fn<Capture["listVersions"]>(async () => ({
+      versions: [],
+      activeVersionId: "main",
+    })),
     ...historyPageFields,
     compareVersions: vi.fn<Capture["compareVersions"]>(async () => ({
       files: [],
@@ -221,75 +199,14 @@ function fixture(
           undoDelete: async () => undefined,
         }),
     ) as Capture["changePathsAs"],
-    planUndoAgentRun: vi.fn<Capture["planUndoAgentRun"]>(async (agentRunId) => ({
-      agentRunId,
-      agentName: null,
-      planToken: "plan-token",
-      truncated: false,
-      scannedChanges: 0,
-      restorable: [],
-      skipped: [],
-    })),
-    undoAgentRun: vi.fn<Capture["undoAgentRun"]>(async (agentRunId) => ({
-      agentRunId,
-      correlationId: null,
-      truncated: false,
-      restored: [],
-      skipped: [],
-      failed: [],
-    })),
   };
-  const requestWorkspace = vi.fn(
-    async (_root: string, _id: string, method: string, _input: unknown) =>
-      method === WORKSPACE_METHOD.searchQueryChatMessagesGranular
-        ? { results: [{ threadId: "thread", messageId: null, text: "Title" }], saturated: false }
-        : [{ threadId: "thread", messageCount: 2, lastReadSequence: 1 }],
-  );
   let currentCapture: Capture | null = capture;
-  let daemon: ReturnType<Dependencies["currentDaemon"]> = { requestWorkspace };
   let options!: CliServerOptions;
+  const daemon = { requestWorkspace: vi.fn() };
   const handle: CliServerHandle = {
     socketPath: "socket",
     tokenPath: "token",
     close: vi.fn(async () => undefined),
-  };
-  const chatWrites = createChatWrites({
-    findWorkspace: (id) => rows.get(id) ?? null,
-    roomHome: (id) => testRoomHome(rows.get(id) ?? null),
-    listRoomShares: async () => undefined,
-    currentPathOf: async () => null,
-    warmCredentials: async () => undefined,
-    currentCredentialGeneration: () => 0,
-    currentSessionKey: () => null,
-    sessionChanging: () => false,
-    currentCredentials: () => null,
-    localUserDisplayName: () => "Local name",
-    agentDisplayName: async () => "Agent",
-    agentIdsToWake: async (_body, dmAgentId) => (dmAgentId === null ? [] : [dmAgentId]),
-    localInstallationId: () => "local:device",
-    projectChatBookmarks: vi.fn(),
-    queueCloudSync: vi.fn(),
-    syncSharedChannelsForChatTarget: async () => undefined,
-    pushShareViewChat: async () => undefined,
-    scanChatDispatch: async () => undefined,
-    betweenDispatchScans: (_workspaceId, write) => write(),
-    notifyRenderer: () => undefined,
-  });
-  // The shared History undo, over this fixture's capture. No window is open.
-  const agentRunUndoDependencies: AgentRunUndoActionDependencies<never> = {
-    requireEngineCapture: async () => {
-      if (!currentCapture) throw new Error("No capture in this fixture.");
-      return { capture: currentCapture };
-    },
-    assertWritable: () => undefined,
-    localPerson: async () => ({ kind: "human", humanId: "local:test" }),
-    localPersonId: () => "person-local",
-    savedAgentName: () => undefined,
-    windowShows: vi.fn(() => false),
-    isCleanWindowSession: () => false,
-    queueCloudSync: vi.fn(),
-    notifyRenderer: vi.fn(),
-    refreshPendingShare: vi.fn(),
   };
   // The shared version changes, run at once as if no window were open.
   const workspaceVersionDependencies: WorkspaceVersionActionDependencies = {
@@ -304,7 +221,7 @@ function fixture(
     noticesChanged: vi.fn(),
   };
   const dependencies: Dependencies = {
-    agentRunUndo: createAgentRunUndoActions(agentRunUndoDependencies),
+    agentRunUndo: { undo: vi.fn() },
     workspaceVersions: createWorkspaceVersionActions(workspaceVersionDependencies),
     notices: vi.fn(async () => []),
     anyAgentRun: vi.fn(() => false),
@@ -322,15 +239,7 @@ function fixture(
         elements: [],
         appState: {},
       })),
-      planUndoAgentRun: vi.fn(async (_workspace, input: { agentRunId: string }) => ({
-        agentRunId: input.agentRunId,
-        agentName: null,
-        planToken: "plan-token",
-        truncated: false,
-        scannedChanges: 0,
-        restorable: [],
-        skipped: [],
-      })),
+      planUndoAgentRun: vi.fn(),
       inboxList: vi.fn(async () => ({ exists: false, items: [], hasMore: false })),
       workspaceSearch: vi.fn(async () => ({
         versionId: "main",
@@ -395,7 +304,7 @@ function fixture(
     },
     linkedChatStoreFor: vi.fn(() => store),
     accountReadOwner: vi.fn(async (): Promise<string | undefined> => undefined),
-    currentDaemon: vi.fn(() => daemon),
+    currentDaemon: () => daemon,
     agentDispatchStoreHandleFor: vi.fn(() => ({ store: dispatchStore })),
     sharedViewOf: vi.fn(() => null),
     sharedViewHistory: vi.fn(() => {
@@ -429,7 +338,7 @@ function fixture(
     }),
     markDeletedUnderPath: vi.fn(),
     documentProjection: directDocumentProjection,
-    chatWrites,
+    chatWrites: {} as never,
     startCliServer: vi.fn(async (input) => {
       options = input;
       return handle;
@@ -459,21 +368,11 @@ function fixture(
     rows,
     authorities,
     capture,
-    store,
-    dispatchStore,
-    requestWorkspace,
-    handle,
     dependencies,
-    agentRunUndoDependencies,
-    workspaceVersionDependencies,
-    chatWrites,
     create: () => createDesktopCliServer(dependencies),
     options: () => options,
     setCapture: (value: typeof currentCapture) => {
       currentCapture = value;
-    },
-    setDaemon: (value: typeof daemon) => {
-      daemon = value;
     },
   };
 }
@@ -620,13 +519,13 @@ describe("raw fileWrite socket requests", () => {
     const root = await createTestScratch("dohc-cli-file-write-");
     const f = fixture(root);
     await f.create().startDesktopCliServer();
-    const invoke = async (files: CliFileWrite[], actor = "agent", agent?: string) => {
+    const invoke = async (files: CliFileWrite[]) => {
       const line = await handleCliRequestLine(
         JSON.stringify({
           token: "a".repeat(64),
           protocolVersion: CLI_PROTOCOL_VERSION,
           verb: "fileWrite",
-          args: { cwd: root, actor, agent, requestId: "raw", files },
+          args: { cwd: root, actor: "agent", requestId: "raw", files },
         }),
         "a".repeat(64),
         f.options(),
@@ -687,23 +586,18 @@ describe("raw fileWrite socket requests", () => {
 });
 
 describe("raw fileMove and fileDelete socket requests", () => {
-  async function setup(configure?: (f: ReturnType<typeof fixture>) => void) {
+  async function setup() {
     const root = await createTestScratch("dohc-cli-file-move-");
     await openedLocalState({ workspaceId: "workspace", rootPath: root });
     const f = fixture(root);
-    configure?.(f);
     await f.create().startDesktopCliServer();
-    const invoke = async (
-      verb: "fileMove" | "fileDelete",
-      args: Record<string, unknown>,
-      actor = "agent",
-    ) => {
+    const invoke = async (verb: "fileMove" | "fileDelete", args: Record<string, unknown>) => {
       const line = await handleCliRequestLine(
         JSON.stringify({
           token: "a".repeat(64),
           protocolVersion: CLI_PROTOCOL_VERSION,
           verb,
-          args: { cwd: root, actor, requestId: "raw", ...args },
+          args: { cwd: root, actor: "agent", requestId: "raw", ...args },
         }),
         "a".repeat(64),
         f.options(),
@@ -845,11 +739,6 @@ async function shareCopyFixture() {
   const f = fixture(root);
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "workspace", ownerUserId: "owner", createdAtMs: 1 });
-  storage.workspaces.claim({
-    workspaceId: "other-workspace",
-    ownerUserId: "owner",
-    createdAtMs: 1,
-  });
   const share = {
     shareId: "share",
     workspaceId: "workspace",
@@ -871,10 +760,6 @@ async function shareCopyFixture() {
     parentGrantId: null,
   };
   storage.createShare({ share, grant });
-  storage.createShare({
-    share: { ...share, shareId: "foreign", workspaceId: "other-workspace" },
-    grant: { ...grant, shareId: "foreign", grantId: "foreign-grant" },
-  });
   const handler = testHandler(storage, {
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     namedBrowserSessionLimits: {
@@ -893,7 +778,7 @@ async function shareCopyFixture() {
     email: "owner@test",
     token: "secret",
   };
-  let generation = 1;
+  const generation = 1;
   const remote = vi.fn(async (workspace: RegistryEntry) => {
     if (!workspaceRemoteMatchesCredentials(workspace.remote!, credentials))
       throw Error("Sign in to the account that synced this workspace.");
@@ -913,48 +798,24 @@ async function shareCopyFixture() {
     relayJson: relay,
   });
   await f.create().startDesktopCliServer();
-  const transport = async (input: CliRequestWithoutToken) => {
-    const line = await handleCliRequestLine(
-      JSON.stringify({ ...input, token: "a".repeat(64) }),
-      "a".repeat(64),
-      f.options(),
-    );
-    const response = cliTransportResponseSchema.parse(JSON.parse(line));
-    if (!response.ok) throw Error(response.error);
-    return response.result;
-  };
-  const copy = async (door: "cli" | "mcp", shareId = "share", grantId = "grant") => {
-    if (door === "mcp")
-      return getShareCopyDetails({ root, home: "state", request: transport }, { shareId, grantId });
-    const result = await executeCli({
-      argv: ["share", "copy", shareId, grantId, "--json"],
-      cwd: root,
-      env: {},
-      request: transport,
-    });
-    if (!result.stdout) return { ok: false, reason: result.stderr };
-    const { schemaVersion: _schemaVersion, ...details } = JSON.parse(result.stdout);
-    return details;
-  };
+  const transport = requestThrough(f.options);
   return {
-    ...f,
-    copy,
-    remote,
+    copy: () =>
+      getShareCopyDetails(
+        { root, home: "state", request: transport },
+        { shareId: "share", grantId: "grant" },
+      ),
     relay,
-    storage,
-    rotate: () => {
-      generation++;
-    },
     otherAccount: () => {
       credentials = { ...credentials, userId: "stranger" };
     },
   };
 }
 
-describe.each(["mcp"] as const)("share copy through %s", (door) => {
+describe("share copy through MCP", () => {
   it("returns the owner's exact details without credentials", async () => {
     const f = await shareCopyFixture();
-    expect(await f.copy(door)).toEqual({
+    expect(await f.copy()).toEqual({
       status: "active",
       shareCode: "dohc-share:share:https://relay.test",
       browserInvitationUrl: SHARE_WEB_ORIGIN + "/s/edit/grant",
@@ -964,7 +825,7 @@ describe.each(["mcp"] as const)("share copy through %s", (door) => {
   it("refuses another account before contacting the relay", async () => {
     const f = await shareCopyFixture();
     f.otherAccount();
-    expect(await f.copy(door)).toMatchObject({
+    expect(await f.copy()).toMatchObject({
       ok: false,
       reason: expect.stringContaining("Sign in"),
     });
@@ -972,36 +833,26 @@ describe.each(["mcp"] as const)("share copy through %s", (door) => {
   });
 });
 
-// Both agent doors reach the desktop engine's Save recovery copy and Try again
-// through the desktop CLI server. The stand-in engine keeps refused edits per
-// workspace, as main's own record does. It leaves the incident to the server.
-async function keptEditsFixture(options: { engine?: boolean; caller?: string } = {}) {
+async function keptEditsFixture(caller = "") {
   const root = await createTestScratch("dohc-cli-kept-edits-");
   await mkdir(join(root, "notes"), { recursive: true });
   await writeFile(join(root, "notes", "plan.md"), "plan");
   await writeFile(join(root, "elsewhere.md"), "elsewhere");
-  const cwd = join(root, options.caller ?? "");
+  const cwd = join(root, caller);
   await mkdir(cwd, { recursive: true });
   const f = fixture(root);
-  const row = (
-    objectId: string,
-    path: string,
-    incident = "outbox:delivery:0",
-    recovery: OwnerLiveQuarantine["recovery"] = "paused",
-  ): OwnerLiveQuarantine => ({
+  const row = (objectId: string, path: string): OwnerLiveQuarantine => ({
     objectId,
     path,
     reason: "invalid-update",
     storedOn: "this-computer",
-    incident,
-    recovery,
+    incident: "outbox:delivery:0",
+    recovery: "paused",
   });
   const kept: Record<string, OwnerLiveQuarantine[]> = {
     workspace: [row("object-plan", "notes/plan.md")],
     other: [row("object-elsewhere", "elsewhere.md")],
   };
-  const pending: Record<string, string[]> = {};
-  const notSent: Record<string, string[]> = {};
   const save = vi.fn(async (workspace: RegistryEntry, path: string, incident?: string) => {
     const found = kept[workspace.workspaceId]?.find(
       (candidate) =>
@@ -1009,135 +860,37 @@ async function keptEditsFixture(options: { engine?: boolean; caller?: string } =
     );
     if (!found)
       throw new Error("dohc has no kept edits for this file now, so there is nothing to save.");
-    // A copy of edits the server keeps is confirmed to it, as the desktop engine does.
-    if (found.storedOn === "server") found.recovery = "copied";
-    return {
-      copyPath: path.replace(/\.md$/, " (recovered).md"),
-      packagePath: `.dohc/local/live-recovery/${path.replace(/\.md$/, " (recovered).dohc-recovery.json")}`,
-      notInNote: 0,
-      storedOn: found.storedOn,
-      keptEdits: found.storedOn === "server" ? ("copied" as const) : ("kept" as const),
-    };
+    throw new Error("Unexpected recovery of an existing edit");
   });
-  const retry = vi.fn(async (workspace: RegistryEntry, objectId: string, _incident: string) => {
-    const found = kept[workspace.workspaceId]?.find((candidate) => candidate.objectId === objectId);
-    if (found?.recovery === "unreadable") return;
-    if (
-      !found ||
-      (found.recovery !== "paused" && !(found.storedOn === "server" && found.recovery === "copied"))
-    )
-      throw new Error("This document changed. Check where it stands now, then try again.");
-    found.recovery = "retrying";
-  });
-  // Stands in for the window's guarded Stop of the row's document: a not-written release writes the file and its row ends.
-  const stoppedIn: string[] = [];
-  const stopAgain = vi.fn(
-    async (
-      operation: { workspace: RegistryEntry },
-      again: { path: string; objectId: string; recovery: "not-written" | "stopping" },
-    ) => {
-      stoppedIn.push(operation.workspace.workspaceId);
-      const rows = kept[operation.workspace.workspaceId] ?? [];
-      const found = rows.find(
-        (candidate) =>
-          candidate.objectId === again.objectId &&
-          again.recovery === "not-written" &&
-          candidate.recovery === "not-written",
-      );
-      if (found) rows.splice(rows.indexOf(found), 1);
-      return { keptEdits: found ? ("recovered" as const) : ("kept" as const) };
-    },
-  );
-  if (options.engine !== false)
-    f.dependencies.ownerLiveRecovery = {
-      keptEdits: (workspaceId) => kept[workspaceId] ?? [],
-      pendingShare: (workspaceId) => pending[workspaceId] ?? [],
-      pendingShareWhileOpen: (workspaceId) => notSent[workspaceId] ?? [],
-      save,
-      retry,
-      stopAgain,
-    };
-  await f.create().startDesktopCliServer();
-  const transport = async (input: CliRequestWithoutToken) => {
-    const line = await handleCliRequestLine(
-      JSON.stringify({ ...input, token: "a".repeat(64) }),
-      "a".repeat(64),
-      f.options(),
-    );
-    const response = cliTransportResponseSchema.parse(JSON.parse(line));
-    if (!response.ok) throw Error(response.error);
-    return response.result;
-  };
-  const cli = async (...argv: string[]) => {
-    const result = await executeCli({
-      argv: ["document", ...argv, "--json"],
-      cwd,
-      env: {},
-      request: transport,
-    });
-    if (!result.stdout) return { ok: false, reason: result.stderr };
-    const { schemaVersion: _schemaVersion, ...answer } = JSON.parse(result.stdout);
-    return answer;
-  };
-  const ctx = { root: cwd, home: join(root, "state"), request: transport };
-  const doors = {
-    cli: {
-      list: () => cli("kept-edits"),
-      save: (path: string, incident?: string) =>
-        incident === undefined
-          ? cli("save-recovery-copy", path)
-          : cli("save-recovery-copy", path, incident),
-      retry: (path: string, incident: string) => cli("retry-kept-edits", path, incident),
-      stopAgain: (path: string, incident: string) => cli("stop-again", path, incident),
-    },
-    mcp: {
-      list: async () => {
-        const status = await workspaceStatus(ctx);
-        return "keptEdits" in status
-          ? {
-              ok: true,
-              keptEdits: status.keptEdits,
-              pendingShare: status.pendingShare,
-              pendingShareWhileOpen: status.pendingShareWhileOpen,
-            }
-          : { ok: false, reason: "no keptEdits" };
-      },
-      save: (path: string, incident?: string) =>
-        saveRecoveryCopy(ctx, incident === undefined ? { path } : { path, incident }),
-      retry: (path: string, incident: string) => retryKeptEdits(ctx, { path, incident }),
-      stopAgain: (path: string, incident: string) => stopAgainTool(ctx, { path, incident }),
-    },
-  };
-  return {
-    ...f,
-    root,
-    cwd,
-    ctx,
-    transport,
-    kept,
-    pending,
-    notSent,
-    row,
+  const retry = vi.fn();
+  f.dependencies.ownerLiveRecovery = {
+    keptEdits: (workspaceId) => kept[workspaceId] ?? [],
+    pendingShare: () => [],
+    pendingShareWhileOpen: () => [],
     save,
     retry,
-    stopAgain,
-    stoppedIn,
-    doors,
+    stopAgain: vi.fn(),
   };
+  const transport = requestThrough(f.options);
+  const ctx = { root: cwd, home: join(root, "state"), request: transport };
+  return { ...f, root, ctx, transport, kept, save, retry };
 }
 
-describe.each(["mcp"] as const)("kept edits through %s", (door) => {
+describe("kept edits through MCP", () => {
   it("refuses another workspace's kept edits and a path outside this workspace", async () => {
     const f = await keptEditsFixture();
-    expect(await f.doors[door].retry("elsewhere.md", "outbox:delivery:0")).toMatchObject({
+    await f.create().startDesktopCliServer();
+    expect(
+      await retryKeptEdits(f.ctx, { path: "elsewhere.md", incident: "outbox:delivery:0" }),
+    ).toMatchObject({
       ok: false,
       reason: expect.stringContaining("no kept edits"),
     });
-    expect(await f.doors[door].save("elsewhere.md")).toMatchObject({
+    expect(await saveRecoveryCopy(f.ctx, { path: "elsewhere.md" })).toMatchObject({
       ok: false,
       reason: expect.stringContaining("no kept edits"),
     });
-    expect(await f.doors[door].save("../outside.md")).toMatchObject({
+    expect(await saveRecoveryCopy(f.ctx, { path: "../outside.md" })).toMatchObject({
       ok: false,
       reason: expect.stringContaining("path rejected"),
     });
@@ -1151,130 +904,16 @@ describe.each(["mcp"] as const)("kept edits through %s", (door) => {
 // Both agent doors reach Live documents' list, Stop and Resume through the
 // desktop CLI server, wired as main wires them: the dialog's own actions,
 // with a stand-in server that hosts notes/plan.md.
-// A stand-in for the engine's record of who stopped or resumed each document,
-// with its rules: a Stop replaces a pending Resume, any other begin over a
-// pending change records nothing, and a finish for another change does nothing.
-type ChangeAuthorRow =
-  | { kind: "person"; personId: string }
-  | { kind: "agent"; agentId: string; onBehalfOf: string; depth: number };
-function liveChangeRecord() {
-  const pending = new Map<
-    string,
-    { changeId: string; action: "stopped" | "resumed"; path: string; author: ChangeAuthorRow }
-  >();
-  const last = new Map<
-    string,
-    { action: "stopped" | "resumed"; atMs: number; author: ChangeAuthorRow }
-  >();
-  let next = 0;
-  const record = {
-    begin: vi.fn(
-      async (
-        _workspace: unknown,
-        input: {
-          objectId: string;
-          path: string;
-          action: "stopped" | "resumed";
-          author: ChangeAuthorRow;
-          before: string;
-        },
-      ) => {
-        const earlier = pending.get(input.objectId);
-        if (earlier && !(input.action === "stopped" && earlier.action === "resumed")) return null;
-        const changeId = `change-${++next}`;
-        pending.set(input.objectId, {
-          changeId,
-          action: input.action,
-          path: input.path,
-          author: input.author,
-        });
-        return { changeId };
-      },
-    ),
-    finish: vi.fn(
-      async (
-        _workspace: unknown,
-        input: { objectId: string; changeId: string; outcome: "applied" | "unrecorded" },
-      ) => {
-        const change = pending.get(input.objectId);
-        if (change?.changeId !== input.changeId) return false;
-        pending.delete(input.objectId);
-        if (input.outcome === "applied")
-          last.set(input.objectId, { action: change.action, atMs: 7, author: change.author });
-        return true;
-      },
-    ),
-    list: vi.fn(async (_workspace: unknown, objectIds: readonly string[]) =>
-      [...new Set([...objectIds, ...pending.keys()])]
-        .filter((objectId) => pending.has(objectId) || last.has(objectId))
-        .map((objectId) => ({
-          objectId,
-          ...(pending.has(objectId) ? { pending: pending.get(objectId)! } : {}),
-          ...(last.has(objectId) ? { last: last.get(objectId)! } : {}),
-        })),
-    ),
-  };
-  return { record, pending, last };
-}
-
-async function liveDocumentsFixture(
-  options: {
-    caller?: string;
-    record?: ReturnType<typeof liveChangeRecord>["record"];
-    paused?: "refused" | "failing";
-  } = {},
-) {
-  const f = await keptEditsFixture(options);
+async function liveDocumentsFixture(options: { caller?: string } = {}) {
+  const f = await keptEditsFixture(options.caller);
   const h = pendingStopHarness("workspace", "notes/plan.md", "object-plan", {
     ownerLiveQuarantines: () => f.kept.workspace ?? [],
-    ...(options.paused ? { resumeOwnerLivePause: async () => options.paused! } : {}),
-    ...(options.record
-      ? {
-          liveChanges: options.record,
-          person: () => ({ kind: "person" as const, personId: "person-here" }),
-        }
-      : {}),
   });
-  // What the server's answer says about this request: absent like a server without the field.
-  const answer: { changed?: boolean } = {};
-  const documents: Record<string, unknown>[] = [
-    { path: "notes/plan.md", objectId: "object-plan", status: "ready" },
-    {
-      path: "notes/held.md",
-      objectId: "object-held",
-      status: "unavailable",
-      reason: "conflict-parent-withheld",
-    },
-  ];
-  const retired: Record<string, unknown>[] = [
-    { path: "notes/old.md", objectId: "object-old", status: "retired" },
-  ];
   h.relay.mockImplementation(async (_credentials, path, init) => {
     expect(path.startsWith("/sync/workspace/live-host")).toBe(true);
-    const body =
-      init?.body === undefined
-        ? undefined
-        : (JSON.parse(String(init.body)) as { path: string; objectId?: string });
-    if (init?.method === "DELETE")
-      return {
-        ok: true,
-        objectId: body!.objectId,
-        path: body!.path,
-        status: "retired",
-        acceptedCursor: 3,
-        ...answer,
-      };
-    if (init?.method === "POST")
-      return {
-        ok: true,
-        objectId: "object-plan",
-        path: body!.path,
-        status: "preparing",
-        ...answer,
-      };
-    return path.includes("retired=1")
-      ? { ok: true, documents: retired, nextCursor: null }
-      : { ok: true, documents };
+    expect(init?.method).toBe("POST");
+    const body = JSON.parse(String(init?.body));
+    return { ok: true, objectId: "object-plan", path: body.path, status: "preparing" };
   });
   const activity = vi.fn();
   const authors: unknown[] = [];
@@ -1303,21 +942,11 @@ async function liveDocumentsFixture(
     ),
   };
   await f.create().startDesktopCliServer();
-  const transport = async (input: CliRequestWithoutToken) => {
-    const line = await handleCliRequestLine(
-      JSON.stringify({ ...input, token: "a".repeat(64) }),
-      "a".repeat(64),
-      f.options(),
-    );
-    const response = cliTransportResponseSchema.parse(JSON.parse(line));
-    if (!response.ok) throw Error(response.error);
-    return response.result;
-  };
-  const cwd = join(f.root, options.caller ?? "");
+  const { transport, ctx } = f;
   const cli = async (...argv: string[]) => {
     const result = await executeCli({
       argv: ["document", ...argv, "--json"],
-      cwd,
+      cwd: ctx.root,
       env: {},
       request: transport,
     });
@@ -1325,7 +954,6 @@ async function liveDocumentsFixture(
     const { schemaVersion: _schemaVersion, ...answer } = JSON.parse(result.stdout);
     return answer;
   };
-  const ctx = { root: cwd, home: join(f.root, "state"), request: transport };
   const doors = {
     cli: {
       list: () => cli("live"),
@@ -1340,7 +968,7 @@ async function liveDocumentsFixture(
       resume: (path: string) => requestDeclaredWriteTool(ctx, "dohc_resume_live_editing", { path }),
     },
   };
-  return { ...f, h, activity, authors, answer, documents, transport, doors };
+  return { ...f, h, authors, doors };
 }
 
 describe.each(["cli", "mcp"] as const)("live documents through %s", (door) => {
@@ -1405,25 +1033,13 @@ it("credits a Resume from a run proven by its secret to the run's agent", async 
   ]);
 });
 
-// Any verb's { ok: false } exits 1: its reason goes to stderr, or with --json
-// the whole reply prints, so a script sees the refusal either way.
-
 it("refuses a held change read in a shared view instead of answering that nothing is held", async () => {
   const f = fixture(await createTestScratch("held-change-shared-"));
   const read = vi.fn(async () => null);
   f.dependencies.heldChanges.change = read;
   vi.mocked(f.dependencies.sharedViewOf).mockReturnValue(SHARED_VIEW);
   await f.create().startDesktopCliServer();
-  const token = "a".repeat(64);
-  const send = async (request: CliRequestWithoutToken) => {
-    const response = cliTransportResponseSchema.parse(
-      JSON.parse(
-        await handleCliRequestLine(JSON.stringify({ ...request, token }), token, f.options()),
-      ),
-    );
-    if (!response.ok) throw new Error(response.error);
-    return response.result;
-  };
+  const send = requestThrough(f.options);
 
   const cli = await executeCli({
     argv: ["document", "held", "a.md"],
@@ -1444,7 +1060,6 @@ it("refuses a held change read in a shared view instead of answering that nothin
 });
 
 // A joined workspace: a share view of a whole workspace, at the member level.
-// It has no capture; its files resolve through the view's own engine session.
 function joinedFixture(access: "view" | "comment" | "edit" = "comment") {
   const f = fixture();
   const shareView = {
@@ -1460,28 +1075,7 @@ function joinedFixture(access: "view" | "comment" | "edit" = "comment") {
   f.rows.set(joined.workspaceId, joined);
   f.dependencies.sharedViewOf = vi.fn(() => ({ access, ended: false, membership: true }));
   f.setCapture(null);
-  const resolveFiles = vi.fn(
-    async ({ targets }: { targets: ({ path: string } | { objectId: string })[] }) => ({
-      versionId: "main",
-      results: targets.map((target) =>
-        "path" in target
-          ? target.path === "notes/plan.md"
-            ? { status: "found" as const, objectId: "object-share-plan", path: target.path }
-            : { status: "absent" as const }
-          : target.objectId === "object-share-plan"
-            ? { status: "found" as const, objectId: target.objectId, path: "notes/plan.md" }
-            : { status: "absent" as const },
-      ),
-    }),
-  );
-  f.dependencies.withEngineAdapter = (async (
-    _workspace: unknown,
-    work: (adapter: VersionedLiveAdapter) => Promise<unknown>,
-  ) =>
-    await work({
-      resolveFiles,
-    } as unknown as VersionedLiveAdapter)) as Dependencies["withEngineAdapter"];
-  return { ...f, joined, shareView, resolveFiles };
+  return { ...f, joined };
 }
 
 const AGENT_ORIGIN = {
@@ -1624,16 +1218,7 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
   );
   f.dependencies.reads.workspaceSearch = searchRead;
   await f.create().startDesktopCliServer();
-  const token = "a".repeat(64);
-  const send = async (request: CliRequestWithoutToken) => {
-    const response = cliTransportResponseSchema.parse(
-      JSON.parse(
-        await handleCliRequestLine(JSON.stringify({ ...request, token }), token, f.options()),
-      ),
-    );
-    if (!response.ok) throw new Error(response.error);
-    return response.result;
-  };
+  const send = requestThrough(f.options);
   const cli = (cwd: string, ...argv: string[]) => executeCli({ argv, cwd, env: {}, request: send });
   const tools = await import("@dohc/mcp/tools");
 
@@ -1715,15 +1300,7 @@ it("gives an agent a conflict's review id and both names of its file", async () 
     ],
     nextAfterConflictId: null,
   } as never);
-  const token = "a".repeat(64);
-  const request = async (sent: CliRequestWithoutToken) => {
-    const line = JSON.stringify({ ...sent, token });
-    const response = cliTransportResponseSchema.parse(
-      JSON.parse(await handleCliRequestLine(line, token, f.options())),
-    );
-    if (!response.ok) throw new Error(response.error);
-    return response.result;
-  };
+  const request = requestThrough(f.options);
   const cwd = f.workspace.rootPath;
   const argv = ["version", "conflicts", "--json"];
   const { stdout } = await executeCli({ argv, cwd, env: {}, request });
@@ -1747,16 +1324,7 @@ it("gives an agent a conflict's review id and both names of its file", async () 
 it("tells the CLI and an agent which file stopped a version change", async () => {
   const f = fixture(await createTestScratch("dohc-cli-version-files-"));
   await f.create().startDesktopCliServer();
-  const token = "a".repeat(64);
-  const request = async (sent: CliRequestWithoutToken) => {
-    const response = cliTransportResponseSchema.parse(
-      JSON.parse(
-        await handleCliRequestLine(JSON.stringify({ ...sent, token }), token, f.options()),
-      ),
-    );
-    if (!response.ok) throw new Error(response.error);
-    return response.result;
-  };
+  const request = requestThrough(f.options);
   const cwd = f.workspace.rootPath;
   const cli = async (...argv: string[]) =>
     await executeCli({ argv: ["version", ...argv], cwd, env: {}, request });
