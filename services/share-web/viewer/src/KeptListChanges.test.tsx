@@ -1769,9 +1769,16 @@ describe("record actions across a refresh", () => {
     },
   );
 
-  it.each([undefined, "Mia"])(
-    "keeps both selected names when a refresh supplies %s",
-    async (label) => {
+  it.each([
+    [undefined, "lost"],
+    ["Mia", "lost"],
+    [undefined, "saved"],
+    ["Mia", "saved"],
+    [undefined, "retried"],
+    ["Mia", "retried"],
+  ] as const)(
+    "keeps both selected names when a refresh supplies %s and the answer is %s",
+    async (label, outcome) => {
       labelField = "relation";
       manyRelations = true;
       const finish = await delayedAdd();
@@ -1786,13 +1793,47 @@ describe("record actions across a refresh", () => {
       refreshedLabel = label;
       await act(async () => letGo!());
       await act(async () => options()[1]!.click());
-      fates = ["lost-answer"];
+      if (outcome !== "saved") fates = ["lost-answer"];
       await press("Save");
-      await shows(LOST);
-      expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+      if (outcome !== "saved") {
+        await shows(LOST);
+        expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+        if (outcome === "retried") {
+          await press("Try again");
+          expect(writes[2]).toEqual(writes[1]);
+        }
+      }
+      if (outcome !== "lost") expect(button(`Edit Detail: ${label ?? "Maya"}, Ana`)).toBeDefined();
       expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
     },
   );
+
+  it("never replaces a refreshed row name when toggling an older picker option", async () => {
+    labelField = "relation";
+    manyRelations = true;
+    rows[1]!.values.detail = ["person-id"];
+    refreshedLabel = "Maya";
+    const finish = await delayedAdd();
+    heldPath = "collection";
+    await act(async () => finish());
+    await settle(() => !!letGo);
+    await press("Edit Detail: empty");
+    const toggle = () =>
+      host.querySelector<HTMLInputElement>('.named-cell-editor input[type="checkbox"]')!;
+    await settle(() => !!toggle());
+    await act(async () => toggle().click());
+    refreshedLabel = "Mia";
+    await act(async () => letGo!());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    await act(async () => toggle().click());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    await act(async () => toggle().click());
+    expect(button("Edit Detail: Mia")).toBeDefined();
+    fates = ["lost-request"];
+    await press("Save");
+    await shows(LOST);
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya");
+  });
 
   it.each([
     ["relation", "replacement"],

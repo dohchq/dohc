@@ -326,12 +326,14 @@ function selectedNames(
   draft: DraftValue,
   relations: Record<string, Record<string, string>>,
   previous?: Editing["relationLabels"],
+  picked?: RelationOption,
 ) {
   if (field.type !== "relation" || !Array.isArray(draft)) return undefined;
   const names: Record<string, string> = {};
   for (const id of draft) {
     const key = JSON.stringify(id);
-    const name = previous?.[key] ?? relations[field.fieldId]?.[key];
+    const name =
+      picked?.value === id ? picked.label : (previous?.[key] ?? relations[field.fieldId]?.[key]);
     if (name !== undefined) names[key] = name;
   }
   return names;
@@ -391,7 +393,7 @@ function RelationPicker(props: {
   label: string;
   selected: Array<string | number>;
   disabled?: boolean;
-  onChange(next: Array<string | number>): void;
+  onChange(next: Array<string | number>, picked?: RelationOption): void;
   onOptionLabels?(labels: Record<string, string>): void;
   onRefused: OnRefused;
 }) {
@@ -490,19 +492,12 @@ function RelationPicker(props: {
   }, [scopeKey, search]);
 
   const encoded = new Set(selected.map((item) => JSON.stringify(item)));
-  const toggle = ({ value, label }: RelationOption) => {
-    const key = JSON.stringify(value);
-    // The open picker can outlive a refresh of the table's display labels.
-    onOptionLabels?.({ [key]: label });
-    if (many) {
-      onChange(
-        encoded.has(key)
-          ? selected.filter((item) => JSON.stringify(item) !== key)
-          : [...selected, value],
-      );
-    } else {
-      onChange(encoded.has(key) ? [] : [value]);
-    }
+  const toggle = (option: RelationOption) => {
+    const key = JSON.stringify(option.value);
+    if (encoded.has(key))
+      return onChange(many ? selected.filter((item) => JSON.stringify(item) !== key) : []);
+    // This option can predate the table's latest read. Its label belongs to the draft.
+    onChange(many ? [...selected, option.value] : [option.value], option);
   };
 
   return (
@@ -1119,6 +1114,29 @@ export function CollectionTable(props: {
     if (loadRow) void reloadRow(edit);
   };
 
+  function applySavedValue(
+    recordId: string,
+    fieldId: string,
+    value: unknown,
+    version: number,
+    labels: Editing["relationLabels"],
+  ) {
+    const row = latestRows.current?.find((each) => each.id === recordId && version >= each.version);
+    if (!row) return;
+    // A page read can omit names for IDs that weren't on the page before this save.
+    if (labels)
+      setRelations((current) => ({
+        ...current,
+        [fieldId]: { ...labels, ...current[fieldId] },
+      }));
+    setRows(
+      (current) =>
+        current?.map((each) =>
+          each === row ? { ...each, version, values: { ...each.values, [fieldId]: value } } : each,
+        ) ?? null,
+    );
+  }
+
   const settled = ({ change, answer }: Settled) => {
     const { request } = change;
     if (
@@ -1157,14 +1175,7 @@ export function CollectionTable(props: {
     const field = table?.fields.find((field) => field.fieldId === fieldId);
     // The kept change goes next, so its row already shows the value then.
     flushSync(() => {
-      setRows(
-        (current) =>
-          current?.map((each) =>
-            each.id === recordId && version >= each.version
-              ? { ...each, version, values: { ...each.values, [fieldId]: value } }
-              : each,
-          ) ?? null,
-      );
+      applySavedValue(recordId, fieldId, value, version, change.relationLabels);
       if (mine && field)
         setSaved({
           context,
@@ -1316,14 +1327,7 @@ export function CollectionTable(props: {
     if (!pending()) return;
     if (answer.saved && typeof answer.saved.version === "number") {
       const { version, priorValue } = answer.saved;
-      setRows(
-        (current) =>
-          current?.map((each) =>
-            each.id === edit.rowId && version >= each.version
-              ? { ...each, version, values: { ...each.values, [field.fieldId]: attempt.value } }
-              : each,
-          ) ?? null,
-      );
+      applySavedValue(edit.rowId, field.fieldId, attempt.value, version, edit.relationLabels);
       setSaved({
         context: edit.context,
         rowId: edit.rowId,
@@ -1896,7 +1900,7 @@ export function CollectionTable(props: {
     field: Pick<Field, "fieldId" | "name" | "type" | "options" | "relation">,
     draft: DraftValue,
     label: string,
-    onChange: (next: DraftValue) => void,
+    onChange: (next: DraftValue, picked?: RelationOption) => void,
     options?: { autoFocus?: boolean; disabled?: boolean },
   ) => {
     if (field.type === "checkbox") {
@@ -2053,7 +2057,17 @@ export function CollectionTable(props: {
           label={label}
           disabled={options?.disabled}
           selected={Array.isArray(draft) ? (draft as Array<string | number>) : []}
-          onChange={(next) => onChange(next)}
+          onChange={(next, picked) => {
+            // A create form uses the table maps for its summary. Restore only a missing label.
+            if (creating && picked) {
+              const key = JSON.stringify(picked.value);
+              setRelations((current) => ({
+                ...current,
+                [field.fieldId]: { [key]: picked.label, ...current[field.fieldId] },
+              }));
+            }
+            onChange(next, picked);
+          }}
           onOptionLabels={(incoming) =>
             setRelations((current) => ({
               ...current,
@@ -2091,7 +2105,7 @@ export function CollectionTable(props: {
   // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
   const editor = (field: Field, row: Row, edit: Editing) => {
-    const set = (draft: DraftValue) =>
+    const set = (draft: DraftValue, picked?: RelationOption) =>
       setEditing((current) => {
         if (!current || current.id !== edit.id || current.saving || current.copy !== undefined)
           return current;
@@ -2100,6 +2114,7 @@ export function CollectionTable(props: {
           draft,
           latestRelations.current,
           current.relationLabels,
+          picked,
         );
         return {
           ...current,
