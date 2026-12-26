@@ -1,11 +1,7 @@
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useCollectionRequest } from "./useCollectionRequest";
 import { ArrowRight, Minus, Pencil, Plus, TriangleAlert } from "lucide-react";
-import {
-  datasetRevisionsPreserveAccess,
-  type DatasetRevision,
-  type DatasetField,
-} from "@dohc/security-contract/dataset";
+import { type DatasetRevision, type DatasetField } from "@dohc/security-contract/dataset";
 import { datasetRevisionHistoryReversible } from "../workspaces/datasetHistoryReversibility";
 import { DatasetMigrationCandidate, type DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -42,7 +38,6 @@ export interface CollectionMigrationReviewDialogProps {
   workspaceId: string;
   datasetId: string;
   datasetPath?: string;
-  migrationPath?: string;
   initialPreparation?: DatasetMigrationPreparation;
   /** Native field controls prepare generated changes without asking for source paths. */
   generatedChange?: boolean;
@@ -87,6 +82,8 @@ function fieldSummary(field: DatasetField): string {
     field.type,
     field.required ? "required" : "optional",
     ...(field.unique ? ["unique"] : []),
+    ...(field.dimensions !== undefined ? [`${field.dimensions} dimensions`] : []),
+    ...(field.generated ? [`generated ${field.generated}`] : []),
     ...(Object.hasOwn(field, "default") ? [`default: ${JSON.stringify(field.default)}`] : []),
     ...(field.options ? [`options: ${field.options.join(", ")}`] : []),
     ...(field.relation
@@ -103,6 +100,8 @@ const attributes = [
   "options",
   "relation",
   "sqlColumn",
+  "dimensions",
+  "generated",
 ] as const;
 type Attribute = (typeof attributes)[number];
 // A button has only a name and a type; its other attributes read as not set.
@@ -115,15 +114,10 @@ function attribute(field: DatasetField, key: Attribute): unknown {
         : undefined
     : field[key];
 }
-function fieldChanged(before: DatasetField, after: DatasetField): boolean {
-  return attributes.some(
-    (key) => JSON.stringify(attribute(before, key)) !== JSON.stringify(attribute(after, key)),
-  );
-}
 function changedFieldSummary(
   before: DatasetField,
   after: DatasetField,
-): { before: string; after: string } {
+): { before: string; after: string } | null {
   const labels = {
     name: "Name",
     type: "Type",
@@ -133,10 +127,13 @@ function changedFieldSummary(
     options: "Options",
     relation: "Relation",
     sqlColumn: "Column",
+    dimensions: "Dimensions",
+    generated: "Generated",
   };
   const changed = attributes.filter(
     (key) => JSON.stringify(attribute(before, key)) !== JSON.stringify(attribute(after, key)),
   );
+  if (!changed.length) return null;
   const summary = (field: DatasetField) =>
     changed
       .map((key) => {
@@ -155,9 +152,6 @@ function changedFieldSummary(
       })
       .join("\n");
   return { before: summary(before), after: summary(after) };
-}
-function validPath(path: string): boolean {
-  return isShareablePath(path) && /^[A-Za-z0-9_@./-]+$/.test(path) && path.length <= 1024;
 }
 function matchingCandidate(
   preparation: DatasetMigrationPreparation,
@@ -229,13 +223,14 @@ function changes(before: DatasetRevision, after: DatasetRevision): Change[] {
         });
         continue;
       }
-      if (fieldChanged(prior, field))
+      const summary = changedFieldSummary(prior, field);
+      if (summary)
         output.push({
           kind: "changed",
           table: table.name,
           field: field.name,
           detail: "Field definition changed",
-          ...changedFieldSummary(prior, field),
+          ...summary,
         });
       oldFields.delete(field.fieldId);
     }
@@ -253,6 +248,29 @@ function changes(before: DatasetRevision, after: DatasetRevision): Change[] {
     if (!afterTables.has(table.tableId))
       output.push({ kind: "removed", table: table.name, field: "", detail: "Table removed" });
   return output;
+}
+
+function hiddenCanvasField(
+  preparation: DatasetMigrationPreparation | null,
+  tableId: string | undefined,
+) {
+  if (!preparation || !tableId) return;
+  const read = tableRead(preparation.revision.definition.operations, tableId);
+  const prior = preparation.previousRevision.definition.tables.find(
+    (table) => table.tableId === tableId,
+  );
+  const nextTable = preparation.revision.definition.tables.find(
+    (table) => table.tableId === tableId,
+  );
+  return (
+    prior &&
+    nextTable?.fields.find(
+      (field) =>
+        field.type !== "button" &&
+        !prior.fields.some((old) => old.fieldId === field.fieldId) &&
+        !read?.fieldIds.includes(field.fieldId),
+    )
+  );
 }
 
 /**
@@ -290,25 +308,7 @@ export function isSafeDirectSchemaChange(input: {
     totals.renamedColumnValues > 0
   )
     return false;
-  if (input.canvasTableId) {
-    const read = tableRead(preparation.revision.definition.operations, input.canvasTableId);
-    const prior = preparation.previousRevision.definition.tables.find(
-      (table) => table.tableId === input.canvasTableId,
-    );
-    const nextTable = preparation.revision.definition.tables.find(
-      (table) => table.tableId === input.canvasTableId,
-    );
-    const hiddenField =
-      prior &&
-      nextTable?.fields.find(
-        (field) =>
-          field.type !== "button" &&
-          !prior.fields.some((old) => old.fieldId === field.fieldId) &&
-          !read?.fieldIds.includes(field.fieldId),
-      );
-    if (hiddenField) return false;
-  }
-  return true;
+  return !hiddenCanvasField(preparation, input.canvasTableId);
 }
 
 export function CollectionMigrationReviewDialog(props: CollectionMigrationReviewDialogProps) {
@@ -318,7 +318,7 @@ export function CollectionMigrationReviewDialog(props: CollectionMigrationReview
 }
 function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const [datasetPath, setDatasetPath] = useState(props.datasetPath ?? "dataset.json");
-  const [migrationPath, setMigrationPath] = useState(props.migrationPath ?? "");
+  const [migrationPath, setMigrationPath] = useState("");
   const [preparation, setPreparation] = useState<DatasetMigrationPreparation | null>(
     props.initialPreparation ?? null,
   );
@@ -327,16 +327,10 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const [confirmed, setConfirmed] = useState(false);
   const { alive, active } = useCollectionRequest();
   const locked = useRef(false);
-  const diff = useMemo(
-    () => (preparation ? changes(preparation.previousRevision, preparation.revision) : []),
-    [preparation],
-  );
+  const diff = preparation ? changes(preparation.previousRevision, preparation.revision) : [];
   const candidateMatches =
     !!preparation && matchingCandidate(preparation, props.workspaceId, props.datasetId);
-  const preservesAccess =
-    !!preparation &&
-    (preparation.preservesAccess ??
-      datasetRevisionsPreserveAccess(preparation.previousRevision, preparation.revision));
+  const preservesAccess = preparation?.preservesAccess === true;
   const noRecordChanges =
     candidateMatches &&
     preparation!.candidate.preview.tables.every(
@@ -345,47 +339,25 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const historyCanReverse =
     !!preparation &&
     datasetRevisionHistoryReversible(preparation.previousRevision, preparation.revision);
-  const affectedBoundApps = useMemo(
-    () => (preparation?.boundApps ?? []).filter((app) => app.status !== "compatible"),
-    [preparation],
+  const affectedBoundApps = (preparation?.boundApps ?? []).filter(
+    (app) => app.status !== "compatible",
   );
   const hasAffectedBoundApps = affectedBoundApps.length > 0;
   const namesOnly = !!props.generatedChange && preservesAccess && noRecordChanges;
   const definition = preparation?.revision.definition;
-  const read =
-    definition && props.canvasTableId
-      ? tableRead(definition.operations, props.canvasTableId)
-      : undefined;
-  const prior = preparation?.previousRevision.definition.tables.find(
-    (table) => table.tableId === props.canvasTableId,
-  );
-  const hiddenField =
-    prior &&
-    definition?.tables
-      .find((table) => table.tableId === props.canvasTableId)
-      ?.fields.find(
-        (field) =>
-          !prior.fields.some((old) => old.fieldId === field.fieldId) &&
-          !read?.fieldIds.includes(field.fieldId),
-      );
-  const previewTotals = useMemo(
-    () =>
-      preparation && candidateMatches
-        ? summarizeMigrationPreview(
-            preparation.candidate.preview.tables,
-            preparation.previousRevision,
-            preparation.revision,
-          )
-        : null,
-    [preparation, candidateMatches],
-  );
-  const removedStructure = useMemo(
-    () => diff.filter((change) => change.kind === "removed" && !change.button),
-    [diff],
-  );
+  const hiddenField = hiddenCanvasField(preparation, props.canvasTableId);
+  const previewTotals =
+    preparation && candidateMatches
+      ? summarizeMigrationPreview(
+          preparation.candidate.preview.tables,
+          preparation.previousRevision,
+          preparation.revision,
+        )
+      : null;
+  const removedStructure = diff.filter((change) => change.kind === "removed" && !change.button);
   const removedField =
     props.generatedChange && removedStructure.length === 1 ? removedStructure[0]?.field : undefined;
-  const { warningHeadline, hasConfirmedLoss, hasDangerConfirm } = useMemo(() => {
+  function lossWarning() {
     const lossParts: string[] = [];
     const unmatchedParts: string[] = [];
     if (previewTotals && previewTotals.deletedRows > 0) {
@@ -445,10 +417,14 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       hasConfirmedLoss: confirmedLoss,
       hasDangerConfirm: confirmedLoss || (previewTotals?.renamedColumnValues ?? 0) > 0,
     };
-  }, [preparation, previewTotals, removedStructure, removedField]);
+  }
+  const { warningHeadline, hasConfirmedLoss, hasDangerConfirm } = lossWarning();
   // Undoing the latest change restores the records saved just before it instead of running
   // SQL, so it loses nothing and its summary replaces the loss warning.
   const undo = !!preparation?.candidate.restore;
+  // Only History opens an existing review without a generated change to
+  // prepare again. A source migration starts with the file form instead.
+  const fromHistory = !!props.initialPreparation && !props.generatedChange;
   const restored =
     preparation?.candidate.restoredField && candidateMatches && preservesAccess && !warningHeadline
       ? definition?.tables[0]?.fields.find(
@@ -468,8 +444,8 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
     if (!alive.current || locked.current) return;
     if (kind === "prepare" && !props.generatedChange) {
       if (
-        !validPath(datasetPath.trim()) ||
-        !validPath(migrationPath.trim()) ||
+        !isShareablePath(datasetPath.trim()) ||
+        !isShareablePath(migrationPath.trim()) ||
         datasetPath.trim() === migrationPath.trim() ||
         (datasetPath.trim().endsWith("/dataset.json") === false &&
           datasetPath.trim() !== "dataset.json")
@@ -487,14 +463,14 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       kind === "approve" &&
       Math.min(preparation!.expiresAtMs, preparation!.candidate.expiresAtMs) <= Date.now()
     ) {
-      setPreparation(null);
-      setConfirmed(false);
-      if (restored) {
+      if (fromHistory || restored) {
         props.onClose();
-        const message = "This review expired. Open History to review the field again.";
+        const message = "This review expired. Open History to review the change again.";
         props.onError(message, new Error(message), null);
         return;
       }
+      setPreparation(null);
+      setConfirmed(false);
       setInvalid("This review expired. Prepare the change again.");
       return;
     }
@@ -519,8 +495,6 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
         if (
           captured.previousRevision.datasetId !== props.datasetId ||
           captured.revision.datasetId !== props.datasetId ||
-          captured.expected.workspaceId !== props.workspaceId ||
-          captured.expected.datasetId !== props.datasetId ||
           !matchingCandidate(captured, props.workspaceId, props.datasetId)
         )
           throw new Error(
@@ -541,14 +515,14 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
       if (alive.current && !abort.signal.aborted && kind === "approve") props.onClose();
     } catch (cause) {
       if (alive.current && !abort.signal.aborted) {
+        if (fromHistory || restored) {
+          props.onClose();
+          props.onError("Check History before trying to reverse the change again.", cause, null);
+          return;
+        }
         if (kind === "approve") {
           setPreparation(null);
           setConfirmed(false);
-        }
-        if (restored) {
-          props.onClose();
-          props.onError("Check History before trying to restore the field again.", cause, null);
-          return;
         }
         props.onError(
           kind === "prepare"
@@ -824,34 +798,21 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
                 </div>
               </details>
             ) : null}
-            {!namesOnly && !undo && !restored && (
-              <>
-                <details>
-                  <summary className="cursor-pointer text-[12px] text-muted">
-                    Show migration SQL
-                  </summary>
+            {!namesOnly &&
+              !undo &&
+              !restored &&
+              [
+                ["Show migration SQL", preparation.migrationSql],
+                ["Show new schema", preparation.schemaSql],
+                ["Show new operation source", preparation.operationSource],
+              ].map(([title, source]) => (
+                <details key={title}>
+                  <summary className="cursor-pointer text-[12px] text-muted">{title}</summary>
                   <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
-                    {preparation.migrationSql}
+                    {source}
                   </pre>
                 </details>
-                <details>
-                  <summary className="cursor-pointer text-[12px] text-muted">
-                    Show new schema
-                  </summary>
-                  <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
-                    {preparation.schemaSql}
-                  </pre>
-                </details>
-                <details>
-                  <summary className="cursor-pointer text-[12px] text-muted">
-                    Show new operation source
-                  </summary>
-                  <pre className="max-h-48 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] text-ink">
-                    {preparation.operationSource}
-                  </pre>
-                </details>
-              </>
-            )}
+              ))}
             {preparation.warnings?.length ? (
               <ul
                 aria-label="Warnings"
@@ -971,7 +932,7 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
               </p>
             ) : null}
             <div className="flex flex-wrap justify-end gap-2">
-              {!restored && (
+              {!fromHistory && !restored && (
                 <SecondaryButton disabled={busy} onClick={() => void discard(false)}>
                   Review another change
                 </SecondaryButton>

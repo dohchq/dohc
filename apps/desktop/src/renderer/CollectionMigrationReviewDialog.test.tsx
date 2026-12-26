@@ -148,6 +148,73 @@ function setup(overrides: Partial<CollectionMigrationReviewDialogProps> = {}) {
 }
 afterEach(cleanup);
 describe("CollectionMigrationReviewDialog", () => {
+  it("shows changes to a vector's dimensions and generated IDs in Field changes", () => {
+    const review = prep();
+    const prior = review.previousRevision.definition.tables[0]!;
+    const next = review.revision.definition.tables[0]!;
+    const vector = {
+      fieldId: id(5),
+      name: "Vector",
+      type: "vector" as const,
+      sqlColumn: "vector",
+      required: false,
+      unique: false,
+    };
+    prior.fields.push({ ...vector, dimensions: 3 });
+    const key = prior.fields[0]!;
+    if (key.type !== "text") throw Error("Expected a text key");
+    next.fields = [
+      { ...key, generated: "record-id" },
+      { ...vector, dimensions: 4 },
+    ];
+    setup({ initialPreparation: review });
+    const fields = screen.getByRole("region", { name: "Field changes" });
+    expect(fields.textContent).toContain("Dimensions: 3");
+    expect(fields.textContent).toContain("Dimensions: 4");
+    expect(fields.textContent).toContain("Generated: record-id");
+  });
+  it("reviews a source migration in a workspace folder with spaces and non-ASCII names", async () => {
+    const datasetPath = "Shop list/dataset.json",
+      migrationPath = "Shop list/追加 1.sql";
+    const { onPrepare } = setup({ datasetPath });
+    fireEvent.change(screen.getByLabelText("Migration file"), { target: { value: migrationPath } });
+    fireEvent.click(screen.getByRole("button", { name: "Review change" }));
+    await screen.findByText("Registrations · Receipt");
+    expect(onPrepare).toHaveBeenCalledWith(
+      expect.objectContaining({ datasetPath, migrationPath }),
+      expect.any(AbortSignal),
+    );
+  });
+  it.each(["expired", "failed"])(
+    "returns to History without a source-file retry when a reversal is %s",
+    async (state) => {
+      const initialPreparation = prep();
+      initialPreparation.preservesAccess = true;
+      if (state === "expired") {
+        initialPreparation.candidate.restore = { revision: 1 };
+        initialPreparation.expiresAtMs = Date.now() - 1;
+      }
+      const { props, onError, onPrepare } = setup({
+        initialPreparation,
+        onApprove: vi.fn().mockRejectedValue(new Error("rules changed")),
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: state === "expired" ? "Undo change" : "Approve change",
+        }),
+      );
+      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining("History"),
+        expect.any(Error),
+        null,
+      );
+      expect(props.onClose).toHaveBeenCalledOnce();
+      expect(screen.queryByLabelText("Migration file")).toBeNull();
+      expect(onPrepare).not.toHaveBeenCalled();
+      expect(props.onApprove).toHaveBeenCalledTimes(state === "expired" ? 0 : 1);
+    },
+  );
   it("reviews restored values by record and never applies them directly", async () => {
     const review = prep();
     review.preservesAccess = true;

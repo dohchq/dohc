@@ -15,7 +15,6 @@
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:file",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:history",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:historyRevision",
-    "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:historyRevision #2",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:migrationPreviewPage",
     "apps/desktop/src/renderer/ConnectedTransactionalCollection.tsx | dataset:pendingAttempts",
     "apps/desktop/src/renderer/DatabaseStudioView.tsx | readWorkspaceDatabase",

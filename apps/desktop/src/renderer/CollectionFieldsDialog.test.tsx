@@ -141,6 +141,8 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
     onClose: vi.fn(),
     onError: vi.fn(),
     onReviewSource: vi.fn(),
+    onRetry: vi.fn(),
+    onNotice: vi.fn(),
     ...overrides,
   };
   return { props, ...render(<CollectionFieldsDialog {...props} />) };
@@ -150,6 +152,50 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("shows the actual button action while a different change is selected", () => {
+  const onPrepare = vi.fn(() => deferred<DatasetMigrationPreparation>().promise);
+  setup({
+    dataset: {
+      ...dataset,
+      operations: [
+        {
+          operationId: id(18),
+          name: "publish",
+          label: "Publish",
+          kind: "action",
+          tableId: id(2),
+          access: "owner",
+          readOnly: false,
+          fieldIds: [id(3)],
+        },
+      ],
+    },
+    onChooseButton: vi.fn(),
+    onPrepare,
+  });
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "renameField" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add as button: Publish" }));
+  expect(onPrepare).toHaveBeenCalledWith(
+    { kind: "addButton", name: "Publish", tableId: id(2) },
+    expect.any(AbortSignal),
+  );
+  expect(screen.queryByRole("button", { name: "Renaming…" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Adding…" })).toBeTruthy();
+});
+it("keeps a retried rename visible through a failed request", async () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(3),
+    name: "Given name",
+  };
+  const onPrepare = vi.fn().mockRejectedValue(new Error("offline"));
+  const { props } = setup({ retry: { change }, onPrepare });
+  await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
+  expect(onPrepare).toHaveBeenCalledWith(change, expect.any(AbortSignal));
+  expect(screen.getByLabelText<HTMLSelectElement>("Change").value).toBe("renameField");
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(change.name);
+});
 function calendar(saving = Promise.resolve()) {
   const { result } = renderHook(
     () => {

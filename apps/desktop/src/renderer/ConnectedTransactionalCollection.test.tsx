@@ -16,13 +16,12 @@ import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { deferred } from "../testing/deferred";
 import { type ReactElement, type ReactNode } from "react";
-import type { AutomationRunSettledEvent, FindDatasetCollectionResult } from "../ipc/bridgeContract";
+import type { FindDatasetCollectionResult } from "../ipc/bridgeContract";
 import { ConnectedTransactionalCollection } from "./ConnectedTransactionalCollection";
 import { useCanvasFieldRemoval } from "./fieldRemoval";
 import { base as savedList } from "./collections/collectionChangeFlow.testHarness";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
-import { resetKeptAutomationDraftsForTests } from "./collections/AutomationsPanel";
 import type {
   TransactionalButtons,
   TransactionalViewControls,
@@ -85,74 +84,28 @@ const backend = vi.hoisted(() => ({
   onCollectionRecordsChanged: vi.fn(
     (_listener: (event: { workspaceId: string; datasetId: string }) => void) => () => undefined,
   ),
-  settled: [] as Array<(event: AutomationRunSettledEvent) => void>,
-  onAutomationRunSettled: vi.fn(),
+  onAutomationRunSettled: () => () => undefined,
   onAutomationRunWaiting: vi.fn(() => () => undefined),
-  checkCollectionAutomation: vi.fn(async () => ({
-    diagnostics: [],
-    formulaProblems: [],
-    findProblems: [],
-    cannotRun: null,
-    missingFiles: [],
-  })),
-  listAutomationGroups: vi.fn(async () => ({ groups: [] })),
-  listAutomationTargets: vi.fn(async () => ({ collections: [] })),
-  listAutomationPeople: vi.fn(async () => ({ status: "listed", people: [] })),
-  readScheduleHost: vi.fn(async () => ({ kind: "this-computer" })),
-  onScheduleHostChanged: vi.fn(() => () => undefined),
   onCloudSessionChanged: vi.fn(() => () => undefined),
-  writeCollectionAutomations: vi.fn(),
-  listRelayShares: vi.fn(),
-  // A notice's ask opens an automation's runs.
-  listCollectionAutomationRuns: vi.fn(async () => ({ status: "listed", runs: [], next: null })),
-  listServerAutomationRuns: vi.fn(async () => ({ runs: null, next: null })),
   onWorkspaceActivity: vi.fn(() => () => undefined),
 }));
 vi.mock("./bridge", () => ({ bridge: () => backend }));
-const pageInvoke = vi.hoisted(() => ({
-  current: null as TransactionalCollectionPageProps["invoke"] | null,
-}));
-// A test that sets `real` gets the page itself, with its queue of changes.
 const page = vi.hoisted(() => ({
   props: null as TransactionalCollectionPageProps | null,
   real: false,
 }));
-const pageResolveRelation = vi.hoisted(() => ({
-  current: null as TransactionalCollectionPageProps["resolveRelation"] | null,
+const formDialog = vi.hoisted(() => ({
+  create: null as
+    | import("./CreateDatasetFormDialog").CreateDatasetFormDialogProps["onCreate"]
+    | null,
 }));
-const formDialog = vi.hoisted(() => ({ outcomes: [] as string[] }));
-const handoff = vi.hoisted(() => ({ opened: 0 }));
 vi.mock("./CreateDatasetFormDialog", () => ({
-  CreateDatasetFormDialog: (props: {
-    onApproveChoices?(
-      input: {
-        workspaceId: string;
-        preparationId: string;
-        revisionSha256: string;
-        approvalDigest: string;
-      },
-      signal: AbortSignal,
-    ): Promise<void>;
-  }) => (
-    <button
-      onClick={() =>
-        void props.onApproveChoices!(
-          {
-            workspaceId: "workspace-a",
-            preparationId: "choices",
-            revisionSha256: "a".repeat(64),
-            approvalDigest: "d".repeat(64),
-          },
-          new AbortController().signal,
-        ).then(
-          () => formDialog.outcomes.push("approved"),
-          (error: Error) => formDialog.outcomes.push(error.message),
-        )
-      }
-    >
-      Approve public choices
-    </button>
-  ),
+  CreateDatasetFormDialog: (
+    props: import("./CreateDatasetFormDialog").CreateDatasetFormDialogProps,
+  ) => {
+    formDialog.create = props.onCreate;
+    return <p>New form dialog</p>;
+  },
 }));
 const { TransactionalCollectionPage: RealPage, resetKeptCollectionEditsForTests } =
   await vi.importActual<typeof import("./TransactionalCollectionPage")>(
@@ -186,9 +139,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
     onCustomAction?(operationId: string): void;
     resolveRelation?: TransactionalCollectionPageProps["resolveRelation"];
   }) => {
-    pageInvoke.current = props.invoke;
     page.props = props as TransactionalCollectionPageProps;
-    pageResolveRelation.current = props.resolveRelation ?? null;
     if (page.real) return <RealPage {...(props as TransactionalCollectionPageProps)} />;
     return (
       <>
@@ -199,18 +150,6 @@ vi.mock("./TransactionalCollectionPage", () => ({
             onClick={props.automations.onToggle}
           >
             Automations{props.automations.count > 0 ? props.automations.count : null}
-          </button>
-        )}
-        {props.automations && (
-          <button
-            onClick={() =>
-              // The page's hand-over: whichever of History and the ⚡ panel is open closes first.
-              (props.history?.open ? props.history : props.automations!).close(() => {
-                handoff.opened += 1;
-              })
-            }
-          >
-            Open a record
           </button>
         )}
         {props.onNewRecordDraftOpenChange && (
@@ -316,19 +255,96 @@ const dataset: DatasetDescription = {
     },
   ],
 };
-// A builder left with changes keeps its draft for the next panel, so each test starts with none.
 afterEach(() => {
   cleanup();
   resetListAccountForTests();
   resetAutomationButtonsForTests();
-  resetKeptAutomationDraftsForTests();
   vi.clearAllMocks();
-  backend.settled.length = 0;
-  handoff.opened = 0;
+  formDialog.create = null;
   page.real = false;
   resetKeptCollectionEditsForTests();
 });
 
+it.each([
+  { remounted: false, outcome: "success" },
+  { remounted: true, outcome: "success" },
+  { remounted: true, outcome: "partial" },
+  { remounted: true, outcome: "error" },
+])(
+  "reports a form after refresh (remounted: $remounted, outcome: $outcome)",
+  async ({ remounted, outcome }) => {
+    const response = deferred<unknown>();
+    const onFormCreated = vi.fn(),
+      onNotice = vi.fn(),
+      onError = vi.fn();
+    backend.dataset.mockImplementation(async (input) =>
+      input.action === "createForm"
+        ? response.promise
+        : input.action === "describe"
+          ? { kind: "description", dataset }
+          : {
+              kind: "approval",
+              revisionSha256: dataset.revisionSha256,
+              approvedBy: null,
+              needsOwnerConfirmation: false,
+            },
+    );
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={onError}
+        onFormCreated={onFormCreated}
+        onNotice={onNotice}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Create form" }));
+    const controller = new AbortController();
+    const creation = formDialog.create!(
+      {
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: dataset.revisionSha256,
+        tableId: id(2),
+        createOperationId: id(4),
+        title: "Sign up",
+        appRoot: "sign-up",
+        fieldIds: [id(3)],
+      },
+      controller.signal,
+    );
+    await act(async () => page.props!.onRefresh?.());
+    if (remounted) controller.abort();
+    await act(async () => {
+      if (outcome === "error") response.reject(new Error("Could not write the form."));
+      else
+        response.resolve(
+          outcome === "partial"
+            ? {
+                kind: "partial",
+                created: ["sign-up/app.json"],
+                failedStage: "revision",
+                reason: "Rules changed",
+                retry: { mode: "remove-and-retry", instruction: "Review the files." },
+              }
+            : { kind: "form-created", appRoot: "sign-up" },
+        );
+      await creation;
+    });
+    if (outcome === "error") {
+      expect(onError.mock.calls.at(-1)?.[1].message).toContain("Could not write the form.");
+      expect(onError.mock.calls.at(-1)?.[2]).toBeNull();
+    } else if (outcome === "partial") {
+      expect(onError.mock.calls.at(-1)?.[1].message).toContain("sign-up/app.json");
+      expect(onError.mock.calls.at(-1)?.[2]).toBeNull();
+    } else expect(onNotice.mock.calls[0]?.[0]).toContain("sign-up");
+    if (!remounted) expect(screen.queryByText("New form dialog")).toBeNull();
+    expect(onFormCreated).not.toHaveBeenCalled();
+  },
+);
 describe("History recovery", () => {
   function Canvas() {
     useCanvasFieldRemoval(
@@ -543,12 +559,6 @@ describe("a dataset table's buttons", () => {
 
   it("asks before a button runs an action that can't be undone, and presses naming the actions it agreed to", async () => {
     backend.dataset.mockResolvedValue({ kind: "description", dataset: withButton });
-    backend.onAutomationRunSettled.mockImplementation(
-      (listener: (event: AutomationRunSettledEvent) => void) => {
-        backend.settled.push(listener);
-        return () => undefined;
-      },
-    );
     backend.listAutomationButtons.mockResolvedValue({
       buttons: [
         {
