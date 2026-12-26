@@ -27,7 +27,7 @@ export type CollectionChangeApi = Pick<
   DohcDesktopBridge,
   | "dataset"
   | "readWorkspaceText"
-  | "listWorkspaceFiles"
+  | "fileTokens"
   | "listFileChats"
   | "listEngineMoments"
   | "readEngineMoment"
@@ -101,9 +101,9 @@ async function readText(
   try {
     read = await api.readWorkspaceText({ workspaceId, relativePath });
   } catch (error) {
-    // Only a confirmed deletion means the files changed. Let the card retry failed reads.
-    const listing = await api.listWorkspaceFiles({ workspaceId, filePath: relativePath });
-    if (!listing.files.some((file) => file.path === relativePath)) return null;
+    // A listing can omit an inaccessible folder. Only "gone" confirms the file is missing.
+    const { tokens } = await api.fileTokens({ workspaceId, paths: [relativePath] });
+    if (tokens[0] === "gone") return null;
     throw error;
   }
   if (read.truncated) throw new Error("dohc could not read this change in full.");
@@ -230,8 +230,12 @@ export async function readCollectionChangeProposal(
   workspaceId: string,
   path: string,
 ): Promise<CollectionChangeProposal | null> {
-  const read = await api.readWorkspaceText({ workspaceId, relativePath: path }).catch(() => null);
-  return !read || read.truncated ? null : parseProposal(read.text);
+  try {
+    const read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+    return read.truncated ? null : parseProposal(read.text);
+  } catch {
+    return null;
+  }
 }
 
 export async function readCollectionChangeFile(

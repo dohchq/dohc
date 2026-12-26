@@ -47,6 +47,22 @@ it.each(["locked", "truncated"] as const)(
   },
 );
 
+it("retries a migration when its folder cannot be read", async () => {
+  const place = world();
+  const { migrationPath } = ask(place);
+  const read = place.api.readWorkspaceText;
+  place.api.readWorkspaceText = async (input) => {
+    if (input.relativePath === migrationPath) throw new Error("Permission denied.");
+    return read(input);
+  };
+  place.api.fileTokens = async ({ paths }) => ({
+    tokens: paths.map((path) => (path === migrationPath ? null : "gone")),
+  });
+  await expect(load(place)).rejects.toThrow("Permission denied.");
+  place.api.readWorkspaceText = read;
+  expect((await load(place))?.state).toEqual({ kind: "waiting" });
+});
+
 it("treats a confirmed missing source file as an edit", async () => {
   const place = world();
   ask(place);
