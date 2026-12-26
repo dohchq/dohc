@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { flushSync } from "react-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type {
@@ -800,7 +802,7 @@ it("dismisses on Escape without placing anything", async () => {
   expect(ctx.open).not.toHaveBeenCalled();
 });
 
-it("Find distinguishes each saved view of a list and leaves Enter inert during lookup", async () => {
+it("Find distinguishes each saved view of a list and leaves a click inert during lookup", async () => {
   const ctx = context();
   const request = deferred<unknown>();
   api.describeWorkReferences.mockReturnValueOnce(request.promise);
@@ -827,7 +829,6 @@ it("Find distinguishes each saved view of a list and leaves Enter inert during l
   await screen.findByText("Items");
   const input = screen.getByRole("textbox");
   fireEvent.change(input, { target: { value: "Items" } });
-  fireEvent.keyDown(input, { key: "Enter" });
   fireEvent.click(screen.getByText("Items"));
   expect(screen.queryByRole("button", { name: "Add to canvas" })).toBeNull();
   expect(ctx.open).not.toHaveBeenCalled();
@@ -2389,4 +2390,243 @@ it("stops waiting for a slow table and cancels its search", async () => {
     timeout.mockRestore();
     api.dataset.mockImplementation(listed);
   }
+});
+
+// Ctrl+K while the places of a home's widgets are still being read.
+function slowPlaces() {
+  const ctx = context();
+  ctx.files = [
+    { kind: "file", path: "plans/garden.md" },
+    { kind: "file", path: "plans/garden shed.md" },
+  ];
+  const reference = "g".repeat(43);
+  const canvas = newCanvas("Spring");
+  canvas.cards.push({
+    reference,
+    id: crypto.randomUUID(),
+    z: 1,
+    bounds: { x: 0, y: 0, width: 400, height: 400 },
+  });
+  let read = deferred<unknown>();
+  api.describeWorkReferences.mockImplementation(() => read.promise);
+  const close = vi.fn();
+  // The shell draws the widget's canvas before it moves there.
+  const drawn: string[] = [];
+  const Shown = () => {
+    const [shown, show] = useState("");
+    jump.mockImplementation(({ card }: { card: string }) => {
+      flushSync(() => show(card));
+      drawn.push(document.querySelector("output")!.textContent!);
+    });
+    return <output>{shown}</output>;
+  };
+  const jump = vi.fn();
+  const view = (props: Partial<Parameters<typeof CanvasAdd>[0]> = {}, home = "home") => (
+    <WorkspaceSessionProvider workspaceId={home}>
+      <Shown />
+      <CanvasAdd
+        ctx={ctx}
+        search
+        close={close}
+        findCanvases={[canvas]}
+        onOpenWidget={jump}
+        preview={(path) => <p>Viewing {path}</p>}
+        {...props}
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender, unmount } = render(view());
+  const input = () => screen.getByRole("textbox");
+  return {
+    ctx,
+    canvas,
+    reference,
+    jump,
+    drawn,
+    unmount,
+    input,
+    type: (value: string) => fireEvent.change(input(), { target: { value } }),
+    enter: (more = {}) => fireEvent.keyDown(input(), { key: "Enter", ...more }),
+    show: (props?: Parameters<typeof view>[0], home?: string) => rerender(view(props, home)),
+    nextRead: () => (read = deferred<unknown>()),
+    found: (path = "plans/garden.md") =>
+      act(async () => read.resolve({ links: [{ reference, open: { to: "file", path } }] })),
+    failed: () => act(async () => read.reject(new Error("The engine stopped."))),
+    // No widget or file has opened, and nothing was added.
+    nothingOpened: () => {
+      expect(jump).not.toHaveBeenCalled();
+      expect(ctx.open).not.toHaveBeenCalled();
+      expect(screen.queryByText(/^Viewing/)).toBeNull();
+    },
+  };
+}
+
+it("opens the row that was on top at Enter once its widget is found", async () => {
+  const { ctx, canvas, type, enter, show, found, jump, drawn, nothingOpened } = slowPlaces();
+  type("garden");
+  enter();
+  nothingOpened();
+  // Another match takes the top while the places are read.
+  show({ ctx: { ...ctx, files: [{ kind: "file", path: "garden.md" }, ...ctx.files] } });
+  await found();
+  const card = canvas.cards[0]!.id;
+  expect(jump).toHaveBeenCalledOnce();
+  expect(jump).toHaveBeenCalledWith(expect.objectContaining({ canvas: canvas.id, card }));
+  expect(drawn).toEqual([card]);
+});
+
+it("opens a row once for an Enter that is held down", async () => {
+  const { type, enter, found, jump } = slowPlaces();
+  type("garden");
+  enter();
+  enter({ repeat: true });
+  await found();
+  enter({ repeat: true });
+  expect(jump).toHaveBeenCalledOnce();
+});
+
+it("waits for the places of a canvas that changes after Enter, and opens the row once", async () => {
+  const { canvas, type, enter, show, nextRead, found, jump, nothingOpened } = slowPlaces();
+  const changed = () => {
+    nextRead();
+    const reference = crypto.randomUUID().replaceAll("-", "").padEnd(43, "h");
+    const added = { ...canvas.cards[0]!, id: crypto.randomUUID(), reference };
+    show({ findCanvases: [{ ...canvas, cards: [...canvas.cards, added] }] });
+  };
+  type("garden");
+  enter();
+  changed();
+  nothingOpened();
+  await found();
+  expect(jump).toHaveBeenCalledOnce();
+  changed();
+  await found();
+  expect(jump).toHaveBeenCalledOnce();
+});
+
+it("previews the row, as a click does, when the places can't be read", async () => {
+  const { type, enter, failed, jump } = slowPlaces();
+  type("garden");
+  enter();
+  await failed();
+  expect(screen.getByText("Viewing plans/garden.md")).toBeTruthy();
+  expect(jump).not.toHaveBeenCalled();
+});
+
+type SlowPlaces = ReturnType<typeof slowPlaces>;
+it.each<[string, (on: SlowPlaces) => void]>([
+  ["the words change", ({ type }) => type("garden s")],
+  [
+    "the words change and change back",
+    ({ type }) => {
+      type("garden s");
+      type("garden");
+    },
+  ],
+  ["an arrow is pressed", ({ input }) => fireEvent.keyDown(input(), { key: "ArrowDown" })],
+  ["something is pressed", () => fireEvent.pointerDown(document.body)],
+  ["a screen reader clicks something", () => fireEvent.click(document.body)],
+  ["the list is scrolled", ({ input }) => fireEvent.wheel(input())],
+  ["the box loses the focus", ({ input }) => fireEvent.blur(input())],
+  ["Add to canvas opens instead", ({ show }) => show({ search: false, findCanvases: undefined })],
+  ["Ctrl+K closes", ({ unmount }) => unmount()],
+  ["the home changes", ({ show }) => show({}, "other")],
+  ["the version changes", ({ ctx, show }) => show({ ctx: { ...ctx, openVersion: { id: "v2" } } })],
+  [
+    "the version changes and changes back",
+    ({ ctx, show }) => {
+      show({ ctx: { ...ctx, openVersion: { id: "v2" } } });
+      show();
+    },
+  ],
+  [
+    "the widgets go and Add to canvas opens at once",
+    ({ show }) => {
+      show({ findCanvases: [] });
+      show({ search: false, findCanvases: undefined });
+    },
+  ],
+  ["the row goes", ({ ctx, show }) => show({ ctx: { ...ctx, files: ctx.files.slice(1) } })],
+])("forgets an Enter when %s before the places are read", async (_, change) => {
+  const on = slowPlaces();
+  on.type("garden");
+  on.enter();
+  change(on);
+  await on.found();
+  on.nothingOpened();
+});
+
+it("drops an Enter whose row had gone, even when the row comes back", async () => {
+  const { ctx, canvas, type, enter, show, nextRead, found, nothingOpened } = slowPlaces();
+  type("garden");
+  enter();
+  show({ ctx: { ...ctx, files: ctx.files.slice(1) } });
+  await found();
+  nothingOpened();
+  nextRead();
+  const added = { ...canvas.cards[0]!, id: crypto.randomUUID(), reference: "h".repeat(43) };
+  show({ findCanvases: [{ ...canvas, cards: [...canvas.cards, added] }] });
+  await found();
+  nothingOpened();
+});
+
+it.each([{ isComposing: true }, { keyCode: 229 }])(
+  "doesn't take the Enter that ends text composition, as %j",
+  async (mark) => {
+    const { type, enter, found, nothingOpened } = slowPlaces();
+    type("garden");
+    enter(mark);
+    await found();
+    nothingOpened();
+  },
+);
+
+it("takes no Enter for the top row once the arrows were pressed for another", async () => {
+  const { type, enter, input, found, jump, nothingOpened } = slowPlaces();
+  type("garden");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  enter();
+  await found();
+  nothingOpened();
+  type("garden.");
+  enter();
+  expect(jump).toHaveBeenCalledOnce();
+});
+
+it("takes no Enter for the top row once the arrows were pressed before any row", async () => {
+  const { ctx, type, enter, input, show, found, nothingOpened } = slowPlaces();
+  show({ ctx: { ...ctx, files: [] } });
+  type("garden");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  show();
+  enter();
+  await found();
+  nothingOpened();
+});
+
+it("takes no Enter for the top row when the row the arrows had reached goes", async () => {
+  const { canvas, type, enter, input, show, nextRead, found, nothingOpened } = slowPlaces();
+  type("garden");
+  await found();
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  expect(document.activeElement).not.toBe(input());
+  nextRead();
+  const added = { ...canvas.cards[0]!, id: crypto.randomUUID(), reference: "h".repeat(43) };
+  show({ findCanvases: [{ ...canvas, cards: [...canvas.cards, added] }] });
+  expect(document.activeElement).toBe(input());
+  enter();
+  await found();
+  nothingOpened();
+});
+
+it("takes an Enter again once new words follow the arrows", async () => {
+  const { type, enter, input, found, jump } = slowPlaces();
+  type("garde");
+  fireEvent.keyDown(input(), { key: "ArrowDown" });
+  type("garden");
+  enter();
+  await found();
+  expect(jump).toHaveBeenCalledOnce();
 });
