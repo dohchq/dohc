@@ -3,15 +3,15 @@ import type { CliShowMessage, CliShowThreadResult, CliStreamPosition } from "./p
 type ThreadMarkdownInput = Omit<CliShowThreadResult, "dispatch"> &
   Partial<Pick<CliShowThreadResult, "dispatch">>;
 
-function swapEnginePrefix(id: string, enginePrefix: string, displayPrefix: string): string {
-  return id.startsWith(enginePrefix) ? `${displayPrefix}${id.slice(enginePrefix.length)}` : id;
+export function swapEnginePrefix(id: string, from: string, to: string): string {
+  return id.startsWith(from) ? `${to}${id.slice(from.length)}` : id;
 }
 
 export function formatMessageHandle(id: string): string {
   return swapEnginePrefix(id, "message-", "msg_");
 }
 
-function formatThreadHandle(id: string): string {
+export function formatThreadHandle(id: string): string {
   return swapEnginePrefix(id, "thread-", "th_");
 }
 

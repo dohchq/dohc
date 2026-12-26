@@ -11,17 +11,9 @@ export type { VersionFileChange } from "@dohc/workspace-contracts/engine";
  * `COMPARE_PAGE_TEXT_BYTE_BUDGET`: how many UTF-8 bytes of hydrated text one
  * compare page may carry, measured over both sides of every row.
  *
- * The number follows the engine's page discipline in spirit, not mechanism:
- * the daemon budgets (`CONFLICTS_PAGE_BYTE_BUDGET` et al.,
- * crates/dohc-workspace-engine/src/lib.rs) cut SERIALIZED rows, while this
- * counts the raw UTF-8 of the hydrated text sides — cheaper to measure here,
- * and within escaping overhead of what the row costs on the wire. It never
- * rejects work: a row that alone exceeds the budget still ships, on a page
- * of its own, so one page can legitimately carry a single row up to the
- * engine's per-side text contract (~10 MiB a side — the same row-level bound
- * `bridgeContract.ts` already admits per conflict row).
- * `versionCompare.test.ts` holds the progress guarantee and pins that a
- * representative healthy comparison fits in one page.
+ * Like the engine's conflict pages, this bounds the response while letting
+ * an oversized first row through so the cursor always advances. Count raw
+ * text here to avoid serializing the entire response just to measure it.
  */
 export const COMPARE_PAGE_TEXT_BYTE_BUDGET = 256 * 1024;
 
@@ -42,20 +34,7 @@ export interface VersionComparePage {
  * character above U+FFFF (surrogates sort below U+E000..U+FFFF) — a cursor
  * comparison made that way can drop or duplicate a row at a page boundary.
  */
-export function compareEnginePaths(a: string, b: string): number {
-  const aIterator = a[Symbol.iterator]();
-  const bIterator = b[Symbol.iterator]();
-  for (;;) {
-    const aNext = aIterator.next();
-    const bNext = bIterator.next();
-    if (aNext.done && bNext.done) return 0;
-    if (aNext.done) return -1;
-    if (bNext.done) return 1;
-    const aCode = aNext.value.codePointAt(0)!;
-    const bCode = bNext.value.codePointAt(0)!;
-    if (aCode !== bCode) return aCode < bCode ? -1 : 1;
-  }
-}
+export { compareCodePoints as compareEnginePaths } from "@dohc/workspace-contracts/chat-order";
 
 // TextEncoder, not Buffer.byteLength: workspace-core is imported by renderer
 // bundles, and a Node builtin here is the failure mode (neither
@@ -80,27 +59,26 @@ export async function compareVersionFilesPage(
     sourceVersionId: VersionId;
     targetVersionId: VersionId;
     afterPath?: string;
-    byteBudget?: number;
   },
 ): Promise<VersionComparePage> {
-  const budget = input.byteBudget ?? COMPARE_PAGE_TEXT_BYTE_BUDGET;
   // The listing may answer a window in which nothing differed: an empty
   // entries array with a continuation. Walk through those here — cheap, no
   // text rides them — so a returned page is empty only when the comparison
   // is exhausted. Surfaces read an empty page as "no differences", and an
   // empty page with a continuation would hide every difference past it.
-  let afterPath = input.afterPath;
-  let delta: Awaited<ReturnType<(typeof store)["compareVersionFilesPage"]>>;
-  for (;;) {
-    delta = await store.compareVersionFilesPage({
-      workspaceId: input.workspaceId,
-      sourceVersionId: input.sourceVersionId,
-      targetVersionId: input.targetVersionId,
-      ...(afterPath !== undefined ? { afterPath } : {}),
-    });
-    if (delta.entries.length > 0 || delta.nextAfterPath === null) break;
-    afterPath = delta.nextAfterPath;
+  async function nextWindow(afterPath?: string) {
+    for (;;) {
+      const delta = await store.compareVersionFilesPage({
+        workspaceId: input.workspaceId,
+        sourceVersionId: input.sourceVersionId,
+        targetVersionId: input.targetVersionId,
+        ...(afterPath !== undefined ? { afterPath } : {}),
+      });
+      if (delta.entries.length > 0 || delta.nextAfterPath === null) return delta;
+      afterPath = delta.nextAfterPath;
+    }
   }
+  const delta = await nextWindow(input.afterPath);
 
   const files: VersionFileChange[] = [];
   let spentBytes = 0;
@@ -130,7 +108,7 @@ export async function compareVersionFilesPage(
     files.push(change);
     // The budget bounds the page, never the row: the first row always ships,
     // however large, and the cut lands after the row that crossed the line.
-    if (spentBytes >= budget && index < delta.entries.length - 1) {
+    if (spentBytes >= COMPARE_PAGE_TEXT_BYTE_BUDGET && index < delta.entries.length - 1) {
       return { files, nextAfterPath: entry.path };
     }
   }
@@ -145,20 +123,6 @@ export async function compareVersionFilesPage(
   // it. A nonempty peek keeps the original cursor; the peeked window is
   // re-fetched by the next page, which costs one duplicate metadata call at
   // a true page boundary.
-  let peekAfterPath: string = delta.nextAfterPath;
-  for (;;) {
-    const peek = await store.compareVersionFilesPage({
-      workspaceId: input.workspaceId,
-      sourceVersionId: input.sourceVersionId,
-      targetVersionId: input.targetVersionId,
-      afterPath: peekAfterPath,
-    });
-    if (peek.entries.length > 0) {
-      return { files, nextAfterPath: delta.nextAfterPath };
-    }
-    if (peek.nextAfterPath === null) {
-      return { files, nextAfterPath: null };
-    }
-    peekAfterPath = peek.nextAfterPath;
-  }
+  const peek = await nextWindow(delta.nextAfterPath);
+  return { files, nextAfterPath: peek.entries.length ? delta.nextAfterPath : null };
 }

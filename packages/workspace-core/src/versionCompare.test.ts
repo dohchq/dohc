@@ -51,6 +51,34 @@ const INPUT = {
 } as const;
 
 describe("compareVersionFilesPage", () => {
+  it.each([true, false])(
+    "skips identical windows before and after a change (more changes: %s)",
+    async (more) => {
+      const store = storeOf([{ path: "b.md", status: "added", incoming: "hello" }]);
+      const page = await compareVersionFilesPage(
+        {
+          ...store,
+          async compareVersionFilesPage({ afterPath }) {
+            if (afterPath === undefined) return { entries: [], nextAfterPath: "a.md" };
+            if (afterPath === "a.md")
+              return {
+                ...(await store.compareVersionFilesPage({ afterPath })),
+                nextAfterPath: "b.md",
+              };
+            if (afterPath === "b.md") return { entries: [], nextAfterPath: "c.md" };
+            return {
+              entries: more ? [{ path: "d.md", status: "added" as const }] : [],
+              nextAfterPath: null,
+            };
+          },
+        },
+        INPUT,
+      );
+      expect(page.nextAfterPath).toBe(more ? "b.md" : null);
+      expect(store.reads).toEqual([{ versionId: INPUT.sourceVersionId, path: "b.md" }]);
+    },
+  );
+
   it("hydrates the sides each status has, and none it does not", async () => {
     const store = storeOf([
       { path: "a.md", status: "added", incoming: "new\n" },
@@ -79,25 +107,20 @@ describe("compareVersionFilesPage", () => {
   });
 
   it("cuts the page after the row that crosses the byte budget", async () => {
-    // Three rows of 40 KiB against a 100 KiB budget: the second row crosses
-    // 100 KiB at 160 KiB hydrated, so the third row moves to the next page.
-    const side = "x".repeat(40 * 1024);
+    // Each row has two sides, so the second row crosses the budget.
+    const side = "x".repeat(Math.ceil(COMPARE_PAGE_TEXT_BYTE_BUDGET / 3));
     const store = storeOf([
       { path: "a.md", status: "modified", current: side, incoming: side },
       { path: "b.md", status: "modified", current: side, incoming: side },
       { path: "c.md", status: "modified", current: side, incoming: side },
     ]);
-    const page = await compareVersionFilesPage(store, {
-      ...INPUT,
-      byteBudget: 100 * 1024,
-    });
+    const page = await compareVersionFilesPage(store, INPUT);
     expect(page.files.map((file) => file.path)).toEqual(["a.md", "b.md"]);
     expect(page.nextAfterPath).toBe("b.md");
     expect(store.reads.filter((read) => read.path === "c.md")).toHaveLength(0);
 
     const rest = await compareVersionFilesPage(store, {
       ...INPUT,
-      byteBudget: 100 * 1024,
       afterPath: page.nextAfterPath!,
     });
     expect(rest.files.map((file) => file.path)).toEqual(["c.md"]);

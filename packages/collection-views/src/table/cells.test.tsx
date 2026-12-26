@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import type { CollectionQueryExecutor } from "../store";
@@ -7,7 +7,129 @@ import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { CellEditor } from "./cells";
 import { V1_FIELDS, indexedValue, makeQueryResult, makeRecord } from "../testSupport";
 
+import { useOpenedOn } from "./TableView";
+import { useTooltip } from "../tooltip";
+import { useTableLayout } from "./useTableLayout";
+
 afterEach(cleanup);
+it("keeps an exact large integer as the edit base", () => {
+  let seen: CollectionValue = 9007199254740993n;
+  const { result } = renderHook(() => useOpenedOn("a", () => seen));
+  expect(result.current.changed()).toEqual({});
+  seen = "9007199254740993n";
+  expect(result.current.changed()).toEqual({ openedOn: 9007199254740993n });
+});
+it("preserves a hidden field's place", () => {
+  const { result, rerender } = renderHook((fields: FieldDefinition[]) => useTableLayout(fields), {
+    initialProps: V1_FIELDS.slice(0, 4),
+  });
+  act(() => result.current.move("due", 0));
+  rerender(V1_FIELDS.slice(0, 3));
+  act(() => result.current.move("done", 0));
+  rerender(V1_FIELDS.slice(0, 4));
+  expect(result.current.fields.map((f) => f.name)).toEqual(["due", "done", "title", "estimate"]);
+});
+it("shows the tooltip on keyboard refocus after dragging away", () => {
+  function Button() {
+    const { focusProps, tooltipProps } = useTooltip();
+    return <button {...focusProps}>{String(tooltipProps.open)}</button>;
+  }
+  render(<Button />);
+  const button = screen.getByRole("button");
+  fireEvent.focus(button);
+  fireEvent.pointerDown(button);
+  fireEvent.pointerUp(document.body);
+  fireEvent.blur(button);
+  fireEvent.focus(button);
+  expect(button.textContent).toBe("true");
+});
+it.each(["Tab", "outside"])("saves a typed date on %s", (exit) => {
+  const emit = vi.fn(() => 1);
+  render(
+    <CellEditor
+      field={{ name: "due", type: "date" }}
+      indexed={indexedValue("due", "2026-12-21")}
+      acknowledgedWriteId={0}
+      emit={emit}
+      close={vi.fn()}
+    />,
+  );
+  const input = screen.getByLabelText("Date");
+  fireEvent.change(input, { target: { value: "2026-12-25" } });
+  if (exit === "Tab") fireEvent.keyDown(input, { key: "Tab" });
+  else fireEvent.pointerDown(document.body);
+  expect(emit).toHaveBeenCalledExactlyOnceWith("2026-12-25");
+});
+it.each(["Tab", "outside"])("keeps an invalid date open on %s", (exit) => {
+  const emit = writeEmitter(),
+    close = vi.fn();
+  renderEditor({ fieldName: "due", value: null, emit, close });
+  const input = screen.getByLabelText("Date");
+  fireEvent.change(input, { target: { value: "2026-02-30" } });
+  if (exit === "Tab") fireEvent.keyDown(input, { key: "Tab" });
+  else fireEvent.pointerDown(document.body);
+  expect(close).not.toHaveBeenCalled();
+  expect(emit).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toBeTruthy();
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(emit).not.toHaveBeenCalled();
+});
+it("leaves untouched dates alone on Tab", () => {
+  const emit = writeEmitter(),
+    close = vi.fn();
+  renderEditor({ fieldName: "due", value: "2026-12-21", emit, close });
+  fireEvent.keyDown(screen.getByLabelText("Date"), { key: "Tab" });
+  expect(close).toHaveBeenCalledOnce();
+  expect(emit).not.toHaveBeenCalled();
+});
+it("opens on today for a malformed date", () => {
+  render(
+    <CellEditor
+      field={{ name: "due", type: "date" }}
+      indexed={indexedValue("due", "26-12-05")}
+      acknowledgedWriteId={0}
+      emit={() => 1}
+      close={vi.fn()}
+    />,
+  );
+  expect(screen.getByLabelText<HTMLInputElement>("Date").value).toBe("");
+});
+it.each(["status", "owner"])("retries a refused %s", (name) => {
+  const emit = vi.fn(() => 1);
+  render(
+    <CellEditor
+      field={V1_FIELDS.find((f) => f.name === name)!}
+      indexed={indexedValue(name, "todo")}
+      people={[{ id: "todo", name: "todo" }]}
+      refused
+      acknowledgedWriteId={0}
+      emit={emit}
+      close={vi.fn()}
+    />,
+  );
+  fireEvent.click(option(/todo/));
+  expect(emit).toHaveBeenCalledExactlyOnceWith("todo");
+});
+it("carries a newly created tag into the next change", () => {
+  const emit = vi.fn((_value: CollectionValue) => 2),
+    create = vi.fn((_name: string, _value: CollectionValue) => 1);
+  render(
+    <CellEditor
+      field={V1_FIELDS.find((f) => f.name === "tags")!}
+      indexed={indexedValue("tags", ["alpha"])}
+      onCreateOption={create}
+      acknowledgedWriteId={0}
+      emit={emit}
+      close={vi.fn()}
+    />,
+  );
+  fireEvent.change(search(), { target: { value: "fourth" } });
+  fireEvent.click(option(/fourth/));
+  expect(create.mock.calls[0]?.[1]).toEqual(["alpha", "fourth"]);
+  setTag("beta");
+  expect(emit.mock.calls[0]?.[0]).toEqual(["alpha", "fourth", "beta"]);
+});
 
 const option = (name: string | RegExp) => screen.getByRole("option", { name });
 const search = () => screen.getByRole<HTMLInputElement>("combobox");
@@ -86,7 +208,7 @@ interface EditorCase {
   typed?: string;
   emit?: (value: CollectionValue, previousValues?: readonly CollectionValue[]) => number;
   close?: (to?: string) => void;
-  onCreateOption?: (option: string, nextValue: CollectionValue) => void;
+  onCreateOption?: (option: string, nextValue: CollectionValue) => number;
   onOptionColorChange?: (option: string, color: string) => void;
   people?: ReadonlyArray<{ id: string; name: string }>;
   relationExecutor?: CollectionQueryExecutor;
@@ -154,7 +276,7 @@ describe("option picker", () => {
   it("offers to create a typed name the options do not have, and creates it with Enter or a click", () => {
     const emit = writeEmitter();
     const close = vi.fn();
-    const onCreateOption = vi.fn();
+    const onCreateOption = vi.fn(() => 1);
     const view = renderEditor({ fieldName: "status", value: "todo", emit, close, onCreateOption });
     fireEvent.change(search(), { target: { value: " later " } });
     expect(options()).toEqual(["Create later"]);

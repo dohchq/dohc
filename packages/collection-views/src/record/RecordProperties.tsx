@@ -6,7 +6,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { CircleAlert, Clock, TriangleAlert } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 import type { CollectionRecord, CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { refuse, refuseClick } from "../motion";
@@ -16,7 +16,9 @@ import { FieldTypeIcon } from "../values";
 import { CellEditor, FieldCell } from "../table/cells";
 import { composing, pickerWidth, type CellMove } from "../table/pickers";
 import {
-  DISCARD_HINT,
+  blank,
+  StatusActions,
+  statusAppearance,
   editStart,
   HOST_EDITOR_WIDTH,
   NO_STATUSES,
@@ -28,7 +30,6 @@ import {
   StatusMark,
   TYPED_INTO,
   UnsavedValue,
-  USE_MINE,
   useOpenedOn,
   type TableCellStatus,
   type TableCellStatuses,
@@ -80,9 +81,6 @@ export interface RecordPropertiesProps extends Pick<
 /** The room a field's name gets before its value. */
 const LABEL_WIDTH = 136;
 const EMPTY = "Empty";
-const NOTE_BUTTON =
-  "h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors duration-75 hover:bg-hover";
-
 type Unconfirmed = Exclude<TableCellStatus, { state: "pending" }>;
 
 /**
@@ -100,18 +98,7 @@ function StatusNote({
   onAct?: () => void;
   onUse?: (value: CollectionValue) => void;
 }) {
-  const Icon =
-    status.state === "waiting" || status.state === "held"
-      ? Clock
-      : status.state === "unconfirmed"
-        ? TriangleAlert
-        : CircleAlert;
-  const tone =
-    status.state === "waiting" || status.state === "held"
-      ? "text-muted"
-      : status.state === "unconfirmed"
-        ? "text-warning"
-        : "text-danger";
+  const { Icon, tone } = statusAppearance(status);
   return (
     <div
       role="note"
@@ -124,46 +111,7 @@ function StatusNote({
         </span>
         {status.reason}
       </p>
-      {status.state === "waiting" ? null : (
-        <div className="flex gap-1">
-          {onUse && status.state === "refused" && status.conflict ? (
-            <button
-              type="button"
-              className={NOTE_BUTTON}
-              onClick={() => {
-                onAct?.();
-                onUse(status.value);
-              }}
-            >
-              {USE_MINE}
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={NOTE_BUTTON}
-            onClick={() => {
-              onAct?.();
-              if (status.state === "unconfirmed") status.retry();
-              else status.dismiss();
-            }}
-          >
-            {status.state === "unconfirmed" ? "Try again" : "Dismiss"}
-          </button>
-          {status.state === "unconfirmed" && status.discard ? (
-            <button
-              type="button"
-              title={DISCARD_HINT}
-              className={NOTE_BUTTON}
-              onClick={() => {
-                onAct?.();
-                status.discard?.();
-              }}
-            >
-              Discard
-            </button>
-          ) : null}
-        </div>
-      )}
+      <StatusActions status={status} onUse={onUse} onAct={onAct} />
     </div>
   );
 }
@@ -177,7 +125,6 @@ export function CellStatusNote(props: {
   statuses: TableCellStatuses;
   recordId: string;
   field: string;
-  onAct?: () => void;
   onUse?: (value: CollectionValue) => void;
 }) {
   const { statuses, recordId, field } = props;
@@ -194,17 +141,8 @@ export function CellStatusNote(props: {
           </UnsavedValue>
         </p>
       ) : null}
-      <StatusNote status={status} onAct={props.onAct} onUse={props.onUse} />
+      <StatusNote status={status} onUse={props.onUse} />
     </>
-  );
-}
-
-function isEmpty(value: unknown): boolean {
-  return (
-    value === null ||
-    value === undefined ||
-    value === "" ||
-    (Array.isArray(value) && value.length === 0)
   );
 }
 
@@ -245,6 +183,7 @@ function PropertyRow(props: RowProps) {
     mark,
     editing,
     onCellChange,
+    onCreateOption,
     editingDisabled = false,
     relationExecutor,
     people,
@@ -273,7 +212,7 @@ function PropertyRow(props: RowProps) {
     // The host draws the value, so the row says when there is none.
     content = (
       <>
-        {isEmpty(indexed?.value) ? (
+        {blank(indexed?.value) ? (
           <span className="shrink-0 text-[13px] text-subtle">{EMPTY}</span>
         ) : null}
         {host.cell(record, true)}
@@ -460,9 +399,9 @@ function PropertyRow(props: RowProps) {
                     : undefined
                 }
                 onCreateOption={
-                  props.onCreateOption
+                  onCreateOption
                     ? (option, value, previousValues) =>
-                        props.onCreateOption?.({
+                        onCreateOption({
                           ...cell,
                           option,
                           value,

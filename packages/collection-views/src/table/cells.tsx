@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { CircleAlert, Link2, Pencil } from "lucide-react";
+import { isRecordId } from "@dohc/workspace-contracts";
 import type {
   CollectionIndexedValue,
   CollectionValue,
@@ -111,7 +112,7 @@ export function asText(value: CollectionValue): string {
   return String(value);
 }
 
-function asTextArray(value: CollectionValue): string[] {
+export function asTextArray(value: CollectionValue): string[] {
   if (value === null) return [];
   return Array.isArray(value) ? value.map(asText) : [asText(value)];
 }
@@ -151,15 +152,9 @@ export function fieldDisplayText(
   }
 }
 
-// Settled 2026-08-31: a flagged value renders
-// its raw text with the warning treatment, the validation reason on hover,
-// and stays editable.
-/**
- * The hover line for every reason the engine can flag a value with. The
- * `Record` type is the exhaustiveness check: a new contract reason without
- * copy here fails typecheck. cells.test.tsx pins the strings.
- */
-export const FLAGGED_REASON_TITLES: Record<FieldValueReasonCode, string> = {
+// A flagged value stays editable and shows its raw text with a warning on hover.
+// Record requires a message for every validation reason.
+const FLAGGED_REASON_TITLES: Record<FieldValueReasonCode, string> = {
   "expected-text": "This value is not text. Edit the value to replace it.",
   "expected-number": "This value is not a number. Edit the value to replace it.",
   "number-not-finite": "This number is not finite. Edit the value to replace it.",
@@ -180,11 +175,7 @@ export const FLAGGED_REASON_TITLES: Record<FieldValueReasonCode, string> = {
 function wrapFlagged(reason: FieldValueReasonCode | null, children: ReactNode): ReactNode {
   if (reason === null) return children;
   return (
-    <span
-      data-flagged="true"
-      title={FLAGGED_REASON_TITLES[reason]}
-      className="flex w-full text-warning"
-    >
+    <span title={FLAGGED_REASON_TITLES[reason]} className="flex w-full text-warning">
       {children}
     </span>
   );
@@ -327,7 +318,7 @@ export interface CellEditorProps {
   fromRecord?: boolean;
   /** The edit starts from a value the host did not save, so a picker saves it again unchanged. */
   refused?: boolean;
-  /** The edit starts from a value that is about to be undone, so the same date typed again is saved. */
+  /** The edit starts from a value that is about to be undone, so the same choice made again is saved. */
   undone?: boolean;
   /** Highest saved edit id reflected in this indexed value; 0 before any edit. */
   acknowledgedWriteId: number;
@@ -347,14 +338,13 @@ export interface CellEditorProps {
    * options do not have yet. The host must add `option` to the schema first
    * and only then write `nextValue` to the cell; this package never writes.
    * Absent means editors only pick existing options. One edit adds one
-   * option. A host that returns the save's edit id lets a second edit of
-   * the same cell start from this one.
+   * option and returns its edit id so a second edit starts from this one.
    */
   onCreateOption?: (
     option: string,
     nextValue: CollectionValue,
     previousValues?: readonly CollectionValue[],
-  ) => number | void;
+  ) => number;
   /** Changes the color of one of the field's options. Absent, the options offer no colors. */
   onOptionColorChange?: (option: string, color: OptionColor) => void;
   /** The people a person field can name. Absent, a person edit is a typed id. */
@@ -397,7 +387,7 @@ export function CellEditor({
     close,
     abandon,
   };
-  const picker = { label, typed, emit, close };
+  const picker = { label, typed, emit, close, retry: refused || undone };
   switch (field.type) {
     case "number":
       return (
@@ -477,8 +467,6 @@ export function CellEditor({
   }
 }
 
-const RECORD_ID_PATTERN = /^rec_[a-z2-7]{26}$/;
-
 function relationItems(
   field: RelationFieldDefinition,
   value: CollectionValue,
@@ -490,8 +478,7 @@ function relationItems(
   );
   return ids.map((recordId) => {
     const resolved = resolvedById.get(recordId);
-    const missing =
-      resolved !== undefined && resolved === recordId && RECORD_ID_PATTERN.test(recordId);
+    const missing = resolved !== undefined && resolved === recordId && isRecordId(recordId);
     const label = missing ? "Unavailable" : (resolved ?? recordId);
     return { field, collectionPath: field.collection, recordId, label, missing };
   });
@@ -662,7 +649,6 @@ export function FieldCell({
                 <span
                   role="link"
                   tabIndex={tabStop ? 0 : -1}
-                  data-missing={item.missing || undefined}
                   aria-describedby={aria["aria-describedby"]}
                   onKeyDown={(event) => {
                     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -795,7 +781,6 @@ export function FieldValue({
           {items.map((item, index) => (
             <span
               key={`${item.recordId}:${index}`}
-              data-missing={item.missing || undefined}
               className={`${RELATION_CHIP_CLASS} ${relationTone(item.missing)}`}
             >
               <Link2 size={12} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />

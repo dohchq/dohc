@@ -239,11 +239,7 @@ export const canvasWords = {
   roomUnavailable: "This canvas’s Room is unavailable.",
   changedRoom: "This Room is no longer available. Go back to the canvas to check what changed.",
   /** On a widget whose file changed since this person last looked. Names an author only when one was recorded. */
-  changedSince: (by?: {
-    readonly kind: "you" | "person" | "agent" | "automation" | "link";
-    readonly name?: string;
-    readonly yours?: true;
-  }) => {
+  changedSince: (by?: NonNullable<RecordedAuthor>) => {
     if (by?.name) return `Changed by ${by.name}`;
     if (by?.kind === "agent") return by.yours ? "Changed by your agent" : "Changed by an agent";
     if (by?.kind === "automation") return "Changed by an automation";

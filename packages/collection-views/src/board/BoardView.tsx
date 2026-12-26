@@ -15,12 +15,12 @@ import type {
 } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
-import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
   seenValue,
+  shownRecordName,
   shownValue,
   StatusMark,
   useOpenedOn,
@@ -32,7 +32,8 @@ import {
   groupedNumber,
   OptionPill,
   optionColor,
-  optionTone,
+  TONES,
+  valueKey,
   shortDate,
 } from "../values";
 import { noteTick, useTickLanding } from "../useTickLanding";
@@ -95,9 +96,6 @@ interface BoardColumnModel {
   groupIndex: number | null;
 }
 
-const valueKey = (value: CollectionValue) =>
-  JSON.stringify(value, (_key, raw: unknown) => (typeof raw === "bigint" ? `${raw}n` : raw));
-
 /**
  * A select field's columns follow its options, so empty ones still show.
  * The query's no-value group comes first when it returned one; values the
@@ -131,15 +129,9 @@ function boardColumns(
 
 function withMoves(columns: BoardColumnModel[], groupBy: string, statuses: TableCellStatuses) {
   if (statuses === NO_STATUSES) return columns;
-  let hasAnyStatus = false;
-  outer: for (const column of columns) {
-    for (const record of column.records) {
-      if (statuses.get(record.id, groupBy) !== undefined) {
-        hasAnyStatus = true;
-        break outer;
-      }
-    }
-  }
+  const hasAnyStatus = columns.some((column) =>
+    column.records.some((record) => statuses.get(record.id, groupBy) !== undefined),
+  );
   if (!hasAnyStatus) return columns;
   const at = new Map(columns.map((column, index) => [valueKey(column.value), index]));
   const placed = columns.flatMap((column, from) =>
@@ -323,6 +315,23 @@ function indexValues(values: readonly CollectionIndexedValue[]) {
   return byField;
 }
 
+function cardHeading(
+  record: CollectionRecord,
+  field: FieldDefinition | undefined,
+  values: ReadonlyMap<string, CollectionIndexedValue>,
+  statuses: TableCellStatuses,
+  personLabel?: PersonLabel,
+  recordName?: RecordName,
+) {
+  const indexed = field && values.get(field.name);
+  const shown = field && shownValue(field.name, indexed, statuses.get(record.id, field.name));
+  const title = field ? fieldDisplayText(field, shown, personLabel) : "";
+  const name =
+    title ||
+    (shown?.value !== indexed?.value ? "Untitled" : shownRecordName(record, statuses, recordName));
+  return { title, name };
+}
+
 function BoardCardBody({
   record,
   valuesByField: providedValuesByField,
@@ -349,9 +358,14 @@ function BoardCardBody({
     (field) => statuses.get(record.id, field) ?? [],
   );
   const [titleField, ...rest] = fields;
-  const title = titleField
-    ? fieldDisplayText(titleField, shownAt(titleField.name), personLabel)
-    : "";
+  const { title, name } = cardHeading(
+    record,
+    titleField,
+    valuesByField,
+    statuses,
+    personLabel,
+    recordName,
+  );
   const shown = rest.flatMap((field) => {
     if (field.type === "button") return [];
     const indexed = shownAt(field.name);
@@ -361,7 +375,6 @@ function BoardCardBody({
   });
   const lines = shown.filter(({ field }) => field.type === "text");
   const chips = shown.filter(({ field }) => field.type !== "text");
-  const label = recordName?.(record) ?? recordLabel(record);
   return (
     <>
       <div className="flex items-start gap-2 pr-6">
@@ -378,7 +391,7 @@ function BoardCardBody({
         <span
           className={`min-w-0 break-words text-[13px] font-medium leading-5 ${title ? "text-ink" : "text-muted"}`}
         >
-          {title || (recordName ? label : "Untitled")}
+          {title || (recordName ? name : "Untitled")}
         </span>
         {marks.length > 0 ? (
           <span className="flex h-5 shrink-0 items-center">
@@ -391,7 +404,7 @@ function BoardCardBody({
       {interactive && onOpen ? (
         <button
           type="button"
-          aria-label={`Open ${label}`}
+          aria-label={`Open ${name}`}
           title="Open"
           className="absolute right-2 top-2 grid size-6 place-items-center rounded-md text-subtle opacity-0 transition-opacity duration-75 hover:bg-hover hover:text-ink focus-visible:opacity-100 group-hover/card:opacity-100"
           onClick={(event) => {
@@ -465,12 +478,7 @@ const BoardCard = memo(function BoardCard({
   const dragged = useRef(false);
   if (isDragging) dragged.current = true;
   const valuesByField = useMemo(() => indexValues(record.values), [record.values]);
-  const [titleField] = fields;
-  const title = titleField
-    ? fieldDisplayText(titleField, valuesByField.get(titleField.name), personLabel)
-    : "";
-  const label = recordName?.(record) ?? recordLabel(record);
-  const name = title || label;
+  const { name } = cardHeading(record, fields[0], valuesByField, statuses, personLabel, recordName);
   return (
     <div
       ref={canDrag ? ref : undefined}
@@ -667,7 +675,7 @@ function BoardColumn({
     overscan: 5,
     rangeExtractor,
   });
-  const tint = color ? optionTone(color).column : "bg-panel/70";
+  const tint = color ? TONES[color].column : "bg-panel/70";
   return (
     <section
       ref={ref}
