@@ -4,7 +4,6 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { resolveEngineBinary } from "../src/testing/engineBinary";
 import {
   assertDesktopEngineHealthy,
@@ -30,7 +29,6 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-type Api = DohcDesktopBridge;
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
 ) as typeof import("node:sqlite");
@@ -100,7 +98,7 @@ async function newRecordPage(page: Page, file = "Untitled") {
 }
 async function records(page: Page) {
   return page.evaluate(async (collectionPath) => {
-    const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+    const api = window.dohcDesktop!;
     const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
     return (await api.queryCollectionRecords({ workspaceId, collectionPath, limit: 100 })).records;
   }, COLLECTION);
@@ -127,7 +125,7 @@ async function ownerRecordHistory(page: Page, path: string) {
   if (moments === null) throw new Error("Owner History is unavailable.");
   return page.evaluate(
     async ({ workspaceId, moments }) => {
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const details = await Promise.all(
         moments.map((moment) => api.readEngineMoment({ workspaceId, momentId: moment.id })),
       );
@@ -139,7 +137,7 @@ async function ownerRecordHistory(page: Page, path: string) {
 function stopAndRestoreRecipient(page: Page) {
   return page.evaluate(
     async (workspaceId) =>
-      (window as unknown as { dohcDesktop: Api }).dohcDesktop.stopAndRestore({
+      window.dohcDesktop!.stopAndRestore({
         workspaceId,
         target: { kind: "person", userId: "e2e-recipient" },
       }),
@@ -236,7 +234,7 @@ async function withSharedCollection(
     launches.push(owner);
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
     await owner.page.evaluate(async (workspaceId) => {
-      await (window as unknown as { dohcDesktop: Api }).dohcDesktop.cloudEnableSync({
+      await window.dohcDesktop!.cloudEnableSync({
         workspaceId,
       });
     }, OWNER_ID);
@@ -249,7 +247,7 @@ async function withSharedCollection(
       .toBe(true);
     const { shareId } = await owner.page.evaluate(
       async ({ workspaceId, recipientEmail }) =>
-        (window as unknown as { dohcDesktop: Api }).dohcDesktop.createRelayShare({
+        window.dohcDesktop!.createRelayShare({
           workspaceId,
           recipientEmail,
           paths: ["trip"],
@@ -601,7 +599,7 @@ test("@two-client Stop and restore keeps the owner's text with the document open
       ).toHaveValue("Owner text KEEP", { timeout: 120_000 });
       const undo = await fixture.owner.page.evaluate(
         async ({ workspaceId, ids }) =>
-          (window as unknown as { dohcDesktop: Api }).dohcDesktop.undoStopAndRestore({
+          window.dohcDesktop!.undoStopAndRestore({
             workspaceId,
             restoredMomentIds: ids,
           }),

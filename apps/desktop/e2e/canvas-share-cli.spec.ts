@@ -3,7 +3,6 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
@@ -24,7 +23,6 @@ import {
   widgetMenu,
 } from "./helpers/workspace";
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 const OWNER = "e2e-cli-canvas-owner";
 const RECIPIENT = "e2e-cli-canvas-recipient";
 const OWNER_WS = "cli-canvas-share-owner";
@@ -74,8 +72,7 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
       );
     const dataset = <T>(input: Record<string, unknown>) =>
       owner!.page.evaluate(
-        async (request) =>
-          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
         { workspaceId: OWNER_WS, ...input },
       );
     const stock = async () =>

@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { mailText } from "../../../services/workspace-api/e2e/smtpCapture";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
@@ -29,7 +28,6 @@ test.skip(
   "Run with disposable POSTGRES_URL and DOHC_REQUIRE_POSTGRES=1.",
 );
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 type Account = { email: string; password: string; name: string };
 const newAccount = (name: string): Account => ({
   email: `${name.toLowerCase()}-${randomUUID()}@example.test`,
@@ -52,7 +50,7 @@ async function press(desktop: LaunchedDesktopApp, link: string): Promise<void> {
 
 async function receivedCopies(page: Page): Promise<number> {
   return await page.evaluate(async () => {
-    const api = (window as unknown as ApiWindow).dohcDesktop;
+    const api = window.dohcDesktop!;
     const { workspaces } = await api.getWorkspaceRegistry();
     return workspaces.filter((workspace) => workspace.shareView).length;
   });
@@ -260,10 +258,7 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
     });
 
     await test.step("once the owner ends the share, the link says so", async () => {
-      await desk.evaluate(
-        (id) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShare({ shareId: id }),
-        shareId,
-      );
+      await desk.evaluate((id) => window.dohcDesktop!.revokeRelayShare({ shareId: id }), shareId);
       await press(guest, link);
       await expect(card(guest.page).getByRole("alert")).toHaveText(
         "The owner removed your access.",

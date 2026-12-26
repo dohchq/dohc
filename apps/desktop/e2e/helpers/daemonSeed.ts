@@ -2,7 +2,6 @@ import { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import type {
   AttachedEngineWorkspace,
   EngineWorkspaceSessions,
-  EngineDaemonLifecycleOptions,
 } from "@dohc/workspace-engine-client/daemon";
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import {
@@ -63,12 +62,10 @@ export async function openLiveDaemonWorkspace(
   options: {
     maxRestarts?: number;
     allowInsecureLoopbackForTests?: boolean;
-    privateOwnerHost?: EngineDaemonLifecycleOptions["privateOwnerHost"];
   } = {},
 ): Promise<LiveDaemonWorkspace> {
   const lifecycle = createRealDaemonLifecycle({
     command: resolveEngineBinary(),
-    ...(options.privateOwnerHost ? { privateOwnerHost: options.privateOwnerHost } : {}),
     ...(options.maxRestarts !== undefined ? { maxRestarts: options.maxRestarts } : {}),
   });
   await lifecycle.start();

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import {
@@ -12,7 +12,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { Transform, type Duplex, type Readable } from "node:stream";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,13 +32,11 @@ import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 import type { LaunchedDesktopApp } from "./desktopApp";
 import { momentTextsForPath } from "./engineDb";
+import { startService } from "./serviceProcess";
 import { reserveRelayPort, type SyncRelayLinkBoundary } from "./syncRelay";
 
 const relayRoot = fileURLToPath(new URL("../../../../services/sync-relay/", import.meta.url));
 const shareWebRoot = fileURLToPath(new URL("../../../../services/share-web/", import.meta.url));
-const { DatabaseSync } = createRequire(import.meta.url)(
-  "node:sqlite",
-) as typeof import("node:sqlite");
 
 /**
  * `live` serves the stack over HTTPS from a fixture CA and runs the self-host
@@ -176,32 +174,12 @@ export interface ProxiedCollectionWriteResponse {
   body: string;
 }
 
-export interface ProxiedHostedLogResponse {
-  status: number;
-  statusMessage: string;
-  headers: string[];
-  body: Buffer;
-}
-
-export interface HostedLogResponseBarrier {
-  captured: Promise<ProxiedHostedLogResponse>;
-  delivered: Promise<void>;
-  release(): void;
-  destroy(): void;
-}
-
-export class HostedLogClientClosedError extends Error {
-  constructor() {
-    super("Hosted-log client closed before the captured response was delivered.");
-  }
-}
-
-interface PendingHostedLogResponse extends HostedLogResponseBarrier {
+interface HeldLog {
   path: string;
-  hold(incoming: IncomingMessage, outgoing: ServerResponse, body: Readable): void;
-  attach(outgoing: ServerResponse): void;
-  receive(response: IncomingMessage): void;
+  hold(outgoing: ServerResponse): boolean;
+  capture(response: IncomingMessage): void;
   fail(error: Error): void;
+  destroy(): void;
 }
 
 // Passes each chunk on `delayMs` after it arrived, in order.
@@ -268,11 +246,9 @@ export async function startServerProxy(
   let authInternalUrl: string | undefined;
   let relayUrl: string | undefined;
   let shareWebUrl: string | undefined;
-  let nextHostedLog: PendingHostedLogResponse | undefined;
-  let holdingHostedLog: PendingHostedLogResponse | undefined;
+  let heldLog: HeldLog | undefined;
   let paused = false;
   let refusedRequests = 0;
-  let refusedUpgrades = 0;
   const upstreams = new Set<ReturnType<typeof requestHttp>>();
   const upgraded = new Set<Duplex>();
   // With a share-web, the self-host Caddyfile's routes: account pages and sign-in to the account server, the rest to share-web.
@@ -318,20 +294,12 @@ export async function startServerProxy(
       return;
     }
     const logPath = incoming.method === "GET" ? new URL(path, "http://proxy.test").pathname : null;
-    const holding = holdingHostedLog?.path === logPath ? holdingHostedLog : undefined;
-    if (holding) {
-      holding.hold(incoming, outgoing, body);
-      return;
-    }
-    const barrier = nextHostedLog?.path === logPath ? nextHostedLog : undefined;
-    if (barrier) {
-      nextHostedLog = undefined;
-      barrier.attach(outgoing);
-    }
+    const barrier = heldLog?.path === logPath ? heldLog : undefined;
+    if (barrier && !barrier.hold(outgoing)) return;
     const target = route(path);
     if (!target) {
       if (barrier) {
-        barrier.fail(new Error("Hosted-log proxy has no upstream route."));
+        barrier.fail(new Error("Workspace log proxy has no upstream route."));
         return;
       }
       outgoing.writeHead(503).end();
@@ -348,7 +316,7 @@ export async function startServerProxy(
       { method: incoming.method, headers: incoming.headers },
       (response) => {
         if (barrier) {
-          barrier.receive(response);
+          barrier.capture(response);
           return;
         }
         if (options.dropReply?.(path, response.statusCode ?? 502)) {
@@ -440,7 +408,6 @@ export async function startServerProxy(
   });
   const upgrade = (incoming: IncomingMessage, socket: Duplex, head: Buffer, wait: number) => {
     if (paused) {
-      refusedUpgrades++;
       socket.destroy();
       return;
     }
@@ -511,8 +478,7 @@ export async function startServerProxy(
     origin: `${tls ? "https" : "http"}://127.0.0.1:${address.port}`,
     pause() {
       paused = true;
-      nextHostedLog?.destroy();
-      holdingHostedLog?.destroy();
+      heldLog?.destroy();
       for (const request of upstreams) request.destroy();
       for (const socket of upgraded) socket.destroy();
       server.closeAllConnections();
@@ -520,15 +486,7 @@ export async function startServerProxy(
     resume() {
       paused = false;
     },
-    outageState() {
-      return {
-        paused,
-        refusedRequests,
-        refusedUpgrades,
-        upstreams: upstreams.size,
-        upgraded: upgraded.size,
-      };
-    },
+    refusedRequests: () => refusedRequests,
     routeAuthTo(url: string) {
       authInternalUrl = url;
     },
@@ -538,109 +496,50 @@ export async function startServerProxy(
     routeShareWebTo(url: string) {
       shareWebUrl = url;
     },
-    /** Buffers the next real log response for this workspace until released. */
-    holdNextLogResponse(
-      workspaceId: string,
-      kind: "hosted" | "workspace",
-    ): HostedLogResponseBarrier {
-      assert.ok(!nextHostedLog, "A hosted-log response barrier is already waiting for a request.");
-      let resolve!: (response: ProxiedHostedLogResponse) => void;
-      let reject!: (error: Error) => void;
-      const captured = new Promise<ProxiedHostedLogResponse>((done, fail) => {
-        resolve = done;
-        reject = fail;
-      });
-      let resolveDelivered!: () => void;
-      let rejectDelivered!: (error: Error) => void;
-      const delivered = new Promise<void>((done, fail) => {
-        resolveDelivered = done;
-        rejectDelivered = fail;
-      });
-      // Cleanup can destroy a barrier before its owner reaches the await.
+    // Hold the first completed download and any retries until the test interrupts it.
+    holdNextLogResponse(workspaceId: string) {
+      assert.ok(!heldLog, "Already waiting for a workspace log response.");
+      const { promise: captured, resolve, reject } = Promise.withResolvers<number>();
+      // Cleanup may interrupt the request before the test awaits it.
       void captured.catch(() => undefined);
-      void delivered.catch(() => undefined);
-      let outgoing: ServerResponse | undefined;
-      let buffered: ProxiedHostedLogResponse | undefined;
-      let released = false;
-      const held: Array<{ incoming: IncomingMessage; outgoing: ServerResponse; body: Readable }> =
-        [];
-      const barrier: PendingHostedLogResponse = {
-        path: `/sync/${encodeURIComponent(workspaceId)}/${kind === "hosted" ? "hosted/" : ""}log`,
-        captured,
-        delivered,
-        hold(incoming, outgoing, body) {
-          held.push({ incoming, outgoing, body });
-        },
-        attach(destination) {
-          outgoing = destination;
-          if (!released) holdingHostedLog = barrier;
-          destination.once("finish", resolveDelivered);
-          destination.once("close", () => {
-            if (destination.writableFinished) return;
-            const error = new HostedLogClientClosedError();
-            rejectDelivered(error);
-            // A timed-out host can retry, but its pulls must stay held until release.
-            if (!buffered) barrier.fail(error);
+      const held = new Set<ServerResponse>();
+      let complete = false;
+      let started = false;
+      const barrier: HeldLog = {
+        path: `/sync/${encodeURIComponent(workspaceId)}/log`,
+        hold(outgoing) {
+          const first = !started;
+          started = true;
+          held.add(outgoing);
+          outgoing.once("close", () => {
+            held.delete(outgoing);
+            if (first && !complete) barrier.fail(new Error("Workspace log client closed early."));
           });
+          return first;
         },
-        receive(response) {
-          const chunks: Buffer[] = [];
-          response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-          response.once("error", (error) => barrier.fail(error));
-          response.once("aborted", () =>
-            barrier.fail(new Error("Hosted-log upstream response aborted.")),
-          );
+        capture(response) {
+          response.once("error", barrier.fail);
+          response.once("aborted", () => barrier.fail(new Error("Workspace log aborted.")));
           response.once("end", () => {
-            if (outgoing?.destroyed) {
-              barrier.fail(new HostedLogClientClosedError());
-              return;
-            }
-            buffered = {
-              status: response.statusCode ?? 502,
-              statusMessage: response.statusMessage ?? "",
-              headers: [...response.rawHeaders],
-              body: Buffer.concat(chunks),
-            };
-            resolve(buffered);
-            if (released) barrier.release();
+            complete = true;
+            resolve(response.statusCode ?? 502);
           });
-        },
-        release() {
-          released = true;
-          if (holdingHostedLog === barrier) holdingHostedLog = undefined;
-          if (buffered && outgoing) {
-            if (outgoing.destroyed) rejectDelivered(new HostedLogClientClosedError());
-            else {
-              outgoing.writeHead(buffered.status, buffered.statusMessage, buffered.headers);
-              outgoing.end(buffered.body);
-            }
-            buffered = undefined;
-            outgoing = undefined;
-          }
-          for (const request of held.splice(0)) {
-            if (!request.outgoing.destroyed)
-              forward(request.incoming, request.outgoing, request.body, 0);
-          }
+          response.resume();
         },
         fail(error) {
-          if (nextHostedLog === barrier) nextHostedLog = undefined;
-          if (holdingHostedLog === barrier) holdingHostedLog = undefined;
+          if (heldLog === barrier) heldLog = undefined;
           reject(error);
-          rejectDelivered(error);
-          outgoing?.destroy();
-          for (const request of held.splice(0)) request.outgoing.destroy();
-          buffered = undefined;
+          for (const response of held) response.destroy();
         },
         destroy() {
-          barrier.fail(new Error("Hosted-log response barrier destroyed."));
+          barrier.fail(new Error("Workspace log interrupted."));
         },
       };
-      nextHostedLog = barrier;
-      return barrier;
+      heldLog = barrier;
+      return { captured, destroy: barrier.destroy };
     },
     async close() {
-      nextHostedLog?.destroy();
-      holdingHostedLog?.destroy();
+      heldLog?.destroy();
       for (const request of upstreams) request.destroy();
       for (const socket of upgraded) socket.destroy();
       server.closeAllConnections();
@@ -848,58 +747,7 @@ async function startAuthenticatedRelay(
     FORCE_COLOR: "0",
     ...liveEnv,
   };
-  // This assertion runs inside the service process, before its production entry.
-  // IPC requests orderly shutdown on Windows too, where SIGTERM would skip closing the live host's engine.
-  const bootstrap =
-    'import { strict as assert } from "node:assert"; assert.equal(process.env.SYNC_RELAY_TEST_AUTH, undefined); assert.equal(process.env.DOHC_TEST_AUTH, undefined); process.on("message", (message) => { if (message === "SIGTERM") process.emit("SIGTERM"); }); await import("./src/main.ts");';
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", bootstrap],
-    {
-      cwd: relayRoot,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
-  const { stdout, stderr } = child;
-  assert.ok(stdout && stderr, "The relay's output pipes are configured.");
-  // Enough to keep a service host failure that is logged once behind later engine output.
-  let output = "";
-  stdout.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-262_144);
-  });
-  stderr.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-262_144);
-  });
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const close = () => stopChild(child, exited);
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Authenticated relay did not start. ${output}`)),
-        30_000,
-      );
-      const fail = (error: Error) => {
-        clearTimeout(timer);
-        reject(error);
-      };
-      child.once("error", fail);
-      child.once("exit", (code) =>
-        fail(new Error(`Authenticated relay exited (${code}). ${output}`)),
-      );
-      stdout.on("data", () => {
-        const match = /SYNC_RELAY_LISTENING host=([^\s]+) port=(\d+)/u.exec(output);
-        if (!match) return;
-        clearTimeout(timer);
-        resolve(`http://${match[1]}:${match[2]}`);
-      });
-    });
-    return { url, close, output: () => output };
-  } catch (error) {
-    await close();
-    throw error;
-  }
+  return startService("sync-relay", relayRoot, env);
 }
 
 const ACCOUNT_PATH =
@@ -931,69 +779,7 @@ async function startShareWeb(input: {
     DOHC_SHARE_WEB_TEST_VIEWER_ASSETS_DIR: undefined,
     FORCE_COLOR: "0",
   };
-  const bootstrap =
-    'process.on("message", (message) => { if (message === "SIGTERM") process.emit("SIGTERM"); }); await import("./src/main.ts");';
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", bootstrap],
-    {
-      cwd: shareWebRoot,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
-  const { stdout, stderr } = child;
-  assert.ok(stdout && stderr, "The share-web output pipes are configured.");
-  let output = "";
-  stdout.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-65_536);
-  });
-  stderr.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-65_536);
-  });
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const close = () => stopChild(child, exited);
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`share-web did not start. ${output}`)),
-        30_000,
-      );
-      const fail = (error: Error) => {
-        clearTimeout(timer);
-        reject(error);
-      };
-      child.once("error", fail);
-      child.once("exit", (code) => fail(new Error(`share-web exited (${code}). ${output}`)));
-      stdout.on("data", () => {
-        const match = /SHARE_WEB_LISTENING host=([^\s]+) port=(\d+)/u.exec(output);
-        if (!match) return;
-        clearTimeout(timer);
-        resolve(`http://${match[1]}:${match[2]}`);
-      });
-    });
-    return { url, close, output: () => output };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-
-async function stopChild(child: ChildProcess, exited: Promise<void>) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  // Allow the relay's HTTP drain and live host close, then bound a wedged child.
-  const force = setTimeout(() => child.kill("SIGKILL"), 15_000);
-  try {
-    if (child.connected)
-      child.send("SIGTERM", (error) => {
-        if (error) child.kill("SIGTERM");
-      });
-    else child.kill("SIGTERM");
-    await exited;
-  } finally {
-    clearTimeout(force);
-  }
+  return startService("share-web", shareWebRoot, env);
 }
 
 // The OS browser dispatcher is the only substituted boundary. Desktop discovery,

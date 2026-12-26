@@ -30,11 +30,7 @@ const onDisk = (temp: TempWorkspace, path: string) => readFile(join(temp.rootPat
 async function renameInDohc(page: Page, fromPath: string, toPath: string) {
   await page.evaluate(
     async (paths) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: { workspaceId: string }[] }>;
-        moveWorkspacePath(move: typeof paths & { workspaceId: string }): Promise<unknown>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;
       await api.moveWorkspacePath({ workspaceId, ...paths });
     },

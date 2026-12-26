@@ -2,7 +2,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { LINE_END } from "./helpers/keys";
 import { textFileTrackedByEngine } from "./helpers/engineDb";
@@ -44,7 +43,6 @@ test.skip(
   "Run with disposable POSTGRES_URL and DOHC_REQUIRE_POSTGRES=1.",
 );
 
-type Api = DohcDesktopBridge;
 const editor = (page: Page) => page.getByTestId("markdown-editor");
 
 test("@new-page-edit-link a note made with New page goes live through an Edit link on a self-hosted server, closed or open, and the link holder's edit reaches the owner", async ({
@@ -120,7 +118,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     ) => {
       const link = await page.evaluate(
         ({ workspaceId, path }) =>
-          (window as unknown as { dohcDesktop: Api }).dohcDesktop.createRelayShareLink({
+          window.dohcDesktop!.createRelayShareLink({
             workspaceId,
             paths: [path],
             access: "edit",
@@ -134,7 +132,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
           async () => {
             const listed = await page.evaluate(
               (workspaceId) =>
-                (window as unknown as { dohcDesktop: Api }).dohcDesktop.listOwnerLiveDocuments({
+                window.dohcDesktop!.listOwnerLiveDocuments({
                   workspaceId,
                 }),
               workspaceId,
@@ -187,7 +185,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     const writtenBody = "Written by the app. Then typed.";
     await page.evaluate(
       ({ workspaceId, path }) =>
-        (window as unknown as { dohcDesktop: Api }).dohcDesktop.createWorkspaceFile({
+        window.dohcDesktop!.createWorkspaceFile({
           workspaceId,
           relativePath: path,
           initialText: "Written by the app.\n",

@@ -234,20 +234,7 @@ test("Undo run, from a Room run's details or from History, undoes only the files
 async function saveFromWindow(page: Page, path: string, text: string): Promise<void> {
   await page.evaluate(
     async ({ path, text }) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        readWorkspaceText(input: {
-          workspaceId: string;
-          relativePath: string;
-        }): Promise<{ contentHash: string }>;
-        writeWorkspaceText(input: {
-          workspaceId: string;
-          relativePath: string;
-          text: string;
-          expectedContentHash: string;
-        }): Promise<{ status: string }>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       const read = await api.readWorkspaceText({ workspaceId, relativePath: path });
       const written = await api.writeWorkspaceText({
@@ -266,16 +253,7 @@ async function saveFromWindow(page: Page, path: string, text: string): Promise<v
 async function createFromWindow(page: Page, path: string, text: string): Promise<void> {
   await page.evaluate(
     async ({ path, text }) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        createWorkspaceFile(input: {
-          workspaceId: string;
-          relativePath: string;
-          initialText: string;
-          exclusive: boolean;
-        }): Promise<unknown>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       await api.createWorkspaceFile({
         workspaceId,
@@ -292,15 +270,7 @@ async function createFromWindow(page: Page, path: string, text: string): Promise
 async function pasteImageFromWindow(page: Page, path: string, bytes: number[]): Promise<void> {
   await page.evaluate(
     async ({ path, bytes }) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        writeWorkspaceAsset(input: {
-          workspaceId: string;
-          relativePath: string;
-          bytes: Uint8Array;
-        }): Promise<void>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       await api.writeWorkspaceAsset({
         workspaceId,
@@ -320,15 +290,7 @@ async function importFromWindow(
 ): Promise<string[]> {
   return await page.evaluate(
     async ({ droppedPaths, targetDir }) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        importWorkspaceFiles(input: {
-          workspaceId: string;
-          droppedPaths: string[];
-          targetDir: string;
-        }): Promise<{ imported: string[] }>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       return (await api.importWorkspaceFiles({ workspaceId, droppedPaths, targetDir })).imported;
     },
@@ -346,12 +308,7 @@ async function makeCollectionFromWindow(page: Page): Promise<void> {
   });
   await page.evaluate(
     async (request) => {
-      type Api = {
-        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
-        dataset(input: unknown): Promise<unknown>;
-        keepCollectionsHere(input: { workspaceId: string }): Promise<{ kept: boolean }>;
-      };
-      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       await api.keepCollectionsHere({ workspaceId });
       return await api.dataset({ workspaceId, action: "create", ...JSON.parse(request) });

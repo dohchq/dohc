@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import {
   assertDesktopEngineHealthy,
   launchDesktopApp,
@@ -106,10 +105,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
       });
     const hosted = async () => {
       const listed = await page.evaluate(
-        (workspaceId) =>
-          (
-            window as unknown as { dohcDesktop: DohcDesktopBridge }
-          ).dohcDesktop.listOwnerLiveDocuments({ workspaceId }),
+        (workspaceId) => window.dohcDesktop!.listOwnerLiveDocuments({ workspaceId }),
         workspace.workspaceId,
       );
       return listed.documents.some((row) => row.path === PATH && row.status === "ready");
@@ -117,7 +113,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const shareNote = () =>
       page.evaluate(
         ({ workspaceId, recipientEmail, path }) =>
-          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.createRelayShare({
+          window.dohcDesktop!.createRelayShare({
             workspaceId,
             recipientEmail,
             paths: [path],
@@ -164,7 +160,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     await test.step("stopping the note's only share retires its enrollment and activation without a Stop, the host lets the note go, and the list stops naming it live", async () => {
       await page.evaluate(
         (shareId) =>
-          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.revokeRelayShare({
+          window.dohcDesktop!.revokeRelayShare({
             shareId,
           }),
         shared.shareId,

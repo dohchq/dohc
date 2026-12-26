@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { percentile } from "../../../../tools/perf-profiling/compare-paired-benchmark.mjs";
+import { inputSample, sampleStats } from "./inputSample";
 import { cpus, freemem, platform, totalmem } from "node:os";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetSources } from "../../src/workspaces/datasetGenerator";
@@ -13,6 +14,7 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
+  writeWorkspaceFiles,
   openHomeFilesModal,
 } from "../helpers/workspace";
 
@@ -78,13 +80,9 @@ const definition: DatasetDefinition = {
 };
 
 function statistics(values: number[]) {
-  const sorted = [...values].sort((a, b) => a - b);
   return {
-    count: values.length,
-    p50: sorted[Math.ceil(sorted.length * 0.5) - 1],
-    p95: sorted[Math.ceil(sorted.length * 0.95) - 1],
-    p99: sorted[Math.ceil(sorted.length * 0.99) - 1],
-    max: sorted.at(-1),
+    ...sampleStats(values),
+    p99: percentile(values, 0.99) ?? undefined,
     samplesMs: values,
   };
 }
@@ -169,43 +167,6 @@ async function tableSample(page: Page, initial: boolean) {
   );
 }
 
-/** Captures real keyboard input and waits for a paint; Playwright transport latency is outside the sample. */
-async function inputSample(page: Page) {
-  await page.evaluate(() => {
-    const input = document.querySelector<HTMLInputElement>("[data-cell-editor] input");
-    if (!input || input.disabled) throw Error("The record editor is unavailable.");
-    (window as Window & { collectionInputSample?: Promise<number> }).collectionInputSample =
-      new Promise((resolve, reject) => {
-        let started = 0;
-        const before = input.value;
-        const timeout = setTimeout(() => {
-          input.removeEventListener("keydown", begin, true);
-          input.removeEventListener("input", changed);
-          reject(Error("The editor did not receive input."));
-        }, 10_000);
-        function begin() {
-          started = performance.now();
-        }
-        function changed() {
-          requestAnimationFrame(() =>
-            requestAnimationFrame(() => {
-              clearTimeout(timeout);
-              if (!started || input!.value === before)
-                reject(Error("The editor did not paint the changed value."));
-              else resolve(performance.now() - started);
-            }),
-          );
-        }
-        input.addEventListener("keydown", begin, { once: true, capture: true });
-        input.addEventListener("input", changed, { once: true });
-      });
-  });
-  await page.keyboard.press("x");
-  return page.evaluate(
-    () => (window as Window & { collectionInputSample?: Promise<number> }).collectionInputSample!,
-  );
-}
-
 test("@collection-performance profiles a real 100k-row owner table and editor", async () => {
   test.setTimeout(20 * 60_000);
   const workspace = await createTempWorkspace();
@@ -254,10 +215,10 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     "performance/checkpoint.sql": "SELECT 1;",
   };
   try {
-    for (const [path, contents] of Object.entries(files)) {
-      await mkdir(dirname(join(workspace.rootPath, path)), { recursive: true });
-      await writeFile(join(workspace.rootPath, path), contents);
-    }
+    await writeWorkspaceFiles(
+      workspace,
+      Object.entries(files).map(([path, contents]) => ({ path, contents })),
+    );
     desktop = await launchDesktopApp({ workspace });
     let page = desktop.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
@@ -356,8 +317,10 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
     const collection = page.getByRole("region", { name: title, exact: true });
     await (await fieldCells(collection, "Name")).first().click();
     await page.keyboard.press("F2");
-    await collection.locator("[data-cell-editor] input").focus();
-    for (let index = 0; index < samples; index++) input.push(await inputSample(page));
+    const editorSelector = "[data-cell-editor] input";
+    await collection.locator(editorSelector).focus();
+    for (let index = 0; index < samples; index++)
+      input.push((await inputSample(page, editorSelector)).totalMs);
     // Escape cancels the edit, so the samples change no record.
     await page.keyboard.press("Escape");
     const evidence = {
@@ -396,12 +359,10 @@ globalThis.operations.count=(ctx)=>{if(ctx.caller.kind!=='owner')ctx.refuse('for
         thresholdsEnforced: false,
       },
     };
-    await writeFile(
-      test.info().outputPath("collection-performance.json"),
-      JSON.stringify(evidence, null, 2),
-    );
+    const report = JSON.stringify(evidence, null, 2);
+    await writeFile(test.info().outputPath("collection-performance.json"), report);
     await test.info().attach("collection-performance", {
-      body: JSON.stringify(evidence, null, 2),
+      body: report,
       contentType: "application/json",
     });
     await page.screenshot({ path: test.info().outputPath("collection-100k.png") });

@@ -1,5 +1,5 @@
 import type { TestInfo } from "@playwright/test";
-import { systemClipboardLockPath, withSystemClipboardLock } from "./systemClipboardLock.mjs";
+import { withSystemClipboardLock } from "./systemClipboardLock.mjs";
 
 /**
  * Hold only the copy/read or write/paste span, including its assertions.
@@ -9,13 +9,11 @@ import { systemClipboardLockPath, withSystemClipboardLock } from "./systemClipbo
 export async function holdSystemClipboard<T>(
   testInfo: TestInfo,
   use: (remainingMs: () => number) => Promise<T>,
-  lockPath = systemClipboardLockPath(),
 ): Promise<T> {
   // Playwright 1.62.1 keeps the running test's start time on its runtime TestInfo.
   const startedAt = (testInfo as TestInfo & { _startWallTime: number })._startWallTime;
   return withSystemClipboardLock(
     {
-      lockPath,
       timeoutMs:
         testInfo.timeout === 0
           ? 20_000

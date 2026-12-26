@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 import { withReadOnlyDb } from "./engineDb";
+import { stopService } from "./serviceProcess";
 
 // Spawns the real sync-relay service (services/sync-relay) as a child
 // process for the sync E2E specs — the same pattern as the relay's own
@@ -137,27 +138,7 @@ export async function spawnSyncRelay(input: {
   // Register at spawn: exitCode can be set before the process's stdio closes.
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   let stopping: Promise<void> | undefined;
-  const stop = (): Promise<void> =>
-    (stopping ??= (async () => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
-        await closed;
-        return;
-      }
-      // Allow the service's 10 s HTTP drain, then bound a wedged child's lifetime.
-      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-      try {
-        if (child.connected) {
-          child.send("SIGTERM", (error) => {
-            if (error) child.kill("SIGTERM");
-          });
-        } else {
-          child.kill("SIGTERM");
-        }
-        await closed;
-      } finally {
-        clearTimeout(timer);
-      }
-    })());
+  const stop = () => (stopping ??= stopService(child, closed));
   const kill = async (): Promise<void> => {
     if (!input.hardKill)
       throw new Error("Start the relay with hardKill to end it without shutdown.");

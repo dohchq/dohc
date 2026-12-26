@@ -6,7 +6,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { resolveEngineBinary } from "../src/testing/engineBinary";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
@@ -18,6 +17,7 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openShareFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
@@ -267,13 +267,12 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     await writeWorkspaceFiles(workspace, [{ path: plan, contents: "# Plan\n\nBring tea.\n" }]);
     await waitForWorkspaceFile(page, workspaceId, plan);
     const recipientEmail = "e2e-recipient@dohc.test";
-    const share = await page.evaluate(
-      (input) =>
-        (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.createRelayShare(
-          input,
-        ),
-      { workspaceId, recipientEmail, paths: [folder], access: "edit" as const },
-    );
+    const share = await page.evaluate((input) => window.dohcDesktop!.createRelayShare(input), {
+      workspaceId,
+      recipientEmail,
+      paths: [folder],
+      access: "edit" as const,
+    });
     // The owner pushes on its own cadence. Open the share once its first pull includes the page.
     await expect
       .poll(
@@ -300,14 +299,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     });
     recipient = await launchDesktopApp({ workspace: other, env });
     const editor = recipient.page;
-    await editor.getByTestId("first-run-open-share").click();
-    await editor.getByTestId("open-share-code").fill(share.shareCode);
-    await editor.getByTestId("open-share-start").click();
-    await expect(editor.getByTestId("shared-workspace-view")).toHaveAttribute(
-      "data-ready",
-      "true",
-      { timeout: 90_000 },
-    );
+    await openShareFromFirstRun(editor, share.shareCode, 90_000);
     await editor.getByRole("tab", { name: "Files", exact: true }).click();
     await editor
       .getByRole("navigation", { name: "Shared files" })
@@ -364,9 +356,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
       // A roster-only refusal would clear on the next save without the shared input.
       const next = await page.evaluateHandle(() => {
         const events: string[] = [];
-        const stop = (
-          window as unknown as { dohcDesktop: DohcDesktopBridge }
-        ).dohcDesktop.onAppViewEvent((event) => events.push(event.kind));
+        const stop = window.dohcDesktop!.onAppViewEvent((event) => events.push(event.kind));
         return { events, stop };
       });
       try {

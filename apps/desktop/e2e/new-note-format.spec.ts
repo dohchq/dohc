@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -14,7 +13,6 @@ import {
   seedWorkspaceRegistry,
 } from "./helpers/workspace";
 
-type Bridge = Pick<DohcDesktopBridge, "cloudEnableSync">;
 const WORKSPACE_ID = "new-note-format";
 
 test("a new note in a synced workspace is format 2 @new-note-format", async () => {
@@ -38,7 +36,7 @@ test("a new note in a synced workspace is format 2 @new-note-format", async () =
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);
     await page.evaluate(async (workspaceId) => {
-      await (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.cloudEnableSync({
+      await window.dohcDesktop!.cloudEnableSync({
         workspaceId,
       });
     }, WORKSPACE_ID);
