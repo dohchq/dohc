@@ -630,7 +630,7 @@ impl ActorHandle {
                             }
                             break guards;
                         }
-                        Err(error) if error.code() == "file-locked" => {
+                        Err(error) if error.is_file_locked() => {
                             drop(guards);
                             Self::wait_undo_checkpoint(
                                 &token,

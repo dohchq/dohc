@@ -6,8 +6,6 @@ struct Fixture {
     store: EngineStore,
     cache: WriterDocCache,
     key: DocKey,
-    source: String,
-    converted: String,
     _scratch: ScratchDir,
 }
 
@@ -45,17 +43,14 @@ impl Fixture {
             None,
         )
         .unwrap();
-        let converted = "Consented conversion\n".to_owned();
+        let converted = "Consented conversion\n";
         let mut fixture = Self {
             _scratch: scratch,
             store,
             cache,
             key,
-            source,
-            converted,
         };
-        let converted = fixture.converted.clone();
-        fixture.head(&converted, "converted", true);
+        fixture.head(converted);
         let owed = WriteObligation {
             order: 0,
             key: fixture.key.clone(),
@@ -66,7 +61,7 @@ impl Fixture {
             retry_inputs: serde_json::json!({}),
             held_checkpoint_sha256: None,
             held_head_sha256: None,
-            source_sha256: Some(hex_sha256(fixture.source.as_bytes())),
+            source_sha256: Some(hex_sha256(source.as_bytes())),
             settled_head_sha256: Some(hex_sha256(converted.as_bytes())),
         };
         fixture
@@ -76,7 +71,7 @@ impl Fixture {
         fixture
     }
 
-    fn head(&mut self, text: &str, moment: &str, complete: bool) {
+    fn head(&mut self, text: &str) {
         let TxnOutcome::Committed(result) = self
             .store
             .write_with(&NoFaults, |tx| {
@@ -88,7 +83,7 @@ impl Fixture {
                         object_id: "note".into(),
                         path: "note.md".into(),
                         text: text.into(),
-                        moment_id: moment.into(),
+                        moment_id: "converted".into(),
                         metadata_origin: "ydoc".into(),
                         metadata_summary: None,
                         metadata_correlation_id: None,
@@ -110,13 +105,11 @@ impl Fixture {
                     [hex_sha256(text.as_bytes())],
                 )
                 .map_err(StorageError::persist_public)?;
-                if complete {
-                    tx.execute(
-                        "UPDATE materialization_jobs SET status='complete',completed_at_ms=4",
-                        [],
-                    )
-                    .map_err(StorageError::persist_public)?;
-                }
+                tx.execute(
+                    "UPDATE materialization_jobs SET status='complete',completed_at_ms=4",
+                    [],
+                )
+                .map_err(StorageError::persist_public)?;
                 Ok::<_, RuntimeError>(())
             })
             .unwrap();

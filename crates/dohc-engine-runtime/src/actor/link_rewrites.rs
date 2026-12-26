@@ -609,7 +609,7 @@ impl ActorHandle {
                 .await;
             match outcome {
                 Ok(()) => break,
-                Err(error) if error.code() == "file-locked" => {
+                Err(error) if error.is_file_locked() => {
                     Self::wait_undo_checkpoint(
                         &token,
                         &mut reserve_locked_since,
@@ -749,7 +749,7 @@ impl ActorHandle {
                                         dohc_engine_sync::SyncError::LiveDocumentBindingActive,
                                     ),
                                 ) => false,
-                                Err(error) if error.code() == "file-locked" => {
+                                Err(error) if error.is_file_locked() => {
                                     pending.push_front((object, path));
                                     locked = true;
                                     break;
@@ -996,7 +996,7 @@ impl ActorHandle {
                     })();
                     let committed = match outcome {
                         Ok(value) => value,
-                        Err(error) if error.code() == "file-locked" => {
+                        Err(error) if error.is_file_locked() => {
                             refresh.push((object, source_path));
                             locked = true;
                             break;
@@ -1103,7 +1103,7 @@ impl ActorHandle {
                 .await;
             match outcome {
                 Ok(()) => break,
-                Err(error) if error.code() == "file-locked" => {
+                Err(error) if error.is_file_locked() => {
                     Self::wait_undo_checkpoint(&token, &mut reply_locked_since, checkpoint.clone())
                         .await?;
                 }

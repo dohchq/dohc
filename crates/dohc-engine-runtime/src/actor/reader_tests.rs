@@ -10,10 +10,6 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
 async fn first_owner_append_commits_after_proof() {
-    first_owner_append(false, true).await;
-}
-
-async fn first_owner_append(crash: bool, available: bool) {
     let data: serde_json::Value = serde_json::from_str(include_str!(
         "../../../dohc-engine-collab/tests/reader-resolver.json"
     ))
@@ -50,13 +46,9 @@ async fn first_owner_append(crash: bool, available: bool) {
     drop(store);
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 3).unwrap().actor;
-    let reader = Arc::new(Reader::new(if available {
-        Some(serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap())
-    } else if crash {
-        Some(crashing_reader(&scratch))
-    } else {
-        None
-    }));
+    let reader = Arc::new(Reader::new(Some(
+        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap(),
+    )));
     actor
         .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
             reader.clone(),
@@ -90,50 +82,23 @@ async fn first_owner_append(crash: bool, available: bool) {
             None,
         )
         .await;
-    if available {
-        assert!(result.is_ok(), "{result:?}");
-    } else if crash {
-        // A crashed reader can start again, so its proof asks for a backoff.
-        assert!(
-            matches!(
-                result,
-                Err(RuntimeError::Collab(
-                    dohc_engine_collab::CollabError::MarkdownReaderRetryable
-                ))
-            ),
-            "{result:?}"
-        );
-    } else {
-        assert!(
-            matches!(
-                result,
-                Err(RuntimeError::Collab(
-                    dohc_engine_collab::CollabError::MarkdownReaderUnavailable
-                ))
-            ),
-            "{result:?}"
-        );
-    }
-    assert_eq!(reader.dispatch_count(), if crash { 2 } else { 1 });
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(reader.dispatch_count(), 1);
     assert_eq!(
         actor
             .run(|store, _| Ok(store.table_row_count("ydoc_docs")?))
             .await
             .unwrap(),
-        i64::from(available)
+        1
     );
     assert_eq!(
         actor
             .run(|store, _| Ok(store.table_row_count("ydoc_owner_base_sources")?))
             .await
             .unwrap(),
-        i64::from(available)
+        1
     );
     supervisor.close(&db).unwrap();
-}
-
-fn crashing_reader(scratch: &ScratchDir) -> dohc_engine_reader::Config {
-    fake_reader(scratch, "startup-crash")
 }
 
 pub(super) fn fake_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
