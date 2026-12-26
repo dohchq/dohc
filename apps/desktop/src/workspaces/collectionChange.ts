@@ -577,8 +577,6 @@ export interface CollectionChangeWords {
   effect?: string;
   /** The effect deletes something, or lets an action run without a person. */
   danger?: boolean;
-  /** The effect is a file name. */
-  file?: boolean;
 }
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
@@ -733,12 +731,10 @@ export function describeCollectionChangeRow(
         icon: "data",
         text: verb("Changes the schema", "Changed the schema"),
         effect: basename(row.file),
-        file: true,
       };
     case "migration":
       return {
         icon: "data",
-        file: true,
         effect: basename(row.file),
         text: `${verb("Runs", "Ran")} a migration${!row.records ? "" : row.records === 1 ? " on 1 existing record" : ` on the ${row.records} existing records`}`,
       };

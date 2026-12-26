@@ -93,21 +93,17 @@ export const base = describeDatasetRevision({
   schemaSql,
   operationSource,
 });
-/** What the migration does to the Collection's records, when it holds `records` of them, `notes` have Notes, and it deletes `deleted`. */
-export const countsOf = (
-  records: number,
-  notes = records,
-  deleted = 0,
-): DatasetMigrationCandidate["preview"]["tables"] => [
+// Every volunteer has a Notes value that this migration clears.
+const countsOf = (records: number): DatasetMigrationCandidate["preview"]["tables"] => [
   {
     table: "volunteers",
     beforeRows: records,
-    afterRows: records - deleted,
+    afterRows: records,
     changedRows: records,
-    deletedRows: deleted,
-    beforeValues: { id: records, email: records, notes },
+    deletedRows: 0,
+    beforeValues: { id: records, email: records, notes: records },
     afterValues: { id: records, email: records, due: 0 },
-    clearedValues: { id: 0, email: 0, notes },
+    clearedValues: { id: 0, email: 0, notes: records },
   },
 ];
 const counts = countsOf(12);
@@ -117,10 +113,7 @@ export const ice = { name: "Ice", agent: false },
 /**
  * A workspace and its Collection as the bridge answers for them. Preparing
  * reads the files as they are now, and approving spends the preparation
- * first, as main does. `refuse` makes the next approval throw that error
- * instead. `unconfirmed` makes the next approval apply the change and then
- * throw, as when its confirmation is lost. `recount` changes the records the
- * next preparation counts.
+ * first, as main does. Recount changes how many records it prepares.
  */
 export function world() {
   const files: Record<string, string> = {
@@ -173,7 +166,6 @@ export function world() {
   const saved = new Map([[base.revisionSha256, base]]);
   const calls: DatasetRequest[] = [];
   const reads: string[] = [];
-  const control = { refuse: null as unknown, unconfirmed: false };
   let preparations = 0,
     records = counts;
   const prepare = () => {
@@ -268,29 +260,18 @@ export function world() {
       if (request.action === "approveMigration") {
         const spent = prepared?.preparationId === request.preparationId ? prepared : null;
         prepared = null;
-        if (control.refuse !== null) {
-          const refused = control.refuse;
-          control.refuse = null;
-          throw refused;
-        }
         if (!spent) throw new Error("This Collection review expired. Prepare the change again.");
         if (request.changeSha256 !== spent.candidate.changeSha256)
           throw new Error("This change differs from the one you were asked to apply.");
         head = spent.revision;
         saved.set(head.revisionSha256, head);
-        if (control.unconfirmed) {
-          control.unconfirmed = false;
-          throw new Error(
-            "The server did not confirm this Collection change. Refresh the Collection before reviewing it again.",
-          );
-        }
         return { kind: "migrated" };
       }
       throw new Error(`Unexpected ${request.action}`);
     }),
   } as unknown as CollectionChangeApi;
-  const recount = (total: number, notes = total, deleted = 0) => {
-    records = countsOf(total, notes, deleted);
+  const recount = (total: number) => {
+    records = countsOf(total);
   };
   return {
     api,
@@ -299,7 +280,6 @@ export function world() {
     calls,
     reads,
     moment,
-    control,
     recount,
     head: () => head,
     setHead: (next: DatasetRevision) => {
@@ -311,8 +291,8 @@ export function world() {
 }
 export type World = ReturnType<typeof world>;
 
-/** Claude Code's message asks for the change the files make now, counted on `tables`. */
-export const ask = (place: World, tables = counts): CollectionChangeProposal => {
+/** Claude Code's message asks for the change the files make now. */
+export const ask = (place: World): CollectionChangeProposal => {
   const next = describeDatasetRevision({
     definition: asked,
     revision: 4,
@@ -321,7 +301,7 @@ export const ask = (place: World, tables = counts): CollectionChangeProposal => 
   });
   const candidate = {
     changeSha256: datasetChangeDigest({ revisionSha256: next.revisionSha256, migrationSql }),
-    preview: { tables },
+    preview: { tables: counts },
   } as unknown as DatasetMigrationCandidate;
   const proposal = collectionChangeProposal(
     { previousRevision: base, revision: next, operationSource, migrationSql, candidate },

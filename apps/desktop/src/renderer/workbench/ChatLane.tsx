@@ -151,7 +151,7 @@ export function ChatLane(props: {
     onError,
     onAnswered: settle,
   });
-  const { show, refresh, stop, resume, retryRun, readAgain, answer: sendAnswer } = view;
+  const { show, refresh, stop, resume, retryRun, readAgain, answer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
   const { stopping, resuming, retrying } = view.busy;
   // The conversation's threads, oldest first. A new message goes in the first.
@@ -180,6 +180,7 @@ export function ChatLane(props: {
   const targetAgentId = props.selectedAgent?.id;
   const modelTool = targetAgentId ? agentModelTool(props.selectedAgent) : null;
   const [pickedModel, pickModel] = usePickedModel(workspaceId, targetAgentId, modelTool, channelId);
+  // Only the main composer targets an agent. Replies and poll answers keep their recipients.
   const routing = useMemo(
     () => ({
       ...(targetAgentId ? { targetAgentId } : {}),
@@ -189,9 +190,6 @@ export function ChatLane(props: {
     }),
     [targetAgentId, modelTool, pickedModel],
   );
-  // Only the main composer can explicitly target an agent. Replies and poll answers
-  // keep their own recipients, including direct replies to an agent.
-  const answer = sendAnswer;
   // Lands once per message asked for: scrolls to it, washes it and moves
   // focus to it.
   const [flashMessageId, setFlashMessageId] = useState<string | null>(null);

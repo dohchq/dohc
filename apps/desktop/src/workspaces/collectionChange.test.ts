@@ -173,7 +173,6 @@ it("lists every part of the change and what it does to the existing records", ()
       icon: "data",
       text: "Runs a migration on the 12 existing records",
       effect: "004-due-date.sql",
-      file: true,
     },
   ]);
   expect(words(rows, "past").map((row) => [row.text, row.effect])).toEqual([
