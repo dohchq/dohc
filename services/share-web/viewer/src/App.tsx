@@ -103,6 +103,7 @@ type ViewerState =
       files: SharedFile[];
       nextCursor: number;
       epochLogFloor: number;
+      resetting?: boolean;
     };
 
 type ReadyState = Extract<ViewerState, { status: "ready" }>;
@@ -422,7 +423,7 @@ function OpenInDohc(props: { session: string }) {
 export function App() {
   const [state, setState] = useState<ViewerState>({ status: "loading" });
   const previewScope =
-    state.status === "ready"
+    state.status === "ready" && !state.resetting
       ? JSON.stringify([state.session, state.meta.access, state.epochLogFloor])
       : null;
   const blobCache = useBlobPreviewCache(previewScope);
@@ -629,6 +630,7 @@ export function App() {
           : metaAtAccess(loaded.meta, latest.meta.access);
       const nextState: ReadyState = {
         ...previous,
+        resetting: false,
         meta,
         fileAccumulator: loaded.fileAccumulator,
         files: filesFromAccumulator(loaded.fileAccumulator),
@@ -754,6 +756,10 @@ export function App() {
             }
           }
           if (error instanceof EpochFloorChangedError) {
+            if (error.reason === "epoch")
+              setState((value) =>
+                value.status === "ready" ? { ...value, resetting: true } : value,
+              );
             reload = true;
             continue;
           }
@@ -1255,7 +1261,7 @@ export function App() {
                   ) : null}
                   {reads && ready && selected ? (
                     <FileView
-                      key={previewScope}
+                      scope={previewScope}
                       session={ready.session}
                       file={selected}
                       files={files}

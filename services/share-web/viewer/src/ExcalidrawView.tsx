@@ -38,7 +38,10 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
   const initialData = useMemo(() => {
     const scene = props.scene as unknown as ExcalidrawInitialDataState;
     return {
-      elements: restoreElements(scene.elements, null, { repairBindings: true }),
+      elements: restoreElements(scene.elements, null, {
+        repairBindings: true,
+        deleteInvisibleElements: true,
+      }),
       appState: restoreAppState(scene.appState, null),
       files: {},
       scrollToContent: true,

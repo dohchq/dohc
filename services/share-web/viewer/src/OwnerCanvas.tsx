@@ -298,8 +298,13 @@ export default function OwnerCanvas({
   }, [opened, leaving, close]);
 
   const [needFiles, setNeedFiles] = useState(false);
-  const files = useHomeFiles(session, needFiles, answer);
-  const cache = useBlobPreviewCache(accountKnown ? session : null);
+  const previewAnswer =
+    accountKnown && view.status === "ready" && !view.resetting && answer?.canvas ? answer : null;
+  const previewScope = previewAnswer
+    ? JSON.stringify([session, previewAnswer.epochLogFloor])
+    : null;
+  const files = useHomeFiles(session, needFiles, previewAnswer);
+  const cache = useBlobPreviewCache(previewScope);
   const ended = useCallback(
     (reason: Ended) => (reason === "signed-out" ? onSessionEnded() : recheck()),
     [onSessionEnded, recheck],
@@ -496,6 +501,7 @@ export default function OwnerCanvas({
               workspaceId={workspaceId}
               accountId={account.id}
               since={answer.cursor}
+              previewScope={previewScope}
               shown={shown}
               cache={cache}
               files={files}
@@ -785,16 +791,27 @@ function useWidth(narrow: boolean): number {
   return width;
 }
 
+const NO_FILES: HomeFiles = [];
+
 /** The home's file list, read once a page on the canvas names another file. */
 function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases | null): HomeFiles {
-  const [files, setFiles] = useState<HomeFiles>([]);
-  const readAt = useRef(-Infinity);
+  // A restore can reuse paths and object IDs. The old image URLs, links,
+  // and even a refusal to list the files belong to the previous epoch.
+  const [listing, setListing] = useState<{
+    epochLogFloor: number;
+    files: HomeFiles;
+    readAt: number;
+  }>();
+  const current = listing?.epochLogFloor === answer?.epochLogFloor ? listing : undefined;
   useEffect(() => {
-    if (!needed || !answer || files === "too-many") return;
+    if (listing && !current) setListing(undefined);
+    if (!needed || !answer || current?.files === "too-many") return;
+    const { epochLogFloor } = answer;
     const controller = new AbortController(),
       { signal } = controller;
     void (async () => {
-      await waitForRetry(Math.max(0, readAt.current + FILES_EVERY_MS - Date.now()), signal);
+      const readAt = current?.readAt ?? -Infinity;
+      await waitForRetry(Math.max(0, readAt + FILES_EVERY_MS - Date.now()), signal);
       // A longer outage also fails the canvas's own reads, and the next one that works starts this again.
       for (
         let delay = RETRY_INITIAL_MS, waited = 0;
@@ -803,17 +820,21 @@ function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases 
       ) {
         try {
           const loaded = await loadCurrentState(session, signal);
-          if (signal.aborted) return;
-          readAt.current = Date.now();
-          return setFiles(filesFromAccumulator(loaded.fileAccumulator));
+          if (signal.aborted || loaded.epochLogFloor !== epochLogFloor) return;
+          return setListing({
+            epochLogFloor,
+            files: filesFromAccumulator(loaded.fileAccumulator),
+            readAt: Date.now(),
+          });
         } catch (error) {
           if (signal.aborted || error instanceof VersionMismatchError) return;
-          if (error instanceof TooManyFilesError) return setFiles("too-many");
+          if (error instanceof TooManyFilesError)
+            return setListing({ epochLogFloor, files: "too-many", readAt: Date.now() });
         }
         await waitForRetry(delay, signal);
       }
     })().catch(() => {});
     return () => controller.abort();
   }, [session, needed, answer]);
-  return files;
+  return current?.files ?? NO_FILES;
 }

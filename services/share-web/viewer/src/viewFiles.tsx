@@ -137,7 +137,7 @@ async function tooManyFiles(response: Response): Promise<TooManyFilesError | nul
 }
 
 export class EpochFloorChangedError extends Error {
-  constructor() {
+  constructor(readonly reason: "epoch" | "files" = "epoch") {
     super("epoch floor changed");
   }
 }
@@ -395,7 +395,7 @@ export async function loadLog(
       throw new EpochFloorChangedError();
     }
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
-      throw new EpochFloorChangedError();
+      throw new EpochFloorChangedError("files");
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
     // With `hasMore`, the page limit was reached and the next call goes on from there.
     if (page.hasMore !== true || pageNumber === maxPages) {
@@ -753,6 +753,8 @@ export function FileTree(props: {
 }
 
 interface FileViewProps {
+  /** Null while a reset has invalidated the file list and the next one hasn't arrived. */
+  scope: string | null;
   session: string;
   file: SharedFile;
   files: SharedFile[];
@@ -764,13 +766,14 @@ interface FileViewProps {
 }
 
 export function FileView(props: FileViewProps) {
+  if (props.scope === null) return <FileLoading />;
   // A new object at the same path is a different file. Without an object ID
   // we can't distinguish a save from a replacement, so reset on each hash.
   const { file, session } = props;
   const identity = file.objectId ?? file.blobSha256;
   return (
     <FilePreview
-      key={JSON.stringify([session, file.path, identity, file.contentKind])}
+      key={JSON.stringify([props.scope, session, file.path, identity, file.contentKind])}
       {...props}
     />
   );
