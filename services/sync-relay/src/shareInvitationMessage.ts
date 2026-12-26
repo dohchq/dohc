@@ -21,10 +21,10 @@ import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { SHARE_DISCUSSION_NAME_CODE_POINT_LIMIT } from "@dohc/security-contract/share-discussion";
 import { canvasInvitationPageUrl } from "@dohc/workspace-contracts/deep-links";
 import { canonicalRelayUrl } from "@dohc/workspace-contracts/relay-values";
+import { isShareId } from "./requestInputs";
 
 const NAME_MAX_CHARS = 120;
 const ADDRESS_MAX_CHARS = 320;
-const SHARE_CODE_ID_MAX_CHARS = 128;
 
 const ROLES = new Map([
   ["view", { sentence: "You can view it.", label: "Can view" }],
@@ -49,12 +49,7 @@ export function shareCodeForRelay(
   relayPublicOrigin: string | undefined,
 ): string | null {
   const relayUrl = relayPublicOrigin === undefined ? null : canonicalRelayUrl(relayPublicOrigin);
-  if (
-    relayUrl === null ||
-    relayUrl !== new URL(relayUrl).origin ||
-    shareId.length > SHARE_CODE_ID_MAX_CHARS ||
-    !/^[a-z0-9][a-z0-9-]*$/u.test(shareId)
-  )
+  if (relayUrl === null || relayUrl !== new URL(relayUrl).origin || !isShareId(shareId))
     return null;
   return `dohc-share:${shareId}:${relayUrl}`;
 }
@@ -85,7 +80,6 @@ export function inviterDisplayName(name: string | null): string | null {
 }
 
 export function shareInvitationMessage(input: {
-  workspace?: boolean;
   recipientEmail: string;
   inviterEmail: string;
   inviterName: string | null;
@@ -107,8 +101,8 @@ export function shareInvitationMessage(input: {
     /["\u201c\u201d\u201e\u201f\u00ab\u00bb]/gu,
     "'",
   );
-  const what = name ? `"${name}"` : input.workspace ? "a workspace" : "work";
-  const invited = input.workspace ? `invited you to ${what}` : `shared ${what} with you`;
+  const what = name ? `"${name}"` : "work";
+  const invited = `shared ${what} with you`;
   const subject = `${inviter} ${invited}`;
   const role = ROLES.get(input.access);
   const canvasUrl = input.canvasInvitationUrl && webUrl(input.canvasInvitationUrl);
@@ -216,14 +210,8 @@ export function shareInvitationMessage(input: {
       .join(" "),
     card: [
       sender(inviterName, inviterEmail),
-      heading(
-        input.workspace
-          ? "Invited you to a workspace"
-          : canvasUrl
-            ? "Shared a canvas with you"
-            : "Shared work with you",
-      ),
-      item(name || (input.workspace ? "Workspace" : "Shared work"), role?.label ?? null),
+      heading(canvasUrl ? "Shared a canvas with you" : "Shared work with you"),
+      item(name || "Shared work", role?.label ?? null),
       gap(24),
       ...openCanvas,
     ],

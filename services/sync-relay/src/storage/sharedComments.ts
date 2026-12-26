@@ -1,5 +1,5 @@
 import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
 import type { StorageContext } from "./context";
 import { notRefusedSql } from "./currentFiles";

@@ -30,7 +30,8 @@ import { guardedStreamResponse } from "./linkResponseStreams";
 import { messageFromOp, type NamedChatMessage } from "./namedRecipientChat";
 import type { PersonalAgents } from "./personalAgents";
 import { parseString, parseWorkspaceId } from "./requestInputs";
-import { MAIN_VERSION_ID, MAX_SHARE_PATH_CHARS, pathLevel, withheldLinkText } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
+import { MAIN_VERSION_ID, pathLevel, withheldLinkText } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_HISTORY_SCAN_BYTES, CHAT_HISTORY_SCAN_WINDOW } from "./storage/log";
 import {

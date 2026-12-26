@@ -14,7 +14,7 @@ import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
 import { destinationPath, proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { folderNameTaken, pathsUnder } from "./collectionWrites";
 import { currentFileBlobSha256 } from "./currentFiles";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";

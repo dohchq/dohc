@@ -16,11 +16,9 @@ import {
   type AuthorizedShareAction,
 } from "./shareAuthorization";
 import {
-  fileSideOf,
-  isWorkspaceSelector,
+  fileAccessOf,
   parseStoredAnyShareSelectorJson,
   storedSelectorReadable,
-  type AnyShareSelector,
 } from "./shareFilter";
 import { showsGranterEmail, type createShareSummaries } from "./shareSummaries";
 import type {
@@ -49,14 +47,6 @@ export type ShareInventoryRoute =
   | { route: "share-move-path"; shareId: string }
   | { route: "share-access"; shareId: string }
   | { route: "share"; shareId: string };
-
-// The file level a share's access answer names. A Group's chat level becomes
-// its file level; the owner's whole workspace names its own level.
-function fileAccessOf(selector: AnyShareSelector) {
-  if (isWorkspaceSelector(selector)) return selector.reach.level;
-  const files = fileSideOf(selector);
-  return files && "access" in files ? files.access : "view";
-}
 
 export function createShareInventoryRoutes(
   storage: Pick<
@@ -319,18 +309,11 @@ export function createShareInventoryRoutes(
         .filter((row) => row.grant.principalKind !== "link");
       const emails = await pageEmails(rows.map(({ grant }) => grant.principalUserId));
       const granted = rows.map((row) => grantedShareSummary(row, emails));
-      const receivedByShare = new Map<string, SyncRelayShareWithGrantRow[]>();
-      for (const row of storage
-        .listSharesReceivedBy(actor.userId)
-        .filter((candidate) => candidate.grant.principalKind !== "link")) {
-        const rows = receivedByShare.get(row.share.shareId);
-        if (rows) rows.push(row);
-        else receivedByShare.set(row.share.shareId, [row]);
+      const receivedByShare = new Map<string, SyncRelayShareWithGrantRow>();
+      for (const row of storage.listSharesReceivedBy(actor.userId)) {
+        if (!receivedByShare.has(row.share.shareId)) receivedByShare.set(row.share.shareId, row);
       }
-      const received = await receivedSummaries(
-        [...receivedByShare.values()].map((rows) => rows[0]!),
-        actor.userId,
-      );
+      const received = await receivedSummaries([...receivedByShare.values()], actor.userId);
       return jsonResponse({
         ok: true,
         granted,
@@ -338,7 +321,6 @@ export function createShareInventoryRoutes(
         removed: removedReceivedShares(actor.userId),
       });
     }
-    if (route.route === "shares-list") throw relayError("method_not_allowed");
 
     if (route.route === "share-move-path") {
       if (request.method !== "POST") throw relayError("method_not_allowed");

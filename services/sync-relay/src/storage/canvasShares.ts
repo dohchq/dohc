@@ -225,28 +225,6 @@ export function namedShareRecipient(
   };
 }
 
-/** Whether a list grant's key belongs to a canvas share. Only the owner changes those. */
-export function isCanvasDataKey(
-  storage: StorageContext,
-  workspaceId: string,
-  principalKey: string,
-): boolean {
-  return storage.db
-    .prepare(
-      `SELECT g.grant_id, g.principal_user_id FROM sync_relay_share_grants g
-         JOIN sync_relay_canvas_shares c ON c.share_id = g.share_id
-         WHERE c.workspace_id = ?`,
-    )
-    .all(workspaceId)
-    .some(
-      (row) =>
-        pendingCanvasDataKey(workspaceId, String(row.grant_id)) === principalKey ||
-        (row.principal_user_id !== null &&
-          datasetPrincipalKey(workspaceId, String(row.grant_id), String(row.principal_user_id)) ===
-            principalKey),
-    );
-}
-
 /**
  * Moves an invite's waiting list grants to the account claiming it. Runs
  * before the claim. An invite to a canvas the account already holds ends, so

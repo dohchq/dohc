@@ -1,14 +1,15 @@
 import { readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
+import { isRecord } from "@dohc/workspace-core";
 import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import {
   UnauthorizedError,
   type AccountSession,
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
-import { isServerBusy, notFound, RelayError } from "./errors";
+import { isServerBusy, notFound, sessionRateLimited } from "./errors";
 import type { PhoneCollections } from "./phoneCollections";
-import { parseWorkspaceId } from "./requestInputs";
+import { workspaceIdOrNotFound } from "./requestInputs";
 import { authorizeShareGrantAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -86,31 +87,33 @@ export async function admitBrowserCaller(
     throw notFound();
   }
   if (!options.limiter.allow(caller.sessionId, options.nowMs())) {
-    throw new RelayError(
-      "server_busy",
-      "This sign-in is asking faster than your server answers. Try again shortly.",
-    );
+    throw sessionRateLimited();
   }
   return { caller, session };
 }
 
 function resolveCollectionTarget(
   storage: SyncRelayStorage,
-  caller: AccountSession,
-  target: { grantId?: unknown; workspaceId?: unknown },
-): { workspaceId: string; grant: { grantId: string } | null; holds(): void } {
+  { caller, session }: Awaited<ReturnType<typeof admitBrowserCaller>>,
+  target: Record<string, unknown>,
+) {
+  const resolved = (workspaceId: string, grant: { grantId: string } | null, holds: () => void) => ({
+    caller,
+    workspaceId,
+    grant,
+    holds,
+    authorize: async () => {
+      const current = await session();
+      if (current.sessionId !== caller.sessionId || current.userId !== caller.userId)
+        throw notFound();
+      holds();
+    },
+  });
   const hasGrant = Object.hasOwn(target, "grantId");
   const hasWorkspace = Object.hasOwn(target, "workspaceId");
   if (hasGrant === hasWorkspace) throw notFound();
   if (hasWorkspace) {
-    let workspaceId: string;
-    try {
-      workspaceId = parseWorkspaceId(
-        typeof target.workspaceId === "string" ? target.workspaceId : "",
-      );
-    } catch {
-      throw notFound();
-    }
+    const workspaceId = workspaceIdOrNotFound(target.workspaceId);
     const checkOwner = () => {
       if (
         accountIsFenced(storage, caller.userId) ||
@@ -120,7 +123,7 @@ function resolveCollectionTarget(
       }
     };
     checkOwner();
-    return { workspaceId, grant: null, holds: checkOwner };
+    return resolved(workspaceId, null, checkOwner);
   }
   let grantId: string;
   try {
@@ -147,20 +150,26 @@ function resolveCollectionTarget(
   };
   const first = invitation();
   const workspaceId = first.share.workspaceId;
-  return {
-    workspaceId,
-    grant: { grantId },
-    holds: () => {
-      const current = invitation();
-      if (
-        accountIsFenced(storage, caller.userId) ||
-        current.share.workspaceId !== workspaceId ||
-        current.grant.generation !== first.grant.generation
-      ) {
-        throw notFound();
-      }
+  return resolved(workspaceId, { grantId }, () => {
+    const current = invitation();
+    if (
+      accountIsFenced(storage, caller.userId) ||
+      current.share.workspaceId !== workspaceId ||
+      current.grant.generation !== first.grant.generation
+    ) {
+      throw notFound();
+    }
+  });
+}
+
+async function readCollectionBody(request: Request) {
+  const body = await readBoundedJson(request, APP_BACKEND_REQUEST_BYTES, request.signal).catch(
+    () => {
+      throw notFound();
     },
-  };
+  );
+  if (!isRecord(body)) throw notFound();
+  return body;
 }
 
 /**
@@ -173,47 +182,19 @@ function resolveCollectionTarget(
  */
 export function createNamedCollectionsRoute(options: NamedCollectionRouteOptions) {
   return async (request: Request): Promise<Response> => {
-    const { caller, session } = await admitBrowserCaller(request, options, true);
-    let body: unknown;
-    try {
-      body = await readBoundedJson(request, APP_BACKEND_REQUEST_BYTES, request.signal);
-    } catch {
-      throw notFound();
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body)) throw notFound();
+    const browser = await admitBrowserCaller(request, options, true);
+    const body = await readCollectionBody(request);
     const keyShape = Object.keys(body).sort().join();
     if (keyShape !== "args,grantId,operation" && keyShape !== "args,operation,workspaceId") {
       throw notFound();
     }
-    const {
-      grantId: rawGrantId,
-      workspaceId: rawWorkspaceId,
-      operation,
-      args,
-    } = body as Record<string, unknown>;
+    const { operation, args } = body;
     if (typeof operation !== "string" || !OPERATIONS.has(operation)) throw notFound();
 
-    const { workspaceId, grant, holds } = resolveCollectionTarget(
-      options.storage,
-      caller,
-      keyShape === "args,operation,workspaceId"
-        ? { workspaceId: rawWorkspaceId }
-        : { grantId: rawGrantId },
-    );
-
     return options.collections.respond({
-      caller,
-      grant,
-      holds,
-      workspaceId,
+      ...resolveCollectionTarget(options.storage, browser, body),
       operation,
       args,
-      authorize: async () => {
-        const current = await session();
-        if (current.sessionId !== caller.sessionId || current.userId !== caller.userId)
-          throw notFound();
-        holds();
-      },
       signal: request.signal,
     });
   };
@@ -227,7 +208,7 @@ export function createNamedCollectionsRoute(options: NamedCollectionRouteOptions
 export function createNamedCollectionAttachmentsRoute(options: NamedCollectionRouteOptions) {
   return {
     async upload(request: Request): Promise<Response> {
-      const { caller, session } = await admitBrowserCaller(request, options, false);
+      const browser = await admitBrowserCaller(request, options, false);
       const rawTarget = request.headers.get(NAMED_COLLECTION_TARGET_HEADER);
       if (!rawTarget || rawTarget.length > TARGET_HEADER_MAX_BYTES) throw notFound();
       let parsedTarget: unknown;
@@ -236,69 +217,25 @@ export function createNamedCollectionAttachmentsRoute(options: NamedCollectionRo
       } catch {
         throw notFound();
       }
-      if (!parsedTarget || typeof parsedTarget !== "object" || Array.isArray(parsedTarget)) {
-        throw notFound();
-      }
-      const targetKeys = Object.keys(parsedTarget);
-      if (
-        targetKeys.length !== 1 ||
-        (targetKeys[0] !== "grantId" && targetKeys[0] !== "workspaceId")
-      ) {
-        throw notFound();
-      }
-      const { workspaceId, grant, holds } = resolveCollectionTarget(
-        options.storage,
-        caller,
-        parsedTarget as { grantId?: unknown; workspaceId?: unknown },
-      );
+      if (!isRecord(parsedTarget) || Object.keys(parsedTarget).length !== 1) throw notFound();
       return options.collections.respond({
-        caller,
-        grant,
-        holds,
-        workspaceId,
+        ...resolveCollectionTarget(options.storage, browser, parsedTarget),
         operation: "collectionAttachmentUpload",
         args: {},
         upload: request,
-        authorize: async () => {
-          const current = await session();
-          if (current.sessionId !== caller.sessionId || current.userId !== caller.userId)
-            throw notFound();
-          holds();
-        },
         signal: request.signal,
       });
     },
 
     async read(request: Request): Promise<Response> {
-      const { caller, session } = await admitBrowserCaller(request, options, true);
-      let body: unknown;
-      try {
-        body = await readBoundedJson(request, APP_BACKEND_REQUEST_BYTES, request.signal);
-      } catch {
-        throw notFound();
-      }
-      if (!body || typeof body !== "object" || Array.isArray(body)) throw notFound();
+      const browser = await admitBrowserCaller(request, options, true);
+      const body = await readCollectionBody(request);
       const keyShape = Object.keys(body).sort().join();
       if (keyShape !== "args,grantId" && keyShape !== "args,workspaceId") throw notFound();
-      const { grantId, workspaceId: rawWorkspaceId, args } = body as Record<string, unknown>;
-      const { workspaceId, grant, holds } = resolveCollectionTarget(
-        options.storage,
-        caller,
-        keyShape === "args,workspaceId" ? { workspaceId: rawWorkspaceId } : { grantId },
-      );
       return options.collections.respond({
-        caller,
-        grant,
-        holds,
-        workspaceId,
+        ...resolveCollectionTarget(options.storage, browser, body),
         operation: "collectionAttachmentRead",
-        args,
-        authorize: async () => {
-          const current = await session();
-          if (current.sessionId !== caller.sessionId || current.userId !== caller.userId)
-            throw notFound();
-          holds();
-        },
+        args: body.args,
         signal: request.signal,
       });
     },

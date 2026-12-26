@@ -15,7 +15,7 @@ import { stableJsonStringify } from "../canonicalJson";
 import { currentCollectionEditGrant } from "../collectionEditGrant";
 import { notFound, relayError } from "../errors";
 import { CANVAS_MOVE_ORIGIN_PREFIX } from "../relayLogInputs";
-import { authorizeShareGrantAction, type AuthorizedShareAction } from "../shareAuthorization";
+import { authorizeShareGrantAction } from "../shareAuthorization";
 import { collectionEditSelector, pathLevel } from "../shareFilter";
 import { MAX_TEXT_BYTES } from "../wireLimits";
 import { assertContentQuota } from "./accountPlans";
@@ -169,7 +169,9 @@ function opensRoom(
 function editedWorkspace(storage: StorageContext, input: CommitCanvasMovesInput): string {
   const authorized = currentCollectionEditGrant(storage, input);
   const { workspaceId } = authorized.share;
-  const files = canvasFiles(storage, authorized, input.userId);
+  const files = collectionEditSelector(authorized.effectiveSelector, {
+    channelKind: (wireId) => storage.findChannelCreateKind(workspaceId, wireId),
+  });
   const folder = canvasFolder(input.moves.canvasId);
   const level =
     files && (files.wholeWorkspace === true || files.paths.includes(folder))
@@ -178,13 +180,6 @@ function editedWorkspace(storage: StorageContext, input: CommitCanvasMovesInput)
   if (level === null) throw notFound();
   if (level !== "edit") throw relayError("share_read_only");
   return workspaceId;
-}
-
-function canvasFiles(storage: StorageContext, authorized: AuthorizedShareAction, userId: string) {
-  const { effectiveSelector, share } = authorized;
-  return collectionEditSelector(effectiveSelector, {
-    channelKind: (wireId) => storage.findChannelCreateKind(share.workspaceId, wireId),
-  });
 }
 
 // A number JavaScript can't hold exactly goes back as the text the owner saved.

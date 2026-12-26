@@ -1,3 +1,4 @@
+import { SHARED_COLLECTION_DEFINITION } from "@dohc/security-contract/share-selector";
 import { createHash, randomUUID } from "node:crypto";
 import { parseLiveAuthorSnapshot, parseLiveUpdateIdentifier } from "@dohc/live-session-contract";
 import {
@@ -13,7 +14,7 @@ import {
   type Automation,
   type AutomationsFileParseResult,
 } from "@dohc/workspace-contracts/automations";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import {
   parseCollectionRecordIdentity,
   parseCollectionRecordFields,
@@ -32,7 +33,6 @@ import { currentCollectionEditGrant } from "../collectionEditGrant";
 import { authorizeLinkShareAction, type AuthorizedShareAction } from "../shareAuthorization";
 import {
   COLLECTION_AUTOMATIONS_FILE,
-  COLLECTION_SCHEMA_FILE,
   filterCollectionWriteForShare,
   filterPersonalCollectionWrite,
   MAIN_VERSION_ID,
@@ -63,6 +63,8 @@ import {
   type PersonalConnectionRow,
 } from "./personalAgents";
 import type { SqliteDb } from "./types";
+import { currentFileBlobSha256 } from "./currentFiles";
+import { ensurePublicPrincipal } from "./liveAuthorSnapshot";
 import { assertContentQuota } from "./accountPlans";
 
 // The same bound the relay puts on a schema it reads for an app Collection.
@@ -339,11 +341,12 @@ export function commitCollectionWrite(
       insertNewBlobs(storage, workspaceId, current.content, input.nowMs);
       linkAuthor = {
         kind: "link",
-        publicPrincipalId: collectionLinkPublicPrincipal(
+        publicPrincipalId: ensurePublicPrincipal(
           storage,
           current.authorized.share.workspaceId,
           input.grantId,
           principal.principalId,
+          assertContentQuota,
         ),
         label: principal.displayName ?? "Anonymous",
       };
@@ -355,11 +358,12 @@ export function commitCollectionWrite(
       insertNewBlobs(storage, workspaceId, current.content, input.nowMs);
       linkAuthor = {
         kind: "link",
-        publicPrincipalId: collectionLinkPublicPrincipal(
+        publicPrincipalId: ensurePublicPrincipal(
           storage,
           current.authorized.share.workspaceId,
           input.grantId,
           principalId,
+          assertContentQuota,
         ),
         label: agentName(current.connection.reportedName),
       };
@@ -621,47 +625,6 @@ function personalWriter(
   return { connection, name: parseLiveUpdateIdentifier(agent?.name) };
 }
 
-const publicPrincipalStatements = new WeakMap<
-  SqliteDb,
-  {
-    find: ReturnType<SqliteDb["prepare"]>;
-    insert: ReturnType<SqliteDb["prepare"]>;
-  }
->();
-
-/** The write transaction has already authenticated and enrolled this principal. */
-function collectionLinkPublicPrincipal(
-  storage: StorageContext,
-  workspaceId: string,
-  grantId: string,
-  principalId: string,
-): string {
-  let statements = publicPrincipalStatements.get(storage.db);
-  if (!statements) {
-    statements = {
-      find: storage.db.prepare(
-        "SELECT workspace_id,public_principal_id FROM sync_relay_app_public_principals WHERE grant_id=? AND principal_id=?",
-      ),
-      insert: storage.db.prepare(
-        "INSERT INTO sync_relay_app_public_principals(workspace_id,grant_id,principal_id,public_principal_id,storage_bytes) VALUES(?,?,?,?,?)",
-      ),
-    };
-    publicPrincipalStatements.set(storage.db, statements);
-  }
-  const mapping = statements.find.get(grantId, principalId);
-  if (mapping) {
-    if (mapping.workspace_id !== workspaceId)
-      throw new Error("The public link principal mapping is damaged.");
-    return parseLiveUpdateIdentifier(mapping.public_principal_id);
-  }
-  const publicId = `public_${randomUUID()}`;
-  const storageBytes =
-    Buffer.byteLength(JSON.stringify([workspaceId, grantId, principalId, publicId])) + 128;
-  assertContentQuota(storage, workspaceId, storageBytes);
-  statements.insert.run(workspaceId, grantId, principalId, publicId, storageBytes);
-  return publicId;
-}
-
 // A folder exists while it holds a current file at any depth. "/" sorts
 // just before "0", so the paths under `folder/` fall in [`folder/`, `folder0`).
 function filesUnder(storage: StorageContext, workspaceId: string, folder: string): boolean {
@@ -739,7 +702,7 @@ function checkRecordCreation(
   const schema = currentFile(
     storage,
     workspaceId,
-    `${write.collectionPath}/${COLLECTION_SCHEMA_FILE}`,
+    `${write.collectionPath}/${SHARED_COLLECTION_DEFINITION}`,
   );
   const schemaText = schema && priorText(storage, workspaceId, schema.blobSha256);
   if (
@@ -959,13 +922,12 @@ export function currentFile(
   workspaceId: string,
   path: string,
 ): { blobSha256: string } | null {
-  const row = storage.db
-    .prepare(
-      `SELECT blob_sha256 FROM sync_relay_current_files
-     WHERE workspace_id = ? AND version_id = ? AND path = ?`,
-    )
-    .get(workspaceId, MAIN_VERSION_ID, path);
-  return row ? { blobSha256: String(row.blob_sha256) } : null;
+  const blobSha256 = currentFileBlobSha256(storage, {
+    workspaceId,
+    versionId: MAIN_VERSION_ID,
+    path,
+  });
+  return blobSha256 === undefined ? null : { blobSha256 };
 }
 
 // Compare-and-swap against the owner's current files: an edit's base is
@@ -973,7 +935,7 @@ export function currentFile(
 // spelling a disk would take for it. A new Collection's folder holds
 // nothing under any spelling either.
 function checkBases(storage: StorageContext, workspaceId: string, write: CollectionWrite): void {
-  const schemaPath = `${write.collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+  const schemaPath = `${write.collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
   if (write.kind === "new-collection") {
     if (spellingTaken(storage, workspaceId, write.collectionPath)) {
       throw new CollectionWriteStaleError(write.collectionPath, null);
@@ -1011,16 +973,14 @@ export function automationSwitchableFolder(
   folder: string,
 ): boolean {
   return (
-    currentFile(storage, workspaceId, `${folder}/${COLLECTION_SCHEMA_FILE}`) !== null ||
+    currentFile(storage, workspaceId, `${folder}/${SHARED_COLLECTION_DEFINITION}`) !== null ||
     approvedDatasetFolder(storage, workspaceId, folder)
   );
 }
 
-const DATASET_PREFLIGHT_CACHE_MS = 2_000;
 const DATASET_PREFLIGHT_CACHE_ENTRIES = 256;
 type CachedDatasetDescriptor = {
   blobSha256: string;
-  expiresAtMs: number;
   datasetId: string;
   approval?: { revisionSha256: string; canSwitch: boolean };
 };
@@ -1039,23 +999,15 @@ function datasetDescriptor(
     datasetDescriptors.set(storage, cache);
   }
   const key = JSON.stringify([workspaceId, folder]);
-  const now = Date.now();
   const cached = cache.get(key);
-  if (cached?.blobSha256 === descriptor.blobSha256 && cached.expiresAtMs > now) return cached;
-  const row = storage.db
-    .prepare("SELECT byte_length FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?")
-    .get(workspaceId, descriptor.blobSha256);
-  const size = Number(row?.byte_length);
-  if (!Number.isSafeInteger(size) || size < 0 || size > DATASET_METADATA_MAX_BYTES) return null;
-  const bytes = storedBlob(storage, workspaceId, descriptor.blobSha256, size);
-  const text = bytes && utf8(bytes);
-  if (text === null) return null;
+  if (cached?.blobSha256 === descriptor.blobSha256) return cached;
+  const text = priorText(storage, workspaceId, descriptor.blobSha256, DATASET_METADATA_MAX_BYTES);
+  if (text === "unreadable") return null;
   const definition = parseDatasetDefinition(JSON.parse(text), {
     descriptorPath: `${folder}/dataset.json`,
   });
   const result = {
     blobSha256: descriptor.blobSha256,
-    expiresAtMs: now + DATASET_PREFLIGHT_CACHE_MS,
     datasetId: definition.datasetId,
   };
   cache.delete(key);
@@ -1247,7 +1199,7 @@ function validateContent(
   const records = new Set<string>();
   for (const change of changes) {
     const file = change.afterPath!.slice(change.afterPath!.lastIndexOf("/") + 1);
-    if (file === COLLECTION_SCHEMA_FILE) {
+    if (file === SHARED_COLLECTION_DEFINITION) {
       const parsed = parseCollectionSchema(text(change, MAX_COLLECTION_SCHEMA_BYTES));
       const versionError = collectionVersionError(
         parsed.reasons,
@@ -1295,9 +1247,7 @@ function refusal(reason: string): RelayError {
   return relayError("share_op_rejected", reason);
 }
 
-// The owner's current automations.yaml, which the compare-and-swap proves
-// is still current when the write commits. "unreadable" when it is too
-// large or not text: nothing about its automations can then be proven.
+// Read the prior committed text only when it fits the limit for this file type.
 function priorText(
   storage: StorageContext,
   workspaceId: string,
@@ -1308,7 +1258,8 @@ function priorText(
     .prepare("SELECT byte_length FROM sync_relay_blobs WHERE workspace_id = ? AND sha256 = ?")
     .get(workspaceId, sha256);
   const byteLength = Number(row?.byte_length);
-  if (!Number.isSafeInteger(byteLength) || byteLength > maxBytes) return "unreadable";
+  if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > maxBytes)
+    return "unreadable";
   const bytes = storedBlob(storage, workspaceId, sha256, byteLength);
   return (bytes && utf8(bytes)) ?? "unreadable";
 }
@@ -1365,9 +1316,7 @@ function changesPersonalStep(
 
 // The automations with a personal step, each as the JSON of its model, in
 // sorted order, or null when the file does not read with every entry
-// valid. In that JSON a quote inside a string is escaped, so the text
-// `"kind":"wake-agent"` appears only where some object's kind is that
-// step, at any depth.
+// valid.
 function personalAutomations(result: AutomationsFileParseResult): string[] | null {
   if (result.status !== "read") return null;
   const texts: string[] = [];

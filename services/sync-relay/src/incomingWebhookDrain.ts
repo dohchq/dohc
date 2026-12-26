@@ -1,3 +1,4 @@
+import { SHARED_COLLECTION_DEFINITION } from "@dohc/security-contract/share-selector";
 import { randomUUID } from "node:crypto";
 import { derivedRecordId } from "@dohc/automation-executor/record-ids";
 import {
@@ -16,7 +17,6 @@ import {
   NOTICE_BODY_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
 } from "@dohc/workspace-contracts/relay";
-import { COLLECTION_SCHEMA_FILE } from "./shareFilter";
 import type { DatasetWebhookOutcome } from "./datasetWebhooks";
 import type { SyncRelayStorage } from "./storage";
 import type {
@@ -320,7 +320,7 @@ export async function drainIncomingWebhooksForWorkspace(
       }
 
       const collectionPath = authBeforeSchema.collectionPath;
-      const schemaPath = `${collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+      const schemaPath = `${collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
       const webhookAuthor = {
         kind: "automation" as const,
         automationId: `webhook:${claimed.webhookId}`,
