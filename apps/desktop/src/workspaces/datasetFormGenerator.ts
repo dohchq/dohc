@@ -13,6 +13,7 @@ import { generateDatasetFormFrontend, type DatasetFormField } from "./datasetFor
 
 export interface DatasetFormInput {
   approvedRevision: DatasetRevision;
+  generatedOperations?: ReadonlySet<string>;
   datasetPath: string;
   tableId: string;
   createOperationId: string;
@@ -131,6 +132,10 @@ export function generateDatasetFormSources(input: DatasetFormInput): {
         keyFieldId: key.fieldId,
         labelFieldId: label.fieldId,
         keyType: key.type as "text" | "number",
+        // Generated reads only search text. Authored choice reads handle their own search.
+        ...(label.type === "number" && input.generatedOperations?.has(read.name)
+          ? { numericLabelFilter: true }
+          : {}),
         many: field.relation!.many,
       };
     }

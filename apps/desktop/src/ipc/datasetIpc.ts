@@ -1707,6 +1707,9 @@ export function createDatasetHandler<
               ...input,
               datasetPath: "datasetPath" in request ? request.datasetPath : "",
               approvedRevision: approved.revision,
+              generatedOperations: input.relationChoices?.length
+                ? dohcDatasetOperations({ ...approved, definition: approved.revision.definition })
+                : new Set<string>(),
             });
             const files = Object.fromEntries(
               Object.entries(generated.files).map(([path, source]) => [

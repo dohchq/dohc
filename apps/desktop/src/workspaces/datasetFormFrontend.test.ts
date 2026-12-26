@@ -76,10 +76,10 @@ function mount(
     setTimeout,
     clearTimeout,
   );
-  const connect = async (source: Window = parent) => {
+  const connect = async () => {
     frame.dispatchEvent(
       new MessageEvent("message", {
-        source,
+        source: parent,
         data: { kind: "dohc-app-channel", version: 1 },
         ports: [port as unknown as MessagePort],
       }),
@@ -109,10 +109,6 @@ function mount(
     submit,
     reply,
     success,
-    refuseAttempt: async (status: number) => {
-      port.onmessage?.({ data: { id: attempts.at(-1)!.id, ok: false, status } });
-      await Promise.resolve();
-    },
     replyAttempt: async (value: unknown) => {
       port.onmessage?.({ data: { id: attempts.at(-1)!.id, ok: true, value } });
       await Promise.resolve();
@@ -132,6 +128,93 @@ afterEach(() => {
 });
 
 describe("dataset form frontend", () => {
+  const team = field("Team", "relation", {
+    relation: {
+      operation: "teams",
+      keyFieldId: "id",
+      labelFieldId: "name",
+      keyType: "text",
+      many: false,
+    },
+  });
+
+  it("searches for related records on Enter without submitting the form", async () => {
+    const f = mount([team]);
+    await f.connect();
+    await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "Blue";
+    for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+      const composing = new KeyboardEvent("keydown", {
+        key: "Enter",
+        cancelable: true,
+        ...composition,
+      });
+      search.dispatchEvent(composing);
+      expect(composing.defaultPrevented).toBe(false);
+      expect(f.requests).toHaveLength(1);
+    }
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    search.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(f.requests).toHaveLength(2);
+    expect(f.requests[1]).toMatchObject({
+      operation: "teams",
+      input: { search: "Blue", limit: 50 },
+    });
+    expect(f.attempts.map((item) => item.request?.action)).toEqual(["resume"]);
+    await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
+  });
+
+  it("keeps other choices available when a related record has no label", async () => {
+    const f = mount([team]);
+    await f.connect();
+    const rows = [
+      { id: "one", values: { id: "one", name: null } },
+      { id: "two", values: { id: "two", name: "Blue" } },
+      { id: "three", values: { id: "three", name: "" } },
+      { id: "four", values: { id: "four", name: 0 } },
+    ];
+    await f.reply({ ok: true, value: { result: { rows, nextCursor: null } } });
+    const choices = document.querySelector("select")!;
+    expect(Array.from(choices.options, (option) => [option.value, option.text])).toEqual([
+      ["", "Choose an option"],
+      ["one", "one"],
+      ["two", "Blue"],
+      ["three", "three"],
+      ["four", "0"],
+    ]);
+  });
+
+  it("filters generated choices by their numeric label across pages", async () => {
+    const f = mount([{ ...team, relation: { ...team.relation!, numericLabelFilter: true } }]);
+    await f.connect();
+    await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
+    const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = "0";
+    const [find, more] = document.querySelectorAll<HTMLButtonElement>("fieldset button");
+    find!.click();
+    const query = { limit: 50, filters: [{ fieldId: "name", value: 0 }] };
+    expect(f.requests[1]!.input).toEqual(query);
+    const nextCursor = { id: "first", value: "first" };
+    await f.reply({
+      ok: true,
+      value: { result: { rows: [{ id: "first", values: { id: "first", name: 0 } }], nextCursor } },
+    });
+    more!.click();
+    expect(f.requests[2]!.input).toEqual({ ...query, after: nextCursor });
+    await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
+    search.value = "not a number";
+    find!.click();
+    await Promise.resolve();
+    expect(f.requests).toHaveLength(3);
+    expect(document.querySelector(".field-error")!.textContent).toMatch(/number/i);
+    search.value = "";
+    find!.click();
+    expect(f.requests[3]!.input).toEqual({ limit: 50 });
+    await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
+  });
+
   it("uploads every field with separate retry identities and restores the complete saved response", async () => {
     vi.stubGlobal(
       "FileReader",

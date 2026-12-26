@@ -25,6 +25,7 @@ export interface DatasetFormField {
     keyFieldId: string;
     labelFieldId: string;
     keyType: "text" | "number";
+    numericLabelFilter?: boolean;
     many: boolean;
   };
   options?: string[];
@@ -209,7 +210,6 @@ const resume = async () => {
         }
       }
       else if (field.type === "multi-select") { for (const option of control.options) option.selected = Array.isArray(value) && value.includes(option.value); }
-      else if (field.type === "select") control.value = String(value);
       else control.value = String(value);
     }
     status.textContent = "This response may already be saved. Try again to confirm the same response.";
@@ -226,9 +226,17 @@ const request = (message, transfer, timeoutMs = 30000) => new Promise(resolve =>
 });
 const loadChoices = async (item, after = null) => {
   const relation = item.field.relation;
+  const input = { limit: 50, ...(after ? { after } : {}) };
+  const search = item.search.value;
+  if (relation.numericLabelFilter && search.trim()) {
+    const value = Number(search);
+    if (!Number.isFinite(value)) {
+      item.error.textContent = "Enter a number to search these choices."; item.error.hidden = false; return;
+    }
+    input.filters = [{ fieldId: relation.labelFieldId, value }];
+  } else if (!relation.numericLabelFilter && search) input.search = search;
   const result = await request({ op: "backend.invoke", operation: relation.operation,
-    idempotencyKey: "choices:" + crypto.randomUUID(),
-    input: { limit: 50, ...(after ? { after } : {}), ...(item.search.value ? { search: item.search.value } : {}) } });
+    idempotencyKey: "choices:" + crypto.randomUUID(), input });
   const page = result.page;
   const scalar = value => relation.keyType === "number" ? typeof value === "number" && Number.isFinite(value) : typeof value === "string" && value.length > 0;
   if (!record(page) || Object.keys(page).some(key => !["rows", "nextCursor"].includes(key)) || !Array.isArray(page.rows) || page.rows.length > 50 ||
@@ -236,7 +244,7 @@ const loadChoices = async (item, after = null) => {
         ["string", "number"].includes(typeof page.nextCursor.id) && ["string", "number"].includes(typeof page.nextCursor.value)) ||
       page.rows.some(row => !record(row) || Object.keys(row).some(key => !["id", "version", "values"].includes(key)) || !record(row.values) ||
         Object.keys(row.values).some(key => ![relation.keyFieldId, relation.labelFieldId].includes(key)) || !scalar(row.values[relation.keyFieldId]) ||
-        !["string", "number"].includes(typeof row.values[relation.labelFieldId]))) {
+        (row.values[relation.labelFieldId] !== null && !["string", "number"].includes(typeof row.values[relation.labelFieldId])))) {
     item.error.textContent = "Choices could not load. Search to try again."; item.error.hidden = false; return;
   }
   const selected = [...item.control.selectedOptions].filter(option => option.value);
@@ -246,7 +254,8 @@ const loadChoices = async (item, after = null) => {
   for (const row of page.rows) {
     const key = String(row.values[relation.keyFieldId]);
     if ([...item.control.options].some(option => option.value === key)) continue;
-    const option = element("option", String(row.values[relation.labelFieldId])); option.value = key; item.control.append(option);
+    const label = row.values[relation.labelFieldId];
+    const option = element("option", label === null || label === "" ? key : String(label)); option.value = key; item.control.append(option);
   }
   item.cursor = page.nextCursor; item.more.hidden = item.cursor === null; item.error.hidden = true;
 };
@@ -265,6 +274,11 @@ for (const item of controls.filter(item => item.field.relation)) {
     busy = false; fields.disabled = false; submit.disabled = false;
   };
   item.searchButton.addEventListener("click", () => void load(false));
+  item.search.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    void load(false);
+  });
   item.more.addEventListener("click", () => void load(true));
 }
 const readDraft = () => {
@@ -315,9 +329,10 @@ const saveAttempt = async () => {
   if (attempt.token) return { saved: true };
   const result = await request({ op: "backend.attempt", operation: definition.operation,
     request: { action: "save", idempotencyKey: attempt.key, input: { values: attempt.values } } });
-  if (!result || result.uncertain || result.refused || !result.attempt) return result?.refused ? result : { uncertain: true };
+  if (result.refused) return result;
+  if (result.uncertain || !result.attempt) return { uncertain: true };
   if (attempt.key !== result.attempt.idempotencyKey) return { competing: true };
-  attempt.token = result.attempt.token; attempt.key = result.attempt.idempotencyKey;
+  attempt.token = result.attempt.token;
   attempt.input = result.attempt.input;
   attempt.values = record(result.attempt.input.values) ? result.attempt.input.values : {};
   return { saved: true };
@@ -325,7 +340,7 @@ const saveAttempt = async () => {
 const clearAttempt = async () => {
   if (!attempt?.token) return true;
   const result = await request({ op: "backend.attempt", operation: definition.operation, request: { action: "clear", token: attempt.token } });
-  return !!result && !result.uncertain && !result.refused && result.attempt === null;
+  return !result.uncertain && !result.refused && result.attempt === null;
 };
 form.addEventListener("submit", async event => {
   event.preventDefault(); if (busy || received || !ready) return;
