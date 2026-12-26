@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import type {
   AppPublicationCandidate,
   AppPublicationLimits,
@@ -27,8 +28,6 @@ export type CanvasApproval = LinkPublicationOwner & {
   expectedCurrentPublicationId: string | null;
   agent: ApprovalAgent | null;
 };
-
-const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 // Approving A again after B is a new publication. Level changes keep the
 // immutable build and advance the grant generation separately.

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import { asRecord } from "@dohc/workspace-core";
 import { parseLiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
@@ -33,7 +33,6 @@ import {
 // retiring owner acknowledged applying. Callers have already kept every file
 // write to content at the bound path.
 
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 class Unproved extends Error {}
 // A proof no push can finish: its push held no other proof to leave out.
 class OverBudget extends Error {}

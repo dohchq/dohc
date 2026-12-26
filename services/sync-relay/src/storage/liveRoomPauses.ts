@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256Hex as sha256 } from "@dohc/workspace-core/hash";
 import {
   parseLiveAuthorSnapshot,
   type LiveAuthorSnapshot,
@@ -67,7 +68,6 @@ export interface LiveRoomPause {
   /** Null once the owner's desktop has written the copy next to the note. */
   readonly copy: { readonly sha256: string; readonly byteLength: number } | null;
 }
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const footprint = (named: string, copyBytes: number) => copyBytes + Buffer.byteLength(named) + 256;
 
 /**

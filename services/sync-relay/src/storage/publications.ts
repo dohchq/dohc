@@ -3,7 +3,7 @@ import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
-import { createHash } from "node:crypto";
+import { sha256Hex as sha } from "@dohc/workspace-core/hash";
 import {
   parseAppPublicationCandidate,
   parseAppCollectionCapability,
@@ -162,7 +162,6 @@ export interface LinkAppPublicationAuthority {
   principalId: string | null;
   expiresAtMs: number;
 }
-const sha = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 export const WHOLE_WORKSPACE = { paths: [], versionId: null, wholeWorkspace: true };
 const digest = (domain: string, value: unknown) => sha(JSON.stringify([domain, value]));
 export function validateBuildIdentity(candidate: AppPublicationCandidate): void {

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import type { NativeOwnerActivationSource } from "@dohc/workspace-engine-client/daemon";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
@@ -57,7 +57,6 @@ const cuts = new WeakMap<
     seedClientId: number | null;
   }
 >();
-const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 // Each message is a fixed sentence, so the server log shows it whole.
 function requireValue(value: unknown, message: string): asserts value {
   if (!value) throw new ServerLogError(message);

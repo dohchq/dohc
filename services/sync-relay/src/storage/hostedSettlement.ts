@@ -3,7 +3,7 @@ import {
   parseHostControlIdentifier,
   parseHostEpoch,
 } from "@dohc/live-session-contract/host-control";
-import { createHash } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import {
   parseLiveObjectBinding,
@@ -42,7 +42,6 @@ import type { SyncRelayLogInput } from "./types";
 export const SETTLEMENT_PUSH_MAX_BYTES = 64_000_000;
 export const SETTLEMENT_PUSH_MAX_METADATA_EVENTS = 65_536;
 const MAX_SETTLEMENT_STATE_BYTES = 20_971_520;
-const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 /** A failed proof check. `check` names it in the relay's log; the admission keeps one reason. */
 class SettlementProofRefusal extends Error {
   constructor(readonly check: string) {
@@ -193,18 +192,13 @@ export function parseSettlementAuthors(value: unknown): LiveAuthorSnapshot {
     Buffer.byteLength(JSON.stringify(value)) <= MAX_LIVE_AUTHOR_BYTES, "author-snapshot-bounds");
   return value.map((author) => parseLiveAuthorSnapshot([author])[0]!);
 }
-type Prepared = {
+type Prepared = SettlementProof & {
   baseBindingJson?: string;
-  binding: LiveObjectBinding;
-  namespace: string;
-  previous: number;
-  terminal: number;
   settlementId: string;
   momentId: string;
   recordDigest: string;
   state: string;
   markdown: string;
-  terminalDigest: string;
   before: string;
   pushMovedFile: boolean;
 };
@@ -793,20 +787,8 @@ export async function prepareHostedSettlements(
     }
   }
 }
-type BindingFields = Pick<
-  Prepared,
-  | "binding"
-  | "namespace"
-  | "previous"
-  | "terminal"
-  | "settlementId"
-  | "momentId"
-  | "recordDigest"
-  | "state"
-  | "markdown"
->;
 /** A settlement binding's row, charged at its JSON length. */
-function bindingValues(p: BindingFields, originId: string, originSeq: number) {
+function bindingValues(p: Prepared, originId: string, originSeq: number) {
   return [
     ...documentParams(p.binding),
     p.namespace,
@@ -832,11 +814,7 @@ function commitPreparedHostedSettlement(
   if (op.opKind !== "moment.append") return;
   if (op.settlementAdmission?.status !== "accepted") {
     const payload = bag(JSON.parse(op.payloadJson), "payload-object");
-    if (
-      op.opKind === "moment.append" &&
-      Object.hasOwn(payload, "settlementReference") &&
-      op.settlementAdmission === undefined
-    )
+    if (Object.hasOwn(payload, "settlementReference") && op.settlementAdmission === undefined)
       throw new SettlementProofRefusal("unprepared");
     return;
   }

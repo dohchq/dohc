@@ -7,6 +7,7 @@ import {
 } from "./serviceActivationAccess";
 import { readServiceActivationOrigin } from "./serviceActivationOrigin";
 import { randomUUID, createHash } from "node:crypto";
+import { sha256Hex as digest } from "@dohc/workspace-core/hash";
 import {
   canonicalVersionedAcceptedMetadata,
   initialAcceptedHistoryDigest,
@@ -235,7 +236,6 @@ function copiedBaseline(value: CommittedBootstrap): CommittedBootstrap {
 
 function ownerCutDigest(capture: OwnerCutCapture): string {
   const { baselineBytes, events, ...header } = capture.cut;
-  const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   return digest(
     Buffer.from(
       JSON.stringify({
