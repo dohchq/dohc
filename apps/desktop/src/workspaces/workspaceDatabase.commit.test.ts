@@ -94,6 +94,34 @@ it("keeps exact 64-bit integers and distinguishes previews from literal text", a
   });
 });
 
+it("uses an unshadowed row key even when a generated column takes the old alias", async () => {
+  const { input } = await fixture();
+  const db = new DatabaseSync(input.absolutePath);
+  try {
+    db.exec(`CREATE TABLE samples (id INTEGER PRIMARY KEY, rowid INTEGER, value,
+      __dohc_rowid INTEGER GENERATED ALWAYS AS (3-id));
+      INSERT INTO samples VALUES (1, 7, 12), (2, 7, 34);`);
+    const view = readDatabaseSnapshotAtPath(input.absolutePath, input.resultPath);
+    const table = view.tables.find((t) => t.name === "samples")!;
+    expect(table.rowIdColumn).toBe("_rowid_");
+    const rowId = table.rows[0]![table.rowIdColumn!] as number;
+    const payload = { value: 56 };
+    await editDatabaseAtPath({
+      ...input,
+      edit: { table: table.name, op: "update", pkColumn: table.rowIdColumn!, rowId, payload },
+      operation: { ...input.operation, table: table.name, rowId: String(rowId), payload },
+    });
+    expect(
+      db.prepare("SELECT value, typeof(value) AS kind FROM samples ORDER BY id").all(),
+    ).toEqual([
+      { value: 56, kind: "integer" },
+      { value: 34, kind: "integer" },
+    ]);
+  } finally {
+    db.close();
+  }
+});
+
 it.each([7, 8])(
   "rolls back and records nothing if rowid %i matches multiple or missing rows",
   async (rowId) => {
@@ -125,7 +153,12 @@ async function expectAppended(
 ) {
   const log = await fs.readFile(logPath, "utf8");
   expect(log.slice(0, prefix.length)).toBe(prefix);
-  expect(JSON.parse(log.slice(prefix.length))).toEqual({ ...operation, version });
+  expect(JSON.parse(log.slice(prefix.length))).toEqual({
+    ...operation,
+    version,
+    pkColumn: "id",
+    rowIdType: "number",
+  });
 }
 
 it("removes a real busy-COMMIT append, keeps committed lines, and gives the next edit v+1", async () => {

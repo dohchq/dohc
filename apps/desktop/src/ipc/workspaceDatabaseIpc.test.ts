@@ -21,23 +21,9 @@ function harness() {
     writable: true,
   };
   const handlers = new Map<string, (event: TestEvent, payload: unknown) => Promise<unknown>>();
-  const read = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    tables: [],
-  }));
-  const readPage = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    table: "items",
-    offset: 1_000,
-    rows: [],
-    nextOffset: null,
-  }));
-  const edit = vi.fn<() => Promise<unknown>>(async () => ({
-    path: "data.sqlite",
-    table: "items",
-    page: { offset: 0, rows: [], nextOffset: null },
-    version: 1,
-  }));
+  const read = vi.fn<() => Promise<unknown>>();
+  const readPage = vi.fn<() => Promise<unknown>>();
+  const edit = vi.fn<() => Promise<unknown>>();
   const dependencies: WorkspaceDatabaseIpcDependencies<TestEvent, TestWorkspace> = {
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: (event) => {

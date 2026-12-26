@@ -50,21 +50,22 @@ type Row = Record<string, unknown>;
 type SortState = { column: string; direction: "asc" | "desc" } | null;
 type EditKey = { pkColumn: string; rowId: string | number };
 
-// SQLite exposes a declared "rowid" column instead of its hidden row key.
 function editKeyFor(table: Table, row: Row): EditKey | null {
-  const rowid = row.__dohc_rowid;
-  if (
-    typeof rowid === "number" &&
-    Number.isSafeInteger(rowid) &&
-    !table.columns.some((c) => /^(rowid|__dohc_rowid)$/i.test(c.name))
-  ) {
-    return { pkColumn: "rowid", rowId: rowid };
+  if (table.rowIdColumn) {
+    const rowId = row[table.rowIdColumn];
+    if (typeof rowId === "number" && Number.isSafeInteger(rowId)) {
+      return { pkColumn: table.rowIdColumn, rowId };
+    }
   }
   const declared = table.columns.filter((c) => c.primaryKey);
   if (declared.length !== 1) return null;
   const pkColumn = declared[0]!.name;
   const rowId = row[pkColumn];
-  if (typeof rowId === "number" || (typeof rowId === "string" && rowId.trim())) {
+  // Invalid SQLite text and a literal replacement character decode identically.
+  if (
+    (typeof rowId === "number" && Number.isFinite(rowId)) ||
+    (typeof rowId === "string" && rowId.trim() && !rowId.includes("\uFFFD"))
+  ) {
     return { pkColumn, rowId };
   }
   return null;
@@ -74,8 +75,9 @@ function editKeyFor(table: Table, row: Row): EditKey | null {
 function rowLabelOf(table: Table, row: Row, index: number): string {
   const display =
     table.columns.find((c) => c.primaryKey)?.name ??
-    table.columns.find((c) => c.name.toLowerCase() === "id")?.name;
-  return cellText(display ? row[display] : (row.__dohc_rowid ?? index));
+    table.columns.find((c) => c.name.toLowerCase() === "id")?.name ??
+    table.rowIdColumn;
+  return cellText(display ? row[display] : index);
 }
 
 interface EditingCell {

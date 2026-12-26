@@ -1586,6 +1586,7 @@ const DatabaseColumnView = z.object({
 
 const DatabaseTableView = z.object({
   name: z.string(),
+  rowIdColumn: z.string().optional(),
   columns: z.array(DatabaseColumnView),
   rows: z.array(z.record(z.string(), z.unknown())),
   nextOffset: z.number().int().nonnegative().nullable(),

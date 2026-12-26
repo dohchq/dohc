@@ -1,17 +1,15 @@
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts/collection";
 import type { DohcDesktopBridge, QueryCollectionRecordsPayload } from "../ipc/bridgeContract";
-import type { CsvTable } from "./datasetCsv";
-
-/** Limits shared by source adapters. They keep a read-only source copy bounded. */
-export const SOURCE_IMPORT_MAX_ROWS = 10_000;
-export const SOURCE_IMPORT_MAX_BYTES = 4 * 1024 * 1024;
+import {
+  CSV_IMPORT_MAX_ROWS,
+  CSV_IMPORT_MAX_BYTES,
+  CSV_IMPORT_MAX_COLUMNS,
+  type CsvTable,
+} from "./datasetCsv";
 
 const encoder = new TextEncoder();
-export type SourceImportReader = Pick<
-  DohcDesktopBridge,
-  "getCollection" | "queryCollectionRecords" | "readWorkspaceDatabase" | "readWorkspaceDatabasePage"
->;
+type SourceImportReader = Pick<DohcDesktopBridge, "getCollection" | "queryCollectionRecords">;
 
 function jsonValue(value: unknown, depth = 0): AppBackendJson {
   if (depth > 8) throw Error("This value is nested too deeply.");
@@ -45,12 +43,13 @@ function tableFromRows(
   rowErrors: string[],
   cellErrors: string[][] = [],
 ): CsvTable {
-  if (!headers.length || headers.length > 128) throw Error("Choose a source with 1 to 128 fields.");
+  if (!headers.length || headers.length > CSV_IMPORT_MAX_COLUMNS)
+    throw Error(`Choose a source with 1 to ${CSV_IMPORT_MAX_COLUMNS} fields.`);
   const literalValues: Array<Array<AppBackendJson | undefined>> = [];
   const cells: string[][] = [];
   let bytes = encoder.encode(JSON.stringify(headers)).byteLength;
   for (const row of rows) {
-    if (cells.length >= SOURCE_IMPORT_MAX_ROWS)
+    if (cells.length >= CSV_IMPORT_MAX_ROWS)
       throw Error("This source has more than 10,000 rows. Import at most 10,000 rows at a time.");
     const literals: Array<AppBackendJson | undefined> = [];
     const values = headers.map((header, column) => {
@@ -71,7 +70,7 @@ function tableFromRows(
       }
     });
     bytes += encoder.encode(JSON.stringify(values)).byteLength;
-    if (bytes > SOURCE_IMPORT_MAX_BYTES)
+    if (bytes > CSV_IMPORT_MAX_BYTES)
       throw Error("Choose a source with fewer than 4 MB of imported values.");
     cells.push(values);
     literalValues.push(literals);
@@ -138,12 +137,8 @@ export async function readDatabaseTableToCsv(
   const headers = table.columns.map((column) => column.name);
   const rows: Record<string, unknown>[] = [...table.rows];
   let offset = table.nextOffset;
-  const offsets = new Set<number>();
   while (offset !== null) {
     signal.throwIfAborted();
-    if (offsets.has(offset))
-      throw Error("The SQLite source returned a repeated page. Start again.");
-    offsets.add(offset);
     const page = await readPage(table.name, offset, signal);
     signal.throwIfAborted();
     if (
@@ -156,7 +151,7 @@ export async function readDatabaseTableToCsv(
     rows.push(...page.rows);
     // Check the aggregate bounds before requesting another page.
     databasePageToCsv({ ...table, rows });
-    if (page.nextOffset !== null && page.nextOffset <= offset)
+    if (page.nextOffset !== null && !(page.nextOffset > offset))
       throw Error("The SQLite source returned a repeated page. Start again.");
     offset = page.nextOffset;
   }

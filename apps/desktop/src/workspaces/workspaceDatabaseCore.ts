@@ -71,15 +71,22 @@ function tableColumns(db: DatabaseSync, table: string): DatabaseColumnView[] {
 
 function rawTableRows(db: DatabaseSync, table: string, offset: number) {
   const from = `FROM ${quoteIdent(table)} LIMIT ${DATABASE_MAX_ROWS} OFFSET ?`;
-  let statement;
-  try {
-    statement = db.prepare(`SELECT rowid AS __dohc_rowid, * ${from}`);
-  } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes("no such column: rowid")) throw error;
-    statement = db.prepare(`SELECT * ${from}`);
+  let statement = db.prepare(`SELECT * ${from}`);
+  // SELECT * includes generated columns that table_info omits. Use a name
+  // that SQLite resolves to the hidden key and that no result cell can replace.
+  const names = new Set(statement.columns().map(({ name }) => name.toLowerCase()));
+  let rowIdColumn = ["rowid", "_rowid_", "oid"].find((key) => !names.has(key));
+  if (rowIdColumn) {
+    try {
+      statement = db.prepare(`SELECT ${rowIdColumn} AS ${rowIdColumn}, * ${from}`);
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes(`no such column: ${rowIdColumn}`))
+        throw error;
+      rowIdColumn = undefined; // WITHOUT ROWID
+    }
   }
   statement.setReadBigInts(true);
-  return statement.all(offset);
+  return { rawRows: statement.all(offset), rowIdColumn };
 }
 
 function hasTableRowAtOffset(db: DatabaseSync, table: string, offset: number): boolean {
@@ -91,11 +98,11 @@ function tablePage(
   resultPath: string,
   table: string,
   offset: number,
-): DatabasePageView {
+): DatabasePageView & { rowIdColumn?: string } {
   if (!Number.isSafeInteger(offset) || offset < 0) {
     throw new Error("Database page offset must be a non-negative integer.");
   }
-  const rawRows = rawTableRows(db, table, offset);
+  const { rawRows, rowIdColumn } = rawTableRows(db, table, offset);
   const rows: Array<Record<string, unknown>> = [];
   let bytes = 0;
   for (const rawRow of rawRows) {
@@ -113,6 +120,7 @@ function tablePage(
   return {
     path: resultPath,
     table,
+    rowIdColumn,
     offset,
     rows,
     nextOffset: hasMore ? offset + rows.length : null,
@@ -137,6 +145,7 @@ export function readDatabaseSnapshotAtPath(
         const page = tablePage(db, resultPath, name, 0);
         return {
           name,
+          rowIdColumn: page.rowIdColumn,
           columns: tableColumns(db, name),
           rows: page.rows,
           nextOffset: page.nextOffset,
@@ -488,7 +497,12 @@ export async function editDatabaseAtPath(input: {
   validateOperationInput(input.operation);
   return withOperationLog(input, async (append, handle, restore) => {
     const version = await reserveOperationVersion(input, handle);
-    const operation = { ...input.operation, version };
+    const operation = {
+      ...input.operation,
+      version,
+      pkColumn: input.edit.pkColumn,
+      rowIdType: typeof input.edit.rowId,
+    };
     const db = new DatabaseSync(input.absolutePath);
     let transactionOpen = false;
     try {

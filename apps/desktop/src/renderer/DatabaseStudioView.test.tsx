@@ -96,6 +96,16 @@ afterEach(() => {
 });
 
 describe("DatabaseStudioView", () => {
+  it("does not use a possibly lossy decoded text key to select a row", async () => {
+    const user = userEvent.setup();
+    const snapshot = structuredClone(baseSnapshot);
+    snapshot.tables[0]!.rows[0]!.id = "\uFFFD";
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
+    renderStudio();
+    await user.click(await screen.findByText("Food"));
+    expect(screen.queryByTestId("db-cell-input")).toBeNull();
+  });
+
   it("edits just the selected row when a primary key holds both numeric and text 1", async () => {
     const user = userEvent.setup();
     const snapshot = structuredClone(baseSnapshot);
@@ -111,21 +121,22 @@ describe("DatabaseStudioView", () => {
     expect(bridgeMock.applyDatabaseEdit.mock.calls[0]?.[0].edit.rowId).toBe(1);
   });
 
-  it("targets the declared key when a user column shadows rowid and keeps a numeric edit numeric", async () => {
+  it("uses the unshadowed key supplied by SQLite and keeps a numeric edit numeric", async () => {
     const user = userEvent.setup();
     const snapshot = structuredClone(baseSnapshot);
     const table = snapshot.tables[0]!;
     table.columns.push({ name: "RowID", type: "INTEGER" });
     table.columns[1]!.type = "BLOB";
-    for (const row of table.rows) Object.assign(row, { RowID: 7, __dohc_rowid: 7 });
+    table.rowIdColumn = "_rowid_";
+    table.rows.forEach((row, index) => Object.assign(row, { RowID: 7, _rowid_: index + 1 }));
     bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
     renderStudio();
     await user.click(await screen.findByTestId("db-cell-amount-txn_001"));
     await user.clear(editor());
     await user.keyboard("19{Enter}");
     expect(bridgeMock.applyDatabaseEdit.mock.calls[0]?.[0].edit).toMatchObject({
-      pkColumn: "id",
-      rowId: "txn_001",
+      pkColumn: "_rowid_",
+      rowId: 1,
       payload: { amount: 19 },
     });
   });

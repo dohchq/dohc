@@ -15,6 +15,7 @@ import {
 
 export const CSV_IMPORT_MAX_BYTES = 4 * 1024 * 1024;
 export const CSV_IMPORT_MAX_ROWS = 10_000;
+export const CSV_IMPORT_MAX_COLUMNS = 128;
 /** Rows saved together. Small enough that progress shows and Stop answers within about a second. */
 const CSV_CHUNK_ROWS = 100;
 const CSV_CHUNK_BYTES = 1024 * 1024;
@@ -81,7 +82,6 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
     if (!/[\t\r\n]/.test(single)) return [[single]];
   }
   const rows: string[][] = [];
-  const maxColumns = 128;
   const headers = csv ? 1 : 0;
   let lines = 0,
     columns = 0,
@@ -93,7 +93,7 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
   function cell() {
     // Keep counting quoted rows and cells without retaining excess data.
     columns++;
-    if (columns <= maxColumns && lines < CSV_IMPORT_MAX_ROWS + headers) row.push(value);
+    if (columns <= CSV_IMPORT_MAX_COLUMNS && lines < CSV_IMPORT_MAX_ROWS + headers) row.push(value);
     value = "";
     closed = false;
   }
@@ -139,7 +139,7 @@ function delimitedRows(text: string, delimiter: "," | "\t") {
         : "Check the quotes in the pasted cells.",
     );
   if (value || columns || closed) line();
-  checkLimit(widest, maxColumns, "columns");
+  checkLimit(widest, CSV_IMPORT_MAX_COLUMNS, "columns");
   checkLimit(lines - headers, CSV_IMPORT_MAX_ROWS, "rows");
   return rows;
 }
