@@ -1358,21 +1358,33 @@ pub(crate) fn self_bound_log(
             if below_threshold(pending, DEFAULT_COMPACTION_THRESHOLD) {
                 return Ok(());
             }
-            match maybe_compact(store, key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms) {
-                Ok(TxnOutcome::Committed(CompactOutcome::Compacted {
-                    up_to_seq,
-                    snapshot_sha,
-                    ..
-                })) => cache.note_compacted(store, key, up_to_seq, &snapshot_sha),
-                Ok(TxnOutcome::Committed(CompactOutcome::Skipped { .. })) => {}
-                // The fold may or may not be durable; the cached entry's
-                // tuple can no longer be trusted to describe it. Fail safe.
-                Ok(TxnOutcome::Crashed { .. }) => cache.remove(key),
-                Err(error) => eprintln!("engine: Y.Doc compaction deferred: {}", error.code()),
-            }
+            compact_cached_after_commit(store, cache, key, faults, now_ms);
         }
     }
     Ok(())
+}
+
+/// Fold a committed append and keep the writer cache in step with the snapshot.
+/// A failed fold leaves the append durable and can be retried on the next edit.
+pub fn compact_cached_after_commit(
+    store: &mut EngineStore,
+    cache: &mut WriterDocCache,
+    key: &DocKey,
+    faults: &dyn FaultInjector,
+    now_ms: i64,
+) {
+    match maybe_compact(store, key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms) {
+        Ok(TxnOutcome::Committed(CompactOutcome::Compacted {
+            up_to_seq,
+            snapshot_sha,
+            ..
+        })) => cache.note_compacted(store, key, up_to_seq, &snapshot_sha),
+        Ok(TxnOutcome::Committed(CompactOutcome::Skipped { .. })) => {}
+        // The fold may or may not be durable; the cached entry's
+        // tuple can no longer be trusted to describe it. Fail safe.
+        Ok(TxnOutcome::Crashed { .. }) => cache.remove(key),
+        Err(error) => eprintln!("engine: Y.Doc compaction deferred: {}", error.code()),
+    }
 }
 
 /// Fold the log once a committed append brings it to the default threshold.
@@ -4494,6 +4506,45 @@ mod append_compaction_query_tests {
             .expect("an edit");
         }
         (scratch, store, key)
+    }
+
+    #[test]
+    fn a_remote_append_stays_committed_when_its_fold_fails() {
+        let doc = Ydoc::wire();
+        let updates: Vec<_> = (1..DEFAULT_COMPACTION_THRESHOLD)
+            .map(|_| doc.plaintext_insert(0, "x"))
+            .collect();
+        let (_scratch, mut store, key) = note_holding("remote-fold-fails", &updates);
+        let mut cache = WriterDocCache::new();
+        let remote = crate::replication::RemoteUpdate {
+            origin_id: "peer".to_owned(),
+            origin_seq: 1,
+            bytes: doc.plaintext_insert(0, "y"),
+        };
+        store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                tx.execute_batch(
+                    "CREATE TRIGGER refuse_remote_fold BEFORE INSERT ON ydoc_snapshots \
+                 WHEN NEW.up_to_seq > 0 BEGIN SELECT RAISE(FAIL, 'fold refused'); END;",
+                )
+                .map_err(map_sql)
+            })
+            .expect("refuse the snapshot write");
+        let result = crate::replication::apply_remote_update(
+            &mut store, &mut cache, &key, &remote, None, None, &NoFaults, 100,
+        )
+        .expect("the remote append already committed");
+        assert!(matches!(
+            result.outcome,
+            TxnOutcome::Committed(crate::replication::ReplicationApplyOutcome::Applied { seq, .. })
+                if seq == i64::from(DEFAULT_COMPACTION_THRESHOLD)
+        ));
+        let marker = read_marker(&store, &key).unwrap().unwrap();
+        assert_eq!(marker.head_snapshot_seq, 0);
+        assert_eq!(
+            marker.head_update_seq,
+            i64::from(DEFAULT_COMPACTION_THRESHOLD)
+        );
     }
 
     /// The note's rows and snapshots past its base, and its full state.

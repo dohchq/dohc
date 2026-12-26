@@ -1,13 +1,12 @@
 use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
-use dohc_engine_collab::limits::DEFAULT_COMPACTION_THRESHOLD;
 use dohc_engine_collab::live_update_application::owner_activations::CURRENT_ACTIVATIONS;
 use dohc_engine_collab::live_update_application::{
     IncomingCoordinate, ProtectedTails, ReleasedLineageBinding, ReleasedTails,
 };
 use dohc_engine_collab::{
-    CollabError, CompactOutcome, ContentKind, DocKey, LOGGED_SUCCESSORS, RemoteAppendProbe,
-    RemoteUpdate, ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
-    apply_remote_update_with_guard, maybe_compact,
+    CollabError, ContentKind, DocKey, LOGGED_SUCCESSORS, RemoteAppendProbe, RemoteUpdate,
+    ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
+    apply_remote_update_with_guard,
 };
 use dohc_engine_domain::{
     ConflictFileState, DomainError, WriteText, enqueue_write, select_snapshot_by_path_in_tx,
@@ -9775,25 +9774,13 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         outcome.primary,
         ApplyDisposition::Applied(ReplicationApplyOutcome::Applied { .. })
     ) {
-        let compacted = maybe_compact(
+        dohc_engine_collab::durable::compact_cached_after_commit(
             store,
+            cache,
             &key,
-            DEFAULT_COMPACTION_THRESHOLD,
             faults,
             envelope.recorded_at_ms,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "ydoc.update compaction failed",
-        })?;
-        match compacted {
-            TxnOutcome::Committed(CompactOutcome::Compacted {
-                up_to_seq,
-                snapshot_sha,
-                ..
-            }) => cache.note_compacted(store, &key, up_to_seq, &snapshot_sha),
-            TxnOutcome::Committed(CompactOutcome::Skipped { .. }) => {}
-            TxnOutcome::Crashed { .. } => cache.remove(&key),
-        }
+        );
     }
     // This path drained before the primary apply, so the drained facts
     // committed first and lead the emission order.
