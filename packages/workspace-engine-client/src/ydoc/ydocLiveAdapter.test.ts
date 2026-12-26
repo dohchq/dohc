@@ -1626,7 +1626,7 @@ describe("YdocLiveAdapter", () => {
     },
   ) {
     const engine = seedPlaintextEngine();
-    const blocked = { held: true };
+    const blocked = { held: true, wait: undefined as Promise<void> | undefined };
     const refusal = new DaemonRefusalError(
       {
         code: "OVERLOADED",
@@ -1640,6 +1640,7 @@ describe("YdocLiveAdapter", () => {
       onEvent: (handler) => engine.onEvent(handler),
       async sendRequest(request) {
         if (request.method === YDOC_METHOD.settle && blocked.held) {
+          if (blocked.wait) await blocked.wait;
           throw refusal;
         }
         if (options?.replicated && request.method === YDOC_METHOD.recordUpdate) {
@@ -1765,6 +1766,34 @@ describe("YdocLiveAdapter", () => {
     }
   });
 
+  it("shortens a pending sketch save when an earlier save comes back locked", async () => {
+    const { provider, blocked, scheduler, settleErrors, settled } =
+      await openAgainstABlockedSettle("a");
+    const edit = () =>
+      provider.applyLocalUpdate(
+        plaintextUpdate(provider.initialUpdate, (body) => body.insert(0, "b")),
+        { settleTiming: { delayMs: 10_000 } },
+      );
+    const lock = Promise.withResolvers<void>();
+    blocked.wait = lock.promise;
+    scheduler.fire();
+    await drain();
+    await edit();
+    expect(scheduler.armed.map((timer) => timer.ms)).toEqual([10_000]);
+    lock.resolve();
+    await drain();
+    expect(settleErrors).toHaveLength(1);
+    expect(scheduler.armed.map((timer) => timer.ms)).toEqual([800]);
+    const retry = scheduler.armed[0];
+    await edit();
+    expect(scheduler.armed[0]).toBe(retry);
+    blocked.held = false;
+    scheduler.fire();
+    await drain();
+    expect(settled).toHaveLength(1);
+    await provider.close({ settle: false });
+  });
+
   it("retries a failed settle soon, whatever delay the edits name", async () => {
     const { provider, blocked, delays, scheduler } = await openAgainstABlockedSettle("a", {
       settleDebounceMs: 100,
@@ -1782,13 +1811,13 @@ describe("YdocLiveAdapter", () => {
     await edit({ delayMs: 10_000 });
     scheduler.fire();
     await drain();
-    expect(delays).toEqual([100, 10_000, 100, 100, 200]);
+    expect(delays).toEqual([100, 10_000, 100, 200]);
 
     // A paused note's gathered typing holds its retries back.
     await edit({ delayMs: 2_000, retryFloorMs: 2_000 });
     scheduler.fire();
     await drain();
-    expect(delays.slice(5)).toEqual([2_000, 2_000]);
+    expect(delays.slice(4)).toEqual([2_000, 2_000]);
     blocked.held = false;
     await provider.close({ settle: false });
   });

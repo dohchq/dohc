@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
+import { SKETCH_SAVE_DELAY_MS } from "@dohc/workspace-contracts/save-state";
 import type * as Y from "yjs";
 import { MAX_FILE_TOKENS } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
@@ -124,19 +125,30 @@ export async function leaveSeenNotes(workspaceId: string): Promise<void> {
  * Reports the edits a live document takes. One from the engine was made outside this window. Any
  * other was made here, in this widget unless the person is working in another one.
  */
-export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string): void {
+export function useSeenDoc(
+  doc: Y.Doc | null,
+  workspaceId: string,
+  path: string,
+  savingSketch = false,
+): void {
   const seen = useSeenWidget();
+  const stillSaving = useEffectEvent(() => savingSketch);
   useEffect(() => {
     if (!seen || !doc) return;
     const stop = seen.editing();
     const meta = doc.getMap("meta");
     let open = true;
+    let editedHere = false;
+    const waitingForSketch = () => editedHere && stillSaving();
     const onTransaction = (transaction: Y.Transaction) => {
       // What the engine notes about the file is not part of what it shows.
       const shown = [...transaction.changedParentTypes.keys()].some(
         (type) => type._item === null && type !== (meta as unknown),
       );
-      if (shown) seen.edited(open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
+      if (!shown) return;
+      const here = open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here();
+      editedHere ||= here;
+      seen.edited(here);
     };
     doc.on("afterTransaction", onTransaction);
     let ended = false;
@@ -172,7 +184,7 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
         // Its file is written a moment after the last edit, which is too late here. When that is
         // refused, the file can be someone else's, so it is compared the next time it opens.
         left ??=
-          open && !seen.typed()
+          open && !seen.typed() && !waitingForSketch()
             ? Promise.resolve()
             : bridge()
                 .retryEngineYDocSave({ workspaceId, path })
@@ -187,8 +199,10 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
     return () => {
       open = false;
       if (left) return void left.finally(end);
-      if (!seen.typed()) return end();
-      late = setTimeout(saved, RUN_MS);
+      const sketch = waitingForSketch();
+      if (!seen.typed() && !sketch) return end();
+      // Another view can keep this document open past the usual two-second wait.
+      late = setTimeout(saved, RUN_MS + (sketch ? SKETCH_SAVE_DELAY_MS : 0));
       // Until then it still says what others change, so only this widget's own typing goes quietly.
       seen.leaving(end);
       doc.on("destroy", saved);

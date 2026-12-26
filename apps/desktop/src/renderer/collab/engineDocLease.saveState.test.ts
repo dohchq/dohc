@@ -220,6 +220,8 @@ it("saves a waiting sketch before a restore, and calls it slow only once its wai
   expect(retained.snapshot.saveSlow).toBe(true);
 
   act(() => editDocument());
+  await saveWaitingEngineDocs("ws-1", ["other.excalidraw"]);
+  expect(retryEngineYDocSave).not.toHaveBeenCalled();
   await act(() => withClosedCleanEngineDocSessions("ws-1", ["board.excalidraw"], restore));
   expect(retryEngineYDocSave).toHaveBeenCalledExactlyOnceWith({
     workspaceId: "ws-1",

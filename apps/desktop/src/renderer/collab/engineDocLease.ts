@@ -1938,12 +1938,17 @@ export async function withClosedEngineDocSession(
 }
 
 /** Saves the open documents that wait to save now, so a restore finds them clean. */
-export async function saveWaitingEngineDocs(workspaceId: string): Promise<void> {
+export async function saveWaitingEngineDocs(
+  workspaceId: string,
+  paths?: readonly string[],
+): Promise<void> {
+  const targets = paths && new Set(paths);
   // A document that can't save stays unsaved, and the restore skips it.
   await Promise.allSettled(
     [...engineDocLeases.values()].map(async (lease) => {
+      if (lease.workspaceId !== workspaceId || (targets && !targets.has(lease.path))) return;
       const { outcome, saveState } = lease.getSnapshot();
-      if (lease.workspaceId !== workspaceId || saveState.kind !== "saving") return;
+      if (saveState.kind !== "saving") return;
       if (outcome?.kind === "bound") await outcome.flushPendingLocalUpdates();
       await bridge().retryEngineYDocSave({ workspaceId, path: lease.path });
     }),
@@ -1961,7 +1966,7 @@ export async function withClosedCleanEngineDocSessions(
   shouldReopen: (path: string) => boolean = () => true,
 ): Promise<void> {
   const uniquePaths = [...new Set(paths)];
-  await saveWaitingEngineDocs(workspaceId);
+  await saveWaitingEngineDocs(workspaceId, uniquePaths);
   const closeAt = (index: number): Promise<void> => {
     if (index === uniquePaths.length) return work();
     const path = uniquePaths[index]!;

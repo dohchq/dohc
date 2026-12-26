@@ -25,6 +25,7 @@ import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { saveWaitingEngineDocs } from "../collab/engineDocLease";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import {
   notifyPendingEditorDraftSettled,
@@ -405,13 +406,15 @@ export function CanvasInk(props: Props) {
   useEffect(() => {
     if (wasActive.current && !active) {
       editor.current?.flush();
+      // The previous canvas stays mounted, so closing its lease won't save the drawing yet.
+      void saveWaitingEngineDocs(workspaceId, [path]);
       // Leaving Draw by its button or by Ask in Room leaves focus where it went.
       const focused = document.activeElement;
       if (!focused || focused === document.body || focused.closest(".cv-draw, .cv-ink-tools"))
         focusStage();
     }
     wasActive.current = active;
-  }, [active]);
+  }, [active, workspaceId, path]);
 
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];

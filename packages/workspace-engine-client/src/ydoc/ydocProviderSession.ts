@@ -351,7 +351,7 @@ export async function openEngineYdocProviderSession(
           settledRevision = revision;
         }
         // Any settle that reached disk resets the retry ladder.
-        transientRetryMs = settleDebounceMs;
+        transientRetryMs = null;
         return result;
       } catch (error) {
         await notifySettleError(error, token);
@@ -365,11 +365,13 @@ export async function openEngineYdocProviderSession(
     return operation;
   }
 
-  let transientRetryMs = settleDebounceMs;
+  let transientRetryMs: number | null = null;
+  let settleDue = 0;
   let namedTiming: SettleTiming = {};
   let unsettledSince: number | null = null;
 
   function armSettleTimer(ms: number): void {
+    settleDue = performance.now() + ms;
     cancelSettle = scheduleSettle(() => {
       cancelSettle = null;
       void runSettle().catch((error: unknown) => {
@@ -381,23 +383,35 @@ export async function openEngineYdocProviderSession(
 
   function scheduleTransientSettleRetry(error: unknown): void {
     const capMs = settleRetryCapMs(error);
-    if (closed || cancelSettle !== null || capMs === null) return;
+    if (closed || capMs === null) return;
     // The cap belongs to this failure, so a ladder that walked out behind a
     // file lock cannot make the next busy-database wait ten seconds.
-    const delay = Math.max(Math.min(transientRetryMs, capMs), namedTiming.retryFloorMs ?? 0);
+    const delay = Math.max(
+      Math.min(transientRetryMs ?? settleDebounceMs, capMs),
+      namedTiming.retryFloorMs ?? 0,
+    );
+    // An edit during the failed save may already have scheduled a later write.
+    if (cancelSettle && settleDue <= performance.now() + delay) {
+      transientRetryMs ??= settleDebounceMs;
+      return;
+    }
+    cancelSettle?.();
     transientRetryMs = Math.min(delay * 2, capMs);
     armSettleTimer(delay);
   }
 
   function requestSettle(): void {
-    cancelSettle?.();
     const now = performance.now();
     unsettledSince ??= now;
     // A failed save is already late, so edits after it keep the short wait.
-    const retrying = transientRetryMs !== settleDebounceMs;
+    const retrying = transientRetryMs !== null;
     const delay = retrying
       ? Math.max(settleDebounceMs, namedTiming.retryFloorMs ?? 0)
       : (namedTiming.delayMs ?? settleDebounceMs);
+    // Continued drawing must not keep moving a retry away. Paused notes still
+    // need a quiet period after each edit before the engine can retry.
+    if (retrying && cancelSettle && !namedTiming.retryFloorMs && settleDue <= now + delay) return;
+    cancelSettle?.();
     armSettleTimer(Math.min(delay, Math.max(0, unsettledSince + MAX_SETTLE_WAIT_MS - now)));
   }
 

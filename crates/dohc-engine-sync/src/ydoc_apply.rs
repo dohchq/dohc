@@ -3806,7 +3806,7 @@ pub fn admit_capture_in_tx(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_docs d
                     JOIN ydoc_files_seen USING(workspace_id,version_id,object_id)
                     WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3 AND d.path=?4
-                      AND d.content_kind IN ('plaintext','richdoc')
+                      AND d.content_kind IN ('plaintext','richdoc','scene')
                       AND d.last_settled_sha IS NULL AND d.seed_source_sha256 IS NULL AND d.settle_seq=0
                       AND d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
                       AND NOT EXISTS (SELECT 1 FROM moments WHERE workspace_id=?1

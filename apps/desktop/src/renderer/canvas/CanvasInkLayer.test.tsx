@@ -7,6 +7,7 @@ import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { planDrawingEdit } from "@dohc/excalidraw-scene/agent";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { CanvasInk } from "./CanvasInkLayer";
+import { inkPath } from "../../canvasFolder";
 import { liveInk } from "./canvasInk";
 import { ArrowEnds } from "./drawingScene";
 import { arrowMark, mark } from "./drawingScene.fixture";
@@ -56,6 +57,8 @@ vi.mock("../workbench/chatAttachments", () => ({
   addChatFiles: async () => ({ paths: drawing.paths }),
 }));
 const files = vi.hoisted(() => ({ create: vi.fn(async (_: { initialText: string }) => {}) }));
+const saveWaiting = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../collab/engineDocLease", () => ({ saveWaitingEngineDocs: saveWaiting }));
 vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: files.create }) }));
 vi.mock("./CanvasRoom", () => ({ appendDrawingDraft: () => true }));
 
@@ -140,6 +143,7 @@ afterEach(() => {
 });
 
 function Stage(props: {
+  folder?: string;
   placements: readonly Placement[];
   active?: boolean;
   canAsk?: boolean;
@@ -151,7 +155,7 @@ function Stage(props: {
     <div className="cv-stage" tabIndex={-1}>
       <div className="cv-plane" />
       <CanvasInk
-        ctx={ctx}
+        ctx={props.folder ? { ...ctx, folder: props.folder } : ctx}
         active={props.active ?? false}
         exists={props.exists ?? true}
         canAsk={props.canAsk ?? false}
@@ -176,6 +180,24 @@ const drawn = (id: string) =>
   drawing.picture.mock.calls
     .flatMap(([elements]) => elements as ElementSnapshot[])
     .findLast((e) => e.id === id)!;
+
+it("saves the departing canvas after flushing Draw even when both canvases stay mounted", async () => {
+  const canvases = (first: boolean) => (
+    <>
+      <Stage placements={[]} active={first} />
+      <Stage folder="canvas-other" placements={[]} active={!first} />
+    </>
+  );
+  const { mounted } = editor;
+  const view = render(canvases(true));
+  await waitFor(() => expect(editor.mounted).toBeGreaterThan(mounted));
+  saveWaiting.mockClear();
+  view.rerender(canvases(false));
+  await waitFor(() =>
+    expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]),
+  );
+  expect(editor.flush).toHaveBeenCalledBefore(saveWaiting);
+});
 
 it("makes the drawing's file from the first mark", async () => {
   engine.doc = new Y.Doc();

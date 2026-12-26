@@ -1022,7 +1022,7 @@ describe("a note whose edits dohc kept but could not save", () => {
     "save-pending",
     "markdown-save-pending",
     "Edits not saved to list.md",
-    "The file still needs saving. dohc kept your edits. Open the note to save them.",
+    "The file still needs saving. dohc kept your edits. Open it to save them.",
     "stock/list.md",
   );
   const other = refusal(
