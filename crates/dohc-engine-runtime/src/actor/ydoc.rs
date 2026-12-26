@@ -2096,7 +2096,9 @@ fn validate_folded_scene_artifact_assets_on_store(
     })
 }
 
-/// The jobs that still owe these images their files.
+/// The jobs that still owe these images their files. Undo can restore an
+/// image with a newer write after deletion cancelled its first one. Switch
+/// job generations are timestamps and cannot supersede a moment order.
 fn pending_scene_asset_jobs(
     conn: &rusqlite::Connection,
     key: &DocKey,
@@ -2108,11 +2110,19 @@ fn pending_scene_asset_jobs(
     }
     let mut statement = conn
         .prepare_cached(
-            "SELECT job_id,status FROM materialization_jobs \
-             WHERE workspace_id = ?1 AND target_path = ?2 \
-               AND content_sha256 = ?3 AND operation = 'write' \
-               AND status != 'complete' \
-             ORDER BY job_id",
+            "SELECT j.job_id, j.status FROM materialization_jobs j
+             WHERE j.workspace_id = ?1 AND j.target_path = ?2
+               AND j.content_sha256 = ?3 AND j.operation = 'write'
+               AND j.status != 'complete'
+               AND (j.status != 'cancelled' OR j.job_id GLOB 'version-switch-*' OR NOT EXISTS (
+                   SELECT 1 FROM materialization_jobs newer
+                   WHERE newer.workspace_id = j.workspace_id AND newer.target_path = j.target_path
+                     AND newer.content_sha256 = j.content_sha256 AND newer.operation = 'write'
+                     AND newer.status IN ('pending','complete')
+                     AND newer.job_id NOT GLOB 'version-switch-*'
+                     AND newer.target_generation > j.target_generation
+               ))
+             ORDER BY j.job_id",
         )
         .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
     for asset in assets {
@@ -2827,7 +2837,8 @@ pub(super) fn ydoc_open_state_on_store(
         let unsaved = match head.as_ref() {
             Some(snapshot) if !ydoc_file_holds_head(store, &key, Some(snapshot))? => {
                 loaded_for_reset
-                    .and_then(|persisted| persisted.doc.project(ContentKind::Richdoc).ok())
+                    .map(|persisted| persisted.doc.project(ContentKind::Richdoc))
+                    .transpose()?
                     .map(|projection| (snapshot.path.clone(), projection.content))
             }
             _ => None,
@@ -5827,6 +5838,66 @@ mod scene_seed_transaction_tests {
     use dohc_engine_testkit::{ScratchDir, ScriptedFaults};
 
     #[test]
+    fn restored_asset_supersedes_its_earlier_cancelled_write() {
+        use dohc_engine_storage::{
+            MaterializationJobSpec, cancel_pending_jobs_for_path, enqueue_job, mark_job_complete,
+        };
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let key = DocKey::new("ws", "main", "scene").unwrap();
+        let asset = ArtifactAssetDescriptor {
+            id: "photo".into(),
+            path: "assets/photo.png".into(),
+            sha256: store.put_binary_blob(b"photo").unwrap(),
+            mime_type: "image/png".into(),
+            created: 1,
+            last_retrieved: None,
+            version: None,
+        };
+        let job = |generation| MaterializationJobSpec {
+            job_id: format!("binary-mat_photo-{generation}"),
+            workspace_id: key.workspace_id.clone(),
+            target_path: asset.path.clone(),
+            content_sha256: asset.sha256.clone(),
+            preimage: Preimage::Absent,
+            target_generation: generation,
+            now_ms: generation,
+        };
+        store
+            .write_with(&NoFaults, |tx| {
+                let pending = || pending_scene_asset_jobs(tx, &key, std::slice::from_ref(&asset));
+                enqueue_job(tx, &job(1))?;
+                cancel_pending_jobs_for_path(tx, &key.workspace_id, &asset.path, 2)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                // A switch uses a timestamp, even when its file is older.
+                let switch = MaterializationJobSpec {
+                    job_id: "version-switch-mat_photo".into(),
+                    ..job(10_000)
+                };
+                enqueue_job(tx, &switch)?;
+                mark_job_complete(tx, &switch.job_id, 2)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                enqueue_job(tx, &job(3))?;
+                assert_eq!(pending()?, vec![job(3).job_id]);
+                mark_job_complete(tx, &job(3).job_id, 4)?;
+                assert!(pending()?.is_empty());
+                enqueue_job(tx, &job(5))?;
+                cancel_pending_jobs_for_path(tx, &key.workspace_id, &asset.path, 6)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                Ok::<_, RuntimeError>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn scene_seed_rolls_back_lineage_assets_and_outbound_work_as_one_unit() {
         let scratch = ScratchDir::new().expect("scratch directory");
         let mut store = EngineStore::open(
@@ -6503,6 +6574,102 @@ mod wave2_open_and_cache_tests {
         assert!(opened_scene.lineage_existing);
 
         supervisor.close(&db).unwrap();
+    }
+
+    #[test]
+    fn ydoc_open_keeps_unsaved_legacy_edits_when_projection_fails() {
+        use yrs::{Map, ReadTxn, StateVector, Transact};
+
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let key = DocKey::new("ws", "main", "note").unwrap();
+        let mut text = VersionedTextStore::new(&mut store);
+        text.ensure_main_version("ws", "main", 1, &NoFaults)
+            .unwrap();
+        text.write_text(
+            &write_text_input("ws", "main", "note", "note.md", "Saved", "saved", 2),
+            &NoFaults,
+        )
+        .unwrap();
+
+        // A legacy note kept the previous body with its frontmatter. It
+        // cannot safely reuse that source when projecting the new body.
+        let legacy = yrs::Doc::new();
+        let meta = legacy.get_or_insert_map("meta");
+        meta.insert(
+            &mut legacy.transact_mut(),
+            "dohcFrontmatterSource",
+            "---\ntitle: Plan\n---\n\nSaved",
+        );
+        let draft = Ydoc::wire();
+        draft
+            .apply(
+                &legacy
+                    .transact()
+                    .encode_state_as_update_v1(&StateVector::default()),
+            )
+            .unwrap();
+        draft.richdoc_append_paragraph("Not yet saved");
+        let mut cache = WriterDocCache::new();
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut cache,
+            &key,
+            &draft.encode_full_state(),
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some("note.md"),
+                    content_kind: ContentKind::Richdoc,
+                    regime: Regime::LocalOnly,
+                }),
+                ..Default::default()
+            },
+            &NoFaults,
+            3,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let load = |store: &EngineStore| {
+            dohc_engine_collab::load_persisted(store, &key)
+                .unwrap()
+                .unwrap()
+        };
+        let before = load(&store);
+        assert_eq!(before.doc.note_schema_version(), 1);
+        assert_eq!(
+            before.marker.lineage_claim_status,
+            LineageClaimStatus::Unclaimed
+        );
+        assert!(matches!(
+            before.doc.project(ContentKind::Richdoc),
+            Err(CollabError::FrontmatterEditRefused)
+        ));
+
+        let opened = ydoc_open_state_on_store(
+            &mut store,
+            &mut cache,
+            "ws",
+            4,
+            true,
+            Some(&key),
+            "main",
+            "note.md",
+            Some(ContentKind::Richdoc),
+            true,
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(
+                opened,
+                Err(RuntimeError::Collab(CollabError::FrontmatterEditRefused))
+            ),
+            "{opened:?}"
+        );
+        let after = load(&store);
+        assert_eq!(after.marker, before.marker);
+        assert_eq!(
+            after.doc.encode_full_state(),
+            before.doc.encode_full_state()
+        );
     }
 
     #[tokio::test]
