@@ -100,15 +100,12 @@ export function registerDesktopDatabaseIpcHandlers<
             relativePath: input.relativePath,
             edit: input.edit,
             author: { kind: "user", userId: "local" },
-            nowMs: input.nowMs,
-            operationId: input.operationId,
+            nowMs: Date.now(),
             signal: operation.signal,
           }),
         { markOnSuccess: false },
       );
     },
-    now: () => Date.now(),
-    createId: randomUUID,
   });
 
   // This registration lives for the main process run, across renderer reloads.

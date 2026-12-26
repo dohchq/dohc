@@ -12,6 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createShareViewDaemonHarness,
@@ -286,20 +287,9 @@ function ownedShareViewFiles(
     ended: scope.ended ?? false,
   };
   const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
+    ...unusedReconcilePorts,
     resolveTarget: () => resolved,
     openStore: () => scope.shareViewStore(),
-    resolveRelay: async () => null,
-    pull: async () => {
-      throw new Error("Unexpected pull");
-    },
-    recordRefusals: async () => undefined,
-    updateUnsavedPaths: async () => undefined,
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
-    assertProjectionRoot: async () => undefined,
-    createMount: async () => undefined,
-    removeMount: async () => ({ folderLeft: false }),
     ...relay,
   });
   return { files, requested };

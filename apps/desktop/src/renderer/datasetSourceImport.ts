@@ -117,9 +117,8 @@ export function databasePageToCsv(page: DatabaseTableSource): CsvTable {
   const errors = page.rows.map((row) =>
     headers.map((header) => {
       const value = row[header];
-      // The database viewer projects binary cells and long text into display strings.
-      if (typeof value === "string" && (/^<blob \d+ bytes>$/.test(value) || value.length > 4096))
-        return `Skip ${header}. Use a lossless export for binary or long text values.`;
+      if (value !== null && typeof value === "object" && "preview" in value)
+        return "Skip " + header + ". Use a lossless export for values shown only as previews.";
       return "";
     }),
   );

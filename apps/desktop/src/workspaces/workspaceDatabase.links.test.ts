@@ -1,6 +1,6 @@
 import { databaseFolderName, databaseOpLogPath } from "@dohc/workspace-core";
 import { lstat, mkdir, readFile, readdir, readlink, symlink } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { dirname, join, relative } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { createWorkspaceDatabaseAccess } from "./workspaceDatabase";
@@ -12,9 +12,6 @@ import {
 import { createTestScratch } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 
-const { DatabaseSync } = createRequire(import.meta.url)(
-  "node:sqlite",
-) as typeof import("node:sqlite");
 const AUTHOR = { kind: "user", userId: "local" } as const;
 const EDIT = {
   table: "items",

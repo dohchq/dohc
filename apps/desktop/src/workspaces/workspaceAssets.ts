@@ -1085,51 +1085,62 @@ const MAX_ASSET_WRITE_BYTES = 20 * 1024 * 1024;
 // mkdir → re-contain the now-real parent (defeats a symlink swapped in during
 // mkdir) → publish with an atomic hard link that refuses every existing leaf,
 // including a dangling link, instead of following or replacing it.
-async function writeContainedAsset(
+export async function writeContainedFile(
   rootPath: string,
   relativePath: string,
   data: Uint8Array,
-): Promise<void> {
+  kind: "asset" | "database",
+): Promise<string> {
   const validated = validateUserMaterializePath(relativePath, { platform: process.platform });
   if (!validated.ok) {
-    throw new Error(`Invalid asset path (${validated.reason}): ${relativePath}`);
+    throw new Error(`Invalid ${kind} path (${validated.reason}): ${relativePath}`);
   }
-  // The access mode judges the leaf before staging so a planted alias cannot
-  // redirect either path involved in the commit.
+  // Assets may reuse identical content, so judge their leaf. Database imports
+  // never follow the leaf. An existing link counts as an occupied name.
   const { resolvedAbsolute: absolute } = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: join(rootPath, validated.normalized),
     spelled: relativePath,
-    label: "Asset path",
-    access: "write",
+    label: kind === "database" ? "Database path" : "Asset path",
+    access: kind === "database" ? "entry" : "write",
   });
   const realRoot = await realpath(rootPath);
   // Everything below works on the resolution the guard judged: the mkdir, the
   // staging file, and the commit. Rebuilding the path from the spelling would
   // let an ancestor alias swapped after the check redirect all three.
   const parent = dirname(absolute);
+  const escaped =
+    kind === "database"
+      ? `Invalid database path (escapes workspace): ${relativePath}`
+      : `Asset path escapes workspace: ${relativePath}`;
   if (!isInside(realRoot, await existingAncestor(parent))) {
-    throw new Error(`Asset path escapes workspace: ${relativePath}`);
+    throw new Error(escaped);
   }
   await mkdir(parent, { recursive: true });
   if (!isInside(realRoot, await realpath(parent))) {
-    throw new Error(`Asset path escapes workspace: ${relativePath}`);
+    throw new Error(escaped);
   }
   const temp = siblingTempPath(absolute, Date.now(), randomUUID());
-  let handle: FileHandle | undefined;
+  const handle = await open(temp, "wx");
   try {
-    handle = await open(temp, "wx");
     await handle.writeFile(data);
     await handle.close();
-    handle = undefined;
     // Publish a fully written inode atomically without replacing a target.
-    await link(temp, absolute);
+    await link(temp, absolute).catch((error: NodeJS.ErrnoException) => {
+      if (kind === "database" && error.code === "EEXIST") {
+        throw new Error(`Database already exists: ${validated.normalized}`);
+      }
+      throw error;
+    });
   } catch (error) {
-    await handle?.close().catch(() => undefined);
+    await handle.close().catch(() => undefined);
     await rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
-  await rm(temp, { force: true }).catch(() => undefined);
+  await rm(temp, { force: true }).catch((error) => {
+    if (kind === "database") throw error;
+  });
+  return validated.normalized;
 }
 
 export async function writeWorkspaceAsset(
@@ -1156,7 +1167,7 @@ export async function writeWorkspaceAssetInLease(
     throw new Error(`Asset exceeds the ${MAX_ASSET_WRITE_BYTES}-byte write limit`);
   }
   try {
-    await writeContainedAsset(rootPath, resolvedPath, bytes);
+    await writeContainedFile(rootPath, resolvedPath, bytes, "asset");
     return;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;

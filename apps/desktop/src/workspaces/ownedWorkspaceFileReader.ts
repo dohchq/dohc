@@ -11,14 +11,8 @@ import {
 import { shareViewIsPresent } from "./shareViewMarker";
 import { prepareShareProjectionRead, resolveShareMountPath } from "./shareMounts";
 import type { PreparedWorkspaceFileRead, WorkspaceTextReadResult } from "./workspaceAssets";
-import {
-  readDatabasePageFromBytes,
-  readDatabaseSnapshotFromBytes,
-  readPreparedDatabasePage,
-  readPreparedDatabaseSnapshot,
-  type DatabasePageView,
-  type DatabaseSnapshotView,
-} from "./workspaceDatabase";
+import { defaultDatabaseReader } from "./workspaceDatabase";
+import type { DatabasePageView, DatabaseSnapshotView } from "./workspaceDatabaseTypes";
 
 export interface OwnedWorkspaceDatabaseReader {
   readPrepared(path: string, source: PreparedWorkspaceFileRead): Promise<DatabaseSnapshotView>;
@@ -151,12 +145,7 @@ export function createOwnedWorkspaceFileReader(input: {
     return { path: prepared.path, ...read };
   }
 
-  const databaseReader: OwnedWorkspaceDatabaseReader = input.databaseReader ?? {
-    readPrepared: readPreparedDatabaseSnapshot,
-    readBytes: readDatabaseSnapshotFromBytes,
-    readPagePrepared: readPreparedDatabasePage,
-    readPageBytes: readDatabasePageFromBytes,
-  };
+  const databaseReader = input.databaseReader ?? defaultDatabaseReader;
 
   async function preparedDatabase(
     path: string,

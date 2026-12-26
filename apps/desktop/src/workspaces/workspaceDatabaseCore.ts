@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { fstatSync, type BigIntStats } from "node:fs";
 import { lstat, mkdtemp, open, rm, writeFile, type FileHandle } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
@@ -23,29 +23,6 @@ import type {
 } from "./workspaceDatabaseTypes.ts";
 import { UNCOUNTABLE_LOG_VERSION } from "./workspaceDatabaseProtocol.ts";
 
-interface SqliteStatement {
-  all(...params: unknown[]): Array<Record<string, unknown>>;
-  run(...params: unknown[]): { changes: number };
-  get(...params: unknown[]): Record<string, unknown> | undefined;
-}
-
-interface SqliteDb {
-  readonly isTransaction: boolean;
-  prepare(sql: string): SqliteStatement;
-  exec(sql: string): void;
-  close(): void;
-}
-
-interface SqliteModule {
-  DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => SqliteDb;
-}
-
-const requireFromHere = createRequire(import.meta.url);
-
-function nodeSqlite(): SqliteModule {
-  return requireFromHere("node:sqlite") as SqliteModule;
-}
-
 export const DATABASE_MAX_ROWS = 1000;
 const DATABASE_MAX_TABLES = 200;
 export const DATABASE_MAX_CELL_CHARS = 4096;
@@ -55,45 +32,32 @@ function quoteIdent(name: string): string {
   return `"${name.replace(/"/g, '""')}"`;
 }
 
-function sanitizeCell(value: unknown): unknown {
-  if (value instanceof Uint8Array) return `<blob ${value.byteLength} bytes>`;
+// Only scalar cells can round-trip through the inline editor. Keep display-only
+// values distinct from real text, even when the text looks like a blob label.
+function displayCell(value: SQLOutputValue) {
+  if (value instanceof Uint8Array) return { preview: `<blob ${value.byteLength} bytes>` };
+  if (typeof value === "bigint") {
+    const number = Number(value);
+    return Number.isSafeInteger(number) ? number : { preview: String(value) };
+  }
   if (typeof value === "string" && value.length > DATABASE_MAX_CELL_CHARS) {
-    return `${value.slice(0, DATABASE_MAX_CELL_CHARS)}…`;
+    return { preview: value.slice(0, DATABASE_MAX_CELL_CHARS) + "…" };
   }
   return value;
 }
 
-function sanitizeRow(row: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, sanitizeCell(value)]));
-}
-
-function displayedValueBytes(value: unknown): number {
-  if (value === null || value === undefined) return 4;
-  if (typeof value === "string") return Buffer.byteLength(value, "utf8");
-  if (typeof value === "number") return 8;
-  if (typeof value === "bigint") return Buffer.byteLength(String(value), "utf8");
-  if (typeof value === "boolean") return value ? 4 : 5;
-  return Buffer.byteLength(JSON.stringify(value) ?? "null", "utf8");
-}
-
-function displayedRowBytes(row: Record<string, unknown>): number {
+function displayedRowBytes(row: Record<string, ReturnType<typeof displayCell>>): number {
   let bytes = 2;
   for (const [key, value] of Object.entries(row)) {
-    bytes += Buffer.byteLength(key, "utf8") + displayedValueBytes(value) + 4;
+    bytes += Buffer.byteLength(key) + 4;
+    if (value === null) bytes += 4;
+    else if (typeof value === "number") bytes += 8;
+    else bytes += Buffer.byteLength(typeof value === "string" ? value : JSON.stringify(value));
   }
   return bytes;
 }
 
-function bindable(value: unknown): unknown {
-  if (value === undefined || value === null) return null;
-  if (typeof value === "boolean") return value ? 1 : 0;
-  if (typeof value === "number" || typeof value === "bigint" || typeof value === "string") {
-    return value;
-  }
-  return JSON.stringify(value);
-}
-
-function tableColumns(db: SqliteDb, table: string): DatabaseColumnView[] {
+function tableColumns(db: DatabaseSync, table: string): DatabaseColumnView[] {
   return db
     .prepare(`PRAGMA table_info(${quoteIdent(table)})`)
     .all()
@@ -105,26 +69,25 @@ function tableColumns(db: SqliteDb, table: string): DatabaseColumnView[] {
     }));
 }
 
-function rawTableRows(db: SqliteDb, table: string, offset: number): Array<Record<string, unknown>> {
+function rawTableRows(db: DatabaseSync, table: string, offset: number) {
+  const from = `FROM ${quoteIdent(table)} LIMIT ${DATABASE_MAX_ROWS} OFFSET ?`;
+  let statement;
   try {
-    return db
-      .prepare(
-        `SELECT rowid AS __dohc_rowid, * FROM ${quoteIdent(table)} LIMIT ${DATABASE_MAX_ROWS} OFFSET ?`,
-      )
-      .all(offset);
-  } catch {
-    return db
-      .prepare(`SELECT * FROM ${quoteIdent(table)} LIMIT ${DATABASE_MAX_ROWS} OFFSET ?`)
-      .all(offset);
+    statement = db.prepare(`SELECT rowid AS __dohc_rowid, * ${from}`);
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes("no such column: rowid")) throw error;
+    statement = db.prepare(`SELECT * ${from}`);
   }
+  statement.setReadBigInts(true);
+  return statement.all(offset);
 }
 
-function hasTableRowAtOffset(db: SqliteDb, table: string, offset: number): boolean {
+function hasTableRowAtOffset(db: DatabaseSync, table: string, offset: number): boolean {
   return Boolean(db.prepare(`SELECT 1 FROM ${quoteIdent(table)} LIMIT 1 OFFSET ?`).get(offset));
 }
 
 function tablePage(
-  db: SqliteDb,
+  db: DatabaseSync,
   resultPath: string,
   table: string,
   offset: number,
@@ -136,7 +99,9 @@ function tablePage(
   const rows: Array<Record<string, unknown>> = [];
   let bytes = 0;
   for (const rawRow of rawRows) {
-    const row = sanitizeRow(rawRow);
+    const row = Object.fromEntries(
+      Object.entries(rawRow).map(([key, value]) => [key, displayCell(value)]),
+    );
     const rowBytes = displayedRowBytes(row);
     if (rows.length > 0 && bytes + rowBytes > DATABASE_PAGE_MAX_BYTES) break;
     rows.push(row);
@@ -158,7 +123,6 @@ export function readDatabaseSnapshotAtPath(
   absolutePath: string,
   resultPath: string,
 ): DatabaseSnapshotView {
-  const { DatabaseSync } = nodeSqlite();
   const db = new DatabaseSync(absolutePath, { readOnly: true });
   try {
     const tableNames = db
@@ -190,7 +154,6 @@ export function readDatabasePageAtPath(input: {
   table: string;
   offset: number;
 }): DatabasePageView {
-  const { DatabaseSync } = nodeSqlite();
   const db = new DatabaseSync(input.absolutePath, { readOnly: true });
   try {
     return tablePage(db, input.resultPath, input.table, input.offset);
@@ -233,33 +196,23 @@ export function readDatabasePageFromBytesInWorker(input: {
   );
 }
 
-function runEdit(db: SqliteDb, edit: DatabaseEdit): void {
+function runEdit(db: DatabaseSync, edit: DatabaseEdit): void {
   const table = quoteIdent(edit.table);
   const primaryKey = quoteIdent(edit.pkColumn);
-  if (edit.op === "delete") {
-    db.prepare(`DELETE FROM ${table} WHERE ${primaryKey} = ?`).run(bindable(edit.rowId));
-    return;
-  }
-  const payload = edit.payload ?? {};
-  if (edit.op === "update") {
-    const columns = Object.keys(payload);
-    if (columns.length === 0) return;
-    const setClause = columns.map((column) => `${quoteIdent(column)} = ?`).join(", ");
-    db.prepare(`UPDATE ${table} SET ${setClause} WHERE ${primaryKey} = ?`).run(
-      ...columns.map((column) => bindable(payload[column])),
-      bindable(edit.rowId),
+  const entries = Object.entries(edit.payload);
+  if (!entries.length) throw new Error("Choose a column to edit.");
+  const set = entries.map(([column]) => quoteIdent(column) + " = ?").join(", ");
+  const { changes } = db
+    .prepare(`UPDATE ${table} SET ${set} WHERE ${primaryKey} = ?`)
+    .run(
+      ...entries.map(([, value]) =>
+        typeof value === "number" && Number.isSafeInteger(value) ? BigInt(value) : value,
+      ),
+      edit.rowId,
     );
-    return;
+  if (changes !== 1) {
+    throw new Error("The edit must match exactly one row. Reload the table and try again.");
   }
-  const columns =
-    edit.pkColumn in payload ? Object.keys(payload) : [edit.pkColumn, ...Object.keys(payload)];
-  const values = columns.map((column) =>
-    bindable(column === edit.pkColumn && !(column in payload) ? edit.rowId : payload[column]),
-  );
-  const verb = edit.op === "upsert" ? "INSERT OR REPLACE" : "INSERT";
-  db.prepare(
-    `${verb} INTO ${table} (${columns.map(quoteIdent).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`,
-  ).run(...values);
 }
 
 interface LoggedOperations {
@@ -322,8 +275,7 @@ async function loggedOperations(logPath: string, handle: FileHandle): Promise<Lo
   return { lines, highest, uncountable };
 }
 
-function openCounter(statePath: string): SqliteDb {
-  const { DatabaseSync } = nodeSqlite();
+function openCounter(statePath: string): DatabaseSync {
   const state = new DatabaseSync(statePath);
   state.exec("PRAGMA synchronous=FULL");
   state.exec(
@@ -340,10 +292,8 @@ async function reserveOperationVersion(
   handle: FileHandle,
 ): Promise<number> {
   const state = openCounter(input.statePath);
-  let transactionOpen = false;
   try {
     state.exec("BEGIN IMMEDIATE");
-    transactionOpen = true;
     const row = state
       .prepare("SELECT value FROM database_operation_state WHERE key = 'last_version'")
       .get();
@@ -370,17 +320,7 @@ async function reserveOperationVersion(
       )
       .run(version);
     state.exec("COMMIT");
-    transactionOpen = false;
     return version;
-  } catch (error) {
-    if (transactionOpen) {
-      try {
-        state.exec("ROLLBACK");
-      } catch {
-        // Preserve the error that made the counter transaction fail.
-      }
-    }
-    throw error;
   } finally {
     state.close();
   }
@@ -536,27 +476,6 @@ function validateOperationInput(input: DatabaseOperationInput): void {
   }
 }
 
-function createValidatedOperation(
-  input: DatabaseOperationInput,
-  version: number,
-): DatabaseOperationInput & { version: number } {
-  validateOperationInput(input);
-  if (!Number.isInteger(version) || version < 0) {
-    throw new Error("Database operation version must be a non-negative integer");
-  }
-  return {
-    operationId: input.operationId,
-    databasePath: input.databasePath,
-    table: input.table,
-    op: input.op,
-    rowId: input.rowId,
-    payload: input.payload ?? {},
-    version,
-    appliedAt: input.appliedAt,
-    author: input.author,
-  };
-}
-
 export async function editDatabaseAtPath(input: {
   absolutePath: string;
   resultPath: string;
@@ -565,23 +484,21 @@ export async function editDatabaseAtPath(input: {
   storageIdentity: FsEntryIdentity;
   edit: DatabaseEdit;
   operation: DatabaseOperationInput;
-  pageOffset: number;
 }): Promise<DatabaseEditResult> {
   validateOperationInput(input.operation);
   return withOperationLog(input, async (append, handle, restore) => {
     const version = await reserveOperationVersion(input, handle);
-    const operation = createValidatedOperation(input.operation, version);
-    const { DatabaseSync } = nodeSqlite();
+    const operation = { ...input.operation, version };
     const db = new DatabaseSync(input.absolutePath);
     let transactionOpen = false;
     try {
       db.exec("BEGIN IMMEDIATE");
       transactionOpen = true;
       runEdit(db, input.edit);
+      const page = tablePage(db, input.resultPath, input.edit.table, 0);
       await append(operation);
       db.exec("COMMIT");
       transactionOpen = false;
-      const page = tablePage(db, input.resultPath, input.edit.table, input.pageOffset);
       return {
         path: input.resultPath,
         table: input.edit.table,

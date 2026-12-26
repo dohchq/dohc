@@ -10,15 +10,8 @@ import { createRendererWorkspaceOperationRunner } from "../window/rendererWorksp
 import { createRegistryStore, type RegistryEntry } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
-import {
-  createWorkspaceDatabaseAccess,
-  createWorkspaceDatabaseWorkerOwner,
-  readPreparedDatabaseSnapshot,
-  readDatabaseSnapshotFromBytes,
-  readPreparedDatabasePage,
-  readDatabasePageFromBytes,
-} from "../workspaces/workspaceDatabase";
-import type { OwnedWorkspaceDatabaseReader } from "../workspaces/ownedWorkspaceFileReader";
+import { createWorkspaceDatabaseAccess } from "../workspaces/workspaceDatabase";
+import { createWorkspaceDatabaseWorkerOwner } from "../workspaces/workspaceDatabaseWorker";
 import { createTestScratch } from "../workspaces/testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { deleteWorkspacePathByHand } from "../workspaces/workspaceFileMoves";
@@ -134,20 +127,12 @@ async function harness() {
   const workerPage = vi.spyOn(worker, "readPagePath");
   const workerBytes = vi.spyOn(worker, "readBytes");
   const workerPageBytes = vi.spyOn(worker, "readPageBytes");
-  const reader = vi.fn((signal?: AbortSignal): OwnedWorkspaceDatabaseReader => ({
-    readPrepared: (path, source) => readPreparedDatabaseSnapshot(path, source, { worker, signal }),
-    readBytes: (path, bytes) => readDatabaseSnapshotFromBytes(path, bytes, { worker, signal }),
-    readPagePrepared: (path, source, table, offset) =>
-      readPreparedDatabasePage(path, source, table, offset, { worker, signal }),
-    readPageBytes: (path, bytes, table, offset) =>
-      readDatabasePageFromBytes(path, bytes, table, offset, { worker, signal }),
-  }));
+  const access = createWorkspaceDatabaseAccess(worker);
+  const reader = vi.fn(access.workerDatabaseReader);
   type Dependencies = Parameters<
     typeof registerDesktopDatabaseIpcHandlers<Sender, { sender: Sender }, RegistryEntry>
   >[0];
-  const edit = vi.fn<Dependencies["editWorkspaceDatabaseInWorker"]>(
-    createWorkspaceDatabaseAccess(worker).editWorkspaceDatabaseInWorker,
-  );
+  const edit = vi.fn(access.editWorkspaceDatabaseInWorker);
   const readOwner = vi.fn<ShareViewFiles["read"]>(async () => ({
     kind: "asset",
     bytes: Buffer.from("id,value\n1,owner value\n"),

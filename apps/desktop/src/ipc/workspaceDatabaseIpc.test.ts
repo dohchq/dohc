@@ -15,7 +15,6 @@ interface TestWorkspace {
 }
 
 function harness() {
-  const trace: string[] = [];
   const controller = new AbortController();
   const workspace: TestWorkspace = {
     workspaceId: "workspace-1",
@@ -42,30 +41,22 @@ function harness() {
   const dependencies: WorkspaceDatabaseIpcDependencies<TestEvent, TestWorkspace> = {
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: (event) => {
-      trace.push("trust");
       if (!event.trusted) throw new Error("Untrusted renderer.");
     },
     withWorkspaceOperation: async (_event, workspaceId, inactiveMessage, work) => {
-      trace.push(`workspace:${workspaceId}`);
       if (workspaceId !== workspace.workspaceId) throw new Error(inactiveMessage);
       return work({ workspace, signal: controller.signal });
     },
     assertWritableWorkspace: (candidate) => {
-      trace.push("writable");
       if (!candidate.writable) throw new Error("Workspace is read-only.");
     },
     read,
     readPage,
     edit,
-    now: () => 1_700_000_000_000,
-    createId: () => "op_ipc_1",
   };
   registerWorkspaceDatabaseIpcHandlers(dependencies);
   return {
-    handlers,
-    trace,
     workspace,
-    controller,
     read,
     readPage,
     edit,
@@ -110,7 +101,8 @@ describe("workspace database IPC", () => {
         relativePath: "data.sqlite",
         edit: {
           table: "items",
-          op: "delete",
+          op: "update",
+          payload: { value: "changed" },
           pkColumn: "id",
           rowId: "1",
         },

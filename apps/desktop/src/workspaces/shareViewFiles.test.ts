@@ -8,13 +8,13 @@ import {
   signedInAccountFrom,
   type ShareViewAccount,
   type ResolvedShareViewFilesTarget,
-  type ShareViewFilesDependencies,
   type ShareViewFilesStore,
 } from "./shareViewFiles";
 import { CredentialSessionCache } from "./credentialSessionCache";
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import { withShareViewRefreshLifecycleLock } from "./sharedView";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
+import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { createTestScratch } from "./testTemp";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readLocalStateFrom } from "./workspaceLocalState";
@@ -253,33 +253,6 @@ function mutableTextStore(input?: {
     }),
   } as unknown as ShareViewFilesStore;
 }
-
-const unusedReconcilePorts: Pick<
-  ShareViewFilesDependencies,
-  | "resolveRelay"
-  | "pull"
-  | "recordRefusals"
-  | "markEnded"
-  | "updateUnsavedPaths"
-  | "retireTarget"
-  | "assertProjectionRoot"
-  | "createMount"
-  | "removeMount"
-  | "signedInAccount"
-> = {
-  signedInAccount: { settle: async () => undefined, current: () => null },
-  resolveRelay: async () => null,
-  pull: async () => {
-    throw new Error("Unexpected pull");
-  },
-  recordRefusals: async () => undefined,
-  markEnded: async () => undefined,
-  updateUnsavedPaths: async () => undefined,
-  retireTarget: async () => undefined,
-  assertProjectionRoot: async () => undefined,
-  createMount: async () => undefined,
-  removeMount: async () => ({ folderLeft: false }),
-};
 
 describe("ShareViewFiles", () => {
   it("rechecks the recipient session after save preparation and before journaling", async () => {

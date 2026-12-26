@@ -27,25 +27,12 @@ const baseSnapshot: DatabaseSnapshotResult = {
       ],
       nextOffset: null,
     },
-    {
-      name: "notes",
-      columns: [
-        { name: "key", type: "TEXT", primaryKey: true },
-        { name: "value", type: "TEXT" },
-      ],
-      rows: [{ key: "memo", value: "Quarter close" }],
-      nextOffset: null,
-    },
   ],
 };
 
-function cloneSnapshot(snapshot = baseSnapshot): DatabaseSnapshotResult {
-  return JSON.parse(JSON.stringify(snapshot)) as DatabaseSnapshotResult;
-}
-
-function walletPage(category: string, path = baseSnapshot.path): DatabaseEditResult {
+function walletPage(category: string): DatabaseEditResult {
   return {
-    path,
+    path: baseSnapshot.path,
     table: "wallet",
     page: {
       offset: 0,
@@ -61,8 +48,7 @@ function walletPage(category: string, path = baseSnapshot.path): DatabaseEditRes
 }
 
 const bridgeMock = {
-  readWorkspaceDatabase: vi.fn(async () => cloneSnapshot()),
-  readWorkspaceDatabasePage: vi.fn(),
+  readWorkspaceDatabase: vi.fn(async () => structuredClone(baseSnapshot)),
   applyDatabaseEdit: vi.fn<DohcDesktopBridge["applyDatabaseEdit"]>(async () =>
     walletPage("Groceries"),
   ),
@@ -110,6 +96,58 @@ afterEach(() => {
 });
 
 describe("DatabaseStudioView", () => {
+  it("edits just the selected row when a primary key holds both numeric and text 1", async () => {
+    const user = userEvent.setup();
+    const snapshot = structuredClone(baseSnapshot);
+    const table = snapshot.tables[0]!;
+    table.columns[0]!.type = "BLOB";
+    table.rows[0]!.id = 1;
+    table.rows[1]!.id = "1";
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
+    renderStudio();
+    await user.click(await screen.findByText("Food"));
+    expect(editor().value).toBe("Food");
+    await user.keyboard("s{Enter}");
+    expect(bridgeMock.applyDatabaseEdit.mock.calls[0]?.[0].edit.rowId).toBe(1);
+  });
+
+  it("targets the declared key when a user column shadows rowid and keeps a numeric edit numeric", async () => {
+    const user = userEvent.setup();
+    const snapshot = structuredClone(baseSnapshot);
+    const table = snapshot.tables[0]!;
+    table.columns.push({ name: "RowID", type: "INTEGER" });
+    table.columns[1]!.type = "BLOB";
+    for (const row of table.rows) Object.assign(row, { RowID: 7, __dohc_rowid: 7 });
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
+    renderStudio();
+    await user.click(await screen.findByTestId("db-cell-amount-txn_001"));
+    await user.clear(editor());
+    await user.keyboard("19{Enter}");
+    expect(bridgeMock.applyDatabaseEdit.mock.calls[0]?.[0].edit).toMatchObject({
+      pkColumn: "id",
+      rowId: "txn_001",
+      payload: { amount: 19 },
+    });
+  });
+
+  it("keeps previews and multiline text out of the single-line editor while literal labels remain editable", async () => {
+    const user = userEvent.setup();
+    const snapshot = structuredClone(baseSnapshot);
+    snapshot.tables[0]!.rows[0]!.category = { preview: "<blob 1 bytes>" };
+    snapshot.tables[0]!.rows[1]!.category = "line one\nline two";
+    snapshot.tables[0]!.rows[2]!.category = "<blob 1 bytes>";
+    bridgeMock.readWorkspaceDatabase.mockResolvedValueOnce(snapshot);
+    renderStudio();
+    await screen.findByTestId("db-cell-category-txn_001");
+    expect(cell("category", "txn_001").textContent).toBe("<blob 1 bytes>");
+    for (const id of ["txn_001", "txn_002"]) {
+      await user.click(cell("category", id));
+      expect(screen.queryByTestId("db-cell-input")).toBeNull();
+    }
+    await user.click(cell("category", "txn_003"));
+    expect(editor().value).toBe("<blob 1 bytes>");
+  });
+
   it("shows a new value at once, and a failed write puts the old value back and reports it with Try again", async () => {
     const user = userEvent.setup();
     const write = deferred<DatabaseEditResult>();
@@ -138,8 +176,7 @@ describe("DatabaseStudioView", () => {
         "ws-1",
         "imports/wallet.sqlite",
         "wallet",
-        "id",
-        "txn_001",
+        JSON.stringify(["id", "txn_001"]),
         "category",
       ].join("\0"),
     );
