@@ -70,7 +70,6 @@ export async function readAccountDisplayNames(
   options: {
     lookupUserDisplayNames?: LookupUserDisplayNames;
     lookupUserDisplayName?: LookupUserDisplayName;
-    deadlineMs?: number;
     beginLookup?: () => AccountNameLookupToken;
     onResolved?: (names: ReadonlyMap<string, string | null>, generation?: number) => void;
   },
@@ -79,14 +78,13 @@ export async function readAccountDisplayNames(
   const results = new Map<string, string | null>();
   if (unique.length === 0 || (!options.lookupUserDisplayNames && !options.lookupUserDisplayName))
     return results;
-  const deadlineMs = options.deadlineMs ?? ACCOUNT_NAME_LOOKUP_DEADLINE_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let expired = false;
   const deadline = new Promise<typeof LOOKUP_TIMEOUT>((resolve) => {
     timer = setTimeout(() => {
       expired = true;
       resolve(LOOKUP_TIMEOUT);
-    }, deadlineMs);
+    }, ACCOUNT_NAME_LOOKUP_DEADLINE_MS);
     timer.unref();
   });
   try {
@@ -98,7 +96,6 @@ export async function readAccountDisplayNames(
           let found: ReadonlyMap<string, string | null> | typeof LOOKUP_TIMEOUT;
           try {
             const query = Promise.resolve().then(() => options.lookupUserDisplayNames!(batch));
-            query.catch(() => {});
             found = await Promise.race([query, deadline]);
           } catch {
             break;
@@ -126,7 +123,6 @@ export async function readAccountDisplayNames(
         const token = options.beginLookup?.();
         try {
           const query = Promise.resolve().then(() => lookup(userId));
-          query.catch(() => {});
           const raw = await Promise.race([query, deadline]);
           if (raw === LOOKUP_TIMEOUT) return;
           const normalized = normalizeShareDiscussionDisplayName(raw);
@@ -183,24 +179,18 @@ export async function backfillUnnamedAccounts(options: {
     "beginAccountNameLookup" | "unnamedAccountIds" | "recordAccountNames" | "unavailable"
   >;
   lookupUserDisplayNames: LookupUserDisplayNames;
-  nowMs?: () => number;
-  batchSize?: number;
-  maxAccounts?: number;
   signal?: AbortSignal;
   onError?: (error: unknown) => void;
 }): Promise<number> {
-  const nowMs = options.nowMs ?? Date.now;
-  const batchSize = options.batchSize ?? ACCOUNT_NAME_BATCH_SIZE;
-  const maxAccounts = options.maxAccounts ?? BACKFILL_MAX_ACCOUNTS;
   let cursor = "";
   let scanned = 0;
   try {
     while (
-      scanned < maxAccounts &&
+      scanned < BACKFILL_MAX_ACCOUNTS &&
       !options.signal?.aborted &&
       !options.storage.unavailable.aborted
     ) {
-      const limit = Math.min(batchSize, maxAccounts - scanned);
+      const limit = Math.min(ACCOUNT_NAME_BATCH_SIZE, BACKFILL_MAX_ACCOUNTS - scanned);
       const userIds = options.storage.unnamedAccountIds(limit, cursor);
       if (userIds.length === 0) break;
       cursor = userIds[userIds.length - 1]!;
@@ -209,7 +199,7 @@ export async function backfillUnnamedAccounts(options: {
       try {
         const names = await options.lookupUserDisplayNames(userIds);
         if (options.signal?.aborted || options.storage.unavailable.aborted) break;
-        if (names.size > 0) options.storage.recordAccountNames(names, nowMs(), token.generation);
+        if (names.size > 0) options.storage.recordAccountNames(names, Date.now(), token.generation);
       } finally {
         token.finish();
       }

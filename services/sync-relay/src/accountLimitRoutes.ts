@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import { jsonResponse } from "@dohc/service-http";
+import { jsonResponse, readBoundedBytes } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import { relayError } from "./errors";
@@ -17,7 +17,6 @@ import type { StorageContext } from "./storage/context";
 export const ACCOUNT_PLAN_PATH = "/internal/account-plans/";
 export const ACCOUNT_PLAN_KEY_HEADER = "x-dohc-account-plan-key";
 const MAX_BODY_BYTES = 1024;
-const MAX_MS = Number.MAX_SAFE_INTEGER;
 
 const digest = (value: string) => createHash("sha256").update(value).digest();
 const answer = (status: number, body: Record<string, unknown>) =>
@@ -31,13 +30,12 @@ function limit(value: unknown, min: number): number | null | undefined {
 }
 
 async function readBody(request: Request): Promise<unknown> {
-  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) throw tooLarge;
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength > MAX_BODY_BYTES) throw tooLarge;
+  if (Number(request.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) throw new RangeError();
+  if (!request.body) return {};
+  const bytes = await readBoundedBytes(request, MAX_BODY_BYTES, request.signal);
   if (bytes.byteLength === 0) return {};
   return JSON.parse(new TextDecoder().decode(bytes));
 }
-const tooLarge = new Error("too large");
 
 /** Reads a required DELETE revision from `?updatedAtMs=` or a JSON object body `{ updatedAtMs }`. */
 function parseDeleteUpdatedAtMs(url: URL, body: unknown): number | string {
@@ -45,8 +43,7 @@ function parseDeleteUpdatedAtMs(url: URL, body: unknown): number | string {
   if (query !== null) {
     if (!/^(?:0|[1-9]\d*)$/.test(query)) return "updatedAtMs must be a non-negative integer.";
     const parsed = Number(query);
-    if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > MAX_MS)
-      return "updatedAtMs must be a non-negative integer.";
+    if (!Number.isSafeInteger(parsed)) return "updatedAtMs must be a non-negative integer.";
     return parsed;
   }
   if (body === null || typeof body !== "object" || Array.isArray(body))
@@ -55,7 +52,7 @@ function parseDeleteUpdatedAtMs(url: URL, body: unknown): number | string {
   if (Object.keys(fields).some((key) => key !== "updatedAtMs"))
     return "DELETE accepts only updatedAtMs.";
   const value = fields.updatedAtMs;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > MAX_MS)
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
     return "updatedAtMs must be a non-negative integer.";
   return value;
 }
@@ -116,7 +113,7 @@ export function createAccountPlanRoute(options: { storage: SyncRelayStorage; key
     try {
       body = request.method === "GET" ? {} : await readBody(request);
     } catch (error) {
-      return error === tooLarge
+      return error instanceof RangeError
         ? answer(413, { ok: false, code: "payload_too_large", error: "Send at most 1 KiB." })
         : bad("Send a JSON object.");
     }

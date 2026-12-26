@@ -12,9 +12,9 @@ import { asRecord } from "@dohc/workspace-core";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ActiveRuns } from "./activeRuns";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
-import { badRequest, notFound, RelayError, relayError } from "./errors";
+import { badRequest, notFound, sessionRateLimited, RelayError, relayError } from "./errors";
 import { observeChatWakeChanges } from "./relayWriteChanges";
-import { parseString, parseWorkspaceId } from "./requestInputs";
+import { parseString, workspaceIdOrNotFound } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import type { ChatRunner, DeclaredAgent } from "./storage/chatWakes";
 
@@ -59,11 +59,7 @@ export function parseChatRunnersRoute(
   route: "chat-runners" | "chat-runs",
   workspaceId: string | undefined,
 ): ChatWakeRoute {
-  try {
-    return { route, workspaceId: parseWorkspaceId(workspaceId) };
-  } catch {
-    throw notFound();
-  }
+  return { route, workspaceId: workspaceIdOrNotFound(workspaceId) };
 }
 
 /** Each account's wake reads wait in their own group. */
@@ -226,12 +222,7 @@ function parseDeclaration(body: Record<string, unknown>): Declaration {
     };
   });
   const handles = runners.map((runner) => runner.handle).filter((handle) => handle !== "");
-  if (
-    new Set(runners.map((runner) => runner.agentId)).size !== runners.length ||
-    new Set(handles).size !== handles.length
-  ) {
-    throw badRequest("each agent needs its own ID and its own name");
-  }
+  if (new Set(handles).size !== handles.length) throw badRequest("each agent needs its own name");
   const others = body.agents as unknown[] | null | undefined;
   if (others && others.length > CHAT_RUNNER_AGENTS)
     throw badRequest(`a computer declares at most ${CHAT_RUNNER_AGENTS} other agents`);
@@ -321,10 +312,7 @@ export function createChatWakeRoutes(options: {
     if (request.method !== method) throw relayError("method_not_allowed");
     const caller = await session(request);
     if (!options.limiter.allow(caller.sessionId, options.nowMs())) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     const same = async () => {
       const current = await session(request);

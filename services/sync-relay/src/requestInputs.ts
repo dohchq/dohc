@@ -7,8 +7,6 @@ import {
 } from "./wireLimits";
 import { badRequest, notFound } from "./errors";
 
-export { RESERVED_WORKSPACE_IDS };
-
 // A request path's segments as the relay routes them: empty segments
 // dropped and each one decoded. Throws a URIError for a malformed escape.
 export function relayPathSegments(pathname: string): string[] {
@@ -108,14 +106,7 @@ export function cursorCodec<Cursor extends object>(
           }
           cursor[name] = field;
         } else {
-          if (
-            typeof field !== "string" ||
-            field.length === 0 ||
-            field.length > MAX_SHARE_ID_CHARS ||
-            !/^[a-z0-9][a-z0-9-]*$/u.test(field)
-          ) {
-            throw invalid();
-          }
+          if (!isShareId(field)) throw invalid();
           cursor[name] = field;
         }
       }
@@ -132,6 +123,15 @@ export function parseWorkspaceId(value: unknown): string {
   return workspaceId;
 }
 
+// Account routes treat an invalid workspace like one the caller does not own.
+export function workspaceIdOrNotFound(value: unknown): string {
+  try {
+    return parseWorkspaceId(value);
+  } catch {
+    throw notFound();
+  }
+}
+
 const DEFAULT_LOG_PAGE_SIZE = 100;
 
 export function parseLimit(value: string | null): number {
@@ -146,15 +146,16 @@ export function assertSha256(value: string): void {
     throw badRequest("sha256 must be 64 lowercase hex characters");
 }
 
+export function isShareId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_SHARE_ID_CHARS &&
+    /^[a-z0-9][a-z0-9-]*$/u.test(value)
+  );
+}
+
 export function parseShareId(value: string | undefined): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > MAX_SHARE_ID_CHARS ||
-    !/^[a-z0-9][a-z0-9-]*$/u.test(value)
-  ) {
-    throw notFound();
-  }
+  if (!isShareId(value)) throw notFound();
   return value;
 }
 
