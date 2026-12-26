@@ -15,8 +15,7 @@
 //! first; in-flight capture writes fail contained and un-acked, and the
 //! post-transport drain joins the threads — see `run_stdio`.)
 //!
-//! Policy-flip convergence: `.dohc` is unwatched
-//! (policy edits generate no watcher events — TS parity), so each drive cycle
+//! Policy edits generate no watcher events under `.dohc`, so each drive cycle
 //! fingerprints `.dohc/files.toml` + `.dohc/visibility.toml`. On a change the
 //! files layer is respawned with a manifest seeded from captured state.
 //! Narrowed entries carry a sentinel hash so unchanged paths retire via the
@@ -295,7 +294,7 @@ impl CaptureApplyProbe {
 
     /// Pause the next plain apply worker after it starts but before it calls
     /// the capture sink. The blocking release is deliberate: this seam proves
-    /// the async driver can time out while its `done_rx` remains pending.
+    /// the async driver can time out while the worker is still running.
     pub fn pause_next_apply_worker(&self) {
         self.inner.worker.arm();
     }
@@ -3078,72 +3077,23 @@ impl DriverEnv for RealEnv {
             folders.seen(&plan.respelled_folders);
         }
         let tick = match run {
-            // Converged means at quiescence — except with a NON-EMPTY
-            // quarantine: the controller
-            // parks persistently failing paths on its own degraded-rescan
-            // backoff and stops self-forcing scans, so "nothing dirty"
-            // coexists with "capture has not recovered" — reading that as
-            // clean would clear `degraded` over live failures, and would let
-            // a flush claim `settled` over them.
             // Cancelled commits nothing (dirty stays put): teardown is
             // racing this tick, and it must not be mistaken for quiescence.
             Ok(RootBoundRun {
                 run: ReconcileRun::Cancelled,
                 ..
             }) => TickIo::Cancelled,
-            Ok(
-                run @ RootBoundRun {
-                    run: ReconcileRun::Converged,
-                    ..
-                },
-            ) => {
-                let applied =
-                    apply_run(self.apply_context(), &layer.files.handle(), run, cancel).await;
-                after_pass(&mut self.carried, &mut self.rules, &applied);
-                if applied.collection_busy_exhausted {
-                    return TickIo::CollectionBusyExhausted;
-                }
-                if !applied.clean || release_offer.offer_pending {
-                    return TickIo::Applied { clean: false };
-                }
-                finish_first_import(
-                    &self.actor,
-                    &self.workspace_id,
-                    &files,
-                    &mut self.first_import,
-                )
-                .await;
-                if self.status.degraded() {
-                    match layer.files.handle().stats().await {
-                        Ok(stats) => {
-                            retry_quarantine(
-                                &mut self.quarantine_retry_at,
-                                &files,
-                                stats.quarantined,
-                            );
-                            if stats.quarantined > 0 {
-                                TickIo::Applied { clean: false }
-                            } else {
-                                TickIo::Converged
-                            }
-                        }
-                        // Same as the Applied arm: a dead actor is reported
-                        // as itself, not laundered into an unclean-but-
-                        // healthy tick that resets the backoff.
-                        Err(_) => TickIo::ActorLost,
-                    }
-                } else {
-                    TickIo::Converged
-                }
-            }
             Ok(run) => {
-                let applied =
-                    apply_run(self.apply_context(), &layer.files.handle(), run, cancel).await;
+                let applied = apply_run(self.apply_context(), &files, run, cancel).await;
                 after_pass(&mut self.carried, &mut self.rules, &applied);
                 if applied.collection_busy_exhausted {
                     return TickIo::CollectionBusyExhausted;
                 }
                 let clean = applied.clean && !release_offer.offer_pending;
+                // Only a completed scan has housekeeping to do after a failed apply.
+                if !completed && !clean {
+                    return TickIo::Applied { clean: false };
+                }
                 if clean {
                     finish_first_import(
                         &self.actor,
@@ -3153,25 +3103,25 @@ impl DriverEnv for RealEnv {
                     )
                     .await;
                 }
-                // A clean-looking tick with a NON-EMPTY quarantine is not
-                // health: the controller parks persistently failing paths on
-                // its own degraded-rescan backoff and stops self-forcing
-                // scans, so reconcile converges while capture has not
-                // recovered — reading that as clean would clear `degraded`
-                // over live failures. Only consulted when the tick looks
-                // clean while status is degraded (a quarantine cannot form
-                // without degraded ticks), so the happy path stays one actor
-                // round-trip.
+                let outcome = if completed {
+                    TickIo::Applied { clean }
+                } else {
+                    TickIo::Converged
+                };
+                // Quarantined paths wait for a rescan even when nothing is
+                // dirty. Check before clearing degradation or settling a flush.
                 if clean && self.status.degraded() {
-                    match layer.files.handle().stats().await {
+                    match files.stats().await {
                         Ok(stats) => {
                             retry_quarantine(
                                 &mut self.quarantine_retry_at,
                                 &files,
                                 stats.quarantined,
                             );
-                            TickIo::Applied {
-                                clean: stats.quarantined == 0,
+                            if stats.quarantined > 0 {
+                                TickIo::Applied { clean: false }
+                            } else {
+                                outcome
                             }
                         }
                         // The actor died after the reconcile round-trip. An
@@ -3182,7 +3132,7 @@ impl DriverEnv for RealEnv {
                         Err(_) => TickIo::ActorLost,
                     }
                 } else {
-                    TickIo::Applied { clean }
+                    outcome
                 }
             }
             Err(FilesError::ActorUnavailable) => TickIo::ActorLost,
@@ -3239,8 +3189,7 @@ impl DriverEnv for RealEnv {
 /// version so deletions are visible, but no watcher is attached: the normal
 /// driver remains alive and simply waits at the gate. `live_files` is that
 /// driver's files actor, whose last look (see [`last_look`]) shows a change it
-/// has not recorded yet. Degraded listings fail before any safe-subset apply,
-/// matching the TypeScript switch path.
+/// has not recorded yet. Degraded listings fail before any safe-subset apply.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_full_for_switch(
     root: &Path,
@@ -3610,6 +3559,31 @@ struct ApplyRunContext<'a> {
     layer_rules: Option<Arc<PolicyState>>,
 }
 
+#[cfg(test)]
+fn test_apply_context<'a>(
+    workspace_id: &'a str,
+    root: &'a Path,
+    actor: &'a ActorHandle,
+    leases: &'a LeaseRegistry,
+    status: &'a Arc<DriverStatus>,
+    self_writes: &'a SelfWriteSuppression,
+) -> ApplyRunContext<'a> {
+    ApplyRunContext {
+        root,
+        actor,
+        workspace_id,
+        leases,
+        status,
+        self_writes,
+        author_json: None,
+        provenance: CaptureProvenance::default(),
+        events: EngineEvents::default(),
+        apply_probe: None,
+        import_priority: None,
+        layer_rules: None,
+    }
+}
+
 struct CaptureThreadOutcome {
     unchanged_non_ownable: BTreeSet<String>,
     outgrown: BTreeSet<String>,
@@ -3631,8 +3605,7 @@ struct CaptureThreadOutcome {
 const OFFLINE_RECONCILE_SUMMARY: &str = "Changed while dohc was closed";
 const RESCAN_SUMMARY: &str = "Found changes in the folder";
 
-/// TS parity (`reconcile-${createId()}`): one actor-neutral correlation id
-/// ties a startup pass's per-file moments together as a group without
+/// One correlation id groups a startup pass's per-file moments without
 /// inventing an author. The first import's own files take its stored id, so
 /// the pass that opens a new workspace mints none: any other change it finds
 /// happened while dohc was running.
@@ -3761,9 +3734,8 @@ async fn finish_first_import(
     }
 }
 
-/// One unique correlation id per capture pass (TS ``${prefix}-${createId()}``
-/// parity): pid + wall ms + a process counter — unique enough for grouping
-/// consecutive moments, which is all history uses it for.
+/// History groups consecutive moments by a capture pass id composed of the
+/// process id, wall time in milliseconds and a process counter.
 pub(crate) fn pass_correlation_id(prefix: &str) -> String {
     static PASS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let pass = PASS.fetch_add(1, Ordering::Relaxed);
@@ -3909,6 +3881,25 @@ async fn apply_run(
     outcome
 }
 
+/// Blocking sink calls require a plain thread outside the Tokio runtime.
+/// Wait for its result before using the blocking pool to join it, including
+/// on panic. A missing result leaves failure handling to the caller.
+async fn run_capture_worker<T: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let worker = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _ = done_tx.send(work());
+        })
+        .ok()?;
+    let outcome = done_rx.await.ok();
+    let _ = tokio::task::spawn_blocking(move || worker.join()).await;
+    outcome
+}
+
 async fn apply_bound_run_with_handle(
     context: ApplyRunContext<'_>,
     files: &FilesHandle,
@@ -3933,6 +3924,19 @@ async fn apply_bound_run_with_handle(
     let live = layer_rules.is_some();
     let now_ms = wall_now_ms();
     let RootBoundRun { captured_root, run } = run;
+    let sink_params = |version_id, provenance| StoreCaptureSinkParams {
+        cancel: cancel.clone(),
+        actor: actor.clone(),
+        workspace_id: workspace_id.to_owned(),
+        version_id,
+        shadow_root: root.to_path_buf(),
+        captured_root: Ok(Arc::clone(&captured_root)),
+        now_ms,
+        author_json: author_json.clone(),
+        leases: leases.clone(),
+        self_writes: self_writes.clone(),
+        provenance,
+    };
     status.offer_collection_reconcile_after_release(leases, workspace_id);
     if status.take_settled_record_departure() {
         status.request_collection_reconcile();
@@ -3955,51 +3959,21 @@ async fn apply_bound_run_with_handle(
                 let release_generation = leases.release_generation(workspace_id);
                 let result = match actor.active_version_id(workspace_id.to_owned()).await {
                     Ok(version_id) => {
-                        let collection_actor = actor.clone();
+                        let params = sink_params(version_id, provenance);
                         let collection_workspace = workspace_id.to_owned();
-                        let collection_root = root.to_path_buf();
-                        let collection_captured_root = captured_root.clone();
-                        let collection_leases = leases.clone();
-                        let collection_self_writes = self_writes.clone();
-                        let collection_author_json = author_json.clone();
-                        let collection_provenance = provenance.clone();
                         let collection_cancel = cancel.clone();
                         let collection_events = events.clone();
-                        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-                        let thread = std::thread::Builder::new()
-                            .name("dohc-capture-collection-reconcile".to_owned())
-                            .spawn(move || {
-                                let sink = StoreCaptureSink::new(StoreCaptureSinkParams {
-                                    cancel: collection_cancel.clone(),
-                                    actor: collection_actor,
-                                    workspace_id: collection_workspace.clone(),
-                                    version_id,
-                                    shadow_root: collection_root,
-                                    captured_root: Ok(collection_captured_root),
-                                    now_ms,
-                                    author_json: collection_author_json,
-                                    leases: collection_leases,
-                                    self_writes: collection_self_writes,
-                                    provenance: collection_provenance,
-                                });
-                                let reconciled = reconcile_collections_after_backfill(
-                                    &sink,
-                                    &collection_cancel,
-                                    &collection_events,
-                                    &collection_workspace,
-                                );
-                                let _ = done_tx.send(reconciled);
-                            });
-                        match thread {
-                            Ok(joiner) => {
-                                let outcome = done_rx
-                                    .await
-                                    .unwrap_or(Err(CollectionReconcileFailure::Failed));
-                                let _ = tokio::task::spawn_blocking(move || joiner.join()).await;
-                                outcome
-                            }
-                            Err(_) => Err(CollectionReconcileFailure::Failed),
-                        }
+                        run_capture_worker("dohc-capture-collection-reconcile", move || {
+                            let sink = StoreCaptureSink::new(params);
+                            reconcile_collections_after_backfill(
+                                &sink,
+                                &collection_cancel,
+                                &collection_events,
+                                &collection_workspace,
+                            )
+                        })
+                        .await
+                        .unwrap_or(Err(CollectionReconcileFailure::Failed))
                     }
                     Err(RuntimeError::Domain(
                         dohc_engine_domain::DomainError::WorkspaceNotFound,
@@ -4134,154 +4108,123 @@ async fn apply_bound_run_with_handle(
             () = settled => {}
         }
     }
-    let apply_actor = actor.clone();
-    let apply_root = root.to_path_buf();
-    let apply_workspace = workspace_id.to_owned();
-    let apply_leases = leases.clone();
-    let apply_self_writes = self_writes.clone();
-    let version_for_retire = version_id.clone();
+    let params = sink_params(version_id.clone(), provenance);
     let written_collection_paths = written_collection_record_paths(root, &plan);
     let writes_collection_records = !written_collection_paths.is_empty();
-    // A dedicated plain thread, not spawn_blocking: the sink's blocking actor
-    // calls assert they run outside any tokio runtime context, and
-    // spawn_blocking threads carry the runtime handle. Each accepted operation
-    // finishes before the worker checks cancellation; the unapplied suffix
-    // remains dirty for the next reconcile. Joining the thread is the
-    // drain-before-close boundary.
-    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    // Each accepted operation finishes before the worker checks cancellation.
+    // The unapplied suffix remains dirty for the next reconcile.
     let apply_plan = plan.clone();
-    let apply_author_json = author_json.clone();
     let apply_deferred_writes = crate::lock(&status.deferred_writes).clone();
-    let apply_cancel = cancel.clone();
     let apply_events = events.clone();
-    let apply_captured_root = Arc::clone(&captured_root);
-    let apply_provenance = provenance;
-    let apply_thread = std::thread::Builder::new()
-        .name("dohc-capture-apply".to_owned())
-        .spawn(move || {
-            if let Some(probe) = &apply_probe {
-                probe.pause_worker_if_armed();
-            }
-            // A fresh sink per run: the policy snapshot and (lazily loaded)
-            // secret key are re-read per reconcile task, matching the TS
-            // one-policy-snapshot-per-task rule.
-            #[cfg(feature = "harness")]
-            let apply_correlation = apply_provenance.correlation_id.clone();
-            let mut sink = StoreCaptureSink::new(StoreCaptureSinkParams {
-                cancel: apply_cancel.clone(),
-                actor: apply_actor,
-                workspace_id: apply_workspace.clone(),
-                version_id,
-                shadow_root: apply_root.clone(),
-                captured_root: Ok(apply_captured_root),
-                now_ms,
-                author_json: apply_author_json,
-                leases: apply_leases.clone(),
-                self_writes: apply_self_writes,
-                provenance: apply_provenance,
-            });
-            // The sink has read the rules. If they changed since the last
-            // pass, this pass records what the change found, as the rebuild
-            // after it would, so it records as a rescan.
-            if let Some(layer_rules) = layer_rules {
-                let rules = sink.files_policy();
-                if matches!(rules, PolicyState::Known(_)) && rules != &*layer_rules {
-                    record_as_rescan(sink.provenance_mut());
-                }
-            }
-            sink.set_deferred_writes(apply_deferred_writes);
-            #[cfg(test)]
-            if let Some(wait) = apply_probe
-                .as_ref()
-                .and_then(|probe| probe.capture_batch_wait.clone())
-            {
-                sink.set_batch_wait_for_test(move |duration| wait(duration));
-            }
-            #[cfg(feature = "harness")]
-            let mut apply_phase = dohc_engine_storage::capture_phase::Phase::new(
-                "capture_apply_pass",
-                apply_correlation.as_deref(),
-                apply_plan.ops.len(),
-                true,
-            );
-            sink.outgrown_from.clone_from(&apply_plan.outgrown_from);
-            let result = apply_reconcile_plan_cancellable(
-                &apply_plan,
-                &mut sink,
-                &NoFaults,
-                &apply_cancel,
-                import_priority.as_deref(),
-            );
-            #[cfg(feature = "harness")]
-            {
-                apply_phase.field("failed_receipts", result.failed_applies.len() as u64);
-                apply_phase.finish(if result.degraded {
-                    "degraded"
-                } else {
-                    "completed"
-                });
-                drop(apply_phase);
-            }
-            // The scan reads none of these. One a cloud provider took off this
-            // computer can be small.
-            sink.outgrown.extend(
-                apply_plan
-                    .retained_unread
-                    .iter()
-                    .filter(|path| outgrown_on_disk(&apply_root, path))
-                    .cloned(),
-            );
-            let mut collection_release_generation = 0;
-            let collections =
-                if result.failed_applies.is_empty() && !result.degraded && result.completed() {
-                    let reconcile = if collection_reconcile_requested {
-                        Ok(true)
-                    } else if written_collection_paths.is_empty() {
-                        Ok(false)
-                    } else {
-                        sink.collection_record_id_mismatch(written_collection_paths)
-                    };
-                    match reconcile {
-                        Ok(true) => {
-                            collection_release_generation =
-                                apply_leases.release_generation(&apply_workspace);
-                            Some(reconcile_collections_after_backfill(
-                                &sink,
-                                &apply_cancel,
-                                &apply_events,
-                                &apply_workspace,
-                            ))
-                        }
-                        Ok(false) => None,
-                        Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
-                    }
-                } else {
-                    None
-                };
-            let _ = done_tx.send(CaptureThreadOutcome {
-                plan: apply_plan,
-                result,
-                deferred_writes: sink.take_deferred_writes(),
-                policy_held: sink.policy_held(),
-                secret_key: sink.secret_key_health(),
-                collections,
-                collection_release_generation,
-                automation_claims: sink.take_automation_claims(),
-                pending_placement_paths: sink.take_pending_placement_paths(),
-                provenance: sink.provenance_mut().clone(),
-                rules: sink.files_policy().clone(),
-                unchanged_non_ownable: sink.unchanged_non_ownable,
-                outgrown: sink.outgrown,
-            });
-        });
-    let applied: Option<CaptureThreadOutcome> = match apply_thread {
-        Ok(joiner) => {
-            let outcome = done_rx.await.ok();
-            let _ = tokio::task::spawn_blocking(move || joiner.join()).await;
-            outcome
+    let applied = run_capture_worker("dohc-capture-apply", move || {
+        if let Some(probe) = &apply_probe {
+            probe.pause_worker_if_armed();
         }
-        Err(_) => None,
-    };
+        let apply_cancel = params.cancel.clone();
+        let apply_root = params.shadow_root.clone();
+        let apply_workspace = params.workspace_id.clone();
+        let apply_leases = params.leases.clone();
+        // A fresh sink per run: the policy snapshot and (lazily loaded)
+        // secret key are re-read per reconcile task, matching the TS
+        // one-policy-snapshot-per-task rule.
+        #[cfg(feature = "harness")]
+        let apply_correlation = params.provenance.correlation_id.clone();
+        let mut sink = StoreCaptureSink::new(params);
+        // The sink has read the rules. If they changed since the last
+        // pass, this pass records what the change found, as the rebuild
+        // after it would, so it records as a rescan.
+        if let Some(layer_rules) = layer_rules {
+            let rules = sink.files_policy();
+            if matches!(rules, PolicyState::Known(_)) && rules != &*layer_rules {
+                record_as_rescan(sink.provenance_mut());
+            }
+        }
+        sink.set_deferred_writes(apply_deferred_writes);
+        #[cfg(test)]
+        if let Some(wait) = apply_probe
+            .as_ref()
+            .and_then(|probe| probe.capture_batch_wait.clone())
+        {
+            sink.set_batch_wait_for_test(move |duration| wait(duration));
+        }
+        #[cfg(feature = "harness")]
+        let mut apply_phase = dohc_engine_storage::capture_phase::Phase::new(
+            "capture_apply_pass",
+            apply_correlation.as_deref(),
+            apply_plan.ops.len(),
+            true,
+        );
+        sink.outgrown_from.clone_from(&apply_plan.outgrown_from);
+        let result = apply_reconcile_plan_cancellable(
+            &apply_plan,
+            &mut sink,
+            &NoFaults,
+            &apply_cancel,
+            import_priority.as_deref(),
+        );
+        #[cfg(feature = "harness")]
+        {
+            apply_phase.field("failed_receipts", result.failed_applies.len() as u64);
+            apply_phase.finish(if result.degraded {
+                "degraded"
+            } else {
+                "completed"
+            });
+            drop(apply_phase);
+        }
+        // The scan reads none of these. One a cloud provider took off this
+        // computer can be small.
+        sink.outgrown.extend(
+            apply_plan
+                .retained_unread
+                .iter()
+                .filter(|path| outgrown_on_disk(&apply_root, path))
+                .cloned(),
+        );
+        let mut collection_release_generation = 0;
+        let collections =
+            if result.failed_applies.is_empty() && !result.degraded && result.completed() {
+                let reconcile = if collection_reconcile_requested {
+                    Ok(true)
+                } else if written_collection_paths.is_empty() {
+                    Ok(false)
+                } else {
+                    sink.collection_record_id_mismatch(written_collection_paths)
+                };
+                match reconcile {
+                    Ok(true) => {
+                        collection_release_generation =
+                            apply_leases.release_generation(&apply_workspace);
+                        Some(reconcile_collections_after_backfill(
+                            &sink,
+                            &apply_cancel,
+                            &apply_events,
+                            &apply_workspace,
+                        ))
+                    }
+                    Ok(false) => None,
+                    Err(_) => Some(Err(CollectionReconcileFailure::Failed)),
+                }
+            } else {
+                None
+            };
+        CaptureThreadOutcome {
+            plan: apply_plan,
+            result,
+            deferred_writes: sink.take_deferred_writes(),
+            policy_held: sink.policy_held(),
+            secret_key: sink.secret_key_health(),
+            collections,
+            collection_release_generation,
+            automation_claims: sink.take_automation_claims(),
+            pending_placement_paths: sink.take_pending_placement_paths(),
+            provenance: sink.provenance_mut().clone(),
+            rules: sink.files_policy().clone(),
+            unchanged_non_ownable: sink.unchanged_non_ownable,
+            outgrown: sink.outgrown,
+        }
+    })
+    .await;
     let Some(CaptureThreadOutcome {
         unchanged_non_ownable,
         outgrown,
@@ -4369,50 +4312,14 @@ async fn apply_bound_run_with_handle(
             }
         };
         if excluded {
-            let retire_actor = actor.clone();
-            let retire_workspace = workspace_id.to_owned();
-            let retire_version = version_for_retire.clone();
-            let retire_leases = leases.clone();
+            let params = sink_params(version_id.clone(), retire_provenance.clone());
             let retire_path = path.clone();
-            let retire_root = root.to_path_buf();
-            let retire_self_writes = self_writes.clone();
-            let retire_author_json = author_json.clone();
-            let retire_pass_provenance = retire_provenance.clone();
-            let retire_captured_root = Arc::clone(&captured_root);
-            let retire_cancel = cancel.clone();
-            // A dedicated plain thread, same as the apply above: the sink's
-            // blocking actor calls assert they run outside any tokio runtime
-            // context, and spawn_blocking threads carry the runtime handle.
-            let (retire_tx, retire_rx) = tokio::sync::oneshot::channel();
-            let retire_thread = std::thread::Builder::new()
-                .name("dohc-capture-overcap-retire".to_owned())
-                .spawn(move || {
-                    let mut sink = StoreCaptureSink::new(StoreCaptureSinkParams {
-                        cancel: retire_cancel,
-                        actor: retire_actor,
-                        workspace_id: retire_workspace,
-                        version_id: retire_version,
-                        shadow_root: retire_root,
-                        captured_root: Ok(retire_captured_root),
-                        now_ms,
-                        author_json: retire_author_json,
-                        leases: retire_leases,
-                        self_writes: retire_self_writes,
-                        provenance: retire_pass_provenance,
-                    });
-                    let outcome = sink
-                        .retire_policy_excluded(&retire_path)
-                        .map(|()| sink.take_pending_placement_paths());
-                    let _ = retire_tx.send(outcome);
-                });
-            let retired = match retire_thread {
-                Ok(joiner) => {
-                    let outcome = retire_rx.await.ok();
-                    let _ = tokio::task::spawn_blocking(move || joiner.join()).await;
-                    outcome
-                }
-                Err(_) => None,
-            };
+            let retired = run_capture_worker("dohc-capture-overcap-retire", move || {
+                let mut sink = StoreCaptureSink::new(params);
+                sink.retire_policy_excluded(&retire_path)
+                    .map(|()| sink.take_pending_placement_paths())
+            })
+            .await;
             // This loop is the only path that can retire an over-cap narrowed
             // head (such a path never appears in the diff), so a swallowed
             // failure would strand it stale-but-authoritative with nothing to
@@ -4648,17 +4555,6 @@ async fn repair_and_materialize_ydoc_recoveries(
     if recoveries.is_empty() {
         return Ok(Vec::new());
     }
-    materialize_ydoc_recoveries(root, actor, workspace_id, self_writes, now_ms, recoveries).await
-}
-
-async fn materialize_ydoc_recoveries(
-    root: &Path,
-    actor: &ActorHandle,
-    workspace_id: &str,
-    self_writes: &SelfWriteSuppression,
-    now_ms: i64,
-    recoveries: Vec<dohc_engine_sync::YdocRecoveryMaterialization>,
-) -> Result<Vec<String>, RuntimeError> {
     let materialization_job_ids = recoveries
         .iter()
         .map(|recovery| recovery.materialization_job_id.clone())
@@ -5060,20 +4956,7 @@ mod lease_release_hint_tests {
         let run = reconcile_if_dirty_bound(&root, &seed_files.handle(), CancellationToken::new())
             .await
             .expect("seed reconcile");
-        let ctx = ApplyRunContext {
-            root: &root,
-            actor: &actor,
-            workspace_id,
-            leases: &leases,
-            status: &status,
-            self_writes: &self_writes,
-            author_json: None,
-            provenance: CaptureProvenance::default(),
-            events: EngineEvents::default(),
-            apply_probe: None,
-            import_priority: None,
-            layer_rules: None,
-        };
+        let ctx = test_apply_context(workspace_id, &root, &actor, &leases, &status, &self_writes);
         assert!(
             apply_run(ctx, &seed_files.handle(), run, &CancellationToken::new())
                 .await

@@ -9,29 +9,6 @@ const NOTE: &str = "notes/note.md";
 const SEED: &str = "Before.\n";
 const OUTSIDE: &str = "Changed outside the editor.\n";
 
-fn apply_context<'a>(
-    root: &'a Path,
-    actor: &'a ActorHandle,
-    leases: &'a LeaseRegistry,
-    status: &'a Arc<DriverStatus>,
-    self_writes: &'a SelfWriteSuppression,
-) -> ApplyRunContext<'a> {
-    ApplyRunContext {
-        root,
-        actor,
-        workspace_id: WORKSPACE_ID,
-        leases,
-        status,
-        self_writes,
-        author_json: None,
-        provenance: CaptureProvenance::default(),
-        events: EngineEvents::default(),
-        apply_probe: None,
-        import_priority: None,
-        layer_rules: None,
-    }
-}
-
 fn head_count(db: &Path, path: &str) -> i64 {
     rusqlite::Connection::open(db)
         .expect("open database observer")
@@ -65,7 +42,6 @@ struct Harness {
     leases: LeaseRegistry,
     status: Arc<DriverStatus>,
     self_writes: SelfWriteSuppression,
-    author_json: Option<String>,
     _store_scratch: ScratchDir,
     _capture_scratch: ScratchDir,
 }
@@ -88,7 +64,6 @@ impl Harness {
             leases: LeaseRegistry::new(),
             status: Arc::new(DriverStatus::default()),
             self_writes: SelfWriteSuppression::default(),
-            author_json: None,
             _store_scratch: store_scratch,
             _capture_scratch: capture_scratch,
         }
@@ -102,14 +77,14 @@ impl Harness {
         let run = reconcile_if_dirty_bound(&self.root, files, CancellationToken::new())
             .await
             .expect("reconcile");
-        let mut context = apply_context(
+        let mut context = test_apply_context(
+            WORKSPACE_ID,
             &self.root,
             &self.actor,
             &self.leases,
             &self.status,
             &self.self_writes,
         );
-        context.author_json = self.author_json.clone();
         context.events = self.events.clone();
         apply_run(context, files, run, &CancellationToken::new())
             .await
@@ -517,7 +492,8 @@ async fn capture_file_hold_capture_and_idle_cost() {
             let apply_start = std::time::Instant::now();
             assert!(
                 apply_bound_run_with_handle(
-                    apply_context(
+                    test_apply_context(
+                        WORKSPACE_ID,
                         &harness.root,
                         &harness.actor,
                         &harness.leases,

@@ -1,9 +1,6 @@
 use super::*;
 
-/// Drive a sequence of tick observations the way `drive` does, returning
-/// the delay the loop would wait before each subsequent pass. This is the
-/// layer the real defects lived at: asserting on `RestartTracker` alone
-/// missed both, because the loop chose its delay independently.
+/// Record the restart delay after each observation.
 fn run(observations: &[TickObservation]) -> (Vec<std::time::Duration>, DriverStatus) {
     let status = DriverStatus::default();
     let mut restart = RestartTracker::default();
@@ -42,8 +39,6 @@ fn degradation_is_not_cleared_by_a_start_that_has_not_proven_itself() {
         restart.observe(TickObservation::WatchLost, &status);
     }
     assert!(status.snapshot().terminal);
-    // This is the condition the loop consults before clearing `degraded`
-    // on a successful start.
     assert!(
         restart.failures() > 0,
         "a driver mid-streak must not advertise a clean start"

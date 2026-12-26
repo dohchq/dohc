@@ -116,29 +116,6 @@ fn seed_collection_capture(actor: &ActorHandle, root: &Path, paths: &[&str]) {
     .expect("collection seed thread");
 }
 
-fn collection_apply_context<'a>(
-    root: &'a Path,
-    actor: &'a ActorHandle,
-    leases: &'a LeaseRegistry,
-    status: &'a Arc<DriverStatus>,
-    self_writes: &'a SelfWriteSuppression,
-) -> ApplyRunContext<'a> {
-    ApplyRunContext {
-        root,
-        actor,
-        workspace_id: WORKSPACE_ID,
-        leases,
-        status,
-        self_writes,
-        author_json: None,
-        provenance: CaptureProvenance::default(),
-        events: EngineEvents::default(),
-        apply_probe: None,
-        import_priority: None,
-        layer_rules: None,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn excluding_an_unread_record_refreshes_the_index_on_the_next_idle_pass() {
     let scratch = ScratchDir::new().expect("scratch");
@@ -165,7 +142,7 @@ async fn excluding_an_unread_record_refreshes_the_index_on_the_next_idle_pass() 
     let status = Arc::new(DriverStatus::default());
     let leases = LeaseRegistry::new();
     let writes = SelfWriteSuppression::default();
-    let context = collection_apply_context(root, &actor, &leases, &status, &writes);
+    let context = test_apply_context(WORKSPACE_ID, root, &actor, &leases, &status, &writes);
     let cancel = CancellationToken::new();
     let pass = async |scan: bool| {
         let captured_root = bind_capture_root(root).unwrap();
@@ -236,7 +213,8 @@ async fn a_pass_that_stops_early_leaves_its_new_records_to_the_next_reconcile() 
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     apply_bound_run_with_handle(
-        collection_apply_context(
+        test_apply_context(
+            WORKSPACE_ID,
             scratch.path(),
             &actor,
             &LeaseRegistry::new(),
@@ -329,7 +307,14 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     let first_clean = apply_bound_run_with_handle(
         ApplyRunContext {
             events,
-            ..collection_apply_context(scratch.path(), &actor, &leases, &status, &self_writes)
+            ..test_apply_context(
+                WORKSPACE_ID,
+                scratch.path(),
+                &actor,
+                &leases,
+                &status,
+                &self_writes,
+            )
         },
         &files.handle(),
         RootBoundRun {
@@ -402,7 +387,14 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     drop(lease);
     let second_root = bind_capture_root(scratch.path()).expect("bind second run root");
     let second_clean = apply_bound_run_with_handle(
-        collection_apply_context(scratch.path(), &actor, &leases, &status, &self_writes),
+        test_apply_context(
+            WORKSPACE_ID,
+            scratch.path(),
+            &actor,
+            &leases,
+            &status,
+            &self_writes,
+        ),
         &files.handle(),
         RootBoundRun {
             captured_root: second_root,
