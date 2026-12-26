@@ -1,5 +1,5 @@
 import { FORTIFY_COST, REINFORCE_UNIT_COST } from "./rules";
-import type { MoveRecord, ReplayPayload, VisibleTile } from "./types";
+import type { MoveRecord, ReplayInitialTile, ReplayPayload, VisibleTile } from "./types";
 
 export interface ReplayFrame {
   readonly stepIndex: number;
@@ -13,25 +13,9 @@ export interface ReplayFrame {
   readonly seat2Gold: number;
 }
 
-function snapshotTiles(
-  map: Map<
-    string,
-    {
-      q: number;
-      r: number;
-      terrain: VisibleTile["terrain"];
-      ownerSeat: 1 | 2 | null;
-      units: number;
-      fortified: boolean;
-    }
-  >,
-): {
-  tiles: VisibleTile[];
-  seat1Units: number;
-  seat2Units: number;
-  seat1Tiles: number;
-  seat2Tiles: number;
-} {
+type ReplayTile = { -readonly [K in keyof ReplayInitialTile]: ReplayInitialTile[K] };
+
+function snapshotTiles(map: Map<string, ReplayTile>) {
   let seat1Units = 0;
   let seat2Units = 0;
   let seat1Tiles = 0;
@@ -45,41 +29,16 @@ function snapshotTiles(
       seat2Tiles += 1;
       seat2Units += tile.units;
     }
-    tiles.push({
-      q: tile.q,
-      r: tile.r,
-      visible: true,
-      terrain: tile.terrain,
-      ownerSeat: tile.ownerSeat,
-      units: tile.units,
-      fortified: tile.fortified,
-    });
+    tiles.push({ ...tile, visible: true });
   }
   return { tiles, seat1Units, seat2Units, seat1Tiles, seat2Tiles };
 }
 
 export function reconstructReplayFrames(replay: ReplayPayload): ReplayFrame[] {
-  const tileMap = new Map<
-    string,
-    {
-      q: number;
-      r: number;
-      terrain: VisibleTile["terrain"];
-      ownerSeat: 1 | 2 | null;
-      units: number;
-      fortified: boolean;
-    }
-  >();
+  const tileMap = new Map<string, ReplayTile>();
 
   for (const tile of replay.initialTiles) {
-    tileMap.set(`${tile.q},${tile.r}`, {
-      q: tile.q,
-      r: tile.r,
-      terrain: tile.terrain,
-      ownerSeat: tile.ownerSeat,
-      units: tile.units,
-      fortified: tile.fortified,
-    });
+    tileMap.set(`${tile.q},${tile.r}`, { ...tile });
   }
 
   let seat1Gold = replay.startingGold;
@@ -100,17 +59,13 @@ export function reconstructReplayFrames(replay: ReplayPayload): ReplayFrame[] {
     const actor = move.actorSeat;
     const outcome = move.outcome;
 
-    if (move.actionType === "fortify" && move.fromHex) {
+    if ((move.actionType === "fortify" || move.actionType === "reinforce") && move.fromHex) {
       const tile = tileMap.get(move.fromHex);
-      if (tile) tile.fortified = true;
-      const spent = outcome.goldSpent ?? FORTIFY_COST;
-      if (actor === 1) seat1Gold = Math.max(0, seat1Gold - spent);
-      else if (actor === 2) seat2Gold = Math.max(0, seat2Gold - spent);
-    } else if (move.actionType === "reinforce" && move.fromHex) {
-      const tile = tileMap.get(move.fromHex);
+      const fortify = move.actionType === "fortify";
       const added = outcome.unitsAdded ?? move.unitsMoved ?? 0;
-      if (tile) tile.units += added;
-      const spent = outcome.goldSpent ?? added * REINFORCE_UNIT_COST;
+      if (tile && fortify) tile.fortified = true;
+      else if (tile) tile.units += added;
+      const spent = outcome.goldSpent ?? (fortify ? FORTIFY_COST : added * REINFORCE_UNIT_COST);
       if (actor === 1) seat1Gold = Math.max(0, seat1Gold - spent);
       else if (actor === 2) seat2Gold = Math.max(0, seat2Gold - spent);
     } else if (move.actionType === "march" && move.fromHex && move.toHex) {
@@ -119,19 +74,10 @@ export function reconstructReplayFrames(replay: ReplayPayload): ReplayFrame[] {
       const moved = move.unitsMoved ?? 0;
       if (fromTile) fromTile.units = Math.max(0, fromTile.units - moved);
       if (toTile) {
-        if (outcome.kind === "transfer") {
-          toTile.units = outcome.newToUnits ?? toTile.units + moved;
-        } else {
-          if (outcome.captured && actor) {
-            toTile.ownerSeat = actor;
-          }
-          if (typeof outcome.newToUnits === "number") {
-            toTile.units = outcome.newToUnits;
-          }
-          if (typeof outcome.newToFortified === "boolean") {
-            toTile.fortified = outcome.newToFortified;
-          }
-        }
+        if (outcome.captured && actor) toTile.ownerSeat = actor;
+        toTile.units =
+          outcome.newToUnits ?? (outcome.kind === "transfer" ? toTile.units + moved : toTile.units);
+        toTile.fortified = outcome.newToFortified ?? toTile.fortified;
       }
     }
 

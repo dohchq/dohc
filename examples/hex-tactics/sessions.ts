@@ -2,7 +2,6 @@ import type { JoinGameReply, SeatCredential } from "./types";
 
 export interface StoredMatchSession {
   readonly gameId: string;
-  readonly joinCode: string | null;
   readonly seats: readonly SeatCredential[];
   readonly activeSeat: 1 | 2;
 }
@@ -10,7 +9,6 @@ export interface StoredMatchSession {
 export function withSeat(
   existing: StoredMatchSession | undefined,
   gameId: string,
-  joinCode: string | null,
   credential: SeatCredential,
   focus: boolean,
 ): StoredMatchSession {
@@ -19,7 +17,6 @@ export function withSeat(
     : [credential];
   return {
     gameId,
-    joinCode,
     seats,
     activeSeat: focus ? credential.seat : (existing?.activeSeat ?? credential.seat),
   };
@@ -36,7 +33,7 @@ export function withJoinedSeat(
     color: "cobalt",
     playerToken: data.playerToken,
   };
-  return withSeat(existing, data.gameId, data.joinCode, seat2, focus);
+  return withSeat(existing, data.gameId, seat2, focus);
 }
 
 export function lobbyMatches<T extends { readonly id: string }>(

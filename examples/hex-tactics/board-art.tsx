@@ -132,6 +132,10 @@ function Keep({
   );
 }
 
+function seatColor(seat: 1 | 2 | null, suffix: string, neutral: string) {
+  return seat ? "var(--hc-p" + seat + suffix + ")" : "var(--" + neutral + ")";
+}
+
 export function TerrainArt({
   terrain,
   x,
@@ -189,9 +193,8 @@ function Pawn({
   readonly y: number;
   readonly seat: 1 | 2 | null;
 }) {
-  const fill = seat === 1 ? "var(--hc-p1)" : seat === 2 ? "var(--hc-p2)" : "var(--hc-neutral)";
-  const shade =
-    seat === 1 ? "var(--hc-p1-deep)" : seat === 2 ? "var(--hc-p2-deep)" : "var(--hc-neutral-deep)";
+  const fill = seatColor(seat, "", "hc-neutral");
+  const shade = seatColor(seat, "-deep", "hc-neutral-deep");
   const body = `M ${x - 6.5} ${y} C ${x - 6.5} ${y - 6} ${x - 4.5} ${y - 9} ${x} ${y - 9} C ${x + 4.5} ${y - 9} ${x + 6.5} ${y - 6} ${x + 6.5} ${y} Z`;
   return (
     <g>
@@ -262,12 +265,10 @@ export function UnitStack({
   const pipsWidth = shownPips * pipW + Math.max(0, shownPips - 1) * pipGap;
   const pipStart = x - pipsWidth / 2;
   const lostFrom = keptPips(units, pipLoss);
-  const badgeFill =
-    seat === 1 ? "var(--hc-p1-solid)" : seat === 2 ? "var(--hc-p2-solid)" : "var(--hc-neutral)";
+  const badgeFill = seatColor(seat, "-solid", "hc-neutral");
   const badgeWidth = countBadgeWidth(seat, units);
   const badgeInk = seat === null ? "var(--hc-neutral-ink)" : "var(--hc-token-ink)";
-  const pipFill =
-    seat === 1 ? "var(--hc-p1)" : seat === 2 ? "var(--hc-p2)" : "var(--hc-neutral-deep)";
+  const pipFill = seatColor(seat, "", "hc-neutral-deep");
   return (
     <g
       aria-hidden="true"
@@ -363,9 +364,8 @@ export function FactionCrest({
   readonly seat: 1 | 2 | null;
   readonly size?: number;
 }) {
-  const fill = seat === 1 ? "var(--hc-p1)" : seat === 2 ? "var(--hc-p2)" : "var(--hc-neutral)";
-  const deep =
-    seat === 1 ? "var(--hc-p1-deep)" : seat === 2 ? "var(--hc-p2-deep)" : "var(--hc-neutral-deep)";
+  const fill = seatColor(seat, "", "hc-neutral");
+  const deep = seatColor(seat, "-deep", "hc-neutral-deep");
   return (
     <svg className="hc-crest" width={size} height={size} viewBox="0 0 20 20" aria-hidden="true">
       <path
@@ -443,32 +443,19 @@ export function CoinGlyph({ size = 16 }: { readonly size?: number }) {
   );
 }
 
-export function UnitGlyph({
-  seat,
-  size = 16,
-}: {
-  readonly seat: 1 | 2 | null;
-  readonly size?: number;
-}) {
+export function UnitGlyph({ seat }: { readonly seat: 1 | 2 | null }) {
   return (
-    <svg className="hc-glyph" width={size} height={size} viewBox="-8 -18 16 19" aria-hidden="true">
+    <svg className="hc-glyph" width={15} height={15} viewBox="-8 -18 16 19" aria-hidden="true">
       <Pawn x={0} y={0} seat={seat} />
     </svg>
   );
 }
 
-export function HexGlyph({
-  seat,
-  size = 16,
-}: {
-  readonly seat: 1 | 2 | null;
-  readonly size?: number;
-}) {
-  const fill =
-    seat === 1 ? "var(--hc-p1-tint)" : seat === 2 ? "var(--hc-p2-tint)" : "var(--t-plains-top)";
-  const edge = seat === 1 ? "var(--hc-p1)" : seat === 2 ? "var(--hc-p2)" : "var(--hc-neutral-deep)";
+export function HexGlyph({ seat }: { readonly seat: 1 | 2 | null }) {
+  const fill = seatColor(seat, "-tint", "t-plains-top");
+  const edge = seatColor(seat, "", "hc-neutral-deep");
   return (
-    <svg className="hc-glyph" width={size} height={size} viewBox="-9 -9 18 18" aria-hidden="true">
+    <svg className="hc-glyph" width={15} height={15} viewBox="-9 -9 18 18" aria-hidden="true">
       <polygon
         points={hexPoints(0, 0, 7.6)}
         fill={fill}
