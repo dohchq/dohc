@@ -227,23 +227,9 @@ fn bounded_portable_json(value: &impl Serialize) -> Result<String, CollabError> 
 /// The exact native data-URL length for one hydrated scene asset. This checks
 /// arithmetic and the existing projection cap before base64 allocates.
 pub fn scene_data_url_len(mime_type: &str, byte_length: usize) -> Result<usize, CollabError> {
-    let encoded = byte_length
-        .checked_add(2)
-        .and_then(|value| value.checked_div(3))
-        .and_then(|value| value.checked_mul(4))
-        .ok_or(CollabError::ProjectionTooLarge {
-            actual: usize::MAX,
-            max: MAX_PROJECTION_BYTES,
-        })?;
-    let actual = "data:"
-        .len()
-        .checked_add(mime_type.len())
-        .and_then(|value| value.checked_add(";base64,".len()))
-        .and_then(|value| value.checked_add(encoded))
-        .ok_or(CollabError::ProjectionTooLarge {
-            actual: usize::MAX,
-            max: MAX_PROJECTION_BYTES,
-        })?;
+    let actual = base64::encoded_len(byte_length, true)
+        .and_then(|encoded| encoded.checked_add("data:;base64,".len() + mime_type.len()))
+        .unwrap_or(usize::MAX);
     if actual > MAX_PROJECTION_BYTES {
         return Err(CollabError::ProjectionTooLarge {
             actual,
@@ -502,16 +488,15 @@ pub(crate) fn parse_portable_scene(content: &str) -> Result<ParsedPortableScene,
             });
         }
     };
-    let exported_app_state = app_state_object
-        .iter()
-        .filter(|(key, _)| EXPORTED_APP_STATE_KEYS.contains(&key.as_str()))
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect::<Map<_, _>>();
-    validate_app_state(&exported_app_state)?;
     let app_state: BTreeMap<String, String> = app_state_object
         .iter()
         .filter(|(key, _)| EXPORTED_APP_STATE_KEYS.contains(&key.as_str()))
         .map(|(key, value)| {
+            if !valid_app_state_property(key, value) {
+                return Err(SceneImportError::Invalid {
+                    reason: "an appState property has an invalid native value",
+                });
+            }
             canonical_json_string(value)
                 .map(|value| (key.clone(), value))
                 .ok_or(SceneImportError::Invalid {
@@ -617,10 +602,7 @@ fn repair_imported_element_indices(
     let mut repairs = Vec::new();
     for group in invalid_index_groups(&indices) {
         let lower = group.lower.and_then(|index| indices[index].as_deref());
-        let upper = group
-            .upper
-            .filter(|index| *index < indices.len())
-            .and_then(|index| indices[index].as_deref());
+        let upper = group.upper.and_then(|index| indices[index].as_deref());
         match generate_n_keys_between_bounded(
             lower,
             upper,
@@ -635,12 +617,16 @@ fn repair_imported_element_indices(
                 // Rebase the whole source array before that turns bounded input
                 // into unbounded output. This normalizes valid work; it does not
                 // reject it or change the source order.
-                let compact =
-                    generate_n_keys_between(None, None, elements.len()).map_err(|()| {
-                        SceneImportError::Invalid {
-                            reason: "element indices cannot be repaired in source order",
-                        }
-                    })?;
+                let mut remaining_index_bytes = usize::MAX;
+                let compact = generate_n_keys_between_bounded(
+                    None,
+                    None,
+                    elements.len(),
+                    &mut remaining_index_bytes,
+                )
+                .map_err(|_| SceneImportError::Invalid {
+                    reason: "element indices cannot be repaired in source order",
+                })?;
                 return assign_imported_element_indices(elements, compact.into_iter().enumerate());
             }
             Err(KeyGenerationError::Invalid) => {
@@ -686,9 +672,7 @@ fn invalid_index_groups(indices: &[Option<String>]) -> Vec<InvalidIndexGroup> {
         if imported_index_is_valid(
             indices[index].as_deref(),
             lower_bound.and_then(|bound| indices[bound].as_deref()),
-            upper_bound
-                .filter(|bound| *bound < indices.len())
-                .and_then(|bound| indices[bound].as_deref()),
+            upper_bound.and_then(|bound| indices[bound].as_deref()),
         ) {
             index += 1;
             continue;
@@ -702,9 +686,7 @@ fn invalid_index_groups(indices: &[Option<String>]) -> Vec<InvalidIndexGroup> {
             if imported_index_is_valid(
                 indices[index].as_deref(),
                 next_lower.and_then(|bound| indices[bound].as_deref()),
-                next_upper
-                    .filter(|bound| *bound < indices.len())
-                    .and_then(|bound| indices[bound].as_deref()),
+                next_upper.and_then(|bound| indices[bound].as_deref()),
             ) {
                 break;
             }
@@ -744,20 +726,13 @@ fn imported_index_upper_bound(
     index: usize,
 ) -> Option<usize> {
     let cached_index = cached.unwrap_or(indices.len());
-    let cached_value = cached
-        .filter(|bound| *bound < indices.len())
-        .and_then(|bound| indices[bound].as_deref());
+    let cached_value = cached.and_then(|bound| indices[bound].as_deref());
     if cached_value.is_some() && index < cached_index {
         return cached;
     }
     ((cached_index + 1)..indices.len()).find(|candidate_index| {
         let candidate = indices[*candidate_index].as_deref();
-        matches!(
-            (cached_value, candidate),
-            (None, Some(_)) | (Some(_), Some(_))
-        ) && cached_value
-            .zip(candidate)
-            .is_none_or(|(upper, candidate)| candidate > upper)
+        candidate.is_some_and(|candidate| cached_value.is_none_or(|upper| candidate > upper))
     })
 }
 
@@ -780,17 +755,6 @@ fn imported_index_is_valid(
 const FRACTIONAL_INDEX_DIGITS: &[u8] =
     b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
-// Ported from fractional-indexing 3.2.0 at commit 9e55f979 (CC0). Excalidraw
-// v0.18 pins that package, so a different fractional key format is not valid.
-fn generate_n_keys_between(
-    lower: Option<&str>,
-    upper: Option<&str>,
-    count: usize,
-) -> Result<Vec<String>, ()> {
-    let mut remaining_bytes = usize::MAX;
-    generate_n_keys_between_bounded(lower, upper, count, &mut remaining_bytes).map_err(|_error| ())
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeyGenerationError {
     Invalid,
@@ -809,6 +773,8 @@ fn next_key(
     Ok(key)
 }
 
+// Ported from fractional-indexing 3.2.0 at commit 9e55f979 (CC0). Excalidraw
+// v0.18 pins that package, so a different fractional key format is not valid.
 fn generate_n_keys_between_bounded(
     lower: Option<&str>,
     upper: Option<&str>,
@@ -997,9 +963,8 @@ fn validate_order_key(key: &str) -> Result<(), ()> {
         return Err(());
     }
     let integer = integer_part(key)?;
-    validate_integer(integer)?;
     if key[integer.len()..].ends_with('0')
-        || !key[integer.len()..]
+        || !key[1..]
             .bytes()
             .all(|byte| fractional_digit(byte).is_some())
     {
@@ -1008,20 +973,7 @@ fn validate_order_key(key: &str) -> Result<(), ()> {
     Ok(())
 }
 
-fn validate_integer(integer: &str) -> Result<(), ()> {
-    if integer.len() == integer_length(*integer.as_bytes().first().ok_or(())?)?
-        && integer[1..]
-            .bytes()
-            .all(|byte| fractional_digit(byte).is_some())
-    {
-        Ok(())
-    } else {
-        Err(())
-    }
-}
-
 fn increment_integer(integer: &str) -> Result<Option<String>, ()> {
-    validate_integer(integer)?;
     let mut bytes = integer.as_bytes().to_vec();
     let head = bytes[0];
     let mut carry = true;
@@ -1055,7 +1007,6 @@ fn increment_integer(integer: &str) -> Result<Option<String>, ()> {
 }
 
 fn decrement_integer(integer: &str) -> Result<String, ()> {
-    validate_integer(integer)?;
     let mut bytes = integer.as_bytes().to_vec();
     let head = bytes[0];
     let mut borrow = true;
@@ -1114,17 +1065,6 @@ fn json_revision_key(key: &RevisionKey) -> Value {
         Value::from(key.version),
         Value::from(key.nonce),
     ])
-}
-
-fn validate_app_state(object: &Map<String, Value>) -> Result<(), SceneImportError> {
-    for (key, value) in object {
-        if !valid_app_state_property(key, value) {
-            return Err(SceneImportError::Invalid {
-                reason: "an appState property has an invalid native value",
-            });
-        }
-    }
-    Ok(())
 }
 
 fn valid_app_state_property(key: &str, value: &Value) -> bool {
