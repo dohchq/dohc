@@ -20,13 +20,59 @@ const SEND_BUDGET: Duration = Duration::from_secs(5);
 /// How often a relay may still ask for parts that it was sent.
 const MAX_ASKS: u8 = 3;
 
+type Revision = (String, String, String);
+
+/// An upload can span many calls. Only count a retry when the relay
+/// asks again after a complete round or loses an acknowledged part.
+#[derive(Default)]
+pub(crate) struct FileRounds {
+    files: BTreeMap<Revision, FileRound>,
+    sending: Option<SentBatch>,
+}
+
+#[derive(Default)]
+struct FileRound {
+    lost: u8,
+    acknowledged: BTreeSet<String>,
+    complete: bool,
+}
+
+struct SentBatch {
+    revision: Revision,
+    parts: Vec<String>,
+    completes_round: bool,
+}
+
+impl FileRounds {
+    fn acknowledge(&mut self) {
+        if let Some(batch) = self.sending.take() {
+            let round = self.files.entry(batch.revision).or_default();
+            round.acknowledged.extend(batch.parts);
+            round.complete = batch.completes_round;
+        }
+    }
+
+    fn accepts_request(&mut self, key: &Revision, missing: &[String]) -> bool {
+        let Some(round) = self.files.get_mut(key) else {
+            return true;
+        };
+        if round.complete || missing.iter().any(|part| round.acknowledged.contains(part)) {
+            round.lost += 1;
+            round.acknowledged.clear();
+            round.complete = false;
+        }
+        round.lost < MAX_ASKS
+    }
+}
+
 /// Content the relay has, as far as this pass knows.
 #[derive(Default)]
 pub(crate) struct RelayContent {
     pub(crate) blobs: BTreeSet<String>,
     /// Earlier refusals in this scan, by version, object and content. A
     /// changed file gets a fresh attempt even when its old manifest failed.
-    pub(crate) refused: BTreeMap<(String, String, String), RelayError>,
+    pub(crate) refused: BTreeMap<Revision, RelayError>,
+    pub(crate) rounds: FileRounds,
     file: Option<FileUpload>,
     /// Something was uploaded, so the next call goes on from more than this one
     /// did, however slow the connection is.
@@ -40,7 +86,6 @@ struct FileUpload {
     /// What the relay still asked for. `None` before it is asked, and again
     /// once all of that was sent.
     missing: Option<Vec<String>>,
-    asks: u8,
     batch: usize,
     /// When this batch started, and its first part. The deferred transport
     /// confirms the whole batch together, or leaves it to replay the error.
@@ -76,6 +121,12 @@ pub struct LargeFileRefusal {
 }
 
 impl PushWorkspaceProgress {
+    /// A batch can arrive after the caller stopped waiting. As with an
+    /// on-time reply, ask again before publishing.
+    pub fn finish_file_batch(&mut self) {
+        self.relay_content.rounds.acknowledge();
+    }
+
     /// The caller stopped waiting for parts. Report the files that already
     /// finished or were refused before this one, just as at the send budget.
     pub fn unfinished_large_files(&self) -> LargeFilesSent {
@@ -269,6 +320,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if goes_in_parts(length) {
             return self.upload_file_parts(store, identity, file, sha256, until, content);
         }
+        content.rounds.sending = None;
         if content.blobs.contains(sha256) {
             return Ok(true);
         }
@@ -308,9 +360,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             blobs,
             file: slot,
             has_sent,
+            rounds,
             ..
         } = content;
+        let key = (
+            file.version_id.clone(),
+            file.object_id.clone(),
+            sha256.to_owned(),
+        );
         if slot.as_ref().is_none_or(|upload| upload.sha256 != sha256) {
+            rounds.sending = None;
             *slot = Some(FileUpload::read(store, sha256)?);
         }
         let upload = slot.as_mut().ok_or(RelayError::InvalidResponse)?;
@@ -318,6 +377,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             if let Some((sent_at, first)) = &upload.sending
                 && blobs.contains(first)
             {
+                rounds.acknowledge();
                 // A slow connection sends fewer parts at a time, because a
                 // batch that is cut off is lost whole.
                 upload.batch = match sent_at.elapsed().as_secs() {
@@ -338,11 +398,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     parts: upload.parts.clone(),
                 })?;
                 if response.missing.is_empty() {
+                    rounds.files.remove(&key);
                     *slot = None;
                     return Ok(true);
                 }
-                upload.asks += 1;
-                if upload.asks > MAX_ASKS
+                if !rounds.accepts_request(&key, &response.missing)
                     || !response
                         .missing
                         .iter()
@@ -382,6 +442,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 })
                 .collect::<Result<Vec<_>, RelayError>>()?;
             upload.sending = Some((Instant::now(), first.clone()));
+            let complete = missing
+                .iter()
+                .all(|part| blobs.contains(part) || batch.contains(part));
+            rounds.sending = Some(SentBatch {
+                revision: key.clone(),
+                parts: batch.clone(),
+                completes_round: complete,
+            });
             self.transport().upload_blobs(uploads)?;
             *has_sent = true;
             blobs.extend(batch);
@@ -424,7 +492,6 @@ impl FileUpload {
                 part_sha256s,
             },
             missing: None,
-            asks: 0,
             batch: 1,
             sending: None,
         })

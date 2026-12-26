@@ -999,6 +999,126 @@ async fn check_late_part(restore: bool) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_relay_that_slowly_loses_a_part_cannot_block_the_next_file() {
+    // A slow fourth manifest, then a slow part with one or two still missing.
+    for (slow_parts, count) in [(false, 1), (true, 1), (true, 2)] {
+        let _held = relay_slow_link_tests::hold_clock();
+        let (_scratch, path) = home();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&path, 1_100).unwrap().actor;
+        let parts = change_film(&actor).await;
+        save_film(&actor, "second.mov", 2).await;
+        let relay = Relay::new(Duration::ZERO);
+        // Only the first part differs. Keep losing it for the first file.
+        relay
+            .taken
+            .lock()
+            .unwrap()
+            .extend(parts.into_iter().skip(1));
+        let first = std::cell::OnceCell::new();
+        let asks = std::cell::Cell::new(0);
+        let mut finished = false;
+        for _ in 0..7 {
+            let sent = actor.relay_with_io(
+                AnsweredBy::default(),
+                RelayOperation::SendLargeFiles {
+                    workspace_id: "ws".into(),
+                },
+                LeaseRegistry::default(),
+                CancellationToken::new(),
+                None,
+                |request, _| {
+                    let losing = if let RelayIoRequest::UploadFile(file) = &request {
+                        let part = &file.parts.part_sha256s[0];
+                        if first.get_or_init(|| part.clone()) == part {
+                            asks.set(asks.get() + 1);
+                            Some((file.parts.part_sha256s[..count].to_vec(), asks.get()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    let slow_part = slow_parts && !request.uploads().is_empty();
+                    let relay = Arc::clone(&relay);
+                    async move {
+                        if let Some((missing, attempt)) = losing {
+                            // Force a fresh observation after the last acknowledgement.
+                            tokio::time::sleep(if !slow_parts && attempt >= 4 {
+                                Duration::from_secs(25)
+                            } else {
+                                Duration::from_millis(50)
+                            })
+                            .await;
+                            return Ok(RelayIoResponse::UploadFile(FileUploadResponse { missing }));
+                        }
+                        if slow_part {
+                            tokio::time::sleep(Duration::from_secs(25)).await;
+                        }
+                        relay.answer(request).await
+                    }
+                },
+            );
+            let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+            let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+                panic!("{sent:?}");
+            };
+            if !sent.has_more {
+                assert!(sent.has_changes, "{sent:?}");
+                assert_eq!(sent.refused.len(), 1);
+                assert_eq!(sent.refused[0].error, RelayError::InvalidResponse);
+                assert_eq!(asks.get(), 4);
+                finished = true;
+                break;
+            }
+        }
+        assert!(
+            finished,
+            "first file asked {} times, slow parts: {slow_parts}, missing: {count}",
+            asks.get()
+        );
+        supervisor.close(&path).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_with_a_slow_reply_for_each_part_still_arrives() {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    change_film(&actor).await;
+    let relay = Relay::new(Duration::ZERO);
+    let mut finished = false;
+    for _ in 0..(2 * PARTS) {
+        *relay.parts_take.lock().unwrap() = Duration::from_secs(25);
+        let sent = relay_slow_link_tests::as_time_passes(
+            &actor,
+            run(
+                &actor,
+                &relay,
+                RelayOperation::SendLargeFiles {
+                    workspace_id: "ws".into(),
+                },
+            ),
+        )
+        .await;
+        let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+            panic!("{sent:?}");
+        };
+        assert!(sent.refused.is_empty(), "{sent:?}");
+        if !sent.has_more {
+            assert!(sent.has_changes);
+            assert_eq!(relay.taken.lock().unwrap().len(), PARTS);
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn slow_manifest_refusals_leave_time_for_a_file_that_fits() {
     let _held = relay_slow_link_tests::hold_clock();
     let (_scratch, path) = home();

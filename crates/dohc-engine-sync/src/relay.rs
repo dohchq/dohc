@@ -1727,12 +1727,13 @@ pub(crate) fn push_identity(
 }
 
 impl PushWorkspaceProgress {
-    /// Begin a new call in an unfinished scan. Keep only file refusals, never
-    /// an upload success, a list of files to send or a cursor. The first read
-    /// checks the identity again and forgets refusals from an older feed.
-    pub fn take_file_refusals(&mut self, previous: &mut Self) {
+    /// Begin a new call in an unfinished scan. Keep refusals and retry
+    /// counts, never proof of upload, a list of files to send or a cursor.
+    /// The first read checks the identity again and forgets an older feed.
+    pub fn take_file_scan(&mut self, previous: &mut Self) {
         self.confirmed_identity = previous.confirmed_identity.take();
         self.relay_content.refused = std::mem::take(&mut previous.relay_content.refused);
+        self.relay_content.rounds = std::mem::take(&mut previous.relay_content.rounds);
     }
 
     /// Forget what another identity's relay has.

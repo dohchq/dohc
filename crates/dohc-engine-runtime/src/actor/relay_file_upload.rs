@@ -23,7 +23,13 @@ pub(super) struct FileScan {
     asked: Option<Instant>,
     /// The first batch's wait, for refusals throughout this scan.
     since: Option<Instant>,
-    part: Option<UploadReply>,
+    part: Option<PendingPart>,
+}
+
+struct PendingPart {
+    reply: UploadReply,
+    /// The lane may have been occupied by a different push's upload.
+    covers_batch: bool,
 }
 
 struct PendingCheck {
@@ -48,7 +54,7 @@ impl FileScan {
                 .push_progress
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take_file_refusals(&mut self.progress);
+                .take_file_scan(&mut self.progress);
         } else {
             *self = Self::default();
         }
@@ -65,7 +71,7 @@ impl FileScan {
             .push_progress
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.progress.take_file_refusals(&mut progress);
+        self.progress.take_file_scan(&mut progress);
     }
 
     pub(super) fn check<F, Fut>(
@@ -98,10 +104,17 @@ impl FileScan {
         // may no longer need sending, or a regular push may have waited for
         // the same upload. Neither should swallow an expired sign-in.
         let by = started + MAX_FILE_PUSH;
-        if let Some(reply) = &mut self.part {
-            let Some((_, sent)) = reply.wait(by).await else {
+        if let Some(part) = &mut self.part {
+            let Some((_, sent)) = part.reply.wait(by).await else {
                 return Ok(false);
             };
+            if sent.is_ok() && part.covers_batch {
+                transport
+                    .push_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .finish_file_batch();
+            }
             self.part = None;
             if matches!(sent, Err(RelayError::Unauthorized)) {
                 return Err(RuntimeError::Relay(RelayError::Unauthorized));
@@ -272,7 +285,10 @@ impl FileUploads {
             };
             let Some((at, sent)) = running.reply.wait(answer_by).await else {
                 if let Some(scan) = scan {
-                    scan.part = Some(running.reply.clone());
+                    scan.part = Some(PendingPart {
+                        reply: running.reply.clone(),
+                        covers_batch: batch.iter().all(|part| running.sha256s.contains(part)),
+                    });
                 }
                 return None;
             };
