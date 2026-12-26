@@ -63,12 +63,51 @@ it("treats a dataset JSON read that reaches its deadline as temporarily busy", a
     .spyOn(AbortSignal, "timeout")
     .mockImplementation((ms) => (ms === 30_000 ? elapsed : timeout(ms)));
   try {
-    const result = await f.invoke();
-    expect(result.status).toBe(503);
-    expect(await result.json()).toMatchObject({ code: "server_busy" });
+    for (const request of [
+      () => f.invoke(),
+      () => f.http(`${f.path}/replica/page`, {}),
+      () => f.http(`${f.path}/replica/blob`, {}),
+    ]) {
+      const result = await request();
+      expect(result.status).toBe(503);
+      expect(await result.json()).toMatchObject({ code: "server_busy" });
+    }
   } finally {
     clock.mockRestore();
   }
+});
+
+it("logs unexpected Collection copy failures and reports an internal error", async () => {
+  const f = await httpFixture();
+  const capture = vi.spyOn(f.host, "replicaCapture").mockImplementationOnce(() => {
+    throw new Error("copy test failure");
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await f.http(`${f.path}/replica/capture`);
+    expect(result.status).toBe(500);
+    expect(await result.json()).toMatchObject({ code: "internal_error" });
+    expect(log).toHaveBeenCalledWith("[sync-relay] unhandled error", expect.any(String));
+  } finally {
+    log.mockRestore();
+    capture.mockRestore();
+  }
+});
+
+it("distinguishes malformed Collection copy inputs from a changed copy", async () => {
+  const f = await httpFixture();
+  expect((await f.activate()).status).toBe(200);
+  const path = `${f.path}/replica`;
+  const { head, checkpoint } = await (await f.http(`${path}/capture`)).json();
+  const page = (after: unknown) => f.http(`${path}/page`, { through: head, after, limit: 1 });
+  const blob = (record: unknown) => f.http(`${path}/blob`, { record, offset: 0, length: 1 });
+  const stale = { ...head, digest: "0".repeat(64) };
+  expect((await page(stale)).status).toBe(409);
+  expect((await page(null)).status).toBe(400);
+  expect((await blob(null)).status).toBe(400);
+  expect((await blob({ cursor: stale })).status).toBe(400);
+  expect((await blob({ ...checkpoint, definitionJson: "{" })).status).toBe(400);
+  expect((await page(head)).status).toBe(200);
 });
 
 it("reports a conflict when exporting a Collection before it is set up", async () => {

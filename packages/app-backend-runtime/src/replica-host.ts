@@ -1,3 +1,4 @@
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import type {
   DatasetCursor,
   DatasetJournal,
@@ -23,6 +24,16 @@ export interface DatasetReplicaPage {
   changes?: Array<Uint8Array | null>;
 }
 
+// Only classify the caller's metadata as invalid. Failures reading stored records belong to the host.
+function copyInput<T>(parse: (value: unknown) => T, value: unknown): T {
+  try {
+    return parse(value);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new DatasetHostError("invalid", error.message);
+  }
+}
+
 /** These unfiltered committed bytes are available only to the workspace owner. */
 export function createDatasetReplicaHost<Context>(options: {
   journal: DatasetJournal;
@@ -32,13 +43,12 @@ export function createDatasetReplicaHost<Context>(options: {
     const token = JSON.stringify(options.owner(context, scope));
     return () => {
       if (JSON.stringify(options.owner(context, scope)) !== token)
-        throw Error("Collection access changed. Reopen the workspace.");
+        throw new DatasetHostError("conflict", "Collection access changed. Reopen the workspace.");
     };
   }
-  function scoped(scope: DatasetScope, raw: DatasetCursor) {
-    const cursor = parseRecoveryCursor(raw);
+  function scoped(scope: DatasetScope, cursor: DatasetCursor) {
     if (cursor.workspaceId !== scope.workspaceId || cursor.datasetId !== scope.datasetId)
-      throw Error("This Collection copy belongs to another Collection.");
+      throw new DatasetHostError("conflict", "This Collection copy belongs to another Collection.");
     return cursor;
   }
   return {
@@ -53,8 +63,8 @@ export function createDatasetReplicaHost<Context>(options: {
       input: DatasetScope & { through: DatasetCursor; after: DatasetCursor; limit?: number },
     ): DatasetReplicaPage {
       const authorize = access(context, input),
-        through = scoped(input, input.through),
-        after = scoped(input, input.after);
+        through = scoped(input, copyInput(parseRecoveryCursor, input.through)),
+        after = scoped(input, copyInput(parseRecoveryCursor, input.after));
       const [previous] = options.journal.exportPage({
         scope: input,
         through,
@@ -63,7 +73,7 @@ export function createDatasetReplicaHost<Context>(options: {
         authorize,
       });
       if (!previous || !equalRecoveryCursor(previous.cursor, after))
-        throw Error("The Collection copy changed. Download it again.");
+        throw new DatasetHostError("conflict", "The Collection copy changed. Download it again.");
       const records = options.journal.exportPage({
         scope: input,
         through,
@@ -79,22 +89,17 @@ export function createDatasetReplicaHost<Context>(options: {
       input: DatasetScope & { record: JournalExportRecord; offset: number; length?: number },
     ): Uint8Array {
       const authorize = access(context, input);
-      scoped(input, input.record.cursor);
+      const requested = copyInput(parseRecoveryJournalRecord, input.record);
+      const through = scoped(input, requested.cursor);
       const [record] = options.journal.exportPage({
         scope: input,
-        through: input.record.cursor,
-        afterRevision: input.record.cursor.revision - 1,
+        through,
+        afterRevision: through.revision - 1,
         limit: 1,
         authorize,
       });
-      if (
-        !record ||
-        !sameJournalRecord(
-          parseRecoveryJournalRecord(record),
-          parseRecoveryJournalRecord(input.record),
-        )
-      )
-        throw Error("The Collection record changed.");
+      if (!record || !sameJournalRecord(parseRecoveryJournalRecord(record), requested))
+        throw new DatasetHostError("conflict", "The Collection record changed.");
       const bytes = options.journal.exportBlob({
         scope: input,
         record,
