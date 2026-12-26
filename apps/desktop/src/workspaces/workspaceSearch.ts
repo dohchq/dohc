@@ -120,7 +120,8 @@ export function buildRipgrepArgs(request: WorkspaceSearchRequest): string[] {
   // toSearchEntries backstop below. A glob can't spare `.env.example` from
   // `.env.*`, so the backstop alone drops `.env.local` and its kin.
   args.push("--iglob", "!**/*.env", "--iglob", "!**/.env/**");
-  args.push("--", request.query);
+  // Explicitly search the root. With no path, rg treats an empty folder as an error.
+  args.push("--", request.query, ".");
   return args;
 }
 
@@ -339,10 +340,11 @@ export function startRipgrepSearch(options: {
 async function settlesWithin(settled: Promise<void>, timeoutMs: number): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     const timer = setTimeout(() => resolve(false), timeoutMs);
-    void settled.then(() => {
+    const done = () => {
       clearTimeout(timer);
       resolve(true);
-    });
+    };
+    void settled.then(done, done);
   });
 }
 

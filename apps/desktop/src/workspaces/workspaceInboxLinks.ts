@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { dump, load } from "js-yaml";
+import { dump, EVENT_SCALAR, getScalarValue, parseEvents, SCALAR_STYLE_PLAIN } from "js-yaml";
 import type { Definition, Image, Link, Nodes as MdNodes, Root as MdRoot } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -295,34 +295,40 @@ function collectMarkdownLinkNodes(body: string): Array<Link | Image | Definition
 export function extractInboxAttachmentLinks(markdown: string): string[] {
   const split = splitMarkdownFrontmatter(markdown);
   const body = split ? split.body : markdown;
-  const found: string[] = [];
+  const found = new Set<string>();
   for (const node of collectMarkdownLinkNodes(body)) {
     if (!node.url.startsWith("files/")) continue;
-    const decoded = decodeMarkdownTarget(node.url);
+    const decoded = decodeMarkdownTarget(splitUrlSuffix(node.url).pathPart);
     if (!decoded) continue;
     const fullPath = `${INBOX_COLLECTION_PATH}/${decoded}`;
     if (!isInboxAttachmentPath(fullPath)) continue;
-    found.push(fullPath);
+    found.add(fullPath);
   }
-  return found;
+  return [...found];
 }
 
 function rewriteFrontmatterAttachment(
   yamlBlock: string,
   moves: readonly { fromPath: string; toPath: string }[],
 ): string {
-  return yamlBlock.replace(/^Attachment:[^\r\n]+/mu, (line) => {
-    let path: unknown;
-    try {
-      path = load(line.slice("Attachment:".length).trim(), { maxAliases: 0, maxDepth: 4 });
-    } catch {
-      return line;
-    }
-    const moved = moves.find((move) => move.fromPath === path);
-    return moved
-      ? dump({ Attachment: moved.toPath }, { lineWidth: -1, noRefs: true }).trimEnd()
-      : line;
-  });
+  return yamlBlock.replace(
+    /^(Attachment:[ \t]+)([^\r\n]+)/mu,
+    (line, key: string, value: string) => {
+      try {
+        const [, scalar] = parseEvents(value, { maxDepth: 4 });
+        if (scalar?.type !== EVENT_SCALAR || scalar.anchorStart >= 0 || scalar.tagStart >= 0)
+          return line;
+        const path = getScalarValue(value, scalar);
+        const moved = moves.find((move) => move.fromPath === path);
+        if (!moved) return line;
+        // Quoted scalar offsets omit the quotes. Keep inline comments and spacing after the value.
+        const end = scalar.valueEnd + (scalar.style === SCALAR_STYLE_PLAIN ? 0 : 1);
+        return key + dump(moved.toPath, { lineWidth: -1 }).trimEnd() + value.slice(end);
+      } catch {
+        return line;
+      }
+    },
+  );
 }
 
 function posixDirname(relativePath: string): string {
@@ -375,18 +381,9 @@ function rewriteBodyLinkTargets(
 ): string {
   const spans: Array<{ start: number; end: number; replacement: string }> = [];
   for (const node of collectMarkdownLinkNodes(body)) {
-    const decoded = decodeMarkdownTarget(node.url);
-    let replacement = replacements.get(decoded ?? node.url);
-    if (replacement === undefined && replacements.size > 0) {
-      const { pathPart, suffix } = splitUrlSuffix(node.url);
-      if (suffix) {
-        const decodedPath = decodeMarkdownTarget(pathPart);
-        const mappedPath = replacements.get(decodedPath ?? pathPart);
-        if (mappedPath !== undefined) {
-          replacement = `${mappedPath}${encodeMarkdownSuffix(suffix)}`;
-        }
-      }
-    }
+    const { pathPart, suffix } = splitUrlSuffix(node.url);
+    const mapped = replacements.get(decodeMarkdownTarget(pathPart) ?? pathPart);
+    let replacement = mapped === undefined ? undefined : mapped + encodeMarkdownSuffix(suffix);
     if (replacement === undefined && rebaseDirs) {
       replacement =
         rebaseRelativeMarkdownUrl(node.url, rebaseDirs.fromDir, rebaseDirs.toDir) ?? undefined;

@@ -483,7 +483,7 @@ async function readFrontmatterMap(absolutePath: string): Promise<Map<string, Col
 async function scanInboxRecordsFromDisk(
   rootPath: string,
   statusFilter: InboxStatus | undefined,
-): Promise<InboxItemSummary[]> {
+): Promise<{ items: InboxItemSummary[]; truncated: boolean }> {
   try {
     await assertInsideResolvedSubtree(
       rootPath,
@@ -493,7 +493,7 @@ async function scanInboxRecordsFromDisk(
       "Incoming folder",
     );
   } catch {
-    return [];
+    return { items: [], truncated: false };
   }
   const inboxAbs = join(rootPath, INBOX_COLLECTION_PATH);
   const entries = await readdir(inboxAbs, { withFileTypes: true }).catch(() => []);
@@ -502,11 +502,10 @@ async function scanInboxRecordsFromDisk(
     .map((entry) => entry.name)
     // Incoming prefixes names with the capture date. Scan the newest dates first.
     .sort()
-    .reverse()
-    .slice(0, MAX_FALLBACK_SCAN_FILES);
+    .reverse();
 
   const items: InboxItemSummary[] = [];
-  for (const name of markdownNames) {
+  for (const name of markdownNames.slice(0, MAX_FALLBACK_SCAN_FILES)) {
     const relativePath = `${INBOX_COLLECTION_PATH}/${name}`;
     const absolutePath = join(inboxAbs, name);
     try {
@@ -544,7 +543,7 @@ async function scanInboxRecordsFromDisk(
     const byDate = (right.received ?? "").localeCompare(left.received ?? "");
     return byDate !== 0 ? byDate : right.path.localeCompare(left.path);
   });
-  return items;
+  return { items, truncated: markdownNames.length > MAX_FALLBACK_SCAN_FILES };
 }
 
 export async function listInboxItems(
@@ -585,11 +584,11 @@ export async function listInboxItems(
     };
   }
 
-  const diskItems = await scanInboxRecordsFromDisk(workspace.rootPath, input.status);
+  const { items, truncated } = await scanInboxRecordsFromDisk(workspace.rootPath, input.status);
   return {
     exists: true,
-    items: diskItems.slice(0, limit),
-    hasMore: diskItems.length > limit,
+    items: items.slice(0, limit),
+    hasMore: truncated || items.length > limit,
   };
 }
 

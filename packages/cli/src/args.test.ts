@@ -3,6 +3,12 @@ import { parseCliArguments } from "./args";
 import { executeCli } from "./index";
 import { renderCliResult } from "./render";
 
+it("distinguishes a partial Incoming listing from an empty one", () => {
+  const result = { exists: true, items: [], hasMore: true };
+  expect(renderCliResult("inboxList", result)).toContain("when indexing finishes");
+  expect(renderCliResult("inboxList", { ...result, hasMore: false })).toBe("Incoming is empty.");
+});
+
 it("parses Access refresh without operands", () => {
   expect(parseCliArguments(["access", "refresh"], {})).toMatchObject({ verb: "accessRefresh" });
   for (const extra of ["workspace", "sharing-open"])

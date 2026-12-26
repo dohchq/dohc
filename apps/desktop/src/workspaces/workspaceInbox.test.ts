@@ -173,12 +173,17 @@ describe("workspaceInbox", () => {
       const date = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
       await writeFile(
         join(rootPath, INBOX_COLLECTION_PATH, date + ".md"),
-        "---\nTitle: " + i + "th\n---\n",
+        "---\nTitle: " + i + "th\nStatus: " + (i === 0 ? "New" : "Archived") + "\n---\n",
       );
     }
     const listed = await listInboxItems(operation.workspace, { limit: 1 }, host);
     expect(listed.items[0]?.title).toBe("250th");
     expect(listed.hasMore).toBe(true);
+    expect(await listInboxItems(operation.workspace, { status: "New" }, host)).toEqual({
+      exists: true,
+      items: [],
+      hasMore: true,
+    });
   });
 
   it("refuses to turn a person's own Incoming folder into a Collection", async () => {
