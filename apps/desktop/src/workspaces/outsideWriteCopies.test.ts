@@ -280,6 +280,69 @@ describe("materialization keeps outside bytes before replacement", () => {
     }
   });
 
+  it.each([false, true])(
+    "retires the old notice before a kept name is reused, interrupted=%s",
+    async (interrupted) => {
+      const { rootPath, workspace, copies, isRecorded } = await setup();
+      const film = join(rootPath, "film.mov");
+      const name = "film (kept copy).mov";
+      const kept = join(rootPath, name);
+      const aside = join(rootPath, "elsewhere.mov");
+      const move = () =>
+        copies.beforeWrite(
+          "film.mov",
+          { sha256: hash("incoming") },
+          () => true,
+          isRecorded,
+          async (_, destination) => {
+            if (interrupted) await rename(aside, film);
+            await rename(film, join(rootPath, destination));
+            if (interrupted) throw new Error("lost reply");
+          },
+        );
+      for (const reuse of ["write", "keep"]) {
+        await writeFile(film, "local");
+        if (interrupted) {
+          await writeFile(aside, "new writer");
+          await expect(move()).rejects.toThrow("lost reply");
+        } else await move();
+        expect(await copies.list()).toHaveLength(interrupted ? 0 : 1);
+        await rename(kept, aside);
+        if (reuse === "write") {
+          await copies.beforeWrite(name, Buffer.from("incoming"), () => true, isRecorded);
+          await writeFile(kept, "incoming");
+          for (const state of [copies, outsideWriteCopies(workspace)]) {
+            await expect(
+              state.beforeWrite(
+                name,
+                null,
+                () => true,
+                async () => true,
+              ),
+            ).resolves.toMatchObject({ kept: false });
+            expect(await state.list()).toEqual([]);
+          }
+          await unlink(kept);
+        } else {
+          await writeFile(film, "second");
+          await copies.beforeWrite(
+            "film.mov",
+            { sha256: hash("incoming") },
+            () => true,
+            isRecorded,
+            async (_, destination) => rename(film, join(rootPath, destination)),
+          );
+          expect(await outsideWriteCopies(workspace).list()).toEqual([
+            ["film.mov", name, expect.any(String)],
+          ]);
+          expect(await readdir(join(rootPath, ".dohc/local/outside-write-copies"))).toHaveLength(1);
+        }
+        expect(await readFile(aside, "utf8")).toBe(interrupted ? "new writer" : "local");
+        await unlink(aside);
+      }
+    },
+  );
+
   it("does not replace the original if the durable receipt fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();
     await writeFile(join(rootPath, "n.md"), "AGENT-1");

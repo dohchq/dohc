@@ -206,12 +206,14 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
   }
+  function couldBeKept(path: string) {
+    const leaf = posix.basename(path).toLowerCase();
+    return leaf.includes(" (kept copy") || (process.platform === "win32" && leaf.includes("~"));
+  }
   // Another page can take a kept name, even through an alias of its folder.
   // Check the original itself before allowing an ordinary write to replace it.
   async function movedOriginal(path: string, source: CopySource) {
-    const leaf = posix.basename(path).toLowerCase();
-    if (!leaf.includes(" (kept copy") && !(process.platform === "win32" && leaf.includes("~")))
-      return;
+    if (!couldBeKept(path)) return;
     const { rows, errors } = await records();
     if (errors.length) throw errors[0];
     let moved: SavedCopy | undefined;
@@ -244,6 +246,33 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       throw new Error(`${path} changed while dohc checked its kept copy.`);
     return moved;
   }
+  async function forget(savedRecords: SavedCopy[], record: SavedCopy) {
+    await unlink(join(await directory(), record.name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const index = savedRecords.indexOf(record);
+    if (index !== -1) savedRecords.splice(index, 1);
+  }
+  // Someone may have moved a copy away since the last notice poll. Reuse
+  // its name only after retiring the old receipt, including a pending move.
+  async function beforeReuse(path: string) {
+    const { rows, errors } = await records();
+    if (errors.length) throw errors[0];
+    const leaf = (name: string) => posix.basename(name).normalize("NFC").toLowerCase();
+    const name = leaf(path);
+    for (const row of [...rows]) {
+      if (leaf(row.copy) !== name) continue;
+      const saved = await checked(row.copy);
+      const missing = await lstat(saved).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT") return true;
+          throw error;
+        },
+      );
+      if (missing) await forget(rows, row);
+    }
+  }
   async function list(onReadError: (error: unknown) => void): Promise<[string, string, string][]> {
     const rows: [string, string, string][] = [];
     // Cached rows can't show that the folder was blocked or replaced since.
@@ -264,13 +293,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         });
       if (exists && record.name.endsWith(".moving")) continue;
       if (exists) rows.push([record.path, record.copy, record.id]);
-      else {
-        await unlink(join(await directory(), record.name)).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-        const index = savedRecords.indexOf(record);
-        if (index !== -1) savedRecords.splice(index, 1);
-      }
+      else await forget(savedRecords, record);
     }
     return rows;
   }
@@ -373,14 +396,15 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       copy = posix.join(posix.dirname(moved?.copy ?? path), `${shortStem}${suffix}`);
       if (!admitCopy(copy)) continue;
       destination = await checked(copy);
+      const taken = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (taken) continue;
+      await beforeReuse(copy);
       if (keepOriginal) {
         // The engine moves the original itself, so an editor that still has
         // it open keeps writing into the kept copy. Both moves are exclusive.
-        const taken = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return null;
-          throw error;
-        });
-        if (taken) continue;
         await remember(copy);
         return true;
       }
@@ -456,7 +480,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         // names could otherwise displace one another on every pull.
         if (stored && !unlinked && incoming.sha256 !== source?.sha256)
           throw new Error(`Cannot place ${path} through a linked folder.`);
-        if (source === null) return { kept: false, useHead: plain, diskSha256: null };
+        if (source === null) {
+          if (couldBeKept(path)) await beforeReuse(path).catch((cause) => copyFailure(path, cause));
+          return { kept: false, useHead: plain, diskSha256: null };
+        }
         const diskSha256 = source.sha256;
         const moved = await movedOriginal(path, source).catch((cause) => copyFailure(path, cause));
         const same =
