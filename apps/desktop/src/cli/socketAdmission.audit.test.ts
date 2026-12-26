@@ -205,6 +205,8 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
 // Optional members of CliWorkspaceContext and CliServerOptions. A situation
 // without optional ports leaves these out; otherwise each one is a port.
 const OPTIONAL_CONTEXT = new Set([
+  "checkRoom",
+  "moveReceivedWidgets",
   "stopSync",
   "shareCopy",
   "shareLinkAgents",
@@ -244,6 +246,16 @@ const OPTIONAL_CONTEXT = new Set([
   "inbox",
 ]);
 const OPTIONAL_PORTS = [
+  "endedCopies",
+  "privateCopies",
+  "browser",
+  "appOpen",
+  "agentCommented",
+  "ownerOnlyThreads",
+  "roomHome",
+  "relistRoom",
+  "waitRoom",
+  "ownRoomMessage",
   "serverAccount",
   "readWorkspaceStatus",
   "notices",

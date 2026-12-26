@@ -509,6 +509,7 @@ export interface ShareViewDaemonHarness {
       access: ShareAccess;
     };
     recordRefusals?: (refusals: ShareViewRefusal[]) => Promise<void>;
+    recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
     recordCollisions?: (paths: readonly string[]) => Promise<void>;
     shareStands?: () => Promise<boolean>;
   }) => Promise<PullShareViewResult>;
@@ -575,14 +576,7 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
         rootPath: target.rootPath,
         relay: bound,
       });
-      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions, shareStands }) =>
-        await client.pullShareView({
-          shareId,
-          grantedSelector,
-          recordRefusals,
-          recordCollisions,
-          shareStands,
-        });
+      return (request) => client.pullShareView(request);
     },
     async closeAll() {
       await sessions.closeAll();

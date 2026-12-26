@@ -17,76 +17,20 @@ describe("desktop relay helpers", () => {
   // version is "the whole tracked workspace" to the engine — so a relay that
   // merely omits or corrupts the field would disarm the containment.
   it("refuses a share whose selector it cannot read, instead of widening the grant", async () => {
+    const valid = {shareId: "share-a", genericChatWritable: true, access: "view", selector: { paths: ["docs"], versionId: null }};
+    const {selector, ...withoutSelector} = valid;
+    const {access: _access, ...withoutAccess} = valid;
+    const {genericChatWritable: _writable, ...withoutWritable} = valid;
+    await expect(fetchShareViewInfo({ relay: relay(vi.fn<typeof globalThis.fetch>(async () => Response.json(valid))), shareId: valid.shareId })).resolves.toMatchObject({selector});
     const unreadable = [
-      { shareId: "share-a" }, // selector missing entirely
-      { shareId: "share-a", selector: null },
-      { shareId: "share-a", selector: "docs" },
-      // Each row below carries a valid access, so it is refused for the
-      // reason it names and not for a missing level.
-      { shareId: "share-a", selector: { versionId: "v1" }, access: "view" }, // no paths array
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs", 7], versionId: null },
-        access: "view",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: [""], versionId: null },
-        access: "view",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: "" },
-        access: "view",
-      },
-      // Selects nothing at all: the relay refuses to CREATE this one, so a
-      // response carrying it is not a grant.
-      {
-        shareId: "share-a",
-        selector: { paths: [], versionId: null },
-        access: "view",
-      },
-      // The level dimension. An otherwise perfect selector whose level
-      // is missing or unreadable is refused too: the level is pinned with the
-      // grant, and reading an unreadable one as "view" would invent a grant
-      // the relay never stated.
-      { shareId: "share-a", selector: { paths: ["docs"], versionId: null } },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null, access: "edit" },
-      }, // retired nested access is not a compatibility input
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: "View",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: " view",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: "read-only",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: null,
-        genericChatWritable: true,
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: "view",
-      },
-      {
-        shareId: "share-a",
-        selector: { paths: ["docs"], versionId: null },
-        access: "view",
-        genericChatWritable: "yes",
-      },
+      withoutSelector,
+      ...[null, "docs", {versionId: "v1"}, {paths: ["docs", 7], versionId: null}, {paths: [""], versionId: null}, {paths: ["docs"], versionId: ""}, {paths: [], versionId: null}].map(selector => ({...valid, selector})),
+      withoutAccess,
+      // A retired nested level cannot substitute for the required top-level access.
+      {...withoutAccess, selector: {...selector, access:"edit"}},
+      ...["View"," view","read-only",null].map(access => ({...valid, access})),
+      withoutWritable,
+      {...valid, genericChatWritable: "yes"},
     ];
     for (const body of unreadable) {
       await expect(
@@ -94,7 +38,7 @@ describe("desktop relay helpers", () => {
           relay: relay(vi.fn<typeof globalThis.fetch>(async () => Response.json(body))),
           shareId: "share-a",
         }),
-        `a permissive fallback records ${JSON.stringify(body.selector)} as a whole-workspace grant`,
+        `unreadable share ${JSON.stringify(body)}`,
       ).rejects.toBeInstanceOf(ShareSelectorInvalidError);
     }
   });
