@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSettingsIpc } from "./settingsIpc";
 import { settingsOperations } from "./settingsOperations";
-import { registerOperations } from "./operationTable";
+import { registeredOperations } from "../testing/registeredOperations";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 import * as userSettingsStore from "../settings/userSettingsStore";
 import * as workspaceSettingsFile from "../workspaces/workspaceSettingsFile";
@@ -75,7 +75,6 @@ async function harness() {
     withPhysicalOperation: (id, work) => authorities.withOperation(id, work),
   });
   const broadcastUserSettings = vi.fn();
-  const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const capability = createSettingsIpc<Sender, Event, Operation>({
     stateDir: () => stateDirectory,
     setCachedNames: () => undefined,
@@ -93,18 +92,11 @@ async function harness() {
     publishRunners: () => undefined,
     knownWorkspaceIds: () => [entry.workspaceId],
   });
-  registerOperations<typeof settingsOperations, Event, Operation>(
-    {
-      handle: (channel, handler) => {
-        if (handlers.has(channel)) throw new Error(`Duplicate handler: ${channel}`);
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => undefined,
-      withActiveWorkspace: (event, id, message, work) =>
-        withRendererWorkspaceOperation(event.sender, id, message, work),
-    },
+  const invoke = registeredOperations<typeof settingsOperations, Event, Operation>(
     settingsOperations,
     capability,
+    { sender: first },
+    withRendererWorkspaceOperation,
   );
   dispose.push(async () => {
     await sessions.retireAfterCrash(first);
@@ -115,11 +107,7 @@ async function harness() {
     broadcastUserSettings,
     reload: capability.reloadUserSettings,
     stateDirectory: () => stateDirectory,
-    invoke: async (channel: string, payload?: unknown) => {
-      const handler = handlers.get(channel);
-      if (!handler) throw new Error(`Missing handler: ${channel}`);
-      return handler({ sender: first }, payload);
-    },
+    invoke,
   };
 }
 

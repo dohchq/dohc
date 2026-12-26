@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
-import { type WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
 import {
   CollectionAutomations,
@@ -77,40 +76,14 @@ const schemaMoment: VersionedTextMoment = {
 
 function fixture(
   options: {
-    engineCapture?: WorkspaceEngineCapture;
     rootPath?: string;
     granted?: unknown[];
     ledger?: Record<string, unknown[]>;
     links?: unknown[][];
-    // How many link revokes the relay refuses because the link's dependents changed.
-    revokeConflicts?: number;
-    // A link revoke that fails for another reason.
-    revokeError?: Error;
     afterRevoke?: () => Promise<void>;
-    moment?: VersionedTextMoment | null;
-    protectedMoment?: boolean;
-    otherWindow?: boolean;
-    stopLiveEditing?: (
-      path: string,
-      objectId: string,
-    ) => Promise<{ keptEdits: "none" | "kept" | "recovered" }>;
+    moment?: VersionedTextMoment;
     undoRunsOf?: CollectionAutomations["undoRunsOf"];
-    serverRestore?: (
-      definitions: ReadonlyArray<{ collectionPath: string; id: string; definitionHash: string }>,
-      again: boolean,
-      retentionId: string,
-    ) => Promise<Pass>;
-    syncNow?: () => Promise<void>;
-    ledgerError?: () => Error | null;
     runStore?: ReturnType<typeof createAutomationRunStore>;
-    runStoreError?: Error;
-    receiptError?: Error;
-    beforeReceipt?: () => Promise<void>;
-    retainRunsForRestore?: CollectionAutomations["retainRunsForRestore"];
-    releaseError?: () => Error | null;
-    releaseWait?: () => Promise<void>;
-    releaseAllowed?: () => boolean;
-    canRelease?: () => boolean;
   } = {},
 ) {
   const handlers = new Map<string, (event: { sender: string }, payload: unknown) => unknown>();
@@ -141,13 +114,10 @@ function fixture(
     ],
   };
   const links = options.links ?? [[]];
-  let conflicts = options.revokeConflicts ?? 0;
-  const bodies: unknown[] = [];
   const pendingEntries = new Map<string, PendingRestore>();
   const relayJson = vi.fn(
     async (_credentials: string, path: string, init?: RequestInit): Promise<unknown> => {
       calls.push({ path, method: init?.method ?? "GET" });
-      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       if (path === "/sync/shares") return { granted, received: [] };
       const page = /\/shares\/links(?:\?cursor=(\d+))?$/.exec(path);
       if (page) {
@@ -158,8 +128,6 @@ function fixture(
         };
       }
       const read = /\/collection-writes\/([^?]+)\?afterOriginSeq=(-?\d+)$/.exec(path);
-      const ledgerError = read ? options.ledgerError?.() : null;
-      if (ledgerError) throw ledgerError;
       if (read) {
         const pages = ledger[decodeURIComponent(read[1]!)] ?? [
           { writes: [], nextAfterOriginSeq: null },
@@ -183,12 +151,6 @@ function fixture(
       init: RequestInit,
     ): Promise<"ended" | "dependents-changed"> => {
       calls.push({ path, method: init.method ?? "GET" });
-      if (typeof init.body === "string") bodies.push(JSON.parse(init.body));
-      if (options.revokeError) throw options.revokeError;
-      if (conflicts > 0) {
-        conflicts -= 1;
-        return "dependents-changed";
-      }
       for (const list of links)
         for (const link of list as Array<{ status: string }>) link.status = "revoked";
       await options.afterRevoke?.();
@@ -201,16 +163,7 @@ function fixture(
     findRestoreReceipt: vi.fn(async () => null),
     publicationApplied: vi.fn(async () => true),
     readMoment: vi.fn(async (momentId: string): Promise<WorkspaceEngineMomentDetail | null> => {
-      if (options.protectedMoment)
-        return {
-          protected: true,
-          moment: { ...schemaMoment, momentOrder: 1, protected: true } as never,
-        };
-      const restore = restores.get(momentId);
-      if (restore) return { protected: false, moment: restore };
-      return options.moment === null
-        ? null
-        : { protected: false, moment: options.moment ?? schemaMoment };
+      return { protected: false, moment: restores.get(momentId) ?? options.moment ?? schemaMoment };
     }),
     listObjectMomentsAfter: vi.fn(async (objectId: string) =>
       [...restores.values()]
@@ -243,82 +196,70 @@ function fixture(
       },
     ),
   };
-  const queuePull = vi.fn();
   const barrier = vi.fn(async () => undefined);
-  const receiptBatches: number[] = [];
-  const sharesChanged = vi.fn();
-  const automationsFor = (runStore = options.runStore) =>
-    ({
-      undoRunsOf: options.undoRunsOf,
-      makeWritesDurable: barrier,
-      retainRunsForRestore: options.retainRunsForRestore ?? (async () => undefined),
-      pendingRestores: () =>
-        options.runStoreError
-          ? Promise.reject(options.runStoreError)
-          : (runStore?.pendingRestores() ??
-            Promise.resolve(structuredClone([...pendingEntries.values()]))),
-      savePendingRestore: async (
-        entry: Parameters<CollectionAutomations["savePendingRestore"]>[0],
-        whilePending?: string,
-      ) => {
-        if (runStore) await runStore.savePendingRestore(entry, whilePending);
-        else
-          pendingEntries.set(
-            entry.id,
-            structuredClone({ claims: [], ...pendingEntries.get(entry.id), ...entry }),
+  const { runStore } = options;
+  const automations = {
+    undoRunsOf: options.undoRunsOf,
+    makeWritesDurable: barrier,
+    retainRunsForRestore: async () => undefined,
+    pendingRestores: () =>
+      runStore?.pendingRestores() ?? Promise.resolve(structuredClone([...pendingEntries.values()])),
+    savePendingRestore: async (
+      entry: Parameters<CollectionAutomations["savePendingRestore"]>[0],
+      whilePending?: string,
+    ) => {
+      if (runStore) await runStore.savePendingRestore(entry, whilePending);
+      else
+        pendingEntries.set(
+          entry.id,
+          structuredClone({ claims: [], ...pendingEntries.get(entry.id), ...entry }),
+        );
+    },
+    recordRestoreIntents: async (id: string, momentIds: readonly string[]) => {
+      if (runStore) await runStore.recordRestoreIntents(id, momentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) session.intents = [...new Set([...(session.intents ?? []), ...momentIds])];
+      }
+    },
+    recordRestoreReceipts: async (
+      id: string,
+      receipts: readonly { path: string; restoredMomentId: string }[],
+      originalMomentIds: readonly string[] = [],
+    ) => {
+      await barrier();
+      if (runStore) await runStore.recordRestoreReceipts(id, receipts, originalMomentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) {
+          session.receipts.push(...receipts);
+          session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
+        }
+      }
+    },
+    undoRestoreReceipts: async (
+      id: string,
+      momentIds: readonly string[],
+      originalMomentIds: readonly string[] = [],
+    ) => {
+      await barrier();
+      if (runStore) await runStore.undoRestoreReceipts(id, momentIds, originalMomentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) {
+          session.receipts = session.receipts.filter(
+            (file) => !momentIds.includes(file.restoredMomentId),
           );
-      },
-      recordRestoreIntents: async (id: string, momentIds: readonly string[]) => {
-        if (runStore) await runStore.recordRestoreIntents(id, momentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) session.intents = [...new Set([...(session.intents ?? []), ...momentIds])];
+          session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
         }
-      },
-      recordRestoreReceipts: async (
-        id: string,
-        receipts: readonly { path: string; restoredMomentId: string }[],
-        originalMomentIds: readonly string[] = [],
-      ) => {
-        if (options.receiptError) throw options.receiptError;
-        await barrier();
-        await options.beforeReceipt?.();
-        receiptBatches.push(receipts.length);
-        if (runStore) await runStore.recordRestoreReceipts(id, receipts, originalMomentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) {
-            session.receipts.push(...receipts);
-            session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
-          }
-        }
-      },
-      undoRestoreReceipts: async (
-        id: string,
-        momentIds: readonly string[],
-        originalMomentIds: readonly string[] = [],
-      ) => {
-        await barrier();
-        await options.beforeReceipt?.();
-        receiptBatches.push(momentIds.length);
-        if (runStore) await runStore.undoRestoreReceipts(id, momentIds, originalMomentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) {
-            session.receipts = session.receipts.filter(
-              (file) => !momentIds.includes(file.restoredMomentId),
-            );
-            session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
-          }
-        }
-      },
-      removePendingRestore: async (id: string) => {
-        if (runStore) await runStore.removePendingRestore(id);
-        else pendingEntries.delete(id);
-      },
-    }) as unknown as CollectionAutomations;
-  let automations = automationsFor();
-  const recovery = registerStopAndRestoreIpc<
+      }
+    },
+    removePendingRestore: async (id: string) => {
+      if (runStore) await runStore.removePendingRestore(id);
+      else pendingEntries.delete(id);
+    },
+  } as unknown as CollectionAutomations;
+  registerStopAndRestoreIpc<
     string,
     { sender: string },
     { workspaceId: string; rootPath: string },
@@ -330,8 +271,8 @@ function fixture(
     string
   >({
     currentAutomations: () => automations,
-    canReleaseRuns: () => options.canRelease?.() ?? true,
-    hasOtherWorkspaceWindow: () => options.otherWindow ?? false,
+    canReleaseRuns: () => true,
+    hasOtherWorkspaceWindow: () => false,
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: () => undefined,
     withRendererWorkspaceOperation: async (_sender, _workspaceId, _message, work) =>
@@ -348,71 +289,41 @@ function fixture(
       init?: RequestInit,
     ) => Promise<Result>,
     endLink,
-    sharesChanged,
-    requireEngineCapture: async () => ({ capture: options.engineCapture ?? capture }),
+    sharesChanged: () => undefined,
+    requireEngineCapture: async () => ({ capture }),
     localPerson: async () => account.person,
-    stopLiveEditing: async (_operation, path, objectId) =>
-      (await options.stopLiveEditing?.(path, objectId)) ?? { keptEdits: "none" },
-    queuePull,
+    stopLiveEditing: async () => ({ keptEdits: "none" }),
+    queuePull: () => undefined,
     deletePath: async () => undefined,
     notifyRenderer: () => undefined,
     assertOriginalWorkspace: () => undefined,
-    syncNow: async () => {
-      await options.syncNow?.();
-    },
+    syncNow: async () => undefined,
     serverRuns: {
-      releaseRestore: async (_workspaceId, retentionId) => {
+      releaseRestore: async (_id, retentionId) => {
         releases.push(retentionId);
-        await options.releaseWait?.();
-        const error = options.releaseError?.();
-        if (error) throw error;
-        return options.releaseAllowed?.() ?? true;
+        return true;
       },
-      restore: async (_workspaceId, definitions, again, retentionId) => {
-        if (definitions.length === 0) {
-          releases.push(retentionId);
-          await options.releaseWait?.();
-          const error = options.releaseError?.();
-          if (error) throw error;
-          return NOTHING;
-        }
-        return (await options.serverRestore?.(definitions, again, retentionId)) ?? NOTHING;
+      restore: async (_id, definitions, _again, retentionId) => {
+        if (!definitions.length) releases.push(retentionId);
+        return NOTHING;
       },
     },
   });
   const call = (channel: string, payload: Record<string, unknown>) =>
     handlers.get(channel)!({ sender: "window" }, { workspaceId: WORKSPACE_ID, ...payload });
-  return {
-    call,
-    calls,
-    bodies,
-    capture,
-    queuePull,
-    sharesChanged,
-    account,
-    releases,
-    recovery,
-    barrier,
-    receiptBatches,
-    reopen: (store: ReturnType<typeof createAutomationRunStore>) => {
-      const old = automations;
-      automations = automationsFor(store);
-      return old;
-    },
-  };
+  return { call, calls, capture, account, releases };
 }
 
 describe("stop and restore in main", () => {
-  async function pendingFileUndo(kind: "person" | "link" = "person") {
+  async function pendingFileUndo() {
     const root = await createTestScratch("dohc-restore-undo-pass-");
     const store = createAutomationRunStore(preparedAutomationStoreFolder(root));
-    const target =
-      kind === "person" ? { kind, userId: "user_ana" } : { kind, grantId: "grant-link" };
+    const target = { kind: "person" as const, userId: "user_ana" };
     await store.savePendingRestore({
       id: "pending-pass",
       claims: ["held-run"],
       session: {
-        grants: [kind === "person" ? "grant-edit" : "grant-link"],
+        grants: ["grant-edit"],
         target,
         label: "Ana",
         definitions: [{ collectionPath: "trip", id: "bump", definitionHash: "hash" }],
@@ -437,7 +348,7 @@ describe("stop and restore in main", () => {
   }
 
   it("keeps a reactivated person grant after a crash immediately after revocation", async () => {
-    const { store, target, rootPath } = await pendingFileUndo("person");
+    const { store, target, rootPath } = await pendingFileUndo();
     const entry = (await store.pendingRestores())[0]!;
     entry.session!.undoingFiles = true;
     await store.savePendingRestore(entry);

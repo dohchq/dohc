@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { sharedChannelOperations } from "./shareOperations";
-import { registerOperations } from "./operationTable";
+import { registeredOperations } from "../testing/registeredOperations";
 import { createSharedChannelsIpc } from "./sharedChannelsIpc";
 import { fetchSharedChannelInfo } from "../workspaces/sharedChannelInfo";
 import type { ChatChannelSummary } from "@dohc/workspace-contracts/engine";
@@ -77,7 +77,6 @@ async function harness(workspaceId = "workspace") {
     currentSession: () => session,
     withPhysicalOperation: (workspaceId, work) => authorities.withOperation(workspaceId, work),
   });
-  const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const relayListing = vi.fn(async (): Promise<unknown> => ({ granted: [], received: [] }));
   const warm = vi.fn(async () => undefined);
   const write = vi.fn(
@@ -129,21 +128,12 @@ async function harness(workspaceId = "workspace") {
     sharesChanged,
     reconcileReceivedShares,
   });
-  registerOperations<typeof sharedChannelOperations, Event, Operation>(
-    {
-      handle: (channel, handler) => {
-        expect(handlers.has(channel)).toBe(false);
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => undefined,
-      withActiveWorkspace: (event, id, message, work) =>
-        withRendererWorkspaceOperation(event.sender, id, message, work),
-    },
+  const invoke = registeredOperations<typeof sharedChannelOperations, Event, Operation>(
     sharedChannelOperations,
     helpers.handlers,
+    { sender: "window" },
+    withRendererWorkspaceOperation,
   );
-  const invoke = async (channel: string, payload: unknown) =>
-    handlers.get(channel)!({ sender: "window" }, payload);
   return {
     invoke,
     workspace,

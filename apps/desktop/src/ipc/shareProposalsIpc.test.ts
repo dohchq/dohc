@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolve } from "node:path";
 import { type ShareProposalOp } from "@dohc/workspace-contracts/relay";
 import { shareProposalOperations } from "./shareOperations";
-import { registerOperations } from "./operationTable";
+import { registeredOperations } from "../testing/registeredOperations";
 import { createShareProposalsIpc } from "./shareProposalsIpc";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./joinedAccountWords";
 import { CredentialSessionCache } from "../workspaces/credentialSessionCache";
@@ -145,7 +145,6 @@ async function harness() {
         directWritesWaiting: waiting,
       }) as unknown as EngineRelayWorkspaceClient,
   );
-  const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const reported = vi.fn<Dependencies["reportDirectWrites"]>(() => true);
   const directWrites = createShareProposalsIpc<Operation>({
     warmCredentialCache: warm,
@@ -168,23 +167,14 @@ async function harness() {
     shareViewFiles: { reconcile },
     receivedShareEngine: { relayFor },
   });
-  registerOperations<typeof shareProposalOperations, Event, Operation>(
-    {
-      handle: (channel, handler) => {
-        expect(handlers.has(channel)).toBe(false);
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => undefined,
-      withActiveWorkspace: (event, id, message, work) =>
-        withRendererWorkspaceOperation(event.sender, id, message, async (operation) =>
-          work(operation),
-        ),
-    },
+  const invokeRegistered = registeredOperations<typeof shareProposalOperations, Event, Operation>(
     shareProposalOperations,
     directWrites.handlers,
+    { sender: "window" },
+    withRendererWorkspaceOperation,
   );
   const invoke = (channel: string, payload: unknown = { workspaceId: "workspace" }) =>
-    Promise.resolve().then(() => handlers.get(channel)!({ sender: "window" }, payload));
+    invokeRegistered(channel, payload);
   const recipient = (access: "view" | "comment" | "edit" = "edit", ended = false) => {
     delete workspace.remote;
     workspace.shareView = {
