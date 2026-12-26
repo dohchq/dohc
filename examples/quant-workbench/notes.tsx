@@ -219,8 +219,7 @@ export function Notes({
                 report.
               </li>
               <li>
-                In dohc, open the report app, choose Publish on a share link, pick that link,
-                approve it, and choose Copy app link.
+                On the canvas, open the report widget’s … menu and choose Publish app. Select the same link, review and approve the report, then choose Copy app link.
               </li>
             </ol>
           </section>
