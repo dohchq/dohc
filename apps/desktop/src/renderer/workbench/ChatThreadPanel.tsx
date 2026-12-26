@@ -24,6 +24,7 @@ import { IconButton, PRESS, SecondaryButton } from "../ui/controls";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
+  AgentPerson,
   chatAuthorLabel,
   usePersonalAgentNames,
   ChatMessageList,
@@ -83,6 +84,7 @@ function AgentReplyPeek(props: {
       <span className="flex items-center gap-1.5 leading-5">
         <ChatAvatar presentation={reply.presentation} name={name} kind="agent" size="strip" />
         <span className="truncate text-[13px] font-semibold">{name}</span>
+        <AgentPerson author={reply} testId={`${props.testIdPrefix}-thread-peek-person`} />
         <span className="shrink-0 text-[12px] tabular-nums text-subtle">
           {formatClock(reply.createdAtMs)}
         </span>

@@ -128,7 +128,6 @@ describe("notice center", () => {
           copy: { report: "Details\n".repeat(40) },
           atMs: 1,
           canRetry: false,
-          canUndo: false,
           seen: true,
         },
       ],
@@ -156,7 +155,6 @@ describe("notice center", () => {
       },
       atMs: 1_000,
       canRetry: true,
-      canUndo: false,
       seen: false,
     };
     const barProps = (seen: boolean) => ({

@@ -63,6 +63,7 @@ function Chat(props: { messages: ChatMessageRecord[] }) {
         messages={remove.shown(props.messages)}
         loading={false}
         emptyLabel="No messages"
+        reactionControls={{ reactions: [], viewerAuthorId: "user-me", onToggle: () => {} }}
         rowActions={(message) => remove.action(message, "chat-delete")}
       />
       {remove.dialog}
