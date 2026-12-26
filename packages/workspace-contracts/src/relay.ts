@@ -60,6 +60,8 @@ export interface PullWorkspaceFromRelayResult {
   // A page was fetched again after its first try failed. Changes that try
   // applied count as skipped, so `applied` can be 0 though some arrived.
   refetched: boolean;
+  // A widget's target can arrive independently of its file.
+  referencesChanged?: boolean;
   sharingDeclined: SharingDeclined[];
   fastForwardedPaths: RelayMaterializedPath[];
   // The last cursor durably committed by this pull. Every page has already

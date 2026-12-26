@@ -500,6 +500,11 @@ export function createAccountOperationRoute(options: {
         throw badRequest("A file path is required.");
       const validated = validateUserWritePath(rawPath);
       if (!validated.ok || validated.normalized !== rawPath) throw notFound();
+      // A file kept in parts is here, but no phone reads one.
+      const unreadable = (sha256: string) =>
+        storage.largeFiles.holds(route.workspaceId, sha256)
+          ? relayError("payload_too_large", "This file is over 10 MB. Open it on a computer.")
+          : notFound();
       const lookup = () => {
         if (!pathShown(rawPath) || isFolderMarkerPath(rawPath)) throw notFound();
         const current = storage.readCurrentFileState({
@@ -527,7 +532,7 @@ export function createAccountOperationRoute(options: {
           byteLength < 0 ||
           byteLength > MAX_BLOB_BYTES
         )
-          throw notFound();
+          throw unreadable(found.blobSha256);
         return { found, byteLength };
       };
       let { found, byteLength } = lookup();
@@ -555,7 +560,7 @@ export function createAccountOperationRoute(options: {
       let streamed = false;
       try {
         const bytes = storage.getBlob(route.workspaceId, found.blobSha256);
-        if (!bytes || bytes.byteLength !== byteLength) throw notFound();
+        if (!bytes || bytes.byteLength !== byteLength) throw unreadable(found.blobSha256);
         const response = guardedStreamResponse(
           bytes,
           {

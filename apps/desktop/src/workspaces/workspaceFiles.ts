@@ -916,7 +916,7 @@ async function copyOpenedFile(from: FileHandle, target: string): Promise<void> {
   const created = await to.stat({ bigint: true }).catch(() => null);
   try {
     // The folder scan can look before the copy ends. At its full size, a file
-    // too large to sync never passes for a small one.
+    // over 10 MB never passes for a small one.
     const large = size > MAX_CANVAS_FILE_BYTES;
     if (large) await to.truncate(size);
     const buffer = Buffer.allocUnsafe(1024 * 1024);

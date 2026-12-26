@@ -48,6 +48,7 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
             "files.resolve"
                 | "files.materializeHeads"
                 | "files.large"
+                | "files.largeSync"
                 | "files.trackLarge"
                 | "workReferences.resolve"
                 | "documents.heldChange"
@@ -583,6 +584,10 @@ impl EngineService {
                     .await?
             }
             "files.large" => self.files_large(request.workspace).await?,
+            "files.largeSync" => {
+                self.files_large_sync(request.workspace, request.params)
+                    .await?
+            }
             "files.trackLarge" => {
                 Box::pin(self.files_track_large(&ctx, request.workspace, request.params)).await?
             }

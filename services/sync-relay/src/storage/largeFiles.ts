@@ -1,7 +1,9 @@
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { relayError } from "../errors";
-import { assertContentQuota } from "./accountPlans";
+import { assertContentQuota, contentUsage } from "./accountPlans";
 import type { StorageContext } from "./context";
+import { SyncRelayQuotaExceededError } from "./errors";
+import { largeFileDelivery } from "./workReferences";
 import { notRefusedSql } from "./currentFiles";
 import {
   fileLayoutBytes,
@@ -55,7 +57,10 @@ export interface LargeFiles {
     /** Checks the caller's access again after every wait. */
     guard?: () => void;
   }): Promise<string[]>;
+  delivery(workspaceId: string, versionId: string, objectId: string): "sent" | "pending" | null;
   uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
+  /** The storage limit an upload would reach first, and how much of it is used. */
+  usage(workspaceId: string): { usedBytes: number; limitBytes: number };
   parts(workspaceId: string, sha256: string): FileParts | null;
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
@@ -188,7 +193,29 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
         await renewFileParts(storage, workspaceId, kept, nowMs, guard);
         return missing;
       };
-      const before = storage.tx(() => {
+      const stage = (work: () => string[]) => {
+        try {
+          return storage.tx(work);
+        } catch (error) {
+          if (error instanceof SyncRelayQuotaExceededError) {
+            // The other computer knows only the object, so progress for an
+            // earlier attempt would look like this file was still on its way.
+            // Only forget the progress. A retry can reuse every stored part.
+            storage.tx(() => {
+              guard();
+              db.prepare(`DELETE FROM sync_relay_file_uploads
+                WHERE workspace_id=? AND object_id=? AND version_id=? AND updated_at_ms<=?`).run(
+                workspaceId,
+                input.objectId,
+                input.versionId,
+                nowMs,
+              );
+            });
+          }
+          throw error;
+        }
+      };
+      const before = stage(() => {
         guard();
         const missing = missingFileParts(db, workspaceId, file);
         if (pinned()) return missing;
@@ -207,7 +234,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       if (before.length > 0) return stillToUpload(before);
       const damaged = await damagedFileParts(db, workspaceId, file, guard);
-      const after = storage.tx(() => {
+      const after = stage(() => {
         guard();
         const missing = [...new Set([...damaged, ...missingFileParts(db, workspaceId, file)])];
         if (pinned()) return missing;
@@ -220,6 +247,8 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       return after.length > 0 ? stillToUpload(after) : after;
     },
+    delivery: (workspaceId, versionId, objectId) =>
+      largeFileDelivery(storage, workspaceId, versionId, objectId),
     uploads(workspaceId, nowMs) {
       if (!present) return [];
       return db
@@ -236,6 +265,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           updatedAtMs: Number(row.updated_at_ms),
         }));
     },
+    usage: (workspaceId) => contentUsage(storage, workspaceId),
     parts(workspaceId, sha256) {
       if (!present) return null;
       return storage.readTx(() => readFileLayout(db, workspaceId, sha256));

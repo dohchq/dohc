@@ -636,12 +636,12 @@ export function ConflictList(props: {
   // `undefined` means the user has not chosen yet. `null` means the user
   // collapsed the open card, which is a state they are allowed to be in — the
   // two must not be the same value, or closing a card reopens the first one.
-  const [chosenId, setChosenId] = useState<string | null | undefined>(undefined);
+  const [chosen, setChosen] = useState<WorkspaceVersionConflict | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const { conflicts, onLoadMore, unlistedDrafts } = props;
   const cards = [...unlistedDrafts, ...conflicts];
-  const openId = openConflictId(cards, chosenId);
+  const openId = openConflictId(cards, chosen);
   // The pending flag belongs to the loaded window: when the
   // window changes identity (a resolution replaced it, or a page appended),
   // any in-flight Show more belongs to the old window — clear the flag now
@@ -682,7 +682,7 @@ export function ConflictList(props: {
           expanded={conflict.conflictId === openId}
           closed={props.closedIds.includes(conflict.conflictId)}
           onDraft={props.onDraft}
-          onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
+          onToggle={() => setChosen(conflict.conflictId === openId ? null : conflict)}
           onResolved={props.onResolved}
           onStale={props.onStale}
           onOpenHistory={props.onOpenHistory}
@@ -726,15 +726,17 @@ export function conflictCountCopy(count: number, hasMore: boolean): string {
 /// Which conflict is expanded. Exported for its own tests: the three states it
 /// distinguishes are not obvious from either call site.
 export function openConflictId(
-  conflicts: WorkspaceVersionConflict[],
-  chosenId: string | null | undefined,
+  conflicts: Pick<WorkspaceVersionConflict, "conflictId" | "path">[],
+  chosen: Pick<WorkspaceVersionConflict, "conflictId" | "path"> | null | undefined,
 ): string | null {
-  const firstId = conflicts[0]?.conflictId ?? null;
-  if (chosenId === undefined) return firstId;
-  if (chosenId === null) return null;
-  // A resolved conflict leaves the list, so a chosen id that is no longer in
-  // it hands the turn to the next file to decide.
-  return conflicts.some((conflict) => conflict.conflictId === chosenId) ? chosenId : firstId;
+  if (chosen === null) return null;
+  // A conflict whose file changed on either side can come back under a new id.
+  // A resolved one leaves the list, which hands the turn to the next file.
+  const open =
+    conflicts.find(({ conflictId }) => conflictId === chosen?.conflictId) ??
+    conflicts.find(({ path }) => path === chosen?.path) ??
+    conflicts[0];
+  return open?.conflictId ?? null;
 }
 
 // Standalone review of every open conflict. Two machines editing the same file

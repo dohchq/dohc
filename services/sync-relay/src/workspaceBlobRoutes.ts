@@ -18,6 +18,8 @@ export type WorkspaceBlobRoute =
   | { route: "large-files"; workspaceId: string }
   | { route: "large-file"; workspaceId: string; sha256: string };
 
+const MAX_LARGE_FILES_ASKED = 50;
+
 /** Whether this caller reads a file's content in parts. */
 export function readsFileParts(request: Pick<Request, "headers">): boolean {
   return request.headers.get(FILE_PARTS_HEADER) === "1";
@@ -123,11 +125,40 @@ export function createWorkspaceBlobRoutes(
     // Without large files these addresses answer as if they didn't exist.
     if (route.route === "large-files" && !storage.largeFiles.present) throw notFound();
     if (route.route === "large-file" && !storage.largeFiles.accepted) throw notFound();
-    if (route.route === "large-files" && request.method === "GET")
+    if (route.route === "large-files" && request.method === "GET") {
+      const { largeFiles } = storage;
+      // A computer that waits for these files asks which ones were sent.
+      const query = new URL(request.url).searchParams;
+      const objects = query.getAll("object");
+      if (objects.length > MAX_LARGE_FILES_ASKED)
+        throw badRequest(
+          `Asked for ${objects.length} files. The limit is ${MAX_LARGE_FILES_ASKED}.`,
+        );
+      if (query.getAll("version").length > 1) throw badRequest("Ask about one version at a time");
+      const version = parseString(query.get("version") ?? "main", "version", MAX_FILE_ID_CHARS);
+      const ids = new Set(objects.map((id) => parseString(id, "object", MAX_FILE_ID_CHARS)));
+      const sent: string[] = [];
+      const pending: string[] = [];
+      for (const id of ids) {
+        const state = largeFiles.delivery(route.workspaceId, version, id);
+        if (state === "sent") sent.push(id);
+        if (state === "pending") pending.push(id);
+      }
+      const uploads = largeFiles.uploads(route.workspaceId, nowMs());
       return jsonResponse({
         ok: true,
-        uploads: storage.largeFiles.uploads(route.workspaceId, nowMs()),
+        accepted: largeFiles.accepted,
+        uploads:
+          !ids.size && !query.has("version")
+            ? uploads
+            : uploads.filter(
+                (file) => file.versionId === version && (!ids.size || ids.has(file.objectId)),
+              ),
+        sent,
+        pending,
+        usage: largeFiles.usage(route.workspaceId),
       });
+    }
 
     if (route.route === "large-file" && request.method === "PUT") {
       assertSha256(route.sha256);

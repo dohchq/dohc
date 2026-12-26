@@ -2,8 +2,10 @@
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasFile } from "./CanvasFile";
+import { CanvasFile, FileWidget } from "./CanvasFile";
+import { WidgetFrame } from "./WidgetSettings";
 import type { CanvasContext } from "./types";
+import type { LargeFileSync } from "../../ipc/bridgeContract";
 
 vi.mock("../FileInspector", () => ({
   FileInspector: ({
@@ -106,4 +108,18 @@ it("updates every open note's links when a note is added, renamed, moved or dele
   ]);
   expect(links("Shop/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
   expect(links()).toEqual(["Plan", "Plan", "Plan"]);
+});
+
+it("says how far a file over 10 MB is until other computers have it", () => {
+  vi.stubGlobal("dohcDesktop", { platform: "win32" });
+  const note = "Syncing… 40%";
+  const widget = (sync?: LargeFileSync) => (
+    <WidgetFrame title="Plans" actions={[]}>
+      <FileWidget ctx={context()} path="Plans.zip" revision={0} sync={sync} />
+    </WidgetFrame>
+  );
+  const view = render(widget({ state: "moving", percent: 40 }));
+  expect(screen.getByText(note)).toBeTruthy();
+  view.rerender(widget());
+  expect(screen.queryByText(note)).toBeNull();
 });

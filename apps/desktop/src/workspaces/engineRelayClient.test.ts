@@ -921,6 +921,37 @@ describe("EngineRelayClient", () => {
     }
   });
 
+  it("reports a new work reference even when only an earlier page brought one", async () => {
+    let first = true;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.applyPull" || !first) return undefined;
+      first = false;
+      return {
+        status: "complete",
+        fetched: 0,
+        applied: 0,
+        skipped: 0,
+        conflictsOpened: 0,
+        refused: 0,
+        hasMore: true,
+        holdsWork: false,
+        nextCursor: 1,
+        referencesChanged: true,
+        changedPaths: [],
+        refusals: [],
+        sharingDeclined: [],
+        pendingCursor: { kind: "relay", token: "cursor-1" },
+      };
+    });
+    const { sessions, client } = await harness(daemon);
+    try {
+      const pulled = await client.pull(async (apply) => apply(async () => undefined));
+      expect(pulled).toMatchObject({ nextCursor: 9, referencesChanged: true });
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
   it("fetches a page again when a busy store used it up", async () => {
     const { daemon, fetches } = daemonThatLosesPages(1);
     const { sessions, client } = await harness(daemon);

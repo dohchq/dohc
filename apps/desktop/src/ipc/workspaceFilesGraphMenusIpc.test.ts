@@ -253,7 +253,7 @@ describe("registered workspace file handlers", () => {
     });
   });
 
-  it("asks about files too large to sync before a canvas import copies anything", async () => {
+  it("asks about files over 10 MB before a canvas import copies anything", async () => {
     const h = await harness();
     const stage = await createTestScratch("large-drop-");
     await mkdir(join(stage, "Shoot"));

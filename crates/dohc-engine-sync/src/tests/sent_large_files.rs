@@ -18,6 +18,7 @@ struct Held {
     blobs: BTreeMap<String, Vec<u8>>,
     files: BTreeMap<String, FileParts>,
     uploads: Vec<usize>,
+    announced: Vec<String>,
     /// Answers every upload from this one on with an error.
     cut_off_after: Option<usize>,
     no_large_files: bool,
@@ -60,6 +61,14 @@ macro_rules! refused {
 impl RelayTransport for Relay {
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
         let mut held = self.held();
+        if req.pending_large_files {
+            assert!(req.ops.is_empty());
+            held.announced.extend(
+                req.work_references
+                    .iter()
+                    .map(|mapping| mapping.reference.clone()),
+            );
+        }
         let accepted = req.ops.len();
         for mut op in req.ops {
             // As the relay does, so that no computer waits for lost content.
@@ -2868,4 +2877,98 @@ fn any_changes_end_with_the_same_files(seed: u64) {
         .map(|one| (one.files(), one.files_in("draft")))
         .collect();
     assert!(files.iter().all(|one| *one == files[0]), "{files:?}");
+}
+
+#[test]
+fn a_large_file_card_is_announced_only_by_the_sender() {
+    use dohc_engine_domain::work_references::{
+        WorkTargetInput, make_work_reference, pending_work_references,
+    };
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    desk.save("film.mov", 1);
+    desk.write_in("main", "note.md", "Caption");
+    desk.push();
+    assert!(relay.held().announced.is_empty());
+    let mut link = |path: &str| {
+        make_work_reference(
+            &mut desk.engine,
+            "ws",
+            &WorkTargetInput::File {
+                version_id: None,
+                path: Some(path.to_owned()),
+                object_id: None,
+            },
+            3_000,
+            &NoFaults,
+        )
+        .unwrap()
+        .reference
+    };
+    let ordinary = link("note.md");
+    let film = link("film.mov");
+    desk.send().unwrap();
+    assert_eq!(relay.held().announced, [film]);
+    let pending = pending_work_references(&desk.engine, "ws").unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].reference, ordinary);
+    desk.push();
+    assert!(
+        pending_work_references(&desk.engine, "ws")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_large_file_card_waits_for_the_relay_to_accept_the_change() {
+    fn pending(computer: &Computer) -> Vec<String> {
+        computer
+            .engine
+            .read_with(|conn| crate::large_file_send::unsent_large_files(conn, "ws", "main"))
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect()
+    }
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
+    desk.push();
+    assert_eq!(pending(&desk), ["film.mov"]);
+    desk.send().unwrap();
+    assert_eq!(relay.file_changes(), 0);
+    assert_eq!(pending(&desk), ["film.mov"]);
+    desk.push();
+    assert_eq!(relay.file_changes(), 1);
+    assert!(pending(&desk).is_empty());
+    laptop.pull();
+    assert!(pending(&laptop).is_empty());
+
+    desk.save("film.mov", 2);
+    desk.send().unwrap();
+    assert_eq!(relay.file_changes(), 1);
+    assert_eq!(pending(&desk), ["film.mov"]);
+    desk.push();
+    assert!(pending(&desk).is_empty());
+
+    // The draft can begin with bytes the relay already has, but the
+    // version pointing at those bytes must still reach it.
+    let pending_fork = |computer: &Computer| {
+        computer
+            .engine
+            .read_with(|conn| crate::large_file_send::unsent_large_files(conn, "ws", "draft"))
+            .unwrap()
+            .into_iter()
+            .map(|file| file.path)
+            .collect::<Vec<_>>()
+    };
+    desk.fork();
+    assert_eq!(pending_fork(&desk), ["film.mov"]);
+    assert!(pending(&desk).is_empty());
+    desk.push();
+    assert!(pending_fork(&desk).is_empty());
+    laptop.pull();
+    assert!(pending_fork(&laptop).is_empty());
 }

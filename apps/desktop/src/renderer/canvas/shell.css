@@ -291,7 +291,7 @@
 .cv-welcome {position:absolute;inset:0;pointer-events:none;gap:6px;}
 .cv-start h1,.cv-welcome h2 {font-size:24px;font-weight:600;letter-spacing:-.04em;color:var(--cv-ink);max-width:65vw;text-wrap:balance;overflow-wrap:anywhere;}
 .cv-welcome strong {font-size:16px;color:var(--cv-ink)}
-.cv-stays-here {margin:0;padding:4px 10px;border-bottom:1px solid var(--cv-line);color:var(--cv-muted);font-size:12px}
+.cv-file-sync {margin:0;padding:4px 10px;border-bottom:1px solid var(--cv-line);color:var(--cv-muted);font-size:12px}
 .cv-file {display:flex;flex:1;flex-direction:column;min-width:0;height:100%;min-height:0;overflow:hidden;user-select:text}
 .cv-shell [data-dohc-modal]:has(> .cv-panel) {
   justify-content:center;padding-block:16px calc(var(--dohc-toast-room, 0px) + 16px);z-index:120;background:light-dark(#25231b20,#0005);

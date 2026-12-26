@@ -296,6 +296,45 @@ function scope(
   };
 }
 
+/**
+ * A file on main that its owner has not sent. A file over 10 MB is sent after everything
+ * else, and only to a server that takes it, so the owner's other computers learn early
+ * which file a widget shows. Everyone else reads only files the server has.
+ */
+function unsentFile(target: WorkTarget): Scope | null {
+  return target.kind === "file" && target.versionId === "main"
+    ? { versionId: target.versionId, objectId: target.objectId, path: null, live: false }
+    : null;
+}
+
+function storedInParts(storage: StorageContext, workspaceId: string, current: Scope): boolean {
+  if (!storage.largeFiles.present || !current.live || !current.path) return false;
+  return !!storage.db
+    .prepare(`SELECT 1 FROM sync_relay_current_files f
+    JOIN sync_relay_file_layouts l ON l.workspace_id=f.workspace_id AND l.sha256=f.blob_sha256
+    WHERE f.workspace_id=? AND f.version_id=? AND f.path=?`)
+    .get(workspaceId, current.versionId, current.path);
+}
+
+/** A live file in this version, or the owner's early reference to one still to come. */
+export function largeFileDelivery(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  objectId: string,
+) {
+  const current = scope(storage, workspaceId, { kind: "file", versionId, objectId });
+  if (current) return storedInParts(storage, workspaceId, current) ? "sent" : null;
+  // Only the large-file sender may register a file that has never had a path.
+  const pending = storage.db
+    .prepare(`SELECT 1 FROM sync_relay_work_reference_scopes s
+    JOIN sync_relay_work_references r ON r.reference=s.reference AND r.workspace_id=s.workspace_id
+    WHERE s.workspace_id=? AND s.version_id=? AND s.object_id=? AND s.last_path IS NULL
+    AND s.deleted=1 AND json_extract(r.target_json,'$.kind')='file' LIMIT 1`)
+    .get(workspaceId, versionId, objectId);
+  return pending ? "pending" : null;
+}
+
 /** Checks the app object without making its owner-only mapping readable through a share. */
 export function canvasAppSource(storage: StorageContext, workspaceId: string, reference: string) {
   const row = storage.db
@@ -389,7 +428,8 @@ function readable(
     !!files &&
     targetVersionId(files) === current.versionId &&
     current.path !== null &&
-    pathVisibleThroughShare(files, current.path)
+    pathVisibleThroughShare(files, current.path) &&
+    !storedInParts(storage, workspaceId, current)
   );
 }
 
@@ -425,6 +465,7 @@ export function registerWorkReferencesInTransaction(
     userId: string;
     references: readonly WorkReferenceMapping[];
     deferMissing?: boolean;
+    pendingLargeFiles?: boolean;
     datasetAccess?: DatasetReferenceAccess;
   },
 ): string[] {
@@ -447,7 +488,9 @@ export function registerWorkReferencesInTransaction(
       registered.push(mapping.reference);
       continue;
     }
-    const current = scope(storage, input.workspaceId, mapping.target, input.datasetAccess);
+    const current =
+      scope(storage, input.workspaceId, mapping.target, input.datasetAccess) ??
+      (input.deferMissing && input.pendingLargeFiles ? unsentFile(mapping.target) : null);
     if (!current && input.deferMissing) continue;
     if (!current) throw notFound();
     insert(storage, input.workspaceId, mapping, input.userId, current);
@@ -914,7 +957,12 @@ export async function listWorkReferences(
   return page;
 }
 
-function refreshScope(storage: StorageContext, reference: string, current: Scope): void {
+function refreshScope(
+  storage: StorageContext,
+  reference: string,
+  current: Scope,
+  republish = false,
+): void {
   const stored = storage.db
     .prepare(
       `SELECT version_id,object_id,last_path,deleted FROM sync_relay_work_reference_scopes WHERE reference=?`,
@@ -923,6 +971,7 @@ function refreshScope(storage: StorageContext, reference: string, current: Scope
   if (!stored) throw notFound();
   const path = current.path ?? stored.last_path;
   if (
+    !republish &&
     stored.version_id === current.versionId &&
     stored.object_id === current.objectId &&
     stored.last_path === path &&
@@ -947,6 +996,7 @@ export function updateWorkReferenceScopes(
   objectId: string,
   versionId: string,
   path: string | null,
+  becameShareable: boolean,
 ): void {
   const rows = storage.db
     .prepare(
@@ -954,10 +1004,15 @@ export function updateWorkReferenceScopes(
     )
     .all(workspaceId, versionId, objectId);
   for (const row of rows)
-    refreshScope(storage, String(row.reference), {
-      versionId,
-      objectId,
-      path,
-      live: path !== null,
-    });
+    refreshScope(
+      storage,
+      String(row.reference),
+      {
+        versionId,
+        objectId,
+        path,
+        live: path !== null,
+      },
+      becameShareable,
+    );
 }

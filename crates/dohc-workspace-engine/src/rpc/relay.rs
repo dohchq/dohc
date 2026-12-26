@@ -1773,6 +1773,9 @@ impl EngineService {
             _ => None,
         };
         let mut result = relay_outcome_json(outcome)?;
+        if page.has_work_references() {
+            result["referencesChanged"] = json!(true);
+        }
         let mut materialization_paths = Vec::new();
         if let Some(placed) = placed {
             result["changedPaths"] = placed.iter().map(placed_change_json).collect();

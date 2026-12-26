@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
+use dohc_engine_domain::work_references::{WorkTarget, pending_work_references};
 use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
 
 use crate::hydration::BlobKind;
@@ -95,6 +96,7 @@ struct FileUpload {
 /// One pass over a workspace's large files.
 #[derive(Default)]
 pub(crate) struct LargeFilePass {
+    references: Vec<crate::WorkReferenceMapping>,
     files: VecDeque<LargeFile>,
     /// Those that wait for another version of the file.
     later: Vec<LargeFile>,
@@ -216,7 +218,42 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 })
                 .map_err(local)?;
             show_files_in_questions(store, faults, &files)?;
+            let mut references = Vec::new();
+            if !files.is_empty() {
+                for mapping in pending_work_references(store, workspace_id)
+                    .map_err(crate::relay::reference_error)?
+                {
+                    let WorkTarget::File {
+                        version_id,
+                        object_id,
+                    } = &mapping.target
+                    else {
+                        continue;
+                    };
+                    if version_id != "main"
+                        || !files.iter().any(|file| {
+                            &file.version_id == version_id && &file.object_id == object_id
+                        })
+                    {
+                        continue;
+                    }
+                    if store
+                        .read_with(|conn| {
+                            crate::large_file_send::has_large_head(
+                                conn,
+                                workspace_id,
+                                version_id,
+                                object_id,
+                            )
+                        })
+                        .map_err(local)?
+                    {
+                        references.push(mapping);
+                    }
+                }
+            }
             progress.large_files = Some(LargeFilePass {
+                references,
                 files: files.into(),
                 ..LargeFilePass::default()
             });
@@ -226,6 +263,15 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .large_files
             .as_mut()
             .ok_or(RelayError::InvalidResponse)?;
+        if !pass.references.is_empty() {
+            crate::relay::register_large_file_references(
+                self.transport(),
+                store,
+                &identity,
+                &pass.references,
+            )?;
+            pass.references.clear();
+        }
         let mut waited = false;
         loop {
             let Some(file) = pass.files.front().cloned() else {

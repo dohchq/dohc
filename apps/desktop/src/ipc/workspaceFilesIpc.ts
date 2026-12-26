@@ -5,7 +5,7 @@ import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bri
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { createFileTokens } from "../workspaces/fileTokens";
 import { documentPreviews } from "../workspaces/documentPreviews";
-import { canvasSizeSkip, staysHere } from "../workspaces/largeFiles";
+import { canvasSizeSkip, isLargeFile } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
@@ -136,7 +136,7 @@ export function createWorkspaceFilesIpc<
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,
   ) => Promise<Result>;
-  // Files too large to sync. Left out: they may not come in.
+  // Files over 10 MB. Left out: they may not come in.
   largeFiles?: {
     // Asks the person when this workspace has none yet.
     allow(workspace: Workspace, sender: Sender): Promise<boolean>;
@@ -492,7 +492,7 @@ export function createWorkspaceFilesIpc<
                   ({ usable }) => usable,
                   () => [],
                 );
-          if (await importHolds(sources, staysHere)) {
+          if (await importHolds(sources, isLargeFile)) {
             allowLarge = await largeFiles.allow(workspace, event.sender);
             operation.assertCurrent();
           }

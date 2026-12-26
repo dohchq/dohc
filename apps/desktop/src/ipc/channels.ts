@@ -148,7 +148,7 @@ export const IMPORT_SKIP_REASONS = [
   // Over the largest file, or text, a canvas can place. The skip carries the size.
   "too-large-for-canvas",
   "too-large-text-for-canvas",
-  // Too large to sync, and the person chose not to keep such files here.
+  // Over 10 MB, and the person chose not to keep such files here.
   "large-declined",
 ] as const;
 export const IMPORT_SKIPS_LISTED = 100;

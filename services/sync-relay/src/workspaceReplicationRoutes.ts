@@ -389,7 +389,13 @@ export function createWorkspaceReplicationRoutes(
         ...(route.serviceHost
           ? {}
           : {
-              workReferences: { userId: actor.userId, references, datasetAccess },
+              workReferences: {
+                userId: actor.userId,
+                references,
+                datasetAccess,
+                pendingLargeFiles:
+                  input.pendingLargeFiles === true && !ops.length && readsFileParts(request),
+              },
               fileParts: readsFileParts(request),
             }),
         ...(route.serviceHost

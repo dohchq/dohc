@@ -1653,6 +1653,7 @@ export interface SyncRelayStorage {
     // lock, with the same ops. It may refuse an op that confirmation did not prove.
     confirm?: (ops: SyncRelayLogInput[]) => void;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;

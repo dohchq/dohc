@@ -163,6 +163,8 @@ export interface CloudSyncSnapshot {
   retrying: boolean;
   // Another of the owner's computers waits for this workspace's changes.
   anotherListens?: true;
+  // How the last try to send files over 10 MB ended.
+  largeFiles?: LargeFilesSent;
 }
 
 export interface CloudSyncEngine {
@@ -287,6 +289,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // The pending count can also mean the last pull failed, which should
   // not bypass a refusal.
   let largeFilesPending = !!operations.sendLargeFiles;
+  let largeFilesSent: LargeFilesSent | undefined;
+  let referenceRevision = 0;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -742,9 +746,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       let sent: LargeFilesSent | undefined;
       try {
         sent = await operations.sendLargeFiles();
+        largeFilesSent = sent;
         retryMs =
           !sent.accepted || (!sent.hasMore && sent.refused.length > 0) ? LARGE_FILES_REFUSED_MS : 0;
       } catch (error) {
+        // A retry may have made progress before it was interrupted.
+        largeFilesSent = undefined;
         if (error instanceof Error && endsPass(error)) throw error;
         console.error(`[desktop] sending large files failed for ${options.rootDir}:`, error);
       }
@@ -852,6 +859,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       pullResult = await pull();
     }
     if (!pullResult) return skipPull();
+    if (pullResult.referencesChanged) referenceRevision += 1;
     // Only a fully successful pull (materialized + cursor committed inside
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
@@ -967,6 +975,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       conflictCount,
       sharingDeclined,
       ownerAdmissionPending,
+      largeFilesSent,
+      referenceRevision,
     ]);
   }
 
@@ -1200,6 +1210,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         syncFailure: syncFailure ? { ...syncFailure } : null,
         retrying,
         ...(watched ? { anotherListens: true as const } : {}),
+        ...(largeFilesSent ? { largeFiles: largeFilesSent } : {}),
       };
     },
 

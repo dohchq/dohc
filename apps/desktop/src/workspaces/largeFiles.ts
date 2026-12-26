@@ -11,8 +11,8 @@ type LargeFiles = { enabled: boolean; paths: readonly string[] };
 
 const isText = (path: string) => isTextMediaType(mediaTypeForPath(path), path);
 
-/** Whether a file is too large to sync, but not too large to keep on this computer. */
-export const staysHere = (path: string, bytes: number) =>
+/** Whether a file is over 10 MB, but not too large to keep. */
+export const isLargeFile = (path: string, bytes: number) =>
   bytes > MAX_CANVAS_FILE_BYTES && bytes <= MAX_LARGE_CANVAS_FILE_BYTES && !isText(path);
 
 /** Why a canvas import leaves a file out for its size, or null. */
@@ -50,7 +50,7 @@ function refusal(error: unknown): string {
 }
 
 /**
- * Files too large to sync. The first one changes the workspace for good, so
+ * Files over 10 MB. The first one changes the workspace for good, so
  * the person is asked before it is copied or placed.
  */
 export function createLargeFiles<Workspace extends { rootPath: string }, Window>(deps: {
@@ -62,7 +62,7 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
     input: { path: string; upgrade: boolean },
     signal: AbortSignal | undefined,
   ): Promise<unknown>;
-  ask(window: Window): Promise<boolean>;
+  ask(window: Window, workspace: Workspace): Promise<boolean>;
 }) {
   // Files copied in after a yes, which then go on a canvas without a second question.
   const agreed = new Set<string>();
@@ -76,10 +76,11 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
   }
 
   // A drop places its files at once, so they share one question.
-  function agree({ rootPath }: Workspace, window: Window): Promise<boolean> {
+  function agree(workspace: Workspace, window: Window): Promise<boolean> {
+    const { rootPath } = workspace;
     let answer = asking.get(rootPath);
     if (!answer) {
-      answer = deps.ask(window).finally(() => asking.delete(rootPath));
+      answer = deps.ask(window, workspace).finally(() => asking.delete(rootPath));
       asking.set(rootPath, answer);
     }
     return answer;
@@ -109,7 +110,7 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       // A yes covers this placement only, so a small file can't keep one for later.
       const copiedAfterYes = agreed.delete(copy(workspace, path));
       if (bytes <= MAX_CANVAS_FILE_BYTES) return;
-      if (!staysHere(path, bytes))
+      if (!isLargeFile(path, bytes))
         throw new WorkFileTooLargeError(basename(path), bytes, isText(path));
       const { enabled, paths } = await read(workspace, signal);
       if (paths.includes(path)) return;

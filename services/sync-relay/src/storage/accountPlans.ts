@@ -3,7 +3,7 @@ import { SyncRelayQuotaExceededError } from "./errors";
 import { DEFAULT_WORKSPACE_QUOTA_BYTES } from "./limits";
 import { initializeMarkedTable } from "./publicationSchema";
 import type { SqliteDb } from "./types";
-import { assertWorkspaceQuota } from "./workspaces";
+import { assertWorkspaceQuota, workspaceUsageBytes } from "./workspaces";
 
 /** An account's limits. Null is unlimited. */
 export interface AccountLimits {
@@ -203,6 +203,27 @@ export function assertContentQuota(
 ): void {
   assertWorkspaceQuota(storage, workspaceId, addedBytes);
   assertAccountStorageQuota(storage, workspaceId, addedBytes);
+}
+
+/** What `assertContentQuota` counts, for the limit with the least room left. Only the owner may read it. */
+export function contentUsage(
+  storage: StorageContext,
+  workspaceId: string,
+): { usedBytes: number; limitBytes: number } {
+  const workspace = {
+    usedBytes: workspaceUsageBytes(storage, workspaceId),
+    limitBytes: storage.options.workspaceQuotaBytes,
+  };
+  const owner = String(
+    storage.db
+      .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
+      .get(workspaceId)?.owner_user_id,
+  );
+  const limitBytes = accountLimits(storage, owner).storageQuotaBytes;
+  if (limitBytes === null) return workspace;
+  const account = { usedBytes: count(storage, ACCOUNT_STORAGE_BYTES_SQL, owner), limitBytes };
+  const room = (usage: typeof account) => usage.limitBytes - usage.usedBytes;
+  return room(account) < room(workspace) ? account : workspace;
 }
 
 /** How far past its storage limit an account may go for copies its Collections need to open. */

@@ -66,7 +66,7 @@ import type { RoomRunReads } from "../workspaces/roomReads";
 import { agentDeletesOwn, type RoomWorkspace } from "../workspaces/room";
 import { requestsLeftOut, type AgentRooms } from "../workspaces/sharedRoomRequests";
 import { roomBrowser, type CliBrowser } from "./browser";
-import { staysHere } from "../workspaces/largeFiles";
+import { isLargeFile } from "../workspaces/largeFiles";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
@@ -2338,7 +2338,7 @@ async function makeLink(
           .then((info) => (info.isFile() ? info.size : 0))
           .catch(() => 0);
         // The first one changes the workspace for good, so a person adds it.
-        if (staysHere(target.path, size))
+        if (isLargeFile(target.path, size))
           throw new CliCommandError(
             `${target.path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
           );

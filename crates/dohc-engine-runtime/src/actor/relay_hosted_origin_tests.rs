@@ -14,6 +14,7 @@ fn create(new_origin_id: &str) -> RelayOperation {
 
 fn probe() -> RelayIoRequest {
     RelayIoRequest::PushHosted(PushRequest {
+        pending_large_files: false,
         work_references: Vec::new(),
         workspace_id: "ws".to_owned(),
         replication_epoch: "epoch".to_owned(),
