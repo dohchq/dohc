@@ -269,15 +269,11 @@ for (const [name, signature, failure] of [
               checks++;
               assert.equal(command, "/usr/bin/codesign");
               assert.equal(args.at(-1), join(root, "dohc.app"));
-              if (args.includes("--verify")) {
-                // Only Apple's anchored Developer ID certificate chain satisfies -R.
-                if (args.includes(`-R=${developerIDRequirement}`) && signature !== "developer")
-                  throw Error("code failed requirement");
-                return { stdout: "", stderr: "" };
-              }
-              assert.deepEqual(args, ["--display", "--verbose=2", join(root, "dohc.app")]);
-              const authority = "Authority=Developer ID Application: Synthetic (SYNTHETIC1)\n";
-              return { stdout: "", stderr: authority };
+              assert.ok(args.includes("--verify"));
+              // Only Apple's anchored Developer ID certificate chain satisfies -R.
+              if (args.includes(`-R=${developerIDRequirement}`) && signature !== "developer")
+                throw Error("code failed requirement");
+              return { stdout: "", stderr: "" };
             },
           });
         },

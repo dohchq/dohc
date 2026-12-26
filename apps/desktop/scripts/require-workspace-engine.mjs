@@ -12,10 +12,6 @@ import { requireEngineReader } from "./stage-engine-reader.mjs";
 const scriptPath = fileURLToPath(import.meta.url);
 const desktopDir = resolve(dirname(scriptPath), "..");
 
-function engineBinaryName(platform) {
-  return `dohc-workspace-engine${platform === "win32" ? ".exe" : ""}`;
-}
-
 function isFile(path) {
   try {
     return statSync(path).isFile();
@@ -24,21 +20,21 @@ function isFile(path) {
   }
 }
 
-export function requireWorkspaceEngine(
-  resourceDir = join(desktopDir, "resources", "workspace-engine"),
-  platform = process.platform,
-) {
-  const binary = join(resourceDir, engineBinaryName(platform));
+export function requireWorkspaceEngine() {
+  const binary = join(
+    desktopDir,
+    "resources",
+    "workspace-engine",
+    process.platform === "win32" ? "dohc-workspace-engine.exe" : "dohc-workspace-engine",
+  );
   if (!isFile(binary)) {
     throw new Error(`Refusing to package without the Rust workspace engine binary: ${binary}`);
   }
 }
 
 // The shipped example used by `dohc app updateIsland`.
-export function requireWorkshopIsland(
-  exampleDir = join(desktopDir, "..", "..", "examples", "workshop-island"),
-) {
-  const manifest = join(exampleDir, "app.publish.json");
+export function requireWorkshopIsland() {
+  const manifest = join(desktopDir, "..", "..", "examples", "workshop-island", "app.publish.json");
   if (!isFile(manifest)) {
     throw new Error(`Refusing to package without the Workshop Island example: ${manifest}`);
   }

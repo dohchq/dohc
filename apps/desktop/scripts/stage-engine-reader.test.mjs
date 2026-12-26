@@ -21,11 +21,10 @@ import { readPinnedCompilerNode } from "./stage-app-compiler.mjs";
 import { PINNED_NODE } from "./pinned-node.mjs";
 import { useCachedNodeDownloads } from "./pinned-node-downloads.testSupport.mjs";
 import { installedReaderConfig } from "../src/workspaces/installedReaderConfig.ts";
-import { builderRequire } from "./electron-builder.testSupport.mjs";
+import { builderRequire, packageExtraResources } from "./electron-builder.testSupport.mjs";
 import prepareEngineReader from "./prepare-engine-reader.mjs";
 
 builderRequire("app-builder-lib");
-const { getFileMatchers, copyFiles } = builderRequire("app-builder-lib/out/fileMatcher.js");
 const { WinPackager } = builderRequire("app-builder-lib/out/winPackager.js");
 const desktop = fileURLToPath(new URL("..", import.meta.url));
 useCachedNodeDownloads();
@@ -87,13 +86,6 @@ test(
     assert.deepEqual(await stageEngineReader({ resources, platform, arch }), staged);
     assert.equal((await stat(staged.bundle)).mtimeMs, before.mtimeMs);
     const base = join(resources, "engine-reader");
-    const config = load(
-      await readFile(new URL("../electron-builder.yml", import.meta.url), "utf8"),
-    );
-    const extraResources = config.extraResources.filter(
-      (e) => e.from === "resources/engine-reader" || e.from === "resources/app-compiler",
-    );
-    assert.equal(extraResources.length, 2);
     // Seed a recent unselected generation containing a legacy node binary to prove packaging excludes it.
     const recentStaleGen = join(base, "c".repeat(64));
     await mkdir(recentStaleGen, { recursive: true });
@@ -101,14 +93,13 @@ test(
     const outDir = join(root, `${platform}-out`);
     const packaged = join(outDir, "resources");
     const ancestors = [outDir, packaged];
-    await copyFiles(
-      getFileMatchers({ extraResources }, "extraResources", packaged, {
-        defaultSrc: join(root, "source"),
-        globalOutDir: packaged,
-        customBuildOptions: {},
-        macroExpander: (x) => x,
-      }),
+    const count = await packageExtraResources(
+      join(root, "source"),
+      packaged,
+      (entry) =>
+        entry.from === "resources/engine-reader" || entry.from === "resources/app-compiler",
     );
+    assert.equal(count, 2);
     await assert.rejects(stat(join(packaged, "engine-reader", "c".repeat(64), "node")), {
       code: "ENOENT",
     });

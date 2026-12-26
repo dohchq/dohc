@@ -144,13 +144,8 @@ function vlq(segment) {
  * DOHC_POSTHOG_HOST name, and the check passes only when both requests got a
  * 2xx answer.
  */
-export async function runProbes({
-  archive,
-  dist,
-  send = false,
-  env = process.env,
-  fetch = globalThis.fetch,
-}) {
+export async function runProbes({ archive, dist, send = false }) {
+  const { env } = process;
   archive = resolve(archive);
   const targets = probeTargets(archive, resolve(dist));
   const { version } = JSON.parse(extract(archive, "package.json").toString("utf8"));
