@@ -1,6 +1,37 @@
 use super::*;
 
 #[test]
+fn a_batch_commits_only_the_prefix_before_a_missing_file() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    let ops = ["first.md", "missing.md", "last.md"].map(|path| CaptureOp::Ingest {
+        path: path.to_owned(),
+        size: 1,
+        sha256: hex_sha256(b"x"),
+        mtime_ms: 0,
+        media_type: "text/markdown",
+        reason: IngestReason::Added,
+    });
+    write_file(scratch.path(), "first.md", b"x");
+    write_file(scratch.path(), "last.md", b"x");
+    assert_eq!(sink.ingest_batch(&ops[1..]), None);
+    assert_eq!(
+        sink.ingest_batch(&ops),
+        Some(BatchIngestResult::Committed(vec![Ok(
+            IngestOutcome::Captured {
+                size: 1,
+                sha256: hex_sha256(b"x"),
+            }
+        )]))
+    );
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(moment_count(&db, "first.md"), 1);
+    assert_eq!(moment_count(&db, "last.md"), 0);
+}
+
+#[test]
 fn held_text_clears_suppression_but_held_binary_preserves_it() {
     let scratch = ScratchDir::new().expect("scratch");
     let supervisor = WorkspaceSupervisor::new();

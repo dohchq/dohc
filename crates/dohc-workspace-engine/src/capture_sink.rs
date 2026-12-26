@@ -1,5 +1,6 @@
 //! Files-reconcile adapter over the actor-owned capture primitives.
 
+use crate::capture_stat_hints::{OpenFailure, open_no_follow};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_crypto::{SecretDataKey, create_key_file, load_key_file};
 use dohc_engine_domain::{AutomationClaim, CaptureManifestSeedEntry, DomainError};
@@ -31,7 +32,7 @@ use dohc_engine_storage::hex_sha256;
 use dohc_engine_sync::SyncError::RetryableState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -1131,11 +1132,12 @@ impl StoreCaptureSink {
                 Err(_) => return Err(READ_FAILED),
             }
             let file = match open_no_follow(&absolute) {
-                NoFollowOpen::Opened(file) => file,
-                NoFollowOpen::Refused | NoFollowOpen::Absent => {
+                Ok(file) => file,
+                Err(OpenFailure::Refused) => return Ok(SecretContent::Untracked),
+                Err(OpenFailure::Open(err)) if absent_error(&err) => {
                     return Ok(SecretContent::Untracked);
                 }
-                NoFollowOpen::Failed => return Err(READ_FAILED),
+                Err(_) => return Err(READ_FAILED),
             };
             verify_opened_containment(
                 &self.shadow_root,
@@ -1321,9 +1323,8 @@ impl StoreCaptureSink {
                 if normalized.as_deref() != Some(path) {
                     return Ok(RetireOutcome::Retired);
                 }
-                // As in `StdAbsenceProbe`, refuse to retire a regular file
-                // that reappeared since the scan. Keep the path dirty so
-                // the next scan captures the live content.
+                // Confirm absence before retiring the secret. Deletion
+                // needs no key because it never decrypts the file.
                 let absolute = self.shadow_root.join(path);
                 match self.path_containment(path) {
                     Containment::Contained => {}
@@ -1341,12 +1342,9 @@ impl StoreCaptureSink {
                 .map(|()| RetireOutcome::Retired)
             }
             (PathClassification::Tracked, Some(normalized)) if normalized == path => {
-                // Apply-time absence confirmation, mirroring both the TS
-                // oracle (`pathConfirmedAbsentOnDisk` runs immediately before
-                // `deleteIfTracked`) and `StdAbsenceProbe`'s semantics: a
-                // regular file that reappeared between scan and apply must not
-                // be retired — fail the op so the path stays dirty and the
-                // rescan captures the live content instead.
+                // As in `StdAbsenceProbe`, refuse to retire a regular file
+                // that reappeared since the scan. Keep the path dirty so
+                // the next scan captures the live content.
                 let absolute = self.shadow_root.join(path);
                 // Same ancestor containment as read_current: the probe's
                 // verdict must never be based on an off-root file reached
@@ -1763,7 +1761,6 @@ struct PreparedTextContent {
 
 enum PreparedTextPrefix {
     Ready(Vec<PreparedTextContent>),
-    FallbackFirst,
     RootMismatch { attempted: usize },
 }
 
@@ -1784,25 +1781,6 @@ fn prepare_added_text_prefix_parallel(
     captured_root: &CapturedRoot,
     candidates: &[AddedTextCandidate<'_>],
 ) -> PreparedTextPrefix {
-    prepare_added_text_prefix_parallel_with(
-        candidates,
-        |candidate| {
-            read_current_with_canonical_root(
-                root,
-                captured_root,
-                candidate.path,
-                candidate.media_type,
-            )
-        },
-        || captured_root.still_names(root),
-    )
-}
-
-fn prepare_added_text_prefix_parallel_with(
-    candidates: &[AddedTextCandidate<'_>],
-    read_candidate: impl Fn(AddedTextCandidate<'_>) -> Result<CurrentContent, CaptureError> + Sync,
-    root_still_names: impl Fn() -> bool + Sync,
-) -> PreparedTextPrefix {
     let workers = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .min(MAX_ADDED_TEXT_PREPARE_WORKERS)
@@ -1818,12 +1796,15 @@ fn prepare_added_text_prefix_parallel_with(
             let (task_tx, task_rx) = mpsc::sync_channel::<usize>(1);
             task_txs.push(task_tx);
             let result_tx = result_tx.clone();
-            let read_candidate = &read_candidate;
-            let root_still_names = &root_still_names;
             scope.spawn(move || {
                 while let Ok(index) = task_rx.recv() {
                     let candidate = candidates[index];
-                    let prepared = match read_candidate(candidate) {
+                    let prepared = match read_current_with_canonical_root(
+                        root,
+                        captured_root,
+                        candidate.path,
+                        candidate.media_type,
+                    ) {
                         Ok(CurrentContent::Text(text)) => {
                             let size = text.len() as u64;
                             let sha256 = hex_sha256(text.as_bytes());
@@ -1835,7 +1816,7 @@ fn prepare_added_text_prefix_parallel_with(
                             | CurrentContent::TooLarge
                             | CurrentContent::NonOwnable,
                         ) => PreparedCandidate::Fallback,
-                        Err(error) if error == ESCAPES_ROOT && !root_still_names() => {
+                        Err(error) if error == ESCAPES_ROOT && !captured_root.still_names(root) => {
                             PreparedCandidate::RootMismatch
                         }
                         Err(_) => PreparedCandidate::Fallback,
@@ -1852,11 +1833,7 @@ fn prepare_added_text_prefix_parallel_with(
             let window_end = (window_start + workers).min(candidates.len());
             for (task_tx, index) in task_txs.iter().zip(window_start..window_end) {
                 if task_tx.send(index).is_err() {
-                    return if pending.is_empty() {
-                        PreparedTextPrefix::FallbackFirst
-                    } else {
-                        PreparedTextPrefix::Ready(pending)
-                    };
+                    break 'windows;
                 }
             }
 
@@ -1865,11 +1842,7 @@ fn prepare_added_text_prefix_parallel_with(
                 .collect::<Vec<Option<PreparedCandidate>>>();
             for _ in window_start..window_end {
                 let Ok((index, prepared)) = result_rx.recv() else {
-                    return if pending.is_empty() {
-                        PreparedTextPrefix::FallbackFirst
-                    } else {
-                        PreparedTextPrefix::Ready(pending)
-                    };
+                    break 'windows;
                 };
                 window[index - window_start] = Some(prepared);
             }
@@ -1885,26 +1858,15 @@ fn prepare_added_text_prefix_parallel_with(
 
             for prepared in window {
                 let Some(PreparedCandidate::Text(prepared)) = prepared else {
-                    if pending.is_empty() {
-                        return PreparedTextPrefix::FallbackFirst;
-                    }
                     break 'windows;
                 };
-                let text_bytes = prepared.text.len();
-                if text_bytes > MAX_CAPTURE_INGEST_BATCH_BYTES {
-                    if pending.is_empty() {
-                        return PreparedTextPrefix::FallbackFirst;
-                    }
-                    break 'windows;
-                }
-                if !pending.is_empty()
-                    && (pending.len() >= MAX_CAPTURE_INGEST_BATCH_OPS
-                        || pending_bytes.saturating_add(text_bytes)
-                            > MAX_CAPTURE_INGEST_BATCH_BYTES)
+                let next_bytes = pending_bytes.saturating_add(prepared.text.len());
+                if pending.len() >= MAX_CAPTURE_INGEST_BATCH_OPS
+                    || next_bytes > MAX_CAPTURE_INGEST_BATCH_BYTES
                 {
                     break 'windows;
                 }
-                pending_bytes = pending_bytes.saturating_add(text_bytes);
+                pending_bytes = next_bytes;
                 pending.push(prepared);
             }
         }
@@ -2109,13 +2071,12 @@ impl CaptureSink for StoreCaptureSink {
             drop(prepare_phase);
         }
         let prepared = match prepared {
+            PreparedTextPrefix::Ready(prepared) if prepared.is_empty() => return None,
             PreparedTextPrefix::Ready(prepared) => prepared,
-            PreparedTextPrefix::FallbackFirst => return None,
             PreparedTextPrefix::RootMismatch { attempted } => {
                 return Some(BatchIngestResult::Uncertain { attempted });
             }
         };
-        debug_assert!(!prepared.is_empty());
         let pending = candidates
             .into_iter()
             .zip(prepared)
@@ -2534,9 +2495,8 @@ fn read_contained_current(
     is_large_file: impl Fn() -> Result<bool, CaptureError>,
 ) -> Result<CurrentContent, CaptureError> {
     let absolute = root.join(path);
-    // Advisory lstat mirror of the TS refusal (symlink leaf and non-file
-    // entries are not engine-ownable); the no-follow open below is what
-    // actually closes the check-then-open race.
+    // The initial metadata check is advisory. The open below must still
+    // refuse a link if the file changed since the check.
     match std::fs::symlink_metadata(&absolute) {
         Ok(metadata) if !metadata.file_type().is_file() => {
             return Ok(CurrentContent::NonOwnable);
@@ -2546,10 +2506,10 @@ fn read_contained_current(
         Err(_) => return Err(READ_FAILED),
     }
     let file = match open_no_follow(&absolute) {
-        NoFollowOpen::Opened(file) => file,
-        NoFollowOpen::Refused => return Ok(CurrentContent::NonOwnable),
-        NoFollowOpen::Absent => return Ok(CurrentContent::Absent),
-        NoFollowOpen::Failed => return Err(READ_FAILED),
+        Ok(file) => file,
+        Err(OpenFailure::Refused) => return Ok(CurrentContent::NonOwnable),
+        Err(OpenFailure::Open(err)) if absent_error(&err) => return Ok(CurrentContent::Absent),
+        Err(_) => return Err(READ_FAILED),
     };
     verify_opened_containment(root, canonical_root, path, &file)?;
     let metadata = file.metadata().map_err(|_| READ_FAILED)?;
@@ -2794,58 +2754,6 @@ fn verify_opened_containment(
         let _ = file;
     }
     Ok(())
-}
-
-enum NoFollowOpen {
-    Opened(File),
-    /// The leaf is a symlink/reparse point; not engine-ownable.
-    Refused,
-    Absent,
-    Failed,
-}
-
-#[cfg(windows)]
-fn open_no_follow(absolute: &Path) -> NoFollowOpen {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    // Open the reparse point itself (never its target), then refuse anything
-    // reparse-tagged — symlinks, junctions, and other redirectors alike.
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    match OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(absolute)
-    {
-        Ok(file) => match file.metadata() {
-            Ok(metadata) if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => {
-                NoFollowOpen::Refused
-            }
-            Ok(_) => NoFollowOpen::Opened(file),
-            Err(_) => NoFollowOpen::Failed,
-        },
-        Err(err) if absent_error(&err) => NoFollowOpen::Absent,
-        Err(_) => NoFollowOpen::Failed,
-    }
-}
-
-#[cfg(unix)]
-fn open_no_follow(absolute: &Path) -> NoFollowOpen {
-    use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK alongside O_NOFOLLOW: opening a FIFO swapped in after the
-    // advisory lstat would otherwise BLOCK until a writer appears, hanging
-    // the capture worker. A non-blocking open of a FIFO succeeds instantly
-    // and the follow-up is_file() check rejects it; regular-file reads are
-    // unaffected by the flag.
-    match OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(absolute)
-    {
-        Ok(file) => NoFollowOpen::Opened(file),
-        Err(err) if err.raw_os_error() == Some(libc::ELOOP) => NoFollowOpen::Refused,
-        Err(err) if absent_error(&err) => NoFollowOpen::Absent,
-        Err(_) => NoFollowOpen::Failed,
-    }
 }
 
 #[cfg(test)]
