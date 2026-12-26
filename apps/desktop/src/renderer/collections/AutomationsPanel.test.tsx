@@ -408,6 +408,96 @@ describe("the builder", () => {
     name = "Stamp the finish date",
   ) => await user.click(await screen.findByRole("button", { name }));
 
+  it("updates the fields offered by an Add step as this Collection changes", async () => {
+    makeBridge(read([summary(stamp)]));
+    const user = userEvent.setup();
+    const view = render(<Panel />);
+    await openBuilder(user);
+    await user.click(screen.getByRole("button", { name: "Add a record" }));
+    const field = screen.getByLabelText("Step 2, field 1");
+    expect(field.textContent).not.toContain("Priority");
+    view.rerender(<Panel fields={[...FIELDS, { name: "Priority", type: "number" }]} />);
+    expect(field.textContent).toContain("Priority");
+  });
+
+  it("focuses the named dialog when closing with unsaved changes", async () => {
+    makeBridge(read([summary(stamp)]));
+    const user = userEvent.setup();
+    const view = render(<Panel />);
+    await openBuilder(user);
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "!");
+    view.rerender(<Panel closeAsk={1} />);
+    const dialog = await screen.findByRole("dialog", { name: "Save your changes?" });
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it("keeps an existing text trigger until edited and checks new numeric input", async () => {
+    const when = {
+      kind: "field-changed",
+      field: "Points",
+      table: null,
+      to: { kind: "literal", value: "001" },
+    } as const;
+    const { written } = makeBridge(read([summary({ ...stamp, when })]));
+    const user = userEvent.setup();
+    render(<Panel />);
+    await openBuilder(user);
+    const save = screen.getByRole("button", { name: "Save" });
+    const input = screen.getByLabelText("Changes to");
+    await user.clear(input);
+    await user.click(save);
+    expect(screen.getByText("Enter a number.")).toBeTruthy();
+    await user.type(input, "abc");
+    await user.click(save);
+    expect(screen.getByText("Enter a number.")).toBeTruthy();
+    expect(written).toEqual([]);
+    await user.clear(input);
+    await user.type(input, "12");
+    await user.click(save);
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.automations[0]!.when).toEqual({
+      ...when,
+      to: { kind: "literal", value: 12 },
+    });
+  });
+
+  it("preserves the exact saved trigger when only the name changes", async () => {
+    const when = {
+      kind: "field-changed",
+      field: "Points",
+      table: null,
+      to: { kind: "literal", value: "001" },
+    } as const;
+    const { written } = makeBridge(read([summary({ ...stamp, when })]));
+    const user = userEvent.setup();
+    render(<Panel />);
+    await openBuilder(user);
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.automations[0]!.when).toEqual(when);
+  });
+
+  it("rechecks and saves the current draft after a failed check", async () => {
+    const { bridge, written } = makeBridge(read([summary(stamp)]));
+    const onError = vi.fn();
+    const user = userEvent.setup();
+    render(<Panel onError={onError} />);
+    await openBuilder(user);
+    const check = bridge.checkCollectionAutomation.getMockImplementation()!;
+    bridge.checkCollectionAutomation.mockRejectedValue(new Error("offline"));
+    const name = screen.getByRole("textbox", { name: "Name" });
+    await user.type(name, "!");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    const retry = onError.mock.calls.at(-1)![2];
+    await user.type(name, " revised");
+    bridge.checkCollectionAutomation.mockImplementation(check);
+    await act(async () => retry());
+    await waitFor(() => expect(written).toHaveLength(1));
+    expect(written[0]!.automations[0]!.name).toBe(stamp.name + "! revised");
+  });
+
   it("does not save over a change someone else made while editing, and replaces it on the next Save", async () => {
     const { written, replaceFile } = makeBridge(read([summary(stamp), summary(nudge)]));
     const onError = vi.fn();
