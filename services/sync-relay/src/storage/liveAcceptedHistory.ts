@@ -10,12 +10,12 @@ import {
   nextVersionedAcceptedHistoryDigest,
 } from "../liveAcceptedHistory";
 import type { StorageContext } from "./context";
+import { WHERE_DOCUMENT as documentWhere, documentParams } from "./liveDocumentSql";
 import { authorityInteger } from "./liveDocumentAuthority";
 import {
   assertJournalCheckpointPosition,
   decodeJournalMetadata,
   decodeJournalRow,
-  documentParams,
   verifyJournalHistoryMetadata,
   verifyJournalHistoryRow,
   verifyJournalRow,
@@ -23,7 +23,6 @@ import {
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { LIVE_JOURNAL_TABLE, LIVE_JOURNAL_PROVENANCE } from "./schema";
 
-const documentWhere = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
 function require(value: unknown): asserts value {
   if (!value) throw new Error("Accepted journal history is damaged.");
 }

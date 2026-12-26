@@ -33,7 +33,7 @@ import {
   RestoreHistoryBudgetExceeded,
 } from "./liveAcceptedHistory";
 import { liveJournalHistoryNamespace } from "./liveJournalHistory";
-import { documentParams } from "./liveUpdateJournal";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { assertWorkspaceQuota } from "./workspaces";
 import { SETTLEMENT_BINDINGS, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
 import type { StorageContext } from "./context";
@@ -42,7 +42,6 @@ import type { SyncRelayLogInput } from "./types";
 export const SETTLEMENT_PUSH_MAX_BYTES = 64_000_000;
 export const SETTLEMENT_PUSH_MAX_METADATA_EVENTS = 65_536;
 const MAX_SETTLEMENT_STATE_BYTES = 20_971_520;
-const where = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
 const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 /** A failed proof check. `check` names it in the relay's log; the admission keeps one reason. */
 class SettlementProofRefusal extends Error {
@@ -312,7 +311,7 @@ function endpoint(
     };
   const row = storage.db
     .prepare(
-      `SELECT accepted_event_count,accepted_evidence_digest,relay_database_namespace,delivery_id,update_digest,accepting_host_epoch FROM sync_relay_live_update_journal WHERE ${where} AND journal_cursor=?`,
+      `SELECT accepted_event_count,accepted_evidence_digest,relay_database_namespace,delivery_id,update_digest,accepting_host_epoch FROM sync_relay_live_update_journal WHERE ${WHERE_DOCUMENT} AND journal_cursor=?`,
     )
     .get(...documentParams(document), cursor);
   require(row && row.relay_database_namespace === namespace, "journal-endpoint");
@@ -347,7 +346,7 @@ function prepareBindingBase(storage: StorageContext, p: Prepared, budget: Restor
   if (isDeepStrictEqual(metadata.accepted.binding, p.binding)) {
     const prior = storage.db
       .prepare(
-        `SELECT terminal_cursor FROM ${SETTLEMENT_BINDINGS} WHERE ${where} ORDER BY terminal_cursor DESC LIMIT 1`,
+        `SELECT terminal_cursor FROM ${SETTLEMENT_BINDINGS} WHERE ${WHERE_DOCUMENT} ORDER BY terminal_cursor DESC LIMIT 1`,
       )
       .get(...documentParams(p.binding));
     require(prior &&
@@ -432,7 +431,7 @@ function requirePublicationPredecessor(
 function anchor(storage: StorageContext, p: Prepared, budget?: RestoreHistoryBudget) {
   const prior = storage.db
     .prepare(
-      `SELECT * FROM ${SETTLEMENT_BINDINGS} WHERE ${where} ORDER BY terminal_cursor DESC LIMIT 1`,
+      `SELECT * FROM ${SETTLEMENT_BINDINGS} WHERE ${WHERE_DOCUMENT} ORDER BY terminal_cursor DESC LIMIT 1`,
     )
     .get(...documentParams(p.binding));
   if (prior && prior.binding_json === stableJsonStringify(p.binding)) {
@@ -446,7 +445,7 @@ function anchor(storage: StorageContext, p: Prepared, budget?: RestoreHistoryBud
   }
   if (p.previous === 0) {
     const baseline = storage.db
-      .prepare(`SELECT * FROM sync_relay_live_documents WHERE ${where}`)
+      .prepare(`SELECT * FROM sync_relay_live_documents WHERE ${WHERE_DOCUMENT}`)
       .get(...documentParams(p.binding));
     require(!prior, "first-already-published");
     require(baseline, "first-live-document");

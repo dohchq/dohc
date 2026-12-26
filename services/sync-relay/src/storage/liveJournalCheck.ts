@@ -1,10 +1,10 @@
+import { WHERE_DOCUMENT as documentWhere } from "./liveDocumentSql";
 import type { SqliteDb } from "./types";
 import { assertJournalCoveragePair, journalCoverageRange } from "./liveUpdateJournal";
 import { parseLiveUpdateStructRange } from "@dohc/live-session-contract/live-update-admission";
 import { serverLogClass, serverLogCode } from "../serverLogWords";
 
 const documentColumns = "workspace_id,main_version_id,object_id,lineage_claim_id";
-const documentWhere = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
 const day = 86_400_000;
 
 function errorDetails(error: unknown) {

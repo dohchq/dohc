@@ -10,7 +10,7 @@ import {
 } from "@dohc/live-session-contract/live-update-admission";
 import type { StorageContext } from "./context";
 import { deleteLiveRoomEdits, initializeRoomMigration } from "./liveRoomEdits";
-import { documentParams } from "./liveUpdateJournal";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import type { SqliteDb } from "./types";
 
 // A paused note: its room saved nothing more, and its unsaved edits are in a copy kept here until
@@ -92,7 +92,7 @@ export function pauseLiveRoom(
     deleteLiveRoomEdits(storage, document);
     const saved = storage.db
       .prepare(
-        "SELECT COALESCE(MAX(journal_cursor),0) AS cursor FROM sync_relay_live_update_journal WHERE workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?",
+        `SELECT COALESCE(MAX(journal_cursor),0) AS cursor FROM sync_relay_live_update_journal WHERE ${WHERE_DOCUMENT}`,
       )
       .get(...documentParams(document));
     storage.db
@@ -101,10 +101,7 @@ export function pauseLiveRoom(
       )
       .run(
         pauseId,
-        document.workspaceId,
-        document.mainVersionId,
-        document.objectId,
-        document.lineageClaimId,
+        ...documentParams(document),
         input.pausedAtMs,
         Number(saved?.cursor ?? 0),
         input.cause,
@@ -157,14 +154,13 @@ export function liveRoomSavedState(
   document: LiveDocumentKey,
 ): Uint8Array[] {
   return storage.readTx(() => {
-    const where = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
     const baseline = storage.db
-      .prepare(`SELECT baseline_bytes FROM sync_relay_live_documents WHERE ${where}`)
+      .prepare(`SELECT baseline_bytes FROM sync_relay_live_documents WHERE ${WHERE_DOCUMENT}`)
       .get(...documentParams(document));
     if (!baseline) return [];
     const journal = storage.db
       .prepare(
-        `SELECT update_bytes FROM sync_relay_live_update_journal WHERE ${where} ORDER BY journal_cursor`,
+        `SELECT update_bytes FROM sync_relay_live_update_journal WHERE ${WHERE_DOCUMENT} ORDER BY journal_cursor`,
       )
       .all(...documentParams(document));
     return [baseline.baseline_bytes, ...journal.map((row) => row.update_bytes)].map(
