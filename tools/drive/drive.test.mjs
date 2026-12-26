@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { parseEnv } from "node:util";
@@ -373,7 +374,14 @@ test("move refuses without the attached volume, or with anything else at the mou
 });
 
 test("no secret reaches the terminal, in release output or in errors", async () => {
-  const settings = baseSettings(),
+  const vapid = createECDH("prime256v1");
+  vapid.setPrivateKey(Buffer.alloc(32, 1));
+  const settings = {
+      ...baseSettings(),
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: vapid.getPrivateKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: vapid.getPublicKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_SUBJECT: "mailto:admin@team.invalid",
+    },
     secrets = secretNames.map((name) => settings[name]).filter(Boolean);
   assert.equal(secrets.length, secretNames.length);
   const child = `${secrets.join(" ")}\npostgres://dohc:${encodeURIComponent(settings.POSTGRES_PASSWORD)}@db.provider.invalid/dohc\nlast line without newline`;
@@ -384,6 +392,7 @@ test("no secret reaches the terminal, in release output or in errors", async () 
   assert.match(output, /\[redacted\]/);
   assert.match(output, /last line without newline\n$/);
   const redact = redactor(settings);
+  assert.equal(redact(settings.DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY), "[redacted]");
   assert.equal(
     redact(`token ${settings.DOHC_SMTP_PASSWORD} and ${settings.DOHC_SNAPSHOT_HEARTBEAT_URL}`),
     "token [redacted] and [redacted]",
