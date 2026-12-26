@@ -278,7 +278,6 @@ type AnchoredOutlineHeading = {
   heading: OutlineHeading;
   text: string;
   anchor: string;
-  anchorBase: string;
   occurrence: number;
 };
 

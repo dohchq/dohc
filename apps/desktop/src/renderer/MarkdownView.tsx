@@ -1210,15 +1210,14 @@ export function MarkdownView(props: {
       return true;
     }
     const source = replaySource ?? (targetMode === "source" ? editor.getDraft() : savedBody);
-    const markdown = markdownEditorBody(source);
-    const headings = extractWorkspaceHeadings(markdown);
+    const headings = extractWorkspaceHeadings(source);
     const heading = resolveWorkspaceHeadingAnchorTarget(headings, props.headingTarget);
     if (!heading) return false;
     if (targetMode === "source") {
       // Local source is an intentional editing/viewing mode. Keep it visible
       // and select the heading's real markdown line instead of replacing it
       // with the rich editor merely to navigate.
-      setJump({ kind: "line", line: heading.line + frontmatterLineCount(source) });
+      setJump({ kind: "line", line: heading.line });
       return true;
     }
     if (readOnly || unfit || targetMode === "read") {

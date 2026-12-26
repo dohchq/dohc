@@ -11,11 +11,7 @@ import {
   type SearchRegistry,
 } from "./workspaceSearch";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
-import {
-  readWorkspaceEnginePolicy,
-  resolveEngineSearchPolicy,
-  type WorkspaceEnginePolicySnapshot,
-} from "./workspaceEnginePolicyFile";
+import { readWorkspaceEnginePolicy, resolveEngineSearchPolicy } from "./workspaceEnginePolicyFile";
 
 export interface WorkspaceSearchWorkspace {
   workspaceId: string;
@@ -41,7 +37,6 @@ export type WorkspaceSearchEngineInput = Omit<
 
 export interface WorkspaceSearchAuthority<Workspace extends WorkspaceSearchWorkspace> {
   workspace: Workspace;
-  attachmentId: symbol;
   signal: AbortSignal;
   isCurrent(): boolean;
 }
@@ -62,7 +57,6 @@ export interface WorkspaceSearchOwnerDependencies<Workspace extends WorkspaceSea
     workspace: Workspace,
     input: WorkspaceSearchEngineInput,
   ): Promise<SearchResult[] | null>;
-  readEnginePolicy?(rootPath: string): Promise<WorkspaceEnginePolicySnapshot>;
   logError(message: string, error?: unknown): void;
 }
 
@@ -134,23 +128,19 @@ export class WorkspaceSearchOwner<
       return await this.#startRipgrep({
         sender,
         authority,
-        workspace,
         input,
         includeGlob: input.includeGlob,
         allowPath: ownedSearchView.allowPath,
         identity,
         ownsSearch,
         isCurrent,
-        assertCurrent,
       });
     }
 
     await capture.flush();
     assertCurrent();
 
-    const policy = resolveEngineSearchPolicy(
-      await (this.#dependencies.readEnginePolicy ?? readWorkspaceEnginePolicy)(workspace.rootPath),
-    );
+    const policy = resolveEngineSearchPolicy(await readWorkspaceEnginePolicy(workspace.rootPath));
     assertCurrent();
     if (policy.kind === "blocked") {
       this.#dependencies.logError(
@@ -180,7 +170,8 @@ export class WorkspaceSearchOwner<
     try {
       results = await this.#dependencies.queryEngine(workspace, {
         ...search,
-        limit: SEARCH_EVENT_MAX_ENTRIES,
+        // Ask for one extra match to distinguish an exact fit from truncation.
+        limit: SEARCH_EVENT_MAX_ENTRIES + 1,
         isCurrent,
         signal: AbortSignal.any([identity.abort.signal, authority.signal]),
       });
@@ -210,7 +201,7 @@ export class WorkspaceSearchOwner<
       sender,
       {
         searchId: input.searchId,
-        entries: results.map((result) => ({
+        entries: results.slice(0, SEARCH_EVENT_MAX_ENTRIES).map((result) => ({
           path: result.path,
           line: result.line,
           column: result.matchStart + 1,
@@ -226,7 +217,7 @@ export class WorkspaceSearchOwner<
           ...(result.objectId ? { objectId: result.objectId } : {}),
         })),
         done: !hasUsableMount,
-        limitHit: false,
+        limitHit: results.length > SEARCH_EVENT_MAX_ENTRIES,
       },
       isCurrent,
       "engine result",
@@ -252,14 +243,12 @@ export class WorkspaceSearchOwner<
     return await this.#startRipgrep({
       sender,
       authority,
-      workspace,
       input,
       includeGlob: mountGlob,
       allowPath: ownedSearchView.allowPath,
       identity,
       ownsSearch,
       isCurrent,
-      assertCurrent,
     });
   }
 
@@ -298,19 +287,16 @@ export class WorkspaceSearchOwner<
   async #startRipgrep(input: {
     sender: WorkspaceSearchSender;
     authority: WorkspaceSearchAuthority<Workspace>;
-    workspace: Workspace;
     input: WorkspaceSearchPayload;
     includeGlob: string | undefined;
     allowPath: (path: string) => boolean;
     identity: SearchIdentity;
     ownsSearch: () => boolean;
     isCurrent: () => boolean;
-    assertCurrent: () => void;
   }): Promise<SearchExecution> {
-    input.assertCurrent();
     const execution = await this.#dependencies.searchRegistry.startSearch(
       input.sender.id,
-      input.workspace.rootPath,
+      input.authority.workspace.rootPath,
       input.input.searchId,
       {
         query: input.input.query,
@@ -329,7 +315,6 @@ export class WorkspaceSearchOwner<
           input.isCurrent,
         ),
       {
-        attachmentId: input.authority.attachmentId,
         signal: input.authority.signal,
         isCurrent: input.isCurrent,
         allowPath: input.allowPath,
@@ -362,21 +347,10 @@ export class WorkspaceSearchOwner<
       this.#settleStaleRipgrep(sender, identity, ownsSearch);
       return;
     }
-    const matchesIdentity = batch.searchId === identity.searchId;
-    if (!matchesIdentity) {
-      this.#dependencies.logError(
-        "Workspace search dropped a ripgrep batch with the wrong request identity.",
-      );
-      return;
-    }
     const sent = this.#send(sender, batch, isCurrent, "ripgrep batch");
     if (!batch.done) return;
     if (sent) {
       identity.settled = true;
-      return;
-    }
-    if (!isCurrent()) {
-      this.#settleStaleRipgrep(sender, identity, ownsSearch);
       return;
     }
 
@@ -394,13 +368,7 @@ export class WorkspaceSearchOwner<
       isCurrent,
       "ripgrep fallback completion",
     );
-    if (fallbackSent) {
-      identity.settled = true;
-      return;
-    }
-    if (!isCurrent()) {
-      this.#settleStaleRipgrep(sender, identity, ownsSearch);
-    }
+    if (fallbackSent) identity.settled = true;
   }
 
   #settleStaleRipgrep(
@@ -440,7 +408,6 @@ export class WorkspaceSearchOwner<
       this.#dependencies.logError(`Workspace search dropped an invalid ${source}.`, parsed.error);
       return false;
     }
-    if (!isCurrent()) return false;
     try {
       sender.send(CHANNELS.searchResults, parsed.data);
       return true;

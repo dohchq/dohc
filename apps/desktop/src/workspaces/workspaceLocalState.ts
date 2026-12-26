@@ -50,9 +50,6 @@ export type LocalStateRefusal = "not-opened" | "not-excluded" | "denied";
 const DENIED =
   "doesn't have permission to read this workspace's .dohc folder. Check that you can open the workspace and its .dohc folder, then try again.";
 
-/** A writer's words for a "denied" refusal, naming what it did not do. */
-export const deniedWords = (what: string) => `dohc did not ${what} because it ${DENIED}`;
-
 const REFUSAL_WORDS: Record<LocalStateRefusal, string> = {
   "not-opened": "dohc has not finished opening this workspace. Try again when it opens.",
   "not-excluded":
@@ -71,6 +68,15 @@ export class LocalStateUnavailableError extends Error {
   ) {
     super(message);
     this.name = "LocalStateUnavailableError";
+  }
+
+  forAction(what: string, kept = "this workspace's .dohc/local"): LocalStateUnavailableError {
+    const reason = {
+      denied: `it ${DENIED}`,
+      "not-opened": "the workspace has not finished opening. Try again when it opens.",
+      "not-excluded": `it can't keep ${kept} out of iCloud Drive. Restart dohc to try again.`,
+    }[this.refusal];
+    return new LocalStateUnavailableError(this.refusal, `dohc did not ${what} because ${reason}`);
   }
 }
 

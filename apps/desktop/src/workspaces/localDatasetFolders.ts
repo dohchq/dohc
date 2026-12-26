@@ -1,5 +1,4 @@
 import {
-  deniedWords,
   localStateFolder,
   LocalStateUnavailableError,
   readOwnedLocalStateFolder,
@@ -54,14 +53,7 @@ export async function localDatasetFolder(
     });
   } catch (error) {
     if (!(error instanceof LocalStateUnavailableError)) throw error;
-    throw new LocalStateUnavailableError(
-      error.refusal,
-      error.refusal === "denied"
-        ? deniedWords(what)
-        : error.refusal === "not-opened"
-          ? `dohc did not ${what} because the workspace has not finished opening. Try again when it opens.`
-          : `dohc did not ${what} because it can't keep this workspace's .dohc/local out of iCloud Drive. Restart dohc to try again.`,
-    );
+    throw error.forAction(what);
   }
 }
 

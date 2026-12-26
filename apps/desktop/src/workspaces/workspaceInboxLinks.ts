@@ -1,4 +1,5 @@
-import { dump } from "js-yaml";
+import { posix } from "node:path";
+import { dump, EVENT_SCALAR, getScalarValue, parseEvents, SCALAR_STYLE_PLAIN } from "js-yaml";
 import type { Definition, Image, Link, Nodes as MdNodes, Root as MdRoot } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
@@ -72,15 +73,6 @@ function parseCommonMarkDestination(
   const link = para.children[0];
   if (!link || link.type !== "link") return null;
   return link.url;
-}
-
-function destinationMatchesUrl(
-  rawSlice: string,
-  parsedUrl: string,
-  kind: "inline" | "definition",
-): boolean {
-  const reparsed = parseCommonMarkDestination(rawSlice, kind);
-  return reparsed !== null && reparsed === parsedUrl;
 }
 
 function isBlockquotePrefixAt(raw: string, index: number): boolean {
@@ -203,7 +195,8 @@ function extractInlineDestinationBefore(
   }
 
   if (destStart >= destEnd) return null;
-  if (!destinationMatchesUrl(raw.slice(destStart, destEnd), parsedUrl, "inline")) return null;
+  if (parseCommonMarkDestination(raw.slice(destStart, destEnd), "inline") !== parsedUrl)
+    return null;
   return { destStart, destEnd };
 }
 
@@ -272,7 +265,8 @@ function locateDefinitionDestinationSpan(body: string, node: Definition): Destin
   }
 
   if (destStart >= destEnd) return null;
-  if (!destinationMatchesUrl(raw.slice(destStart, destEnd), node.url, "definition")) return null;
+  if (parseCommonMarkDestination(raw.slice(destStart, destEnd), "definition") !== node.url)
+    return null;
   return {
     start: start + destStart,
     end: start + destEnd,
@@ -301,41 +295,44 @@ function collectMarkdownLinkNodes(body: string): Array<Link | Image | Definition
 export function extractInboxAttachmentLinks(markdown: string): string[] {
   const split = splitMarkdownFrontmatter(markdown);
   const body = split ? split.body : markdown;
-  const found: string[] = [];
-  const seen = new Set<string>();
+  const found = new Set<string>();
   for (const node of collectMarkdownLinkNodes(body)) {
     if (!node.url.startsWith("files/")) continue;
-    const decoded = decodeMarkdownTarget(node.url);
+    const decoded = decodeMarkdownTarget(splitUrlSuffix(node.url).pathPart);
     if (!decoded) continue;
     const fullPath = `${INBOX_COLLECTION_PATH}/${decoded}`;
-    if (!isInboxAttachmentPath(fullPath) || seen.has(fullPath)) continue;
-    seen.add(fullPath);
-    found.push(fullPath);
+    if (!isInboxAttachmentPath(fullPath)) continue;
+    found.add(fullPath);
   }
-  return found;
+  return [...found];
 }
 
 function rewriteFrontmatterAttachment(
   yamlBlock: string,
-  pairs: ReadonlyArray<{ from: string; to: string }>,
+  moves: readonly { fromPath: string; toPath: string }[],
 ): string {
-  const lines = yamlBlock.split(/\r?\n/u);
-  for (let i = 0; i < lines.length; i += 1) {
-    const keyMatch = /^Attachment:\s*(.+?)\s*$/u.exec(lines[i]!);
-    if (!keyMatch) continue;
-    const rawVal = keyMatch[1]!.trim();
-    const unquoted =
-      (rawVal.startsWith("'") && rawVal.endsWith("'")) ||
-      (rawVal.startsWith('"') && rawVal.endsWith('"'))
-        ? rawVal.slice(1, -1)
-        : rawVal;
-    const matched = pairs.find((pair) => pair.from === unquoted);
-    if (matched) {
-      lines[i] = dump({ Attachment: matched.to }, { lineWidth: -1, noRefs: true }).trimEnd();
-      break;
-    }
-  }
-  return lines.join("\n");
+  return yamlBlock.replace(
+    /^(Attachment:[ \t]+)([^\r\n]+)/mu,
+    (line, key: string, value: string) => {
+      try {
+        const [, scalar] = parseEvents(value, { maxDepth: 4 });
+        if (scalar?.type !== EVENT_SCALAR) return line;
+        const path = getScalarValue(value, scalar);
+        const moved = moves.find((move) => move.fromPath === path);
+        if (!moved) return line;
+        // Offsets omit quotes. Keep any tag, anchor, spacing, and comment around the scalar.
+        const quote = scalar.style === SCALAR_STYLE_PLAIN ? 0 : 1;
+        return (
+          key +
+          value.slice(0, scalar.valueStart - quote) +
+          dump(moved.toPath, { lineWidth: -1 }).trimEnd() +
+          value.slice(scalar.valueEnd + quote)
+        );
+      } catch {
+        return line;
+      }
+    },
+  );
 }
 
 function posixDirname(relativePath: string): string {
@@ -344,67 +341,25 @@ function posixDirname(relativePath: string): string {
 }
 
 function splitUrlSuffix(url: string): { pathPart: string; suffix: string } {
-  const queryIdx = url.indexOf("?");
-  const hashIdx = url.indexOf("#");
-  let splitIdx = -1;
-  if (queryIdx !== -1 && hashIdx !== -1) splitIdx = Math.min(queryIdx, hashIdx);
-  else if (queryIdx !== -1) splitIdx = queryIdx;
-  else if (hashIdx !== -1) splitIdx = hashIdx;
+  const splitIdx = url.search(/[?#]/u);
   if (splitIdx === -1) return { pathPart: url, suffix: "" };
   return { pathPart: url.slice(0, splitIdx), suffix: url.slice(splitIdx) };
 }
 
 function encodeMarkdownSuffix(suffix: string): string {
-  return suffix.replace(/[\s()<>]/gu, (ch) => encodeURIComponent(ch));
+  return suffix.replace(/[\s()<>]/gu, encodeMarkdownTarget);
 }
 
-function resolveRelativePosix(
-  baseDir: string,
-  relPath: string,
-): { ups: number; parts: string[]; trailingSlash: boolean } {
-  const parts = baseDir ? baseDir.split("/").filter(Boolean) : [];
-  let ups = 0;
-  const trailingSlash = relPath.endsWith("/");
-  for (const seg of relPath.split("/")) {
-    if (!seg || seg === ".") continue;
-    if (seg === "..") {
-      if (parts.length > 0) parts.pop();
-      else ups += 1;
-    } else {
-      parts.push(seg);
-    }
-  }
-  return { ups, parts, trailingSlash };
-}
-
-function relativePosix(
-  fromDir: string,
-  target: { ups: number; parts: string[]; trailingSlash: boolean },
-): string {
-  const fromParts = fromDir ? fromDir.split("/").filter(Boolean) : [];
-  let upCount: number;
-  let down: string[];
-  if (target.ups > 0) {
-    upCount = fromParts.length + target.ups;
-    down = target.parts;
-  } else {
-    let common = 0;
-    while (
-      common < fromParts.length &&
-      common < target.parts.length &&
-      fromParts[common] === target.parts[common]
-    ) {
-      common += 1;
-    }
-    upCount = fromParts.length - common;
-    down = target.parts.slice(common);
-  }
-  const up = new Array<string>(upCount).fill("..");
-  const rel = [...up, ...down].join("/") || ".";
-  if (target.trailingSlash && rel !== "." && !rel.endsWith("/")) {
-    return `${rel}/`;
-  }
-  return rel;
+// Keep leading .. segments even when a link points outside the workspace.
+// posix.relative would resolve those segments against the process directory.
+function relativePosix(fromDir: string, target: string): string {
+  const from = fromDir.split("/").filter(Boolean);
+  const to = target.split("/").filter((part) => part && part !== ".");
+  let common = 0;
+  while (common < from.length && from[common] === to[common]) common++;
+  const up = from.slice(common).map(() => "..");
+  const relative = [...up, ...to.slice(common)].join("/") || ".";
+  return target.endsWith("/") && relative !== "." ? relative + "/" : relative;
 }
 
 function rebaseRelativeMarkdownUrl(rawUrl: string, fromDir: string, toDir: string): string | null {
@@ -417,7 +372,7 @@ function rebaseRelativeMarkdownUrl(rawUrl: string, fromDir: string, toDir: strin
 
   const decoded = decodeMarkdownTarget(pathPart);
   if (decoded === null) return null;
-  const resolved = resolveRelativePosix(fromDir, decoded);
+  const resolved = posix.join(fromDir, decoded);
   const rebased = relativePosix(toDir, resolved);
   if (rebased === decoded) return null;
   return `${encodeMarkdownTarget(rebased)}${encodeMarkdownSuffix(suffix)}`;
@@ -430,21 +385,9 @@ function rewriteBodyLinkTargets(
 ): string {
   const spans: Array<{ start: number; end: number; replacement: string }> = [];
   for (const node of collectMarkdownLinkNodes(body)) {
-    const decoded = decodeMarkdownTarget(node.url);
-    let replacement =
-      replacements.get(node.url) ?? (decoded !== null ? replacements.get(decoded) : undefined);
-    if (replacement === undefined && replacements.size > 0) {
-      const { pathPart, suffix } = splitUrlSuffix(node.url);
-      if (suffix) {
-        const decodedPath = decodeMarkdownTarget(pathPart);
-        const mappedPath =
-          replacements.get(pathPart) ??
-          (decodedPath !== null ? replacements.get(decodedPath) : undefined);
-        if (mappedPath !== undefined) {
-          replacement = `${mappedPath}${encodeMarkdownSuffix(suffix)}`;
-        }
-      }
-    }
+    const { pathPart, suffix } = splitUrlSuffix(node.url);
+    const mapped = replacements.get(decodeMarkdownTarget(pathPart) ?? pathPart);
+    let replacement = mapped === undefined ? undefined : mapped + encodeMarkdownSuffix(suffix);
     if (replacement === undefined && rebaseDirs) {
       replacement =
         rebaseRelativeMarkdownUrl(node.url, rebaseDirs.fromDir, rebaseDirs.toDir) ?? undefined;
@@ -485,10 +428,7 @@ export function rewriteInboxMovedNoteMarkdown(
   const header = split
     ? `${split.open}${
         movedAttachments.length > 0
-          ? rewriteFrontmatterAttachment(
-              split.yamlBlock,
-              movedAttachments.map((moved) => ({ from: moved.fromPath, to: moved.toPath })),
-            )
+          ? rewriteFrontmatterAttachment(split.yamlBlock, movedAttachments)
           : split.yamlBlock
       }${split.close}`
     : "";
@@ -498,10 +438,8 @@ export function rewriteInboxMovedNoteMarkdown(
   for (const moved of movedAttachments) {
     if (!isInboxAttachmentPath(moved.fromPath)) continue;
     const oldRel = moved.fromPath.slice(INBOX_COLLECTION_PATH.length + 1);
-    const oldEncoded = encodeMarkdownTarget(oldRel);
     const newLeaf = moved.toPath.split("/").at(-1) ?? moved.toPath;
     const newEncoded = encodeMarkdownTarget(newLeaf);
-    targetMap.set(oldEncoded, newEncoded);
     targetMap.set(oldRel, newEncoded);
   }
 

@@ -26,7 +26,6 @@ interface FakeStart {
   searchId: string;
   request: WorkspaceSearchRequest;
   onBatch(batch: SearchBatch): void;
-  attachmentId: symbol;
   signal: AbortSignal;
   isCurrent(): boolean;
   allowPath?: (path: string) => boolean;
@@ -45,7 +44,6 @@ function createFakeRegistry() {
         request: WorkspaceSearchRequest,
         onBatch: (batch: SearchBatch) => void,
         options: {
-          attachmentId: symbol;
           signal: AbortSignal;
           isCurrent: () => boolean;
           allowPath?: (path: string) => boolean;
@@ -94,7 +92,6 @@ function authority<
   const controller = new AbortController();
   return {
     workspace,
-    attachmentId: Symbol(workspace.workspaceId),
     signal: controller.signal,
     isCurrent: () => !controller.signal.aborted && isCurrent(),
   };
@@ -121,6 +118,29 @@ function expectStopped(search: Promise<unknown>): Promise<void> {
 }
 
 describe("WorkspaceSearchOwner", () => {
+  it.each([50, 51])(
+    "reports truncation only if an extra match exists (%i matches)",
+    async (count) => {
+      const rootPath = await makeRoot();
+      const sender = createSender(1);
+      const owner = new WorkspaceSearchOwner({
+        searchRegistry: createFakeRegistry().adapter,
+        prepareOwnedSearch: async () => ({ allowPath: () => true }),
+        engineCaptureFor: () => ({ flush: async () => undefined }),
+        queryEngine: async (_, { limit }) =>
+          Array.from({ length: Math.min(limit, count) }, (_, index) => engineResult(index + ".md")),
+        logError: vi.fn(),
+      });
+      await owner.start(
+        sender,
+        authority({ workspaceId: "workspace-1", rootPath }),
+        searchPayload("many"),
+      );
+      expect(sender.send.mock.calls[0]![1].entries).toHaveLength(50);
+      expect(sender.send.mock.calls[0]![1].limitHit).toBe(count > 50);
+    },
+  );
+
   it("rejects when workspace authority changes during the daemon query", async () => {
     const rootPath = await makeRoot();
     const result = deferred<SearchResult[]>();

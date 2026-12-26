@@ -165,6 +165,27 @@ describe("workspaceInbox", () => {
     expect(second.path).not.toBe(added.path);
   });
 
+  it("starts the bounded disk fallback with the newest dated filenames", async () => {
+    const { rootPath, operation, host } = await makeWorkspace();
+    await mkdir(join(rootPath, INBOX_COLLECTION_PATH));
+    await writeFile(join(rootPath, INBOX_SCHEMA_PATH), "name: Incoming\n");
+    for (let i = 0; i <= 250; i++) {
+      const date = new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+      await writeFile(
+        join(rootPath, INBOX_COLLECTION_PATH, date + ".md"),
+        "---\nTitle: " + i + "th\nStatus: " + (i === 0 ? "New" : "Archived") + "\n---\n",
+      );
+    }
+    const listed = await listInboxItems(operation.workspace, { limit: 1 }, host);
+    expect(listed.items[0]?.title).toBe("250th");
+    expect(listed.hasMore).toBe(true);
+    expect(await listInboxItems(operation.workspace, { status: "New" }, host)).toEqual({
+      exists: true,
+      items: [],
+      hasMore: true,
+    });
+  });
+
   it("refuses to turn a person's own Incoming folder into a Collection", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
     await mkdir(join(rootPath, "Incoming"), { recursive: true });

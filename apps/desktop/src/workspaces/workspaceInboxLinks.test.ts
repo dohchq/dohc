@@ -54,6 +54,50 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     expect(moved).toContain("[r1]: referenced.txt");
   });
 
+  it("keeps CRLF and reads quoted Attachment values as YAML", () => {
+    for (const value of [
+      "'Incoming/files/Bob''s # notes.pdf'",
+      '"Incoming/files/Bob\\u0027s # notes.pdf"',
+    ]) {
+      const markdown = [
+        "---",
+        "Status: New",
+        "Attachment: " + value + "  # keep this",
+        "---",
+        "Body",
+      ].join("\r\n");
+      expect(
+        rewriteInboxMovedNoteMarkdown(markdown, [
+          { fromPath: "Incoming/files/Bob's # notes.pdf", toPath: "Filed/notes.pdf" },
+        ]),
+      ).toBe("---\r\nStatus: New\r\nAttachment: Filed/notes.pdf  # keep this\r\n---\r\nBody");
+    }
+  });
+
+  it("preserves YAML properties and keeps query parentheses inside the destination", () => {
+    const moves = [{ fromPath: "Incoming/files/a.pdf", toPath: "Filed/a.pdf" }];
+    const header = '---\nAttachment: &doc !!str "Incoming/files/a.pdf"  # keep\nCopy: *doc\n---\n';
+    expect(rewriteInboxMovedNoteMarkdown(header, moves)).toBe(
+      "---\nAttachment: &doc !!str Filed/a.pdf  # keep\nCopy: *doc\n---\n",
+    );
+    expect(rewriteInboxMovedNoteMarkdown("[doc](<files/a.pdf?q=(draft>)", moves)).toBe(
+      "[doc](a.pdf?q=%28draft)",
+    );
+  });
+
+  it("distinguishes spaces from literal percent escapes when moving attachments", () => {
+    const note = "[one](files/a%20b.pdf#one) [two](files/a%2520b.pdf) [three](files/a%20b.pdf)";
+    expect(extractInboxAttachmentLinks(note)).toEqual([
+      "Incoming/files/a b.pdf",
+      "Incoming/files/a%20b.pdf",
+    ]);
+    const moved = rewriteInboxMovedNoteMarkdown(note, [
+      { fromPath: "Incoming/files/a b.pdf", toPath: "Filed/space.pdf" },
+      { fromPath: "Incoming/files/a%20b.pdf", toPath: "Filed/percent.pdf" },
+    ]);
+    expect(moved).toBe("[one](space.pdf#one) [two](percent.pdf) [three](space.pdf)");
+  });
+
   it("rebases ordinary relative Markdown links and images across folder depths", () => {
     const markdown = [
       "---",

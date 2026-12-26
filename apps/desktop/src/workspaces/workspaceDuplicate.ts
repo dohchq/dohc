@@ -5,7 +5,6 @@ import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation"
 import type { DohcPathGuard } from "@dohc/workspace-core";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import {
-  deniedWords,
   localStateFolder,
   LocalStateUnavailableError,
   type LocalStateWorkspace,
@@ -41,14 +40,7 @@ async function pendingLocation(workspace: LocalStateWorkspace, source: string) {
     directory = await localStateFolder(workspace, "duplicate-pending", PENDING_GUARD);
   } catch (error) {
     if (!(error instanceof LocalStateUnavailableError)) throw error;
-    throw new LocalStateUnavailableError(
-      error.refusal,
-      error.refusal === "denied"
-        ? deniedWords("duplicate this file")
-        : error.refusal === "not-opened"
-          ? "dohc did not duplicate this file because the workspace has not finished opening. Try again when it opens."
-          : "dohc did not duplicate this file because it can't keep this workspace's .dohc/local out of iCloud Drive. Restart dohc to try again.",
-    );
+    throw error.forAction("duplicate this file");
   }
   return join(directory, createHash("sha256").update(source).digest("hex") + ".json");
 }

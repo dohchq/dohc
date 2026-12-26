@@ -3,24 +3,15 @@ import {
   type AutomationStoreFolder,
 } from "@dohc/automation-executor/automation-run-store";
 import {
-  deniedWords,
   localStateDir,
   LocalStateUnavailableError,
   readOwnedLocalState,
-  type LocalStateRefusal,
   type LocalStateWorkspace,
 } from "../workspaces/workspaceLocalState";
 
 // This computer's automation runs, Undo and Stop and restore progress, and the
 // steps a person allowed, for one workspace, in `.dohc/local/automations`.
 // They describe what ran here, so they stay out of iCloud Drive.
-
-function notSaved(refusal: LocalStateRefusal): string {
-  if (refusal === "denied") return deniedWords("save automation progress");
-  return refusal === "not-opened"
-    ? "dohc did not save automation progress because the workspace has not finished opening. Try again when it opens."
-    : "dohc did not save automation progress because it can't keep this computer's automation progress out of iCloud Drive. Restart dohc to try again.";
-}
 
 /**
  * The run store's folder for a workspace. A write is refused at once, with
@@ -38,7 +29,7 @@ export function localAutomationStoreFolder(workspace: LocalStateWorkspace): Auto
         return await localStateDir(workspace);
       } catch (error) {
         if (error instanceof LocalStateUnavailableError)
-          throw new LocalStateUnavailableError(error.refusal, notSaved(error.refusal));
+          throw error.forAction("save automation progress", "this computer's automation progress");
         throw error;
       }
     },

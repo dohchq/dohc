@@ -10,7 +10,10 @@ import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { extractWorkspaceHeadings, findWorkspaceHeading } from "../workspaces/workspaceHeadings";
+import {
+  extractWorkspaceHeadings,
+  resolveWorkspaceHeadingAnchorTarget,
+} from "../workspaces/workspaceHeadings";
 import { resolveTrackedChatFilePath } from "../workspaces/chatFileReferenceResolution";
 
 export type ChatScope =
@@ -158,7 +161,7 @@ export function createChatScopeCapability<State>(dependencies: {
         continue;
       }
       const source = await readOwnedWorkspaceText(workspace, resolvedPath);
-      const heading = findWorkspaceHeading(extractWorkspaceHeadings(source.text), {
+      const heading = resolveWorkspaceHeadingAnchorTarget(extractWorkspaceHeadings(source.text), {
         anchor: reference.headingAnchor,
         occurrence: reference.headingOccurrence,
       });

@@ -1156,6 +1156,8 @@ ${rotated.endpointUrl}`;
       return renderUndoAgentRun(result as Extract<CliResultByVerb["undoAgentRun"], { ok: true }>);
     case "inboxList": {
       const list = result as CliResultByVerb["inboxList"];
+      if (list.items.length === 0 && list.hasMore)
+        return "No matches in the Incoming files checked. Try again when indexing finishes.";
       if (!list.exists || list.items.length === 0) return "Incoming is empty.";
       const lines = list.items.map((item) => {
         const parts = [
@@ -1167,7 +1169,8 @@ ${rotated.endpointUrl}`;
         ];
         return parts.join(" · ");
       });
-      if (list.hasMore) lines.push("More items exist; raise --limit to see them.");
+      if (list.hasMore)
+        lines.push("More Incoming files exist. Raise --limit or try again when indexing finishes.");
       return lines.join("\n");
     }
     case "inboxAdd": {
