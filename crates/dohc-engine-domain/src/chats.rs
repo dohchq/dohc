@@ -65,7 +65,7 @@ pub use thread_projection::{linked_chat_projection_path, render_chat_thread_proj
 
 use crate::automations::claim_group_message_in_tx;
 use crate::error::DomainError;
-use crate::store::hash_fields;
+use crate::store::{hash_fields, lookup_request, record_request};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dohc_engine_storage::{EngineStore, FaultInjector, StorageError, TxnOutcome, hex};
@@ -390,9 +390,8 @@ pub fn opening_comment_quote(body: &str) -> Option<(String, &str)> {
         raw.push('\n');
         rest = after;
     }
-    let mut quote = String::with_capacity(raw.len());
+    let mut unescaped = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
-    let mut in_ws = false;
     while let Some(mut ch) = chars.next() {
         if ch == '\\'
             && let Some(&escaped) = chars.peek().filter(|next| next.is_ascii_punctuation())
@@ -400,16 +399,9 @@ pub fn opening_comment_quote(body: &str) -> Option<(String, &str)> {
             chars.next();
             ch = escaped;
         }
-        if ch.is_whitespace() {
-            in_ws = true;
-            continue;
-        }
-        if in_ws && !quote.is_empty() {
-            quote.push(' ');
-        }
-        in_ws = false;
-        quote.push(ch);
+        unescaped.push(ch);
     }
+    let mut quote = collapse_whitespace(&unescaped);
     if quote.is_empty() {
         return None;
     }
@@ -618,7 +610,8 @@ pub struct ChatDecision {
 }
 
 /// A durable file attachment / file mention target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatAttachment {
     pub attachment_id: String,
     pub thread_id: String,
@@ -1870,6 +1863,10 @@ fn normalize_bookmark_reason(
         .map(str::to_owned))
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Stored title (`""` = untitled) + first message body -> display title. This
 /// is shared with the runtime rebuild so write-time and repair header rows stay
 /// byte-identical.
@@ -1881,25 +1878,12 @@ pub fn chat_thread_display_title(stored_title: &str, first_body: Option<&str>) -
         return UNTITLED_THREAD_FALLBACK_TITLE.to_owned();
     };
     let first_line_raw = body.split('\n').next().unwrap_or("");
-    let mut collapsed = String::with_capacity(first_line_raw.len());
-    let mut in_ws = false;
-    for ch in first_line_raw.chars() {
-        if ch.is_whitespace() {
-            in_ws = true;
-        } else {
-            if in_ws && !collapsed.is_empty() {
-                collapsed.push(' ');
-            }
-            in_ws = false;
-            collapsed.push(ch);
-        }
-    }
-    let first_line = collapsed.trim();
+    let first_line = collapse_whitespace(first_line_raw);
     if first_line.is_empty() {
         return UNTITLED_THREAD_FALLBACK_TITLE.to_owned();
     }
     if first_line.chars().count() <= THREAD_SNIPPET_TITLE_MAX_CHARS {
-        return first_line.to_owned();
+        return first_line;
     }
     let mut cut = first_line
         .char_indices()
@@ -2674,24 +2658,6 @@ fn normalize_read_sequence(value: i64) -> Result<i64, DomainError> {
     Ok(value)
 }
 
-fn is_js_whitespace(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{0009}'
-            ..='\u{000D}'
-                | '\u{0020}'
-                | '\u{00A0}'
-                | '\u{1680}'
-                | '\u{2000}'..='\u{200A}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202F}'
-                | '\u{205F}'
-                | '\u{3000}'
-                | '\u{FEFF}'
-    )
-}
-
 fn is_mention_alnum(ch: char) -> bool {
     crate::names::is_name_letter_or_number(ch)
 }
@@ -2726,10 +2692,6 @@ fn range_contains(ranges: &[(usize, usize)], offset: usize) -> bool {
     ranges
         .iter()
         .any(|(start, end)| *start <= offset && offset < *end)
-}
-
-fn js_trim(value: &str) -> &str {
-    value.trim_matches(is_js_whitespace)
 }
 
 /// The byte ranges of a body's file links, in order, read as
@@ -2789,7 +2751,9 @@ fn file_link_ranges(body: &str, code: &[(usize, usize)]) -> Vec<(usize, usize)> 
         }
         let path = &body[from..hash.min(stop)];
         let heading = (hash < stop).then(|| &body[hash + 1..stop]);
-        if !js_trim(path).is_empty() && heading.is_none_or(|heading| !js_trim(heading).is_empty()) {
+        if !path.trim_matches(is_js_trim_ws).is_empty()
+            && heading.is_none_or(|heading| !heading.trim_matches(is_js_trim_ws).is_empty())
+        {
             links.push((start, end));
         }
         start = next;
@@ -2819,7 +2783,10 @@ pub fn parse_mention_handles(body: &str) -> Vec<String> {
             Some((marker, minimum, start))
                 if marker_char == Some(marker)
                     && marker_len >= minimum
-                    && js_trim(content).chars().all(|ch| ch == marker) =>
+                    && content
+                        .trim_matches(is_js_trim_ws)
+                        .chars()
+                        .all(|ch| ch == marker) =>
             {
                 ignored.push((start, line_start + content.len()));
                 open_fence = None;
@@ -2878,15 +2845,9 @@ pub fn parse_mention_handles(body: &str) -> Vec<String> {
         }
         if position > 0 {
             let previous = chars[position - 1].1;
-            if !is_js_whitespace(previous) && !matches!(previous, '(' | '[' | '{') {
+            if !is_js_trim_ws(previous) && !matches!(previous, '(' | '[' | '{') {
                 continue;
             }
-        }
-        let Some((_, first)) = chars.get(position + 1).copied() else {
-            continue;
-        };
-        if !is_mention_alnum(first) {
-            continue;
         }
         let mut raw = String::new();
         for (_, candidate) in chars.iter().skip(position + 1).copied() {
@@ -2964,7 +2925,7 @@ fn group_message(
 
 /// Insert the complete derived mention set for one authoritative message.
 /// The caller owns the surrounding message transaction.
-pub fn index_message_mentions_in_tx(
+fn index_message_mentions_in_tx(
     conn: &Connection,
     workspace_id: &str,
     thread_id: &str,
@@ -2972,26 +2933,24 @@ pub fn index_message_mentions_in_tx(
     author_kind: ChatActorKind,
     body: &str,
     created_at_ms: i64,
-) -> Result<usize, DomainError> {
-    let mut inserted = 0usize;
+) -> Result<(), DomainError> {
     for handle in parse_mention_handles(body) {
-        inserted += conn
-            .execute(
-                "INSERT OR IGNORE INTO chat_mentions \
+        conn.execute(
+            "INSERT OR IGNORE INTO chat_mentions \
                  (workspace_id, thread_id, message_id, handle, author_kind, created_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    workspace_id,
-                    thread_id,
-                    message_id,
-                    handle,
-                    author_kind.as_str(),
-                    created_at_ms
-                ],
-            )
-            .map_err(DomainError::sql_persist)?;
+            params![
+                workspace_id,
+                thread_id,
+                message_id,
+                handle,
+                author_kind.as_str(),
+                created_at_ms
+            ],
+        )
+        .map_err(DomainError::sql_persist)?;
     }
-    Ok(inserted)
+    Ok(())
 }
 
 fn normalize_mention_handle(handle: &str) -> Result<String, DomainError> {
@@ -3141,13 +3100,8 @@ impl<'a> LinkedChatStore<'a> {
             ));
         }
 
-        let ws = workspace_id.to_owned();
-        let cid = channel_id;
-        let slug_c = slug.clone();
-        let name_c = name.clone();
-        let group_c = group.clone();
-        let outcome = self.write_chat_with_claims(&ws, faults, |tx, claims| {
-            if channel_by_slug(tx, &ws, &slug_c)?.is_some() {
+        let outcome = self.write_chat_with_claims(workspace_id, faults, |tx, claims| {
+            if channel_by_slug(tx, workspace_id, &slug)?.is_some() {
                 return Err(DomainError::chat(
                     "channel-exists",
                     "A channel with that name already exists.",
@@ -3156,30 +3110,20 @@ impl<'a> LinkedChatStore<'a> {
             // Persist the validated kind (`channel` or `dm`) — not hardcoded:
             // DM privacy depends on the stored kind (`list_personal_feed`
             // suppresses `c.kind = 'dm'`), so a requested DM must stay a DM.
-            insert_channel(
-                tx, &ws, &cid, &name_c, &slug_c, kind, &group_c, None, now_ms,
-            )?;
             // A locally created channel's wire identity is its own id.
-            record_channel_wire_id(tx, &ws, &cid, &cid)?;
-            journal_local_op_in_tx(
+            create_local_channel(
                 tx,
-                &ws,
-                "chat.channel.create",
-                &channel_create_payload(&cid, &name_c, &slug_c, kind, &group_c, now_ms, &cid),
-                now_ms,
                 claims,
-            )?;
-            Ok::<_, DomainError>(ChatChannel {
-                workspace_id: ws.clone(),
-                channel_id: cid.clone(),
-                name: name_c.clone(),
-                slug: slug_c.clone(),
+                workspace_id,
+                &channel_id,
+                &name,
+                &slug,
                 kind,
-                group: group_c.clone(),
-                agent_id: None,
-                created_at_ms: now_ms,
-                updated_at_ms: now_ms,
-            })
+                group,
+                None,
+                &channel_id,
+                now_ms,
+            )
         })?;
         committed(outcome)
     }
@@ -3209,7 +3153,7 @@ impl<'a> LinkedChatStore<'a> {
                 record_channel_wire_id(tx, &ws, GENERAL_CHANNEL_WIRE_ID, &existing.channel_id)?;
                 return Ok::<_, DomainError>(existing);
             }
-            create_well_known_channel(
+            create_local_channel(
                 tx,
                 claims,
                 &ws,
@@ -3217,6 +3161,7 @@ impl<'a> LinkedChatStore<'a> {
                 GENERAL_CHANNEL_NAME,
                 &slug,
                 ChatChannelKind::Channel,
+                ChannelGroup::default(),
                 None,
                 GENERAL_CHANNEL_WIRE_ID,
                 now_ms,
@@ -3272,7 +3217,7 @@ impl<'a> LinkedChatStore<'a> {
                 return Ok::<_, DomainError>(existing);
             }
             free_agent_channel_slug(tx, &ws, agent_id, &slug)?;
-            create_well_known_channel(
+            create_local_channel(
                 tx,
                 claims,
                 &ws,
@@ -3280,6 +3225,7 @@ impl<'a> LinkedChatStore<'a> {
                 &name,
                 &slug,
                 ChatChannelKind::Agent,
+                ChannelGroup::default(),
                 Some(agent_id),
                 &wire,
                 now_ms,
@@ -3493,7 +3439,7 @@ impl<'a> LinkedChatStore<'a> {
             .store
             .read_with(|conn| lookup_request(conn, &input.request_id))?
         {
-            if recorded != payload_hash {
+            if recorded.payload_hash != payload_hash {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
             return self
@@ -3551,7 +3497,7 @@ impl<'a> LinkedChatStore<'a> {
                 input.now_ms,
                 claims,
             )?;
-            record_request(tx, Some(&input.request_id), &payload_hash, input.now_ms)?;
+            record_chat_request(tx, Some(&input.request_id), &payload_hash, input.now_ms)?;
             Ok::<_, DomainError>(ChatThread {
                 workspace_id: input.workspace_id.clone(),
                 thread_id: thread_id_c.clone(),
@@ -3588,425 +3534,35 @@ impl<'a> LinkedChatStore<'a> {
         author_actor_key: Option<&str>,
         faults: &dyn FaultInjector,
     ) -> Result<(ChatThread, ChatMessage), DomainError> {
-        if self.store.is_passive() {
-            return Err(DomainError::InvalidInput {
-                reason: "passive store cannot originate",
-            });
-        }
-        refuse_local_link_author(input.author_kind)?;
-        non_empty(
-            &input.workspace_id,
-            "invalid-channel-name",
-            "workspace_id must not be empty",
-        )?;
-        let thread_id = normalize_replicated_chat_id(&input.thread_id, "thread id is invalid")?;
-        validate_message_id(&input.message_id)?;
-        if input.message_id == CHAT_THREAD_HEADER_MESSAGE_ID {
-            return Err(DomainError::InvalidInput {
-                reason: "message id is reserved",
-            });
-        }
-        let title = normalize_optional_thread_title(input.title.as_deref())?;
-        let options_c = normalize_poll_options(&input.options)?;
-        let details_c = normalize_poll_option_details(&options_c, &input.option_details)?;
-        let options_fingerprint = poll_fingerprint(&options_c, &details_c);
-        let display_name = normalize_display_name(&input.author_display_name)?;
-        let owner_name = normalize_agent_owner_name(
-            input.author_kind != ChatActorKind::Human,
-            input.author_owner_display_name.as_deref(),
-        )?;
-        let automation =
-            normalize_message_automation(input.author_kind, input.automation.as_ref())?;
-        let (author_agent_id, wake_agent_ids) = normalize_message_agents(
-            input.author_kind,
-            input.author_agent_id.as_deref(),
-            &input.wake_agent_ids,
-        )?;
-        let author_reported = normalize_reported_agent(
-            input.author_kind == ChatActorKind::Agent,
-            input.author_reported.as_ref(),
-        )?;
-        let author_reported_json = reported_agent_json(author_reported.as_ref());
-        let work = normalize_work_report(
-            input.author_kind == ChatActorKind::Agent,
-            input.work.as_ref(),
-        )?;
-        let work_json = work_report_json(work.as_ref());
-        let automation_depth = automation
-            .as_ref()
-            .map(|automation| automation.chain_depth.to_string())
-            .unwrap_or_default();
-        let author_user_id = normalize_author_user_id(input.author_user_id.as_deref())?;
-        let origin = normalize_origin(input.origin.as_deref())?;
-        let body = normalize_body(&input.body)?;
-        let attachments = normalize_attachments(&input.attachments)?;
-        let attachment_fingerprint = attachment_fingerprint_bytes(&attachments);
-        let now = input.now_ms;
-        if !persisted_nonnegative_safe(now) {
-            return Err(DomainError::chat(
-                "invalid-message-body",
-                "Thread timestamp is invalid.",
-            ));
-        }
-
-        let wake_agents = wake_agent_ids.join(",");
-        let mut hashed: Vec<&[u8]> = vec![
-            thread_id.as_bytes(),
-            input.message_id.as_bytes(),
-            input.channel_id.as_bytes(),
-            title.as_bytes(),
-            body.as_bytes(),
-            input.author_kind.as_str().as_bytes(),
-            requested_name(&input.author_display_name).as_bytes(),
-            input
-                .author_owner_display_name
-                .as_deref()
-                .map_or("", requested_name)
-                .as_bytes(),
-            author_user_id.as_deref().unwrap_or("").as_bytes(),
-            origin.as_deref().unwrap_or("").as_bytes(),
-            if input.needs_decision { b"1" } else { b"0" },
-            options_fingerprint.as_bytes(),
-            attachment_fingerprint.as_slice(),
-            automation
-                .as_ref()
-                .map_or("", |automation| automation.automation_id.as_str())
-                .as_bytes(),
-            automation_depth.as_bytes(),
-            author_agent_id.as_deref().unwrap_or("").as_bytes(),
-            author_reported_json.as_deref().unwrap_or("").as_bytes(),
-            wake_agents.as_bytes(),
-        ];
-        // A message with no work report keeps the hash an earlier build
-        // recorded for it, so its retry still replays.
-        if let Some(work_json) = &work_json {
-            hashed.push(work_json.as_bytes());
-        }
-        let payload_hash = hash_fields(&hashed);
-        // Exactly-once pre-check (single-writer: authoritative). A committed
-        // retry replays the recorded thread+message instead of hitting the PK.
-        if let Some(request_id) = &input.request_id
-            && let Some(recorded) = self
-                .store
-                .read_with(|conn| lookup_request(conn, request_id))?
-        {
-            if recorded != payload_hash {
-                return Err(DomainError::IdempotencyKeyReuseMismatch);
-            }
-            let kept = self.store.read_with(|conn| {
-                receipts::replayed_thread(conn, &input.workspace_id, request_id)
-            })?;
-            if let Some(thread) = kept {
-                let message = self.get_message(&input.workspace_id, &input.message_id)?;
-                return Ok((thread, message));
-            }
-            self.require_stage_receipt(&input.workspace_id, request_id)?;
-            return self.reconstruct_thread_message(&input.workspace_id, &input.message_id);
-        }
-
-        let mut input = input.clone();
-        input.thread_id = thread_id;
-        let stage_receipt = self.stage_receipts;
-        let title_c = title.clone();
-        let body_c = body.clone();
-        let display_c = display_name.clone();
-        let author_user_c = author_user_id.clone();
-        let origin_c = origin.clone();
-        let attachments_c = attachments.clone();
-        let outcome = self.write_chat_with_claims(&input.workspace_id, faults, |tx, claims| {
-            let mark = (stage_receipt && input.request_id.is_some())
-                .then(|| receipts::journal_mark(tx, &input.workspace_id))
-                .transpose()?;
-            let channel = require_channel(tx, &input.workspace_id, &input.channel_id)?;
-            let channel_wire_id =
-                wire_id_for_channel_id(tx, &input.workspace_id, &channel.channel_id)?;
-            if !is_replicated_channel_slug(&channel.slug)
-                || channel_wire_id
-                    .as_deref()
-                    .is_some_and(|wire_id| !is_bounded_replicated_chat_id(wire_id, 256))
-            {
-                return Err(DomainError::StateCorrupt {
-                    reason: "chat channel identity cannot be replicated",
-                });
-            }
-            // An agent DM is one conversation, so its new messages always join
-            // the chat lane. Its older posts stay where they are.
-            let lane = if channel.kind == ChatChannelKind::Agent && !input.own_thread {
-                if !title_c.is_empty() {
-                    return Err(DomainError::chat(
-                        "invalid-thread-title",
-                        "An agent DM has no posts, so its messages take no title.",
-                    ));
-                }
-                ChatThreadLane::Chat
-            } else {
-                input.lane
-            };
-            let existing: Option<String> = if lane == ChatThreadLane::Chat {
-                tx.query_row(
-                    "SELECT thread_id FROM chat_threads \
-                     WHERE workspace_id = ?1 AND channel_id = ?2 AND lane = 'chat' \
-                     ORDER BY created_at_ms, thread_id LIMIT 1",
-                    params![input.workspace_id, channel.channel_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(DomainError::sql_corrupt)?
-            } else {
-                None
-            };
-            let thread_id = existing.as_deref().unwrap_or(&input.thread_id);
-            if existing.is_none() {
-                tx.execute(
-                    "INSERT INTO chat_threads \
-                     (workspace_id, thread_id, title, created_at_ms, updated_at_ms, \
-                      linked_object_id, linked_path_hint, linked_at_ms, channel_id, lane) \
-                     VALUES (?1, ?2, ?3, ?4, ?4, NULL, NULL, NULL, ?5, ?6)",
-                    params![
-                        input.workspace_id,
-                        thread_id,
-                        title_c,
-                        now,
-                        channel.channel_id,
-                        lane.as_str()
-                    ],
-                )
-                .map_err(DomainError::sql_persist)?;
-            }
-            let order = next_message_order(tx, &input.workspace_id, thread_id)?;
-            tx.execute(
-                "INSERT INTO chat_messages \
-                 (workspace_id, thread_id, message_order, message_id, author_kind, \
-                  author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
-                  automation_id, chain_depth, author_actor_key, author_agent_id, author_reported, work) \
-                 VALUES (?1, ?2, ?10, ?3, ?4, ?5, ?6, NULL, ?7, ?8, ?9, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
-                params![
-                    input.workspace_id,
-                    thread_id,
-                    input.message_id,
-                    input.author_kind.as_str(),
-                    display_c,
-                    author_user_c,
-                    origin_c,
-                    body_c,
-                    now,
-                    order,
-                    owner_name,
-                    automation.as_ref().map(|automation| &automation.automation_id),
-                    automation.as_ref().map(|automation| automation.chain_depth),
-                    author_actor_key,
-                    author_agent_id,
-                    author_reported_json,
-                    work_json,
-                ],
-            )
-            .map_err(DomainError::sql_persist)?;
-            dispatch::record_message_triggers(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                &input.message_id,
-                input.author_kind,
-                origin_c.as_deref(),
-                &wake_agent_ids,
-                now,
-            )?;
-            index_message_mentions_in_tx(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                &input.message_id,
-                input.author_kind,
-                &body_c,
-                now,
-            )?;
-            tx.execute(
-                "UPDATE chat_threads SET updated_at_ms = ?3 WHERE workspace_id = ?1 AND thread_id = ?2",
-                params![input.workspace_id, thread_id, now],
-            ).map_err(DomainError::sql_persist)?;
-            mark_live_bookmarks_pending(tx, &input.workspace_id, thread_id, now)?;
-            record_late_message(
-                tx,
-                &ArrivedMessage {
-                    workspace_id: &input.workspace_id,
-                    thread_id,
-                    message_id: &input.message_id,
-                    created_at_ms: now,
-                    author_kind: input.author_kind.as_str(),
-                    author_user_id: author_user_c.as_deref(),
-                    written_here: true,
-                },
-                &PageReads::default(),
-            )?;
-            if input.author_kind == ChatActorKind::Human {
-                advance_read_cursor(tx, &input.workspace_id, thread_id, order.saturating_add(1), now, None)?;
-            }
-            let thread = require_thread(tx, &input.workspace_id, thread_id)?;
-            let display_title = &thread.title;
-            upsert_chat_search_index_row(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                CHAT_THREAD_HEADER_MESSAGE_ID,
-                display_title,
-            )
-            .map_err(DomainError::sql_persist)?;
-            let message_search_text =
-                chat_message_search_text(&display_c, input.author_kind.as_str(), &body_c);
-            upsert_chat_search_index_row(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                &input.message_id,
-                &message_search_text,
-            )
-            .map_err(DomainError::sql_persist)?;
-            let chain_depth = written_message_chain_depth(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                input.author_kind,
-                automation.as_ref(),
-            )?;
-            let mut message_payload = serde_json::json!({
-                "messageId": input.message_id,
-                "threadId": thread_id,
-                "authorKind": input.author_kind.as_str(),
-                "authorDisplayName": display_c,
-                "body": body_c,
-                "createdAtMs": now,
-            });
-            let message_payload = message_payload
-                .as_object_mut()
-                .expect("message payload is an object");
-            if let Some(owner_name) = &owner_name {
-                message_payload.insert("authorOwnerDisplayName".to_owned(), serde_json::json!(owner_name));
-            }
-            // The depth travels so a chain of automations and agent runs
-            // stops at the cap across computers. The automation and its
-            // Collection stay here.
-            if let Some(chain_depth) = chain_depth {
-                message_payload.insert("chainDepth".to_owned(), serde_json::json!(chain_depth));
-            }
-            if let Some(agent_id) = &author_agent_id {
-                message_payload.insert("authorAgentId".to_owned(), serde_json::json!(agent_id));
-            }
-            if let Some(reported) = &author_reported {
-                message_payload.insert("authorReported".to_owned(), serde_json::json!(reported));
-            }
-            if let Some(work) = &work {
-                message_payload.insert("work".to_owned(), serde_json::json!(work));
-            }
-            if let Some(author_user_id) = &author_user_c {
-                message_payload.insert("authorUserId".to_owned(), serde_json::json!(author_user_id));
-            }
-            if let Some(origin) = &origin_c {
-                message_payload.insert("origin".to_owned(), serde_json::json!(origin));
-            }
-            let replicate = author_user_c.is_some();
-            if replicate {
-                ensure_thread_structure_exported(
-                    tx,
-                    &input.workspace_id,
-                    thread_id,
-                    now,
-                    claims,
-                )?;
-                journal_local_op_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    "chat.message.append",
-                    &serde_json::Value::Object(message_payload.clone()),
-                    now,
-                    claims,
-                )?;
-            }
-            if let Some(author_user_id) = &author_user_c
-                && input.author_kind == ChatActorKind::Human
-            {
-                follow_thread_implicitly(
-                    tx,
-                    &input.workspace_id,
-                    author_user_id,
-                    thread_id,
-                    now,
-                )?;
-            }
-            if input.author_kind == ChatActorKind::Human {
-                advance_account_read_for_own_message(
-                    tx,
-                    &input.workspace_id,
-                    thread_id,
-                    &input.message_id,
-                    now,
-                    author_user_c.as_deref(),
-                    now,
-                )?;
-            }
-            if input.needs_decision || !options_c.is_empty() {
-                journal_decision_set(
-                    tx,
-                    &input.workspace_id,
-                    thread_id,
-                    &input.message_id,
-                    ChatDecisionState::Open,
-                    None,
-                    &options_c,
-                    &details_c,
-                    None,
-                    now,
-                )?;
-            }
-            let message_attachments = add_local_attachments(
-                tx,
-                &input.workspace_id,
-                thread_id,
-                &input.message_id,
-                &attachments_c,
-                now,
-                replicate,
-                claims,
-            )?;
-            record_request(tx, input.request_id.as_deref(), &payload_hash, now)?;
-            if let (Some(stage_key), Some(mark)) = (input.request_id.as_deref(), &mark) {
-                receipts::record_receipt(
-                    tx,
-                    &input.workspace_id,
-                    stage_key,
-                    receipts::ChatStageOutcome::Written,
-                    thread_id,
-                    None,
-                    mark,
-                    receipts::StageResult::Thread(&thread),
-                )?;
-            }
-            bump_chat_conversation_revision(tx, &input.workspace_id, thread_id)?;
-            let message = ChatMessage {
-                author_actor_key: author_actor_key.map(str::to_owned),
-                workspace_id: input.workspace_id.clone(),
-                thread_id: thread_id.to_owned(),
-                message_id: input.message_id.clone(),
-                message_order: order,
+        let (thread, message) = self.write_local_message(
+            MessageDraft {
+                workspace_id: &input.workspace_id,
+                thread_id: &input.thread_id,
+                message_id: &input.message_id,
                 author_kind: input.author_kind,
-                author_display_name: display_c.clone(),
-                author_owner_display_name: owner_name.clone(),
-                author_user_id: author_user_c.clone(),
+                author_display_name: &input.author_display_name,
+                author_owner_display_name: input.author_owner_display_name.as_deref(),
+                author_user_id: input.author_user_id.as_deref(),
                 parent_message_id: None,
-                origin: origin_c.clone(),
-                body: body_c.clone(),
-                created_at_ms: now,
-                automation: automation.clone(),
-                link_author: None,
-                author_agent_id: author_agent_id.clone(),
-                author_reported: author_reported.clone(),
-                work: work.clone(),
-                attachments: message_attachments,
-                deleted_at_ms: None,
-            };
-            claims.extend(claim_group_message_in_tx(tx, &input.workspace_id, &group_message(&message, chain_depth))?);
-            Ok::<_, DomainError>((thread, message))
-        })?;
-        committed(outcome)
+                origin: input.origin.as_deref(),
+                body: &input.body,
+                needs_decision: input.needs_decision,
+                options: &input.options,
+                option_details: &input.option_details,
+                attachments: &input.attachments,
+                automation: input.automation.as_ref(),
+                author_agent_id: input.author_agent_id.as_deref(),
+                author_reported: input.author_reported.as_ref(),
+                work: input.work.as_ref(),
+                wake_agent_ids: &input.wake_agent_ids,
+                now_ms: input.now_ms,
+                request_id: input.request_id.as_deref(),
+            },
+            Some(input),
+            author_actor_key,
+            faults,
+        )?;
+        Ok((thread.expect("a channel post returns its thread"), message))
     }
 
     /// Append a message to an existing thread (`sendMessage`). A reply parent,
@@ -4027,6 +3583,44 @@ impl<'a> LinkedChatStore<'a> {
         author_actor_key: Option<&str>,
         faults: &dyn FaultInjector,
     ) -> Result<ChatMessage, DomainError> {
+        self.write_local_message(
+            MessageDraft {
+                workspace_id: &input.workspace_id,
+                thread_id: &input.thread_id,
+                message_id: &input.message_id,
+                author_kind: input.author_kind,
+                author_display_name: &input.author_display_name,
+                author_owner_display_name: input.author_owner_display_name.as_deref(),
+                author_user_id: input.author_user_id.as_deref(),
+                parent_message_id: input.parent_message_id.as_deref(),
+                origin: input.origin.as_deref(),
+                body: &input.body,
+                needs_decision: input.needs_decision,
+                options: &input.options,
+                option_details: &input.option_details,
+                attachments: &input.attachments,
+                automation: input.automation.as_ref(),
+                author_agent_id: input.author_agent_id.as_deref(),
+                author_reported: input.author_reported.as_ref(),
+                work: input.work.as_ref(),
+                wake_agent_ids: &input.wake_agent_ids,
+                now_ms: input.now_ms,
+                request_id: input.request_id.as_deref(),
+            },
+            None,
+            author_actor_key,
+            faults,
+        )
+        .map(|(_, message)| message)
+    }
+
+    fn write_local_message(
+        &mut self,
+        input: MessageDraft<'_>,
+        start: Option<&StartChannelThread>,
+        author_actor_key: Option<&str>,
+        faults: &dyn FaultInjector,
+    ) -> Result<(Option<ChatThread>, ChatMessage), DomainError> {
         if self.store.is_passive() {
             return Err(DomainError::InvalidInput {
                 reason: "passive store cannot originate",
@@ -4034,81 +3628,111 @@ impl<'a> LinkedChatStore<'a> {
         }
         refuse_local_link_author(input.author_kind)?;
         non_empty(
-            &input.workspace_id,
+            input.workspace_id,
             "invalid-channel-name",
             "workspace_id must not be empty",
         )?;
-        non_empty(
-            &input.thread_id,
-            "invalid-thread-title",
-            "thread_id must not be empty",
-        )?;
-        validate_message_id(&input.message_id)?;
+
+        let thread_id = if start.is_some() {
+            normalize_replicated_chat_id(input.thread_id, "thread id is invalid")?
+        } else {
+            non_empty(
+                input.thread_id,
+                "invalid-thread-title",
+                "thread_id must not be empty",
+            )?;
+            input.thread_id.to_owned()
+        };
+        validate_message_id(input.message_id)?;
         if input.message_id == CHAT_THREAD_HEADER_MESSAGE_ID {
             return Err(DomainError::InvalidInput {
                 reason: "message id is reserved",
             });
         }
-        let display_name = normalize_display_name(&input.author_display_name)?;
+
+        let poll = || {
+            let options = normalize_poll_options(input.options)?;
+            let details = normalize_poll_option_details(&options, input.option_details)?;
+            Ok::<_, DomainError>((options, details))
+        };
+        // Opening posts validate the title and poll before the author.
+        let opening = start
+            .map(|start| {
+                let title = normalize_optional_thread_title(start.title.as_deref())?;
+                Ok::<_, DomainError>((start, title, poll()?))
+            })
+            .transpose()?;
+        let display_name = normalize_display_name(input.author_display_name)?;
         let owner_name = normalize_agent_owner_name(
             input.author_kind != ChatActorKind::Human,
-            input.author_owner_display_name.as_deref(),
+            input.author_owner_display_name,
         )?;
-        let automation =
-            normalize_message_automation(input.author_kind, input.automation.as_ref())?;
+        let automation = normalize_message_automation(input.author_kind, input.automation)?;
         let (author_agent_id, wake_agent_ids) = normalize_message_agents(
             input.author_kind,
-            input.author_agent_id.as_deref(),
-            &input.wake_agent_ids,
+            input.author_agent_id,
+            input.wake_agent_ids,
         )?;
         let author_reported = normalize_reported_agent(
             input.author_kind == ChatActorKind::Agent,
-            input.author_reported.as_ref(),
+            input.author_reported,
         )?;
         let author_reported_json = reported_agent_json(author_reported.as_ref());
-        let work = normalize_work_report(
-            input.author_kind == ChatActorKind::Agent,
-            input.work.as_ref(),
-        )?;
+        let work = normalize_work_report(input.author_kind == ChatActorKind::Agent, input.work)?;
         let work_json = work_report_json(work.as_ref());
         let automation_depth = automation
             .as_ref()
             .map(|automation| automation.chain_depth.to_string())
             .unwrap_or_default();
-        let author_user_id = normalize_author_user_id(input.author_user_id.as_deref())?;
-        let origin = normalize_origin(input.origin.as_deref())?;
-        let parent = match &input.parent_message_id {
-            None => None,
-            Some(p) if p.is_empty() => {
-                return Err(DomainError::chat(
-                    "invalid-message-body",
-                    "Parent message id is invalid.",
-                ));
-            }
-            Some(p) => Some(p.clone()),
+        let author_user_id = normalize_author_user_id(input.author_user_id)?;
+        let origin = normalize_origin(input.origin)?;
+
+        let parent = input.parent_message_id;
+        if parent == Some("") {
+            return Err(DomainError::chat(
+                "invalid-message-body",
+                "Parent message id is invalid.",
+            ));
+        }
+        let body = normalize_body(input.body)?;
+        let (opening, (options, details)) = match opening {
+            Some((start, title, poll)) => (Some((start, title)), poll),
+            None => (None, poll()?),
         };
-        let body = normalize_body(&input.body)?;
-        let options_c = normalize_poll_options(&input.options)?;
-        let details_c = normalize_poll_option_details(&options_c, &input.option_details)?;
-        let options_fingerprint = poll_fingerprint(&options_c, &details_c);
-        let attachments = normalize_attachments(&input.attachments)?;
+        let options_fingerprint = poll_fingerprint(&options, &details);
+        let attachments = normalize_attachments(input.attachments)?;
         let attachment_fingerprint = attachment_fingerprint_bytes(&attachments);
         let now = input.now_ms;
+        if !persisted_nonnegative_safe(now) {
+            return Err(DomainError::chat(
+                "invalid-message-body",
+                "Thread timestamp is invalid.",
+            ));
+        }
 
         let wake_agents = wake_agent_ids.join(",");
-        let mut hashed: Vec<&[u8]> = vec![
-            input.thread_id.as_bytes(),
-            input.message_id.as_bytes(),
+
+        // Keep the original ledger field order. A post hashes its requested
+        // thread id even if it will join an existing chat lane.
+        let mut hashed: Vec<&[u8]> = vec![thread_id.as_bytes(), input.message_id.as_bytes()];
+        if let Some((start, title)) = &opening {
+            hashed.push(start.channel_id.as_bytes());
+            hashed.push(title.as_bytes());
+        }
+        hashed.extend([
             body.as_bytes(),
             input.author_kind.as_str().as_bytes(),
-            requested_name(&input.author_display_name).as_bytes(),
+            requested_name(input.author_display_name).as_bytes(),
             input
                 .author_owner_display_name
-                .as_deref()
                 .map_or("", requested_name)
                 .as_bytes(),
             author_user_id.as_deref().unwrap_or("").as_bytes(),
-            parent.as_deref().unwrap_or("").as_bytes(),
+        ]);
+        if opening.is_none() {
+            hashed.push(parent.unwrap_or("").as_bytes());
+        }
+        hashed.extend([
             origin.as_deref().unwrap_or("").as_bytes(),
             if input.needs_decision { b"1" } else { b"0" },
             options_fingerprint.as_bytes(),
@@ -4121,296 +3745,121 @@ impl<'a> LinkedChatStore<'a> {
             author_agent_id.as_deref().unwrap_or("").as_bytes(),
             author_reported_json.as_deref().unwrap_or("").as_bytes(),
             wake_agents.as_bytes(),
-        ];
+        ]);
         // A message with no work report keeps the hash an earlier build
         // recorded for it, so its retry still replays.
         if let Some(work_json) = &work_json {
             hashed.push(work_json.as_bytes());
         }
         let payload_hash = hash_fields(&hashed);
-        if let Some(request_id) = &input.request_id
+        if let Some(request_id) = input.request_id
             && let Some(recorded) = self
                 .store
                 .read_with(|conn| lookup_request(conn, request_id))?
         {
-            if recorded != payload_hash {
+            if recorded.payload_hash != payload_hash {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
-            self.require_stage_receipt(&input.workspace_id, request_id)?;
-            return self.get_message(&input.workspace_id, &input.message_id);
-        }
 
-        let input = input.clone();
+            if opening.is_some() {
+                if let Some(thread) = self.store.read_with(|conn| {
+                    receipts::replayed_thread(conn, input.workspace_id, request_id)
+                })? {
+                    return Ok((
+                        Some(thread),
+                        self.get_message(input.workspace_id, input.message_id)?,
+                    ));
+                }
+                self.require_stage_receipt(input.workspace_id, request_id)?;
+                let (thread, message) =
+                    self.reconstruct_thread_message(input.workspace_id, input.message_id)?;
+                return Ok((Some(thread), message));
+            }
+            self.require_stage_receipt(input.workspace_id, request_id)?;
+            return Ok((
+                None,
+                self.get_message(input.workspace_id, input.message_id)?,
+            ));
+        }
         let stage_receipt = self.stage_receipts;
-        let display_c = display_name.clone();
-        let author_user_c = author_user_id.clone();
-        let origin_c = origin.clone();
-        let body_c = body.clone();
-        let parent_c = parent.clone();
-        let attachments_c = attachments.clone();
-        let outcome = self.write_chat_with_claims(&input.workspace_id, faults, |tx, claims| {
+        let outcome = self.write_chat_with_claims(input.workspace_id, faults, |tx, claims| {
             let mark = (stage_receipt && input.request_id.is_some())
-                .then(|| receipts::journal_mark(tx, &input.workspace_id))
+                .then(|| receipts::journal_mark(tx, input.workspace_id))
                 .transpose()?;
-            require_thread(tx, &input.workspace_id, &input.thread_id)?;
-            if let Some(parent_id) = &parent_c
-                && !thread_has_message(tx, &input.workspace_id, &input.thread_id, parent_id)?
-            {
-                return Err(DomainError::chat(
-                    "message-not-found",
-                    "Reply parent was not found in this chat thread.",
-                ));
-            }
-            let order = next_message_order(tx, &input.workspace_id, &input.thread_id)?;
-            tx.execute(
-                "INSERT INTO chat_messages \
-                 (workspace_id, thread_id, message_order, message_id, author_kind, \
-                  author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
-                  automation_id, chain_depth, author_actor_key, author_agent_id, author_reported, work) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    input.workspace_id,
-                    input.thread_id,
-                    order,
-                    input.message_id,
-                    input.author_kind.as_str(),
-                    display_c,
-                    author_user_c,
-                    parent_c,
-                    origin_c,
-                    body_c,
-                    now,
-                    owner_name,
-                    automation.as_ref().map(|automation| &automation.automation_id),
-                    automation.as_ref().map(|automation| automation.chain_depth),
-                    author_actor_key,
-                    author_agent_id,
-                    author_reported_json,
-                    work_json,
-                ],
-            )
-            .map_err(DomainError::sql_persist)?;
-            dispatch::record_message_triggers(
-                tx,
-                &input.workspace_id,
-                &input.thread_id,
-                &input.message_id,
-                input.author_kind,
-                origin_c.as_deref(),
-                &wake_agent_ids,
-                now,
-            )?;
-            index_message_mentions_in_tx(
-                tx,
-                &input.workspace_id,
-                &input.thread_id,
-                &input.message_id,
-                input.author_kind,
-                &body_c,
-                now,
-            )?;
-            tx.execute(
-                "UPDATE chat_threads SET updated_at_ms = ?3 \
-                 WHERE workspace_id = ?1 AND thread_id = ?2",
-                params![input.workspace_id, input.thread_id, now],
-            )
-            .map_err(DomainError::sql_persist)?;
-            // Any active live bookmark on this thread must reproject after a new
-            // message (`markLiveBookmarksPending`), else the projection goes stale.
-            mark_live_bookmarks_pending(tx, &input.workspace_id, &input.thread_id, now)?;
-            record_late_message(
-                tx,
-                &ArrivedMessage {
-                    workspace_id: &input.workspace_id,
-                    thread_id: &input.thread_id,
-                    message_id: &input.message_id,
-                    created_at_ms: now,
-                    author_kind: input.author_kind.as_str(),
-                    author_user_id: author_user_c.as_deref(),
-                    written_here: true,
-                },
-                &PageReads::default(),
-            )?;
-            // Single-user read-state rule: your own human reply is never unread —
-            // catch the cursor up to this message's sequence (`order + 1`). Agent
-            // replies are exactly what unread exists to surface, so they do not.
-            if input.author_kind == ChatActorKind::Human {
-                advance_read_cursor(
-                    tx,
-                    &input.workspace_id,
-                    &input.thread_id,
-                    order.saturating_add(1),
-                    now,
-                    None,
-                )?;
-            }
-            index_replicated_chat_message_search_rows(
-                tx,
-                &input.workspace_id,
-                &input.thread_id,
-                &input.message_id,
-                &display_c,
-                input.author_kind.as_str(),
-                &body_c,
-            )?;
-            let chain_depth = written_message_chain_depth(
-                tx,
-                &input.workspace_id,
-                &input.thread_id,
-                input.author_kind,
-                automation.as_ref(),
-            )?;
-            let mut payload = serde_json::json!({
-                "messageId": input.message_id,
-                "threadId": input.thread_id,
-                "authorKind": input.author_kind.as_str(),
-                "authorDisplayName": display_c,
-                "body": body_c,
-                "createdAtMs": now,
-            });
-            let payload = payload
-                .as_object_mut()
-                .expect("message payload is an object");
-            if let Some(owner_name) = &owner_name {
-                payload.insert("authorOwnerDisplayName".to_owned(), serde_json::json!(owner_name));
-            }
-            if let Some(chain_depth) = chain_depth {
-                payload.insert("chainDepth".to_owned(), serde_json::json!(chain_depth));
-            }
-            if let Some(agent_id) = &author_agent_id {
-                payload.insert("authorAgentId".to_owned(), serde_json::json!(agent_id));
-            }
-            if let Some(reported) = &author_reported {
-                payload.insert("authorReported".to_owned(), serde_json::json!(reported));
-            }
-            if let Some(work) = &work {
-                payload.insert("work".to_owned(), serde_json::json!(work));
-            }
-            if let Some(author_user_id) = &author_user_c {
-                payload.insert("authorUserId".to_owned(), serde_json::json!(author_user_id));
-            }
-            let replicate = author_user_c.is_some();
-            let parent_is_exported = match &parent_c {
-                Some(parent_message_id) if replicate => relay_log_has_authored_message(
-                    tx,
-                    &input.workspace_id,
-                    &input.thread_id,
-                    parent_message_id,
-                )?,
-                _ => false,
+
+            let thread_id = if let Some((start, title)) = &opening {
+                start_local_thread(tx, start, thread_id, title)?
+            } else {
+                require_thread(tx, input.workspace_id, &thread_id)?;
+                if let Some(parent_id) = parent
+                    && !thread_has_message(tx, input.workspace_id, &thread_id, parent_id)?
+                {
+                    return Err(DomainError::chat(
+                        "message-not-found",
+                        "Reply parent was not found in this chat thread.",
+                    ));
+                }
+                thread_id
             };
-            if let Some(parent_message_id) = &parent_c
-                && parent_is_exported
-            {
-                payload.insert(
-                    "parentMessageId".to_owned(),
-                    serde_json::json!(parent_message_id),
-                );
-            }
-            if let Some(origin) = &origin_c {
-                payload.insert("origin".to_owned(), serde_json::json!(origin));
-            }
-            if replicate {
-                ensure_thread_structure_exported(
-                    tx,
-                    &input.workspace_id,
-                    &input.thread_id,
-                    now,
-                    claims,
-                )?;
-                journal_local_op_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    "chat.message.append",
-                    &serde_json::Value::Object(payload.clone()),
-                    now,
-                    claims,
-                )?;
-            }
-            if let Some(author_user_id) = &author_user_c
-                && input.author_kind == ChatActorKind::Human
-            {
-                follow_thread_implicitly(
-                    tx,
-                    &input.workspace_id,
-                    author_user_id,
-                    &input.thread_id,
-                    now,
-                )?;
-            }
-            if input.author_kind == ChatActorKind::Human {
-                advance_account_read_for_own_message(
-                    tx,
-                    &input.workspace_id,
-                    &input.thread_id,
-                    &input.message_id,
-                    now,
-                    author_user_c.as_deref(),
-                    now,
-                )?;
-            }
-            if input.needs_decision || !options_c.is_empty() {
-                journal_decision_set(
-                    tx,
-                    &input.workspace_id,
-                    &input.thread_id,
-                    &input.message_id,
-                    ChatDecisionState::Open,
-                    None,
-                    &options_c,
-                    &details_c,
-                    None,
-                    now,
-                )?;
-            }
-            let message_attachments = add_local_attachments(
-                tx,
-                &input.workspace_id,
-                &input.thread_id,
-                &input.message_id,
-                &attachments_c,
-                now,
-                replicate,
-                claims,
-            )?;
-            record_request(tx, input.request_id.as_deref(), &payload_hash, now)?;
-            if let (Some(stage_key), Some(mark)) = (input.request_id.as_deref(), &mark) {
-                receipts::record_receipt(
-                    tx,
-                    &input.workspace_id,
-                    stage_key,
-                    receipts::ChatStageOutcome::Written,
-                    &input.thread_id,
-                    None,
-                    mark,
-                    receipts::StageResult::Message,
-                )?;
-            }
-            bump_chat_conversation_revision(tx, &input.workspace_id, &input.thread_id)?;
-            let message = ChatMessage {
+            let order = next_message_order(tx, input.workspace_id, &thread_id)?;
+            let mut message = ChatMessage {
                 author_actor_key: author_actor_key.map(str::to_owned),
-                workspace_id: input.workspace_id.clone(),
-                thread_id: input.thread_id.clone(),
-                message_id: input.message_id.clone(),
+                workspace_id: input.workspace_id.to_owned(),
+                thread_id,
+                message_id: input.message_id.to_owned(),
                 message_order: order,
                 author_kind: input.author_kind,
-                author_display_name: display_c.clone(),
-                author_owner_display_name: owner_name.clone(),
-                author_user_id: author_user_c.clone(),
-                parent_message_id: parent_c.clone(),
-                origin: origin_c.clone(),
-                body: body_c.clone(),
+                author_display_name: display_name,
+                author_owner_display_name: owner_name,
+                author_user_id,
+                parent_message_id: parent.map(str::to_owned),
+                origin,
+                body,
                 created_at_ms: now,
-                automation: automation.clone(),
+                automation,
                 link_author: None,
-                author_agent_id: author_agent_id.clone(),
-                author_reported: author_reported.clone(),
-                work: work.clone(),
-                attachments: message_attachments,
+                author_agent_id,
+                author_reported,
+                work,
+                attachments: Vec::new(),
                 deleted_at_ms: None,
             };
-            claims.extend(claim_group_message_in_tx(tx, &input.workspace_id, &group_message(&message, chain_depth))?);
-            Ok::<_, DomainError>(message)
+            let (thread, chain_depth) = append_local_message_in_tx(
+                tx,
+                claims,
+                &mut message,
+                opening.is_some(),
+                &wake_agent_ids,
+                author_reported_json.as_deref(),
+                work_json.as_deref(),
+                input.needs_decision,
+                &options,
+                &details,
+                &attachments,
+            )?;
+            record_chat_request(tx, input.request_id, &payload_hash, now)?;
+            if let (Some(stage_key), Some(mark)) = (input.request_id, &mark) {
+                receipts::record_receipt(
+                    tx,
+                    input.workspace_id,
+                    stage_key,
+                    receipts::ChatStageOutcome::Written,
+                    &message.thread_id,
+                    None,
+                    mark,
+                    match &thread {
+                        Some(thread) => receipts::StageResult::Thread(thread),
+                        None => receipts::StageResult::Message,
+                    },
+                )?;
+            }
+            bump_chat_conversation_revision(tx, input.workspace_id, &message.thread_id)?;
+            claims.extend(claim_group_message_in_tx(
+                tx,
+                input.workspace_id,
+                &group_message(&message, chain_depth),
+            )?);
+            Ok::<_, DomainError>((thread, message))
         })?;
         committed(outcome)
     }
@@ -4428,12 +3877,6 @@ impl<'a> LinkedChatStore<'a> {
         )?;
         let thread_id = normalize_replicated_chat_id(&input.thread_id, "thread id is invalid")?;
         validate_message_id(&input.message_id)?;
-        if input.resolved_by_message_id.is_empty() {
-            return Err(DomainError::chat(
-                "invalid-message-body",
-                "Resolving message id is invalid.",
-            ));
-        }
         validate_message_id(&input.resolved_by_message_id).map_err(|_| {
             DomainError::chat("invalid-message-body", "Resolving message id is invalid.")
         })?;
@@ -4458,7 +3901,7 @@ impl<'a> LinkedChatStore<'a> {
             .store
             .read_with(|conn| lookup_request(conn, &input.request_id))?
         {
-            if recorded != payload_hash {
+            if recorded.payload_hash != payload_hash {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
             // A deleted poll is gone, so a retry fails as a fresh resolve does.
@@ -4484,7 +3927,7 @@ impl<'a> LinkedChatStore<'a> {
             require_thread(tx, &input.workspace_id, &thread_id)?;
             let current = require_decision(tx, &input.workspace_id, &thread_id, &input.message_id)?;
             if current.state == ChatDecisionState::Resolved {
-                record_request(tx, Some(&input.request_id), &payload_hash, current.at_ms)?;
+                record_chat_request(tx, Some(&input.request_id), &payload_hash, current.at_ms)?;
                 if let Some(mark) = &mark {
                     let (outcome, winner) = match current.resolved_by_message_id.as_deref() {
                         Some(winner) if winner == input.resolved_by_message_id => {
@@ -4530,7 +3973,7 @@ impl<'a> LinkedChatStore<'a> {
                 chosen.as_deref(),
                 at_ms,
             )?;
-            record_request(tx, Some(&input.request_id), &payload_hash, at_ms)?;
+            record_chat_request(tx, Some(&input.request_id), &payload_hash, at_ms)?;
             let decision =
                 require_decision(tx, &input.workspace_id, &thread_id, &input.message_id)?;
             if let Some(mark) = &mark {
@@ -5015,7 +4458,7 @@ impl<'a> LinkedChatStore<'a> {
         &mut self,
         workspace_id: &str,
         faults: &dyn FaultInjector,
-    ) -> Result<i64, DomainError> {
+    ) -> Result<(), DomainError> {
         non_empty(
             workspace_id,
             "invalid-channel-name",
@@ -5033,7 +4476,7 @@ impl<'a> LinkedChatStore<'a> {
                 )
                 .map_err(DomainError::sql_corrupt)?;
             if complete {
-                return Ok::<_, DomainError>(0);
+                return Ok::<_, DomainError>(());
             }
             let mut stmt = tx
                 .prepare(
@@ -5057,10 +4500,9 @@ impl<'a> LinkedChatStore<'a> {
                 .collect::<Result<_, _>>()
                 .map_err(DomainError::sql_corrupt)?;
             drop(stmt);
-            let mut inserted = 0usize;
             for (thread_id, message_id, author_kind, body, created_at_ms) in messages {
                 let author_kind = ChatActorKind::from_db(&author_kind)?;
-                inserted += index_message_mentions_in_tx(
+                index_message_mentions_in_tx(
                     tx,
                     workspace_id,
                     &thread_id,
@@ -5070,21 +4512,18 @@ impl<'a> LinkedChatStore<'a> {
                     created_at_ms,
                 )?;
             }
-            let inserted = i64::try_from(inserted).map_err(|_| DomainError::StateCorrupt {
-                reason: "mention backfill count overflowed",
-            })?;
             // This existing bookkeeping ledger is workspace-keyed through the
             // deterministic marker id. The marker commits with the final
             // derived rows, so a crash can expose neither half-completion nor
             // a false-complete scan.
-            tx.execute(
-                "INSERT INTO engine_requests \
-                 (request_id, payload_hash, result_seq, committed_at, kind) \
-                 VALUES (?1, ?2, -1, 0, 'chat-mention-backfill')",
-                params![marker_id, marker_hash],
+            record_request(
+                tx,
+                Some(&marker_id),
+                &marker_hash,
+                -1,
+                0,
+                "chat-mention-backfill",
             )
-            .map_err(DomainError::sql_persist)?;
-            Ok(inserted)
         })?;
         committed(outcome)
     }
@@ -6723,24 +6162,31 @@ impl<'a> LinkedChatStore<'a> {
             owner_user_id.as_bytes(),
             bookmark_id.as_bytes(),
         ]);
-        if let Some((recorded_hash, generation)) = self
+        if let Some(recorded) = self
             .store
-            .read_with(|conn| lookup_request_result(conn, request_id))?
+            .read_with(|conn| lookup_request(conn, request_id))?
         {
-            if recorded_hash != payload_hash {
+            if recorded.payload_hash != payload_hash {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
             let mut bookmark = self.store.read_with(|conn| {
                 require_bookmark(conn, &workspace_id, &owner_user_id, &bookmark_id)
             })?;
-            bookmark.generation = generation;
+            bookmark.generation = recorded.result_seq;
             return Ok(bookmark);
         }
         let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
             require_bookmark(tx, &workspace_id, &owner_user_id, &bookmark_id)?;
             queue_bookmark_generation(tx, &workspace_id, &bookmark_id, now_ms)?;
             let bookmark = require_bookmark(tx, &workspace_id, &owner_user_id, &bookmark_id)?;
-            record_request_result(tx, request_id, &payload_hash, bookmark.generation, now_ms)?;
+            record_request(
+                tx,
+                Some(request_id),
+                &payload_hash,
+                bookmark.generation,
+                now_ms,
+                "chat",
+            )?;
             Ok::<_, DomainError>(bookmark)
         })?;
         committed(outcome)
@@ -6763,12 +6209,7 @@ impl<'a> LinkedChatStore<'a> {
         let bid = bookmark_id.to_owned();
         let outcome = self.write_with_pending_chat_replay(&ws, faults, |tx| {
             require_bookmark(tx, &ws, &owner, &bid)?;
-            if !(1..=9_007_199_254_740_991).contains(&generation) {
-                return Err(DomainError::chat(
-                    "invalid-bookmark-target",
-                    "Bookmark generation is invalid.",
-                ));
-            }
+            validate_bookmark_generation(generation)?;
             let changed = tx
                 .execute(
                     "UPDATE chat_bookmark_outbox \
@@ -6856,12 +6297,7 @@ impl<'a> LinkedChatStore<'a> {
         let failure_reason = failure_reason.map(str::to_owned);
         let outcome = self.write_with_pending_chat_replay(&ws, faults, |tx| {
             require_bookmark(tx, &ws, &owner, &bid)?;
-            if !(1..=9_007_199_254_740_991).contains(&generation) {
-                return Err(DomainError::chat(
-                    "invalid-bookmark-target",
-                    "Bookmark generation is invalid.",
-                ));
-            }
+            validate_bookmark_generation(generation)?;
             let failure_reason =
                 normalize_bookmark_reason(failure_reason.as_deref(), reason_required)?;
             let changed = tx
@@ -6915,12 +6351,7 @@ impl<'a> LinkedChatStore<'a> {
         // Same bound as the failed/stale transitions: a generation above
         // JS Number.MAX_SAFE_INTEGER is a malformed coordinate (worker or
         // serialization bug) and must refuse, not read as merely stale.
-        if !(1..=9_007_199_254_740_991).contains(&generation) {
-            return Err(DomainError::chat(
-                "invalid-bookmark-target",
-                "Bookmark generation is invalid.",
-            ));
-        }
+        validate_bookmark_generation(generation)?;
         let projection_identity = match (projection_object_id, projection_path) {
             (None, None) => None,
             (Some(object_id), Some(path)) => {
@@ -7082,6 +6513,346 @@ fn mark_live_bookmarks_pending(
     Ok(())
 }
 
+struct MessageDraft<'a> {
+    workspace_id: &'a str,
+    thread_id: &'a str,
+    message_id: &'a str,
+    author_kind: ChatActorKind,
+    author_display_name: &'a str,
+    author_owner_display_name: Option<&'a str>,
+    author_user_id: Option<&'a str>,
+    parent_message_id: Option<&'a str>,
+    origin: Option<&'a str>,
+    body: &'a str,
+    needs_decision: bool,
+    options: &'a [String],
+    option_details: &'a [Option<String>],
+    attachments: &'a [LocalAttachmentInput],
+    automation: Option<&'a ChatMessageAutomation>,
+    author_agent_id: Option<&'a str>,
+    author_reported: Option<&'a ChatReportedAgent>,
+    work: Option<&'a ChatWorkReport>,
+    wake_agent_ids: &'a [String],
+    now_ms: i64,
+    request_id: Option<&'a str>,
+}
+
+fn start_local_thread(
+    tx: &Transaction<'_>,
+    input: &StartChannelThread,
+    thread_id: String,
+    title: &str,
+) -> Result<String, DomainError> {
+    let now = input.now_ms;
+    let channel = require_channel(tx, &input.workspace_id, &input.channel_id)?;
+    let channel_wire_id = wire_id_for_channel_id(tx, &input.workspace_id, &channel.channel_id)?;
+    if !is_replicated_channel_slug(&channel.slug)
+        || channel_wire_id
+            .as_deref()
+            .is_some_and(|wire_id| !is_bounded_replicated_chat_id(wire_id, 256))
+    {
+        return Err(DomainError::StateCorrupt {
+            reason: "chat channel identity cannot be replicated",
+        });
+    }
+    // An agent DM is one conversation, so its new messages always join
+    // the chat lane. Its older posts stay where they are.
+    let lane = if channel.kind == ChatChannelKind::Agent && !input.own_thread {
+        if !title.is_empty() {
+            return Err(DomainError::chat(
+                "invalid-thread-title",
+                "An agent DM has no posts, so its messages take no title.",
+            ));
+        }
+        ChatThreadLane::Chat
+    } else {
+        input.lane
+    };
+    let existing: Option<String> = if lane == ChatThreadLane::Chat {
+        tx.query_row(
+            "SELECT thread_id FROM chat_threads \
+                     WHERE workspace_id = ?1 AND channel_id = ?2 AND lane = 'chat' \
+                     ORDER BY created_at_ms, thread_id LIMIT 1",
+            params![input.workspace_id, channel.channel_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(DomainError::sql_corrupt)?
+    } else {
+        None
+    };
+    if let Some(existing) = existing {
+        return Ok(existing);
+    }
+    tx.execute(
+        "INSERT INTO chat_threads \
+                     (workspace_id, thread_id, title, created_at_ms, updated_at_ms, \
+                      linked_object_id, linked_path_hint, linked_at_ms, channel_id, lane) \
+                     VALUES (?1, ?2, ?3, ?4, ?4, NULL, NULL, NULL, ?5, ?6)",
+        params![
+            input.workspace_id,
+            thread_id,
+            title,
+            now,
+            channel.channel_id,
+            lane.as_str()
+        ],
+    )
+    .map_err(DomainError::sql_persist)?;
+
+    Ok(thread_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_local_message_in_tx(
+    tx: &Transaction<'_>,
+    claims: &mut Vec<crate::AutomationClaim>,
+    message: &mut ChatMessage,
+    opening: bool,
+    wake_agent_ids: &[String],
+    author_reported_json: Option<&str>,
+    work_json: Option<&str>,
+    needs_decision: bool,
+    options: &[String],
+    details: &[Option<String>],
+    attachments: &[LocalAttachmentInput],
+) -> Result<(Option<ChatThread>, Option<u32>), DomainError> {
+    let now = message.created_at_ms;
+    let order = message.message_order;
+    tx.execute(
+        "INSERT INTO chat_messages \
+         (workspace_id, thread_id, message_order, message_id, author_kind, \
+          author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
+          automation_id, chain_depth, author_actor_key, author_agent_id, author_reported, work) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        params![
+            message.workspace_id,
+            message.thread_id,
+            order,
+            message.message_id,
+            message.author_kind.as_str(),
+            message.author_display_name,
+            message.author_user_id,
+            message.parent_message_id,
+            message.origin,
+            message.body,
+            now,
+            message.author_owner_display_name,
+            message.automation.as_ref().map(|automation| &automation.automation_id),
+            message.automation.as_ref().map(|automation| automation.chain_depth),
+            message.author_actor_key,
+            message.author_agent_id,
+            author_reported_json,
+            work_json,
+        ],
+    )
+    .map_err(DomainError::sql_persist)?;
+    dispatch::record_message_triggers(
+        tx,
+        &message.workspace_id,
+        &message.thread_id,
+        &message.message_id,
+        message.author_kind,
+        message.origin.as_deref(),
+        wake_agent_ids,
+        now,
+    )?;
+    index_message_mentions_in_tx(
+        tx,
+        &message.workspace_id,
+        &message.thread_id,
+        &message.message_id,
+        message.author_kind,
+        &message.body,
+        now,
+    )?;
+    tx.execute(
+        "UPDATE chat_threads SET updated_at_ms = ?3 \
+                 WHERE workspace_id = ?1 AND thread_id = ?2",
+        params![message.workspace_id, message.thread_id, now],
+    )
+    .map_err(DomainError::sql_persist)?;
+    // Any active live bookmark on this thread must reproject after a new
+    // message (`markLiveBookmarksPending`), else the projection goes stale.
+    mark_live_bookmarks_pending(tx, &message.workspace_id, &message.thread_id, now)?;
+    record_late_message(
+        tx,
+        &ArrivedMessage {
+            workspace_id: &message.workspace_id,
+            thread_id: &message.thread_id,
+            message_id: &message.message_id,
+            created_at_ms: now,
+            author_kind: message.author_kind.as_str(),
+            author_user_id: message.author_user_id.as_deref(),
+            written_here: true,
+        },
+        &PageReads::default(),
+    )?;
+    // Single-user read-state rule: your own human reply is never unread —
+    // catch the cursor up to this message's sequence (`order + 1`). Agent
+    // replies are exactly what unread exists to surface, so they do not.
+    if message.author_kind == ChatActorKind::Human {
+        advance_read_cursor(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            order.saturating_add(1),
+            now,
+            None,
+        )?;
+    }
+
+    let thread = if opening {
+        let thread = require_thread(tx, &message.workspace_id, &message.thread_id)?;
+        upsert_chat_search_index_row(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            CHAT_THREAD_HEADER_MESSAGE_ID,
+            &thread.title,
+        )
+        .map_err(DomainError::sql_persist)?;
+        let search_text = chat_message_search_text(
+            &message.author_display_name,
+            message.author_kind.as_str(),
+            &message.body,
+        );
+        upsert_chat_search_index_row(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            &message.message_id,
+            &search_text,
+        )
+        .map_err(DomainError::sql_persist)?;
+        Some(thread)
+    } else {
+        index_replicated_chat_message_search_rows(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            &message.message_id,
+            &message.author_display_name,
+            message.author_kind.as_str(),
+            &message.body,
+        )?;
+
+        None
+    };
+    let chain_depth = written_message_chain_depth(
+        tx,
+        &message.workspace_id,
+        &message.thread_id,
+        message.author_kind,
+        message.automation.as_ref(),
+    )?;
+
+    let replicate = message.author_user_id.is_some();
+    if let Some(author_user_id) = &message.author_user_id {
+        let mut payload = serde_json::json!({
+            "messageId": message.message_id,
+            "threadId": message.thread_id,
+            "authorKind": message.author_kind.as_str(),
+            "authorDisplayName": message.author_display_name,
+            "body": message.body,
+            "createdAtMs": now,
+        });
+
+        if let Some(owner_name) = &message.author_owner_display_name {
+            payload["authorOwnerDisplayName"] = serde_json::json!(owner_name);
+        }
+        // The depth travels so chains stop at the cap across computers.
+        // The automation and its Collection stay here.
+        if let Some(depth) = chain_depth {
+            payload["chainDepth"] = serde_json::json!(depth);
+        }
+        if let Some(agent_id) = &message.author_agent_id {
+            payload["authorAgentId"] = serde_json::json!(agent_id);
+        }
+        if let Some(reported) = &message.author_reported {
+            payload["authorReported"] = serde_json::json!(reported);
+        }
+        if let Some(work) = &message.work {
+            payload["work"] = serde_json::json!(work);
+        }
+        payload["authorUserId"] = serde_json::json!(author_user_id);
+        if let Some(parent) = &message.parent_message_id
+            && relay_log_has_authored_message(
+                tx,
+                &message.workspace_id,
+                &message.thread_id,
+                parent,
+            )?
+        {
+            payload["parentMessageId"] = serde_json::json!(parent);
+        }
+        if let Some(origin) = &message.origin {
+            payload["origin"] = serde_json::json!(origin);
+        }
+        ensure_thread_structure_exported(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            now,
+            claims,
+        )?;
+        journal_local_op_in_tx(
+            tx,
+            &message.workspace_id,
+            "chat.message.append",
+            &payload,
+            now,
+            claims,
+        )?;
+        if message.author_kind == ChatActorKind::Human {
+            follow_thread_implicitly(
+                tx,
+                &message.workspace_id,
+                author_user_id,
+                &message.thread_id,
+                now,
+            )?;
+        }
+    }
+    if message.author_kind == ChatActorKind::Human {
+        advance_account_read_for_own_message(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            &message.message_id,
+            now,
+            message.author_user_id.as_deref(),
+            now,
+        )?;
+    }
+    if needs_decision || !options.is_empty() {
+        journal_decision_set(
+            tx,
+            &message.workspace_id,
+            &message.thread_id,
+            &message.message_id,
+            ChatDecisionState::Open,
+            None,
+            options,
+            details,
+            None,
+            now,
+        )?;
+    }
+    message.attachments = add_local_attachments(
+        tx,
+        &message.workspace_id,
+        &message.thread_id,
+        &message.message_id,
+        attachments,
+        now,
+        replicate,
+        claims,
+    )?;
+
+    Ok((thread, chain_depth))
+}
+
 fn insert_attachment(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -7143,41 +6914,32 @@ fn add_local_attachments(
             created_at_ms,
         };
         insert_attachment(tx, workspace_id, &attachment)?;
-        let mut payload = serde_json::json!({
-            "attachmentId": attachment.attachment_id,
-            "threadId": attachment.thread_id,
-            "messageId": attachment.message_id,
-            "targetKind": "file",
-            "objectId": attachment.object_id,
-            "createdAtMs": attachment.created_at_ms,
-        });
-        let payload = payload
-            .as_object_mut()
-            .expect("attachment payload is an object");
-        if let Some(path_hint) = &attachment.path_hint {
-            payload.insert("pathHint".to_owned(), serde_json::json!(path_hint));
-        }
-        if let Some(heading_text) = &attachment.heading_text {
-            payload.insert("headingText".to_owned(), serde_json::json!(heading_text));
-        }
-        if let Some(heading_anchor) = &attachment.heading_anchor {
-            payload.insert(
-                "headingAnchor".to_owned(),
-                serde_json::json!(heading_anchor),
-            );
-        }
-        if let Some(heading_occurrence) = attachment.heading_occurrence {
-            payload.insert(
-                "headingOccurrence".to_owned(),
-                serde_json::json!(heading_occurrence),
-            );
-        }
         if replicate {
+            let mut payload = serde_json::json!({
+                "attachmentId": attachment.attachment_id,
+                "threadId": attachment.thread_id,
+                "messageId": attachment.message_id,
+                "targetKind": "file",
+                "objectId": attachment.object_id,
+                "createdAtMs": attachment.created_at_ms,
+            });
+            if let Some(path_hint) = &attachment.path_hint {
+                payload["pathHint"] = serde_json::json!(path_hint);
+            }
+            if let Some(heading_text) = &attachment.heading_text {
+                payload["headingText"] = serde_json::json!(heading_text);
+            }
+            if let Some(heading_anchor) = &attachment.heading_anchor {
+                payload["headingAnchor"] = serde_json::json!(heading_anchor);
+            }
+            if let Some(heading_occurrence) = attachment.heading_occurrence {
+                payload["headingOccurrence"] = serde_json::json!(heading_occurrence);
+            }
             journal_local_op_in_tx(
                 tx,
                 workspace_id,
                 "chat.attachment.add",
-                &serde_json::Value::Object(payload.clone()),
+                &payload,
                 created_at_ms,
                 claims,
             )?;
@@ -7507,10 +7269,9 @@ fn insert_channel(
     Ok(())
 }
 
-/// Create a channel every computer names with the same wire id, and journal
-/// it under that id.
+/// Store the channel and journal its creation under the supplied wire id.
 #[allow(clippy::too_many_arguments)]
-fn create_well_known_channel(
+fn create_local_channel(
     tx: &Transaction<'_>,
     claims: &mut Vec<crate::AutomationClaim>,
     workspace_id: &str,
@@ -7518,11 +7279,11 @@ fn create_well_known_channel(
     name: &str,
     slug: &str,
     kind: ChatChannelKind,
+    group: ChannelGroup,
     agent_id: Option<&str>,
     wire_id: &str,
     now_ms: i64,
 ) -> Result<ChatChannel, DomainError> {
-    let group = ChannelGroup::default();
     insert_channel(
         tx,
         workspace_id,
@@ -9343,6 +9104,16 @@ fn require_follow(
     })
 }
 
+fn validate_bookmark_generation(generation: i64) -> Result<(), DomainError> {
+    if !(1..=9_007_199_254_740_991).contains(&generation) {
+        return Err(DomainError::chat(
+            "invalid-bookmark-target",
+            "Bookmark generation is invalid.",
+        ));
+    }
+    Ok(())
+}
+
 fn queue_bookmark_generation(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -9534,73 +9305,15 @@ fn active_follow_exists(
     .map_err(DomainError::sql_corrupt)
 }
 
-/// Look up a prior request's payload hash in the exactly-once ledger
-/// (`engine_requests`), mirroring the versioning domain's idempotency seam.
-fn lookup_request(conn: &Connection, request_id: &str) -> Result<Option<String>, DomainError> {
-    conn.query_row(
-        "SELECT payload_hash FROM engine_requests WHERE request_id = ?1",
-        params![request_id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)
-}
-
-fn lookup_request_result(
-    conn: &Connection,
-    request_id: &str,
-) -> Result<Option<(String, i64)>, DomainError> {
-    conn.query_row(
-        "SELECT payload_hash, result_seq FROM engine_requests WHERE request_id = ?1",
-        params![request_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)
-}
-
-fn record_request_result(
-    tx: &Transaction<'_>,
-    request_id: &str,
-    payload_hash: &str,
-    result_seq: i64,
-    now_ms: i64,
-) -> Result<(), DomainError> {
-    tx.execute(
-        "INSERT INTO engine_requests \
-         (request_id, payload_hash, result_seq, committed_at, kind) \
-         VALUES (?1, ?2, ?3, ?4, 'chat')",
-        params![request_id, payload_hash, result_seq, now_ms],
-    )
-    .map_err(DomainError::sql_persist)?;
-    Ok(())
-}
-
-/// Record the idempotency-ledger row in the same transaction as the mutation, so
-/// a committed retry replays to the recorded result exactly-once. `result_seq`
-/// is unused by chat replays (the result is rebuilt from the durable rows by
-/// their caller-supplied ids), stored as 0.
-fn record_request(
+// Chat replays rebuild from durable ids. Keep their ledger rows outside the
+// positive moment-order range used by version rollback.
+fn record_chat_request(
     tx: &Transaction<'_>,
     request_id: Option<&str>,
     payload_hash: &str,
     now_ms: i64,
 ) -> Result<(), DomainError> {
-    if let Some(request_id) = request_id {
-        // -1 keeps chat rows outside the moment-order domain entirely:
-        // versioned rows carry result_seq = moment_order (orders start at 1,
-        // `next_moment_order` is MAX+1) and rollback deletes by that value,
-        // so a sentinel that can never equal an order is immune by
-        // construction, not by the current numbering convention.
-        tx.execute(
-            "INSERT INTO engine_requests \
-             (request_id, payload_hash, result_seq, committed_at, kind) \
-             VALUES (?1, ?2, -1, ?3, 'chat')",
-            params![request_id, payload_hash, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    }
-    Ok(())
+    record_request(tx, request_id, payload_hash, -1, now_ms, "chat")
 }
 
 fn mention_backfill_marker_id(workspace_id: &str) -> String {
@@ -10030,30 +9743,6 @@ mod replicated_origin_tests {
     const OTHER_PERSONAL: &str = "p-bbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     #[allow(clippy::too_many_arguments)]
-    fn author(
-        origin: &str,
-        kind: &str,
-        message_id: &str,
-        link: bool,
-        user: Option<&str>,
-        agent: Option<&str>,
-        connection: Option<&str>,
-        other_account_fields: bool,
-    ) -> Result<ReplicatedMessageAuthor, crate::DomainError> {
-        named_author(
-            origin,
-            kind,
-            message_id,
-            link,
-            user,
-            agent,
-            connection,
-            false,
-            other_account_fields,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
     fn named_author(
         origin: &str,
         kind: &str,
@@ -10178,8 +9867,8 @@ mod replicated_origin_tests {
             ),
         ] {
             assert!(
-                author(
-                    &origin, kind, message_id, link, user, agent, connection, other
+                named_author(
+                    &origin, kind, message_id, link, user, agent, connection, false, other
                 )
                 .is_err(),
                 "{kind} {message_id} {user:?} {agent:?} {connection:?} {other}"

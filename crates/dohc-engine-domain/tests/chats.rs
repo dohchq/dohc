@@ -83,6 +83,48 @@ fn send_msg(
 }
 
 #[test]
+fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let mut store = open(&db, 1);
+    let mut chats = LinkedChatStore::new(&mut store);
+    let channel = chats
+        .ensure_general_channel(WS, 10, &NO_FAULTS)
+        .expect("general");
+    let opening = start_thread(
+        &channel.channel_id,
+        "t",
+        "first",
+        "Hi",
+        ChatActorKind::Human,
+        20,
+    );
+    chats
+        .start_channel_thread(&opening, &NO_FAULTS)
+        .expect("open thread");
+
+    let mut reply = send_msg(
+        "t",
+        "second",
+        Some("first"),
+        "Hi again",
+        9_007_199_254_740_992,
+    );
+    assert!(matches!(
+        chats.send_message(&reply, &NO_FAULTS),
+        Err(DomainError::Chat {
+            code: "invalid-message-body",
+            ..
+        })
+    ));
+    reply.now_ms = 30;
+    let written = chats
+        .send_message(&reply, &NO_FAULTS)
+        .expect("retry the same message");
+    assert_eq!(written.message_order, 1);
+}
+
+#[test]
 fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
