@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
