@@ -27,7 +27,13 @@ export function ShootForm({
   const client = useApp();
   const [title, setTitle] = useState(shoot?.title ?? "");
   const [clientName, setClientName] = useState(shoot?.clientName ?? "");
-  const [shotOn, setShotOn] = useState(shoot?.shotOn ?? new Date().toISOString().slice(0, 10));
+  const [shotOn, setShotOn] = useState(() => {
+    if (shoot?.shotOn != null) return shoot.shotOn;
+    const today = new Date();
+    return [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+      .map((value) => String(value).padStart(2, "0"))
+      .join("-");
+  });
   const [limit, setLimit] = useState(String(shoot?.selectionLimit ?? 20));
   const [rate, setRate] = useState(
     shoot?.internalRateCents ? formatCents(shoot.internalRateCents) : "",

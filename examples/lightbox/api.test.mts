@@ -17,7 +17,7 @@ interface LightboxApiModule {
     client: AppClient,
     file: File,
     key: string,
-  ): Promise<{ fileId: string; width: number; height: number; bytes: number; ms: number }>;
+  ): Promise<{ fileId: string; width: number; height: number }>;
 }
 
 const LIGHTBOX_API = resolve(import.meta.dirname, "portal/api.ts");
