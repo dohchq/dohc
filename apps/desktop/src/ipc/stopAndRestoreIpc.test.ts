@@ -20,6 +20,7 @@ import {
   type WorkspaceEngineMomentDetail,
 } from "../workspaces/workspaceEngineCapture";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
+import { findRestoreReceipt } from "../workspaces/restoreWriteIdentity";
 
 // The run store reads `.dohc/local` as the engine's open leaves it.
 beforeEach(() => readersTrustLocalState());
@@ -159,9 +160,33 @@ function fixture(
   );
   // Each restore's own moment, which puts the file back as it was before the person.
   const restores = new Map<string, VersionedTextMoment>();
+  const publicationApplied = vi.fn(async () => true);
   const capture = {
-    findRestoreReceipt: vi.fn(async () => null),
-    publicationApplied: vi.fn(async () => true),
+    findRestoreReceipt: async (
+      momentId: string,
+      requestId: string,
+      lookup?: { requireSettled?: boolean },
+    ) => {
+      const original = options.moment ?? schemaMoment;
+      expect(momentId).toBe(original.id);
+      return findRestoreReceipt(
+        {
+          publicationApplied,
+          readTextFile: async () => null,
+          listMoments: async () => ({
+            moments: [...restores.values()]
+              .map((moment, i) => ({ ...moment, momentOrder: i + 1 }))
+              .reverse(),
+            nextBeforeMomentOrder: null,
+            latestMomentOrder: restores.size,
+          }),
+        },
+        original,
+        requestId,
+        lookup,
+      );
+    },
+    publicationApplied,
     readMoment: vi.fn(async (momentId: string): Promise<WorkspaceEngineMomentDetail | null> => {
       return { protected: false, moment: restores.get(momentId) ?? options.moment ?? schemaMoment };
     }),
@@ -177,7 +202,7 @@ function fixture(
         _person: LocalPersonAuthor,
         _options: { expectedHeadMomentId: string; requestId: string; aloneInFolder?: true },
       ): Promise<RestoreOutcome> => {
-        const theirs = options.moment ?? schemaMoment;
+        const theirs = restores.get(momentId) ?? options.moment ?? schemaMoment;
         const before = theirs.payload.before;
         restores.set(`back-${momentId}`, {
           ...theirs,
@@ -545,7 +570,7 @@ describe("stop and restore in main", () => {
     expect(undoRunsOf).not.toHaveBeenCalled();
   });
 
-  it("retains a restore until the engine confirms it reached disk", async () => {
+  async function interruptedRestore() {
     const f = fixture();
     const restore = f.capture.tryRestoreFileToBeforeMoment.getMockImplementation()!;
     f.capture.tryRestoreFileToBeforeMoment.mockImplementationOnce(async (...args) => {
@@ -563,11 +588,43 @@ describe("stop and restore in main", () => {
       unfinished: { step: "files", message: expect.stringContaining(SCHEMA) },
     });
     expect(f.releases).toEqual([]);
-    await expect(attempt()).resolves.toMatchObject({
+    return f;
+  }
+
+  it("retains a restore until the engine confirms it reached disk", async () => {
+    const f = await interruptedRestore();
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
       restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
       unfinished: null,
     });
     expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the intent when Undo arrives before disk confirmation and undoes it once confirmed", async () => {
+    const f = await interruptedRestore();
+    const undo = () => f.call(CHANNELS.undoStopAndRestore, { target, restoredMomentIds: [] });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    await expect(undo()).resolves.toMatchObject({
+      files: [],
+      errorMessage: expect.stringContaining(SCHEMA),
+    });
+    expect((await f.automations.pendingRestores())[0]?.session).toMatchObject({
+      undoingFiles: true,
+      filesUndone: false,
+      intents: [schemaMoment.id],
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+    await expect(undo()).resolves.toMatchObject({
+      recovered: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      files: [{ momentId: "back-m-schema", kind: "restored" }],
+      errorMessage: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledTimes(2);
+    expect((await f.automations.pendingRestores())[0]?.session).toMatchObject({
+      filesUndone: true,
+      intents: [],
+      receipts: [],
+    });
   });
 
   it("leaves the files step unfinished when a restore fails outright", async () => {

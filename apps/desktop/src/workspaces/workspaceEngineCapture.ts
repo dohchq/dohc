@@ -801,6 +801,7 @@ export interface WorkspaceEngineCapture {
   findRestoreReceipt(
     momentId: string,
     requestId: string,
+    options?: { requireSettled?: boolean },
   ): Promise<WorkspaceEngineRestoreResult | null>;
   // Whether keyed restore `requestId`, which recorded `momentId`, reached disk.
   publicationApplied(momentId: string, requestId: string): Promise<boolean>;
@@ -8627,11 +8628,11 @@ export function createWorkspaceEngineCapture(
       return null;
     },
 
-    async findRestoreReceipt(momentId, requestId) {
+    async findRestoreReceipt(momentId, requestId, options) {
       await chain;
       const engine = await engineStore();
       const original = await engine.getMoment({ workspaceId, momentId });
-      return original ? findRestoreReceipt(engine, original, requestId) : null;
+      return original ? findRestoreReceipt(engine, original, requestId, options) : null;
     },
 
     async publicationApplied(momentId, requestId) {

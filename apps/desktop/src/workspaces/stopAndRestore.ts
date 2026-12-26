@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { DATASET_DESCRIPTOR_FILENAME } from "@dohc/security-contract/dataset";
 import { durableBatch, DURABLE_BATCH_ITEMS } from "@dohc/automation-executor/durable-batch";
 import type { StopAndRestoreResult } from "../ipc/bridgeContract";
-import { restoreReceiptOf } from "./restoreWriteIdentity";
+import { restoreReceiptOf, unconfirmedRestoreMessage } from "./restoreWriteIdentity";
 import { livePageTitle, sharedLiveRestoreDetail } from "../ipc/errorWords";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
@@ -553,10 +553,7 @@ export async function restoreDirectWrites(
     await dependencies.recordDefinitions?.(definitions);
     for (const receipt of recovered) await receipts.add(receipt);
     await receipts.flush();
-    if (unconfirmedPath !== undefined)
-      return done(
-        `dohc could not confirm that "${unconfirmedPath}" was restored on disk. Try again.`,
-      );
+    if (unconfirmedPath !== undefined) return done(unconfirmedRestoreMessage(unconfirmedPath));
     for (let start = 0; start < restorable.length; start += DURABLE_BATCH_ITEMS) {
       const batch = restorable.slice(start, start + DURABLE_BATCH_ITEMS);
       await dependencies.recordRestoreIntents?.(batch.map(({ entry }) => entry.first.momentId));

@@ -1102,6 +1102,7 @@ export function registerStopAndRestoreIpc<
           const found = await capture.findRestoreReceipt(
             originalId,
             restoreRequestId(pending.id, originalId),
+            { requireSettled: true },
           );
           if (found) {
             ids.add(found.restoredMomentId);
