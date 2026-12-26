@@ -239,6 +239,31 @@ it("pages local Collection permissions live without disclosing stored grant cred
   expect(JSON.stringify(first)).not.toContain("secret-grant-token");
 });
 
+it("keeps inline recovery bytes that the local workspace's cleanup would discard", async () => {
+  const { host, workspaceRoot } = await open();
+  await host.close();
+  const db = new DatabaseSync(join(workspaceRoot, ".dohc", "local", "datasets", "state.sqlite"));
+  try {
+    const bytes = Buffer.from("%PDF-receipt");
+    db.exec(
+      "ALTER TABLE local_dataset_recovery_files ADD COLUMN content BLOB NOT NULL DEFAULT x''",
+    );
+    db.prepare(`INSERT INTO local_dataset_recovery_files
+      (import_id,workspace_id,dataset_id,file_id,key,metadata,created_at_ms,expires_at_ms,attached_revision,storage_bytes,content)
+      VALUES('import','other',?,?,'retry',?,1,2,1,100,?)`).run(
+      id(1),
+      id(2),
+      JSON.stringify({ sha256: digest(bytes), byteLength: bytes.length }),
+      bytes,
+    );
+    await expect(open({ workspaceRoot })).rejects.toThrow("does not match its record");
+    const row = db.prepare("SELECT content FROM local_dataset_recovery_files").get()!;
+    expect(Buffer.from(row.content as Uint8Array)).toEqual(bytes);
+  } finally {
+    db.close();
+  }
+});
+
 it("finishes a restore that dohc quit partway through", async () => {
   const sourceHost = await open(),
     approved = await activate(sourceHost.host);

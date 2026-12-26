@@ -269,6 +269,7 @@ export type DatasetBlobStore = ReturnType<typeof createDatasetBlobStore>;
  */
 export async function moveInlineDatasetFiles(
   db: {
+    readonly isTransaction?: boolean;
     exec(sql: string): void;
     prepare(sql: string): {
       all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -278,22 +279,63 @@ export async function moveInlineDatasetFiles(
   table: string,
   blobs: DatasetBlobStore,
   transaction: (work: () => void) => void,
+  localWorkspaceId?: string,
 ): Promise<void> {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all();
   if (!columns.some((column) => column.name === "content")) return;
+  const changed = () =>
+    new Error("Collection storage changed while moving files. Reopen it to try again.");
+  // data_version sees other connections. Our own row and schema changes need separate checks.
+  const version = () => {
+    const values = [
+      db.prepare("PRAGMA main.data_version").get()?.data_version,
+      db.prepare("SELECT total_changes() AS count").get()?.count,
+      db.prepare("PRAGMA main.schema_version").get()?.schema_version,
+    ];
+    if (!values.every(Number.isSafeInteger)) throw changed();
+    return values.join("/");
+  };
+  if (db.isTransaction) throw changed();
+  const before = version();
   const rows = db.prepare(`SELECT rowid AS id FROM ${table}`).all();
+  const source = db.prepare(`SELECT workspace_id,metadata,content FROM ${table} WHERE rowid=?`);
+  // Check this row with the collector's predicate. JSON.parse and SQLite can disagree on duplicate keys.
+  const reference = db.prepare(
+    `SELECT 1 FROM ${table} WHERE rowid=? AND workspace_id=? AND json_extract(metadata,'$.sha256')=?`,
+  );
   for (const { id } of rows) {
-    const row = db
-      .prepare(`SELECT workspace_id,metadata,content FROM ${table} WHERE rowid=?`)
-      .get(id)!;
-    const { sha256, byteLength } = JSON.parse(String(row.metadata)) as DatasetBlobRef;
-    const blob = await blobs.write(String(row.workspace_id), [row.content as Uint8Array], {
-      maxBytes: byteLength,
-      expected: { sha256, byteLength },
+    const row = source.get(id);
+    if (!row) throw changed();
+    const { workspace_id: workspaceId, metadata, content } = row;
+    const file =
+      typeof metadata === "string" ? (JSON.parse(metadata) as DatasetBlobRef | null) : null;
+    if (
+      typeof workspaceId !== "string" ||
+      !workspaceId ||
+      (localWorkspaceId !== undefined && workspaceId !== localWorkspaceId) ||
+      !(content instanceof Uint8Array) ||
+      !file ||
+      typeof file.sha256 !== "string" ||
+      !SHA.test(file.sha256) ||
+      file.byteLength !== content.byteLength ||
+      file.byteLength === 0 ||
+      !reference.get(id, workspaceId, file.sha256)
+    )
+      throw new Error("A Collection file does not match its record, so it was not moved.");
+    const blob = await blobs.write(workspaceId, [content], {
+      maxBytes: file.byteLength,
+      expected: file,
     });
     blob.release();
+    // Release can unlink an unreferenced file. A pre-existing file can also have the right name but wrong bytes.
+    for await (const _ of blobs.open(workspaceId, blob));
   }
-  transaction(() => db.exec(`ALTER TABLE ${table} DROP COLUMN content`));
+  if (db.isTransaction) throw changed();
+  transaction(() => {
+    // Both hosts hold BEGIN IMMEDIATE here. No writer can get between this check and the drop.
+    if (db.isTransaction === false || version() !== before) throw changed();
+    db.exec(`ALTER TABLE ${table} DROP COLUMN content`);
+  });
 }
 
 /** Where a store under `root` keeps these bytes, for backups that copy them. */
