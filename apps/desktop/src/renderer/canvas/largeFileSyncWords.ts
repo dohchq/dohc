@@ -1,0 +1,44 @@
+import type { LargeFileSync } from "../../ipc/bridgeContract";
+import { formatStorage } from "../settings/CloudUsageRow";
+
+/** Above a file that other computers don't have yet. */
+export function largeFileNote(sync: LargeFileSync): string {
+  switch (sync.state) {
+    case "local":
+      return "Only on this computer.";
+    case "paused":
+      return "Sync is paused. Changes stay on this computer.";
+    case "unknown":
+      return "Can’t check sync right now.";
+    case "moving":
+      return `Syncing… ${sync.percent}%`;
+    case "unsupported":
+      return "Only on this computer. This server doesn’t take files over 10 MB.";
+    case "no-room": {
+      const { usage } = sync;
+      return `Not enough storage to sync this ${formatStorage(sync.byteLength)} file. ${formatStorage(usage.usedBytes)} of ${formatStorage(usage.limitBytes)} used.`;
+    }
+    case "refused":
+      return "Not synced. The server didn’t take this file. dohc will try again.";
+    default:
+      return "Waiting to sync";
+  }
+}
+
+/** In place of a file that another computer added. */
+export function missingFileNote(sync: LargeFileSync): string {
+  switch (sync.state) {
+    case "paused":
+      return "Sync is paused. Resume sync to check for this file.";
+    case "sent":
+      return "This file is on its way to this computer.";
+    case "moving":
+      return `This file is on its way. The other computer has sent ${sync.percent}%.`;
+    case "unsupported":
+      return "This file isn’t on this computer. This server doesn’t take files over 10 MB, so they stay on the computer they were added on.";
+    case "waiting":
+      return "This file hasn’t been sent from the computer that added it yet.";
+    default:
+      return "This file isn’t on this computer. Try again to check whether it’s on its way.";
+  }
+}

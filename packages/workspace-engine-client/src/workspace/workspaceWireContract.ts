@@ -67,6 +67,7 @@ export const WORKSPACE_METHOD = {
   filesReplace: "files.replace",
   filesMaterializeHeads: "files.materializeHeads",
   filesLarge: "files.large",
+  filesLargeSync: "files.largeSync",
   filesTrackLarge: "files.trackLarge",
   automationsSubscribe: "automations.subscribe",
   automationsUnsubscribe: "automations.unsubscribe",
@@ -549,6 +550,7 @@ export type WorkspaceMethodParamsMap = {
     files: { path: string; diskSha256: string | null }[];
   };
   [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.filesLargeSync]: WorkspaceJsonObject & { references: string[] };
   /** `upgrade` says the person agreed that an older dohc can't open this workspace any more. */
   [WORKSPACE_METHOD.filesTrackLarge]: WorkspaceJsonObject & {
     path: string;
@@ -1557,11 +1559,37 @@ const WorkspaceResultSchemas = {
     mutableStruct({ materialized: Schema.Literal(true) }),
     VersionBlockedSchema,
   ]),
-  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */
   [WORKSPACE_METHOD.filesLarge]: mutableStruct({
     enabled: Schema.Boolean,
     limitBytes: Schema.Number,
     paths: Schema.mutable(Schema.Array(Schema.String)),
+  }),
+  /**
+   * Files over 10 MB that other computers don't have as they are here, and the references
+   * that name a file which never reached this computer.
+   */
+  [WORKSPACE_METHOD.filesLargeSync]: mutableStruct({
+    unsent: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          path: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+          sha256: Schema.String,
+          byteLength: Schema.Number,
+        }),
+      ),
+    ),
+    missing: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          reference: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+        }),
+      ),
+    ),
   }),
   [WORKSPACE_METHOD.filesTrackLarge]: mutableStruct({
     objectId: Schema.String,

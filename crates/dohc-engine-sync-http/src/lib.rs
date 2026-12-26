@@ -1913,6 +1913,7 @@ impl HttpRelayTransport {
         )?;
         validate_outbound_payloads(req.ops.iter().map(|op| &op.payload))?;
         let body = WirePushRequest {
+            pending_large_files: req.pending_large_files.then_some(true),
             work_references: &req.work_references,
             replication_epoch: &req.replication_epoch,
             stream_identity: &req.stream_identity,
@@ -2263,6 +2264,8 @@ struct WireEpochResponse {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WirePushRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_large_files: Option<bool>,
     work_references: &'a [dohc_engine_sync::WorkReferenceMapping],
     replication_epoch: &'a str,
     stream_identity: &'a str,

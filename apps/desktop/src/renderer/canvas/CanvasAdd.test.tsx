@@ -200,7 +200,7 @@ it("pastes screenshot bytes without a file picker or a path on disk", async () =
   expect(ctx.report).not.toHaveBeenCalled();
 });
 
-it("leaves out a pasted picture too large to sync, and says how to add it", async () => {
+it("leaves out a pasted picture over 10 MB, and says how to add it", async () => {
   const ctx = context();
   const image = new File([], "virtual", { type: "image/png" });
   Object.defineProperty(image, "size", { value: 10 * 1024 * 1024 + 1 });

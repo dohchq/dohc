@@ -157,12 +157,75 @@ async function refused(response: Response, status: number, code: string) {
 }
 
 describe("sending", () => {
+  it("reports only the requested version and objects while an upload is in progress", async () => {
+    const { h, now } = await home();
+    await putBlob(h, OWNER, HOME, parts[0]!);
+    await now.store();
+    const status = async (query: string) => json(await now.call("/files?" + query));
+    expect(await status("version=main&object=video")).toMatchObject({
+      accepted: true,
+      uploads: [{ versionId: "main", objectId: "video", storedBytes: 9 * MiB }],
+      sent: [],
+    });
+    for (const query of ["version=draft&object=video", "version=main&object=other"])
+      expect(await status(query)).toMatchObject({ uploads: [], sent: [] });
+    for (const query of [
+      "version=&object=video",
+      "version=main&object=",
+      "version=main&version=draft&object=video",
+    ])
+      await refused(await now.call("/files?" + query), 400, "bad_request");
+  });
+
+  it("stops reporting a previous upload when the replacement does not fit", async () => {
+    const { h, now } = await home({ workspaceQuotaBytes: 4 * MiB });
+    await putBlob(h, OWNER, HOME, parts[0]!);
+    const reference = "F".repeat(43);
+    const probe = jsonBody({
+      originId: "probe",
+      ops: [],
+      workReferences: [
+        {
+          reference,
+          target: { kind: "file", objectId: "video", versionId: "main" },
+          createdAtMs: 1,
+        },
+      ],
+      pendingLargeFiles: true,
+    });
+    expect((await now.call("/log", probe)).status).toBe(200);
+    const status = async () => json(await now.call("/files?version=main&object=video"));
+    const outstanding = parts.slice(1).map(sha256Hex);
+    expect((await json(await now.store())).missing).toEqual(outstanding);
+    expect((await now.store({}, "other")).status).toBe(200);
+    expect(await status()).toMatchObject({ uploads: [{ storedBytes: 9 * MiB }] });
+
+    const updated = [Buffer.alloc(MiB, 3), Buffer.alloc(MiB, 4), ...order];
+    await refused(
+      await now.store({
+        sha256: sha256Hex(Buffer.concat(updated)),
+        byteLength: file.byteLength + 2 * MiB,
+        partSha256s: updated.map(sha256Hex),
+      }),
+      413,
+      "quota_exceeded",
+    );
+
+    expect(await status()).toMatchObject({ pending: ["video"], uploads: [] });
+    expect(await json(await now.call("/files"))).toMatchObject({
+      uploads: [{ objectId: "other" }],
+    });
+    // Progress is gone, but the part already there can still be reused.
+    expect((await json(await now.store())).missing).toEqual(outstanding);
+  });
+
   it("asks only for the parts it lacks, then lets an operation name the file", async () => {
     const { h, now } = await home();
     await putBlob(h, OWNER, HOME, parts[0]!);
     expect((await json(await now.store())).missing).toEqual(parts.slice(1).map(sha256Hex));
     // The other computer sees it on its way until an operation names it.
     const uploads = async () => (await json(await now.call("/files"))).uploads;
+    const sent = async () => (await json(await now.call("/files?object=video&object=other"))).sent;
     expect(await uploads()).toEqual([
       {
         objectId: "video",
@@ -179,8 +242,12 @@ describe("sending", () => {
     expect(await json(await now.store())).toEqual({ ok: true, missing: [] });
     expect(await now.have([file.sha256])).toEqual([]);
     expect(await uploads()).toHaveLength(1);
+    expect(await sent()).toEqual([]);
     expect((await now.append([names(file.sha256)])).status).toBe(200);
     expect(await uploads()).toEqual([]);
+    expect(await sent()).toEqual(["video"]);
+    const tooMany = "/files?" + "object=video&".repeat(51);
+    await refused(await now.call(tooMany), 400, "bad_request");
   });
 
   it("refuses parts that don't make the file", async () => {
@@ -207,7 +274,32 @@ describe("sending", () => {
       code: "quota_exceeded",
       limit: { scope: "workspace", unit: "bytes", limit: 3 * MiB },
     });
-    expect((await json(await now.call("/files"))).uploads).toEqual([]);
+    expect(await json(await now.call("/files"))).toMatchObject({
+      uploads: [],
+      usage: { usedBytes: expect.any(Number), limitBytes: 3 * MiB },
+    });
+  });
+
+  it("names the storage limit with the least room", async () => {
+    const limits = { maxWorkspaces: null, maxPublications: null };
+    for (const [workspaceQuotaBytes, storageQuotaBytes, limitBytes] of [
+      [30 * MiB, 20 * MiB, 20 * MiB],
+      [20 * MiB, 30 * MiB, 20 * MiB],
+      [20 * MiB, null, 20 * MiB],
+    ] as const) {
+      const { h, now } = await home({
+        workspaceQuotaBytes,
+        accountLimits: { ...limits, storageQuotaBytes },
+      });
+      await putBlob(h, OWNER, HOME, parts[0]!);
+      const usage = (await json(await now.call("/files"))).usage as {
+        usedBytes: number;
+        limitBytes: number;
+      };
+      expect(usage.limitBytes).toBe(limitBytes);
+      expect(usage.usedBytes).toBeGreaterThanOrEqual(MiB);
+      expect(usage.usedBytes).toBeLessThan(2 * MiB);
+    }
   });
 
   it("never lets parts stand in for text, a secret, or an engine that can't read them", async () => {
@@ -335,6 +427,11 @@ describe("receiving", () => {
     const h = handler(reopened);
     const now = engine(h);
     await refused(await now.store(), 404, "not_found");
+    expect(await json(await now.call("/files?version=main&object=video"))).toMatchObject({
+      accepted: false,
+      sent: ["video"],
+    });
+
     const log = await now.call("/log?since=0");
     expect(log.headers.has(FILE_PARTS_HEADER)).toBe(false);
     expect((await json(log)).ops).toHaveLength(1);
@@ -492,6 +589,62 @@ describe("access", () => {
     await write("docs/clip.mov", null, first);
     return { ...f, shares, write, remove, log, linked };
   }
+
+  it("keeps an early widget binding and its file private until a share can show it", async () => {
+    const { h, now, write, shares } = await shared();
+    const reference = "F".repeat(43);
+    const mapping = {
+      reference,
+      target: { kind: "file", objectId: "new", versionId: "main" },
+      createdAtMs: 1,
+    };
+    const probe = jsonBody({
+      originId: "probe",
+      ops: [],
+      workReferences: [mapping],
+      pendingLargeFiles: true,
+    });
+    const status = async () => json(await now.call("/files?version=main&object=new"));
+    expect((await engine(h, true, "view").call("/log", probe)).status).toBe(404);
+    expect(await status()).toMatchObject({ pending: [], sent: [] });
+    expect(await json(await now.call("/log", probe))).toMatchObject({
+      registeredReferences: [reference],
+    });
+    expect(await status()).toMatchObject({ pending: ["new"], sent: [] });
+    const read = () => h(request("view", `/sync/work-references/${reference}`));
+    const list = async (after?: string) => {
+      const query = after ? `?after=${encodeURIComponent(after)}` : "";
+      return json(await h(request("view", `/sync/shares/${shares.view}/work-references${query}`)));
+    };
+    expect((await read()).status).toBe(404);
+    const pending = await list();
+    expect(pending).toMatchObject({ references: [] });
+    await write("docs/new.mov", null, file.sha256, "new");
+    expect(await status()).toMatchObject({ pending: [], sent: ["new"] });
+    expect((await read()).status).toBe(404);
+    const large = await list(String(pending.nextAfter));
+    expect(large).toMatchObject({ references: [] });
+    await write("docs/new.mov", file.sha256, last, "new");
+    expect(await status()).toMatchObject({ pending: [], sent: [] });
+    expect((await read()).status).toBe(200);
+    expect(await list(String(large.nextAfter))).toMatchObject({ references: [{ reference }] });
+  });
+
+  it("scopes delivery to the current file in the requested home and version", async () => {
+    const { h, now, write, remove } = await shared();
+    const clip = "docs/clip.mov";
+    const query = "/files?version=main&object=clip";
+    const sent = async (path = query) => (await json(await now.call(path))).sent;
+    await write(clip, first, file.sha256);
+    expect(await sent()).toEqual(["clip"]);
+    expect(await sent("/files?version=copy&object=clip")).toEqual([]);
+    for (const reader of ["view", "edit", "unrelated"])
+      expect((await engine(h, true, reader).call(query)).status).toBe(404);
+    await claimWorkspace(h, OWNER, "another");
+    expect((await json(await now.call(query, {}, "another"))).sent).toEqual([]);
+    await remove(clip, file.sha256, "clip");
+    expect(await sent()).toEqual([]);
+  });
 
   it("takes a shared file back when a large one replaces it, and serves the next small one", async () => {
     const { write, remove, log } = await shared();
@@ -1042,6 +1195,22 @@ describe("access", () => {
       true,
       false,
     ]);
+  });
+
+  it("tells a phone that a large file is too large, not that it is missing", async () => {
+    const { storage } = await synced();
+    const h = handler(storage, {
+      resolvePhoneCapableAccountSession: async () => ({
+        userId: OWNER,
+        sessionId: "phone",
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "phone",
+      }),
+    });
+    const open = (path: string) =>
+      h(request(OWNER, `/sync/${HOME}/ops/fileBytes?path=${encodeURIComponent(path)}`));
+    await refused(await open("video.mov"), 413, "payload_too_large");
+    await refused(await open("other.mov"), 404, "not_found");
   });
 
   it("serves nobody else a large file that is also here whole", async () => {

@@ -7968,6 +7968,36 @@ export const CurrentWorkTarget = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
+/** Where a file over 10 MB is on its way between computers. */
+export const LargeFileSync = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("local") }).strict(),
+  z.object({ state: z.literal("paused") }).strict(),
+  z.object({ state: z.literal("unknown") }).strict(),
+  // The relay has no upload for this file yet.
+  z.object({ state: z.literal("waiting") }).strict(),
+  z.object({ state: z.literal("moving"), percent: z.number().int().min(0).max(100) }).strict(),
+  // The server has it, and this computer doesn't yet.
+  z.object({ state: z.literal("sent") }).strict(),
+  z.object({ state: z.literal("unsupported") }).strict(),
+  z
+    .object({
+      state: z.literal("no-room"),
+      byteLength: USAGE_COUNT,
+      usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
+    })
+    .strict(),
+  z.object({ state: z.literal("refused") }).strict(),
+]);
+export type LargeFileSync = z.infer<typeof LargeFileSync>;
+export const MAX_MISSING_WIDGETS = 512;
+export const LargeFileSyncResult = z
+  .object({
+    files: z.array(z.object({ path: PATH_STRING, sync: LargeFileSync }).strict()),
+    missing: z.array(z.object({ reference: WorkReference, sync: LargeFileSync }).strict()),
+  })
+  .strict();
+export type LargeFileSyncResult = z.infer<typeof LargeFileSyncResult>;
+
 export const workLinkOperations = {
   makeMessageLink: {
     capabilityId: "chat.message.link",
@@ -7996,14 +8026,22 @@ export const workLinkOperations = {
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },
-  // The files too large to sync, which stay on this computer.
+  // The files over 10 MB that aren't on every computer yet. `references` are the widgets
+  // that found no file, and those still waiting for one from another computer come back.
   listLargeFiles: {
     capabilityId: "file.list",
     reads: true,
     scope: "workspace",
     channel: "desktop:list-large-files",
-    payload: z.object({ workspaceId: WORKSPACE_ID }).strict(),
-    result: z.object({ paths: z.array(PATH_STRING) }).strict(),
+    payload: z
+      .object({
+        workspaceId: WORKSPACE_ID,
+        versionId: z.string().min(1).max(512),
+        paths: z.array(PATH_STRING).max(MAX_MISSING_WIDGETS),
+        references: z.array(WorkReference).max(MAX_MISSING_WIDGETS),
+      })
+      .strict(),
+    result: LargeFileSyncResult,
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },

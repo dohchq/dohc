@@ -1971,12 +1971,17 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
   }
 
-  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */
   async largeFiles() {
     return await this.workspaceRequest(WORKSPACE_METHOD.filesLarge, {});
   }
 
-  /** Keep a file too large to sync, and its History, on this computer. */
+  /** Which large files other computers don't have yet, and which `references` wait for one. */
+  async largeFileSync(references: string[]) {
+    return await this.workspaceRequest(WORKSPACE_METHOD.filesLargeSync, { references });
+  }
+
+  /** Keep a file over 10 MB and its History in this workspace. */
   async trackLargeFile(input: { path: string; upgrade: boolean }) {
     return await this.workspaceRequest(WORKSPACE_METHOD.filesTrackLarge, input);
   }

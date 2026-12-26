@@ -542,7 +542,7 @@ export function readError(error: unknown): ReadError {
     return { words: message, mapped: false, cause: null, canRetry: false };
   if (name === "LargeFileExcludedError")
     return { words: message, mapped: false, cause: null, canRetry: false };
-  // The person chose not to add a file too large to sync.
+  // The person chose not to add a file over 10 MB.
   if (name === "LargeFileDeclinedError") return { words: message, mapped: false, cause: null };
   if (name === "ReservedWorkspaceIdError") {
     return {

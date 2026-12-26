@@ -71,6 +71,8 @@ import type {
   BrowserViewEvent,
   CanvasThreadLink,
   DesktopUserSettingsResult,
+  LargeFileSync,
+  LargeFileSyncResult,
   WorkspaceFileEntry,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
@@ -109,7 +111,8 @@ import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../Markd
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
 import { refuse } from "../reducedMotion";
 import { playSound, setSoundOn, soundOn } from "../sound";
-import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
+import { isWorkspaceVisibilityPolicyPath, MAX_MISSING_WIDGETS } from "../../ipc/bridgeContract";
+import { missingFileNote } from "./largeFileSyncWords";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
@@ -682,6 +685,9 @@ function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly Workspace
     if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind) return false;
   return true;
 }
+
+/** How often the canvas asks where large files are while one is on its way. */
+const LARGE_FILES_POLL_MS = 5_000;
 
 function sameStringList(a: readonly string[], b: readonly string[]) {
   if (a === b) return true;
@@ -1415,20 +1421,83 @@ function Desk({
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
   useEffect(() => agentWatch.placed(), [agentWatch, resolved, localThreads]);
-  // A file becomes large when it is placed, so a new list of placed files asks again.
-  const placedFiles = [...(resolved?.values() ?? [])]
-    .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
-    .sort()
-    .join("\n");
-  const large = useWorkspaceQuery(session, {
-    key: "large-files\n" + placedFiles,
-    load: async () => (placedFiles ? await bridge().listLargeFiles({ workspaceId }) : null),
+  // Warm canvases keep their widgets mounted. Only the visible one asks about transfers.
+  const onScreen =
+    current && resolved && !versionMoves && !account.changing
+      ? [...new Set(workReferences(current.layout.cards))].sort()
+      : [];
+  const placedFiles = onScreen.flatMap((reference) => {
+    const source = resolved?.get(reference);
+    return source?.kind === "file" ? [source.path] : [];
   });
-  const stableLarge = useRef<readonly string[]>([]);
-  if (large.value && !sameStringList(stableLarge.current, large.value.paths))
-    stableLarge.current = large.value.paths;
-  const largePaths = stableLarge.current;
-  const largeFiles = useMemo(() => new Set(largePaths), [largePaths]);
+  const missingWidgets = onScreen.filter((reference) => !resolved?.has(reference));
+  const large = useWorkspaceQuery(session, {
+    key: JSON.stringify([
+      "large-files",
+      workspaceId,
+      workspace.sync,
+      openId,
+      account.revision,
+      id,
+      placedFiles.map((path) => [path, changedFiles[path]]),
+      missingWidgets,
+    ]),
+    load: async (signal) => {
+      const result: LargeFileSyncResult = { files: [], missing: [] };
+      const count = Math.max(placedFiles.length, missingWidgets.length);
+      for (let i = 0; i < count; i += MAX_MISSING_WIDGETS) {
+        signal.throwIfAborted();
+        const batch = await bridge().listLargeFiles({
+          workspaceId,
+          versionId: openId ?? "main",
+          paths: placedFiles.slice(i, i + MAX_MISSING_WIDGETS),
+          references: missingWidgets.slice(i, i + MAX_MISSING_WIDGETS),
+        });
+        result.files.push(...batch.files);
+        result.missing.push(...batch.missing);
+      }
+      return result;
+    },
+  });
+  const { largeFiles, missingFiles } = useMemo(
+    () => ({
+      largeFiles: new Map(large.value?.files.map(({ path, sync }) => [path, sync])),
+      missingFiles: new Map(large.value?.missing.map(({ reference, sync }) => [reference, sync])),
+    }),
+    [large.value],
+  );
+  // A sync pass can bring a new binding or acknowledge an edit without a path change.
+  const largeRevision = useRef(revision);
+  const recheck = workspace.sync === "on" && (missingWidgets.length > 0 || largeFiles.size > 0);
+  useEffect(() => {
+    if (largeRevision.current === revision || large.pending) return;
+    largeRevision.current = revision;
+    if (recheck) void large.retry();
+  }, [revision, large.pending, large.retry, recheck]);
+  const transfers = [...largeFiles.values(), ...missingFiles.values()];
+  const moving = transfers.some((sync) => sync.state === "moving");
+  const waiting = transfers.some((sync) => sync.state === "waiting");
+  // An early reference can outlive a file never uploaded. After a minute
+  // without an upload, wait for activity, Try again or a return to the app.
+  const waitingSince = useRef(0);
+  useEffect(() => {
+    waitingSince.current = Date.now();
+  }, [large.retry, waiting, moving]);
+  useEffect(() => {
+    if ((!moving && !waiting) || large.pending) return;
+    const refresh = () => {
+      if (!document.hidden) void large.retry();
+    };
+    const timer =
+      moving || Date.now() - waitingSince.current < 60_000
+        ? setTimeout(refresh, LARGE_FILES_POLL_MS)
+        : undefined;
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [moving, waiting, large.pending, large.retry]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -3043,7 +3112,9 @@ function Desk({
     showAppAccess,
     showPublish,
     retryThreads: readThreads,
-    retryLookup: lookup.retry,
+    retryLookup: async () => {
+      await Promise.all([lookup.retry(), large.retry()]);
+    },
     matchLanded,
     focusCreatedFile,
     claimCreatedList,
@@ -3230,6 +3301,7 @@ function Desk({
             canvasChangedFiles={changedFilesForCanvas(record)}
             filePaths={filePaths}
             largeFiles={largeFiles}
+            missingFiles={missingFiles}
             files={files}
             folders={folders}
             canvasTitles={canvasTitles}
@@ -4136,7 +4208,8 @@ type CanvasLayerProps = {
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
   filePaths: ReadonlySet<string>;
-  largeFiles: ReadonlySet<string>;
+  largeFiles: ReadonlyMap<string, LargeFileSync>;
+  missingFiles: ReadonlyMap<string, LargeFileSync>;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
   canvasTitles: ReadonlyMap<string, string>;
@@ -4206,6 +4279,7 @@ const CanvasLayer = memo(function CanvasLayer({
   canvasChangedFiles,
   filePaths,
   largeFiles,
+  missingFiles,
   files,
   folders,
   canvasTitles,
@@ -4514,13 +4588,28 @@ const CanvasLayer = memo(function CanvasLayer({
           </span>
         );
       const { source } = p;
-      if (!source)
+      if (!source) {
+        const card = cards.find((c) => c.id === p.id);
+        const status =
+          card && !lookupError && !lookupUnread?.has(card.reference)
+            ? missingFiles.get(card.reference)?.state
+            : undefined;
+        const arriving = status === "sent" || status === "moving";
         return (
           <span className="cv-heading">
             <FileQuestion size={16} />
-            <span>{opening ? "Opening…" : "Unavailable"}</span>
+            <span>
+              {opening
+                ? "Opening…"
+                : arriving
+                  ? "Syncing…"
+                  : status === "waiting"
+                    ? "Waiting to sync"
+                    : "Unavailable"}
+            </span>
           </span>
         );
+      }
       const Icon =
         source.kind === "room"
           ? MessageCircle
@@ -4546,7 +4635,18 @@ const CanvasLayer = memo(function CanvasLayer({
         </span>
       );
     },
-    [canvas, threadsByKey, opening, runningKeys, canvasNames, roomRunning],
+    [
+      canvas,
+      threadsByKey,
+      opening,
+      runningKeys,
+      canvasNames,
+      roomRunning,
+      cards,
+      missingFiles,
+      lookupError,
+      lookupUnread,
+    ],
   );
   const renderBody = useCallback(
     (p: Placement) => {
@@ -4566,6 +4666,7 @@ const CanvasLayer = memo(function CanvasLayer({
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
         const unread = lookupError || (card && lookupUnread?.has(card.reference));
+        const arriving = card && missingFiles.get(card.reference);
         return (
           <div className="cv-empty">
             {opening ? (
@@ -4577,11 +4678,13 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : openVersion
-                      ? openVersion.name
-                        ? `Not in the version “${openVersion.name}”.`
-                        : "Not in this version."
-                      : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
+                    : arriving
+                      ? missingFileNote(arriving)
+                      : openVersion
+                        ? openVersion.name
+                          ? `Not in the version “${openVersion.name}”.`
+                          : "Not in this version."
+                        : "This item is unavailable. A file over 10 MB may still be on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
@@ -4647,7 +4750,7 @@ const CanvasLayer = memo(function CanvasLayer({
             <FileWidget
               ctx={contextForCard}
               path={filePath}
-              staysHere={largeFiles.has(filePath)}
+              sync={largeFiles.get(filePath)}
               revision={canvasChangedFiles[filePath] ?? 0}
               {...(landingHere?.card === p.id && landingHere.heading
                 ? { headingTarget: landingHere.heading }
@@ -4745,6 +4848,7 @@ const CanvasLayer = memo(function CanvasLayer({
       canAsk,
       filePaths,
       largeFiles,
+      missingFiles,
       visible,
       pendingPlanMatches,
       offerHistory,

@@ -161,6 +161,7 @@ async function openHome(
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const named: Record<string, unknown> = {
     platform: "win32",
+    listLargeFiles: async () => ({ files: [], missing: [] }),
     openWorkspace: async () => ({ workspace: HOME }),
     onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
       listeners.add(listener);
@@ -428,6 +429,12 @@ async function openHome(
   };
   return {
     writes,
+    named,
+    setSync: async (sync: WorkspaceSummary["sync"]) => {
+      workspace = { ...workspace, sync };
+      view.rerender(shell());
+      await settle();
+    },
     questionReads,
     clearCanvases,
     texts,
@@ -499,6 +506,45 @@ it("looks again for a widget's missing file on a status change, until it is foun
   home.known.set(reference, "Notes/late.md");
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("refreshes a missing file when its reference arrives and drops the server message on pause", async () => {
+  const home = await openHome([card]);
+  const note = /This server doesn’t take files over 10 MB/;
+  expect(screen.queryByText(note)).toBeNull();
+  home.named.listLargeFiles = async () => ({
+    files: [],
+    missing: [{ reference, sync: { state: "unsupported" } }],
+  });
+  await home.after(() => home.sync({ files: false }));
+  expect(await screen.findByText(note)).toBeTruthy();
+  home.named.listLargeFiles = async () => ({ files: [], missing: [] });
+  await home.setSync("paused");
+  expect(screen.queryByText(note)).toBeNull();
+});
+
+it("stops polling a file that never starts uploading and still responds to Try again", async () => {
+  const home = await openHome([card]);
+  const waiting = vi.fn(async () => ({
+    files: [],
+    missing: [{ reference, sync: { state: "waiting" } }],
+  }));
+  home.named.listLargeFiles = waiting;
+  await home.after(() => home.sync({ files: false }));
+  expect(await screen.findByText("Waiting to sync")).toBeTruthy();
+  const tick = async (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  await tick(6_000);
+  expect(waiting.mock.calls.length).toBeGreaterThan(1);
+  await tick(60_000);
+  const before = waiting.mock.calls.length;
+  await tick(15_000);
+  expect(waiting).toHaveBeenCalledTimes(before);
+  home.named.listLargeFiles = async () => ({
+    files: [],
+    missing: [{ reference, sync: { state: "moving", percent: 31 } }],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText(/has sent 31%/)).toBeTruthy();
 });
 
 it("says a widget's missing page is not in the open version", async () => {
