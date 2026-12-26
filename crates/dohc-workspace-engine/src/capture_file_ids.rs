@@ -37,8 +37,9 @@
 //! anything.
 
 use crate::capture_stat_hints::{
-    DIGEST_BYTES, MAX_STAT_HINTS_FILE_BYTES, Reader, decode_sha256_hex, digest_of, is_persistable,
-    is_tracked, may_persist, read_sidecar, write_sidecar,
+    DIGEST_BYTES, HINT_FIXED_BYTES, MAX_PATH_BYTES, MAX_STAT_HINTS_FILE_BYTES,
+    MAX_WORKSPACE_ID_BYTES, Reader, StatHint, digest_of, is_persistable, may_persist, read_sidecar,
+    write_sidecar,
 };
 use dohc_engine_files::{
     CaptureOp, FileIdentity, IngestReason, ReconcilePlan, StatHintEntry, StatHintSnapshot,
@@ -57,24 +58,33 @@ const FORMAT_VERSION: u32 = 1;
 /// most, each 25 bytes longer here. A file left out is read at every open.
 const MAX_FILE_IDS_FILE_BYTES: u64 = 48 * 1024 * 1024;
 const _: () = assert!(
-    MAX_STAT_HINTS_FILE_BYTES + (MAX_STAT_HINTS_FILE_BYTES / 52 + 1) * IDENTITY_BYTES as u64
+    MAX_STAT_HINTS_FILE_BYTES
+        + (MAX_STAT_HINTS_FILE_BYTES / HINT_FIXED_BYTES as u64 + 1) * IDENTITY_BYTES as u64
         <= MAX_FILE_IDS_FILE_BYTES
 );
-const MAX_ENTRIES: usize = 1_000_000;
-const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
-const MAX_PATH_BYTES: usize = dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
 /// A tag byte and 24 bytes for either kind of identity.
 const IDENTITY_BYTES: usize = 25;
 /// Every entry but its path: path length, size, mtime, sha256 and identity.
-const ENTRY_FIXED_BYTES: usize = 4 + 8 + 8 + 32 + IDENTITY_BYTES;
+const ENTRY_FIXED_BYTES: usize = HINT_FIXED_BYTES + IDENTITY_BYTES;
 
 /// One settled observation of a file and the identity it had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RememberedFile {
-    size: u64,
-    mtime_ms: i64,
-    sha256: [u8; 32],
+    hint: StatHint,
     identity: FileIdentity,
+}
+
+impl RememberedFile {
+    fn unpaired(size: u64, identity: FileIdentity) -> Self {
+        Self {
+            hint: StatHint {
+                size,
+                mtime_ms: 0,
+                sha256: [0; 32],
+            },
+            identity,
+        }
+    }
 }
 
 /// The remembered identities for one workspace.
@@ -134,10 +144,8 @@ impl FileIds {
     ) -> Option<FileIdentity> {
         let remembered = self.entries.get(path)?;
         (mtime_ms > 0
-            && remembered.mtime_ms == mtime_ms
-            && remembered.size == size
-            && is_tracked(path)
-            && decode_sha256_hex(sha256_hex) == Some(remembered.sha256))
+            && remembered.hint.mtime_ms == mtime_ms
+            && remembered.hint.matches(path, size, sha256_hex))
         .then_some(remembered.identity)
     }
 
@@ -153,12 +161,7 @@ impl FileIds {
     pub(crate) fn in_memory(look: &StatHintSnapshot) -> Self {
         let entries = look.entries.iter().chain(&look.unread);
         let entries = entries.filter_map(|entry| {
-            let remembered = RememberedFile {
-                size: entry.size,
-                mtime_ms: 0,
-                sha256: [0; 32],
-                identity: entry.file_identity?,
-            };
+            let remembered = RememberedFile::unpaired(entry.size, entry.file_identity?);
             Some((entry.path.clone(), remembered))
         });
         Self {
@@ -179,12 +182,7 @@ impl FileIds {
             return;
         }
         for (path, identity) in &observed.found {
-            let remembered = RememberedFile {
-                size: 0,
-                mtime_ms: 0,
-                sha256: [0; 32],
-                identity: *identity,
-            };
+            let remembered = RememberedFile::unpaired(0, *identity);
             self.entries.insert(path.clone(), remembered);
         }
         // A file that took another's path is that path's from now on, as when
@@ -211,12 +209,7 @@ pub(crate) fn persistable_file_ids(
         .filter_map(|entry| {
             Some((
                 entry.path.clone(),
-                RememberedFile {
-                    size: entry.size,
-                    mtime_ms: 0,
-                    sha256: [0; 32],
-                    identity: entry.file_identity?,
-                },
+                RememberedFile::unpaired(entry.size, entry.file_identity?),
             ))
         });
     let entries = entries
@@ -226,9 +219,7 @@ pub(crate) fn persistable_file_ids(
             Some((
                 entry.path.clone(),
                 RememberedFile {
-                    size: entry.size,
-                    mtime_ms: entry.mtime_ms,
-                    sha256: decode_sha256_hex(&entry.sha256)?,
+                    hint: StatHint::from_entry(entry)?,
                     identity: entry.file_identity?,
                 },
             ))
@@ -295,7 +286,9 @@ pub(crate) fn encode(
     } else {
         &empty
     };
-    if workspace_id.len() > MAX_WORKSPACE_ID_BYTES || entries.len() > MAX_ENTRIES {
+    if workspace_id.len() > MAX_WORKSPACE_ID_BYTES
+        || entries.len() > MAX_FILE_IDS_FILE_BYTES as usize / ENTRY_FIXED_BYTES
+    {
         return None;
     }
     let header_len = MAGIC.len() + 4 + 4 + workspace_id.len() + IDENTITY_BYTES + 4;
@@ -317,11 +310,7 @@ pub(crate) fn encode(
     put_identity(&mut out, root);
     out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     for (path, remembered) in entries {
-        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        out.extend_from_slice(path.as_bytes());
-        out.extend_from_slice(&remembered.size.to_le_bytes());
-        out.extend_from_slice(&remembered.mtime_ms.to_le_bytes());
-        out.extend_from_slice(&remembered.sha256);
+        remembered.hint.write_to(path, &mut out);
         put_identity(&mut out, Some(remembered.identity));
     }
     let digest = Sha256::digest(&out);
@@ -356,34 +345,16 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Op
     let count = reader.u32()? as usize;
     // A count the remaining bytes cannot hold is refused before anything is
     // allocated for it.
-    if count > MAX_ENTRIES || count > reader.bytes.len() / ENTRY_FIXED_BYTES {
+    if count > reader.bytes.len() / ENTRY_FIXED_BYTES {
         return None;
     }
     let mut entries = BTreeMap::new();
     let mut previous: Option<&str> = None;
     for _ in 0..count {
-        let path_len = reader.u32()? as usize;
-        if path_len == 0 || path_len > MAX_PATH_BYTES {
-            return None;
-        }
-        let path = std::str::from_utf8(reader.take(path_len)?).ok()?;
-        if previous.is_some_and(|previous| previous >= path) {
-            return None;
-        }
+        let (path, hint) = reader.stat_hint(previous)?;
         previous = Some(path);
-        let size = u64::from_le_bytes(reader.take(8)?.try_into().ok()?);
-        let mtime_ms = i64::from_le_bytes(reader.take(8)?.try_into().ok()?);
-        let sha256: [u8; 32] = reader.take(32)?.try_into().ok()?;
         let identity = take_identity(&mut reader)??;
-        entries.insert(
-            path.to_owned(),
-            RememberedFile {
-                size,
-                mtime_ms,
-                sha256,
-                identity,
-            },
-        );
+        entries.insert(path.to_owned(), RememberedFile { hint, identity });
     }
     if !reader.bytes.is_empty() {
         return None;
@@ -427,4 +398,35 @@ pub(crate) fn write_file_ids(store_folder: &Path, encoded: &[u8]) -> std::io::Re
         encoded,
         MAX_FILE_IDS_FILE_BYTES,
     )
+}
+
+#[test]
+fn each_hint_keeps_its_identity_across_a_reopen() {
+    let root = FileIdentity::Unix {
+        device: 2,
+        inode: 3,
+        born_ns: 4,
+    };
+    let ids = FileIds {
+        entries: [("a.md", 5), ("日.md", 6)]
+            .map(|(path, n)| {
+                (
+                    path.to_owned(),
+                    RememberedFile {
+                        hint: StatHint {
+                            size: u64::from(n),
+                            mtime_ms: i64::from(n) * 1000,
+                            sha256: [n; 32],
+                        },
+                        identity: FileIdentity::Windows {
+                            volume: 7,
+                            file: [n; 16],
+                        },
+                    },
+                )
+            })
+            .into(),
+    };
+    let bytes = encode("ws", Some(root), &ids).expect("encode identities");
+    assert_eq!(decode(&bytes, "ws", root), Some(ids));
 }
