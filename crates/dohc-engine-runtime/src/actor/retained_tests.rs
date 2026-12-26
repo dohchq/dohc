@@ -1,4 +1,4 @@
-use super::super::{EngineDbIdentity, WorkspaceActor};
+use super::super::{ActorOpenMode, EngineDbIdentity, WorkspaceActor};
 use super::*;
 use dohc_engine_storage::{EngineStore, RetainedDisplacement, hex_sha256};
 use dohc_engine_testkit::ScratchDir;
@@ -55,9 +55,7 @@ fn actor(scratch: &ScratchDir) -> WorkspaceActor {
         db.clone(),
         EngineDbIdentity::of_existing(&db).unwrap(),
         1,
-        0,
-        None,
-        Default::default(),
+        ActorOpenMode::ReadWrite,
     )
     .unwrap()
 }

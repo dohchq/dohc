@@ -341,20 +341,18 @@ impl WorkspaceActor {
         db_path: PathBuf,
         identity: EngineDbIdentity,
         generation: u64,
-        now_ms: i64,
-        work: Option<Arc<AtomicU64>>,
-        held_limit: HeldProofLimit,
+        mode: ActorOpenMode,
     ) -> Result<Self, RuntimeError> {
         Self::spawn_with_mode(
             db_path.clone(),
             db_path,
             identity,
             generation,
-            now_ms,
-            ActorOpenMode::ReadWrite,
+            0,
+            mode,
             None,
-            work,
-            held_limit,
+            None,
+            HeldProofLimit::default(),
         )
     }
 
@@ -1979,17 +1977,7 @@ mod saturation_tests {
         std::fs::hard_link(&db, &alias).expect("hard link");
         let identity = EngineDbIdentity::of_existing(&alias).expect("identity");
         assert!(matches!(
-            WorkspaceActor::spawn_with_mode(
-                alias.clone(),
-                alias,
-                identity,
-                1,
-                0,
-                ActorOpenMode::ReadOnly,
-                None,
-                None,
-                HeldProofLimit::default()
-            ),
+            WorkspaceActor::spawn(alias, identity, 1, ActorOpenMode::ReadOnly),
             Err(RuntimeError::WorkspaceHardlinked)
         ));
     }

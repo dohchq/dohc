@@ -879,7 +879,7 @@ mod tests {
         let path = prepared.path.clone();
         let identity = crate::identity::EngineDbIdentity::resolve_or_create(&path).unwrap();
         let actor =
-            crate::actor::WorkspaceActor::spawn(path, identity, 1, 0, None, Default::default())
+            crate::actor::WorkspaceActor::spawn(path, identity, 1, super::ActorOpenMode::ReadWrite)
                 .unwrap()
                 .holding(Some(prepared));
         assert_eq!(std::fs::read_dir(engine).unwrap().count(), 0);
