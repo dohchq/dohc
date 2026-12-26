@@ -39,6 +39,7 @@ const CARA = "cara";
 const DAN = "dan";
 const WS = "workspace-comments";
 const TEXT = "what the page says";
+const LATER = "what the desktop saved";
 const FILE = "page";
 
 type Op = {
@@ -71,21 +72,23 @@ const owner = (r: Relay, ...ops: object[]) =>
     ops.map((op) => ({ ...op, originSeq: r.next++ })),
   );
 const put = (path: string, versionId = "main") => moment(path, TEXT, { objectId: FILE, versionId });
-const move = (from: string, to: string, versionId = "main") =>
-  moment(to, TEXT, {
+const saveFile = (path: string, content = TEXT) =>
+  moment(path, content, { objectId: FILE, beforePath: path, beforeContent: TEXT });
+const move = (from: string, to: string, versionId = "main", content = TEXT) =>
+  moment(to, content, {
     objectId: FILE,
     versionId,
     operation: "rename",
     beforePath: from,
-    beforeContent: TEXT,
+    beforeContent: content,
   });
-const remove = (path: string, versionId = "main") =>
-  moment(path, TEXT, {
+const remove = (path: string, versionId = "main", content = TEXT) =>
+  moment(path, content, {
     objectId: FILE,
     versionId,
     operation: "delete",
     beforePath: path,
-    beforeContent: TEXT,
+    beforeContent: content,
     afterPath: null,
     afterContent: null,
   });
@@ -98,6 +101,8 @@ const start = (threadId: string, more: Record<string, unknown> = {}) =>
     linkedObjectId: FILE,
     ...more,
   });
+const startByPath = (threadId: string, linkedPath: string) =>
+  start(threadId, { title: "", linkedObjectId: undefined, linkedPath });
 const say = (messageId: string, threadId: string, more: Record<string, unknown> = {}) =>
   logOp(
     "chat.message.append",
@@ -155,14 +160,6 @@ async function write({ h }: Relay, as: string, shareId: string, op: object) {
 
 // Where a file is on Main is what the server took, whatever else its log keeps.
 describe("a change the server didn't take", () => {
-  const LATER = "what the desktop saved";
-  const save = () =>
-    moment("docs/page.md", LATER, {
-      objectId: FILE,
-      beforePath: "docs/page.md",
-      beforeContent: TEXT,
-    });
-
   // Saved offline over an older file. The server takes such a save of a note, not of an image.
   const image = { payloadAfterContentKind: "binary" };
   const offline = () =>
@@ -187,7 +184,7 @@ describe("a change the server didn't take", () => {
       await owner(r, put("docs/page.md"), start("t"), say("first", "t"));
       const shareId = await share(r, BEN, ["docs"]);
       // The desktop saves first, so the laptop's change starts from an older file.
-      await owner(r, save(), ...stale());
+      await owner(r, saveFile("docs/page.md", LATER), ...stale());
       const { cursor } = await read(r, BEN, shareId);
       expect((await read(r, BEN, shareId)).messages).toEqual(["first"]);
 
@@ -235,13 +232,7 @@ describe("a file the server has at two paths", () => {
         [CARA, "team", place, 200],
       ] as const) {
         const shareId = await share(r, as, [folder]);
-        const create = logOp("chat.thread.create", {
-          threadId: `from-${as}`,
-          title: "",
-          createdAtMs: 1,
-          linkedAtMs: 1,
-          linkedPath: path,
-        });
+        const create = startByPath(`from-${as}`, path);
         expect(await write(r, as, shareId, create), `${as} starts a thread`).toBe(status);
         const reply = say(`${as}-1`, "t", { authorUserId: as });
         expect(await write(r, as, shareId, reply), `${as} replies`).toBe(status);
@@ -251,7 +242,6 @@ describe("a file the server has at two paths", () => {
 
 // No dohc app sends one, and no computer takes it: the file stays, and so do its comments.
 it("keeps a file and its comments where they are when a change would move it to .env", async () => {
-  const LATER = "what the desktop saved";
   const outdated = { objectId: FILE, beforePath: "docs/page.md", beforeContent: LATER };
   for (const later of [
     remove("docs/page.md"),
@@ -279,24 +269,7 @@ it("keeps a file and its comments where they are when a change would move it to 
 
 // Each ends with the file gone from every shared folder, after it was read in one and discussed elsewhere.
 describe("a file that left for good", () => {
-  const LATER = "what the desktop saved";
-  const from = (path: string, content: string, to: string, after = content) =>
-    moment(to, after, {
-      objectId: FILE,
-      operation: path === to ? "write" : "rename",
-      beforePath: path,
-      beforeContent: content,
-    });
-  const gone = (path: string, content: string) =>
-    moment(path, content, {
-      objectId: FILE,
-      operation: "delete",
-      beforePath: path,
-      beforeContent: content,
-      afterPath: null,
-      afterContent: null,
-    });
-  const save = from("docs/page.md", TEXT, "docs/page.md", LATER);
+  const save = saveFile("docs/page.md", LATER);
   const secret = say("secret", "t");
 
   for (const [what, ops] of [
@@ -306,7 +279,7 @@ describe("a file that left for good", () => {
         move("docs/page.md", "docs/moved.md"),
         move("docs/page.md", "private/page.md"),
         secret,
-        gone("private/page.md", TEXT),
+        remove("private/page.md"),
       ],
     ],
     [
@@ -314,9 +287,9 @@ describe("a file that left for good", () => {
       [
         save,
         move("docs/page.md", "private/page.md"),
-        from("private/page.md", TEXT, "private/page.md", LATER),
+        saveFile("private/page.md", LATER),
         secret,
-        gone("private/page.md", LATER),
+        remove("private/page.md", "main", LATER),
       ],
     ],
   ] as const)
@@ -584,13 +557,7 @@ describe("a version of the workspace", () => {
     await owner(r, moment("docs/page.md", "another page", other), say("news", "t"));
     expect(threadShownOnPhone(r.storage as unknown as StorageContext, WS, "t")).toBe(true);
 
-    const create = logOp("chat.thread.create", {
-      threadId: "from-ben",
-      title: "",
-      createdAtMs: 1,
-      linkedAtMs: 1,
-      linkedPath: "docs/page.md",
-    });
+    const create = startByPath("from-ben", "docs/page.md");
     expect(await write(r, BEN, shareId, create)).toBe(200);
     expect(r.storage.findThreadCreateFileBinding(WS, "from-ben")).toEqual({
       kind: "object",
@@ -706,8 +673,6 @@ describe("sharing something shares its comments", () => {
 
 // Someone who opened a link in dohc holds a copy of the link's share, which reads no comments.
 describe("a link's copy", () => {
-  /** Ben opens a new link to the share. */
-
   for (const access of ["comment", "edit"] as const)
     for (const limit of [500, 1])
       it(`reads the threads that start once its person is named, and every edit all along: ${access}, ${limit}`, async () => {
@@ -930,11 +895,7 @@ it("says from where a file has comments that came before it, to who reads them",
       places: files.map(({ payload }) => payload.commentsFrom as number | undefined),
     };
   };
-  const save = moment("docs/page.md", TEXT, {
-    objectId: FILE,
-    beforePath: "docs/page.md",
-    beforeContent: TEXT,
-  });
+  const save = saveFile("docs/page.md");
   for (const access of ["view", "edit"]) {
     const r = await relay();
     const shareId = await share(r, BEN, ["docs"], access);
@@ -958,15 +919,12 @@ it("says from where a file has comments that came before it, to who reads them",
 });
 
 describe("a move the server didn't take", () => {
-  const save = (path: string) =>
-    moment(path, "newer", { objectId: FILE, beforePath: path, beforeContent: TEXT });
-
   it("doesn't count, for a thread started after it or a share made after it", async () => {
     const r = await relay();
     await putBlob(r.h, OWNER, WS, "newer");
     const ben = await share(r, BEN, ["docs"]);
     // Refused on the way out: the file, and what is written on it, is still in the share.
-    await owner(r, put("docs/page.md"), save("docs/page.md"));
+    await owner(r, put("docs/page.md"), saveFile("docs/page.md", "newer"));
     await owner(r, move("docs/page.md", "private/page.md"), ...thread("still-here"));
     expect(await threads(r, BEN, ben)).toEqual(["still-here"]);
     expect(await copyOf(r, BEN, ben).pull()).toEqual(["still-here-1"]);
@@ -975,7 +933,7 @@ describe("a move the server didn't take", () => {
     const p = await relay();
     await putBlob(p.h, OWNER, WS, "newer");
     const cara = await share(p, CARA, ["docs"]);
-    await owner(p, put("private/page.md"), save("private/page.md"));
+    await owner(p, put("private/page.md"), saveFile("private/page.md", "newer"));
     await owner(p, move("private/page.md", "docs/page.md"), ...thread("private"));
     expect(await threads(p, CARA, cara)).toEqual([]);
     const taken = { objectId: FILE, operation: "rename", beforePath: "private/page.md" } as const;
@@ -1126,8 +1084,7 @@ it("keeps what each share showed when the server is updated", async () => {
   await owner(r, move("private/page.md", "docs/page.md"));
   expect(await threads(r, BEN, shareId)).toEqual([]);
   // The server refused the newest change in its log, so only the current files say where it is.
-  const save = { objectId: FILE, beforePath: "docs/page.md", beforeContent: TEXT };
-  await owner(r, moment("docs/page.md", "newer", save), move("docs/page.md", "private/page.md"));
+  await owner(r, saveFile("docs/page.md", "newer"), move("docs/page.md", "private/page.md"));
 
   // As a server from before shares kept a log position leaves it.
   const path = storagePath(r.storage);
@@ -1148,15 +1105,12 @@ it("keeps what each share showed when the server is updated", async () => {
   storage.undoShareRemoval({ ...by, undoId: removed.undo.undoId, nowMs: Date.now() });
   await owner(updated, start("new", { linkedObjectId: "team" }));
   expect(await threads(updated, CARA, undone)).toEqual(["new", "old"]);
-  const moved = (from: string, to: string) =>
-    moment(to, "newer", {
-      objectId: FILE,
-      operation: "rename",
-      beforePath: from,
-      beforeContent: "newer",
-    });
-  await owner(updated, moved("docs/page.md", "private/page.md"), ...thread("private"));
-  await owner(updated, moved("private/page.md", "docs/page.md"));
+  await owner(
+    updated,
+    move("docs/page.md", "private/page.md", "main", "newer"),
+    ...thread("private"),
+  );
+  await owner(updated, move("private/page.md", "docs/page.md", "main", "newer"));
   expect(await threads(updated, BEN, shareId)).toEqual(["before"]);
 });
 
@@ -1220,13 +1174,6 @@ function copyOf(r: Relay, as: string, shareId: string, limit = 500) {
 }
 
 describe("a copy of a share", () => {
-  const save = () =>
-    moment("docs/page.md", TEXT, {
-      objectId: FILE,
-      beforePath: "docs/page.md",
-      beforeContent: TEXT,
-    });
-
   for (const access of ["view", "comment", "edit"])
     for (const limit of [500, 8])
       it(`holds every comment that comes with the file, at ${access}, ${limit} ops at a time`, async () => {
@@ -1244,7 +1191,13 @@ describe("a copy of a share", () => {
             beforeContent: TEXT,
           }),
         );
-        await owner(r, move("private/page.md", "docs/page.md"), save(), ...thread("here"), save());
+        await owner(
+          r,
+          move("private/page.md", "docs/page.md"),
+          saveFile("docs/page.md"),
+          ...thread("here"),
+          saveFile("docs/page.md"),
+        );
         const copy = copyOf(r, BEN, await share(r, BEN, ["docs"], access), limit);
         const all = ["first-1", "here-1", "other-1", "private-1"];
         expect(await copy.pull()).toEqual(all);
@@ -1403,11 +1356,7 @@ describe("which threads nobody but the owner reads", () => {
     const r = await relay();
     await owner(r, put("docs/page.md"), ...thread("before"));
     const shareId = await share(r, CARA, ["docs"]);
-    seedLinkGrant(r.storage, { grantId: "link", shareId, secretHash: "hash", access: "comment" });
-    const copy = { shareId, grantId: "copy", principalUserId: BEN, parentGrantId: "link" };
-    seedDependentGrant(r.storage, { ...copy, createdAtMs: 3_000 });
-    const parent = { expectedParentGrantId: "link", expectedParentGeneration: 1 };
-    r.storage.promoteShareGrant({ shareId, grantId: "copy", ...parent, guard: () => {} });
+    open(r, shareId, "comment").name();
     // Cara reads it and Ben, who opened a link, doesn't.
     expect(await threads(r, BEN, shareId)).toEqual([]);
     expect(await only(r)).toEqual([]);
@@ -1457,13 +1406,7 @@ describe("which threads nobody but the owner reads", () => {
 
   it("marks an old thread that names its file by path", async () => {
     const r = await relay();
-    const old = logOp("chat.thread.create", {
-      threadId: "old",
-      title: "",
-      createdAtMs: 1,
-      linkedAtMs: 1,
-      linkedPath: "docs/page.md",
-    });
+    const old = startByPath("old", "docs/page.md");
     await owner(r, put("docs/page.md"), old, say("m-old", "old"));
     const shareId = await share(r, CARA, ["docs"]);
     expect(await only(r)).toEqual([]);
