@@ -12,6 +12,12 @@
       "ios": {
         "resourceClass": "medium"
       }
+    },
+    "testflight-sharing": {
+      "extends": "testflight",
+      "env": {
+        "DOHC_SHARE_EXTENSION": "1"
+      }
     }
   },
   "submit": {

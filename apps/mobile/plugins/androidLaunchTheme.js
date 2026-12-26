@@ -108,6 +108,8 @@ module.exports = function androidLaunchTheme(config) {
     const styles = mod.modResults.resources.style ?? [];
     const app = styles.find((style) => style.$.name === "AppTheme");
     const splash = styles.find((style) => style.$.name === "Theme.App.SplashScreen");
+    // EAS reads iOS signing entitlements by inspecting both platforms before the Android template exists.
+    if (mod.modRequest.introspect && (!app || !splash)) return mod;
     if (!app || !splash) throw new Error("androidLaunchTheme: the template's themes moved");
     app.$.parent = "Theme.Material3.DayNight.NoActionBar";
     const set = (style, name, value) => {
