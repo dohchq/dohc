@@ -3,6 +3,7 @@ import { Agent as HttpAgent, request as httpRequest } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import { setTimeout as delay } from "node:timers/promises";
 import { canonicalQuery, signS3Request, type SnapshotStorage as S3Bucket } from "./relaySnapshot";
+import { ServerLogError } from "./serverLogWords";
 
 /**
  * The storage calls a live second copy needs (docs/engineering/adr/0026-saved-means-two-places.md).
@@ -45,7 +46,7 @@ const passing = (answer: Answer) =>
   (answer.status === 400 && errorCode(answer) === "RequestTimeout");
 const refused = (answer: Answer) => {
   const code = errorCode(answer);
-  return new Error(
+  return new ServerLogError(
     `The second copy's storage answered HTTP ${answer.status}${code ? ` ${code}` : ""}. Check the bucket, credentials and endpoint.`,
   );
 };
@@ -97,7 +98,7 @@ export function openSecondCopyBucket(
           response.on("error", fail);
           // A proxy can say yes before the storage has the whole object, and end its answer much later.
           if (response.statusCode === 200 && sent < body.length) {
-            fail(new Error("The storage answered before it had the whole object."));
+            fail(new ServerLogError("The storage answered before it had the whole object."));
             return void request.destroy();
           }
           const chunks: Buffer[] = [];
@@ -118,7 +119,7 @@ export function openSecondCopyBucket(
       const moved = (unseen = 0) => {
         clearTimeout(silence);
         silence = setTimeout(
-          () => request.destroy(new Error("The storage went silent.")),
+          () => request.destroy(new ServerLogError("The storage went silent.")),
           silentForMs + Math.min(unseen, SEND_BUFFER_BYTES) / slowestBytesPerMs,
         );
       };
@@ -159,7 +160,7 @@ export function openSecondCopyBucket(
         failure = error;
       }
       if (performance.now() + wait >= until)
-        throw new Error("The second copy's storage could not be reached in time.", {
+        throw new ServerLogError("The second copy's storage could not be reached in time.", {
           cause: failure,
         });
       await delay(wait, undefined, { signal: stopped });
@@ -167,7 +168,7 @@ export function openSecondCopyBucket(
   };
 
   const objectPath = (name: string) => {
-    if (!plainName.test(name)) throw new Error(`Not a second copy object name: ${name}`);
+    if (!plainName.test(name)) throw new ServerLogError(`Not a second copy object name: ${name}`);
     return `/${bucket.bucket}/${name}`;
   };
 
@@ -201,7 +202,9 @@ export function openSecondCopyBucket(
         let previous = last;
         for (const name of page) {
           if (!plainName.test(name) || !name.startsWith(prefix) || name <= previous)
-            throw new Error("The second copy's storage returned a listing that is out of order.");
+            throw new ServerLogError(
+              "The second copy's storage returned a listing that is out of order.",
+            );
           previous = name;
         }
         const count = /<KeyCount>(\d+)<\/KeyCount>/.exec(text)?.[1];
@@ -212,7 +215,7 @@ export function openSecondCopyBucket(
           !text.trimEnd().endsWith("</ListBucketResult>") ||
           (count !== undefined && Number(count) !== page.length)
         )
-          throw new Error("The second copy's storage returned an incomplete listing.");
+          throw new ServerLogError("The second copy's storage returned an incomplete listing.");
         names.push(...page);
         if (more === "false") return names;
       }
@@ -233,7 +236,9 @@ export async function checkSecondCopyBucket(bucket: SecondCopyBucket): Promise<v
   const prefix = `check/${randomUUID()}/`,
     names: string[] = [];
   const unfit = (problem: string) =>
-    new Error(`This storage can't hold a second copy: ${problem} Use storage that supports it.`);
+    new ServerLogError(
+      `This storage can't hold a second copy: ${problem} Use storage that supports it.`,
+    );
   // Asking before anything is there also catches storage that remembers the empty answer.
   if ((await bucket.list(prefix)).length) throw unfit("it lists objects that were never stored.");
   for (let round = 0; round < ROUNDS; round++) {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { restartAfterFailedWrite } from "./restartAfterFailedWrite";
+import { SecondCopyTakenError } from "./secondCopyLog";
+import { SecondCopyProblem } from "./secondCopyStart";
 import { RelayHistoryChangedError } from "./storage/writeOwner";
 
 const sqlite = (errcode: number) =>
@@ -58,6 +60,16 @@ describe("restarting after a failed write", () => {
   });
 
   it.each([
+    [
+      "another server took the second copy",
+      new SecondCopyTakenError("Another server has taken over."),
+      /Another server has taken over\. Syncing stays stopped\. Find out which server/,
+    ],
+    [
+      "too many changes by another program",
+      new SecondCopyProblem("The limit is 10."),
+      /The limit is 10\. Syncing stays stopped\.$/,
+    ],
     ["another writer", new RelayHistoryChangedError("changed"), /Find and stop any other relay/],
     ["a damaged database", sqlite(11), /self-host-recovery/],
   ])("stays stopped after %s", async (_name, error, words) => {

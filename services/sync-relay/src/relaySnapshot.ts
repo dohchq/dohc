@@ -687,26 +687,28 @@ const loopback = (host: string) =>
   ["localhost", "[::1]"].includes(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
 
 /** Off-site upload is opt-in. Returns undefined when no snapshot storage is configured. */
-export function snapshotStorageFromEnv(
+export const snapshotStorageFromEnv = (env: Record<string, string | undefined>) =>
+  storageFromEnv(env, "DOHC_SNAPSHOT_S3", "Snapshot storage");
+
+/** Reads the settings of an S3-compatible bucket that start with `prefix`. Undefined when none of them is set. */
+export function storageFromEnv(
   env: Record<string, string | undefined>,
+  prefix: string,
+  label: string,
 ): SnapshotStorage | undefined {
-  const names = [
-    "DOHC_SNAPSHOT_S3_ENDPOINT",
-    "DOHC_SNAPSHOT_S3_BUCKET",
-    "DOHC_SNAPSHOT_S3_ACCESS_KEY_ID",
-    "DOHC_SNAPSHOT_S3_SECRET_ACCESS_KEY",
-  ] as const;
+  const names = ["ENDPOINT", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"].map(
+    (name) => `${prefix}_${name}`,
+  );
   const values = names.map((name) => env[name]?.trim() || undefined);
   if (values.every((value) => value === undefined)) return undefined;
   const missing = names.filter((_, index) => values[index] === undefined);
-  if (missing.length)
-    throw new Error(`Snapshot storage is partly configured. Set ${missing.join(", ")}.`);
+  if (missing.length) throw new Error(`${label} is partly configured. Set ${missing.join(", ")}.`);
   const [endpointValue, bucket, accessKeyId, secretAccessKey] = values as string[];
   let endpoint: URL;
   try {
     endpoint = new URL(endpointValue!);
   } catch {
-    throw new Error("Set DOHC_SNAPSHOT_S3_ENDPOINT to the storage service's HTTPS origin.");
+    throw new Error(`Set ${prefix}_ENDPOINT to the storage service's HTTPS origin.`);
   }
   if (
     endpoint.origin !== endpointValue ||
@@ -717,14 +719,14 @@ export function snapshotStorageFromEnv(
       (endpoint.protocol === "http:" && loopback(endpoint.hostname))
     )
   ) {
-    throw new Error("Set DOHC_SNAPSHOT_S3_ENDPOINT to the storage service's HTTPS origin.");
+    throw new Error(`Set ${prefix}_ENDPOINT to the storage service's HTTPS origin.`);
   }
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket!))
-    throw new Error("Set DOHC_SNAPSHOT_S3_BUCKET to a valid bucket name.");
+    throw new Error(`Set ${prefix}_BUCKET to a valid bucket name.`);
   return {
     endpoint,
     bucket: bucket!,
-    region: env.DOHC_SNAPSHOT_S3_REGION?.trim() || "auto",
+    region: env[`${prefix}_REGION`]?.trim() || "auto",
     accessKeyId: accessKeyId!,
     secretAccessKey: secretAccessKey!,
   };

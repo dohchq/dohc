@@ -25,6 +25,8 @@ export interface LogPlace {
   nonce: string;
   /** The `RelayFingerprint` of the database after this object. */
   fingerprint: string;
+  /** The index of the newest full copy up to here. Rebuilding the database needs that one and everything after it. */
+  fullCopy: number;
 }
 export type LogContent =
   /** The commits after number `from`, in order. There are none in an object that only keeps the server's place. */
@@ -146,8 +148,8 @@ export const objectHash = (sealed: Buffer) => createHash("sha256").update(sealed
 
 /** An object's content: its header's length, the header as JSON, then each commit's pages. */
 export async function sealLogObject(key: Buffer, object: LogObject): Promise<Buffer> {
-  const { namespace, generation, index, previous, stamp, nonce, fingerprint } = object;
-  const place: LogPlace = { namespace, generation, index, previous, stamp, nonce, fingerprint };
+  const { namespace, generation, index, previous, stamp, nonce, fingerprint, fullCopy } = object;
+  const place = { namespace, generation, index, previous, stamp, nonce, fingerprint, fullCopy };
   const chunks: Buffer[] = [];
   let header: object;
   if (object.kind === "full") header = { ...place, kind: object.kind, parts: object.parts };
@@ -222,8 +224,10 @@ export function assertFollows(
   if (!previous) {
     if (next.index !== 1 || next.previous !== "") throw broken("the start is missing");
     if (next.kind !== "full") throw broken("a log starts with a full copy");
-    return;
   }
+  if (next.fullCopy !== (next.kind === "full" ? next.index : previous?.place.fullCopy))
+    throw broken("it names another full copy than the newest one");
+  if (!previous) return;
   const before = previous.place;
   if (next.generation !== before.generation) throw broken("it belongs to another generation");
   if (next.index !== before.index + 1 || next.previous !== previous.hash)

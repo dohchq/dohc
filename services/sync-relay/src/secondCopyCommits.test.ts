@@ -355,6 +355,35 @@ describe("reading SQLite's log", () => {
     expect(everyRowIn(copy.path)).toEqual(everyRow(db));
   });
 
+  it("reads everything that is left, and drops the pages when they are too many", () => {
+    const { db, reader, copy } = smallDatabase();
+    const write = () => db.exec("INSERT INTO notes (body) VALUES (randomblob(50000))");
+    expect(reader.rest(1e6)).toEqual([]);
+    write();
+    write();
+    const both = reader.rest(1e6)!;
+    expect(both.length).toBe(2);
+    expect(reader.logPages).toBe(both[0]!.pages.size + both[1]!.pages.size);
+    const file = openSync(copy.path, "r+");
+    for (const commit of both) applyRelayCommit(file, commit);
+    closeSync(file);
+    expect(everyRowIn(copy.path)).toEqual(everyRow(db));
+
+    // Too many pages in one commit, or in all of them together. They count as read, so the log can be cleared.
+    for (const limit of [40_000, 80_000]) {
+      const before = reader.logPages;
+      write();
+      write();
+      expect(reader.rest(limit)).toBeNull();
+      expect(reader.logPages).toBeGreaterThan(before + 24);
+      expect(reader.rest(limit)).toEqual([]);
+    }
+    expect(reader.clear()).toBe(true);
+    write();
+    const [next] = reader.rest(1e6)!;
+    expect(reader.logPages).toBe(next!.pages.size);
+  });
+
   it("goes on while another connection reads older pages", () => {
     const { path, db, reader, copy } = smallDatabase();
     db.exec("INSERT INTO notes (body) VALUES ('one')");
