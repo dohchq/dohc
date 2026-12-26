@@ -285,7 +285,7 @@ function renderHost(
         accountDeletion={accountDeletion}
         sentNotices={options?.sentNotices}
         refreshWorkspaceRegistry={async () => [WORKSPACE]}
-        onSwitchWorkspace={options?.onSwitchWorkspace}
+        onSwitchWorkspace={options?.onSwitchWorkspace ?? vi.fn()}
         ready={options?.ready ?? true}
         statusReady={options?.statusReady}
         onEngineStoreRebuilt={options?.onEngineStoreRebuilt}
@@ -784,6 +784,7 @@ describe("CanvasRuntimeHost", () => {
         <CanvasRuntimeHost
           workspace={WORKSPACE}
           workspaces={[WORKSPACE]}
+          onSwitchWorkspace={vi.fn()}
           settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
           accountDeletion={accountDeletion}
           refreshWorkspaceRegistry={async () => [WORKSPACE]}
@@ -1712,7 +1713,7 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(windows()).toBe(1));
     act(() => runtime!.openNoticeTarget({ to: "sync-settings" }));
     await waitFor(() => expect(windows()).toBe(2));
-    act(() => runtime!.openConflicts());
+    act(() => runtime!.openNoticeTarget({ to: "conflicts" }));
     const question = await screen.findByTestId("conflict-review-dialog");
     // The windows below stay open, with what they hold.
     expect(windows()).toBe(3);
@@ -2062,6 +2063,7 @@ describe("CanvasRuntimeHost", () => {
         <CanvasRuntimeHost
           workspace={WORKSPACE}
           workspaces={[WORKSPACE]}
+          onSwitchWorkspace={vi.fn()}
           settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
           accountDeletion={accountDeletion}
           refreshWorkspaceRegistry={async () => [WORKSPACE]}
@@ -2992,6 +2994,7 @@ describe("CanvasRuntimeHost", () => {
         <CanvasRuntimeHost
           workspace={workspace}
           workspaces={[WORKSPACE, other]}
+          onSwitchWorkspace={vi.fn()}
           settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
           accountDeletion={accountDeletion}
           refreshWorkspaceRegistry={async () => [WORKSPACE, other]}

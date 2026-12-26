@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { closeTopOverlay } from "./overlayStack";
+import { Overlay } from "./Overlay";
 import { preloadableDialog } from "./DialogBoundary";
 
 beforeEach(() => {
@@ -17,6 +19,23 @@ const loadsOnSecondTry = () =>
     .fn<() => Promise<(props: Props) => React.ReactNode>>()
     .mockRejectedValueOnce(new Error("could not load"))
     .mockResolvedValue(() => <p>Loaded</p>);
+
+it("closes a loading review before the panel under it", () => {
+  const Dialog = preloadableDialog<Props>(() => new Promise(() => {}), "Opening review…");
+  const closePanel = vi.fn();
+  const closeReview = vi.fn();
+  render(
+    <>
+      <Overlay onClose={closePanel}>History</Overlay>
+      <Dialog onClose={closeReview} />
+    </>,
+  );
+  act(() => {
+    closeTopOverlay();
+  });
+  expect(closePanel).not.toHaveBeenCalled();
+  expect(closeReview).toHaveBeenCalledOnce();
+});
 
 it("shows a dialog that failed to load as a dialog to close or try again", async () => {
   const Dialog = preloadableDialog(loadsOnSecondTry());

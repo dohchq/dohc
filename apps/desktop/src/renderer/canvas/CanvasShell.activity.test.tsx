@@ -386,6 +386,7 @@ async function openHome(
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <ReactionStoreProvider workspaceId={HOME.workspaceId}>
         <CanvasShell
+          onSwitchWorkspace={vi.fn()}
           workspace={workspace}
           workspaces={[workspace]}
           settings={null}

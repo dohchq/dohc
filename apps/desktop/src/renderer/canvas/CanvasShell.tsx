@@ -272,13 +272,22 @@ type Props = {
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
   onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
-  onSwitchWorkspace?: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
+  onSwitchWorkspace: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
   activation?: { id: number; target: NoticeTarget | "first-canvas" };
   onActivationHandled?: (id: number) => void;
   workspace: WorkspaceSummary;
   settings: DesktopUserSettingsResult | null;
   workspaces: WorkspaceSummary[];
 };
+const SETTINGS_ROWS = [
+  { page: "agents", label: "Agents", Icon: Settings2 },
+  { page: "automations", label: "Automations", Icon: Zap },
+  { page: "secrets", label: "Secrets", Icon: KeyRound },
+  { page: "publish", label: "Published apps", Icon: AppWindow },
+  { page: "sync", label: "Sync and sharing", Icon: Cloud },
+  { page: "privacy", label: "Privacy", Icon: Shield },
+] as const;
+
 type Sheet =
   | "link-thread"
   | "new-thread"
@@ -2796,18 +2805,13 @@ function Desk({
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
-  function settingsTitle() {
-    if (showingAgents && ctx) return "Agents";
-    if (section === "automations") return "Automations";
-    if (section === "secrets") return "Secrets";
-    if (section === "publish")
-      return publishRoot && deliveryEnabled ? "Publish app" : "Published apps";
-    if (section === "earlier") return "Earlier chats";
-    if (section === "sync") return "Sync and sharing";
-    if (section === "privacy") return "Privacy";
-    return null;
-  }
-  const sectionTitle = settingsTitle();
+  const sectionTitle =
+    section === "earlier"
+      ? "Earlier chats"
+      : section === "publish" && publishRoot && deliveryEnabled
+        ? "Publish app"
+        : (SETTINGS_ROWS.find(({ page }) => page === (section === "add-agent" ? "agents" : section))
+            ?.label ?? null);
   const inSettings = sheet === "settings" && sectionTitle !== null;
   function backToSettings() {
     deskCallbackRef.current.closeSync?.();
@@ -3838,55 +3842,21 @@ function Desk({
                     />
                   </label>
                   <SoundChoice />
-                  {ctx && (
-                    <button className="cv-row" onClick={() => setSettingsPage("agents")}>
-                      <Settings2 size={16} />
-                      Agents
+                  {SETTINGS_ROWS.map(({ page, label, Icon }) => (
+                    <button
+                      key={page}
+                      className="cv-row"
+                      data-testid={`canvas-settings-${page}`}
+                      onClick={
+                        page === "sync" ? runtime.openSyncSettings : () => setSettingsPage(page)
+                      }
+                    >
+                      <Icon size={16} />
+                      {label}
+                      {page === "publish" && deliveryProblem && <small>Check delivery</small>}
                       <ChevronRight size={15} />
                     </button>
-                  )}
-                  <button
-                    className="cv-row"
-                    data-testid="canvas-settings-automations"
-                    onClick={() => setSettingsPage("automations")}
-                  >
-                    <Zap size={16} />
-                    Automations
-                    <ChevronRight size={15} />
-                  </button>
-                  <button
-                    className="cv-row"
-                    data-testid="canvas-settings-secrets"
-                    onClick={() => setSettingsPage("secrets")}
-                  >
-                    <KeyRound size={16} />
-                    Secrets
-                    <ChevronRight size={15} />
-                  </button>
-                  <button className="cv-row" onClick={() => setSettingsPage("publish")}>
-                    <AppWindow size={16} />
-                    Published apps
-                    {deliveryProblem && <small>Check delivery</small>}
-                    <ChevronRight size={15} />
-                  </button>
-                  <button
-                    className="cv-row"
-                    data-testid="canvas-settings-sync"
-                    onClick={runtime.openSyncSettings}
-                  >
-                    <Cloud size={16} />
-                    Sync and sharing
-                    <ChevronRight size={15} />
-                  </button>
-                  <button
-                    className="cv-row"
-                    data-testid="canvas-settings-privacy"
-                    onClick={() => setSettingsPage("privacy")}
-                  >
-                    <Shield size={16} />
-                    Privacy
-                    <ChevronRight size={15} />
-                  </button>
+                  ))}
                   <button
                     className="cv-row"
                     data-testid="canvas-settings-manage"
@@ -3977,10 +3947,13 @@ function Desk({
                     }
                   />
                 ))}
-              {showingAgents && ctx && (
+              {showingAgents && (
                 <LazyCanvasAgents
                   key={sheet === "add-agent" ? "add" : "agents"}
-                  ctx={ctx}
+                  workspaceId={workspaceId}
+                  settings={settings}
+                  report={report}
+                  notice={notice}
                   name={workspaceName(workspace)}
                   onBackToRoom={
                     sheet === "add-agent"

@@ -786,6 +786,7 @@ export function DesktopRoot() {
           ) : workspace.joinBootstrapPending ? (
             <StandaloneNotices>
               <UnfinishedDownload onWorkspaceReady={openWorkspace} />
+              {linksOverlay}
             </StandaloneNotices>
           ) : workspace.mode !== "local-first" ? (
             <StandaloneNotices>

@@ -169,6 +169,16 @@ describe("DesktopRoot routing and links", () => {
     expect(await activation()).toBeNull();
   });
 
+  it("shows a server link over an unfinished home download", async () => {
+    setup().replace([{ ...workspace("a"), joinBootstrapPending: true }]);
+    Object.assign(window.dohcDesktop!, {
+      takeConnectServerRequest: async () => "https://home.example.test",
+    });
+    render(<DesktopRoot />);
+    await screen.findByText(/The download stopped before this home was ready/);
+    expect(await screen.findByRole("dialog", { name: "Sync and sharing" })).toBeTruthy();
+  });
+
   it("routes received shares to SharedWorkspaceView and never CanvasShell", async () => {
     const h = setup();
     h.replace([

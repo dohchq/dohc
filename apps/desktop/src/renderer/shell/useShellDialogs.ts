@@ -14,7 +14,6 @@ export type ShellDialogPayloads = {
   share: RelayShareTarget;
   openShare: NoticeShare | "blank";
   settings: {
-    section: "cloud";
     fromCanvasSettings?: boolean;
   };
   // The address the sign-in opens with, and whether it signs in again to the

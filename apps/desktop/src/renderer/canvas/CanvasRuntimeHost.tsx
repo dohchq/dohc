@@ -204,7 +204,6 @@ export interface CanvasRuntimeHandle {
   openHomeFile: (path: string, heading?: HeadingTarget) => void;
   openSharePath: (path: string) => void;
   openShareTarget: (target: RelayShareTarget) => void;
-  openConflicts: () => void;
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget) => void;
   openToEditFor: (path: string) => (() => void) | undefined;
@@ -222,7 +221,7 @@ export function CanvasRuntimeHost(props: {
   accountDeletion: AccountDeletion;
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<Workspace[]>;
-  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
+  onSwitchWorkspace: (workspace: Workspace, target?: NoticeTarget) => void;
   ready: boolean;
   // Allows sync/engine-store status checks once workspace admission succeeded,
   // even if canvas chat discovery failed due to a refused engine store.
@@ -272,7 +271,6 @@ export function CanvasRuntimeHost(props: {
 
   const noticesRef = useRef<WorkspaceNoticesHandle | null>(null);
   const deskRef = useRef<CanvasDeskCallbacks | null>(null);
-  const refreshCloudStatusRef = useRef<(() => Promise<unknown>) | null>(null);
   const registerDesk = useCallback((desk: CanvasDeskCallbacks | null) => {
     deskRef.current = desk;
     const active = desk?.hasActiveCanvas ?? false;
@@ -491,7 +489,7 @@ export function CanvasRuntimeHost(props: {
   const openSyncSheet = useCallback(
     (tab: CanvasSyncTab = "sync") => {
       setSyncSheetTab(tab);
-      setDialog("settings", (current) => current ?? { section: "cloud" });
+      setDialog("settings", (current) => current ?? {});
     },
     [setDialog],
   );
@@ -516,7 +514,7 @@ export function CanvasRuntimeHost(props: {
   // Lasts only while the Sync tab that asked for it is open, so leaving setup
   // never starts an upload later.
   const [signedInToSync, setSignedInToSync] = useState<number | null>(null);
-  const syncTabOpen = dialog.settings?.section === "cloud" && syncSheetTab === "sync";
+  const syncTabOpen = !!dialog.settings && syncSheetTab === "sync";
   useEffect(() => {
     if (!syncTabOpen) setSignedInToSync(null);
   }, [syncTabOpen]);
@@ -634,7 +632,7 @@ export function CanvasRuntimeHost(props: {
         });
         return;
       }
-      props.onSwitchWorkspace?.(workspace, workLinkTarget(message));
+      props.onSwitchWorkspace(workspace, workLinkTarget(message));
     },
     [props.onSwitchWorkspace, workspace],
   );
@@ -720,11 +718,9 @@ export function CanvasRuntimeHost(props: {
           "dohc cannot open automation controls from the canvas yet; opened its file instead.",
         );
       }
-      if (target.to === "privacy-settings") {
-        if (noticesRef.current?.openPrivacy) {
-          noticesRef.current.openPrivacy();
-          return Promise.resolve(null);
-        }
+      if (target.to === "privacy-settings" && noticesRef.current) {
+        noticesRef.current.openPrivacy();
+        return Promise.resolve(null);
       }
       if (target.to === "chat") {
         if (deskRef.current?.openChat) {
@@ -811,7 +807,6 @@ export function CanvasRuntimeHost(props: {
       openHomeHistory,
       openConflicts,
       openSyncSheet,
-      openConnectServer,
       openSharingDeclined,
       openAutomation,
       setDialog,
@@ -877,7 +872,7 @@ export function CanvasRuntimeHost(props: {
     onOpenSyncSettings: () => openSyncSheet("sync"),
     onSyncPaused: () => {
       refreshSyncStatus();
-      void refreshCloudStatusRef.current?.();
+      void refreshCloudStatus();
     },
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
@@ -899,14 +894,6 @@ export function CanvasRuntimeHost(props: {
   noticesRef.current = notices;
 
   homeServer.current = cloudStatus?.workspaceServerUrl;
-  useEffect(() => {
-    const ref = refreshCloudStatusRef;
-    ref.current = refreshCloudStatus;
-    return () => {
-      if (ref.current === refreshCloudStatus) ref.current = null;
-    };
-  }, [refreshCloudStatusRef, refreshCloudStatus]);
-
   useEffect(() => {
     if (!ready) return;
     return bridge().onWorkspaceActivity((event) => {
@@ -1100,12 +1087,7 @@ export function CanvasRuntimeHost(props: {
     [shareAfterSetup.open],
   );
 
-  const openShareTarget = useCallback(
-    (target: RelayShareTarget) => {
-      shareAfterSetup.open(target);
-    },
-    [shareAfterSetup.open],
-  );
+  const openShareTarget = shareAfterSetup.open;
 
   const startShareSetup = useCallback(
     (target: RelayShareTarget) => {
@@ -1160,18 +1142,13 @@ export function CanvasRuntimeHost(props: {
           notices.reportOpenFolderFailure(cause, folder, openNext),
         ).then((next) => {
           if (!next) return;
-          if (props.onSwitchWorkspace) props.onSwitchWorkspace(next);
-          else void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
+          props.onSwitchWorkspace(next);
         });
       };
       openNext();
       return;
     }
     if (command === "close-tab") {
-      if (engineRebuild) {
-        if (engineRebuild.phase !== "moving") setEngineRebuild(null);
-        return;
-      }
       // ⌘W closes an open menu, then the topmost panel, such as a
       // confirmation over a dialog, then an expanded widget, and only then
       // the window.
@@ -1180,24 +1157,12 @@ export function CanvasRuntimeHost(props: {
         stopAndRestore.close();
         return;
       }
-      if (dialog.openShare) {
-        closeDialog("openShare");
-        return;
-      }
       if (dialog.proposalReview) {
         closeDialog("proposalReview");
         return;
       }
       if (dialog.conflictReview) {
         closeDialog("conflictReview");
-        return;
-      }
-      if (dialog.share) {
-        closeDialog("share");
-        return;
-      }
-      if (dialog.cloud) {
-        closeCloudSignIn();
         return;
       }
       if (dialog.settings) {
@@ -1341,13 +1306,7 @@ export function CanvasRuntimeHost(props: {
 
   const aboutNotices = useMemo<AboutNotices>(
     () => ({
-      report: (failure) =>
-        notices.reportFailure({
-          identity: failure.identity,
-          message: failure.message,
-          cause: failure.cause,
-          retry: failure.retry,
-        }),
+      report: notices.reportFailure,
       clear: notices.clearIdentity,
     }),
     [notices.reportFailure, notices.clearIdentity],
@@ -1505,7 +1464,6 @@ export function CanvasRuntimeHost(props: {
       openSyncSettings: () => {
         setSyncSheetTab("sync");
         setDialog("settings", {
-          section: "cloud",
           fromCanvasSettings: true,
         });
       },
@@ -1514,7 +1472,6 @@ export function CanvasRuntimeHost(props: {
       openHomeFile,
       openSharePath,
       openShareTarget,
-      openConflicts,
       openRebuildEngineStore,
       openNoticeTarget: (target) => {
         const controller = new AbortController();
@@ -1557,7 +1514,6 @@ export function CanvasRuntimeHost(props: {
       openHomeFile,
       openSharePath,
       openShareTarget,
-      openConflicts,
       openRebuildEngineStore,
       openNoticeTarget,
       openToEditFor,
@@ -1581,41 +1537,40 @@ export function CanvasRuntimeHost(props: {
     shareAfterSetup.cancel();
     void refreshCloudStatus();
   }
-  const syncSheet =
-    dialog.settings?.section === "cloud" ? (
-      <LazyCanvasSyncSheet
-        workspaceId={workspaceId}
-        tab={syncSheetTab}
-        onTabChange={setSyncSheetTab}
-        sharingFocus={sharingFocus}
-        onSharingFocused={() => setSharingFocus(null)}
-        cloud={cloudSettings}
-        agents={props.settings?.settings.agents}
-        accessContext={accessContext}
-        aboutNotices={aboutNotices}
-        conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
-        onReviewConflicts={openConflicts}
-        proposals={proposals}
-        onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
-        mounts={notices.shareMounts.shareMounts}
-        onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
-        onUnmount={(path) => notices.shareMounts.unmountShare(path)}
-        shareRemovals={notices.shareRemovalNotices}
-        sharesRevision={notices.sharesRevision}
-        reportError={(fallback, error, retry, identity) =>
-          notices.reportError(fallback, error, retry, undefined, identity)
-        }
-        onShare={openShareTarget}
-        onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
-          setDialog("openShare", {
-            resolvedShare: { shareId, shareCode, share },
-            level: shareLevel(share),
-            path: null,
-          });
-        }}
-        onClose={embedded ? undefined : closeSync}
-      />
-    ) : null;
+  const syncSheet = dialog.settings ? (
+    <LazyCanvasSyncSheet
+      workspaceId={workspaceId}
+      tab={syncSheetTab}
+      onTabChange={setSyncSheetTab}
+      sharingFocus={sharingFocus}
+      onSharingFocused={() => setSharingFocus(null)}
+      cloud={cloudSettings}
+      agents={props.settings?.settings.agents}
+      accessContext={accessContext}
+      aboutNotices={aboutNotices}
+      conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
+      onReviewConflicts={openConflicts}
+      proposals={proposals}
+      onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
+      mounts={notices.shareMounts.shareMounts}
+      onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
+      onUnmount={(path) => notices.shareMounts.unmountShare(path)}
+      shareRemovals={notices.shareRemovalNotices}
+      sharesRevision={notices.sharesRevision}
+      reportError={(fallback, error, retry, identity) =>
+        notices.reportError(fallback, error, retry, undefined, identity)
+      }
+      onShare={openShareTarget}
+      onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
+        setDialog("openShare", {
+          resolvedShare: { shareId, shareCode, share },
+          level: shareLevel(share),
+          path: null,
+        });
+      }}
+      onClose={embedded ? undefined : closeSync}
+    />
+  ) : null;
 
   useEffect(() => {
     let bareModalObserver: MutationObserver | null = null;
@@ -1623,16 +1578,11 @@ export function CanvasRuntimeHost(props: {
       bareModalObserver?.disconnect();
       bareModalObserver = null;
     };
-    const syncModalAttr = () => {
-      const open = hasBlockingModal();
-      document.documentElement.toggleAttribute("data-modal-open", open);
-      if (!open) disconnectBareObserver();
-    };
     const watchBareModals = () => {
-      syncModalAttr();
       const bare = document.querySelector<HTMLElement>(
         `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
       );
+      document.documentElement.toggleAttribute("data-modal-open", !!bare || hasBlockingModal());
       if (!bare) {
         disconnectBareObserver();
         return;
@@ -1641,15 +1591,7 @@ export function CanvasRuntimeHost(props: {
         // Observe document.body only while a bare non-Overlay modal is mounted
         // so removing an ancestor (e.g. closing a card with IconPicker open)
         // still clears data-modal-open immediately.
-        bareModalObserver = new MutationObserver(() => {
-          const remaining = document.querySelector<HTMLElement>(
-            `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
-          );
-          if (!remaining) {
-            disconnectBareObserver();
-            syncModalAttr();
-          }
-        });
+        bareModalObserver = new MutationObserver(watchBareModals);
         bareModalObserver.observe(document.body, {
           childList: true,
           subtree: true,
@@ -2016,15 +1958,7 @@ export function CanvasRuntimeHost(props: {
                           ? ({ to: "file", path: openShare.path } as const)
                           : undefined))
                       : undefined;
-                  if (props.onSwitchWorkspace) {
-                    props.onSwitchWorkspace(opened, target);
-                    return;
-                  }
-                  void bridge()
-                    .openWorkspaceWindow({ workspaceId: opened.workspaceId })
-                    .catch((error: unknown) =>
-                      notices.reportError("dohc could not open the shared view.", error),
-                    );
+                  props.onSwitchWorkspace(opened, target);
                 }}
                 mountInto={{
                   workspaceId,
@@ -2076,7 +2010,7 @@ export function CanvasRuntimeHost(props: {
       {engineRebuild ? (
         <Overlay
           onClose={() => {
-            if (engineRebuild?.phase !== "moving") setEngineRebuild(null);
+            if (engineRebuild.phase !== "moving") setEngineRebuild(null);
           }}
           panelProps={{
             "data-testid": "engine-rebuild-dialog",
@@ -2144,14 +2078,7 @@ export function CanvasRuntimeHost(props: {
                   <PrimaryButton
                     data-testid="engine-rebuild-confirm"
                     disabled={engineRebuild.phase === "moving"}
-                    onClick={() => {
-                      if (
-                        engineRebuild &&
-                        (engineRebuild.phase === "confirm" || engineRebuild.phase === "moving")
-                      ) {
-                        void confirmEngineRebuild(engineRebuild.refusal);
-                      }
-                    }}
+                    onClick={() => void confirmEngineRebuild(engineRebuild.refusal)}
                   >
                     {engineRebuild.phase === "moving" ? "Moving…" : "Move and rebuild"}
                   </PrimaryButton>

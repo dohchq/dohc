@@ -232,6 +232,8 @@ const STATUS_READS = {
 
 function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummary }) {
   const notices = useWorkspaceNotices({
+    workspaces: [rest.workspace],
+    onSwitchWorkspace: vi.fn(),
     userSettings: null,
     syncStatus: SYNCED,
     ready: true,

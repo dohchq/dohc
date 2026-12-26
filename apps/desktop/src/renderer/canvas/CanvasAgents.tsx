@@ -6,12 +6,14 @@ import { AgentsMcpSettings } from "../settings/AgentsMcpSettings";
 import type { CanvasContext } from "./types";
 
 export function CanvasAgents({
-  ctx,
+  workspaceId,
+  settings,
+  report,
+  notice,
   name,
   onBackToRoom,
   openAgent,
-}: {
-  ctx: CanvasContext;
+}: Pick<CanvasContext, "workspaceId" | "settings" | "report" | "notice"> & {
   name: string;
   // Set when the Room asked to add an agent; called with whether one was added.
   onBackToRoom: ((added: boolean) => void) | undefined;
@@ -19,7 +21,6 @@ export function CanvasAgents({
 }) {
   const [addRequest] = useState(() => onBackToRoom && { add: true as const, onBackToRoom });
   const request = addRequest ?? openAgent;
-  const { workspaceId, settings, report, notice } = ctx;
   // A passing check takes back the notice of its earlier failure.
   const clearNotice = useContext(ShellNoticeClear);
   // A failed check names its cause and log in the details; they say why.
