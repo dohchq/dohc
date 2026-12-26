@@ -18,6 +18,7 @@ export const collectionWords = {
 
   // A change to a record's field. transactionalWriteQueue.ts and TransactionalCollectionPage.tsx.
   notConfirmed: "dohc could not confirm this change.",
+  deleteServerUpdate: "This server needs an update before you can delete records.",
   refused: (reason: string) => `The Collection refused this change. ${reason}`,
   rulesChanged:
     "The Collection's rules changed before dohc confirmed this change. Check the record, then make the change again.",

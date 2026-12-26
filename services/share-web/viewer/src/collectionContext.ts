@@ -22,6 +22,8 @@ export type Description = Rules & { tables: Table[] };
 export type Observation =
   | { description: Description }
   | { recordsHistory: unknown }
+  /** HTTP denial can cover the entire list and says nothing about a kept edit's rules. */
+  | { deniedRead: true }
   | { rejected: Rules; reason: "rules" | "history"; unreadableTable?: string };
 
 export const sameRules = (a: Rules, b: Rules) =>
@@ -29,6 +31,7 @@ export const sameRules = (a: Rules, b: Rules) =>
 
 /** Creating can remain allowed without Read. A history change alone has its own Add question. */
 export function keepsCreate(rules: Description, tableId: string, event: Observation) {
+  if ("deniedRead" in event) return false;
   if ("rejected" in event)
     return !!event.unreadableTable || event.reason !== "rules" || !sameRules(rules, event.rejected);
   if (!("description" in event)) return true;
@@ -42,6 +45,7 @@ export function keepsCreate(rules: Description, tableId: string, event: Observat
 }
 
 export function difference(stamp: Rules, tableId: string, event: Observation) {
+  if ("deniedRead" in event) return null;
   if ("recordsHistory" in event) return stamp.history === event.recordsHistory ? null : "history";
   if ("rejected" in event)
     return (!event.unreadableTable || event.unreadableTable === tableId) &&
@@ -57,6 +61,7 @@ const tableOf = (description: Description, tableId: string) =>
   description.tables.find((table) => table.tableId === tableId);
 
 export function compatible(description: Description, tableId: string, event: Observation) {
+  if ("deniedRead" in event) return false;
   if (difference(description, tableId, event)) return false;
   if (!("description" in event)) return true;
   const before = tableOf(description, tableId);

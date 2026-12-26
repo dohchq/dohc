@@ -956,6 +956,12 @@ Upgrade the server to serve that desktop again.
 A desktop older than that stops syncing and asks its user to update dohc. Its changes stay on that computer and sync once it is updated.
 Phones and share pages keep working. `GET /ready` reports the setting as `engineApiMin`.
 
+For Collection records, upgrade the server first, then update phone apps and reload open browser tabs.
+The server now checks that a delete request belongs to the same Collection history as the record the person saw.
+An older phone app or browser tab cannot delete records on the updated server. Updated clients also disable deletion on older servers.
+If both are old, a delete sent before a restore can remove a different record with the same ID and version after the restore.
+If a delete went unanswered, check the list before deciding whether to delete again.
+
 The server writes and accepts notes in the newer format, and desktops that sync with it start new notes in it.
 To let a desktop older than version 2 sync for a while, set `DOHC_RELAY_ENGINE_API_MIN=1` and restart.
 

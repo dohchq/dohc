@@ -31,7 +31,15 @@ const expenses = { tableId: "records", name: "Expenses", primaryFieldId: ITEM, c
 function described(...tables: Record<string, unknown>[]) {
   return jsonResponse({
     ok: true,
-    result: { ...collection, revision: 1, revisionSha256: "a".repeat(64), tables },
+    result: {
+      ...collection,
+      revision: 1,
+      revisionSha256: "a".repeat(64),
+      tables,
+      ...(tables.some((table) => table.canDelete)
+        ? { history: "1".repeat(64), supportsDeleteHistory: true }
+        : {}),
+    },
   });
 }
 
@@ -260,6 +268,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
           ok: true,
           result: {
             status: "ready",
+            history: "1".repeat(64),
             rows: currentRows,
             nextCursor: null,
             files: { file_abcdef1234567890: "invoice.pdf" },
@@ -348,6 +357,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
   act(() => button("Confirm delete")!.click());
   await settle(() => calls.some((c) => c.operation === "collectionDelete"));
   expect(calls.find((c) => c.operation === "collectionDelete")?.args.recordId).toBe("r1");
+  expect(calls.find((c) => c.operation === "collectionDelete")?.args.history).toBe("1".repeat(64));
 });
 
 it("uploads attachment files on create and downloads attached files from table cells", async () => {

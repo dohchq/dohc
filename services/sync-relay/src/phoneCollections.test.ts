@@ -1,4 +1,7 @@
 import { canvasReferences } from "./phoneWorkReferences";
+import { createHash } from "node:crypto";
+import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
+import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { tmpdir } from "node:os";
@@ -313,7 +316,7 @@ const resolveAccountSession: ResolveAccountSession = async (request) => {
 };
 
 /** The owner's workspace `w` with Registrations and its records, behind the account route on a server with no copies. */
-async function phone(keys = KEYS.slice(0, 2)) {
+async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
   revoked.clear();
   const base = baseFixture(),
     directory = await mkdtemp(join(tmpdir(), "phone-collections-"));
@@ -331,13 +334,14 @@ async function phone(keys = KEYS.slice(0, 2)) {
     await host.close();
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   });
-  await host.activate(owner, {
-    ...scope,
-    revision,
-    schemaSql,
-    operationSource,
-    capacityBytes: 1024 * 1024,
-  });
+  if (!empty)
+    await host.activate(owner, {
+      ...scope,
+      revision,
+      schemaSql,
+      operationSource,
+      capacityBytes: 1024 * 1024,
+    });
   pushFile(base.storage, "dataset", null, collectionFile);
   for (const key of keys)
     await host.invoke(owner, {
@@ -386,9 +390,10 @@ async function phone(keys = KEYS.slice(0, 2)) {
     },
   };
   const hub = new DiscussionActivityHub();
+  let check: ResolveAccountSession = resolveAccountSession;
   const route = createAccountOperationRoute({
     storage,
-    resolveAccountSession,
+    resolveAccountSession: (request) => check(request),
     copies: () => undefined,
     nowMs: () => 2_000,
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
@@ -452,6 +457,9 @@ async function phone(keys = KEYS.slice(0, 2)) {
     host,
     op,
     opRaw,
+    checking: (resolve: ResolveAccountSession) => {
+      check = resolve;
+    },
     records: (after?: unknown, as?: string) =>
       op(
         "collectionRecords",
@@ -496,6 +504,7 @@ it("lists, describes, and reads a Collection's records a page at a time", async 
       revision: 1,
       revisionSha256: revision.revisionSha256,
       history: expect.stringMatching(/^[0-9a-f]{64}$/),
+      supportsDeleteHistory: true,
       tables: [
         {
           tableId: PEOPLE,
@@ -742,6 +751,238 @@ const guests = async (f: Awaited<ReturnType<typeof phone>>) =>
   rowKeys(await f.op("collectionRecords", { datasetId: DATASET, tableId: GUESTS }));
 const historyOf = async (f: Awaited<ReturnType<typeof phone>>) =>
   ((await f.op("collection", { datasetId: DATASET })).body.result as { history: string }).history;
+
+const deleteRequest = (history?: string) => ({
+  datasetId: DATASET,
+  tableId: PEOPLE,
+  recordId: "r01",
+  expectedVersion: 1,
+  revision: 1,
+  revisionSha256: revision.revisionSha256,
+  idempotencyKey: id(126),
+  history,
+});
+
+it("requires the original history on delete and preserves the exact retry", async () => {
+  const f = await phone();
+  const history = await historyOf(f);
+  const remove = (value?: string) => f.op("collectionDelete", deleteRequest(value));
+  expect(await remove()).toEqual(
+    ok({
+      refused: {
+        code: "update_required",
+        message:
+          "Update dohc to delete records. In a browser, reload the page. If you already tried to delete this record, check whether it’s still in the list.",
+      },
+    }),
+  );
+  expect((await remove("bad")).status).toBe(400);
+  expect(await remove("0".repeat(64))).toEqual(ok({ historyChanged: true }));
+  expect(rowKeys(await f.records())).toEqual(["r00", "r01"]);
+  expect(await remove(history)).toEqual(ok({ saved: {} }));
+  expect(await remove(history)).toEqual(ok({ saved: {} }));
+  expect(rowKeys(await f.records())).toEqual(["r00"]);
+  f.restoring(() => "later");
+  expect(await remove(history)).toEqual(ok({ historyChanged: true }));
+});
+
+it("never deletes a different record or replays an imported receipt across a recovery", async () => {
+  const source = await phone();
+  const old = { ...deleteRequest(await historyOf(source)), recordId: "r00" };
+  expect(await source.op("collectionDelete", old)).toEqual(ok({ saved: {} }));
+  const journal = createDatasetJournal({
+    db: source.storage.db,
+    transaction: (run) => source.storage.tx(run),
+  });
+  const sourceCursor = journal.head(scope, () => {}).cursor;
+  journal.fence({ expected: sourceCursor, authorize() {} });
+  const archive = await source.host.exportRecovery(owner, scope);
+  const restore = async (value: string) => {
+    const f = await phone([], { empty: true });
+    await f.host.importRecovery(owner, {
+      ...scope,
+      transferId: "restore-registrations",
+      manifestSha256: createHash("sha256")
+        .update(
+          encodeRecoveryManifest(archive.manifest, {
+            maxTotalBytes: f.storage.options.workspaceQuotaBytes,
+          }),
+        )
+        .digest("hex"),
+      sourceCursor,
+      activate: true,
+      stream: archive.stream(),
+    });
+    const history = await historyOf(f);
+    expect(await f.op("collectionDelete", old)).toEqual(ok({ historyChanged: true }));
+    expect(await edit(f, { history, value })).toMatchObject(ok({ saved: { version: 2 } }));
+    return f;
+  };
+  const first = await restore("Ana");
+  const second = await restore("Ben");
+  const deletion = {
+    ...deleteRequest(await historyOf(first)),
+    expectedVersion: 2,
+    idempotencyKey: id(127),
+  };
+  expect(await historyOf(second)).not.toBe(deletion.history);
+  expect(await second.op("collectionDelete", deletion)).toEqual(ok({ historyChanged: true }));
+  expect(await r01(first)).toMatchObject({ version: 2, values: { [NAME]: "Ana" } });
+  expect(await r01(second)).toMatchObject({ version: 2, values: { [NAME]: "Ben" } });
+  expect(await first.op("collectionDelete", deletion)).toEqual(ok({ saved: {} }));
+  expect(rowKeys(await first.records())).toEqual([]);
+  expect(await r01(second)).toMatchObject({ version: 2, values: { [NAME]: "Ben" } });
+});
+
+it("binds deletes to the same phone session before the body, the write and the answer", async () => {
+  const f = await phone();
+  const request = deleteRequest(await historyOf(f));
+  const send = () => f.op("collectionDelete", request);
+  expect(await f.op("collectionDelete", request, "owner:phone-1:desktop")).toEqual(notFound);
+  const expired = await f.op("collectionDelete", request, "invalid");
+  expect(expired.status).toBe(401);
+  let invokes = 0;
+  f.during(() => {
+    invokes++;
+  });
+  for (const at of [1, 2, 3]) {
+    for (const loss of ["session", "client", "user", "expiry"]) {
+      let count = 0;
+      f.checking(async (req) => {
+        const active = await resolveAccountSession(req);
+        if (++count !== at) return active;
+        if (loss === "expiry") throw new UnauthorizedError();
+        if (loss === "client") return { ...active, clientKind: "desktop" };
+        if (loss === "user") return { ...active, userId: "ben" };
+        return { ...active, sessionId: "other" };
+      });
+      expect(await send(), loss + " at " + at).toEqual(loss === "expiry" ? expired : notFound);
+    }
+  }
+  expect(invokes).toBe(0);
+  f.checking(resolveAccountSession);
+  expect(rowKeys(await f.records())).toEqual(["r00", "r01"]);
+});
+
+it("hides provisional delete answers if the final phone check fails", async () => {
+  const f = await phone();
+  const history = await historyOf(f);
+  const expired = await f.op("collectionDelete", deleteRequest(history), "invalid");
+  for (const value of [undefined, "bad", "0".repeat(64)]) {
+    for (const expiry of [false, true]) {
+      let checks = 0;
+      f.checking(async (req) => {
+        const active = await resolveAccountSession(req);
+        if (++checks !== 4) return active;
+        if (expiry) throw new UnauthorizedError();
+        return { ...active, sessionId: "another" };
+      });
+      expect(await f.op("collectionDelete", deleteRequest(value))).toEqual(
+        expiry ? expired : notFound,
+      );
+      expect(checks).toBe(4);
+    }
+  }
+  f.checking(resolveAccountSession);
+  expect(rowKeys(await f.records())).toEqual(["r00", "r01"]);
+});
+
+it.each(["expiry", "permission"] as const)(
+  "hides owner delete and replay when %s is observed only once after commit",
+  async (loss) => {
+    const f = await phone();
+    const request = deleteRequest(await historyOf(f));
+    const send = () => f.opRaw("collectionDelete", request);
+    const baseline = await f.opRaw(
+      "collectionDelete",
+      request,
+      loss === "expiry" ? "invalid" : "owner:phone-1:desktop",
+    );
+    const body = await baseline.json();
+    expect(baseline.status).toBe(loss === "expiry" ? 401 : 404);
+    for (const at of [1, 2]) {
+      let invoked = 0,
+        checked = 0;
+      f.during(() => {
+        if (++invoked !== 2) return;
+        f.checking(async (req) => {
+          const user = await resolveAccountSession(req);
+          if (++checked !== at) return user;
+          f.restoring(() => "replacement");
+          if (loss === "expiry") throw new UnauthorizedError();
+          return { ...user, sessionId: "different" };
+        });
+      });
+      const response = await send();
+      expect(invoked).toBe(2);
+      expect(checked).toBe(2);
+      expect(response.status).toBe(baseline.status);
+      expect(response.headers.get("cache-control")).toBe(baseline.headers.get("cache-control"));
+      expect(await response.json()).toEqual(body);
+      f.during(() => {});
+      f.checking(resolveAccountSession);
+      f.restoring((real) => real);
+      expect(rowKeys(await f.records())).toEqual(["r00"]);
+    }
+    expect(await f.op("collectionDelete", request)).toEqual(ok({ saved: {} }));
+  },
+);
+
+it("does not expose a delete result if permission disappears only at finalization", async () => {
+  const f = await phone();
+  const request = deleteRequest(await historyOf(f));
+  let invokes = 0,
+    checks = 0;
+  f.during(() => {
+    if (++invokes !== 2) return;
+    f.checking(async (req) => {
+      const user = await resolveAccountSession(req);
+      if (++checks === 2) {
+        f.describing((description) => ({
+          ...description,
+          operations: description.operations.filter((op) => op.kind !== "delete"),
+        }));
+        f.restoring(() => "other");
+      }
+      return user;
+    });
+  });
+  expect(await f.op("collectionDelete", request)).toEqual(notFound);
+  expect(checks).toBe(2);
+  f.checking(resolveAccountSession);
+  f.describing((description) => description);
+  f.restoring((real) => real);
+  expect(rowKeys(await f.records())).toEqual(["r00"]);
+});
+
+it("guards delete against a restore immediately before invocation", async () => {
+  const f = await phone();
+  const request = deleteRequest(await historyOf(f));
+  f.during(() => f.restoring(() => "other"));
+  expect(await f.op("collectionDelete", request)).toEqual(ok({ historyChanged: true }));
+  expect(rowKeys(await f.records())).toEqual(["r00", "r01"]);
+});
+
+it.each(["history", "access", "session"] as const)(
+  "rechecks %s after delete commits",
+  async (loss) => {
+    const f = await phone();
+    const request = deleteRequest(await historyOf(f));
+    let calls = 0;
+    f.during(() => {
+      if (++calls !== 2) return;
+      f.restoring(() => "other");
+      if (loss === "access") f.showOnPhone(false);
+      if (loss === "session") revoked.add("phone-1");
+    });
+    const result = await f.op("collectionDelete", request);
+    if (loss === "session") expect(result.status).toBe(401);
+    else expect(result).toEqual(loss === "history" ? ok({ historyChanged: true }) : notFound);
+    revoked.clear();
+    f.showOnPhone(true);
+    expect(rowKeys(await f.records())).toEqual(["r00"]);
+  },
+);
 
 it("names a list's history the same way for its description and its records", async () => {
   const f = await phone();

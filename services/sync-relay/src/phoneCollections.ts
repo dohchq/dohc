@@ -18,7 +18,7 @@ import { DATASET_STORAGE_FULL, type DatasetDescription } from "@dohc/security-co
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
 import { DRAIN_TIMEOUT_HEADER, jsonResponse } from "@dohc/service-http";
-import type { AccountSession } from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type AccountSession } from "@dohc/workspace-auth/session";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
 import { createAppBackendAdmission } from "./appBackendAdmission";
@@ -178,6 +178,15 @@ function cursor(value: unknown): { id: string | number; value: AppBackendJson } 
 
 /** The list was restored since the change was made, so its record versions and receipts are another history's. */
 class HistoryChanged extends Error {}
+
+/** Bound to one request, including its receipt and any failed check inside the host. */
+type DeleteCheck = {
+  tableId?: string;
+  denied?: boolean;
+  signedOut?: UnauthorizedError;
+  changed?: boolean;
+  finish?: () => boolean;
+};
 
 export function createPhoneCollections(options: {
   storage: SyncRelayStorage;
@@ -410,26 +419,39 @@ export function createPhoneCollections(options: {
     return names;
   }
 
-  async function run(input: {
-    caller: AccountSession;
-    /** The canvas share grant the caller acts through, or null for the owner. */
-    grant: { grantId: string } | null;
-    /** Only lists with an operation still allowed by this canvas invitation. */
-    canvas?: { writeRevision?: string };
-    /** What still lets the caller in. The phone's sign-in fence, place in the workspace and Show on phone by default. */
-    holds?(): void;
-    workspaceId: string;
-    operation: string;
-    args: unknown;
-    authorize(): Promise<void>;
-    signal: AbortSignal;
-    /** An attachment upload's request: what the file is in `x-dohc-app-meta`, its bytes as the body. */
-    upload?: Request;
-  }): Promise<unknown> {
+  async function run(
+    input: {
+      caller: AccountSession;
+      /** The canvas share grant the caller acts through, or null for the owner. */
+      grant: { grantId: string } | null;
+      /** Only lists with an operation still allowed by this canvas invitation. */
+      canvas?: { writeRevision?: string };
+      /** What still lets the caller in. The phone's sign-in fence, place in the workspace and Show on phone by default. */
+      holds?(): void;
+      workspaceId: string;
+      operation: string;
+      args: unknown;
+      authorize(): Promise<void>;
+      signal: AbortSignal;
+      /** An attachment upload's request: what the file is in `x-dohc-app-meta`, its bytes as the body. */
+      upload?: Request;
+    },
+    deletion?: DeleteCheck,
+  ): Promise<unknown> {
     const { caller, workspaceId, operation, authorize } = input;
     const userId = caller.userId;
     const host = options.host;
-    const stillHolds = input.holds ?? (() => holds(userId, workspaceId));
+    const checkStanding = input.holds ?? (() => holds(userId, workspaceId));
+    const stillHolds = deletion
+      ? () => {
+          try {
+            checkStanding();
+          } catch (error) {
+            deletion.denied = true;
+            throw error;
+          }
+        }
+      : checkStanding;
     // The host checks the guard at admission and again inside the read or the commit.
     const guarded = (check: () => void): AppBackendAuth => ({
       kind: "named",
@@ -495,9 +517,20 @@ export function createPhoneCollections(options: {
     }
     if (!host) throw notFound();
     const allowedDescription = (datasetId: string) => {
-      const description = describe(host, auth, workspaceId, datasetId);
-      if (input.canvas && !description.operations.length) throw notFound();
-      return description;
+      try {
+        const description = describe(host, auth, workspaceId, datasetId);
+        if (input.canvas && !description.operations.length) throw notFound();
+        if (
+          deletion?.tableId &&
+          (!description.tables.some((table) => table.tableId === deletion.tableId) ||
+            !writeOperation(description, deletion.tableId, "delete"))
+        )
+          throw notFound();
+        return description;
+      } catch (error) {
+        if (deletion) deletion.denied = true;
+        throw error;
+      }
     };
     // Names the list's current run of changes without showing the host's own ID for it.
     const historyOf = (datasetId: string) =>
@@ -523,6 +556,7 @@ export function createPhoneCollections(options: {
         revision: description.revision,
         revisionSha256: description.revisionSha256,
         history: historyOf(datasetId),
+        supportsDeleteHistory: true,
         tables: description.tables.map((table) => {
           // Only what the read gives, so a field it leaves out never shows as empty or unchecked.
           const read = readOperation(description, table.tableId);
@@ -603,7 +637,10 @@ export function createPhoneCollections(options: {
     const visibleAuth = (datasetId: string, extraGuard?: () => void) =>
       guarded(() => {
         stillHolds();
-        if (!visible(workspaceId, datasetId)) throw notFound();
+        if (!visible(workspaceId, datasetId)) {
+          if (deletion) deletion.denied = true;
+          throw notFound();
+        }
         extraGuard?.();
       });
     // The history a write was made for, which a phone names only to a server that gave it one.
@@ -638,7 +675,10 @@ export function createPhoneCollections(options: {
         // values, which the route read as JSON.
         const guard = () => {
           extraGuard?.();
-          if (history !== undefined && historyOf(datasetId) !== history) throw new HistoryChanged();
+          if (history !== undefined && historyOf(datasetId) !== history) {
+            if (deletion) deletion.changed = true;
+            throw new HistoryChanged();
+          }
         };
         ({ result } = await host.invoke(visibleAuth(datasetId, guard), {
           workspaceId,
@@ -753,30 +793,62 @@ export function createPhoneCollections(options: {
         throw relayError("conflict", "This Collection's create gave an answer dohc can't show.");
       return { saved: { id: receipt.id, version: receipt.version } };
     }
-    if (operation === "collectionDelete") {
-      const body = args(input.args, [
-        "datasetId",
-        "tableId",
-        "recordId",
-        "expectedVersion",
-        "revision",
-        "revisionSha256",
-        "idempotencyKey",
-      ]);
-      const datasetId = id(body.datasetId),
-        tableId = id(body.tableId),
-        stamp = stamped(body);
+    if (operation === "collectionDelete" && deletion) {
+      const target = input.args as Record<string, unknown> | null;
+      const datasetId = id(target?.datasetId),
+        tableId = id(target?.tableId);
+      deletion.tableId = tableId;
+      let history: string | undefined;
+      const permitted = () => {
+        stillHolds();
+        return allowedDescription(datasetId);
+      };
+      deletion.finish = () => {
+        permitted();
+        return history !== undefined && historyOf(datasetId) !== history;
+      };
+      await authorize();
+      const description = permitted();
+      const body = args(
+        input.args,
+        [
+          "datasetId",
+          "tableId",
+          "recordId",
+          "expectedVersion",
+          "revision",
+          "revisionSha256",
+          "idempotencyKey",
+        ],
+        ["history"],
+      );
+      const stamp = stamped(body);
       const { recordId, expectedVersion } = body;
       if (!isRecordId(recordId) || !isCount(expectedVersion))
         throw badRequest("Invalid Collection arguments.");
-      const description = allowedDescription(datasetId);
-      if (!description.tables.some((table) => table.tableId === tableId)) throw notFound();
+      history = namedHistory(body);
+      if (history === undefined)
+        return {
+          refused: {
+            code: "update_required",
+            message:
+              "Update dohc to delete records. In a browser, reload the page. If you already tried to delete this record, check whether it’s still in the list.",
+          },
+        };
+      if (historyOf(datasetId) !== history) return { historyChanged: true };
       const remove = writeOperation(description, tableId, "delete");
-      if (!remove) return refusedHere;
-      const done = await commit(datasetId, stamp, remove.operationId, {
-        id: recordId,
-        expectedVersion,
-      });
+      if (!remove) throw notFound();
+      const done = await commit(
+        datasetId,
+        stamp,
+        remove.operationId,
+        {
+          id: recordId,
+          expectedVersion,
+        },
+        permitted,
+        history,
+      );
       return "answer" in done ? done.answer : { saved: {} };
     }
     if (operation === "collectionEdit") {
@@ -1370,6 +1442,47 @@ export function createPhoneCollections(options: {
     /** One Collection operation, answered as the dataset routes answer the host's refusals. */
     async respond(input: Parameters<typeof run>[0]): Promise<Response> {
       try {
+        if (input.operation === "collectionDelete") {
+          const deletion: DeleteCheck = {};
+          const authorize = async () => {
+            try {
+              await input.authorize();
+            } catch (error) {
+              if (input.caller.clientKind === "phone" && error instanceof UnauthorizedError)
+                deletion.signedOut ??= error;
+              deletion.denied = true;
+              throw error;
+            }
+          };
+          const outcome = await run({ ...input, authorize }, deletion).then(
+            (answer) => ({ answer }),
+            (error: unknown) => ({ error }),
+          );
+          // A final permission check also covers replay, guard exceptions and early refusals.
+          // Nothing awaits between the fresh synchronous checks and the answer.
+          if (deletion.finish) {
+            try {
+              await authorize();
+              if (deletion.finish()) deletion.changed = true;
+            } catch {
+              deletion.denied = true;
+            }
+            if (deletion.signedOut) throw deletion.signedOut;
+            if (deletion.denied) throw notFound();
+            if (
+              "error" in outcome &&
+              (outcome.error instanceof UnauthorizedError ||
+                (outcome.error instanceof RelayError && outcome.error.code === "not_found") ||
+                (outcome.error instanceof DatasetHostError &&
+                  outcome.error.code === "not_authorized"))
+            )
+              throw notFound();
+            if (deletion.changed)
+              return jsonResponse({ ok: true, result: { historyChanged: true } });
+          }
+          if ("error" in outcome) throw outcome.error;
+          return jsonResponse({ ok: true, result: outcome.answer });
+        }
         const answer = await run(input);
         return answer instanceof Response ? answer : jsonResponse({ ok: true, result: answer });
       } catch (error) {

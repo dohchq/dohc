@@ -21,7 +21,7 @@ type Stamp = {
   idempotencyKey: string;
 };
 export type EditRequest = Stamp & {
-  recordId: string;
+  recordId: string | number;
   fieldId: string;
   value: unknown;
   expectedVersion: number;
@@ -108,6 +108,17 @@ export class ListChanges {
     return () => void this.#observers.delete(listener);
   }
   observe(workspaceId: string, datasetId: string, event: Observation) {
+    // The denial itself can turn unsent typing into a protected copy on the next render.
+    if ("deniedRead" in event) {
+      this.#unsure = true;
+      this.#failed = false;
+      // refused() replaces the earlier check for kept changes and copies. If the last
+      // save just settled, replace it here before a new copy can use the old answer.
+      if (this.#checking && !this.count && !this.#copies.size) {
+        if (this.#away) this.#stopChecking();
+        else void this.check();
+      }
+    }
     const changes = this.#snapshot.changes.map((change) => {
       if (
         change.kind !== "edit" ||
@@ -131,7 +142,7 @@ export class ListChanges {
   }
   #tables = new Map<object, readonly string[]>();
   // A copy-only draft belongs to the page's account even when it has never been submitted.
-  #copies = new Set<object>();
+  #copies = new Map<object, string | undefined>();
   #sends = new Map<string, AbortController>();
   #account: string | null = null;
   #checking: { controller: AbortController; answer: Promise<Checked> } | null = null;
@@ -199,13 +210,19 @@ export class ListChanges {
     this.#set({ shown: new Set([...this.#tables.values()].flat()) });
   }
 
-  protectCopy() {
+  // Multiple widgets can show the same records during one account check.
+  protectsDelete(datasetId: string) {
+    return [...this.#copies.values()].includes(datasetId);
+  }
+  protectCopy(deleteDatasetId?: string) {
     const copy = {};
-    this.#copies.add(copy);
+    this.#copies.set(copy, deleteDatasetId);
     // A sibling may have invalidated a form during an existing account check.
     if (this.#unsure && !this.#away) {
-      this.#set({ hidden: true });
-      if (!this.#checking) void this.check();
+      // The fresh check can fail before React registers the copy. Offer the same
+      // explicit retry as when it fails after registration.
+      this.#set({ hidden: true, checkFailed: this.#failed });
+      if (!this.#checking && !this.#failed) void this.check();
     }
     return () => void this.#copies.delete(copy);
   }
@@ -252,6 +269,7 @@ export class ListChanges {
   back() {
     if (document.visibilityState === "hidden") return;
     this.#away = false;
+    this.#failed = false;
     this.#unsure = true;
     if (this.count || this.#copies.size || this.#other) void this.check();
     else this.#set({ hidden: false });
@@ -391,7 +409,11 @@ export class ListChanges {
           "collection",
           { datasetId: request.datasetId },
           this.#signal(id),
-          this.refused,
+          () => {
+            if (!waiting()) return;
+            this.observe(change.workspaceId, request.datasetId, { deniedRead: true });
+            this.refused();
+          },
         );
         if (!waiting()) return stop();
         if (validDescription(now, request.datasetId)) {
@@ -492,7 +514,7 @@ export class ListChanges {
 
 export const sameRecord = (
   change: ListChange,
-  record: { datasetId: string; tableId: string; recordId: string },
+  record: { datasetId: string; tableId: string; recordId: string | number },
 ) =>
   change.kind === "edit" &&
   change.request.datasetId === record.datasetId &&

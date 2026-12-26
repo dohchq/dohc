@@ -45,6 +45,7 @@
     "./conversation": "./src/conversation.ts",
     "./post-text": "./src/postText.ts",
     "./collection": "./src/collection.ts",
+    "./collection-delete": "./src/collectionDelete.ts",
     "./collection-values": "./src/collectionValues.ts",
     "./document-views": "./src/documentViews.ts",
     "./typed-number": "./src/typedNumber.ts",

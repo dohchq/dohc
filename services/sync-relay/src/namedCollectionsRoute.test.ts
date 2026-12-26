@@ -455,7 +455,8 @@ it("pins phone list writes to this invitation, the original operation and the re
   ]);
   const describe = async () =>
     (await (await call("collection", { datasetId: DATASET })).json()).result;
-  const { writeRevision } = await describe();
+  const { writeRevision, history, supportsDeleteHistory } = await describe();
+  expect(supportsDeleteHistory).toBe(true);
   expect(writeRevision).toMatch(/^[a-f0-9]{64}$/u);
   const row = (await rows())[0]!;
   const edit = {
@@ -493,15 +494,20 @@ it("pins phone list writes to this invitation, the original operation and the re
   const created = await save("collectionCreate", add);
   expect(await save("collectionCreate", add)).toEqual(created);
   expect(await rows()).toHaveLength(3);
-  expect(
-    await save("collectionDelete", {
-      ...tableArgs,
-      ...stamp,
-      recordId: created.saved.id,
-      expectedVersion: created.saved.version,
-      idempotencyKey: id(105),
-    }),
-  ).toEqual({ saved: {} });
+  const deletion = {
+    ...tableArgs,
+    ...stamp,
+    recordId: created.saved.id,
+    expectedVersion: created.saved.version,
+    idempotencyKey: id(105),
+    history,
+  };
+  expect(await save("collectionDelete", { ...deletion, history: "0".repeat(64) })).toEqual({
+    historyChanged: true,
+  });
+  expect(await rows()).toHaveLength(3);
+  expect(await save("collectionDelete", deletion)).toEqual({ saved: {} });
+  expect(await save("collectionDelete", deletion)).toEqual({ saved: {} });
   expect(await rows()).toHaveLength(2);
   host.setDataGrant(owner, {
     ...scope,
@@ -510,6 +516,8 @@ it("pins phone list writes to this invitation, the original operation and the re
   });
   const fresh = await describe();
   expect(fresh.writeRevision).not.toBe(writeRevision);
+  expect((await write("collectionDelete", deletion, writeRevision)).status).toBe(404);
+  expect((await write("collectionDelete", deletion, fresh.writeRevision)).status).toBe(404);
   expect((await write("collectionCreate", add, writeRevision)).status).toBe(404);
   expect(
     (await (await write("collectionEdit", edit, fresh.writeRevision)).json()).result.refused.code,
@@ -518,6 +526,82 @@ it("pins phone list writes to this invitation, the original operation and the re
   expect((await describe()).writeRevision).toBeUndefined();
   expect((await write("collectionCreate", add, fresh.writeRevision)).status).toBe(404);
 });
+it.each(["grant", "session"] as const)(
+  "checks the received phone's %s throughout deletion and receipt replay",
+  async (loss) => {
+    const f = await phoneTrip([LIST, REMOVE]);
+    const describe = async () =>
+      (await (await f.call("collection", { datasetId: DATASET })).json()).result;
+    const description = await describe();
+    const { history } = description;
+    let writeRevision = description.writeRevision;
+    const row = (await f.rows())[0]!;
+    const args = {
+      ...tableArgs,
+      ...f.stamp,
+      recordId: row.id,
+      expectedVersion: row.version,
+      idempotencyKey: id(110),
+      history,
+    };
+    const send = () => f.write("collectionDelete", args, writeRevision);
+    const baseline = await f.call(
+      "collectionDelete",
+      args,
+      f.route,
+      loss === "grant" ? "phone:ana" : "invalid",
+      writeRevision,
+    );
+    const status = loss === "grant" ? 404 : 401;
+    expect(baseline.status).toBe(status);
+    const body = await baseline.json();
+    const check = async () => {
+      const answer = await send();
+      expect(answer.status).toBe(status);
+      expect(answer.headers.get("cache-control")).toBe(baseline.headers.get("cache-control"));
+      expect(await answer.json()).toEqual(body);
+    };
+    const fail = () => {
+      if (loss === "session") throw new UnauthorizedError();
+      f.remove();
+    };
+    const restore = async () => {
+      if (loss !== "grant") return;
+      f.host.setDataGrant(owner, {
+        ...scope,
+        grantId: f.grantId,
+        grant: { ...f.stamp, discover: true, operationIds: [LIST, REMOVE] },
+      });
+      // A new grant can't resume the old request. Start the next check with its own permission stamp.
+      expect((await send()).status).toBe(404);
+      writeRevision = (await describe()).writeRevision;
+    };
+    for (const at of [1, 2, 3]) {
+      f.reading(at, fail);
+      await check();
+      await restore();
+      expect(await f.rows()).toHaveLength(2);
+    }
+    const invoke = f.host.invoke.bind(f.host);
+    for (const at of [1, 2]) {
+      const spy = vi.spyOn(f.host, "invoke").mockImplementationOnce(async (auth, input) => {
+        const result = await invoke(auth, input);
+        f.reading(at, fail);
+        return result;
+      });
+      try {
+        await check();
+        expect(spy).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+      await restore();
+      expect(await f.rows()).toHaveLength(1);
+    }
+    expect(await (await send()).json()).toEqual({ ok: true, result: { saved: {} } });
+  },
+);
+
 it("checks the phone list grant again before committing a new record", async () => {
   const { call, write, stamp, rows, reading, remove } = await phoneTrip([LIST, CREATE]);
   const { writeRevision } = (await (await call("collection", { datasetId: DATASET })).json())
@@ -581,6 +665,58 @@ it("continues past a hidden phone list without returning its ID in a cursor", as
   } finally {
     pages.mockRestore();
   }
+});
+
+it("checks an invited browser's delete permission before and after receipt replay", async () => {
+  const f = await trip({
+    ...definition,
+    operations: definition.operations.map((op) =>
+      op.kind === "delete" ? { ...op, access: "helper" } : op,
+    ),
+  });
+  const grant = (operationIds: string[]) =>
+    f.host.setDataGrant(owner, {
+      ...scope,
+      grantId: "ben-grant",
+      grant: { revision: 1, revisionSha256: f.stamp.revisionSha256, discover: true, operationIds },
+    });
+  grant([LIST, REMOVE]);
+  const row = (await f.rows())[0]!;
+  const description = (await f.call("collection", { datasetId: DATASET })).body.result as {
+    history: string;
+  };
+  expect(description).toMatchObject({ supportsDeleteHistory: true });
+  const args = {
+    ...tableArgs,
+    history: description.history,
+    revision: 1,
+    revisionSha256: f.stamp.revisionSha256,
+    expectedVersion: row.version,
+    recordId: row.id,
+    idempotencyKey: id(117),
+  };
+  const remove = () => f.call("collectionDelete", args);
+  expect(
+    (await f.call("collectionDelete", { ...args, history: "0".repeat(64) })).body.result,
+  ).toEqual({ historyChanged: true });
+  const invoke = f.host.invoke.bind(f.host);
+  for (const phase of ["commit", "replay"]) {
+    const spy = vi.spyOn(f.host, "invoke").mockImplementationOnce(async (auth, input) => {
+      const answer = await invoke(auth, input);
+      grant([LIST]);
+      return answer;
+    });
+    try {
+      expect(await remove(), phase).toMatchObject(notFound);
+      expect(spy).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await remove()).toMatchObject(notFound);
+    expect(await f.rows()).toHaveLength(1);
+    grant([LIST, REMOVE]);
+  }
+  expect((await remove()).body.result).toEqual({ saved: {} });
 });
 
 it("lets a person invited by name read the table and change one field, and nothing else", async () => {
@@ -678,7 +814,11 @@ it("lets a workspace owner list, create, edit, and delete Collection records via
   const saved = (created.body.result as { saved?: { id: string; version: number } }).saved;
   expect(saved?.id).toBeTypeOf("string");
 
-  const deleted = await ownerCall("collectionDelete", {
+  const description = (await ownerCall("collection", { datasetId: DATASET })).body.result as {
+    history: string;
+  };
+  expect(description).toMatchObject({ supportsDeleteHistory: true });
+  const deletion = {
     datasetId: DATASET,
     tableId: TABLE,
     recordId: saved!.id,
@@ -686,9 +826,12 @@ it("lets a workspace owner list, create, edit, and delete Collection records via
     revision: 1,
     revisionSha256: revision.revisionSha256,
     idempotencyKey: id(121),
-  });
+    history: description.history,
+  };
+  const deleted = await ownerCall("collectionDelete", deletion);
   expect(deleted.status).toBe(200);
   expect(deleted.body.result).toEqual({ saved: {} });
+  expect(await ownerCall("collectionDelete", deletion)).toEqual(deleted);
   expect((await f.rows()).some((row) => row.id === saved!.id)).toBe(false);
 
   // Non-owner and combined grantId+workspaceId payloads are refused with 404.

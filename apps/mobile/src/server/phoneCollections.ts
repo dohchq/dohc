@@ -1,4 +1,8 @@
 import type { WorkCard } from "@dohc/workspace-contracts/canvas";
+import {
+  readDeleteAnswer,
+  supportsDeleteHistory,
+} from "@dohc/workspace-contracts/collection-delete";
 import type { DatasetColumnFieldType } from "@dohc/security-contract/dataset";
 import { CollectionListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import {
@@ -12,7 +16,7 @@ import {
   text,
   type Model,
 } from "./api";
-import type { ServerClient, UploadSource } from "./client";
+import { ServerError, type ServerClient, type UploadSource } from "./client";
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
 // change to one field of a record, and a new record or a deletion.
@@ -74,6 +78,7 @@ export interface HistoryStamp {
 }
 
 export interface CollectionDescription extends PhoneCollection, RulesStamp, HistoryStamp {
+  readonly supportsDeleteHistory: boolean;
   readonly tables: readonly CollectionTable[];
 }
 
@@ -113,6 +118,7 @@ export interface RecordCreate extends RulesStamp, HistoryStamp {
 }
 
 export interface RecordDelete extends Omit<RecordCreate, "values" | "history"> {
+  readonly history: string;
   readonly recordId: RecordId;
   readonly expectedVersion: number;
 }
@@ -180,7 +186,7 @@ export type ChangeAnswer =
 
 /** The new record's ID, which the phone reads the record by. */
 export type CreateAnswer = { readonly kind: "saved"; readonly id: RecordId } | WriteRefusal;
-export type DeleteAnswer = { readonly kind: "saved" } | WriteRefusal;
+export { readDeleteAnswer, type DeleteAnswer } from "@dohc/workspace-contracts/collection-delete";
 
 /** Where the next page starts: the last record's ID and its sort value, as the read gave them. */
 export interface RecordCursor {
@@ -318,7 +324,14 @@ export function readDescription(result: unknown, datasetId: string): CollectionD
     count(revision, 1) &&
     text(revisionSha256, 64) &&
     /^[0-9a-f]{64}$/.test(revisionSha256)
-    ? { ...collection, ...history, revision, revisionSha256, tables }
+    ? {
+        ...collection,
+        ...history,
+        revision,
+        revisionSha256,
+        tables,
+        supportsDeleteHistory: supportsDeleteHistory(result),
+      }
     : null;
 }
 
@@ -362,9 +375,6 @@ export const readCreateAnswer = (result: unknown): CreateAnswer | null =>
   readWrite(result, (saved) =>
     recordId(saved.id) && count(saved.version, 1) ? { kind: "saved" as const, id: saved.id } : null,
   );
-
-export const readDeleteAnswer = (result: unknown): DeleteAnswer | null =>
-  readWrite(result, () => ({ kind: "saved" as const }));
 
 export function readUploadAnswer(result: unknown): UploadAnswer | null {
   return readWrite(
@@ -526,10 +536,12 @@ export function collectionOperations(
           history?: string;
         } | null => {
           const page = readPage(result, table);
+          if (page?.status === "refused") throw new ServerError("refused");
           if (page?.status !== "ready" || page.rows.length > 1) return null;
           const record = page.rows[0];
+          if (record && record.id !== id) return null;
           return {
-            record: record && record.id === id ? record : null,
+            record: record ?? null,
             files: page.files,
             relations: page.relations,
             ...(page.history ? { history: page.history } : {}),
