@@ -3,8 +3,7 @@
 //!
 //! Ports `enginePathFloor.ts` (the `tracked`/`ignored`/`secret` floor),
 //! `effectivePolicy.ts` (glob validation + matching, TOML rule parsing,
-//! effective-policy resolution), and the TS `readEngineSearchPolicySync` /
-//! `pathIsSearchIndexed`.
+//! effective-policy resolution).
 //!
 //! `tests/effective_policy.rs` asserts the `effectivePolicy.ts` port against a
 //! fixture regenerated from the live TypeScript oracle and drift-checked by the
@@ -35,66 +34,8 @@ pub const POLICY_FILE_MAX_BYTES: u64 = 256 * 1024;
 
 const SHARED_WITH_ME_ROOT: &str = "shared-with-me";
 
-/// The path floor a search-visibility decision starts from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PathFloor {
-    /// Ordinary workspace content the engine owns.
-    Tracked,
-    /// Engine-internal / reserved / traversal / absolute — never searchable.
-    Ignored,
-    /// The `.env` secret family — never searchable, never surfaced.
-    Secret,
-}
-
-/// Decode percent-encoded dots/separators until stable, matching
-/// `validateUserWritePath` (`paths.ts`): `%2e`→`.`, `%2f`→`/`, `%5c`→`\`,
-/// `%25`→`%`, case-insensitive, so double-encoding (`%252e`→`%2e`→`.`) cannot
-/// slip an encoded `.env` / `.dohc` past the floor.
-fn percent_decode_stable(input: &str) -> String {
-    let mut decoded = input.to_owned();
-    loop {
-        let next = replace_ci(&decoded, "%25", "%");
-        let next = replace_ci(&next, "%2e", ".");
-        let next = replace_ci(&next, "%2f", "/");
-        let next = replace_ci(&next, "%5c", "\\");
-        if next == decoded {
-            return decoded;
-        }
-        decoded = next;
-    }
-}
-
-/// Case-insensitive literal replace (the needle is ASCII).
-fn replace_ci(haystack: &str, needle_lower: &str, replacement: &str) -> String {
-    let hay_lower = haystack.to_ascii_lowercase();
-    let mut out = String::with_capacity(haystack.len());
-    let mut idx = 0usize;
-    while idx < haystack.len() {
-        if hay_lower[idx..].starts_with(needle_lower) {
-            out.push_str(replacement);
-            idx = idx.saturating_add(needle_lower.len());
-        } else {
-            // Advance one full UTF-8 char to never split a multibyte boundary.
-            let ch = haystack[idx..].chars().next().unwrap_or('\u{FFFD}');
-            out.push(ch);
-            idx = idx.saturating_add(ch.len_utf8());
-        }
-    }
-    out
-}
-
-/// POSIX absolute, Windows drive-qualified (`C:\`/`C:/`), or UNC (`\\server`).
-/// Ports `isAbsolutePathLike` (`paths.ts`) — not `Path::is_absolute`.
-fn is_absolute_path_like(path: &str) -> bool {
-    if path.starts_with('/') || path.starts_with("\\\\") {
-        return true;
-    }
-    let bytes = path.as_bytes();
-    bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && (bytes[2] == b'\\' || bytes[2] == b'/')
-}
+pub use crate::policy::PathClassification as PathFloor;
+use crate::policy::{decode_until_stable, is_absolute_path_like};
 
 /// The engine path floor. Ports `classifyEngineFilePath` (`enginePathFloor.ts`)
 /// with the security-relevant write-admission subset of `validateUserWritePath`
@@ -111,7 +52,7 @@ pub fn classify_engine_file_path(path: &str) -> PathFloor {
     if path.contains('\0') || is_absolute_path_like(path) {
         return PathFloor::Ignored;
     }
-    let decoded = percent_decode_stable(path);
+    let decoded = decode_until_stable(path);
     if is_absolute_path_like(&decoded) {
         return PathFloor::Ignored;
     }
@@ -819,7 +760,7 @@ fn describe_io(err: &std::io::Error) -> String {
 }
 
 /// Read `.dohc/files.toml` + `.dohc/visibility.toml` under `root_dir`,
-/// fail-closed. Ports `readEngineSearchPolicySync` with the hotfix posture:
+/// fail-closed.
 /// absent → defaults; exists-but-unreadable/invalid → diagnostic (FILE search
 /// frozen), never a silent widen.
 pub fn read_engine_search_policy(root_dir: &Path) -> SearchPolicySnapshot {
@@ -852,7 +793,7 @@ fn ignores_case(root_dir: &Path) -> bool {
     }
 }
 
-/// Whether `path` is search-indexed under `policy`. Ports `pathIsSearchIndexed`:
+/// Whether `path` is search-indexed under `policy`.
 /// a degraded policy fails closed (`false`); otherwise the
 /// path must be tracked and searchable and not hidden (the stricter answer of
 /// `files.toml` and `visibility.toml` wins, and on a disk that ignores case the
