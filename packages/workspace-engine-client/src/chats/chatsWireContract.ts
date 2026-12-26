@@ -12,6 +12,7 @@ import type { JsonValue } from "../protocol";
 import type {
   ChatAgentReader,
   ChatChannelType,
+  ChatMessageAutomationInput,
   ChatReportedAgent,
   ChatThreadLane,
 } from "@dohc/workspace-contracts/engine";
@@ -191,10 +192,7 @@ type ChatThreadProjectionParams = ChatThreadParams & {
 // automation author only with it. Only the relay writes a link author, so no
 // local write names one.
 type ChatMessageAuthorKind = "human" | "agent" | "automation";
-type ChatMessageAutomationParams = ChatsJsonObject & {
-  automationId: string;
-  chainDepth: number;
-};
+type ChatMessageAutomationParams = ChatsJsonObject & ChatMessageAutomationInput;
 type ChatMessageSendParams = ChatMessageParams & { parentMessageId?: string };
 type ChatMessageParams = ChatsJsonObject & {
   threadId: string;
