@@ -20,6 +20,7 @@ import { atomicWriteFile } from "../atomicReplaceFile";
 import { identityOf } from "./folderIdentity";
 import {
   currentLocalStateOpen,
+  existingLocalStateDir,
   localStateFolder,
   localStateOpened,
   LocalStateUnavailableError,
@@ -139,10 +140,7 @@ async function digest(path: string): Promise<string> {
   return sha.digest("hex");
 }
 
-export function outsideWriteCopies(
-  workspace: LocalStateWorkspace,
-  activeVersion?: () => Promise<string>,
-) {
+export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   let pending = Promise.resolve();
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const result = pending.then(task);
@@ -285,32 +283,32 @@ export function outsideWriteCopies(
     }
     await unlink(moving);
   }
-  // A switch can put another version's file at the kept name without
-  // passing through beforeWrite. Save the old identity and intended head
-  // in the receipt name so a restart can finish the same check.
+  // A switch can skip an identical file or place it later during replay.
+  // Only the engine's own staged file can retire the old notice.
   async function finishSwitch(dir: string, row: SavedCopy, deferred: Map<string, unknown>) {
+    if (!isSwitch(row)) return row;
     const match =
-      /^(moved-[a-f0-9-]{36})\.(\d+)\.(\d+)\.([a-f0-9]{64})\.([a-f0-9]{64})\.json$/.exec(row.name);
-    if (!match) return row;
+      /^switch-[a-f0-9]{64}\.([a-f0-9-]{36})(?:\.([a-f0-9]{64})\.(\d+)\.(\d+))?\.json$/.exec(
+        row.name,
+      );
+    const staged = join(dir, row.name);
+    if (!match || match[1] !== row.id)
+      throw new CopyRecordError(staged, new Error("Invalid kept copy id."));
+    const [, , sha256, device, index] = match;
     try {
       const entry = await copyEntry(row.copy);
-      const staged = join(dir, row.name);
-      // An editor can save the target bytes while the switch is refused.
-      // A matching digest alone would retire a notice for the active writer.
       if (
         !entry ||
-        (entry.ino !== 0n &&
-          identityOf(entry) !== `${match[2]}:${match[3]}` &&
-          activeVersion &&
-          hash(Buffer.from(await activeVersion())) === match[5] &&
-          (await digest(await checked(row.copy))) === match[4])
+        (identityOf(entry) === `${device}:${index}` &&
+          (await digest(await checked(row.copy))) === sha256 &&
+          identityOf(await lstat(await checked(row.copy), { bigint: true })) === identityOf(entry))
       ) {
         await unlink(staged);
         return null;
       }
-      const name = `${match[1]}.json`;
-      await rename(staged, join(dir, name));
-      return { ...row, name };
+      // A poll can see the stamp before replay places the temp. Leave
+      // both the stamp and the original's protection in place.
+      return row;
     } catch (error) {
       deferred.set(row.id, error);
       return row;
@@ -355,7 +353,7 @@ export function outsideWriteCopies(
           throw error;
         });
     const result = await loaded;
-    if (result.errors.length || result.deferred.size) loaded = null;
+    if (result.errors.length || result.deferred.size || result.rows.some(isSwitch)) loaded = null;
     return result;
   }
   async function readSource(path: string) {
@@ -378,6 +376,9 @@ export function outsideWriteCopies(
   function keptName(path: string) {
     return pathCollisionKey(posix.basename(path)).includes(" (kept copy");
   }
+  function isSwitch(row: SavedCopy) {
+    return row.name.startsWith("switch-");
+  }
   // Another page can take a kept name, even through an alias of its folder.
   // Check the original itself before allowing an ordinary write to replace it.
   async function movedOriginal(path: string, source: CopySource) {
@@ -388,7 +389,7 @@ export function outsideWriteCopies(
     if (errors.length) throw errors[0];
     let moved: SavedCopy | undefined;
     for (const row of rows) {
-      if (!row.name.startsWith("moved-")) continue;
+      if (!row.name.startsWith("moved-") && !isSwitch(row)) continue;
       const saved = await relatedPath(row.copy, path, source.absolute);
       if (!saved) continue;
       if (saved === source.absolute) {
@@ -477,6 +478,13 @@ export function outsideWriteCopies(
     // Copies of the same bytes can be reused. Moved originals can have
     // separate open writers, so each keeps its own notice through later moves.
     const id = moved?.id ?? randomUUID();
+    if (moved && isSwitch(moved)) {
+      // A second move has its own recovery record. Publish its preimage
+      // under the stable name recoverMove checks before starting that move.
+      const name = `moved-${id}.json`;
+      await rename(join(dir, moved.name), join(dir, name));
+      moved.name = name;
+    }
     const name =
       moved?.name ??
       (keepOriginal
@@ -611,50 +619,63 @@ export function outsideWriteCopies(
   }
   return {
     switchVersion(
-      versionId: string,
       files: () => Promise<readonly { path: string; sha256: string | null }[]>,
       change: () => Promise<void>,
       onError: (error: unknown) => void,
     ) {
       return enqueue(async () => {
-        if (!currentLocalStateOpen(workspace)) return change();
-        const snapshot = await records().catch(onError);
-        if (!snapshot) return change();
-        // The switch can also remove a file without replacing it.
-        // Recheck the folder on the first read in the new version.
         loaded = null;
-        const moved = snapshot.rows.filter(
-          (row) => /^moved-[a-f0-9-]{36}\.json$/.test(row.name) && !snapshot.deferred.has(row.id),
-        );
-        if (!moved.length) return change();
-        const targets = new Map(
-          (await files())
-            .filter((file) => keptName(file.path))
-            .map((file) => [pathCollisionKey(file.path), file.sha256]),
-        );
-        const version = hash(Buffer.from(versionId));
-        let staged = false;
-        for (const row of moved) {
-          const expected = targets.get(pathCollisionKey(row.copy));
-          if (!expected || !/^[a-f0-9]{64}$/.test(expected)) continue;
-          try {
+        if (!currentLocalStateOpen(workspace) && !(await existingLocalStateDir(workspace.rootPath)))
+          return change();
+        const targets = (await files()).filter((file) => keptName(file.path));
+        if (!targets.length) return change();
+        const snapshot = await records();
+        if (snapshot.errors.length) throw snapshot.errors[0];
+        const exact = new Map(targets.map((file) => [file.path, file]));
+        const folded = new Map(targets.map((file) => [pathCollisionKey(file.path), file]));
+        // A failure to stage a relevant notice must stop the switch before
+        // the engine is asked to change any files. Recheck even after a
+        // partial attempt, and do not hide the first error with a read error.
+        loaded = null;
+        try {
+          for (const row of [...snapshot.rows]) {
+            const target = exact.get(row.copy) ?? folded.get(pathCollisionKey(row.copy));
+            if (!target) continue;
+            if (snapshot.deferred.has(row.id)) throw snapshot.deferred.get(row.id);
             const entry = await copyEntry(row.copy);
             if (!entry) {
               await forget(snapshot.rows, row);
               continue;
             }
+            if (target.path !== row.copy) {
+              const other = await copyEntry(target.path);
+              if (!other || entry.dev !== other.dev || entry.ino !== other.ino) continue;
+              if (
+                entry.nlink > 1n &&
+                !(await sameLink(await checked(row.copy), await checked(target.path)))
+              )
+                continue;
+            }
+            if (row.name.endsWith(".moving")) {
+              if (target.sha256 === (await digest(await checked(row.copy)))) continue;
+              throw new Error(
+                `Move ${row.copy} before trying again. dohc couldn't verify where this file came from.`,
+              );
+            }
+            if (!/^moved-[a-f0-9-]{36}\.json$/.test(row.name) && !isSwitch(row)) continue;
+            if (!isSwitch(row) && row.name !== `moved-${row.id}.json`)
+              throw new CopyRecordError(
+                join(await directory(), row.name),
+                new Error("Invalid kept copy id."),
+              );
+            const name = `switch-${hash(Buffer.from(target.path))}.${row.id}.json`;
+            if (row.name === name) continue;
             const dir = await directory();
-            const name = `${row.name.slice(0, -5)}.${entry.dev}.${entry.ino}.${expected}.${version}.json`;
             await rename(join(dir, row.name), join(dir, name));
-            staged = true;
-          } catch (error) {
-            onError(error);
           }
-        }
-        try {
           await change();
         } finally {
-          if (staged) await records().catch(onError);
+          await records().catch(onError);
         }
       });
     },

@@ -324,32 +324,55 @@ describe("materialization keeps outside bytes before replacement", () => {
     ).resolves.toMatchObject({ unchanged: true });
   });
 
+  async function movedForSwitch() {
+    const state = await setup();
+    const { rootPath, copies, isRecorded } = state;
+    const file = (name: string) => join(rootPath, name);
+    const kept = "A (kept copy).mov";
+    await writeFile(file("A.mov"), "local");
+    await copies.beforeWrite(
+      "A.mov",
+      { sha256: hash("incoming") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(file("A.mov"), file(name)),
+    );
+    const original = await copies.list();
+    const targets = async () => [
+      { path: kept, sha256: hash("target") },
+      { path: kept.toLowerCase(), sha256: hash("other") },
+    ];
+    // Match the engine's stamp on the exact target, even when the version
+    // also contains another file whose name differs only in case.
+    async function place(beforeRename?: () => Promise<void>) {
+      const dir = file(".dohc/local/outside-write-copies");
+      const prefix = join(dir, `switch-${hash(kept)}.${original[0]![2]}`);
+      const staged = file("save");
+      await writeFile(staged, "target");
+      const entry = await lstat(staged, { bigint: true });
+      await rename(prefix + ".json", `${prefix}.${hash("target")}.${entry.dev}.${entry.ino}.json`);
+      await beforeRename?.();
+      await rename(staged, file(kept));
+    }
+    return { ...state, kept, file, targets, original, place };
+  }
+
   it.each(["switched", "refused", "edited"])(
     "recovers a version switch after losing its reply and a read failure, %s",
     async (outcome) => {
-      const { rootPath, workspace, isRecorded } = await setup();
-      const file = (name: string) => join(rootPath, name);
-      const kept = "a (kept copy).mov";
-      const active = async () => (outcome === "refused" ? "main" : "draft");
-      const copies = outsideWriteCopies(workspace, active);
-      await writeFile(file("a.mov"), "local");
-      await copies.beforeWrite(
-        "a.mov",
-        { sha256: hash("incoming") },
-        () => true,
-        isRecorded,
-        async (_, name) => rename(file("a.mov"), file(name)),
-      );
-      const original = await copies.list();
+      const { rootPath, workspace, copies, file, kept, original, targets, place } =
+        await movedForSwitch();
       const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
       const target = join(await actual.realpath(rootPath), kept);
       await expect(
         copies.switchVersion(
-          "draft",
-          async () => [{ path: kept, sha256: hash("target") }],
+          targets,
           async () => {
-            await writeFile(file("save"), outcome === "edited" ? "other" : "target");
-            await rename(file("save"), file(kept));
+            if (outcome === "switched") await place();
+            else {
+              await writeFile(file("save"), outcome === "edited" ? "other" : "target");
+              await rename(file("save"), file(kept));
+            }
             vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
               if (path === target) throw Object.assign(new Error("busy"), { code: "EACCES" });
               return actual.lstat(path, options);
@@ -365,11 +388,101 @@ describe("materialization keeps outside bytes before replacement", () => {
       expect(await copies.list(report)).toEqual([]);
       expect(report).toHaveBeenCalledTimes(1);
       vi.mocked(lstat).mockRestore();
-      expect(await outsideWriteCopies(workspace, active).list()).toEqual(
+      expect(await outsideWriteCopies(workspace).list()).toEqual(
         outcome === "switched" ? [] : original,
       );
     },
   );
+
+  it("keeps protecting an identical editor save when a successful switch skips placement", async () => {
+    const { copies, file, kept, original } = await movedForSwitch();
+    await writeFile(file("editor"), "local");
+    const writer = await open(file("editor"), "a");
+    try {
+      await copies.switchVersion(
+        async () => [{ path: kept, sha256: hash("local") }],
+        () => rename(file("editor"), file(kept)),
+        vi.fn(),
+      );
+      expect(await copies.list()).toEqual(original);
+      await expect(
+        copies.beforeWrite(
+          kept,
+          null,
+          () => true,
+          async () => true,
+        ),
+      ).rejects.toThrow("Move the kept copy");
+      await writer.write(" edit");
+      expect(await readFile(file(kept), "utf8")).toBe("local edit");
+    } finally {
+      await writer.close();
+    }
+  });
+
+  it("retires a notice on delayed engine replay after an unwritten switch", async () => {
+    const { copies, workspace, original, targets, place } = await movedForSwitch();
+    await expect(
+      copies.switchVersion(
+        targets,
+        async () => {
+          throw new Error("unwritten");
+        },
+        vi.fn(),
+      ),
+    ).rejects.toThrow("unwritten");
+    expect(await copies.list()).toEqual(original);
+    await place(async () => {
+      expect(await copies.list()).toEqual(original);
+    });
+    expect(await copies.list()).toEqual([]);
+    expect(await outsideWriteCopies(workspace).list()).toEqual([]);
+  });
+
+  it("stops a switch if the notice cannot be staged and allows retry", async () => {
+    const { copies, original, targets, place } = await movedForSwitch();
+    vi.mocked(rename).mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EACCES" }));
+    const change = vi.fn(place);
+    await expect(copies.switchVersion(targets, change, vi.fn())).rejects.toThrow("busy");
+    expect(change).not.toHaveBeenCalled();
+    expect(await copies.list()).toEqual(original);
+    await copies.switchVersion(targets, change, vi.fn());
+    expect(await copies.list()).toEqual([]);
+  });
+
+  it("rechecks a competing destination before a switch reuses its name", async () => {
+    const { rootPath, copies, workspace, isRecorded } = await setup();
+    const file = (name: string) => join(rootPath, name);
+    const kept = "a (kept copy).mov";
+    await writeFile(file("a.mov"), "local");
+    await expect(
+      copies.beforeWrite(
+        "a.mov",
+        { sha256: hash("incoming") },
+        () => true,
+        isRecorded,
+        async (_, name) => {
+          await writeFile(file(name), "competing");
+          throw new Error("lost reply");
+        },
+      ),
+    ).rejects.toThrow("lost reply");
+    expect(await copies.list()).toEqual([]);
+    const change = vi.fn(() => writeFile(file(kept), "target"));
+    const targets = async () => [{ path: kept, sha256: hash("target") }];
+    await expect(copies.switchVersion(targets, change, vi.fn())).rejects.toThrow("couldn't verify");
+    expect(change).not.toHaveBeenCalled();
+    await rename(file(kept), file("elsewhere"));
+    await copies.switchVersion(targets, change, vi.fn());
+    await expect(
+      outsideWriteCopies(workspace).beforeWrite(
+        kept,
+        null,
+        () => true,
+        async () => true,
+      ),
+    ).resolves.toMatchObject({ kept: false });
+  });
 
   it("recognizes a kept file even when realpath preserves an alternate folder spelling", async () => {
     const { rootPath, copies, isRecorded } = await setup();

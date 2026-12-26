@@ -2265,9 +2265,7 @@ export function createWorkspaceEngineCapture(
       if (!replaceFile) throw new Error("This engine can't write a file whole.");
       await replaceFile({ path, temporary, data });
     });
-  const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId }, async () =>
-    activeVersionIdOf(await engineStore()),
-  );
+  const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId });
   let lastOutsideCopies: [string, string, string][] | null = null;
   let reportedOutsideCopies: string | null = null;
   const reportOutsideWriteCopies = async () => {
@@ -2881,7 +2879,6 @@ export function createWorkspaceEngineCapture(
     confirmedVersionId = "";
     try {
       await outsideCopies.switchVersion(
-        versionId,
         async () => files ?? listTextFileMetadata(engine, versionId),
         async () => {
           await engine.setActiveVersion({ workspaceId, versionId });

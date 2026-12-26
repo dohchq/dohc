@@ -1786,6 +1786,9 @@ fn swap_in_temp(
     options: &MaterializeOptions<'_>,
 ) -> Result<JobOutcome, MaterializeError> {
     let root = staging.root.as_path();
+    if job.job_id.starts_with("version-switch-mat_") {
+        identify_switch_arrival(root, &job.target_path, tmp, &job.content_sha256)?;
+    }
     let MaterializeOptions {
         policy,
         now_ms,
@@ -5737,6 +5740,70 @@ pub enum WholeFileTarget {
     },
 }
 
+/// A version switch may skip a file an editor has just saved with the same
+/// bytes. Only a switch that actually tries to place a temp can mark that
+/// temp as the replacement. Replay can prepare another temp for the job.
+fn identify_switch_arrival(
+    root: &Path,
+    path: &str,
+    tmp: &Path,
+    sha256: &str,
+) -> Result<(), MaterializeError> {
+    let leaf = path.rsplit('/').next().unwrap_or(path);
+    if !path_collision_key(leaf).contains(" (kept copy") {
+        return Ok(());
+    }
+    let dir = root.join(".dohc/local/outside-write-copies");
+    ensure_target_symlink_free(root, &dir)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(MaterializeError::io(&dir, &err)),
+    };
+    // The desktop selects the actual target spelling. Two entries whose
+    // names differ only in case can both be present on a sensitive disk.
+    let prefix = format!("switch-{}.", hex_sha256(path.as_bytes()));
+    let mut receipts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| MaterializeError::io(&dir, &err))?;
+        let name = entry.file_name();
+        let Some(rest) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix(&prefix))
+            .and_then(|s| s.strip_suffix(".json"))
+        else {
+            continue;
+        };
+        let mut parts = rest.split('.');
+        let id = parts.next().unwrap_or_default();
+        if !valid_receipt_id(id) {
+            continue;
+        }
+        if let Some(digest) = parts.next()
+            && (digest.len() != 64
+                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+                || parts.next().and_then(|s| s.parse::<u64>().ok()).is_none()
+                || parts.next().and_then(|s| s.parse::<u64>().ok()).is_none()
+                || parts.next().is_some())
+        {
+            continue;
+        }
+        receipts.push((entry.path(), format!("{prefix}{id}")));
+    }
+    for (receipt, stem) in receipts {
+        let file = open_displaced(tmp).map_err(|err| MaterializeError::io(tmp, &err))?;
+        let stamped = arrival_receipt(&dir, &stem, sha256, &file, "json")?;
+        if receipt != stamped {
+            stamp_arrival(root, &receipt, &stamped)?;
+        }
+    }
+    Ok(())
+}
+
+fn valid_receipt_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+}
+
 /// When an original moves a second time, the desktop must distinguish our
 /// arrival at its former name from an editor saving the very same bytes.
 /// Record the staged file number before either rename. A crash can then
@@ -5748,32 +5815,51 @@ fn identify_arrival(
     staged: &std::fs::File,
     content: &[u8],
 ) -> Result<(), MaterializeError> {
-    if id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+    if !valid_receipt_id(id) {
         return Err(MaterializeError::UnsafeTargetPath);
     }
     let (device, index) = original
         .split_once(':')
         .filter(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
         .ok_or(MaterializeError::UnsafeTargetPath)?;
-    let arrival = disk_identity(staged)
-        .ok_or(MaterializeError::StaleTarget)?
-        .replace(':', ".");
     let dir = root.join(".dohc/local/outside-write-copies");
     let prefix = format!("moved-{id}.json.{device}.{index}");
     let pending = dir.join(format!("{prefix}.moving"));
-    ensure_target_symlink_free(root, &pending)?;
-    if !std::fs::symlink_metadata(&pending)
-        .map_err(|err| MaterializeError::io(&pending, &err))?
+    let stamped = arrival_receipt(&dir, &prefix, &hex_sha256(content), staged, "moving")?;
+    stamp_arrival(root, &pending, &stamped)
+}
+
+fn arrival_receipt(
+    dir: &Path,
+    prefix: &str,
+    sha256: &str,
+    staged: &std::fs::File,
+    suffix: &str,
+) -> Result<PathBuf, MaterializeError> {
+    if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let arrival = disk_identity(staged)
+        .ok_or(MaterializeError::StaleTarget)?
+        .replace(':', ".");
+    Ok(dir.join(format!("{prefix}.{sha256}.{arrival}.{suffix}")))
+}
+
+fn stamp_arrival(root: &Path, pending: &Path, stamped: &Path) -> Result<(), MaterializeError> {
+    ensure_target_symlink_free(root, pending)?;
+    if !std::fs::symlink_metadata(pending)
+        .map_err(|err| MaterializeError::io(pending, &err))?
         .is_file()
     {
         return Err(MaterializeError::UnsafeTargetPath);
     }
-    let stamped = dir.join(format!("{prefix}.{}.{arrival}.moving", hex_sha256(content)));
-    move_file_no_replace(&pending, &stamped).map_err(|err| MaterializeError::io(&pending, &err))?;
+    move_file_no_replace(pending, stamped).map_err(|err| MaterializeError::io(pending, &err))?;
     #[cfg(unix)]
-    std::fs::File::open(&dir)
+    let dir = pending.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)
         .and_then(|folder| folder.sync_all())
-        .map_err(|err| MaterializeError::io(&dir, &err))?;
+        .map_err(|err| MaterializeError::io(dir, &err))?;
     Ok(())
 }
 
@@ -6379,6 +6465,39 @@ mod tests {
             backoff: &NoBackoff,
             now_ms: 1,
             faults: &NoFaults,
+        }
+    }
+
+    #[test]
+    fn a_switch_identifies_only_its_own_staged_file_even_on_replay() {
+        let scratch = Scratch::new("switch-arrival");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = "A (kept copy).mov";
+        let receipt = |target: &str| {
+            format!(
+                "switch-{}.00000000-0000-0000-0000-000000000001",
+                hex_sha256(target.as_bytes())
+            )
+        };
+        let name = receipt(path);
+        let other = dir.join(format!("{}.json", receipt(&path.to_lowercase())));
+        let mut previous = dir.join(format!("{name}.json"));
+        std::fs::write(&previous, b"notice").unwrap();
+        std::fs::write(&other, b"unrelated").unwrap();
+        let digest = hex_sha256(b"new");
+        for attempt in ["first.tmp", "second.tmp"] {
+            let tmp = root.join(attempt);
+            std::fs::write(&tmp, b"new").unwrap();
+            identify_switch_arrival(&root, path, &tmp, &digest).unwrap();
+            let identity = disk_identity(&std::fs::File::open(tmp).unwrap())
+                .unwrap()
+                .replace(':', ".");
+            assert!(!previous.exists());
+            previous = dir.join(format!("{name}.{digest}.{identity}.json"));
+            assert_eq!(std::fs::read(&previous).unwrap(), b"notice");
+            assert_eq!(std::fs::read(&other).unwrap(), b"unrelated");
         }
     }
 
