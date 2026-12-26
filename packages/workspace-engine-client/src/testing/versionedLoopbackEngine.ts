@@ -34,8 +34,6 @@ import {
   type VersionedOrigin,
 } from "../versioned/versionedWireContract";
 
-// A refusal the real engine reports as an internal failure rather than a
-// caller mistake (`map_runtime` in crates/dohc-workspace-engine/src/lib.rs).
 const INTERNAL_REFUSALS = new Set<string>(["state-corrupt", "persist-failed"]);
 
 /**
@@ -66,14 +64,9 @@ const INBAND_LIMIT_BYTES = 48 * 1024;
 
 const MAX_SECRET_FILE_BYTES = 1024 * 1024;
 const COMPARE_PAGE_SIZE = 200;
-// Mirrors MAX_METADATA_FIELD_BYTES in crates/dohc-workspace-engine/src/lib.rs.
 const MAX_METADATA_FIELD_BYTES = 16 * 1024;
 
-/**
- * The daemon's `settled_snapshot_json` (lib.rs): a settled body past the
- * in-band cap leaves the answer as a digest and a limit, never as text, so the
- * answer's size never follows the body.
- */
+/** A settled body above the in-band cap travels as a digest and a limit. */
 export function settledSnapshotForWire(snapshot: JsonObject): JsonObject {
   const text = snapshot.text;
   if (typeof text !== "string" || utf8Length(text) <= MAX_DESKTOP_CAPTURE_TEXT_BYTES) {
@@ -82,30 +75,13 @@ export function settledSnapshotForWire(snapshot: JsonObject): JsonObject {
   return { ...snapshot, text: null, inbandLimitBytes: MAX_DESKTOP_CAPTURE_TEXT_BYTES };
 }
 
-/**
- * The daemon's conflict-listing degrade (`conflicts_list`, lib.rs): a row
- * whose serialized size passes the conflict row frame cap ships as metadata
- * instead of refusing the page. A row under the cap carries its bodies in
- * band, exactly as served.
- *
- * Every body goes, not only the ones over the in-band cap: a row crosses on
- * the sum of its parts, so the daemon withholds them all
- * (`withhold_all_conflict_side_texts`). Withholding only the individually
- * over-cap ones here would leave this fixture serving in-band bodies where the
- * daemon serves digests, and every desktop test reading them would certify a
- * hydration path production never takes.
- */
+/** The row cap applies to all sides together. If the row exceeds it, the daemon withholds every body, including small ones. */
 export function conflictListRowForWire(conflict: JsonObject): JsonObject {
   return utf8Length(JSON.stringify(conflict)) > CONFLICT_ROW_HARD_CAP_BYTES
     ? withheldConflictForWire(conflict)
     : conflict;
 }
 
-/**
- * The daemon's `withhold_all_conflict_side_texts` (lib.rs): every side body
- * withheld, whatever its own size, each leaving the digest and the limit the
- * caller hydrates from.
- */
 function withheldConflictForWire(conflict: JsonObject): JsonObject {
   return mapConflictSnapshots(conflict, (snapshot) =>
     typeof snapshot.text === "string"
@@ -114,11 +90,6 @@ function withheldConflictForWire(conflict: JsonObject): JsonObject {
   );
 }
 
-/**
- * The daemon's `settled_conflict_json` (lib.rs): the same withholding rule
- * over every side of the conflict a resolution closed, so no part of that
- * answer grows with a body.
- */
 export function settledConflictForWire(conflict: JsonObject): JsonObject {
   return mapConflictSnapshots(conflict, settledSnapshotForWire);
 }
@@ -647,10 +618,6 @@ function validatePreWorkspaceSemantics(method: string, params: JsonObject): void
   }
 }
 
-function serdeOptionalString(object: JsonObject, key: string): string | undefined {
-  return object[key] === null ? undefined : optionalString(object, key);
-}
-
 function optionalNumber(object: JsonObject, key: string): number | undefined {
   const value = object[key];
   if (value === undefined || value === null) return undefined;
@@ -668,10 +635,6 @@ function requestIdempotencyKey(request: Request): string | undefined {
 }
 
 function parseWriteFields(params: JsonObject, request: Request): ParsedWriteFields {
-  serdeOptionalParamString(params, "workspaceId");
-  serdeOptionalParamString(params, "origin");
-  serdeOptionalParamString(params, "summary");
-  serdeOptionalParamString(params, "correlationId");
   return {
     objectId: serdeOptionalParamString(params, "objectId"),
     momentId: serdeOptionalParamString(params, "momentId"),
@@ -712,15 +675,7 @@ function parseBinaryBlobWriteFields(
   };
 }
 
-function parseWorkspaceOnlyFields(params: JsonObject): void {
-  serdeOptionalParamString(params, "workspaceId");
-}
-
 function parseTextRenameFields(params: JsonObject, request: Request): ParsedTextRenameFields {
-  serdeOptionalParamString(params, "workspaceId");
-  serdeOptionalParamString(params, "origin");
-  serdeOptionalParamString(params, "summary");
-  serdeOptionalParamString(params, "correlationId");
   return {
     versionId: serdeRequiredParamString(params, "versionId"),
     fromPath: serdeRequiredParamString(params, "fromPath"),
@@ -731,10 +686,6 @@ function parseTextRenameFields(params: JsonObject, request: Request): ParsedText
 }
 
 function parseTextDeleteFields(params: JsonObject, request: Request): ParsedTextDeleteFields {
-  serdeOptionalParamString(params, "workspaceId");
-  serdeOptionalParamString(params, "origin");
-  serdeOptionalParamString(params, "summary");
-  serdeOptionalParamString(params, "correlationId");
   return {
     versionId: serdeRequiredParamString(params, "versionId"),
     path: serdeRequiredParamString(params, "path"),
@@ -743,12 +694,7 @@ function parseTextDeleteFields(params: JsonObject, request: Request): ParsedText
   };
 }
 
-function parseSecretWriteFields(params: JsonObject, request: Request): ParsedSecretWriteFields {
-  requestIdempotencyKey(request);
-  serdeRequiredParamString(params, "workspaceId");
-  serdeRequiredParamString(params, "origin");
-  serdeOptionalParamString(params, "summary");
-  serdeOptionalParamString(params, "correlationId");
+function parseSecretWriteFields(params: JsonObject): ParsedSecretWriteFields {
   return {
     versionId: serdeRequiredParamString(params, "versionId"),
     path: serdeRequiredParamString(params, "path"),
@@ -757,12 +703,7 @@ function parseSecretWriteFields(params: JsonObject, request: Request): ParsedSec
   };
 }
 
-function parseSecretDeleteFields(params: JsonObject, request: Request): ParsedSecretDeleteFields {
-  requestIdempotencyKey(request);
-  serdeRequiredParamString(params, "workspaceId");
-  serdeRequiredParamString(params, "origin");
-  serdeOptionalParamString(params, "summary");
-  serdeOptionalParamString(params, "correlationId");
+function parseSecretDeleteFields(params: JsonObject): ParsedSecretDeleteFields {
   return {
     versionId: serdeRequiredParamString(params, "versionId"),
     path: serdeRequiredParamString(params, "path"),
@@ -770,8 +711,17 @@ function parseSecretDeleteFields(params: JsonObject, request: Request): ParsedSe
   };
 }
 
+function pathClearFingerprint(params: JsonObject) {
+  if (params.expectedPathClearSinceOrder === undefined) return {};
+  return {
+    expectedPathClearSinceOrder: params.expectedPathClearSinceOrder,
+    expectedPathClearObjectId: params.expectedPathClearObjectId ?? null,
+    expectedPathClearHeadMomentId: params.expectedPathClearHeadMomentId ?? null,
+  };
+}
+
 function requiredOrigin(object: JsonObject): VersionedOrigin {
-  const origin = serdeOptionalString(object, "origin");
+  const origin = serdeOptionalParamString(object, "origin");
   if (origin === undefined || !ACCEPTED_ORIGINS.has(origin)) {
     throw new Error("invalid-metadata");
   }
@@ -1022,6 +972,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     let result: JsonValue;
     try {
       const params = asObject(request.params, `${request.method} params`);
+      validateVersionedParams(VERSIONED_METHOD.textWrite, params, request);
       const parsed = parseTextWriteFields(params, request);
       const workspace = this.requireWorkspaceHandle(request);
       this.validateWorkspaceParam(params, workspace);
@@ -1036,51 +987,18 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const params = asObject(request.params, `${request.method} params`);
     validateVersionedParams(request.method, params, request);
     validatePreWorkspaceSemantics(request.method, params);
-    let parsedTextWrite: ParsedTextWriteFields | undefined;
-    let parsedBinaryWrite: ParsedBinaryWriteFields | undefined;
-    let parsedBinaryBlobWrite: ParsedBinaryBlobWriteFields | undefined;
-    let parsedTextRename: ParsedTextRenameFields | undefined;
-    let parsedTextDelete: ParsedTextDeleteFields | undefined;
-    let parsedSecretWrite: ParsedSecretWriteFields | undefined;
-    let parsedSecretDelete: ParsedSecretDeleteFields | undefined;
-    switch (request.method) {
-      case VERSIONED_METHOD.textWriteBlob: {
-        const bytes = Buffer.from(serdeRequiredParamString(params, "bytesBase64"), "base64");
-        if (sha256([...bytes]) !== params.sha256 || bytes.byteLength > 10 * 1024 * 1024)
-          throw new Error("invalid-input");
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-        const decoded: JsonObject = { ...params, text };
-        delete decoded.sha256;
-        delete decoded.bytesBase64;
-        const parsed = parseTextWriteFields(decoded, request);
-        const workspace = this.requireWorkspaceHandle(request);
-        this.validateWorkspaceParam(decoded, workspace);
-        return this.textWrite(this.workspace(workspace), workspace, decoded, parsed, false);
-      }
-      case VERSIONED_METHOD.textWrite:
-        parsedTextWrite = parseTextWriteFields(params, request);
-        break;
-      case VERSIONED_METHOD.binaryWrite:
-        parsedBinaryWrite = parseBinaryWriteFields(params, request);
-        break;
-      case VERSIONED_METHOD.binaryWriteBlob:
-        parsedBinaryBlobWrite = parseBinaryBlobWriteFields(params, request);
-        break;
-      case VERSIONED_METHOD.textRename:
-        parsedTextRename = parseTextRenameFields(params, request);
-        break;
-      case VERSIONED_METHOD.textDelete:
-        parsedTextDelete = parseTextDeleteFields(params, request);
-        break;
-      case VERSIONED_METHOD.secretsWrite:
-        parsedSecretWrite = parseSecretWriteFields(params, request);
-        break;
-      case VERSIONED_METHOD.secretsDelete:
-        parsedSecretDelete = parseSecretDeleteFields(params, request);
-        break;
-      case VERSIONED_METHOD.versionsEnsureMain:
-        parseWorkspaceOnlyFields(params);
-        break;
+    if (request.method === VERSIONED_METHOD.textWriteBlob) {
+      const bytes = Buffer.from(serdeRequiredParamString(params, "bytesBase64"), "base64");
+      if (sha256([...bytes]) !== params.sha256 || bytes.byteLength > 10 * 1024 * 1024)
+        throw new Error("invalid-input");
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const decoded: JsonObject = { ...params, text };
+      delete decoded.sha256;
+      delete decoded.bytesBase64;
+      const parsed = parseTextWriteFields(decoded, request);
+      const workspace = this.requireWorkspaceHandle(request);
+      this.validateWorkspaceParam(decoded, workspace);
+      return this.textWrite(this.workspace(workspace), workspace, decoded, parsed, false);
     }
     // Rust deserializes method params before it opens the workspace handle.
     // Keep combined-invalid requests on that same refusal boundary.
@@ -1089,7 +1007,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const state = this.workspace(workspace);
     switch (request.method) {
       case VERSIONED_METHOD.textWrite:
-        return this.textWrite(state, workspace, params, parsedTextWrite!);
+        return this.textWrite(state, workspace, params, parseTextWriteFields(params, request));
       case VERSIONED_METHOD.textRead:
         return this.textRead(state, workspace, params);
       case VERSIONED_METHOD.textCheckMove:
@@ -1099,13 +1017,18 @@ export class VersionedLoopbackEngine implements EngineTransport {
       case VERSIONED_METHOD.textReadBlob:
         return this.textReadBlob(state, params);
       case VERSIONED_METHOD.binaryWrite:
-        return this.binaryWrite(state, workspace, params, parsedBinaryWrite!);
+        return this.binaryWrite(state, workspace, params, parseBinaryWriteFields(params, request));
       case VERSIONED_METHOD.binaryWriteBlob:
-        return this.binaryWriteBlob(state, workspace, params, parsedBinaryBlobWrite!);
+        return this.binaryWriteBlob(
+          state,
+          workspace,
+          params,
+          parseBinaryBlobWriteFields(params, request),
+        );
       case VERSIONED_METHOD.textRename:
-        return this.textRename(state, workspace, params, parsedTextRename!);
+        return this.textRename(state, workspace, params, parseTextRenameFields(params, request));
       case VERSIONED_METHOD.textDelete:
-        return this.textDelete(state, workspace, params, parsedTextDelete!);
+        return this.textDelete(state, workspace, params, parseTextDeleteFields(params, request));
       case VERSIONED_METHOD.textRollback:
         return this.textRollback(state, workspace, params, request);
       case "files.resolve":
@@ -1146,7 +1069,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       case VERSIONED_METHOD.versionsCompareFiles:
         return this.compareFiles(state, params);
       case VERSIONED_METHOD.secretsWrite:
-        return this.secretWrite(state, workspace, params, parsedSecretWrite!);
+        return this.secretWrite(state, workspace, params, parseSecretWriteFields(params));
       case VERSIONED_METHOD.secretsList:
         return this.secretList(state, params);
       case VERSIONED_METHOD.secretsStateExists:
@@ -1170,7 +1093,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
         // This engine has no folder, so it sets nothing aside.
         return { setAside: false };
       case VERSIONED_METHOD.secretsDelete:
-        return this.secretDelete(state, workspace, params, parsedSecretDelete!);
+        return this.secretDelete(state, workspace, params, parseSecretDeleteFields(params));
       case VERSIONED_METHOD.secretsFork:
         return this.secretFork(state, params);
       case VERSIONED_METHOD.secretsCompare:
@@ -1254,7 +1177,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
         historySource.wire.versionId !== versionId ||
         historySource.wire.path !== path ||
         historySource.wire.operation === "rename" ||
-        historySource.wire.syncRecordOnly ||
         historySource.before?.contentKind !== "text" ||
         historySource.before.text !== text)
     ) {
@@ -1453,7 +1375,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
 
   private textReadBlob(state: WorkspaceState, params: JsonObject): JsonValue {
     const digest = requiredString(params, "sha256", "text readBlob").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("invalid-input");
     const text = this.bodyForDigest(state, digest);
     if (text === null) throw new Error("file-not-found");
     const bytes = [...Buffer.from(text, "utf8")];
@@ -1513,7 +1434,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
         historySource.wire.versionId !== versionId ||
         historySource.wire.path !== path ||
         historySource.wire.operation === "rename" ||
-        historySource.wire.syncRecordOnly ||
         historySource.before?.contentKind !== "binary" ||
         historySource.before.binarySha !== sha256(bytes))
     ) {
@@ -1651,12 +1571,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const expectedSha = parsed.sha256.toLowerCase();
     const encoded = parsed.bytesBase64;
     if (!/^[0-9a-f]{64}$/.test(expectedSha)) throw new Error("invalid-input");
-    // The blob handler validates origin, metadata and author before it decodes
-    // or looks up the bytes (lib.rs versionedBinary.writeBlob: origin, metadata,
-    // validated_author, then the decode), the opposite order from
-    // versionedBinary.write, which decodes first. So a request wrong in both ways
-    // answers for the metadata or author here and for the bytes there.
-    // binaryWrite re-derives all three; these calls exist for the refusal order.
+    // Blob writes check metadata and author before decoding. Inline writes decode first.
     requiredOrigin(params);
     this.momentMetadataFields(params);
     const bytes = encoded === undefined ? state.blobs.get(expectedSha) : [...decodeBase64(encoded)];
@@ -1793,27 +1708,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     );
     this.assertFreshMoment(state, momentId);
     const now = nowMs ?? this.clock++;
-    // The removed content, not an empty tombstone: a delete moment repeats it
-    // on the after side (store.rs `delete_text_in_tx`, the `?8` params).
-    const removed: LoopbackFile = {
-      ...copyFile(before),
-      updatedAtMs: now,
-      latestMomentId: momentId,
-      metadataOrigin: origin,
-    };
-    const moment = this.makeMoment(
-      version,
-      path,
-      momentId,
-      "delete",
-      removed,
-      before,
-      now,
-      metadata,
-    );
-    const internal = { wire: moment, before: copyFile(before) };
-    state.moments.set(momentId, internal);
-    version.files.delete(path);
+    const moment = this.commitDelete(state, version, path, momentId, before, now, origin, metadata);
     const result: JsonObject = {
       object: this.fileObject(workspace, before.objectId, now),
       before: this.snapshotMetadata(workspace, version.id, path, before),
@@ -1985,7 +1880,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
 
   private binaryReadBlob(state: WorkspaceState, params: JsonObject): JsonValue {
     const digest = requiredString(params, "sha256", "readBlob").toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(digest)) throw new Error("invalid-input");
     // Daemon parity: only workspace-REFERENCED digests are served — a rolled-
     // back mutation's orphaned bytes answer file-not-found like the daemon's
     // reference gate.
@@ -2194,39 +2088,32 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const current = target.files.get(path);
     const base = this.mergeBaseOf(named, path);
     const comparison = this.comparisonRecord(workspace, path, target, source);
-    // The fast-forward writes a side through the text seam, so both live sides
-    // must be text. The base does not gate it: a binary base can never
-    // compare equal to a text current. The line merge below reads all three, and
-    // its own kind check keeps a binary ancestor out.
+    const skipWrite = (
+      outcome:
+        | { status: "unchanged"; reason: "already-same" | "source-unchanged" }
+        | { status: "conflict"; conflictId: string },
+    ) => {
+      const result: JsonObject = {
+        ...outcome,
+        comparison,
+        deduped: false,
+        materializeEnqueued: false,
+        materialized: false,
+        materializeOutcome: "skipped",
+      };
+      this.recordReplay(state, requestId, params, result, fingerprint);
+      return result;
+    };
+    // A binary ancestor cannot match a text current. Only a three-way text merge needs a text base.
     const liveSidesBinary = incoming?.contentKind === "binary" || current?.contentKind === "binary";
     if (this.filesEqual(incoming, current)) {
       if (!this.filesEqual(incoming, base)) {
         (named.mergeBase ??= new Map()).set(path, incoming && copyFile(incoming));
       }
-      const result: JsonObject = {
-        status: "unchanged",
-        reason: "already-same",
-        comparison,
-        deduped: false,
-        materializeEnqueued: false,
-        materialized: false,
-        materializeOutcome: "skipped",
-      };
-      this.recordReplay(state, requestId, params, result, fingerprint);
-      return result;
+      return skipWrite({ status: "unchanged", reason: "already-same" });
     }
     if (this.filesEqual(incoming, base)) {
-      const result: JsonObject = {
-        status: "unchanged",
-        reason: "source-unchanged",
-        comparison,
-        deduped: false,
-        materializeEnqueued: false,
-        materialized: false,
-        materializeOutcome: "skipped",
-      };
-      this.recordReplay(state, requestId, params, result, fingerprint);
-      return result;
+      return skipWrite({ status: "unchanged", reason: "source-unchanged" });
     }
     let textToWrite = incoming?.text;
     // A source-only binary change fast-forwards through the binary seam:
@@ -2243,31 +2130,11 @@ export class VersionedLoopbackEngine implements EngineTransport {
           : { status: "conflict" as const };
       if (cleanMerge.status === "merged") {
         if (cleanMerge.text === current?.text) {
-          const result: JsonObject = {
-            status: "unchanged",
-            reason: "already-same",
-            comparison,
-            deduped: false,
-            materializeEnqueued: false,
-            materialized: false,
-            materializeOutcome: "skipped",
-          };
-          this.recordReplay(state, requestId, params, result, fingerprint);
-          return result;
+          return skipWrite({ status: "unchanged", reason: "already-same" });
         }
         textToWrite = cleanMerge.text;
       } else {
-        const result: JsonObject = {
-          status: "conflict",
-          conflictId,
-          comparison,
-          deduped: false,
-          materializeEnqueued: false,
-          materialized: false,
-          materializeOutcome: "skipped",
-        };
-        this.recordReplay(state, requestId, params, result, fingerprint);
-        return result;
+        return skipWrite({ status: "conflict", conflictId });
       }
     }
     (named.mergeBase ??= new Map()).set(path, incoming && copyFile(incoming));
@@ -2275,27 +2142,16 @@ export class VersionedLoopbackEngine implements EngineTransport {
     if (!incoming) {
       const before = this.file(target, path);
       const now = optionalNumber(params, "nowMs") ?? this.clock++;
-      // The removed content, as the delete moment's after side (see the delete
-      // handler above).
-      const removed: LoopbackFile = {
-        ...copyFile(before),
-        updatedAtMs: now,
-        latestMomentId: momentId,
-        metadataOrigin: origin,
-      };
-      const moment = this.makeMoment(
+      const moment = this.commitDelete(
+        state,
         target,
         path,
         momentId,
-        "delete",
-        removed,
         before,
         now,
+        origin,
         metadata,
       );
-      const internal: InternalMoment = { wire: moment, before: copyFile(before) };
-      target.files.delete(path);
-      state.moments.set(momentId, internal);
       const result: JsonObject = {
         status: "merged",
         writeKind: "delete",
@@ -2870,7 +2726,6 @@ export class VersionedLoopbackEngine implements EngineTransport {
               "versionId",
               "objectId",
               "path",
-              "beforePath",
               "recordedAtMs",
               "operation",
               "afterContentKind",
@@ -2986,7 +2841,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
   }
 
   private validateWorkspaceParam(params: JsonObject, workspace: string): void {
-    const candidate = serdeOptionalString(params, "workspaceId");
+    const candidate = serdeOptionalParamString(params, "workspaceId");
     if (candidate !== undefined && candidate !== workspace) throw new Error("invalid-workspace");
   }
 
@@ -3060,19 +2915,11 @@ export class VersionedLoopbackEngine implements EngineTransport {
       throw new Error("invalid-params");
     }
     const targetKey = path.normalize("NFC").toLowerCase();
-    const captureRecoveryOrigins = new Set([
-      "capture-recovery",
-      "capture-recovery-cleared",
-      "merge-removal",
-      "merge-removal-cleared",
-    ]);
     for (const entry of state.moments.values()) {
       const m = entry.wire;
       if (m.versionId !== versionId) continue;
       if (m.momentOrder <= order) continue;
       if (m.objectId === allowedObjectId) continue;
-      if (m.syncRecordOnly) continue;
-      if (captureRecoveryOrigins.has(m.metadataOrigin)) continue;
       if (
         m.metadataOrigin === "restore" &&
         typeof correlationId === "string" &&
@@ -3122,13 +2969,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       publish: params.publish === true,
       createOnly: params.createOnly === true,
       expectedSha256: params.expectedSha256 ?? null,
-      ...(params.expectedPathClearSinceOrder !== undefined
-        ? {
-            expectedPathClearSinceOrder: params.expectedPathClearSinceOrder,
-            expectedPathClearObjectId: params.expectedPathClearObjectId ?? null,
-            expectedPathClearHeadMomentId: params.expectedPathClearHeadMomentId ?? null,
-          }
-        : {}),
+      ...pathClearFingerprint(params),
       momentId,
       objectId,
       metadataOrigin: origin,
@@ -3151,13 +2992,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       operation: "versioned-binary-write",
       createOnly: params.createOnly === true,
       expectedSha256: params.expectedSha256 ?? null,
-      ...(params.expectedPathClearSinceOrder !== undefined
-        ? {
-            expectedPathClearSinceOrder: params.expectedPathClearSinceOrder,
-            expectedPathClearObjectId: params.expectedPathClearObjectId ?? null,
-            expectedPathClearHeadMomentId: params.expectedPathClearHeadMomentId ?? null,
-          }
-        : {}),
+      ...pathClearFingerprint(params),
       workspaceId: workspace,
       versionId: params.versionId,
       path: params.path,
@@ -3210,13 +3045,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
       authorJson: this.writeAuthorFingerprint(params),
       ...(params.expectedObjectId != null ? { expectedObjectId: params.expectedObjectId } : {}),
       ...(params.expectedSha256 != null ? { expectedSha256: params.expectedSha256 } : {}),
-      ...(params.expectedPathClearSinceOrder !== undefined
-        ? {
-            expectedPathClearSinceOrder: params.expectedPathClearSinceOrder,
-            expectedPathClearObjectId: params.expectedPathClearObjectId ?? null,
-            expectedPathClearHeadMomentId: params.expectedPathClearHeadMomentId ?? null,
-          }
-        : {}),
+      ...pathClearFingerprint(params),
     });
   }
 
@@ -3346,6 +3175,38 @@ export class VersionedLoopbackEngine implements EngineTransport {
     };
   }
 
+  private commitDelete(
+    state: WorkspaceState,
+    version: LoopbackVersion,
+    path: string,
+    momentId: string,
+    before: LoopbackFile,
+    now: number,
+    origin: VersionedOrigin,
+    metadata: JsonObject,
+  ): MomentRecord {
+    // A delete records the removed content on both sides of the moment.
+    const removed = {
+      ...copyFile(before),
+      updatedAtMs: now,
+      latestMomentId: momentId,
+      metadataOrigin: origin,
+    };
+    const moment = this.makeMoment(
+      version,
+      path,
+      momentId,
+      "delete",
+      removed,
+      before,
+      now,
+      metadata,
+    );
+    state.moments.set(momentId, { wire: moment, before: copyFile(before) });
+    version.files.delete(path);
+    return moment;
+  }
+
   private makeMoment(
     version: LoopbackVersion,
     path: string,
@@ -3469,7 +3330,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
   private latestMomentId(state: WorkspaceState, versionId: string): string | undefined {
     return [...state.moments.values()]
       .map((moment) => moment.wire)
-      .filter((moment) => moment.versionId === versionId && !moment.syncRecordOnly)
+      .filter((moment) => moment.versionId === versionId)
       .sort((left, right) => right.momentOrder - left.momentOrder)[0]?.momentId;
   }
 

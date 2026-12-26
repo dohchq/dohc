@@ -1618,6 +1618,115 @@
           }
         }
       ]
+    },
+    {
+      "name": "chat pages and read marks use write order while stream and request cursors break time ties by code point",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "asks",
+            "messageId": "😀",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "@agent question",
+            "nowMs": 7,
+            "lane": "chat"
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "z",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "First reply",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "\uE000",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Second reply",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.list",
+          "params": {
+            "threadId": "asks",
+            "afterMessageOrder": 0
+          },
+          "expect": {
+            "result": {
+              "messages": [
+                {
+                  "id": "z"
+                },
+                {
+                  "id": "\uE000"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listRequestsPage",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "after": {
+              "createdAtMs": 7,
+              "messageId": "\uE000"
+            },
+            "pageLimit": 10
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "😀"
+                }
+              ],
+              "more": false
+            }
+          }
+        },
+        {
+          "method": "chats.stream.list",
+          "params": {
+            "channelId": "channel-1",
+            "pageLimit": 1
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "position": {
+                    "id": "😀"
+                  }
+                }
+              ],
+              "readPosition": {
+                "id": "😀"
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }
