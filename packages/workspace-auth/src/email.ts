@@ -82,9 +82,6 @@ export const mailto = (address: string, color = MUTED): Markup =>
 const p = (cls: string, style: string, content: Inline | readonly Inline[]) =>
   `<p class="${cls}" style="margin:0;font-family:${FONT};${style}">${html(content)}</p>`;
 
-const spacer = (px: number) =>
-  `<div style="height:${px}px;line-height:${px}px;font-size:1px;">&nbsp;</div>`;
-
 export const heading = (text: string, first = false): Markup =>
   markup(
     `<h1 class="h1 ink" style="margin:${first ? 0 : 22}px 0 ${first ? 8 : 18}px;font-family:${FONT};font-size:24px;line-height:32px;font-weight:700;color:${INK};letter-spacing:-0.3px;">${escapeHtml(text)}</h1>`,
@@ -132,7 +129,8 @@ export function button(url: string, label: string): Markup {
 </table>`);
 }
 
-export const gap = (px: number): Markup => markup(spacer(px));
+export const gap = (px: number): Markup =>
+  markup(`<div style="height:${px}px;line-height:${px}px;font-size:1px;">&nbsp;</div>`);
 
 export const rule = (): Markup =>
   markup(`
