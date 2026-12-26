@@ -3,6 +3,7 @@ import { readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { LINE_END } from "./helpers/keys";
 import { runDohcCli } from "./helpers/dohcCli";
 import { reopenWithVersions } from "./helpers/versions";
 import {
@@ -43,7 +44,7 @@ async function renameInDohc(page: Page, fromPath: string, toPath: string) {
 
 async function typeAtEnd(page: Page, widget: Locator, line: string, text: string) {
   await widget.getByText(line, { exact: true }).click();
-  await page.keyboard.press("End");
+  await page.keyboard.press(LINE_END);
   await page.keyboard.type(text);
 }
 

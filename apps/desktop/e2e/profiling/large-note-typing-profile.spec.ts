@@ -7,8 +7,10 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { launchDesktopApp } from "../helpers/desktopApp";
+import { LINE_END } from "../helpers/keys";
 import { LARGE_NOTE_SECTIONS, largeNote, type LargeNoteKind } from "../helpers/largeNotes";
 import { startCdpCapture } from "./cdpCapture";
+import { profileOutputDir } from "./harness";
 import {
   cleanupDesktopWorkspace,
   closeHomeFile,
@@ -24,14 +26,10 @@ const exec = promisify(execFile);
 const SAMPLES = Number(process.env.DOHC_LARGE_NOTE_SAMPLES ?? 60);
 const WARMUPS = 5;
 const KEY_INTERVAL_MS = Number(process.env.DOHC_LARGE_NOTE_KEY_INTERVAL_MS ?? 100);
-const TRACE = process.env.DOHC_LARGE_NOTE_TRACE === "1";
-// "timeline" records a Chromium trace of the measured keys instead: layout, style and paint times.
-const TIMELINE = process.env.DOHC_LARGE_NOTE_TRACE === "timeline";
+const TRACE = process.env.DOHC_LARGE_NOTE_TRACE;
 // How long the note must go without a long task before its keys are timed. 0 times the
 // keys a person types as soon as the note opens.
 const QUIET_MS = Number(process.env.DOHC_LARGE_NOTE_QUIET_MS ?? 3_000);
-// "open" traces every process from the click that opens a note until its caret is placed.
-const OPEN_TRACE = process.env.DOHC_LARGE_NOTE_TRACE === "open";
 // "0" turns the spellchecker off for the run, to measure what it costs.
 const SPELLCHECK = process.env.DOHC_LARGE_NOTE_SPELLCHECK !== "0";
 // CSS added to the page for a controlled comparison, such as hiding one kind of widget.
@@ -221,6 +219,11 @@ const stats = (samples: number[]) => {
 
 test("@large-note-typing times keystrokes in small, plain and block-heavy notes", async ({}, testInfo) => {
   test.setTimeout(30 * 60_000);
+  const cpuProfile = TRACE === "1";
+  const openDir = TRACE === "open" ? profileOutputDir() : undefined;
+  const timelineDir = TRACE === "timeline" ? profileOutputDir() : undefined;
+  // A passing test's attachments are not kept on disk, so results also go to the output folder.
+  const output = openDir ?? timelineDir ?? process.env.DOHC_PROFILE_OUTPUT?.trim();
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   let sampling = true;
@@ -261,8 +264,6 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
     if (EXTRA_CSS) await page.addStyleTag({ content: EXTRA_CSS });
     const rounds: Array<Record<string, unknown> & { kind: Kind; samples: InputTiming[] }> = [];
     const testStartedAt = performance.now();
-    // A passing test's attachments are not kept on disk, so results also go to the output folder.
-    const output = process.env.DOHC_PROFILE_OUTPUT?.trim();
     if (output) await mkdir(output, { recursive: true });
     const keep = async (name: string, value: unknown) => {
       const body = JSON.stringify(value);
@@ -299,8 +300,8 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       await openHomeFilesModal(page);
       const headings = kind === "small" ? 12 : LARGE_NOTE_SECTIONS;
       // From before the open: main keeps working long after the note is editable.
-      const stopMainProfile = TRACE ? await startMainProfile(desktop.app) : null;
-      if (OPEN_TRACE)
+      const stopMainProfile = cpuProfile ? await startMainProfile(desktop.app) : null;
+      if (openDir)
         await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.startRecording({
             included_categories: ["toplevel", "accessibility", "ipc", "mojom", "devtools.timeline"],
@@ -334,23 +335,23 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
         .nth(Math.floor(headings / 2))
         .locator("xpath=following-sibling::p[1]")
         .click({ timeout: 600_000 });
-      await page.keyboard.press("End");
+      await page.keyboard.press(LINE_END);
       const clickToCaretMs = performance.now() - clickStartedAt;
       step(
         `caret placed after ${Math.round(clickToCaretMs)} ms, accessibility [${await accessibilityFeatures()}]`,
       );
-      if (OPEN_TRACE && output) {
+      if (openDir) {
         const recorded = await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.stopRecording(),
         );
-        await copyFile(recorded, join(output, `${kind}-${rounds.length + 1}-open-trace.json`));
+        await copyFile(recorded, join(openDir, `${kind}-${rounds.length + 1}-open-trace.json`));
       }
       // The profile covers the warm-ups too: the first keys after an open are the slowest.
-      const capture = TRACE ? await startCdpCapture(desktop.app, page) : null;
+      const capture = cpuProfile ? await startCdpCapture(desktop.app, page) : null;
       const warmups = await typeKeys(keyboard, page, WARMUPS);
       step(`warm-ups ${warmups.map((sample) => Math.round(sample.totalMs)).join(", ")} ms`);
       const before = await processes(appPid);
-      if (TIMELINE)
+      if (timelineDir)
         await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.startRecording({
             included_categories: [
@@ -365,11 +366,11 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       const samples = await typeKeys(keyboard, page, SAMPLES);
       const typingMs = performance.now() - typingStartedAt;
       step(`typed ${SAMPLES} keys in ${Math.round(typingMs)} ms`);
-      if (TIMELINE && output) {
+      if (timelineDir) {
         const recorded = await desktop.app.evaluate(({ contentTracing }) =>
           contentTracing.stopRecording(),
         );
-        await copyFile(recorded, join(output, `${kind}-${rounds.length + 1}-timeline.json`));
+        await copyFile(recorded, join(timelineDir, `${kind}-${rounds.length + 1}-timeline.json`));
       }
       const captured = capture ? await capture.stop() : null;
       const afterTyping = await processes(appPid);
@@ -415,7 +416,7 @@ test("@large-note-typing times keystrokes in small, plain and block-heavy notes"
       samplesPerRound: SAMPLES,
       method: "key event timestamp to changed input, to the first frame, and to the second frame",
       keyIntervalMs: KEY_INTERVAL_MS,
-      profiling: TRACE,
+      profiling: cpuProfile || !!timelineDir || !!openDir,
       spellcheck: SPELLCHECK,
       switches: SWITCHES,
       disabledFeatures: DISABLED_FEATURES,

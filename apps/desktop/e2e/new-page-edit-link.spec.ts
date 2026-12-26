@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { LINE_END } from "./helpers/keys";
 import { textFileTrackedByEngine } from "./helpers/engineDb";
 import {
   approveDesktop,
@@ -109,15 +110,6 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
         if (error?.code === "ENOENT") return "";
         throw error;
       });
-    // A note that never goes live can keep a link holder out of another note beside it, so each line names the notes shared before.
-    const sharedNotes: string[] = [];
-    const relayLines = () =>
-      new Set(
-        stack!
-          .relayOutput()
-          .split("\n")
-          .filter((line) => /activation pass failed|refus/iu.test(line)),
-      );
 
     const shareAndEdit = async (
       name: string,
@@ -126,10 +118,6 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
       linkHolder: boolean,
       afterLink?: () => Promise<void>,
     ) => {
-      const before = relayLines();
-      const earlier = [...sharedNotes];
-      sharedNotes.push(path);
-      const started = Date.now();
       const link = await page.evaluate(
         ({ workspaceId, path }) =>
           (window as unknown as { dohcDesktop: Api }).dohcDesktop.createRelayShareLink({
@@ -161,36 +149,13 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
           () => true,
           () => false,
         );
-      const lines = [...relayLines()].filter((line) => !before.has(line));
-      console.log(
-        `[new-page-edit-link] ${name}: live ${live} after ${Date.now() - started} ms, last status ${status}; shared before: ${earlier.join(", ") || "none"}; relay lines:\n${lines.join("\n") || "(none)"}`,
-      );
       // Soft, so one run reports every case.
       expect.soft(live, `${name}: the note goes live; last status ${status}`).toBe(true);
-      if (!linkHolder) return;
+      if (!linkHolder || !live) return;
 
       const fileButton = path.slice(path.lastIndexOf("/") + 1);
       const browserPage = await shared!.browser.newPage();
       browserPage.on("pageerror", (error) => shared!.failures.push(error.message));
-      if (!live) {
-        // Reported, not asserted: what a link holder sees when the note never goes live.
-        const seen = await (async () => {
-          await browserPage.goto(`${sharedDatasetViewerOrigin}/s${new URL(link.url).hash}`);
-          await browserPage
-            .getByRole("button", { name: fileButton, exact: true })
-            .click({ timeout: 15_000 });
-          await browserPage
-            .getByRole("button", { name: "Edit file", exact: true })
-            .click({ timeout: 15_000 });
-          return await browserPage
-            .getByText(/unavailable|try again/iu)
-            .first()
-            .innerText({ timeout: 30_000 });
-        })().catch((error) => `nothing matched: ${String(error).split("\n", 1)[0]}`);
-        console.log(`[new-page-edit-link] ${name}: the link holder sees: ${seen}`);
-        await browserPage.close();
-        return;
-      }
       await browserPage.goto(`${sharedDatasetViewerOrigin}/s${new URL(link.url).hash}`);
       await browserPage
         .getByRole("button", { name: fileButton, exact: true })
@@ -206,7 +171,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
       await expect(linkEditor).toBeEditable({ timeout: 15_000 });
       const marker = ` browser-${randomBytes(8).toString("hex")}`;
       await linkEditor.getByText(body, { exact: true }).click({ timeout: 15_000 });
-      await browserPage.keyboard.press("End");
+      await browserPage.keyboard.press(LINE_END);
       await browserPage.keyboard.insertText(marker);
       await expect
         .poll(async () => (await ownerFile(path)).includes(`${body}${marker}`), {
@@ -236,7 +201,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 30_000 });
     await expect(editor(page)).toBeVisible();
     await editor(page).getByText("Written by the app.").click();
-    await page.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(" Then typed.");
     await expect
       .poll(async () => await ownerFile(written), { timeout: 30_000 })

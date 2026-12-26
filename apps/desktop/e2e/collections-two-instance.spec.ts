@@ -13,7 +13,7 @@ import { waitForVisibleAnimations } from "./helpers/animations";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { ydocLineageClaimStatus } from "./helpers/engineDb";
-import { DOCUMENT_END } from "./helpers/keys";
+import { DOCUMENT_END, LINE_END } from "./helpers/keys";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -150,7 +150,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     await page.getByRole("button", { name: "Use a workspace code" }).click();
     const code = page.getByTestId("join-sync-code");
     await code.fill(`dohc-sync:${workspaceId}:${relay.baseUrl}x`);
-    await code.press("End");
+    await code.press(LINE_END);
     await code.press("Backspace");
     await page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(page);

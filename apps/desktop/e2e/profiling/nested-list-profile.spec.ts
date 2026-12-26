@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { cpus, freemem, totalmem } from "node:os";
 import { launchDesktopApp } from "../helpers/desktopApp";
+import { LINE_END } from "../helpers/keys";
 import { startCdpCapture } from "./cdpCapture";
 import {
   cleanupDesktopWorkspace,
@@ -94,7 +95,7 @@ test("@nested-list-performance compares typing in 2000 flat and nested items", a
       await expect(editor.locator("li li li")).toHaveCount(kind === "nested" ? 666 : 0);
       await expect(editor.locator("li li li li")).toHaveCount(0);
       await editor.locator("li > p").nth(1997).click();
-      await page.keyboard.press("End");
+      await page.keyboard.press(LINE_END);
       for (let i = 0; i < 5; i++) await inputSample(page);
       const capture =
         process.env.DOHC_NESTED_LIST_TRACE === "1"

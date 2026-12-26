@@ -9,6 +9,7 @@ import {
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDesktopEngineHealthy, launchDesktopApp } from "./helpers/desktopApp";
+import { LINE_END } from "./helpers/keys";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { ydocUpdateAuthors } from "./helpers/engineDb";
 import { reopenWithVersions } from "./helpers/versions";
@@ -203,7 +204,7 @@ test("@restart-durability-person-agent a document remains editable by its person
         .getByTestId("markdown-editor")
         .getByText("The person continues here.")
         .click();
-      await second.page.keyboard.press("End");
+      await second.page.keyboard.press(LINE_END);
       await second.page.keyboard.type(" Human continued after restart.");
       await expect(second.page.getByTestId("markdown-editor")).toContainText(
         "The person continues here. Human continued after restart.",
@@ -273,7 +274,7 @@ test("an agent's edit merges into a document the person is typing in", async ({}
     // The person puts the cursor at the end of their paragraph and types.
     const editor = page.getByTestId("markdown-editor");
     await editor.getByText("The person writes here.").click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(" Typed before.");
     await expect
       .poll(
@@ -534,7 +535,7 @@ test("an agent's version change keeps what the person typed but main had not see
 
     const editor = page.getByTestId("markdown-editor");
     await editor.getByText("The person writes here.").click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(LINE_END);
     await holdEditorUpdates(desktop);
     await page.keyboard.type(" Queued.");
     await expect(editor).toContainText("The person writes here. Queued.");

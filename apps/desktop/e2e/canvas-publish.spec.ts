@@ -259,9 +259,7 @@ window.addEventListener("message",event=>{
       return parts.join("\n");
     };
     const privateMarks = () => [
-      canaries.row,
-      canaries.file,
-      canaries.room,
+      ...Object.values(canaries),
       ...privateIds,
       "canvas.dohc.json",
       "plans.md",

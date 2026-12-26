@@ -11,11 +11,6 @@ import {
 } from "@dohc/live-session-contract/live-object-binding";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 
-// The one source of truth for the e2e SQLite helpers that read the
-// workspace engine.db. These are load-bearing for the "no double-journal"
-// invariant (workspace-engine-editor.spec) and the decoupling proof
-// (workspace-collab-decoupling.spec); keeping a single copy stops the two specs
-// from drifting (e.g. one getting a schema fix the other misses).
 const requireModule = createRequire(import.meta.url);
 
 type DatabaseSyncCtor = new (
@@ -42,20 +37,27 @@ export interface EngineMoment {
   summary: string | null;
 }
 
-// Only a database that cannot be opened reads as "not ready, poll again", and
-// only by error code — never by matching message text, which is the rule the
-// relay helper already follows.
-//
 // `node:sqlite` reports every sqlite failure as `code: "ERR_SQLITE_ERROR"` and
 // carries the real result code in `errcode`, so an absent engine.db arrives as
 // SQLITE_CANTOPEN (14), not as ENOENT. ENOENT stays for a filesystem-level
 // failure raised before sqlite sees the path.
 const SQLITE_CANTOPEN = 14;
 
-function isDbNotOpenable(error: unknown, dbOpened: boolean): boolean {
-  if (dbOpened) return false;
-  if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return true;
-  return (error as { errcode?: unknown } | undefined)?.errcode === SQLITE_CANTOPEN;
+// Poll only on open failures. Query errors and malformed rows must reach the test.
+export function withReadOnlyDb<T>(path: string, fn: (db: EngineDb) => T): T | null {
+  let db: EngineDb;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+    if ((error as { errcode?: unknown } | undefined)?.errcode === SQLITE_CANTOPEN) return null;
+    throw error;
+  }
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
 }
 
 // Every (table, column) this file reads.
@@ -149,9 +151,7 @@ function missingSchemaNames(db: EngineDb): string[] {
 }
 
 export function withEngineDb<T>(rootPath: string, fn: (db: EngineDb) => T): T | null {
-  let db: EngineDb | null = null;
-  try {
-    db = new DatabaseSync(join(rootPath, ".dohc/engine/engine.db"), { readOnly: true });
+  return withReadOnlyDb(join(rootPath, ".dohc/engine/engine.db"), (db) => {
     if (missingSchemaNames(db).length === 0) return fn(db);
     if (!schemaSettled(db)) return null;
     // Every read above is its own snapshot, so the daemon can commit the rest
@@ -169,12 +169,7 @@ export function withEngineDb<T>(rootPath: string, fn: (db: EngineDb) => T): T | 
       `engine.db has no ${missing.join(", ")}, and its migration ledger has settled ` +
         `${BASELINE_MIGRATION_ID}: these e2e readers query a schema the engine no longer has.`,
     );
-  } catch (error) {
-    if (isDbNotOpenable(error, db !== null)) return null;
-    throw error;
-  } finally {
-    db?.close();
-  }
+  });
 }
 
 export function ydocUpdateCount(rootPath: string): number {

@@ -1,3 +1,4 @@
+import type { RelayWorkspaceIdentity } from "@dohc/workspace-contracts/relay";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -15,12 +16,7 @@ import {
   startSharedDatasetBrowser,
 } from "./helpers/sharedDatasetBrowser";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
-import {
-  relayAdoptedIdentity,
-  spawnSyncRelay,
-  type RelayWorkspaceIdentity,
-  type SyncRelayHandle,
-} from "./helpers/syncRelay";
+import { relayAdoptedIdentity, spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
   closeHomeFile,
