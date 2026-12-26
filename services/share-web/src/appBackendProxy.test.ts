@@ -74,14 +74,14 @@ function forward(
     relayUrl: "https://relay.example.org",
     publicationId: "a".repeat(64),
     authorityRevision: 7,
-    ...(link ? { capability: "server-cap", profileSecret: "server-profile" } : {}),
+    link,
     fileRoute,
     signal,
     fetchRelay,
   });
 }
 
-it("forwards to fixed backend routes with launch authority and no browser credentials", async () => {
+it("forwards to fixed backend routes without credentials before the launch authorizes them", async () => {
   for (const [body, action, expected, reply] of [
     [
       { id: "one", op: "backend.attempt", operation: "register", request: { action: "get" } },
@@ -120,9 +120,7 @@ it("forwards to fixed backend routes with launch authority and no browser creden
       expect(request.method).toBe("POST");
       expect(request.redirect).toBe("manual");
       expect(Object.fromEntries(request.headers)).toEqual({
-        authorization: "LinkCapability server-cap",
         "content-type": "application/json",
-        "x-dohc-link-profile-secret": "server-profile",
       });
       expect(await request.json()).toEqual(expected);
       return Response.json(reply);
@@ -214,4 +212,12 @@ it("rejects caller identities, authority revisions, paths, and other extra input
     expect((await forward(body, relay)).status).toBe(404);
   expect((await forward(invoke, relay, "text/plain")).status).toBe(404);
   expect(calls).toBe(0);
+});
+
+it("reports a lost write reply as unavailable", async () => {
+  const response = await forward(invoke, async () => {
+    throw new Error("connection lost");
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_unavailable" });
 });
