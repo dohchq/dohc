@@ -190,7 +190,6 @@ describe("EngineRelayClient real daemon", () => {
         // IDENTITY_REQUIRED and retries. Do not pre-claim the sender here.
         const sync = createRelaySyncEngine({
           rootDir: senderRoot,
-          relay: { baseUrl: relay.baseUrl, token: "relay-test-token" },
           operations: sender.client,
           // This fixture has only chats; the daemon materializes them.
           capture: {
@@ -221,21 +220,8 @@ describe("EngineRelayClient real daemon", () => {
           "fetched counts are insufficient unless the second replica materializes the channel",
         ).toContain("relay-e2e-channel");
 
-        // `closeAll()` is a ONE-WAY door: it clears `acceptingRuns`, which
-        // nothing ever restores, so every later `acquire()` throws
-        // "Rust engine workspace sessions are closed." (asserted as a contract
-        // in engineWorkspaceSessions.test.ts). This test called it and then
-        // kept using the same object, so it could never have passed — and the
-        // suite's own private binary gate meant nobody found out. Production
-        // is unaffected: closeAllRelayTransportWorkspaces fans out over the
-        // non-terminal closeWorkspace().
-        //
-        // Scope, stated honestly: this re-opens the workspace against the
-        // same running daemon, so it proves the pull survives a session
-        // close/re-open, not that it survives a process restart. Restarting
-        // the daemon would prove more, but EngineDaemonLifecycle.stop() is
-        // itself terminal ("already stopping"), so that needs a second
-        // lifecycle rather than a contortion of this one.
+        // closeAll() is terminal. Reopen just this workspace to check that the
+        // pull survives a session close and reopen in the same running daemon.
         await receiver.sessions.closeWorkspace(workspaceId);
         expect(await channelIds(receiver.sessions, workspaceId, receiverRoot)).toContain(
           "relay-e2e-channel",
