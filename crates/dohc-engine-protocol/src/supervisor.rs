@@ -151,6 +151,10 @@ impl<S: EngineService + 'static> Supervisor<S> {
             cancels.insert(request.id, cancel.clone());
         }
 
+        let registration = Registration {
+            cancels: self.cancels.clone(),
+            id: request.id,
+        };
         let capacity = self.capacity;
         if self
             .admitted
@@ -159,13 +163,13 @@ impl<S: EngineService + 'static> Supervisor<S> {
             })
             .is_err()
         {
-            lock(&self.cancels).remove(&request.id);
             return Err(WireError::new(
                 ErrorCode::Overloaded,
                 "request queue is full",
             ));
         }
 
+        let admission = Admission(self.admitted.clone());
         let requested = request
             .deadline_ms
             .map(|ms| Duration::from_millis(u64::from(ms)))
@@ -175,12 +179,10 @@ impl<S: EngineService + 'static> Supervisor<S> {
         let (respond, receiver) = oneshot::channel();
         let semaphore = self.semaphore.clone();
         let service = self.service.clone();
-        let admitted = self.admitted.clone();
         let mut answer = Some(Answer {
             respond,
             before_cancel_release,
-            cancels: self.cancels.clone(),
-            id: request.id,
+            registration,
         });
         // A read may be answered at its deadline or cancel, before its handler ends.
         let mut early = None;
@@ -202,7 +204,7 @@ impl<S: EngineService + 'static> Supervisor<S> {
                 &mut early,
             )
             .await;
-            admitted.fetch_sub(1, Ordering::SeqCst);
+            drop(admission);
             if let Some(answer) = answer.or(early) {
                 answer.send(outcome);
             }
@@ -228,14 +230,34 @@ impl<S: EngineService + 'static> Supervisor<S> {
 struct Answer<F> {
     respond: oneshot::Sender<RequestOutcome>,
     before_cancel_release: F,
+    registration: Registration,
+}
+
+// Reads can answer early. Their request id is free as soon as they answer,
+// but admission stays with the handler until it finishes, even on unwind.
+struct Registration {
     cancels: CancelRegistry,
     id: RequestId,
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        lock(&self.cancels).remove(&self.id);
+    }
+}
+
+struct Admission(Arc<AtomicUsize>);
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 impl<F: FnOnce(&RequestOutcome)> Answer<F> {
     fn send(self, outcome: RequestOutcome) {
         (self.before_cancel_release)(&outcome);
-        lock(&self.cancels).remove(&self.id);
+        drop(self.registration);
         let _ = self.respond.send(outcome);
     }
 }
@@ -344,6 +366,37 @@ mod tests {
             default_deadline: Duration::from_secs(5),
             max_deadline: Duration::from_secs(10),
         }
+    }
+
+    #[tokio::test]
+    async fn a_panicking_handler_releases_its_request_id_and_admission() {
+        struct PanicOnce;
+        impl EngineService for PanicOnce {
+            type Input = ();
+            async fn call(&self, _: RequestContext, request: Request) -> RequestOutcome {
+                if request.method == "test.panic" {
+                    panic!("injected handler failure");
+                }
+                Ok(ServiceResponse::response(Response {
+                    id: request.id,
+                    result: Value::Null,
+                }))
+            }
+        }
+
+        let supervisor = Supervisor::new(config(1, 0), Arc::new(PanicOnce));
+        let mut first = request(7);
+        first.method = "test.panic".into();
+        assert!(supervisor.try_submit(first).unwrap().await.is_err());
+        assert!(!supervisor.cancel(7));
+        assert!(
+            supervisor
+                .try_submit(request(7))
+                .unwrap()
+                .await
+                .unwrap()
+                .is_ok()
+        );
     }
 
     /// Service that parks until released, cooperating with cancellation.
