@@ -211,5 +211,3 @@ async fn writer_cache_push_benchmark() {
         }
     }
 }
-
-pub(crate) use dohc_engine_storage::NoFaults as CursorFaults;

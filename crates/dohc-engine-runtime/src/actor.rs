@@ -213,16 +213,13 @@ async fn lock_unless_cancelled(
     }
 }
 
-type ActorWork = Box<dyn FnOnce(&mut EngineStore, &mut WriterDocCache) + Send>;
-type RegistrationWork =
+type ActorWork =
     Box<dyn FnOnce(&mut EngineStore, &mut WriterDocCache, &mut live_application::Registry) + Send>;
 
 enum Command {
     Run(ActorWork),
     WakeLinks,
     ConversationLinksRequested,
-    /// Work that may release live application registrations in the same step.
-    RunWithRegistrations(RegistrationWork),
     LiveApplication(Box<live_application::Request>),
     /// Break the loop and release the connection. Carries no reply: the caller
     /// joins the worker, and the join is the completion signal (so `close`
@@ -234,44 +231,21 @@ enum Command {
 /// Owns the worker thread and the command sender. Held by the supervisor;
 /// callers use [`ActorHandle`]s. Dropping it joins the worker.
 pub struct WorkspaceActor {
-    markdown_recovery: Arc<MarkdownRecoverySignal>,
-    reader_configured: Arc<AtomicBool>,
-    reader_hung_until: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
-    identity: EngineDbIdentity,
-    store: Arc<StoreLocation>,
+    handle: ActorHandle,
     generation: u64,
     mode: ActorOpenMode,
     /// Authoritative open disposition reported by [`EngineStore`]. This is
     /// true only when this actor created a brand-new schema; opening an
     /// existing, migrated, or recovered database always reports false.
     store_freshly_created: bool,
-    tx: mpsc::Sender<Command>,
     /// A permit for the `Close` command, reserved at spawn from the dedicated
     /// extra channel slot. `close` consumes it to deliver `Close` in bounded
     /// time — fairly, behind existing FIFO work, without a `try_send` spin and
     /// without blocking in `Drop`.
     close_permit: Option<OwnedPermit<Command>>,
-    state: Arc<AtomicU8>,
     worker: Option<JoinHandle<()>>,
     #[cfg(unix)]
     retention: Option<retained::Worker>,
-    #[cfg(unix)]
-    retention_root: retained::Root,
-    claims: ClaimAnnouncer,
-    link_metrics: SharedMetrics,
-    link_drain_holds: Arc<AtomicU64>,
-    link_rewrites: Arc<link_rewrites::RewriteState>,
-    current_views: Arc<std::sync::Mutex<dohc_engine_sync::replica_cut::CurrentViewCache>>,
-    /// The store's released tails, whose worker validates off the actor.
-    released_tails: ReleasedTails,
-    /// The store's held-document proofs, which run off the actor.
-    held_proofs: HeldProofs,
-    pulls: relay::PullPermit,
-    pub(crate) link_resolvers: Arc<std::sync::Mutex<crate::links::cache::Cache>>,
-    /// Held by the one search index build that may run at a time.
-    search_build: Arc<tokio::sync::Mutex<()>>,
-    stayed_files: Arc<std::sync::Mutex<versions::StayedFiles>>,
-    checkpoint_cycle: CheckpointCycle,
 }
 
 /// Where an actor's store is: the path it opened by and, once the supervisor
@@ -357,7 +331,7 @@ impl WorkspaceActor {
     /// as the actor or any handle to it lives.
     pub(crate) fn holding(self, prepared: Option<PreparedStore>) -> Self {
         if let Some(prepared) = prepared {
-            let _ = self.store.prepared.set(prepared);
+            let _ = self.handle.store.prepared.set(prepared);
         }
         self
     }
@@ -367,32 +341,7 @@ impl WorkspaceActor {
         db_path: PathBuf,
         identity: EngineDbIdentity,
         generation: u64,
-        now_ms: i64,
-        work: Option<Arc<AtomicU64>>,
-        held_limit: HeldProofLimit,
-    ) -> Result<Self, RuntimeError> {
-        Self::spawn_with_mode(
-            db_path.clone(),
-            db_path,
-            identity,
-            generation,
-            now_ms,
-            ActorOpenMode::ReadWrite,
-            None,
-            work,
-            held_limit,
-        )
-    }
-
-    #[cfg(test)]
-    /// Spawn an actor whose store connection is query-only and never runs the
-    /// writer open ritual.
-    pub(crate) fn spawn_read_only(
-        db_path: PathBuf,
-        identity: EngineDbIdentity,
-        generation: u64,
-        work: Option<Arc<AtomicU64>>,
-        held_limit: HeldProofLimit,
+        mode: ActorOpenMode,
     ) -> Result<Self, RuntimeError> {
         Self::spawn_with_mode(
             db_path.clone(),
@@ -400,33 +349,10 @@ impl WorkspaceActor {
             identity,
             generation,
             0,
-            ActorOpenMode::ReadOnly,
+            mode,
             None,
-            work,
-            held_limit,
-        )
-    }
-
-    #[cfg(test)]
-    pub(crate) fn spawn_passive(
-        db_path: PathBuf,
-        identity: EngineDbIdentity,
-        generation: u64,
-        now_ms: i64,
-        root_token: Option<String>,
-        work: Option<Arc<AtomicU64>>,
-        held_limit: HeldProofLimit,
-    ) -> Result<Self, RuntimeError> {
-        Self::spawn_with_mode(
-            db_path.clone(),
-            db_path,
-            identity,
-            generation,
-            now_ms,
-            ActorOpenMode::Passive,
-            root_token,
-            work,
-            held_limit,
+            None,
+            HeldProofLimit::default(),
         )
     }
 
@@ -471,7 +397,10 @@ impl WorkspaceActor {
         // Reserve the dedicated Close slot up front (the channel is empty, so
         // this cannot fail); `close` sends through it without contending with
         // data producers on tokio's fair waiter queue.
-        let close_permit = tx.clone().try_reserve_owned().ok();
+        let close_permit = tx
+            .clone()
+            .try_reserve_owned()
+            .expect("new actor channel has a close slot");
         let state = Arc::new(AtomicU8::new(LifecycleState::Opening.as_u8()));
         // Startup handshake uses a std channel: `spawn` runs in a synchronous
         // context, so the open result must not depend on a tokio runtime.
@@ -522,40 +451,42 @@ impl WorkspaceActor {
                 }
                 #[allow(unused_mut)]
                 let mut actor = WorkspaceActor {
-                    markdown_recovery,
-                    reader_configured: Arc::default(),
-                    reader_hung_until: Arc::default(),
-                    identity,
-                    store,
                     generation,
                     mode,
                     store_freshly_created,
-                    tx,
-                    close_permit,
-                    state,
+                    close_permit: Some(close_permit),
                     worker: Some(worker),
                     #[cfg(unix)]
                     retention: None,
-                    #[cfg(unix)]
-                    retention_root: retained::Root::default(),
-                    claims: ClaimAnnouncer::default(),
-                    link_metrics,
-                    link_drain_holds,
-                    link_rewrites: Arc::default(),
-                    current_views: Arc::default(),
-                    released_tails,
-                    held_proofs: HeldProofs::new(held_limit),
-                    pulls: relay::PullPermit::default(),
-                    link_resolvers: Arc::default(),
-                    search_build: Arc::default(),
-                    stayed_files: Arc::default(),
-                    checkpoint_cycle,
+                    handle: ActorHandle {
+                        markdown_recovery,
+                        reader_configured: Arc::default(),
+                        reader_hung_until: Arc::default(),
+                        identity,
+                        store,
+                        tx,
+                        state,
+                        #[cfg(unix)]
+                        retained_root: retained::Root::default(),
+                        claims: ClaimAnnouncer::default(),
+                        link_metrics,
+                        link_drain_holds,
+                        link_rewrites: Arc::default(),
+                        current_views: Arc::default(),
+                        released_tails,
+                        held_proofs: HeldProofs::new(held_limit),
+                        pulls: relay::PullPermit::default(),
+                        link_resolvers: Arc::default(),
+                        search_build: Arc::default(),
+                        stayed_files: Arc::default(),
+                        checkpoint_cycle,
+                    },
                 };
                 #[cfg(unix)]
                 if matches!(mode, ActorOpenMode::ReadWrite) {
                     actor.retention = Some(retained::Worker::spawn(
                         actor.handle(),
-                        actor.retention_root.clone(),
+                        actor.handle.retained_root.clone(),
                     )?);
                 }
                 Ok(actor)
@@ -573,34 +504,12 @@ impl WorkspaceActor {
 
     /// A clonable handle for issuing commands.
     pub fn handle(&self) -> ActorHandle {
-        ActorHandle {
-            markdown_recovery: self.markdown_recovery.clone(),
-            reader_configured: Arc::clone(&self.reader_configured),
-            reader_hung_until: Arc::clone(&self.reader_hung_until),
-            identity: self.identity.clone(),
-            store: Arc::clone(&self.store),
-            tx: self.tx.clone(),
-            state: Arc::clone(&self.state),
-            claims: self.claims.clone(),
-            #[cfg(unix)]
-            retained_root: self.retention_root.clone(),
-            link_metrics: Arc::clone(&self.link_metrics),
-            link_drain_holds: Arc::clone(&self.link_drain_holds),
-            link_rewrites: Arc::clone(&self.link_rewrites),
-            current_views: Arc::clone(&self.current_views),
-            released_tails: self.released_tails.clone(),
-            held_proofs: self.held_proofs.clone(),
-            pulls: self.pulls.clone(),
-            link_resolvers: Arc::clone(&self.link_resolvers),
-            search_build: Arc::clone(&self.search_build),
-            stayed_files: Arc::clone(&self.stayed_files),
-            checkpoint_cycle: Arc::clone(&self.checkpoint_cycle),
-        }
+        self.handle.clone()
     }
 
     /// The canonical identity this actor is keyed by.
     pub fn identity(&self) -> &EngineDbIdentity {
-        &self.identity
+        self.handle.identity()
     }
 
     /// The session generation (incremented on restart).
@@ -619,12 +528,12 @@ impl WorkspaceActor {
 
     /// The store's held-document proofs, whose readers its close waits for.
     pub(crate) fn held_proofs(&self) -> HeldProofs {
-        self.held_proofs.clone()
+        self.handle.held_proofs()
     }
 
     /// The current lifecycle state.
     pub fn lifecycle(&self) -> LifecycleState {
-        LifecycleState::from_u8(self.state.load(Ordering::Acquire))
+        self.handle.lifecycle()
     }
 
     /// Orderly close: drain queued work, stop accepting new commands, release
@@ -650,7 +559,7 @@ impl WorkspaceActor {
     /// keeps the store's entry draining meanwhile.
     pub fn close(&mut self) -> Result<(), RuntimeError> {
         let Some(worker) = self.worker.take() else {
-            return if self.held_proofs.drained() {
+            return if self.handle.held_proofs.drained() {
                 Ok(())
             } else {
                 Err(RuntimeError::StoreInUse)
@@ -665,25 +574,17 @@ impl WorkspaceActor {
         // Validation stops here, off the actor, and its connection closes
         // before the store's files can be replaced. A request waiting on it
         // fails as unavailable.
-        self.released_tails.close();
-        self.pulls.close();
+        self.handle.released_tails.close();
+        self.handle.pulls.close();
         // So do held proofs, and no reader starts opening once this begins.
         // One left running past the bound closes its reader at its next
         // check; the writer still closes, and close then fails.
-        let drained = self.held_proofs.close();
-        match self.close_permit.take() {
-            // Reserved slot: instant, fair, FIFO-respecting delivery.
-            Some(permit) => {
-                permit.send(Command::Close);
-            }
-            // No reserved permit (only if a prior close already consumed it, or
-            // the impossible spawn-time reservation failure): best-effort. A
-            // Closed error means the worker is already gone — nothing to do.
-            None => {
-                let _ = self.tx.try_send(Command::Close);
-            }
-        }
-        self.link_resolvers.lock().unwrap().close();
+        let drained = self.handle.held_proofs.close();
+        self.close_permit
+            .take()
+            .expect("live worker has a reserved close slot")
+            .send(Command::Close);
+        self.handle.link_resolvers.lock().unwrap().close();
         let joined = worker.join();
         if !drained {
             eprintln!(
@@ -920,14 +821,6 @@ impl ActorHandle {
         self.held_proofs.clone()
     }
 
-    /// Completes once a pull has found another holding the store's pull
-    /// permit and waits for it.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub async fn pull_waiting(&self) {
-        self.pulls.waited.notified().await;
-    }
-
     /// How many checkpoint requests the store's background worker has
     /// finished, for tests that wait for the next.
     #[cfg(feature = "test-support")]
@@ -950,14 +843,6 @@ impl ActorHandle {
             Ok(())
         })
         .await
-    }
-
-    /// Completes once the actor's worker has exited, however it ended: its
-    /// lifecycle is closed and its commands go nowhere.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub async fn worker_exited(&self) {
-        self.tx.closed().await;
     }
 
     /// Engine diagnostics for the derived index; no store read or drain.
@@ -1041,15 +926,8 @@ impl ActorHandle {
         + Send
         + 'static,
     ) -> Result<R, RuntimeError> {
-        let (reply, reply_rx) = oneshot::channel();
-        self.tx
-            .send(Command::Run(Box::new(move |store, cache| {
-                let outcome = work(store, cache);
-                let _ = reply.send(drained(store, outcome));
-            })))
+        self.run_with_registrations(move |store, cache, _| work(store, cache))
             .await
-            .map_err(|_| RuntimeError::ActorUnavailable)?;
-        reply_rx.await.map_err(|_| RuntimeError::ActorUnavailable)?
     }
 
     /// Run `work` between the actor's commands. The actor makes each of dohc's
@@ -1074,7 +952,7 @@ impl ActorHandle {
     ) -> Result<R, RuntimeError> {
         let (reply, reply_rx) = oneshot::channel();
         self.tx
-            .send(Command::RunWithRegistrations(Box::new(
+            .send(Command::Run(Box::new(
                 move |store, cache, registrations| {
                     let outcome = work(store, cache, registrations);
                     let _ = reply.send(drained(store, outcome));
@@ -1094,7 +972,7 @@ impl ActorHandle {
         debug_assert_sync_context();
         let (reply, reply_rx) = oneshot::channel();
         self.tx
-            .blocking_send(Command::Run(Box::new(move |store, cache| {
+            .blocking_send(Command::Run(Box::new(move |store, cache, _| {
                 let outcome = work(store, cache);
                 let _ = reply.send(drained(store, outcome));
             })))
@@ -1388,12 +1266,6 @@ fn worker_main(
     // successful open also observes Ready. The same handshake carries the
     // store's authoritative freshness disposition; no caller infers it from
     // file existence or actor-registry ownership.
-    #[cfg(test)]
-    {
-        let mut metrics = link_metrics.lock().unwrap();
-        metrics.worker_starts_at_publication = Some(metrics.worker_starts);
-        metrics.actor_batches_at_publication = Some(metrics.actor_batches);
-    }
     state.store(LifecycleState::Ready.as_u8(), Ordering::Release);
     let checkpoint_cycle: CheckpointCycle = Arc::new(store.checkpoint_cycle());
     if startup_tx
@@ -1448,10 +1320,6 @@ fn worker_main(
                         .enable_time()
                         .build()
                         .ok();
-                    #[cfg(test)]
-                    if timer.is_some() {
-                        link_metrics.lock().unwrap().timer_starts += 1;
-                    }
                     match DrainWorker::new(Arc::clone(&link_metrics)) {
                         Ok(worker) => {
                             links = Some(worker);
@@ -1479,12 +1347,6 @@ fn worker_main(
                     if history.is_some() {
                         continue;
                     }
-                }
-                #[cfg(test)]
-                {
-                    // Count after startup so observing this slot also observes
-                    // whether the hold prevented worker and timer creation.
-                    link_metrics.lock().unwrap().idle_slots += 1;
                 }
                 let conversation_delay = if conversation_links_requested
                     && matches!(mode, ActorOpenMode::ReadWrite)
@@ -1575,10 +1437,9 @@ fn worker_main(
             .unwrap_or(0);
         store_root::begin_command();
         match cmd {
-            Command::Run(work) => work(&mut store, &mut doc_cache),
             Command::WakeLinks => {}
             Command::ConversationLinksRequested => conversation_links_requested = true,
-            Command::RunWithRegistrations(work) => {
+            Command::Run(work) => {
                 work(&mut store, &mut doc_cache, &mut live_applications);
             }
             Command::LiveApplication(request) => {
@@ -1901,43 +1762,45 @@ pub(crate) mod test_support {
         let metrics = SharedMetrics::default();
         let holds = Arc::new(AtomicU64::new(0));
         let mut actor = WorkspaceActor {
-            markdown_recovery: Arc::default(),
-            reader_configured: Arc::default(),
-            reader_hung_until: Arc::default(),
-            identity,
-            store: StoreLocation::new(db.to_path_buf()),
             generation: 1,
             mode: ActorOpenMode::ReadWrite,
             store_freshly_created: false,
             close_permit: Some(tx.clone().try_reserve_owned().unwrap()),
-            tx,
-            state,
             worker: None,
             #[cfg(unix)]
             retention: None,
-            #[cfg(unix)]
-            retention_root: retained::Root::default(),
-            claims: ClaimAnnouncer::default(),
-            link_metrics: metrics,
-            link_drain_holds: holds,
-            current_views: Arc::default(),
-            released_tails: ReleasedTails::default(),
-            held_proofs: HeldProofs::new(HeldProofLimit::default()),
-            pulls: relay::PullPermit::default(),
-            link_resolvers: Arc::default(),
-            search_build: Arc::default(),
-            stayed_files: Arc::default(),
-            link_rewrites: Arc::default(),
-            checkpoint_cycle: Arc::new(|| CheckpointWait::Finished),
+            handle: ActorHandle {
+                markdown_recovery: Arc::default(),
+                reader_configured: Arc::default(),
+                reader_hung_until: Arc::default(),
+                identity,
+                store: StoreLocation::new(db.to_path_buf()),
+                tx,
+                state,
+                #[cfg(unix)]
+                retained_root: retained::Root::default(),
+                claims: ClaimAnnouncer::default(),
+                link_metrics: metrics,
+                link_drain_holds: holds,
+                current_views: Arc::default(),
+                released_tails: ReleasedTails::default(),
+                held_proofs: HeldProofs::new(HeldProofLimit::default()),
+                pulls: relay::PullPermit::default(),
+                link_resolvers: Arc::default(),
+                search_build: Arc::default(),
+                stayed_files: Arc::default(),
+                link_rewrites: Arc::default(),
+                checkpoint_cycle: Arc::new(|| CheckpointWait::Finished),
+            },
         };
         prepare(&actor.handle());
         let (startup_tx, startup_rx) = std_sync_channel(1);
         let db = db.to_owned();
-        let state = Arc::clone(&actor.state);
-        let metrics = Arc::clone(&actor.link_metrics);
-        let holds = Arc::clone(&actor.link_drain_holds);
-        let markdown_recovery = actor.markdown_recovery.clone();
-        let wake = actor.tx.downgrade();
+        let state = Arc::clone(&actor.handle.state);
+        let metrics = Arc::clone(&actor.handle.link_metrics);
+        let holds = Arc::clone(&actor.handle.link_drain_holds);
+        let markdown_recovery = actor.handle.markdown_recovery.clone();
+        let wake = actor.handle.tx.downgrade();
         actor.worker = Some(std::thread::spawn(move || {
             worker_main(
                 StorePaths {
@@ -1963,14 +1826,14 @@ pub(crate) mod test_support {
         let pages_checked;
         (
             actor.store_freshly_created,
-            actor.checkpoint_cycle,
+            actor.handle.checkpoint_cycle,
             pages_checked,
         ) = startup_rx
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
             .unwrap();
         if let Some(checked) = pages_checked {
-            let _ = actor.store.pages_checked.set(checked);
+            let _ = actor.handle.store.pages_checked.set(checked);
         }
         assert!(!actor.store_freshly_created, "exercise a reopened store");
         actor
@@ -2114,7 +1977,7 @@ mod saturation_tests {
         std::fs::hard_link(&db, &alias).expect("hard link");
         let identity = EngineDbIdentity::of_existing(&alias).expect("identity");
         assert!(matches!(
-            WorkspaceActor::spawn_read_only(alias, identity, 1, None, HeldProofLimit::default()),
+            WorkspaceActor::spawn(alias, identity, 1, ActorOpenMode::ReadOnly),
             Err(RuntimeError::WorkspaceHardlinked)
         ));
     }

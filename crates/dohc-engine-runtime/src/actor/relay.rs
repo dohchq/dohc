@@ -73,11 +73,6 @@ fn live_build_inputs_include_ancestors_descendants_and_disk_aliases() {
     ));
 }
 
-#[cfg(not(test))]
-use dohc_engine_storage::NoFaults as CursorFaults;
-#[cfg(test)]
-use relay_push_tests::cache_tests::CursorFaults;
-
 #[derive(Clone, PartialEq, Eq)]
 pub struct RelayConfiguration {
     pub base_url: String,
@@ -445,9 +440,6 @@ pub(super) struct PullPermit {
     share_files: ShareFiles,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
-    /// Woken each time a pull finds the permit held.
-    #[cfg(feature = "test-support")]
-    pub(super) waited: Arc<tokio::sync::Notify>,
 }
 
 impl PullPermit {
@@ -460,8 +452,6 @@ impl PullPermit {
         if let Ok(held) = Arc::clone(&self.held).try_lock_owned() {
             return Ok(held);
         }
-        #[cfg(feature = "test-support")]
-        self.waited.notify_one();
         tokio::select! {
             biased;
             () = token.cancelled() => Err(RuntimeError::Cancelled),
@@ -489,11 +479,7 @@ struct DeferredRelayTransport {
 
 impl DeferredRelayTransport {
     fn unfinished_files(&self) -> RelayOperationOutcome {
-        let sent = self
-            .push_progress
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .unfinished_large_files();
+        let sent = crate::lock(&self.push_progress).unfinished_large_files();
         RelayOperationOutcome::LargeFilesSent(Some(sent))
     }
 
@@ -502,10 +488,7 @@ impl DeferredRelayTransport {
         request: RelayIoRequest,
         project: impl Fn(&mut RelayIoResponse) -> Option<T>,
     ) -> Result<T, RelayError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = crate::lock(&self.state);
         if let Some(index) = state
             .completed
             .iter()
@@ -547,10 +530,7 @@ impl DeferredRelayTransport {
 
     /// The answers for files, from `FileDownloads`, that no step has read.
     fn unread_files(&self) -> Vec<(BlobDownloadBatchRequest, BlobDownloadBatchResponse)> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = crate::lock(&self.state);
         let mut unread = Vec::new();
         for answered in std::mem::take(&mut state.completed) {
             match answered {
@@ -567,11 +547,7 @@ impl DeferredRelayTransport {
     }
 
     fn take_pending(&self) -> Option<RelayIoRequest> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pending
-            .take()
+        crate::lock(&self.state).pending.take()
     }
 
     fn complete(&self, request: RelayIoRequest, result: Result<RelayIoResponse, RelayError>) {
@@ -579,28 +555,22 @@ impl DeferredRelayTransport {
             (&request, &result)
             && let Ok(missing) = response.validated_missing(&have.sha256s)
         {
-            self.push_progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .confirm_blob_presence(
-                    &have.workspace_id,
-                    &have.replication_epoch,
-                    &have.stream_identity,
-                    have.sha256s
-                        .iter()
-                        .filter(|sha| !missing.contains(sha))
-                        .cloned(),
-                );
+            crate::lock(&self.push_progress).confirm_blob_presence(
+                &have.workspace_id,
+                &have.replication_epoch,
+                &have.stream_identity,
+                have.sha256s
+                    .iter()
+                    .filter(|sha| !missing.contains(sha))
+                    .cloned(),
+            );
         }
         let uploads = match &result {
             Ok(RelayIoResponse::UploadBlob) => request.uploads(),
             _ => &[],
         };
         if !uploads.is_empty() {
-            let mut progress = self
-                .push_progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut progress = crate::lock(&self.push_progress);
             let confirmed = uploads.iter().all(|upload| {
                 progress.confirm_blob_upload(
                     &upload.workspace_id,
@@ -616,10 +586,7 @@ impl DeferredRelayTransport {
             // The native continuation consumes presence, without retaining blob bytes.
             return;
         }
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = crate::lock(&self.state);
         if let Ok(RelayIoResponse::Push(response)) = &result
             && let RelayIoRequest::Push(request) | RelayIoRequest::PushHosted(request) = &request
             && !request.ops.is_empty()
@@ -660,10 +627,7 @@ impl DeferredRelayTransport {
     }
 
     fn apply_progress(&self, outcome: &mut RelayOperationOutcome) {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = crate::lock(&self.state);
         match outcome {
             RelayOperationOutcome::Sync(SyncPassOutcome::Complete { pushed, .. }) => {
                 *pushed = state.workspace_pushed;
@@ -717,11 +681,7 @@ macro_rules! relay_transport_method {
 
 impl RelayTransport for DeferredRelayTransport {
     fn request_pending(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .pending
-            .is_some()
+        crate::lock(&self.state).pending.is_some()
     }
     fn publishes_native_settlements(&self) -> bool {
         self.native_settlements
@@ -755,10 +715,7 @@ impl RelayTransport for DeferredRelayTransport {
         // Completed groups leave the next replay's repair query. Match answers by
         // coordinate so pending groups cannot shift and repeat a completed batch.
         let mut answers = {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = crate::lock(&self.state);
             let mut known = std::collections::BTreeMap::new();
             for (request, result) in &state.completed {
                 match (request, result) {
@@ -954,6 +911,24 @@ impl RelayTransport for DeferredRelayTransport {
         ShareCollectionWriteResponse,
         ShareCollectionWrite
     );
+}
+
+#[cfg(test)]
+fn run_operation(
+    store: &mut EngineStore,
+    cache: &mut WriterDocCache,
+    transport: DeferredRelayTransport,
+    operation: RelayOperation,
+) -> Result<RelayOperationOutcome, RuntimeError> {
+    execute_relay_operation(
+        store,
+        cache,
+        transport,
+        operation,
+        &LeaseRegistry::default(),
+        &ClaimAnnouncer::default(),
+        &mut super::live_application::Registry::default(),
+    )
 }
 
 #[cfg(test)]
@@ -1805,10 +1780,7 @@ impl ActorHandle {
                                 if std::mem::replace(&mut out_of_time, true) {
                                     return Ok(RelayOperationOutcome::FileSending);
                                 }
-                                transport
-                                    .push_progress
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                crate::lock(&transport.push_progress)
                                     .end_preparation();
                                 continue;
                             };
@@ -1853,8 +1825,7 @@ impl ActorHandle {
                         transport.apply_progress(&mut outcome);
                         return Ok(outcome);
                     }
-                    Err(error) => {
-                        let result: Result<(), RuntimeError> = Err(error);
+                    result => {
                         // A pass that kept its progress goes on from the document
                         // it waited for, so each of its waits settles one check.
                         let kept = transport.continuation.is_kept();
@@ -1870,7 +1841,7 @@ impl ActorHandle {
                             }
                             continue;
                         }
-                        return result.map(|()| unreachable!());
+                        return result;
                     }
                 }
             }
@@ -2351,11 +2322,7 @@ fn run_relay_operation(
             now_ms,
             max_read_bytes,
         } => {
-            let mut progress = client
-                .transport()
-                .push_progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut progress = crate::lock(&client.transport().push_progress);
             let outcome = client.resume_push_workspace(
                 store,
                 &workspace_id,
@@ -2374,11 +2341,7 @@ fn run_relay_operation(
                 .map_err(RuntimeError::from)
         }
         RelayOperation::SendLargeFiles { workspace_id } => {
-            let mut progress = client
-                .transport()
-                .push_progress
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut progress = crate::lock(&client.transport().push_progress);
             match client.send_large_files(store, &workspace_id, &NoFaults, &mut progress) {
                 Ok(sent) => Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))),
                 Err(RelayError::LargeFilesUnsupported) => {
@@ -2422,7 +2385,7 @@ fn run_relay_operation(
             store,
             &workspace_id,
             &cursor,
-            &CursorFaults,
+            &NoFaults,
             leases,
             now_ms,
         )? {
@@ -2992,14 +2955,8 @@ fn remove_retired_files(
         let mut stuck = false;
         let mut parent = file.path.as_str();
         while let Some((folder, _)) = parent.rsplit_once('/') {
-            let path = root.join(folder);
-            match left_folder(
-                dohc_engine_files::remove_empty_directory_target(store, root, folder),
-                || std::fs::symlink_metadata(&path).map(|m| m.is_dir()),
-                || Ok(std::fs::read_dir(&path)?.next().transpose()?.is_none()),
-            ) {
-                // An earlier pass removed it; an empty folder above may remain.
-                LeftFolder::Removed | LeftFolder::Gone => {}
+            match left_folder(store, root, folder) {
+                LeftFolder::Gone => {}
                 LeftFolder::HasContent => break,
                 LeftFolder::Stuck => {
                     stuck = true;
@@ -3028,7 +2985,6 @@ fn remove_retired_files(
 /// What became of a folder a removed retired file left.
 #[derive(Debug, PartialEq, Eq)]
 enum LeftFolder {
-    Removed,
     Gone,
     HasContent,
     Stuck,
@@ -3036,23 +2992,20 @@ enum LeftFolder {
 
 /// Fail closed: the path goes free only past a folder that is surely gone
 /// or surely holds something; any other answer keeps it held.
-fn left_folder<E>(
-    removed: Result<bool, E>,
-    is_dir: impl FnOnce() -> std::io::Result<bool>,
-    is_empty: impl FnOnce() -> std::io::Result<bool>,
-) -> LeftFolder {
-    match removed {
-        Ok(true) => return LeftFolder::Removed,
+fn left_folder(store: &EngineStore, root: &std::path::Path, folder: &str) -> LeftFolder {
+    match dohc_engine_files::remove_empty_directory_target(store, root, folder) {
+        Ok(true) => return LeftFolder::Gone,
         Ok(false) => {}
         Err(_) => return LeftFolder::Stuck,
     }
-    match is_dir() {
+    let path = root.join(folder);
+    match std::fs::symlink_metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => LeftFolder::Gone,
         Err(_) => LeftFolder::Stuck,
-        Ok(false) => LeftFolder::HasContent,
-        Ok(true) => match is_empty() {
-            Ok(false) => LeftFolder::HasContent,
-            Ok(true) | Err(_) => LeftFolder::Stuck,
+        Ok(meta) if !meta.is_dir() => LeftFolder::HasContent,
+        Ok(_) => match std::fs::read_dir(path).and_then(|mut entries| entries.next().transpose()) {
+            Ok(Some(_)) => LeftFolder::HasContent,
+            Ok(None) | Err(_) => LeftFolder::Stuck,
         },
     }
 }
@@ -3069,7 +3022,6 @@ mod share_view_identity_tests {
     use super::*;
     use dohc_engine_sync::ShareAccess;
     use dohc_engine_testkit::ScratchDir;
-    use rusqlite::OptionalExtension;
 
     #[test]
     fn claim_creation_stays_pending_across_restart_until_transport_confirmation() {
@@ -3093,15 +3045,8 @@ mod share_view_identity_tests {
                 )
                 .unwrap();
             } else {
-                let result = execute_relay_operation(
-                    &mut store,
-                    &mut cache,
-                    transport.clone(),
-                    operation.clone(),
-                    &LeaseRegistry::default(),
-                    &ClaimAnnouncer::default(),
-                    &mut crate::actor::live_application::Registry::default(),
-                );
+                let result =
+                    run_operation(&mut store, &mut cache, transport.clone(), operation.clone());
                 assert!(
                     matches!(result, Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING)
                 );
@@ -3114,40 +3059,17 @@ mod share_view_identity_tests {
                 max_read_bytes: 0,
             };
             assert!(matches!(
-                execute_relay_operation(
-                    &mut store,
-                    &mut cache,
-                    transport.clone(),
-                    push.clone(),
-                    &LeaseRegistry::default(),
-                    &ClaimAnnouncer::default(),
-                    &mut crate::actor::live_application::Registry::default()
-                ),
+                run_operation(&mut store, &mut cache, transport.clone(), push.clone()),
                 Err(RuntimeError::Relay(RelayError::IdentityRequired))
             ));
-            let result = execute_relay_operation(
-                &mut store,
-                &mut cache,
-                transport.clone(),
-                operation.clone(),
-                &LeaseRegistry::default(),
-                &ClaimAnnouncer::default(),
-                &mut crate::actor::live_application::Registry::default(),
-            );
+            let result =
+                run_operation(&mut store, &mut cache, transport.clone(), operation.clone());
             assert!(result.is_err());
             let request = transport.take_pending().unwrap();
             assert!(matches!(request, RelayIoRequest::Claim(_)));
             transport.complete(request, Ok(RelayIoResponse::Claim(ClaimResponse)));
             assert!(matches!(
-                execute_relay_operation(
-                    &mut store,
-                    &mut cache,
-                    transport,
-                    operation,
-                    &LeaseRegistry::default(),
-                    &ClaimAnnouncer::default(),
-                    &mut crate::actor::live_application::Registry::default()
-                ),
+                run_operation(&mut store, &mut cache, transport, operation),
                 Ok(RelayOperationOutcome::Claimed)
             ));
             let state: Option<String> = store
@@ -3163,44 +3085,6 @@ mod share_view_identity_tests {
         }
     }
 
-    fn record(store: &mut EngineStore, access: ShareAccess) -> ShareViewIdentityRecord {
-        let mut doc_cache = WriterDocCache::new();
-        let outcome = execute_relay_operation(
-            store,
-            &mut doc_cache,
-            DeferredRelayTransport::default(),
-            RelayOperation::RecordShareViewIdentity {
-                workspace_id: "ws".to_owned(),
-                access: Some(access),
-                origin_id: "origin_share-view".to_owned(),
-                replication_epoch: "epoch_share-view".to_owned(),
-                stream_identity: "stream_share-view".to_owned(),
-                created_at_ms: 1_000,
-            },
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        )
-        .expect("recording runs");
-        match outcome {
-            RelayOperationOutcome::ShareViewIdentity(record) => record,
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-    }
-
-    fn identity(store: &EngineStore) -> Option<String> {
-        store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT origin_id FROM sync_identity WHERE workspace_id='ws'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()
-            })
-            .expect("read identity")
-    }
-
     /// A View share sends no workspace replication ops, so it is given no
     /// identity. The absence keeps its file writes local.
     #[test]
@@ -3208,13 +3092,36 @@ mod share_view_identity_tests {
         let scratch = ScratchDir::new().expect("scratch");
         let path = dohc_engine_testkit::engine_db_path(&scratch).expect("db path");
         let mut store = EngineStore::open(&path, 1_000).expect("open");
+        let mut doc_cache = WriterDocCache::new();
+        let outcome = run_operation(
+            &mut store,
+            &mut doc_cache,
+            DeferredRelayTransport::default(),
+            RelayOperation::RecordShareViewIdentity {
+                workspace_id: "ws".to_owned(),
+                access: Some(ShareAccess::View),
+                origin_id: "origin_share-view".to_owned(),
+                replication_epoch: "epoch_share-view".to_owned(),
+                stream_identity: "stream_share-view".to_owned(),
+                created_at_ms: 1_000,
+            },
+        )
+        .expect("recording runs");
+        assert!(matches!(
+            outcome,
+            RelayOperationOutcome::ShareViewIdentity(ShareViewIdentityRecord::NotRequired)
+        ));
+        let identities: i64 = store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM sync_identity WHERE workspace_id='ws'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
         assert_eq!(
-            record(&mut store, ShareAccess::View),
-            ShareViewIdentityRecord::NotRequired,
-        );
-        assert_eq!(
-            identity(&store),
-            None,
+            identities, 0,
             "a view share must never gain a sync identity",
         );
     }
@@ -3377,15 +3284,8 @@ mod hosted_refusal_tests {
         for operation in operations {
             assert_eq!(operation.replicas(), Replicas::Ordinary, "{operation:?}");
             let transport = DeferredRelayTransport::default();
-            let refused = execute_relay_operation(
-                &mut store,
-                &mut cache,
-                transport.clone(),
-                operation.clone(),
-                &LeaseRegistry::default(),
-                &ClaimAnnouncer::default(),
-                &mut crate::actor::live_application::Registry::default(),
-            );
+            let refused =
+                run_operation(&mut store, &mut cache, transport.clone(), operation.clone());
             assert!(
                 matches!(&refused, Err(RuntimeError::Relay(refusal))
                     if *refusal == dohc_engine_sync::hosted_feed_only()),

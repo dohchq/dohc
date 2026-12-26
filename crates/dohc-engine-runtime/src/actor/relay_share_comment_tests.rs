@@ -160,15 +160,7 @@ fn run_request(
     let transport = DeferredRelayTransport::default();
     let mut cache = WriterDocCache::new();
     for _ in 0..64 {
-        match execute_relay_operation(
-            store,
-            &mut cache,
-            transport.clone(),
-            operation.clone(),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        ) {
+        match run_operation(store, &mut cache, transport.clone(), operation.clone()) {
             Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
                 let request = transport.take_pending().expect("the send that waits");
                 let RelayIoRequest::ShareLogPush(push) = &request else {
