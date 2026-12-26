@@ -4,7 +4,7 @@
 
 use super::record_file_edit::resolve_reviewed;
 use super::two_renames::{
-    A, B, C, Devices, FILE, Kind, ORIGINS, PDF, before_history, devices, files,
+    A, B, C, Devices, FILE, Kind, ORIGINS, PDF, before_history, devices, file, files,
 };
 use super::ydoc_base::copy_seed_blobs;
 use super::*;
@@ -67,14 +67,6 @@ fn base(d: &mut Devices, who: usize) -> Side {
         .expect("questions");
     let [question] = <[_; 1]>::try_from(open).expect("one question");
     side(&question.base)
-}
-
-/// The file both computers are asked about, as `who` has it.
-fn file(d: &Devices, who: usize) -> Side {
-    files(&d.stores[who])
-        .into_iter()
-        .find(|file| file.1 == FILE)
-        .map(|(path, _, content, ..)| (path, content))
 }
 
 /// A and B send, then pull. The second round delivers what an answer let go.
@@ -766,21 +758,7 @@ fn the_same_text_from_a_history_whose_start_is_missing() {
 
 /// A third computer sends a history of its own for the same note.
 fn another_history(d: &mut Devices) {
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.plaintext_insert(0, "Print 90.");
-    let sha = d.stores[A]
-        .put_binary_blob(&doc.encode_full_state())
-        .expect("the other history");
-    d.relay.push(envelope(
-        "device-e",
-        0,
-        "ydoc.update",
-        json!({
-            "versionId":"main", "objectId":FILE, "path":Kind::Note.path("order"),
-            "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
-            "isBaseState":true,
-        }),
-    ));
+    d.starts_history_from("order", "device-e", "Print 90.");
 }
 
 /// B takes A's answer, also where B has the file but no live note. A history of
@@ -823,43 +801,62 @@ fn a_history_that_arrives_after_the_answer() {
 #[test]
 fn a_history_that_arrives_after_a_deleted_note_is_back() {
     for (began_with_an_answer, who) in [(false, A), (false, B), (true, A), (true, B)] {
-        let case = format!(
-            "began with an answer: {began_with_an_answer}, {} answers",
-            ORIGINS[who]
-        );
-        let mut d = if began_with_an_answer {
-            let (mut d, ..) = asked_apart(Kind::Note, false);
-            let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
-            answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
-            sync(&mut d);
-            d
-        } else {
-            devices(Kind::Note)
-        };
-        d.edits(A, "order", "Print 42.", "edit", 2_000);
-        d.deletes(B, "order", "gone", 2_000);
-        sync(&mut d);
-        let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
-        let kept = file(&d, A);
-        let answer = if who == A { KeepCurrent } else { ApplyIncoming };
-        answers(&mut d, who, &ask, answer, "back").expect(&case);
-        sync(&mut d);
-        assert_eq!(
-            [A, B].map(|who| file(&d, who)),
-            [&kept, &kept].map(Clone::clone),
-            "{case}"
-        );
-        let had = [A, B].map(|who| history_of(&d, who));
-        another_history(&mut d);
-        sync(&mut d);
-        assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
-        d.edits(A, "order", "Print 50.", "next", 3_000);
-        sync(&mut d);
-        assert_eq!(file(&d, B), file(&d, A), "{case}");
+        check_restored_history(began_with_an_answer, who, false);
     }
 }
 
-/// `who` opens the note, which begins its first history there.
+fn check_restored_history(began_with_an_answer: bool, who: usize, earlier_version: bool) {
+    let case = format!(
+        "began with an answer: {began_with_an_answer}, {} answers",
+        ORIGINS[who]
+    );
+    let mut d = if began_with_an_answer {
+        let (mut d, ..) = asked_apart(Kind::Note, false);
+        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+        answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
+        sync(&mut d);
+        d
+    } else {
+        devices(Kind::Note)
+    };
+    d.edits(A, "order", "Print 42.", "edit", 2_000);
+    d.deletes(B, "order", "gone", 2_000);
+    sync(&mut d);
+    let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
+    let kept = file(&d, A);
+    let answer = if who == A { KeepCurrent } else { ApplyIncoming };
+    answers(&mut d, who, &ask, answer, "back").expect(&case);
+    sync(&mut d);
+    assert_eq!(
+        [A, B].map(|who| file(&d, who)),
+        [&kept, &kept].map(Clone::clone),
+        "{case}"
+    );
+    if earlier_version {
+        stored_by_an_earlier_version(&mut d, B);
+        assert_eq!(place_of(&d, B), None, "{case}");
+    }
+    let had = [A, B].map(|who| history_of(&d, who));
+    another_history(&mut d);
+    sync(&mut d);
+    assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
+    d.edits(A, "order", "Print 50.", "next", 3_000);
+    sync(&mut d);
+    assert_eq!(file(&d, B), file(&d, A), "{case}");
+}
+
+fn edited_before_history(opened: &[usize]) -> Devices {
+    let mut d = before_history(Kind::Note);
+    d.edits(A, "order", "Print 30.", "a-edit", 100);
+    d.edits(B, "order", "Print 36.", "b-edit", 100);
+    sync(&mut d);
+    for &who in opened {
+        opens(&mut d, who);
+    }
+    d
+}
+
+/// Opening a note begins its first history on that device.
 fn opens(d: &mut Devices, who: usize) {
     let key = dohc_engine_collab::DocKey::new("ws", "main", FILE).expect("the note");
     let store = &mut d.stores[who];
@@ -932,11 +929,7 @@ fn place_of(d: &Devices, who: usize) -> Option<i64> {
 /// history of the note then reaches the relay after A's. Nobody waits for it.
 #[test]
 fn a_history_that_arrives_after_an_answer_given_before_sending() {
-    let mut d = before_history(Kind::Note);
-    d.edits(A, "order", "Print 30.", "a-edit", 100);
-    d.edits(B, "order", "Print 36.", "b-edit", 100);
-    sync(&mut d);
-    opens(&mut d, A);
+    let mut d = edited_before_history(&[A]);
     let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
     answers(&mut d, A, &ask, KeepCurrent, "answer").expect("A's answer");
     assert_eq!(place_of(&d, A), None);
@@ -989,11 +982,7 @@ fn the_same_first_history_from_another_computer_after_an_answer() {
     for sent_first in [false, true] {
         for heard in [Heard::Closed, Heard::Open, Heard::OpenThenClosed] {
             let case = format!("the answer is sent first: {sent_first}, {heard:?}");
-            let mut d = before_history(Kind::Note);
-            d.edits(A, "order", "Print 30.", "a-edit", 100);
-            d.edits(B, "order", "Print 36.", "b-edit", 100);
-            sync(&mut d);
-            opens(&mut d, A);
+            let mut d = edited_before_history(&[A]);
             same_first_history(&mut d, A);
             let first = i64::try_from(d.relay.len()).ok();
             let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
@@ -1039,11 +1028,7 @@ fn the_same_first_history_from_another_computer_after_an_answer() {
 /// and nothing in its home waits.
 #[test]
 fn an_answer_over_a_history_the_relay_does_not_have() {
-    let mut d = before_history(Kind::Note);
-    d.edits(A, "order", "Print 30.", "a-edit", 100);
-    d.edits(B, "order", "Print 36.", "b-edit", 100);
-    sync(&mut d);
-    opens(&mut d, A);
+    let mut d = edited_before_history(&[A]);
     d.sends(A);
     d.relay.retain(|op| op.op_kind != "ydoc.update");
     let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
@@ -1089,12 +1074,7 @@ fn unknown_to_the_relay(d: &mut Devices, who: usize) {
 /// so both keep the one the relay has.
 #[test]
 fn an_answer_with_the_text_of_the_only_history_the_relay_has() {
-    let mut d = before_history(Kind::Note);
-    d.edits(A, "order", "Print 30.", "a-edit", 100);
-    d.edits(B, "order", "Print 36.", "b-edit", 100);
-    sync(&mut d);
-    opens(&mut d, A);
-    opens(&mut d, B);
+    let mut d = edited_before_history(&[A, B]);
     unknown_to_the_relay(&mut d, A);
     d.sends(B);
     let theirs = history_of(&d, B);
@@ -1137,16 +1117,13 @@ fn types_unsaved(d: &mut Devices, who: usize, text: &str) {
 /// The text of every file `who` has.
 fn texts(d: &Devices, who: usize) -> Vec<String> {
     let store = &d.stores[who];
-    let text = |sha: &String| {
-        store.read_with(|conn| {
-            conn.query_row("SELECT text FROM blobs WHERE sha256=?1", [sha], |row| {
-                row.get(0)
-            })
-        })
-    };
     files(store)
         .iter()
-        .map(|file| text(&file.2).expect("its text"))
+        .map(|file| {
+            store
+                .read_with(|conn| text::read(conn, &file.2))
+                .expect("its text")
+        })
         .collect()
 }
 
@@ -1158,12 +1135,7 @@ fn texts(d: &Devices, who: usize) -> Vec<String> {
 fn typing_on_an_answer_that_only_the_other_computer_kept() {
     for typed_here in [false, true] {
         let case = format!("A typed on its answer: {typed_here}");
-        let mut d = before_history(Kind::Note);
-        d.edits(A, "order", "Print 30.", "a-edit", 100);
-        d.edits(B, "order", "Print 36.", "b-edit", 100);
-        sync(&mut d);
-        opens(&mut d, A);
-        opens(&mut d, B);
+        let mut d = edited_before_history(&[A, B]);
         same_first_history(&mut d, A);
         let copy = d.relay.pop().expect("a copy of A's first history");
         unknown_to_the_relay(&mut d, A);
@@ -1211,12 +1183,7 @@ fn typing_on_an_answer_that_only_the_other_computer_kept() {
 fn the_history_an_answer_was_given_over_after_one_with_its_text() {
     for recorded_at_ms in [2_100, 2_300, 9_000] {
         let case = format!("recorded at {recorded_at_ms}");
-        let mut d = before_history(Kind::Note);
-        d.edits(A, "order", "Print 30.", "a-edit", 100);
-        d.edits(B, "order", "Print 36.", "b-edit", 100);
-        sync(&mut d);
-        opens(&mut d, A);
-        opens(&mut d, B);
+        let mut d = edited_before_history(&[A, B]);
         same_first_history(&mut d, A);
         let first = i64::try_from(d.relay.len()).ok();
         let copy = d.relay.last_mut().expect("a copy of A's first history");
@@ -1252,27 +1219,7 @@ fn the_history_an_answer_was_given_over_after_one_with_its_text() {
 #[test]
 fn a_history_that_arrives_after_an_earlier_version_brought_a_note_back() {
     for who in [A, B] {
-        let case = format!("{} answers", ORIGINS[who]);
-        let (mut d, ..) = asked_apart(Kind::Note, false);
-        let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
-        answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
-        sync(&mut d);
-        d.edits(A, "order", "Print 42.", "edit", 2_000);
-        d.deletes(B, "order", "gone", 2_000);
-        sync(&mut d);
-        let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
-        let answer = if who == A { KeepCurrent } else { ApplyIncoming };
-        answers(&mut d, who, &ask, answer, "back").expect(&case);
-        sync(&mut d);
-        stored_by_an_earlier_version(&mut d, B);
-        assert_eq!(place_of(&d, B), None, "{case}");
-        let had = [A, B].map(|who| history_of(&d, who));
-        another_history(&mut d);
-        sync(&mut d);
-        assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
-        d.edits(A, "order", "Print 50.", "next", 3_000);
-        sync(&mut d);
-        assert_eq!(file(&d, B), file(&d, A), "{case}");
+        check_restored_history(true, who, true);
     }
 }
 
@@ -1353,12 +1300,7 @@ fn an_answer_with_the_text_of_an_earlier_history() {
                 "{} answers, heard before sending: {heard_before_sending}",
                 ORIGINS[who]
             );
-            let mut d = before_history(Kind::Note);
-            d.edits(A, "order", "Print 30.", "a-edit", 100);
-            d.edits(B, "order", "Print 36.", "b-edit", 100);
-            sync(&mut d);
-            opens(&mut d, A);
-            opens(&mut d, B);
+            let mut d = edited_before_history(&[A, B]);
             d.sends(other);
             let first = i64::try_from(d.relay.len()).ok();
             let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
@@ -1399,12 +1341,7 @@ fn typing_on_an_earlier_history_with_the_text_of_an_answer() {
                 "{} answers, heard before sending: {heard_before_sending}",
                 ORIGINS[who]
             );
-            let mut d = before_history(Kind::Note);
-            d.edits(A, "order", "Print 30.", "a-edit", 100);
-            d.edits(B, "order", "Print 36.", "b-edit", 100);
-            sync(&mut d);
-            opens(&mut d, A);
-            opens(&mut d, B);
+            let mut d = edited_before_history(&[A, B]);
             d.sends(other);
             d.types(other, "order", "More. ");
             let [ask] = shown(&mut d, who).try_into().ok().expect("one question");

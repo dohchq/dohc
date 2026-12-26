@@ -220,13 +220,17 @@ impl Devices {
 
     /// Open history for the note under `name` reaches the relay.
     pub(super) fn starts_history(&mut self, name: &str) {
+        self.starts_history_from(name, "device-d", TEXT);
+    }
+
+    pub(super) fn starts_history_from(&mut self, name: &str, origin: &str, text: &str) {
         let doc = Ydoc::wire();
-        doc.plaintext_insert(0, TEXT);
+        doc.plaintext_insert(0, text);
         let sha = self.stores[A]
             .put_binary_blob(&doc.encode_full_state())
             .expect("the note's history");
         self.relay.push(envelope(
-            "device-d",
+            origin,
             0,
             "ydoc.update",
             json!({
@@ -509,6 +513,14 @@ pub(super) fn files(store: &EngineStore) -> Vec<(String, String, String, String,
         .expect("files")
 }
 
+/// The file both computers are asked about, as `who` has it.
+pub(super) fn file(d: &Devices, who: usize) -> Option<(String, String)> {
+    files(&d.stores[who])
+        .into_iter()
+        .find(|file| file.1 == FILE)
+        .map(|(path, _, content, ..)| (path, content))
+}
+
 /// The path and content each answered question says was kept.
 fn decisions(store: &EngineStore) -> Vec<(String, String)> {
     store
@@ -614,9 +626,9 @@ fn an_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
 }
 
 /// The same, and the edit reaches the third device before A's answer.
-fn an_earlier_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
+fn an_earlier_edit_the_answer_missed(kind: Kind) {
     the_next_answer_settles(kind, &[A, B, C], |d| {
-        d.edits_each(B, "right", texts);
+        d.edits_each(B, "right", &["Print 30."]);
         d.sends(B);
         d.answers(A, KeepCurrent, "a-answer");
         d.copies = usize::from(kind == Kind::Note);
@@ -674,10 +686,12 @@ fn an_edit_under_the_kept_name(kind: Kind) {
         let case = format!("{kind:?}, {} first", ORIGINS[first]);
         for who in [A, B, C] {
             let kept = kind.path("right");
-            let file = files(&d.stores[who])
-                .into_iter()
-                .find(|file| file.1 == FILE);
-            assert_eq!(file.expect("the file").0, kept, "{case}: {}", ORIGINS[who]);
+            assert_eq!(
+                file(&d, who).expect("the file").0,
+                kept,
+                "{case}: {}",
+                ORIGINS[who]
+            );
             if d.open()[who] > 0 {
                 let [current, incoming] = d.sides(who);
                 assert_eq!((&current.0, &incoming.0), (&kept, &kept), "{case}");
@@ -742,7 +756,7 @@ fn the_kept_name_is_taken(kind: Kind) {
 /// A names its file again while everyone is asked, and B answers about that
 /// name. A note waits for the third device's own answer.
 fn a_new_name_before_the_answer(kind: Kind) {
-    b_answers_and_c_agrees(kind, "final", kind == Kind::Note);
+    b_answers_and_c_agrees(kind, "final");
 }
 
 /// A gives its file B's name while everyone is asked. A note waits for the
@@ -750,13 +764,13 @@ fn a_new_name_before_the_answer(kind: Kind) {
 #[test]
 fn the_other_name_before_the_answer() {
     for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
-        b_answers_and_c_agrees(kind, "right", kind == Kind::Note);
+        b_answers_and_c_agrees(kind, "right");
     }
 }
 
 /// A gives its file another name while everyone is asked, then B answers.
 /// The third device picks the name B kept each time it is still asked.
-fn b_answers_and_c_agrees(kind: Kind, name: &str, asked_again: bool) {
+fn b_answers_and_c_agrees(kind: Kind, name: &str) {
     let mut asked = renamed_apart(kind, A);
     asked.renames(A, "left", name, 2_000);
     asked.syncs();
@@ -766,7 +780,7 @@ fn b_answers_and_c_agrees(kind: Kind, name: &str, asked_again: bool) {
         let mut d = asked.copy();
         d.answers(B, answer, "b-answer");
         d.syncs();
-        assert_eq!(d.open()[C], i64::from(asked_again), "{case}: C");
+        assert_eq!(d.open()[C], i64::from(kind == Kind::Note), "{case}: C");
         for moment in ["c-agrees", "c-agrees-again"] {
             if d.open()[C] == 1 {
                 let shown = d.sides(C)[0].0 == kept.0;
@@ -1229,10 +1243,6 @@ fn missed_edit(kind: Kind) {
     an_edit_the_answer_missed(kind, &["Print 30."]);
 }
 
-fn earlier_edit(kind: Kind) {
-    an_earlier_edit_the_answer_missed(kind, &["Print 30."]);
-}
-
 /// The first bytes again are still a version nobody reviewed.
 fn missed_edit_and_back(kind: Kind) {
     let first = if kind == Kind::Pdf { "" } else { TEXT };
@@ -1266,7 +1276,7 @@ for_each_kind! {
         both_take_the_other_name_for_a_note,
         both_take_the_other_name_for_a_pdf
     ];
-    earlier_edit => [
+    an_earlier_edit_the_answer_missed => [
         an_earlier_edit_the_answer_missed_in_a_text_file,
         an_earlier_edit_the_answer_missed_in_a_note,
         an_earlier_edit_the_answer_missed_in_a_pdf
@@ -1527,18 +1537,18 @@ fn a_second_answer_misses_a_name() {
         assert_eq!(d.open()[1..], [1, 1], "{answer:?}: B and C are asked once");
         let sides = d.sides(C);
         assert_eq!(sides[1].0, "final.md", "{answer:?}: about B's name");
-        let own = |d: &Devices| {
-            let file = files(&d.stores[C]).into_iter().find(|file| file.1 == FILE);
-            file.map(|(path, _, content, ..)| (path, content))
-        };
-        assert_eq!(own(&d).as_ref(), Some(&sides[0]), "{answer:?}: as C has it");
+        assert_eq!(
+            file(&d, C).as_ref(),
+            Some(&sides[0]),
+            "{answer:?}: as C has it"
+        );
         for (last, kept) in [KeepCurrent, ApplyIncoming].into_iter().zip(sides) {
             let case = format!("{answer:?}, then C {last:?}");
             let mut d = d.copy();
             d.answers(C, last, "c-answer");
             d.syncs();
             assert_eq!(d.open()[C], 0, "{case}");
-            assert_eq!(own(&d), Some(kept), "{case}");
+            assert_eq!(file(&d, C), Some(kept), "{case}");
         }
     }
 }
