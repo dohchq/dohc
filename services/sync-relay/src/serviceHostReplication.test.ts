@@ -1,8 +1,9 @@
+import { seedHostWorkspace, serviceReplication } from "./serviceHostReplication.test-helper";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { afterEach, expect, it } from "vitest";
 import nativeAuthoredSettlement from "./testing/fixtures/nativeAuthoredSettlement.json";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
-import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
+import { deriveServiceHostBearer } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { AUTOMATION_REPLICA_BEARER_PREFIX } from "./automationReplicaCredential";
 import { parseLogOp } from "./relayLogInputs";
@@ -18,19 +19,7 @@ const key = new Uint8Array(32).fill(17),
 async function fixture() {
   const f = await ticketFixture();
   cleanup.push(f.close);
-  f.storage.claimWorkspaceIdentity({
-    workspaceId: scope.workspaceId,
-    replicationEpoch: "epoch",
-    streamIdentity: "stream",
-  });
-  f.raw
-    .prepare(
-      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES (?,'owner',0,'moment.append','{}',1,1)",
-    )
-    .run(scope.workspaceId);
-  f.raw
-    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
-    .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
+  seedHostWorkspace(f);
   const bearer = `${AUTOMATION_REPLICA_BEARER_PREFIX}${"a".repeat(43)}`;
   const handle = createServiceHostReplication({
     activity: new DiscussionActivityHub(),
@@ -52,13 +41,7 @@ async function fixture() {
         }),
       }),
     );
-  const get = (path: string) =>
-    handle(
-      new Request(`https://relay.test/sync/${scope.workspaceId}${path}`, {
-        headers: { authorization: `Bearer ${bearer}` },
-      }),
-    );
-  return { ...f, post, get };
+  return { ...f, post };
 }
 
 it("gives the service host credential 404 on every ordinary replication route", async () => {
@@ -73,13 +56,7 @@ it("gives the service host credential 404 on every ordinary replication route", 
     guard() {},
   });
   const bearer = deriveServiceHostBearer(enrollment, { key, namespace });
-  const handle = createServiceHostReplication({
-    activity: new DiscussionActivityHub(),
-    storage: f.storage,
-    prefix: "dohc-service-v1.",
-    hostedFeed: true,
-    authorize: (input) => authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
-  });
+  const handle = serviceReplication(f.storage, { key, namespace });
   const request = (method: string, suffix: string, body?: string) =>
     handle(
       new Request(`https://relay.test/sync/${scope.workspaceId}/${suffix}`, {

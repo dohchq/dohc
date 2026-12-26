@@ -14,6 +14,15 @@ export function relayPathSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean).map(decodeURIComponent);
 }
 
+/** Service host routes keep empty segments and treat a malformed escape as an unknown path. */
+export function decodeServiceHostSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw notFound();
+  }
+}
+
 export async function readRequestJson(
   request: Request,
   maxBytes: number | undefined,

@@ -7,6 +7,7 @@ import { createWorkspaceBlobRoutes } from "./workspaceBlobRoutes";
 import { createServiceHostFeed } from "./serviceHostFeed";
 import type { SyncRelayStorage } from "./storage";
 import { errorResponse, notFound } from "./errors";
+import { decodeServiceHostSegment } from "./requestInputs";
 import type { LogAuthorNameLookup } from "./relayLogInputs";
 import type { DiscussionActivityHub } from "./discussionActivity";
 
@@ -70,7 +71,7 @@ export function createServiceHostReplication(options: {
       const url = new URL(request.url),
         parts = url.pathname.split("/");
       if (parts[1] !== "sync" || parts.length < 4) throw notFound();
-      const workspaceId = decodeURIComponent(parts[2]!);
+      const workspaceId = decodeServiceHostSegment(parts[2]!);
       const authorization = request.headers.get("authorization") ?? "";
       if (!authorization.startsWith(`Bearer ${options.prefix}`) || request.headers.has("cookie"))
         throw notFound();
@@ -89,12 +90,7 @@ export function createServiceHostReplication(options: {
       const actor = { userId: ownerUserId };
       if (parts[3] === "hosted") {
         if (!feed) throw notFound();
-        let route: string[];
-        try {
-          route = parts.slice(4).map(decodeURIComponent);
-        } catch {
-          throw notFound();
-        }
+        const route = parts.slice(4).map(decodeServiceHostSegment);
         return await feed(request, { workspaceId, route, actor, guard });
       }
       if (parts[3] === "bootstrap")
@@ -117,7 +113,7 @@ export function createServiceHostReplication(options: {
           {
             route: "log-coordinate",
             workspaceId,
-            originId: decodeURIComponent(parts[4]!),
+            originId: decodeServiceHostSegment(parts[4]!),
             originSeq: Number(parts[5]),
           },
           actor,

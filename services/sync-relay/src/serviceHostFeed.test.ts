@@ -1,4 +1,4 @@
-import { DiscussionActivityHub } from "./discussionActivity";
+import { serviceReplication } from "./serviceHostReplication.test-helper";
 import { afterEach, expect, it } from "vitest";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
@@ -10,9 +10,8 @@ import {
 } from "./liveTickets.test-helper";
 import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
 import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
-import { createServiceHostReplication } from "./serviceHostReplication";
 import { hostedWriteAllowed } from "./serviceHostFeed";
-import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX, type LogAuthorNameLookup } from "./relayLogInputs";
+import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -102,7 +101,7 @@ function ydoc(objectId: string, path: string, update: { sha256: string }) {
   };
 }
 
-async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles = false) {
+async function fixture(largeFiles = false) {
   const f = await ticketFixture({ largeFiles });
   cleanup.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -154,14 +153,7 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
       guard() {},
     });
   const bearer = deriveServiceHostBearer(enroll("docs/a.md"), { key, namespace });
-  const handle = createServiceHostReplication({
-    activity: new DiscussionActivityHub(),
-    storage: f.storage,
-    prefix: "dohc-service-v1.",
-    hostedFeed: true,
-    lookupUserDisplayName,
-    authorize: (input) => authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
-  });
+  const handle = serviceReplication(f.storage, { key, namespace });
   const request = (
     method: string,
     suffix: string,
@@ -187,18 +179,14 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
     const { scope: current } = await page();
     return page(`&scope=${current.token}${query}`);
   };
-  const push = (
-    ops: Array<[string, Record<string, unknown>]>,
-    firstSeq = 0,
-    originId = HOST_ORIGIN,
-  ) =>
+  const push = (ops: Array<[string, Record<string, unknown>]>, firstSeq = 0) =>
     request(
       "POST",
       "log",
       JSON.stringify({
         replicationEpoch: "epoch",
         streamIdentity: "stream",
-        originId,
+        originId: HOST_ORIGIN,
         ops: ops.map(([opKind, payload], index) => ({
           originSeq: firstSeq + index,
           opKind,
@@ -227,7 +215,6 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
       .get(ws)!.count;
   return {
     ...f,
-    handle,
     bearer,
     append,
     share,
@@ -740,7 +727,7 @@ it("keeps the hosted credential alive for an undrained Stop and then drops it, n
 });
 
 it("neither serves nor hosts a note whose history holds a file stored in parts", async () => {
-  const f = await fixture(undefined, true);
+  const f = await fixture(true);
   const documents = async () => (await f.read()).scope.documents.map((row) => row.path);
   expect(await documents()).toEqual(["docs/a.md"]);
   // A note that's ordinary text again, whose log once named a large file.

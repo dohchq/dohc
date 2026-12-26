@@ -28,7 +28,7 @@ import {
 } from "./shareFilter";
 import { canonicalLiveSelector } from "./storage/liveDocumentAuthority";
 import { workspaceHasLivePause } from "./storage/liveRoomPauses";
-import { parseShareId, parseWorkspaceId } from "./requestInputs";
+import { decodeServiceHostSegment, parseShareId, parseWorkspaceId } from "./requestInputs";
 import { badRequest, errorResponse, notFound, RelayError, relayError } from "./errors";
 import { conditionalJsonResponse } from "./conditionalJson";
 import type { JsonValue } from "@dohc/workspace-engine-client";
@@ -42,6 +42,7 @@ import {
   sameKeptEditsIdentity,
   type ServiceKeptEdits,
 } from "./storage/serviceKeptEdits";
+import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import { ServiceActivationDamaged } from "./storage/serviceActivation";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
@@ -185,7 +186,6 @@ export function serviceHostSharePaths(
     if (
       file.contentKind === "text" &&
       liveDocumentKindForPath(file.path) === "richdoc" &&
-      visibleSharePath(selector, file.path) === file.path &&
       (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
       !neverLive(file.path)
     )
@@ -533,15 +533,17 @@ export type ServiceHostDocumentState =
       document: { binding: LiveObjectBinding; relayDatabaseNamespace: string };
       historyHeld?: { since: string; limitBytes: number };
     };
-/**
- * Each enrolled document's readiness, from its row, the host, and the metadata
- * of its current activation and live document. It reads no state bytes, and reads
- * each baseline's bytes once per process to learn its note format.
- */
 const START_FAILED: Readonly<Record<LiveNoteStartFailure, string>> = {
   refused: "session-host-refused",
   "no-lineage": "live-document-without-lineage",
   failing: "session-host-refused",
+};
+const BLOCK_REASON: Readonly<Record<ServiceActivationBlock, string>> = {
+  "without-lineage": "live-document-without-lineage",
+  "seed-fidelity": "live-seed-fidelity-refused",
+  "live-edit-unadmitted": "live-edit-unadmitted",
+  "history-over-budget": "live-history-over-budget",
+  refused: "session-host-refused",
 };
 const RESUMABLE = new Set([
   "session-host-refused",
@@ -551,6 +553,11 @@ const RESUMABLE = new Set([
   "live-history-over-budget",
   "live-start-failing",
 ]);
+/**
+ * Each enrolled document's readiness, from its row, the host, and the metadata
+ * of its current activation and live document. It reads no state bytes, and reads
+ * each baseline's bytes once per process to learn its note format.
+ */
 export function serviceHostReadiness(options: {
   storage: SyncRelayStorage;
   history: LiveJournalHistoryAuthority;
@@ -601,21 +608,7 @@ export function serviceHostReadiness(options: {
     // One with no live-editing history needs its owner to open it first. A Resume of one whose
     // host copy is missing an owner edit retires its held activation.
     const block = host.blocked(row);
-    if (block)
-      return {
-        ...base,
-        status: "unavailable",
-        reason:
-          block === "without-lineage"
-            ? "live-document-without-lineage"
-            : block === "seed-fidelity"
-              ? "live-seed-fidelity-refused"
-              : block === "live-edit-unadmitted"
-                ? "live-edit-unadmitted"
-                : block === "history-over-budget"
-                  ? "live-history-over-budget"
-                  : "session-host-refused",
-      };
+    if (block) return { ...base, status: "unavailable", reason: BLOCK_REASON[block] };
     if (host.holdReason(row) === "hosted-conflict-parent-withheld")
       return { ...base, status: "unavailable", reason: "conflict-parent-withheld" };
     // A damaged activation record stops its own document, not the list. Only the operator can repair it.
@@ -724,25 +717,15 @@ export function createServiceHostEnrollmentRoutes(options: {
     try {
       const url = new URL(request.url),
         parts = url.pathname.split("/");
-      const retiredPage =
+      const listPage = (name: string) =>
         request.method === "GET" &&
-        url.searchParams.get("retired") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "retired" || key === "after") &&
-        url.searchParams.getAll("retired").length === 1 &&
+        url.searchParams.get(name) === "1" &&
+        [...url.searchParams.keys()].every((key) => key === name || key === "after") &&
+        url.searchParams.getAll(name).length === 1 &&
         url.searchParams.getAll("after").length <= 1;
-      const refusalPage =
-        request.method === "GET" &&
-        url.searchParams.get("refusals") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "refusals" || key === "after") &&
-        url.searchParams.getAll("refusals").length === 1 &&
-        url.searchParams.getAll("after").length <= 1;
-      const keptPage =
-        request.method === "GET" &&
-        url.searchParams.get("kept") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "kept" || key === "after") &&
-        url.searchParams.getAll("kept").length === 1 &&
-        url.searchParams.getAll("after").length === 1;
-      if ([retiredPage, refusalPage, keptPage].filter(Boolean).length > 1) throw notFound();
+      const retiredPage = listPage("retired");
+      const refusalPage = listPage("refusals");
+      const keptPage = listPage("kept") && url.searchParams.has("after");
       const keptPath =
         parts.length === 5 && parts[4] === "kept-edits" && request.method === "POST" && !url.search;
       const journalPath =
@@ -761,7 +744,7 @@ export function createServiceHostEnrollmentRoutes(options: {
         !["GET", "POST", "DELETE"].includes(request.method)
       )
         throw notFound();
-      const workspaceId = parseWorkspaceId(decodeURIComponent(parts[2]!));
+      const workspaceId = parseWorkspaceId(decodeServiceHostSegment(parts[2]!));
       const actor = await options.resolveActor(request, workspaceId);
       // Only the workspace's owner, never a recipient of its shares.
       const guard = () => {
