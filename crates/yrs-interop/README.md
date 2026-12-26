@@ -17,7 +17,7 @@ Treat these as one audited unit. A lone upgrade of either side can silently reop
 
 1. **`OffsetKind::Utf16` is required.** Use `OffsetKind::Utf16` for every document that touches wire updates. yrs defaults to `OffsetKind::Bytes`, and Yjs measures text in UTF-16 code units. The two offsets match for ASCII, so the failure appears only with non-ASCII content. With emoji, byte offsets put the same insert at a different position, and an offset that is valid in UTF-16 but not in bytes panics yrs (`block.rs: attempt to subtract with overflow`). The bytes-mode probe in `scripts/fidelity.ts` pins both failures. A default-constructed `Doc` that touches wire updates is a review blocker.
 
-2. **Nested `Any::Map` key order is not preserved through a yrs re-encode.** Yjs preserves insertion order for nested plain objects; yrs stores `Any::Map` as a `HashMap`, so a re-encode emits nested entries in per-process random order. Convergence and semantic content are unaffected. Visible effects: YAML key order of nested frontmatter objects in the Markdown projection, and byte instability of re-encoded snapshot blobs. Sort nested frontmatter keys at projection time and never assume snapshot-blob byte identity across processes.
+2. **Compare Markdown exactly.** Yjs encodes nested objects in insertion order. The vendored yrs encoder sorts `Any::Map` keys. Snapshot bytes can differ, but projecting either version must produce identical Markdown, including nested frontmatter.
 
 3. **Well-formed UTF-16 at the adapter boundary.** yjs 13.6.30 sanitizes surrogate-splitting inserts to U+FFFD and yrs agrees exactly (pinned by the surrogate probe). JS strings can still hold lone surrogates, which Rust strings cannot represent. Validate `isWellFormed()` on text before journaling it so a future yjs behavior change cannot put a lone surrogate into a lineage a Rust peer must replay.
 
@@ -25,7 +25,7 @@ Treat these as one audited unit. A lone upgrade of either side can silently reop
 
 The fault model covered here is truncation only: prefix cuts of genuine updates. Arbitrary-byte and bit-flip robustness is not covered by this harness.
 
-One engine-side observation: `yDocToMarkdown` is not read-only. y-prosemirror's `createNodeFromYElement` deletes schema-invalid elements from the Y.Doc as a projection side effect, and that normalization lands identically whichever side's bytes seeded the doc. The settle path must assume projection can mutate the live doc.
+The alternating XML edits and incremental rich-text case use a format-1 note because both drivers edit the `body` fragment. The Markdown corpus exercises format 2, which stores text in `sequence` and `containers`. Projection must preserve document content.
 
 ## Run the harness
 
@@ -44,7 +44,7 @@ pnpm --filter @dohc/yrs-interop-scripts fuzz -- --seeds 500 --strict
 
 `--strict` promotes fault-injection caveats to hard failures and is required for certification. A failing fuzz seed replays exactly with `fuzz -- --seeds 1 --start <seed> --strict`.
 
-The fidelity run accepts an optional corpus harvested from a copied `engine.db` (`node scripts/harvest.mjs <path-to-copied-engine.db>`, Node 22.13 or newer for `node:sqlite`). Harvested fixtures live in the gitignored `fixtures/harvested/` and stay local because they can contain personal content. `--require-harvested` fails when that corpus is absent or degenerate; without it the synthetic corpus runs alone and prints a note.
+The fidelity run accepts an optional corpus harvested from a copied `engine.db` (`node scripts/harvest.mjs <path-to-copied-engine.db>`, use the repository’s Node version). Harvested fixtures live in the gitignored `fixtures/harvested/` and stay local because they can contain personal content. `--require-harvested` fails when that corpus is absent or degenerate; without it the synthetic corpus runs alone and prints a note.
 
 ## Harness inventory
 

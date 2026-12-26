@@ -1,7 +1,3 @@
-// Synthetic fidelity corpus. The markdown entries mirror (and extend) the
-// engine's ydocFidelity.test.ts corpus so the same structures that harness
-// pins for projection fidelity are pushed through the yrs interop path.
-
 export interface CorpusEntry {
   name: string;
   kind: "richdoc" | "plaintext";

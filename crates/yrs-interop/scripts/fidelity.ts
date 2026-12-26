@@ -2,9 +2,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as Y from "yjs";
-import { markdownToYDoc, plainTextToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import * as yaml from "js-yaml";
-import { canonicalContent, contentDiff, contentsEqual, stableStringify, undeclaredRoots } from "./canonical.js";
+import { formatOneNote, markdownToYDoc, plainTextToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { canonicalContent, contentDiff, contentsEqual, undeclaredRoots } from "./canonical.js";
 import { DOHC_SCHEMA, RustPeer } from "./rustPeer.js";
 import { CORPUS } from "./corpus.js";
 
@@ -37,7 +36,7 @@ function incrementalCases(): DocCase[] {
     }),
   );
 
-  const rich = markdownToYDoc("# Incremental\n\nSeed paragraph.");
+  const rich = formatOneNote("# Incremental\n\nSeed paragraph.");
   const frag = rich.getXmlFragment("body");
   const richUpdates = capture(
     rich,
@@ -45,16 +44,20 @@ function incrementalCases(): DocCase[] {
       if (i % 3 === 0) {
         const el = new Y.XmlElement("paragraph");
         el.insert(0, [new Y.XmlText(`para ${i} with émoji 😀`)]);
-        frag.insert(Math.min(i % (frag.length + 1), frag.length), [el]);
+        frag.insert(i % (frag.length + 1), [el]);
       } else {
-        const first = frag.get(frag.length - 1);
-        const text = first instanceof Y.XmlElement ? first.get(0) : null;
+        const last = frag.get(frag.length - 1);
+        const text = last instanceof Y.XmlElement ? last.get(0) : null;
         if (text instanceof Y.XmlText) {
           text.insert(text.length, ` +${i}`, i % 2 === 0 ? { bold: {} } : undefined);
         }
       }
     }),
   );
+
+  if (richUpdates.length !== 13 || !yDocToMarkdown(rich).includes("+11")) {
+    throw new Error("Expected 12 XML edits through +11 in the rich note projection");
+  }
 
   return [
     { name: "corpus: incremental plaintext lineage", source: "synthetic", updates: plainUpdates },
@@ -115,69 +118,8 @@ function svMap(sv: Uint8Array): string {
   return JSON.stringify([...decoded.entries()].sort((a, b) => a[0] - b[0]));
 }
 
-// SPIKE FINDING (pinned by doc-05/doc-09 of the harvested corpus):
-// yDocToMarkdown is not read-only. y-prosemirror's createNodeFromYElement
-// deletes a PM-schema-invalid element (e.g. an empty listItem, which is
-// CRDT-legal) from the Y.Doc as a side effect of projection. Projections in
-// this harness therefore always run on a throwaway doc built from encoded
-// state, never on a doc that later gets re-encoded for comparison.
-function projectMarkdown(state: Uint8Array): { markdown: string; afterProjection: unknown } {
-  const scratch = new Y.Doc();
-  Y.applyUpdate(scratch, state);
-  const markdown = yDocToMarkdown(scratch);
-  // The doc after projection (post any schema-normalization deletions) — both
-  // lineages must normalize identically.
-  return { markdown, afterProjection: canonicalContent(scratch, DOHC_SCHEMA) };
-}
-
-// SPIKE CAVEAT (pinned by the "frontmatter scalar types" corpus entry):
-// yrs stores nested plain-object values (Any::Map) in a std HashMap, so a
-// yrs RE-ENCODE emits nested map entries in nondeterministic (per-process)
-// order, while Yjs preserves insertion order. Convergence and semantic
-// content are unaffected; the only projection-visible surface is YAML key
-// order of nested frontmatter objects (top-level keys are sorted by
-// orderFrontmatter). Markdown mismatches whose sole difference is
-// frontmatter key order are classified as this caveat, not a failure.
-// The caveat is admitted only when: both markdowns carry frontmatter, the
-// bodies are byte-identical, and the two YAML docs parse deep-equal (so the
-// difference is strictly key sequence, nothing else).
-const FM_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n)?([\s\S]*)$/;
-function frontmatterOrderOnly(a: string, b: string): boolean {
-  if (a === b) return false;
-  const ma = FM_RE.exec(a);
-  const mb = FM_RE.exec(b);
-  if (!ma || !mb) return false;
-  if ((ma[2] ?? "") !== (mb[2] ?? "")) return false;
-  let pa: unknown;
-  let pb: unknown;
-  try {
-    pa = yaml.load(ma[1] ?? "");
-    pb = yaml.load(mb[1] ?? "");
-  } catch {
-    return false;
-  }
-  type Sortable = Parameters<typeof stableStringify>[0];
-  return stableStringify(yamlPlain(pa) as Sortable) === stableStringify(yamlPlain(pb) as Sortable);
-}
-
-// yaml.load can return non-plain values (it parses `due: 2024-01-01` to a
-// Date), and stableStringify renders any non-plain object as "{}" — which
-// would make different dates compare equal and misclassify a real content
-// change as the non-failing key-order caveat. Stringify every non-plain
-// value so distinct values stay distinct.
-function yamlPlain(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
-  if (Array.isArray(value)) return value.map(yamlPlain);
-  const proto = Object.getPrototypeOf(value);
-  if (proto !== Object.prototype && proto !== null) return String(value);
-  return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, yamlPlain(v)]),
-  );
-}
-
 let docSeq = 0;
 const failures: string[] = [];
-const caveats: string[] = [];
 
 function check(name: string, cond: boolean, detail: () => string): void {
   if (!cond) {
@@ -186,14 +128,8 @@ function check(name: string, cond: boolean, detail: () => string): void {
   }
 }
 
-function checkMarkdown(name: string, expected: string, actual: string, label: string): void {
-  if (expected === actual) return;
-  if (frontmatterOrderOnly(expected, actual)) {
-    caveats.push(`${name}: ${label} differs only in nested frontmatter key order (yrs Any::Map)`);
-    console.warn(`  CAVEAT ${name}: ${label} differs only in nested frontmatter key order`);
-    return;
-  }
-  check(name, false, () => `expected: ${JSON.stringify(expected.slice(0, 400))}\nactual:   ${JSON.stringify(actual.slice(0, 400))}`);
+function checkMarkdown(name: string, expected: string, actual: string): void {
+  check(name, expected === actual, () => `expected: ${JSON.stringify(expected.slice(0, 400))}\nactual:   ${JSON.stringify(actual.slice(0, 400))}`);
 }
 
 // undeclaredRoot placeholders compare equal without their contents being
@@ -207,15 +143,10 @@ function checkNoUndeclared(name: string, ...contents: unknown[]): void {
 }
 
 async function runCase(rust: RustPeer, c: DocCase): Promise<void> {
-  // JS reference doc. Markdown is projected on a throwaway clone (see
-  // projectMarkdown) so the projection's schema-normalization side effect
-  // cannot mutate the lineage under comparison.
   const jsDoc = new Y.Doc();
   for (const u of c.updates) Y.applyUpdate(jsDoc, u);
   const jsContent = canonicalContent(jsDoc, DOHC_SCHEMA);
-  const jsState = Y.encodeStateAsUpdate(jsDoc);
-  const jsProjection = projectMarkdown(jsState);
-  const jsMarkdown = jsProjection.markdown;
+  const jsMarkdown = yDocToMarkdown(jsDoc);
   const jsSv = Y.encodeStateVector(jsDoc);
 
   const idFwd = `fid-${(docSeq += 1)}`;
@@ -269,15 +200,11 @@ async function runCase(rust: RustPeer, c: DocCase): Promise<void> {
   check(`${c.name} / content Rust->JS`, contentsEqual(jsContent, fromRustContent), () =>
     contentDiff(jsContent, fromRustContent),
   );
-  const rustProjection = projectMarkdown(rustState.update);
-  checkMarkdown(`${c.name} / markdown projection Rust->JS`, jsMarkdown, rustProjection.markdown, "projection");
-  // The projection's schema-normalization side effect (invalid-node deletion)
-  // must land identically on both lineages — a settle after either path
-  // yields the same normalized doc.
+  checkMarkdown(`${c.name} / markdown projection Rust->JS`, jsMarkdown, yDocToMarkdown(fromRust));
   check(
-    `${c.name} / post-projection normalization matches`,
-    contentsEqual(jsProjection.afterProjection, rustProjection.afterProjection),
-    () => contentDiff(jsProjection.afterProjection, rustProjection.afterProjection),
+    `${c.name} / projection preserves content`,
+    contentsEqual(jsContent, canonicalContent(fromRust, DOHC_SCHEMA)),
+    () => contentDiff(jsContent, canonicalContent(fromRust, DOHC_SCHEMA)),
   );
 
   // JS -> Rust again with the re-encoded lineage (round trip closes).
@@ -301,8 +228,7 @@ async function runCase(rust: RustPeer, c: DocCase): Promise<void> {
     contentsEqual(jsContent, canonicalContent(fromMerged, DOHC_SCHEMA)),
     () => contentDiff(jsContent, canonicalContent(fromMerged, DOHC_SCHEMA)),
   );
-  const mergedProjection = projectMarkdown(merged);
-  checkMarkdown(`${c.name} / markdown after yrs merge`, jsMarkdown, mergedProjection.markdown, "merged projection");
+  checkMarkdown(`${c.name} / markdown after yrs merge`, jsMarkdown, yDocToMarkdown(fromMerged));
 
   await rust.free(idFwd);
 }
@@ -312,12 +238,7 @@ async function runCase(rust: RustPeer, c: DocCase): Promise<void> {
 // the split halves to U+FFFD at insert time, so the wire stays well-formed
 // and yrs (whose Rust strings cannot hold lone surrogates) agrees exactly.
 // This probe PINS that agreement: if a future yjs stops sanitizing (or a
-// future yrs changes substitution), it fails loudly. NOTE the related
-// hard-won fuzz finding this probe complements: yrs's DEFAULT
-// OffsetKind::Bytes counts text lengths in UTF-8 bytes and is
-// wire-INCOMPATIBLE with Yjs for non-ASCII text (clock misalignment,
-// content divergence, downstream Yjs struct-store crashes) — the harness
-// always opens docs with OffsetKind::Utf16.
+// future yrs changes substitution), it fails loudly.
 async function surrogateProbe(rust: RustPeer): Promise<void> {
   const doc = new Y.Doc();
   const t = doc.getText("plainText");
@@ -341,18 +262,7 @@ async function surrogateProbe(rust: RustPeer): Promise<void> {
   );
 }
 
-// SPIKE PROBE — OffsetKind::Bytes wire hazard, pinned deterministically.
-// yrs's DEFAULT OffsetKind::Bytes measures text offsets in UTF-8 bytes;
-// Yjs measures in UTF-16 code units. The failure mode is PROBABILISTIC in
-// general fuzzing (ASCII and boundary-aligned offsets behave identically —
-// several pre-fix seeds passed), so this probe pins two deterministic
-// manifestations with emoji content (4 UTF-8 bytes, 2 UTF-16 units):
-//   1. positional divergence from UTF-16 intent: the same insert request
-//      lands at a different position under Bytes than under Utf16;
-//   2. a UTF-16-valid offset that is byte-INVALID (mid-char) panics yrs
-//      outright (block.rs subtract-with-overflow), killing the process.
-// The pre-fix fuzz additionally produced cross-peer content divergence and
-// a downstream Yjs struct-store crash (seed 9) through this mechanism.
+// Emoji occupy four bytes and two UTF-16 units, exposing both misplaced inserts and invalid byte offsets.
 async function bytesModeProbe(rust: RustPeer): Promise<void> {
   const textOf = async (peer: RustPeer, id: string): Promise<string> => {
     const content = (await peer.content(id)) as Record<string, { delta?: Array<{ insert: string }> }>;
@@ -405,7 +315,7 @@ async function bytesModeProbe(rust: RustPeer): Promise<void> {
 
 // SPIKE PROBE — truncation atomicity, pinned over every cut point (fault
 // model: truncation only; arbitrary-byte robustness is future cargo-fuzz
-// work). NEW FINDING from the review batch: yjs 13.6.30 applyUpdate is not
+// work). yjs 13.6.30 applyUpdate is not
 // atomic on malformed input — a rejected truncated update can leave a
 // partially-integrated prefix of the real items. yrs decodes fully before
 // applying, so it IS atomic. The invariants pinned here:
@@ -497,21 +407,6 @@ async function truncationAtomicityProbe(rust: RustPeer): Promise<void> {
   );
 }
 
-// Classifier regressions: distinct YAML timestamp VALUES (identical bodies)
-// must not be admitted as the key-order caveat (yaml.load parses them to
-// Dates; a naive stringify collapsed all Dates to "{}"), while a pure key
-// reorder still must be.
-check(
-  "frontmatter classifier / distinct Date values are a real difference",
-  !frontmatterOrderOnly("---\ndue: 2024-01-01\n---\n\nbody", "---\ndue: 2025-12-31\n---\n\nbody"),
-  () => "distinct YAML timestamps were misclassified as key-order-only",
-);
-check(
-  "frontmatter classifier / pure nested key reorder is still the caveat",
-  frontmatterOrderOnly("---\nnested:\n  a: 1\n  b: 2\n---\n\nbody", "---\nnested:\n  b: 2\n  a: 1\n---\n\nbody"),
-  () => "a pure key reorder no longer classifies as the caveat",
-);
-
 const requireHarvested = process.argv.includes("--require-harvested");
 const { cases, harvestedPresent } = loadCases(requireHarvested);
 const rust = new RustPeer();
@@ -531,13 +426,9 @@ rust.close();
 console.log(`\n${passed}/${cases.length} docs passed (${cases.filter((c) => c.source === "harvested").length} harvested, ${cases.filter((c) => c.source === "synthetic").length} synthetic)`);
 if (!harvestedPresent) {
   console.warn(
-    "\nWARNING: NO HARVESTED FIXTURES — the real-lineage half of criterion 1 was NOT exercised. " +
+    "\nWARNING: NO HARVESTED FIXTURES — only the synthetic corpus ran. " +
       "Run scripts/harvest.mjs against a copied engine.db; certification runs must pass --require-harvested.",
   );
-}
-if (caveats.length > 0) {
-  console.warn(`\n${caveats.length} known-caveat divergence(s) (nested frontmatter Any::Map key order — see README.md):`);
-  for (const c of caveats) console.warn(`  - ${c}`);
 }
 if (failures.length > 0) {
   console.error(`\n${failures.length} check(s) failed`);

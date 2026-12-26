@@ -10,6 +10,7 @@
 // so an editor can build the schema without loading the conversions.
 export {
   CURRENT_READING,
+  formatOneNote,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   getDohcYDocMeta,

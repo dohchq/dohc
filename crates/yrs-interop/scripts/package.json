@@ -3,7 +3,7 @@
   "license": "AGPL-3.0-only",
   "private": true,
   "type": "module",
-  "description": "Node driver for the yrs/Yjs interoperability spike (R11 abort criterion). Runs the fidelity corpus + harvested fixtures through the Rust yrs harness and the seeded alternating-driver fuzz.",
+  "description": "Yjs and yrs interoperability checks for document projection, replay and editing.",
   "scripts": {
     "harvest": "node harvest.mjs",
     "fidelity": "tsx fidelity.ts",
@@ -13,7 +13,6 @@
   },
   "dependencies": {
     "@dohc/ydoc-projection": "workspace:*",
-    "js-yaml": "^5.2.3",
     "yjs": "13.6.30"
   },
   "devDependencies": {
