@@ -18,7 +18,8 @@ import {
   createPersonalLiveDocumentRoute,
   PERSONAL_LIVE_DOCUMENT_PATH,
 } from "./personalLiveDocumentRoutes";
-import type { PersonalRunningEntry } from "./personalAgents";
+import type { RelayStore, StorageContext } from "./storage/context";
+import type { PersonalAgents } from "./personalAgents";
 import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import {
@@ -34,15 +35,18 @@ const namespace = "personal-live-route-test";
 const hostId = "self-host-personal-live-route-test";
 const RESOURCE = `${SHARE_WEB_ORIGIN}/mcp/agent/w/${scope.workspaceId}`;
 
-class Fence implements CredentialFence {
+export class Fence implements CredentialFence {
+  down = false;
   listener: CredentialFenceListener | undefined;
   async readEpoch(): Promise<number> {
+    if (this.down) throw new Error("The database is unreachable.");
     return 0;
   }
   async readConsentCredentials(): Promise<ConsentCredentials | null> {
     return null;
   }
   async changedSince(): Promise<CredentialFenceChange[]> {
+    if (this.down) throw new Error("The database is unreachable.");
     return [];
   }
   listen(listener: CredentialFenceListener): { close(): Promise<void> } {
@@ -55,16 +59,72 @@ class Fence implements CredentialFence {
   }
 }
 
-function probe(): PersonalRunningEntry {
-  return {
-    agentId: "probe",
-    ownerUserId: "probe",
-    connectionId: "probe",
-    fenceEpoch: 0,
-    workspaceIds: [],
-    kind: "wait",
-    terminate: () => {},
+/** Let the fence listener catch up before the test registers work. */
+export async function startPersonalAgentListener(
+  listener: CredentialFenceListener,
+  agents: PersonalAgents,
+) {
+  listener.onUp();
+  await vi.waitFor(() => {
+    const unregister = agents.register({
+      agentId: "probe",
+      ownerUserId: "probe",
+      connectionId: "probe",
+      fenceEpoch: 0,
+      workspaceIds: [],
+      kind: "wait",
+      terminate: () => {},
+    });
+    unregister();
+  });
+}
+
+export const TOKEN_EXPIRES_AT_MS = 4_000_000_000_000;
+
+export function seedPersonalAgent(
+  context: RelayStore,
+  name: string,
+  level: "view" | "comment" | "edit" = "edit",
+  ownerUserId = "owner-1",
+) {
+  const agentId = `p-${[...createHash("sha256").update(name).digest()]
+    .slice(0, 26)
+    .map((byte) => "abcdefghijklmnopqrstuvwxyz234567"[byte % 32])
+    .join("")}`;
+  context.tx(() => {
+    context.db
+      .prepare(
+        "INSERT INTO sync_relay_personal_agents(agent_id,owner_user_id,name,hue,status,epoch,created_at_ms) VALUES (?,?,?,'olive','active',1,0)",
+      )
+      .run(agentId, ownerUserId, name);
+    context.db
+      .prepare(
+        "INSERT INTO sync_relay_personal_agent_reach(agent_id,workspace_id,level,start_seq) VALUES (?,?,?,0)",
+      )
+      .run(agentId, scope.workspaceId, level);
+  });
+  const connection = (suffix: string) => {
+    const connectionId = `connection-${name}${suffix}`;
+    const token = createHash("sha256").update(`token-${name}${suffix}`).digest("base64url");
+    const check = agentAccessCheck(token, RESOURCE, LINK_KEY)!;
+    context.tx(() => {
+      context.db
+        .prepare(`INSERT INTO sync_relay_personal_agent_connections(connection_id,agent_id,owner_user_id,client_id,resource_hash,agent_epoch,
+          fence_epoch,connected_at_ms) VALUES (?,?,?,'client',?,1,0,0)`)
+        .run(connectionId, agentId, ownerUserId, check.resourceHash);
+      context.db
+        .prepare(
+          "INSERT INTO sync_relay_personal_agent_tokens(token_hash,connection_id,kind,issued_at_ms,expires_at_ms) VALUES (?,?,'access',0,?)",
+        )
+        .run(check.accessTokenHash, connectionId, TOKEN_EXPIRES_AT_MS);
+    });
+    return {
+      agentId,
+      connectionId,
+      headers: { authorization: `DohcAgent ${token}`, "x-dohc-agent-resource": RESOURCE },
+    };
   };
+  return { ...connection(""), another: () => connection("-2") };
 }
 
 export type PersonalRouteFixtureOptions = {
@@ -114,9 +174,7 @@ export async function personalRouteFixture(
     resolvePhoneCapableAccountSession: resolveTestAccountSession,
   });
   defer(() => h.dispose());
-  // Wait for the fence listener to catch up before registering work.
-  fence.listener!.onUp();
-  await vi.waitFor(() => h.personalAgents.register(probe())());
+  await startPersonalAgentListener(fence.listener!, h.personalAgents);
   const route = createPersonalLiveDocumentRoute({
     storage: f.storage,
     linkAuthority: h.linkAuthority,
@@ -140,32 +198,12 @@ export async function personalRouteFixture(
     level: "view" | "comment" | "edit" = "edit",
     ownerUserId = "owner-1",
   ) {
-    const agentId = `p-${[...createHash("sha256").update(name).digest()]
-      .slice(0, 26)
-      .map((byte) => "abcdefghijklmnopqrstuvwxyz234567"[byte % 32])
-      .join("")}`;
-    const connectionId = `connection-${name}`;
-    const token = createHash("sha256").update(`token-${name}`).digest("base64url");
-    const check = agentAccessCheck(token, RESOURCE, LINK_KEY)!;
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_personal_agents(agent_id,owner_user_id,name,hue,status,epoch,created_at_ms) VALUES (?,?,?,'olive','active',1,0)",
-      )
-      .run(agentId, ownerUserId, name);
-    f.raw
-      .prepare(`INSERT INTO sync_relay_personal_agent_connections(connection_id,agent_id,owner_user_id,client_id,resource_hash,agent_epoch,fence_epoch,connected_at_ms)
-      VALUES (?,?,?,'client',?,1,0,0)`)
-      .run(connectionId, agentId, ownerUserId, check.resourceHash);
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_personal_agent_tokens(token_hash,connection_id,kind,issued_at_ms,expires_at_ms) VALUES (?,?,'access',0,?)",
-      )
-      .run(check.accessTokenHash, connectionId, 4_000_000_000_000);
-    f.raw
-      .prepare(
-        "INSERT INTO sync_relay_personal_agent_reach(agent_id,workspace_id,level,start_seq) VALUES (?,?,?,0)",
-      )
-      .run(agentId, scope.workspaceId, level);
+    const { agentId, headers } = seedPersonalAgent(
+      f.storage as StorageContext,
+      name,
+      level,
+      ownerUserId,
+    );
     /** What share-web forwards for the agent's open. */
     const open = () => {
       const client = new AbortController();
@@ -175,8 +213,7 @@ export async function personalRouteFixture(
           method: "POST",
           signal: client.signal,
           headers: {
-            authorization: `DohcAgent ${token}`,
-            "x-dohc-agent-resource": RESOURCE,
+            ...headers,
             "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
             "content-type": "application/json",
           },

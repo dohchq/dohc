@@ -68,13 +68,10 @@ function beginTransition(f: Fixture) {
     guard: allow,
   });
   if (!begun.ok || begun.snapshot.transition === null) throw new Error("fixture transition failed");
-  return begun.snapshot.transition.transitionGeneration;
 }
 
 const changedDuringCapture: Record<string, (f: Fixture) => void> = {
-  "draining host": (f) => {
-    beginTransition(f);
-  },
+  "draining host": beginTransition,
   "revoked grant": (f) =>
     f.raw.exec("UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=3"),
   "restore fence": (f) =>
