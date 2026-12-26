@@ -512,6 +512,81 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
 }
 
 #[test]
+fn deeply_nested_properties_remain_readable_and_editable_after_reindexing() {
+    use dohc_engine_domain::{FieldValueReasonCode, index_collection_record_text_in_tx};
+
+    let (_scratch, mut store) = fresh_store();
+    let path = "tasks/nested.md";
+    let nested = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+    let markdown = format!("---\nid: {FIRST_TASK_ID}\nvalue: {nested}\n---\n");
+    write_text(&mut store, "tasks/collection.yaml", "name: Tasks\n", 2).unwrap();
+    write_text(&mut store, path, &markdown, 3).unwrap();
+    let reconcile = |store: &mut EngineStore| {
+        store
+            .write_with(&NoFaults, |tx| {
+                reconcile_collections_in_tx(tx, WORKSPACE_ID, VERSION_ID)
+            })
+            .unwrap();
+    };
+    reconcile(&mut store);
+    let page = store
+        .read_with(|conn| {
+            query_collection_records(conn, WORKSPACE_ID, "tasks", &CollectionQuery::default())
+        })
+        .unwrap()
+        .unwrap();
+    let field = &page.records[0].values[0];
+    assert_eq!(field.value.to_string(), nested);
+    assert!(
+        matches!(&field.validation, CollectionIndexedValueValidation::Flagged { reason }
+        if reason.code == FieldValueReasonCode::ValueDepthExceeded)
+    );
+
+    write_text_for_object(
+        &mut store,
+        "tasks/collection.yaml",
+        "fields:\n  value: {type: text}\n",
+        "object-2",
+        "schema-change",
+        4,
+    )
+    .unwrap();
+    reconcile(&mut store);
+    let edit = markdown.replace(&nested, "updated");
+    store
+        .write_with(&NoFaults, |tx| {
+            index_collection_record_text_in_tx(
+                tx,
+                WORKSPACE_ID,
+                VERSION_ID,
+                "object-3",
+                path,
+                &edit,
+                None,
+                None,
+                5,
+            )
+        })
+        .unwrap();
+    let details = store
+        .read_with(|conn| {
+            get_collection_record(conn, WORKSPACE_ID, "tasks", FIRST_TASK_ID, 10, None)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(details.record.values[0].value, "updated");
+    assert_eq!(
+        details.history[0]
+            .previous
+            .value
+            .as_ref()
+            .unwrap()
+            .to_string(),
+        nested
+    );
+}
+
+#[test]
 fn deleted_record_id_stays_reserved_and_keeps_its_history() {
     const DELETED_OBJECT_ID: &str = "object-6";
     const SURVIVING_OBJECT_ID: &str = "object-7";

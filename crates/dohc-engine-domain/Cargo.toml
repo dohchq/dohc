@@ -48,7 +48,8 @@ ryu-js = "1.0.3"
 getrandom = "0.4"
 # Feed-cursor payloads are JSON arrays `[createdAtMs, messageId]`, byte-parity
 # with the TS `JSON.stringify` cursor body.
-serde_json = "1"
+# Stored Collection fields use the frontmatter depth limit on read.
+serde_json = { version = "1", features = ["unbounded_depth"] }
 serde = { version = "1", features = ["derive"] }
 # Secret writes wipe the text they carry when dropped, as the crypto crate's
 # plaintext does.

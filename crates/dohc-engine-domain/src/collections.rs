@@ -2503,7 +2503,7 @@ pub fn field_fact_value(json: &str) -> Option<Value> {
     if json.len() > MAX_FIELD_FACT_VALUE_BYTES {
         return None;
     }
-    let value: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let value = parse_field_json(json).unwrap_or(Value::Null);
     (!collection_value_exceeds_depth(&value, MAX_FIELD_FACT_VALUE_DEPTH)).then_some(value)
 }
 
@@ -2729,7 +2729,7 @@ fn replace_index_for_record(
             let Some(value) = frontmatter.get(field_name.as_str()) else {
                 continue;
             };
-            let previous_value: Value = stored_json(&previous_value_json)?;
+            let previous_value = stored_field_value(&previous_value_json)?;
             if !collection_values_equal(value, &previous_value) {
                 continue;
             }
@@ -3461,7 +3461,7 @@ fn indexed_record_frontmatter(
     for (field_name, value_json) in
         indexed_record_fields(conn, workspace_id, version_id, record_id)?
     {
-        let value = stored_json(&value_json)?;
+        let value = stored_field_value(&value_json)?;
         fields.insert(field_name, value);
     }
     Ok(Value::Object(fields))
@@ -3884,7 +3884,7 @@ fn revalidate_collection_index_in_tx(
         }
         let values = records.entry((record_id, collection_path)).or_default();
         if let (Some(field_name), Some(value_json)) = (field_name, value_json) {
-            let value = stored_json(&value_json)?;
+            let value = stored_field_value(&value_json)?;
             values.insert(field_name, value);
         }
     }
@@ -5643,6 +5643,44 @@ fn stored_json<'a, T: Deserialize<'a>>(value: &'a str) -> Result<T, crate::Domai
         .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))
 }
 
+/// The frontmatter root consumes one level. A stored field can still contain
+/// 129 nested arrays or objects, while serde_json stops at the 128th.
+fn parse_field_json(json: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(json).or_else(|error| {
+        // Bound nesting before retrying. Ignore delimiters inside strings
+        // and leave all syntax checks, including trailing input, to Serde.
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut bytes = json.bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'\\' if quoted => {
+                    bytes.next();
+                }
+                b'"' => quoted = !quoted,
+                b'[' | b'{' if !quoted => {
+                    depth += 1;
+                    if depth >= MAX_FRONTMATTER_DEPTH {
+                        return Err(error);
+                    }
+                }
+                b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let mut reader = serde_json::Deserializer::from_str(json);
+        reader.disable_recursion_limit();
+        let value = Value::deserialize(&mut reader)?;
+        reader.end()?;
+        Ok(value)
+    })
+}
+
+fn stored_field_value(json: &str) -> Result<Value, crate::DomainError> {
+    parse_field_json(json)
+        .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))
+}
+
 fn collection_summary_for_version(
     conn: &Connection,
     workspace_id: &str,
@@ -5887,7 +5925,7 @@ fn load_collection_records(
         };
         records[index].values.push(CollectionIndexedValue {
             field,
-            value: stored_json(&value)?,
+            value: stored_field_value(&value)?,
             validation: indexed_validation(&validation, reason.as_deref())?,
             resolved_relations: Vec::new(),
         });
@@ -6350,7 +6388,7 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
             let operator: String = ctx.get(1)?;
             let needle: String = ctx.get(2)?;
             let (Ok(value), Ok(needle)) = (
-                serde_json::from_str::<Value>(&value),
+                parse_field_json(&value),
                 serde_json::from_str::<Value>(&needle),
             ) else {
                 return Ok(false);
@@ -6387,7 +6425,7 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
                 .as_str()
                 .is_some_and(|text| text.to_lowercase().contains(&search))
         };
-        Ok(match serde_json::from_str::<Value>(&value) {
+        Ok(match parse_field_json(&value) {
             Ok(Value::Array(items)) => items.iter().any(text_matches),
             Ok(value) => text_matches(&value),
             Err(_) => false,
@@ -6395,10 +6433,7 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
     })
     .map_err(crate::DomainError::sql_corrupt)?;
     conn.create_collation("DOHC_COLLECTION_JSON", |left, right| {
-        match (
-            serde_json::from_str::<Value>(left),
-            serde_json::from_str::<Value>(right),
-        ) {
+        match (parse_field_json(left), parse_field_json(right)) {
             (Ok(left), Ok(right)) => compare_json(&left, &right),
             // value_json is CHECK json_valid; an unparsable operand still
             // needs a total order, so fall back to byte order.
@@ -6843,7 +6878,7 @@ fn history_value_from_json(
     match value {
         Some(value) => Ok(CollectionHistoryValue {
             present: true,
-            value: Some(stored_json(&value)?),
+            value: Some(stored_field_value(&value)?),
         }),
         None => Ok(CollectionHistoryValue {
             present: false,
@@ -7221,6 +7256,18 @@ pub fn mint_record_id() -> Result<String, getrandom::Error> {
 #[cfg(test)]
 mod tests {
     use super::markdown_record_id;
+
+    #[test]
+    fn stored_field_depth_counts_containers_outside_strings() {
+        use super::{MAX_FRONTMATTER_DEPTH, field_fact_value, parse_field_json};
+
+        let levels = MAX_FRONTMATTER_DEPTH - 1;
+        let json = format!("{}0{}", r#"{"\"[{\\":"#.repeat(levels), "}".repeat(levels));
+        assert_eq!(parse_field_json(&json).unwrap().to_string(), json);
+        assert!(field_fact_value(&json).is_none());
+        assert!(parse_field_json(&format!("[{json}]")).is_err());
+        assert!(parse_field_json(&format!("{json} false")).is_err());
+    }
 
     #[test]
     fn sorting_and_grouping_agree_at_integer_boundaries() {
