@@ -1,10 +1,27 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typed-number";
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useLayoutEffect,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { flushSync } from "react-dom";
 import { fetchShareWeb } from "./apiVersion";
 import { call, type CollectionTarget, type OnRefused } from "./collectionCall";
+import { CopyWork } from "./CopyWork";
+import {
+  compatible,
+  validDescription,
+  canEdit,
+  sameRules,
+  difference,
+  EDITORS,
+  type Observation,
+} from "./collectionContext";
 import { Icon } from "./icons";
 import { ACCOUNT_UNCHECKED, KeptChange, useKeptLists, useListChanges } from "./KeptListChanges";
 import {
@@ -48,6 +65,7 @@ type CreateField = {
   relation?: RelationMeta;
 };
 type DescribedTable = {
+  canRead?: boolean;
   tableId: string;
   name: string;
   primaryFieldId?: string | null;
@@ -64,9 +82,21 @@ type Described = {
   tables: DescribedTable[];
 };
 type Row = { id: string; version: number; values: Record<string, unknown> };
-type Saved = { rowId: string; field: Field; version: number; undo?: { value: unknown } };
+type Context = { rules: Described; tableId: string; session: object | undefined };
+type Saved = {
+  context: Context;
+  rowId: string;
+  field: Field;
+  version: number;
+  undo?: { value: unknown };
+};
 type DraftValue = string | boolean | string[] | Array<string | number>;
 type Editing = {
+  id: object;
+  context: Context;
+  field: Field;
+  undo?: boolean;
+  copy?: string;
   /** The row as last read, so the editor stays when a reload no longer lists it. */
   row: Row;
   rowId: string;
@@ -96,6 +126,7 @@ type DeleteAttempt = {
   idempotencyKey: string;
 };
 type Deleting = {
+  context: Context;
   rowId: string;
   version: number;
   saving?: boolean;
@@ -119,17 +150,27 @@ type Creating = {
   attempt?: CreateRequest;
 };
 
-const EDITORS = new Set([
-  "text",
-  "url",
-  "number",
-  "checkbox",
-  "date",
-  "select",
-  "multi-select",
-  "relation",
-  "attachment",
-]);
+/** Invalidation has to take effect before React renders or another answer can arrive. */
+function useCurrent<T>(initial: T) {
+  const [value, render] = useState(initial);
+  const current = useRef(initial);
+  const set = (next: T | ((before: T) => T)) => {
+    current.current =
+      typeof next === "function" ? (next as (before: T) => T)(current.current) : next;
+    render(current.current);
+  };
+  return [value, set, current] as const;
+}
+
+function changed(edit: Editing) {
+  return !draftsEqual(
+    edit.from
+      ? (edit.from.drafts as DraftValue)
+      : toDraft(edit.field, edit.row.values[edit.fieldId]),
+    edit.draft,
+  );
+}
+
 const NOTICES: Record<string, string> = {
   uncertain: "dohc could not confirm the save. Try again to send the same change.",
   stale: "This row changed since it loaded.",
@@ -609,14 +650,20 @@ export function CollectionTable(props: {
     ),
     // The saved search, filters and sort could not run, so every record shows.
     [unfiltered, setUnfiltered] = useState(false),
-    [editing, setEditing] = useState<Editing | null>(null),
+    [editing, setEditing, openEdit] = useCurrent<Editing | null>(null),
     [creating, setCreating] = useState<Creating | null>(null),
-    [deleting, setDeleting] = useState<Deleting | null>(null),
+    [deleting, setDeleting, question] = useCurrent<Deleting | null>(null),
     [tableNotice, setTableNotice] = useState<string | null>(null),
     [uploadingField, setUploadingField] = useState<string | null>(null),
     [uploadError, setUploadError] = useState<Record<string, string>>({}),
     [downloadingCell, setDownloadingCell] = useState<string | null>(null),
-    [saved, setSaved] = useState<Saved | null>(null);
+    [saved, setSaved, lastSave] = useCurrent<Saved | null>(null);
+  const [context, setContext, usable] = useCurrent<Context | null>(null);
+  const current = (stamp: Context | null): stamp is Context =>
+    !!stamp && usable.current === stamp && stamp.session === lists?.session;
+  const readingRow = useRef<AbortController | null>(null);
+  const observations = useRef(new Map<AbortController, Observation[]>());
+  const own = useRef<Observation | null>(null);
   const reads = useRef<AbortController | null>(null),
     writes = useRef<AbortController | null>(null),
     uploads = useRef<AbortController | null>(null),
@@ -624,7 +671,6 @@ export function CollectionTable(props: {
     cells = useRef(new Map<string, HTMLButtonElement>()),
     refocus = useRef<string | null>(null),
     reading = useRef<AbortController | null>(null),
-    historyNow = useRef<string | undefined>(undefined),
     // The table the read on its way is for, which the page shows only once it answers.
     choosing = useRef<string | null>(null),
     // The changes this list itself submitted, whose answer it brings back to the person.
@@ -650,12 +696,89 @@ export function CollectionTable(props: {
   const changeOf = (recordId: string) =>
     changes.find((change) => sameRecord(change, { ...change.request, recordId }));
 
-  /** `quiet` keeps what shows until the read is done, so it never takes the page from someone typing. */
-  const load = async (after?: unknown, chosen = tableId, quiet = false): Promise<void> => {
+  function invalidate(reason: "rules" | "history", keepRow = false) {
+    setContext(null);
+    setSaved(null);
+    setDeleting(null);
+    refocus.current = null;
+    setRows(null);
+    setNext(null);
+    if (!keepRow) readingRow.current?.abort();
+    const edit = openEdit.current;
+    if (!edit || edit.copy !== undefined) return;
+    cancelUploads();
+    if (edit.undo || (!changed(edit) && !edit.from && !edit.attempt && !edit.saving))
+      return setEditing(null);
+    if (reason === "rules") {
+      const text = shown(edit.draft, edit.field, files, relations);
+      setEditing(
+        changed(edit) || !edit.from
+          ? { ...edit, copy: text, saving: false, attempt: undefined }
+          : null,
+      );
+    } else
+      setEditing({
+        ...edit,
+        saving: false,
+        fresh: false,
+        now: undefined,
+        checkFirst: true,
+        attempt: undefined,
+        notice: "restored",
+      });
+  }
+
+  function receive(event: Observation) {
+    for (const events of observations.current.values()) events.push(event);
+    const active = usable.current;
+    if (active && !compatible(active.rules, active.tableId, event)) {
+      invalidate(difference(active.rules, event) ?? "rules");
+      setState("failed");
+      if (!reading.current) void load(undefined, active.tableId, false, false);
+    }
+  }
+  function publish(event: Observation, source?: AbortController) {
+    for (const [controller, events] of observations.current)
+      if (controller !== source) events.push(event);
+    if (lists && "workspaceId" in target) {
+      own.current = event;
+      try {
+        lists.observe(target.workspaceId, collection.datasetId, event);
+      } finally {
+        own.current = null;
+      }
+    }
+  }
+  function rejected(rules: Described, reason: "rules" | "history") {
+    publish({ rejected: rules, reason });
+    if (
+      usable.current?.rules === rules ||
+      (usable.current &&
+        !compatible(usable.current.rules, usable.current.tableId, { rejected: rules, reason }))
+    ) {
+      invalidate(reason);
+      setState("failed");
+    }
+  }
+
+  /** A quiet read leaves compatible controls alone. Only a complete coherent page grants new ones. */
+  const load = async (
+    after?: unknown,
+    chosen = tableId,
+    quiet = false,
+    restart = true,
+    recovery?: AbortController,
+  ): Promise<Context | null> => {
+    if (!recovery) readingRow.current?.abort();
+    const session = lists?.session;
     reads.current?.abort();
     choosing.current = chosen;
     const controller = (reads.current = reading.current = new AbortController()),
       slow = setTimeout(() => setState((state) => (state === "loading" ? "slow" : state)), 150);
+    const observationsDuringRead: Observation[] = [];
+    observations.current.set(controller, observationsDuringRead);
+    const pending = () =>
+      !controller.signal.aborted && session === lists?.session && !recovery?.signal.aborted;
     if (!after && !quiet) setState("loading");
     try {
       const rules = (await call(
@@ -665,15 +788,54 @@ export function CollectionTable(props: {
         controller.signal,
         props.onRefused,
       )) as unknown as Described;
-      if (controller.signal.aborted) return;
-      // The cursor and the rows on screen are the earlier list's.
-      if (after && rules.history !== historyNow.current) return await load(undefined, chosen);
+      if (!pending()) return null;
+      if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
       const picked = widget
         ? rules.tables.find((table) => table.tableId === widget.tableId)
         : (rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0]);
+      const crossed = () =>
+        observationsDuringRead.some(
+          (event) => !picked || !compatible(rules, picked.tableId, event),
+        );
+      const interrupted = () => {
+        if (restart && !recovery) return load(undefined, chosen, false, false);
+        setState("failed");
+        return null;
+      };
+      if (crossed()) return interrupted();
+      publish({ description: rules }, controller);
+      const prior = usable.current;
+      const matches =
+        prior &&
+        current(prior) &&
+        prior.tableId === picked?.tableId &&
+        compatible(prior.rules, prior.tableId, { description: rules });
+      if (!matches) {
+        if (prior)
+          invalidate(
+            picked?.tableId !== prior.tableId ||
+              !sameRules(rules, prior.rules) ||
+              rules.history === prior.rules.history
+              ? "rules"
+              : "history",
+            !!recovery,
+          );
+        if (
+          openEdit.current &&
+          (picked?.tableId !== openEdit.current.context.tableId ||
+            !canEdit(rules, {
+              ...openEdit.current.context.rules,
+              tableId: openEdit.current.context.tableId,
+              fieldId: openEdit.current.fieldId,
+            }))
+        )
+          invalidate("rules");
+        if (after) after = undefined;
+        setState("loading");
+      }
       if (!picked) {
-        if (!widget) throw Error("Unavailable");
-        return setState("no-table");
+        setState(widget ? "no-table" : "failed");
+        return null;
       }
       const records = (query: object) =>
         call(
@@ -701,19 +863,41 @@ export function CollectionTable(props: {
         if (queried && !after && error instanceof Error && error.cause === 400) return null;
         throw error;
       });
+      if (!pending()) return null;
+      if (crossed()) return interrupted();
       if (queried && (!page || page.reason === "unsupported-query")) {
         if (after) throw Error("Unavailable");
         queried = false;
         page = await records({});
       }
-      if (controller.signal.aborted || !page) return;
-      if (page.status === "ready" && page.history !== rules.history) throw Error("Unavailable");
-      if (historyNow.current !== rules.history) setSaved(null);
-      historyNow.current = rules.history;
+      if (!pending() || !page) return null;
+      if (crossed()) return interrupted();
+      if (page.status === "ready" && page.history !== rules.history) {
+        rejected(rules, "history");
+        throw Error("Unavailable");
+      }
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
-      if (page.status !== "ready") return setState("no-read");
+      if (page.status !== "ready") {
+        invalidate("rules");
+        setState("no-read");
+        return null;
+      }
+      const nextContext = matches ? prior : { rules, tableId: picked.tableId, session };
+      setContext(nextContext);
+      const edit = openEdit.current;
+      if (edit && edit.context !== nextContext && edit.copy === undefined) {
+        setEditing({
+          ...edit,
+          context: nextContext,
+          fresh: false,
+          attempt: undefined,
+          now: undefined,
+          notice: "restored",
+          checkFirst: true,
+        });
+      }
       setRows((current) => [...(after ? (current ?? []) : []), ...(page.rows as Row[])]);
       const incomingFiles = (page.files as Record<string, string> | undefined) ?? {};
       setFiles((current) => (after ? { ...current, ...incomingFiles } : incomingFiles));
@@ -729,10 +913,13 @@ export function CollectionTable(props: {
       });
       setNext(page.nextCursor ?? null);
       setState("ready");
+      return nextContext;
     } catch {
-      if (!controller.signal.aborted)
-        setState((state) => (quiet && state === "ready" ? state : "failed"));
+      if (pending())
+        setState((state) => (quiet && usable.current && state === "ready" ? state : "failed"));
+      return null;
     } finally {
+      observations.current.delete(controller);
       clearTimeout(slow);
       if (reading.current === controller) reading.current = null;
     }
@@ -754,34 +941,34 @@ export function CollectionTable(props: {
     setSaved(null);
   };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     writes.current?.abort();
     downloads.current?.abort();
     downloads.current = null;
     clearTable();
     setDownloadingCell(null);
-    historyNow.current = undefined;
-    void load();
+    setContext(null);
+    setRows(null);
+    setNext(null);
+    setDescribed(null);
+    setTableId(null);
+    setFiles({});
+    setRelations({});
+    void load(undefined, null);
     return () => {
+      usable.current = null;
+      readingRow.current?.abort();
       reads.current?.abort();
       writes.current?.abort();
       uploads.current?.abort();
       downloads.current?.abort();
     };
-  }, [key, collection.datasetId, widget?.tableId, savedView]);
+  }, [key, collection.datasetId, widget?.tableId, savedView, lists, lists?.session]);
 
-  const editField = table?.fields.find((field) => field.fieldId === editing?.fieldId),
-    editRow = rows?.find((row) => row.id === editing?.rowId) ?? editing?.row;
+  const editField = table?.fields.find((field) => field.fieldId === editing?.fieldId);
   const editDirty =
     !!editing &&
-    !!editField &&
-    !!editRow &&
-    (editing.saving === true ||
-      // What an unsent change holds stays kept when its editor closes.
-      (editing.from
-        ? !draftsEqual(editing.from.drafts as DraftValue, editing.draft)
-        : editing.notice !== undefined ||
-          !draftsEqual(toDraft(editField, editRow.values[editField.fieldId]), editing.draft)));
+    (editing.saving === true || changed(editing) || (!editing.from && !!editing.notice));
   const createDirty =
     creating !== null &&
     (!creating.from ||
@@ -805,13 +992,13 @@ export function CollectionTable(props: {
     refocus.current = null;
   }, [editing, snapshot, saved]);
 
-  const here = changes.filter(
-    (change) =>
-      change.kind === "create" ||
-      change.id === editing?.from?.id ||
-      (rows?.some((row) => row.id === change.request.recordId) &&
-        table?.fields.some((field) => field.fieldId === change.request.fieldId)),
-  );
+  const inline = (change: ListChange) =>
+    change.kind === "create" ||
+    (!!context &&
+      canEdit(context.rules, change.request) &&
+      ((change.request === editing?.from?.request && editing.copy === undefined) ||
+        rows?.some((row) => row.id === change.request.recordId)));
+  const here = changes.filter(inline);
   const token = useRef({}),
     shownIds = onScreen && state === "ready" ? here.map((change) => change.id) : [];
   useEffect(() => lists?.show(token.current, shownIds), [lists, shownIds.join()]);
@@ -825,6 +1012,8 @@ export function CollectionTable(props: {
 
   /** Opens the form or editor an unsent change came from, with what it held. The change stays kept. */
   const reopen = (change: ListChange, loadRow = false) => {
+    if (!current(context) || lists?.get(change.id)?.request !== change.request || !inline(change))
+      return;
     const row = rows?.find((row) => change.kind === "edit" && row.id === change.request.recordId);
     if (change.kind === "edit" && !row) return;
     clearTable();
@@ -838,6 +1027,9 @@ export function CollectionTable(props: {
     const { recordId, fieldId, expectedVersion, history } = change.request;
     const code = change.why?.kind === "refused" ? change.why.code : "";
     const edit: Editing = {
+      id: {},
+      context,
+      field: table!.fields.find((f) => f.fieldId === fieldId)!,
       row: row!,
       rowId: recordId,
       fieldId,
@@ -854,13 +1046,26 @@ export function CollectionTable(props: {
 
   const settled = ({ change, answer }: Settled) => {
     const { request } = change;
-    if (request.datasetId !== collection.datasetId) return;
+    if (
+      request.datasetId !== collection.datasetId ||
+      !("workspaceId" in target) ||
+      change.workspaceId !== target.workspaceId ||
+      lists?.account !== change.accountId
+    )
+      return;
     // Another table of the list, or one just picked, reads afresh when it's opened. Null is the first read.
     const at = reading.current ? choosing.current : tableId,
       mine = submitted.current.delete(change.id);
     if (at !== null && at !== request.tableId) return;
     const quiet = () => void load(undefined, at, true),
       busy = editing !== null || creating !== null || deleting !== null;
+    if (
+      change.kind === "edit" &&
+      (!current(context) ||
+        !canEdit(context.rules, change.request) ||
+        request.history !== context.rules.history)
+    )
+      return;
     if (answer.refused) {
       const refused = lists?.get(change.id);
       if (mine && !busy && table && !reading.current && refused?.state === "refused")
@@ -871,8 +1076,7 @@ export function CollectionTable(props: {
     const { fieldId, recordId, value } = change.request,
       { version, priorValue } = answer.saved;
     // A read on its way may have started before this saved.
-    if (reading.current || request.history !== historyNow.current || typeof version !== "number")
-      return quiet();
+    if (!current(context) || reading.current || typeof version !== "number") return quiet();
     const field = table?.fields.find((field) => field.fieldId === fieldId);
     // The kept change goes next, so its row already shows the value then.
     flushSync(() => {
@@ -886,6 +1090,7 @@ export function CollectionTable(props: {
       );
       if (mine && field)
         setSaved({
+          context,
           rowId: recordId,
           field,
           version,
@@ -897,20 +1102,24 @@ export function CollectionTable(props: {
   };
 
   const close = () => {
+    if (openEdit.current?.id !== editing?.id) return;
+    if (readingRow.current && !usable.current) setState("failed");
+    readingRow.current?.abort();
     cancelUploads();
-    if (editing) refocus.current = `${editing.rowId}:${editing.fieldId}`;
+    if (editing && current(editing.context))
+      refocus.current = `${editing.rowId}:${editing.fieldId}`;
     setEditing(null);
   };
 
   const editRequest = (edit: Editing, field: Field, value: unknown) => ({
     datasetId: collection.datasetId,
-    tableId: table!.tableId,
+    tableId: edit.context.tableId,
     recordId: edit.rowId,
     fieldId: field.fieldId,
     value,
     expectedVersion: edit.version,
-    revision: described!.revision,
-    revisionSha256: described!.revisionSha256,
+    revision: edit.context.rules.revision,
+    revisionSha256: edit.context.rules.revisionSha256,
     ...named(edit.history),
     idempotencyKey: crypto.randomUUID(),
   });
@@ -924,17 +1133,26 @@ export function CollectionTable(props: {
   };
 
   const submitEdit = async (edit: Editing, field: Field) => {
-    if (!described || !table || edit.saving) return;
-    // The same change again, with its key.
-    if (edit.notice === "uncertain") return save(edit, field, edit.attempt?.value);
+    if (
+      !described ||
+      !table ||
+      edit.saving ||
+      !current(edit.context) ||
+      openEdit.current !== edit ||
+      edit.copy !== undefined
+    )
+      return;
     const first = loadFirst(edit);
     if (first) return setEditing({ ...edit, notice: first });
+    if (edit.notice === "uncertain") return save(edit, field, edit.attempt?.value);
     const value = fromDraft(field, edit.draft);
     if (typeof value === "number" && !Number.isFinite(value))
       return setEditing({ ...edit, notice: "Enter a number" });
     if (!lists || !("workspaceId" in target)) return save(edit, field, value);
     setTableNotice(null);
-    setEditing({ ...edit, saving: true, notice: undefined });
+    const sending = { ...edit, saving: true, notice: undefined };
+    setEditing(sending);
+    const wanted = () => current(edit.context) && mounted.current && openEdit.current === sending;
     const result = await lists.submit(
       {
         kind: "edit",
@@ -947,14 +1165,15 @@ export function CollectionTable(props: {
         request: editRequest(edit, field, value),
       },
       edit.from,
-      () => mounted.current,
+      wanted,
     );
+    if (!wanted()) return;
     if (typeof result === "object") {
       submitted.current.add(result.sent);
       refocus.current = `${edit.rowId}:${field.fieldId}`;
     }
     setEditing((open) => {
-      if (open?.rowId !== edit.rowId || open.fieldId !== edit.fieldId) return open;
+      if (open !== sending) return open;
       if (typeof result === "object") return null;
       const stopped = { ...open, saving: false };
       if (result === "moved")
@@ -964,7 +1183,13 @@ export function CollectionTable(props: {
   };
 
   const save = async (edit: Editing, field: Field, value: unknown) => {
-    if (!described || !table) return;
+    if (
+      !described ||
+      !table ||
+      !current(edit.context) ||
+      edit.history !== edit.context.rules.history
+    )
+      return;
     const attempt =
       edit.attempt && JSON.stringify(edit.attempt.value) === JSON.stringify(value)
         ? edit.attempt
@@ -972,8 +1197,27 @@ export function CollectionTable(props: {
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
     const sending: Editing = { ...edit, saving: true, attempt };
+    const pending = () =>
+      !controller.signal.aborted && current(edit.context) && openEdit.current === sending;
     setTableNotice(null);
     setEditing(sending);
+    if (lists && "workspaceId" in target) {
+      const ready = await lists.ready();
+      if (!pending()) return;
+      if (
+        !ready ||
+        lists.snapshot().changes.some(
+          (change) =>
+            change.workspaceId === target.workspaceId &&
+            sameRecord(change, {
+              datasetId: collection.datasetId,
+              tableId: edit.context.tableId,
+              recordId: edit.rowId,
+            }),
+        )
+      )
+        return setEditing({ ...edit, notice: ready ? BUSY : ACCOUNT_UNCHECKED });
+    }
     let answer: ListAnswer;
     try {
       answer = (await call(
@@ -984,10 +1228,10 @@ export function CollectionTable(props: {
         props.onRefused,
       )) as ListAnswer;
     } catch {
-      if (controller.signal.aborted) return;
+      if (!pending()) return;
       return setEditing({ ...sending, saving: false, notice: "uncertain" });
     }
-    if (controller.signal.aborted) return;
+    if (!pending()) return;
     if (answer.saved && typeof answer.saved.version === "number") {
       const { version, priorValue } = answer.saved;
       setRows(
@@ -999,6 +1243,7 @@ export function CollectionTable(props: {
           ) ?? null,
       );
       setSaved({
+        context: edit.context,
         rowId: edit.rowId,
         field,
         version,
@@ -1010,17 +1255,8 @@ export function CollectionTable(props: {
       setEditing(null);
       return;
     }
-    if (answer.rulesChanged) {
-      setEditing({
-        ...sending,
-        saving: false,
-        attempt: undefined,
-        notice: "The Collection's rules changed. Check the value and save again.",
-      });
-      return void load();
-    }
-    if (answer.historyChanged) {
-      setEditing({ ...sending, saving: false, attempt: undefined, notice: "restored" });
+    if (answer.rulesChanged || answer.historyChanged) {
+      rejected(edit.context.rules, answer.rulesChanged ? "rules" : "history");
       return void load();
     }
     const refused = answer.refused;
@@ -1032,13 +1268,21 @@ export function CollectionTable(props: {
   };
 
   const reloadRow = async (edit: Editing) => {
-    if (!table) return;
-    writes.current?.abort();
-    const controller = (writes.current = new AbortController());
-    const update = (change: Partial<Editing>) =>
-      setEditing((open) =>
-        open?.rowId === edit.rowId && open.fieldId === edit.fieldId ? { ...open, ...change } : open,
-      );
+    if (!current(edit.context) || edit.saving || openEdit.current?.id !== edit.id) return;
+    reads.current?.abort();
+    readingRow.current?.abort();
+    const controller = (readingRow.current = new AbortController());
+    const events: Observation[] = [];
+    observations.current.set(controller, events);
+    const pending = () =>
+      !controller.signal.aborted &&
+      openEdit.current?.id === edit.id &&
+      lists?.session === edit.context.session &&
+      !openEdit.current?.saving;
+    const update = (change: Partial<Editing>) => {
+      if (pending()) setEditing((open) => (open ? { ...open, ...change } : null));
+    };
+    const { tableId } = edit.context;
     try {
       const rules = (await call(
         target,
@@ -1047,48 +1291,90 @@ export function CollectionTable(props: {
         controller.signal,
         props.onRefused,
       )) as unknown as Described;
+      if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
+      const crossed = () => events.some((event) => !compatible(rules, tableId, event));
+      if (!pending() || crossed()) return;
+      publish({ description: rules }, controller);
+      if (
+        !canEdit(rules, { ...edit.context.rules, tableId, fieldId: edit.fieldId }) ||
+        !compatible({ ...edit.context.rules, history: rules.history }, tableId, {
+          description: rules,
+        })
+      ) {
+        invalidate("rules");
+        return void load();
+      }
+      const restored = rules.history !== edit.context.rules.history;
+      if (restored) {
+        invalidate("history", true);
+        setState("loading");
+      }
       const page = await call(
         target,
         "collectionRecords",
         {
           datasetId: collection.datasetId,
-          tableId: table.tableId,
+          tableId,
           recordId: edit.rowId,
         },
         controller.signal,
         props.onRefused,
       );
-      if (controller.signal.aborted) return;
-      if (page.status !== "ready" || page.history !== rules.history) throw Error("Unavailable");
-      // The rest of the table is the earlier list's, so it starts again too.
-      if (rules.history !== historyNow.current) {
-        await load(undefined, tableId, true);
-        if (controller.signal.aborted) return;
-        // Until the table is the restored one, saving here would only be stopped again.
-        if (rules.history !== historyNow.current) throw Error("Unavailable");
-      } else if (rules.tables.some((each) => each.tableId === table.tableId)) setDescribed(rules);
-      const current = (page.rows as Row[] | undefined)?.[0];
-      if (!current) return update({ notice: "gone" });
-      setRows((list) => list?.map((row) => (row.id === current.id ? current : row)) ?? null);
-      const field = table.fields.find((field) => field.fieldId === edit.fieldId);
+      if (!pending()) return;
+      if (crossed()) throw Error("Unavailable");
+      if (page.status !== "ready") throw Error("Unavailable");
+      if (page.history !== rules.history) {
+        rejected(rules, "history");
+        setState("failed");
+        return;
+      }
+      const active = restored
+        ? await load(undefined, tableId, true, false, controller)
+        : edit.context;
+      if (
+        !pending() ||
+        !current(active) ||
+        crossed() ||
+        active.tableId !== tableId ||
+        !compatible(rules, tableId, { description: active.rules })
+      )
+        return;
+      const read = page.rows as Row[];
+      const row = read[0];
+      if (!row || row.id !== edit.rowId || read.length !== 1)
+        return update({ notice: "gone", checkFirst: true, fresh: false });
+      setRows(
+        (list) =>
+          list?.map((each) => (each.id === row.id && each.version <= row.version ? row : each)) ??
+          null,
+      );
       update({
-        row: current,
-        version: current.version,
+        context: active,
+        row,
+        version: row.version,
         history: rules.history,
         fresh: true,
         now: shown(
-          current.values[edit.fieldId],
-          field,
-          { ...files, ...(page.files as Record<string, string> | undefined) },
-          { ...relations, ...(page.relations as typeof relations | undefined) },
+          row.values[edit.fieldId],
+          edit.field,
+          { ...files, ...(page.files as typeof files) },
+          { ...relations, ...(page.relations as typeof relations) },
         ),
         attempt: undefined,
         notice: undefined,
       });
     } catch {
-      if (!controller.signal.aborted) {
-        update({ notice: "dohc could not load the current row. Try again." });
+      if (pending()) {
+        if (!usable.current) setState("failed");
+        update({
+          notice: "dohc could not load the current row. Try again.",
+          fresh: false,
+          checkFirst: true,
+        });
       }
+    } finally {
+      observations.current.delete(controller);
+      if (readingRow.current === controller) readingRow.current = null;
     }
   };
 
@@ -1187,7 +1473,18 @@ export function CollectionTable(props: {
   // The change an open editor or form came from can go elsewhere on the page. Only typing added since stays.
   useEffect(() => {
     const gone = (from?: ListChange) => from !== undefined && lists?.get(from.id) !== from;
-    if (editing && !editing.saving && gone(editing.from)) {
+    if (
+      editing &&
+      !editing.saving &&
+      editing.from &&
+      gone(editing.from) &&
+      openEdit.current === editing
+    ) {
+      const source = lists?.get(editing.from.id);
+      if (source?.request === editing.from.request) {
+        setEditing({ ...editing, from: source });
+        return;
+      }
       if (draftsEqual(editing.from!.drafts as DraftValue, editing.draft)) close();
       else
         setEditing({
@@ -1206,8 +1503,21 @@ export function CollectionTable(props: {
     }
   }, [lists, snapshot, editing, creating]);
 
-  const latest = useRef({ settled, addKept });
-  latest.current = { settled, addKept };
+  const latest = useRef({ settled, addKept, receive });
+  latest.current = { settled, addKept, receive };
+  useLayoutEffect(() => {
+    if (!lists || !("workspaceId" in target)) return;
+    const session = lists.session;
+    return lists.onObservation((workspaceId, datasetId, event) => {
+      if (
+        workspaceId === target.workspaceId &&
+        datasetId === collection.datasetId &&
+        session === lists.session &&
+        event !== own.current
+      )
+        latest.current.receive(event);
+    });
+  }, [lists, lists?.session, key, collection.datasetId]);
   useEffect(() => lists?.onSettled((each) => latest.current.settled(each)), [lists]);
 
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
@@ -1265,6 +1575,7 @@ export function CollectionTable(props: {
       return void load();
     }
     if (answer.rulesChanged) {
+      rejected(described, "rules");
       if (wasUncertain) {
         setCreating(null);
         setTableNotice(
@@ -1282,6 +1593,7 @@ export function CollectionTable(props: {
       return void load();
     }
     if (answer.historyChanged) {
+      rejected(described, "history");
       if (wasUncertain) {
         setCreating(null);
         setTableNotice(`${collectionWords.historyChanged} ${collectionWords.mayBeInList}`);
@@ -1316,17 +1628,18 @@ export function CollectionTable(props: {
   };
 
   const confirmDelete = async (item: Deleting) => {
-    if (!described || !table || item.saving) return;
+    if (!described || !table || item.saving || !current(item.context) || question.current !== item)
+      return;
     // Another widget of this list can have sent an edit since this asked.
     if (changeOf(item.rowId)) return setDeleting({ ...item, notice: BUSY });
     const wasUncertain = item.uncertain === true;
     const attempt: DeleteAttempt = item.attempt ?? {
       datasetId: collection.datasetId,
-      tableId: table.tableId,
+      tableId: item.context.tableId,
       recordId: item.rowId,
       expectedVersion: item.version,
-      revision: described.revision,
-      revisionSha256: described.revisionSha256,
+      revision: item.context.rules.revision,
+      revisionSha256: item.context.rules.revisionSha256,
       idempotencyKey: crypto.randomUUID(),
     };
     writes.current?.abort();
@@ -1334,6 +1647,21 @@ export function CollectionTable(props: {
     const sending: Deleting = { ...item, saving: true, notice: undefined, attempt };
     setTableNotice(null);
     setDeleting(sending);
+    const pending = () =>
+      !controller.signal.aborted && current(item.context) && question.current === sending;
+    if (lists && "workspaceId" in target) {
+      const ready = await lists.ready();
+      if (!pending()) return;
+      if (!ready) return setDeleting({ ...item, notice: ACCOUNT_UNCHECKED });
+      if (
+        lists
+          .snapshot()
+          .changes.some(
+            (change) => change.workspaceId === target.workspaceId && sameRecord(change, attempt),
+          )
+      )
+        return setDeleting({ ...item, notice: BUSY });
+    }
     let answer: ListAnswer;
     try {
       answer = (await call(
@@ -1344,7 +1672,7 @@ export function CollectionTable(props: {
         props.onRefused,
       )) as ListAnswer;
     } catch {
-      if (controller.signal.aborted) return;
+      if (!pending()) return;
       return setDeleting({
         ...sending,
         saving: false,
@@ -1352,7 +1680,7 @@ export function CollectionTable(props: {
         notice: "dohc could not confirm the delete. Try again.",
       });
     }
-    if (controller.signal.aborted) return;
+    if (!pending()) return;
     if (answer.saved) {
       setRows((current) => current?.filter((row) => row.id !== item.rowId) ?? null);
       setDeleting(null);
@@ -1360,6 +1688,7 @@ export function CollectionTable(props: {
       return;
     }
     if (answer.rulesChanged) {
+      rejected(item.context.rules, "rules");
       setDeleting(null);
       setTableNotice(
         wasUncertain
@@ -1387,15 +1716,59 @@ export function CollectionTable(props: {
     });
   };
 
+  const selector = !widget && described && described.tables.length > 1 && (
+    <select
+      aria-label="Table"
+      value={tableId ?? ""}
+      disabled={dirty}
+      onChange={(event) => {
+        writes.current?.abort();
+        clearTable();
+        void load(undefined, event.target.value);
+      }}
+    >
+      {described.tables.map((entry) => (
+        <option key={entry.tableId} value={entry.tableId}>
+          {entry.name}
+        </option>
+      ))}
+    </select>
+  );
+  const copy =
+    !hidden &&
+    editing &&
+    (editing.copy !== undefined || (state !== "ready" && changed(editing))) ? (
+      <div className="named-kept">
+        <p role="alert">
+          {editing.copy !== undefined
+            ? collectionWords.rulesReplaced
+            : collectionWords.notConfirmed}
+        </p>
+        <p className="named-kept-value">
+          {editing.copy ?? shown(editing.draft, editing.field, files, relations)}
+        </p>
+        <CopyWork
+          text={editing.copy ?? shown(editing.draft, editing.field, files, relations)}
+          label="Copy unsent change"
+          failure="dohc could not copy this change. Select its text to copy it."
+        />
+        <button type="button" className="named-link" onClick={close}>
+          Cancel
+        </button>
+      </div>
+    ) : null;
   if (state === "loading" || state === "slow")
     return (
       <section className="content named-collection">
+        {readingRow.current && selector}
+        {copy}
         {state === "slow" && <p role="status">Loading records…</p>}
       </section>
     );
   if (state === "failed")
     return (
       <section className="content named-collection">
+        {copy}
         <p role="alert">
           dohc could not load {collection.name}.{" "}
           <button className="named-link" onClick={() => void load()}>
@@ -1408,6 +1781,7 @@ export function CollectionTable(props: {
   if (state === "no-table")
     return (
       <section className="content named-collection">
+        {copy}
         <p>This table can&apos;t open in a browser. Open it in the dohc app.</p>
       </section>
     );
@@ -1515,6 +1889,7 @@ export function CollectionTable(props: {
                     }));
                     onChange(res.fileId);
                   } else if ("rulesChanged" in res) {
+                    rejected(described, "rules");
                     setUploadError((current) => ({
                       ...current,
                       [field.fieldId]: "The Collection's rules changed. Try uploading again.",
@@ -1612,7 +1987,7 @@ export function CollectionTable(props: {
   const editor = (field: Field, row: Row, edit: Editing) => {
     const set = (draft: DraftValue) =>
       setEditing((current) =>
-        current && !current.saving && current.rowId === row.id && current.fieldId === field.fieldId
+        current && current.id === edit.id && !current.saving && current.copy === undefined
           ? { ...current, draft, notice: undefined }
           : current,
       );
@@ -1718,25 +2093,7 @@ export function CollectionTable(props: {
     <section className="content named-collection" aria-label={collection.name}>
       <div className="named-collection-header">
         <h2>{collection.name}</h2>
-        {!widget && described && described.tables.length > 1 && (
-          <select
-            aria-label="Table"
-            value={tableId ?? ""}
-            disabled={dirty}
-            onChange={(event) => {
-              // The row an editor was loading is in the table being left.
-              writes.current?.abort();
-              clearTable();
-              void load(undefined, event.target.value);
-            }}
-          >
-            {described.tables.map((entry) => (
-              <option key={entry.tableId} value={entry.tableId}>
-                {entry.name}
-              </option>
-            ))}
-          </select>
-        )}
+        {selector}
         {table?.canCreate && !creating && (
           <button
             type="button"
@@ -1781,6 +2138,7 @@ export function CollectionTable(props: {
           type that needs the desktop or phone app.
         </p>
       )}
+      {copy}
       {tableNotice && <p role="alert">{tableNotice}</p>}
       {!hidden &&
         changes
@@ -1851,16 +2209,26 @@ export function CollectionTable(props: {
       )}
       {/* A reload can leave the row being edited out. What was typed stays. */}
       {editing &&
+        editing.copy === undefined &&
+        current(editing.context) &&
         editField &&
         !rows?.some((row) => row.id === editing.rowId) &&
         editor(editField, editing.row, editing)}
       {saved && (
         <p role="status" className="named-collection-saved">
           Saved
-          {saved.undo && (
+          {saved.undo && !editing && !creating && !deleting && !changeOf(saved.rowId) && (
             <button
               className="named-link"
               onClick={() => {
+                if (
+                  !current(saved.context) ||
+                  lastSave.current !== saved ||
+                  openEdit.current ||
+                  question.current ||
+                  changeOf(saved.rowId)
+                )
+                  return;
                 const { rowId, field, version, undo } = saved,
                   row = rows?.find((row) => row.id === rowId);
                 if (!row) {
@@ -1872,12 +2240,16 @@ export function CollectionTable(props: {
                 setSaved(null);
                 void save(
                   {
+                    id: {},
+                    context: saved.context,
+                    field,
+                    undo: true,
                     row,
                     rowId,
                     fieldId: field.fieldId,
                     version,
                     draft: toDraft(field, undo!.value),
-                    history: described?.history,
+                    history: saved.context.rules.history,
                   },
                   field,
                   undo!.value,
@@ -1957,10 +2329,14 @@ export function CollectionTable(props: {
                       };
                       return (
                         <td key={field.fieldId}>
-                          {editing?.rowId === row.id && editing.fieldId === field.fieldId ? (
+                          {editing?.rowId === row.id &&
+                          editing.fieldId === field.fieldId &&
+                          editing.copy === undefined &&
+                          current(editing.context) ? (
                             editor(field, row, editing)
                           ) : !hidden &&
                             change?.kind === "edit" &&
+                            inline(change) &&
                             change.request.fieldId === field.fieldId ? (
                             keptChange(change)
                           ) : field.editable && EDITORS.has(field.type) ? (
@@ -1975,8 +2351,12 @@ export function CollectionTable(props: {
                                 aria-label={`Edit ${field.name}: ${text || "empty"}`}
                                 disabled={dirty || change !== undefined}
                                 onClick={() => {
+                                  if (!current(context)) return;
                                   clearTable();
                                   setEditing({
+                                    id: {},
+                                    context,
+                                    field,
                                     row,
                                     history: described?.history,
                                     rowId: row.id,
@@ -2046,8 +2426,9 @@ export function CollectionTable(props: {
                             className="named-link"
                             disabled={dirty || change !== undefined}
                             onClick={() => {
+                              if (!current(context)) return;
                               clearTable();
-                              setDeleting({ rowId: row.id, version: row.version });
+                              setDeleting({ context, rowId: row.id, version: row.version });
                             }}
                           >
                             Delete

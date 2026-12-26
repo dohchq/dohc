@@ -12,7 +12,7 @@ let user: string | null,
   keys: string[],
   lists: ListChanges;
 
-const change = (key: string, named: string | undefined = "h1", recordId = "hotel") =>
+const change = (key: string, named: string | undefined = "1".repeat(64), recordId = "hotel") =>
   ({
     kind: "edit",
     accountId: "ana",
@@ -39,7 +39,7 @@ const left = (id: string, was: string) => vi.waitFor(() => expect(state(id)).not
 
 beforeEach(() => {
   user = "ana";
-  history = "h1";
+  history = "1".repeat(64);
   answers = [];
   operations = [];
   keys = [];
@@ -53,7 +53,18 @@ beforeEach(() => {
       const { operation, args } = JSON.parse(String(init!.body));
       operations.push(operation);
       if (operation === "collection")
-        return jsonResponse({ ok: true, result: history === undefined ? {} : { history } });
+        return jsonResponse({
+          ok: true,
+          result: {
+            datasetId: "budget",
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            history,
+            tables: [
+              { tableId: "costs", fields: [{ fieldId: "amount", type: "number", editable: true }] },
+            ],
+          },
+        });
       keys.push(args.idempotencyKey);
       const answer = await answers.shift();
       if (answer === "none" || answer === undefined) throw new TypeError("fetch failed");
@@ -104,6 +115,7 @@ it("ignores an answer that comes after the changes were cleared", async () => {
 
 it("asks before it sends a change that names no history, and sends only after a yes", async () => {
   answers = ["none", { saved: { version: 5 } }];
+  history = undefined;
   const old = change("a");
   delete (old.request as { history?: string }).history;
   await lists.submit(old);
@@ -149,7 +161,95 @@ it("holds one change for a record, and none in place of a change that moved on",
   await left("a", "saving");
   const before = lists.get("a")!;
   expect(await lists.submit(change("b"))).toBe("busy");
-  expect(await lists.submit(change("c", "h1", "train"))).toEqual({ sent: "c" });
+  expect(await lists.submit(change("c", "1".repeat(64), "train"))).toEqual({ sent: "c" });
   lists.discard("a");
   expect(await lists.submit(change("d"), before)).toBe("moved");
+});
+
+const restored = {
+  description: {
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    history: "2".repeat(64),
+    tables: [
+      {
+        tableId: "costs",
+        fields: [{ fieldId: "amount", type: "number", editable: true }],
+      },
+    ],
+  },
+};
+it.each(["first", "second"])(
+  "stops a retry observed during the %s account check",
+  async (which) => {
+    answers = ["none"];
+    const before = change("a");
+    await lists.submit(before);
+    await left("a", "saving");
+    const ready = vi.spyOn(lists, "ready");
+    if (which === "second") ready.mockResolvedValueOnce(true);
+    let resume!: (value: boolean) => void;
+    ready.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resume = resolve;
+        }),
+    );
+    const retry = lists.tryAgain("a");
+    await vi.waitFor(() => expect(resume).toBeDefined());
+    lists.observe("home", "budget", restored);
+    expect(state("a")).toBe("check");
+    resume(true);
+    await retry;
+    expect(state("a")).toBe("check");
+    expect(lists.get("a")?.request).toBe(before.request);
+    expect(keys).toEqual(["a"]);
+  },
+);
+
+it.each([
+  null,
+  { saved: { version: 5 } },
+  { refused: { code: "stale_record", message: "Changed." } },
+])("retains a superseded in-flight edit after %j", async (answer) => {
+  let finish!: (response: ListAnswer) => void;
+  answers = [
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  ];
+  const before = change("a");
+  await lists.submit(before);
+  lists.observe("home", "budget", restored);
+  expect(state("a")).toBe("saving");
+  finish(answer ?? {});
+  await left("a", "saving");
+  const kept = lists.get("a")!;
+  expect(kept).toMatchObject({ state: "check", why: { kind: "history" }, text: "1010" });
+  expect(kept.request).toBe(before.request);
+  await lists.tryAgain("a", true);
+  expect(keys).toEqual(["a"]);
+  answers = ["none"];
+  await lists.submit(change("new", "2".repeat(64)), kept);
+  await left("a", "saving");
+  expect(state("a")).toBe("unconfirmed");
+  expect(keys).toEqual(["a", "new"]);
+});
+
+it("ignores a different home or list but catches an observation just before sending", async () => {
+  answers = ["none"];
+  await lists.submit(change("a"));
+  await left("a", "saving");
+  lists.observe("another", "budget", restored);
+  lists.observe("home", "plans", restored);
+  expect(state("a")).toBe("unconfirmed");
+  const off = lists.subscribe(() => {
+    if (lists.get("a")?.sends === 2) {
+      off();
+      lists.observe("home", "budget", restored);
+    }
+  });
+  await lists.tryAgain("a");
+  expect(state("a")).toBe("check");
+  expect(keys).toEqual(["a"]);
 });

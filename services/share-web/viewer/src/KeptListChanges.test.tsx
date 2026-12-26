@@ -74,6 +74,7 @@ let host: HTMLDivElement,
   /** Holds the next answer from this path until `letGo`. */
   heldPath: string | null,
   letGo: (() => void) | null,
+  replaced: boolean,
   twoTables: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
@@ -256,33 +257,41 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           result: {
             datasetId: "budget",
             name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
+            revision: replaced ? 2 : 1,
+            revisionSha256: (replaced ? "b" : "a").repeat(64),
             ...named(history_),
-            tables: [
-              {
-                tableId: "costs",
-                name: "Costs",
-                primaryFieldId: "item",
-                canCreate: true,
-                canDelete: true,
-                fields: [
-                  { fieldId: "item", name: "Item", type: "text", editable: true, reversible: true },
+            tables: replaced
+              ? [PLANS]
+              : [
                   {
-                    fieldId: "amount",
-                    name: "Amount",
-                    type: "number",
-                    editable: true,
-                    reversible: true,
+                    tableId: "costs",
+                    name: "Costs",
+                    primaryFieldId: "item",
+                    canCreate: true,
+                    canDelete: true,
+                    fields: [
+                      {
+                        fieldId: "item",
+                        name: "Item",
+                        type: "text",
+                        editable: true,
+                        reversible: true,
+                      },
+                      {
+                        fieldId: "amount",
+                        name: "Amount",
+                        type: "number",
+                        editable: true,
+                        reversible: true,
+                      },
+                    ],
+                    createFields: [
+                      { fieldId: "item", name: "Item", type: "text" },
+                      { fieldId: "amount", name: "Amount", type: "number" },
+                    ],
                   },
+                  ...(twoTables ? [PLANS] : []),
                 ],
-                createFields: [
-                  { fieldId: "item", name: "Item", type: "text" },
-                  { fieldId: "amount", name: "Amount", type: "number" },
-                ],
-              },
-              ...(twoTables ? [PLANS] : []),
-            ],
           },
         });
       }
@@ -347,7 +356,7 @@ beforeEach(() => {
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
-  twoTables = twoWidgets = withPage = false;
+  replaced = twoTables = twoWidgets = withPage = false;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -1395,4 +1404,161 @@ it("keeps a change between a list and the files in Files", async () => {
   await press("Cancel", dialog()!);
   await press("Try again");
   await settle(() => button("Edit Amount: 1010") !== undefined);
+});
+
+describe("record actions across a refresh", () => {
+  async function delayedAdd() {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => !!button("Edit Amount: 960"));
+    heldPath = "collectionCreate";
+    await add("Ferry");
+    await settle(() => letGo !== null);
+    const finish = letGo!;
+    letGo = null;
+    return finish;
+  }
+  function replace() {
+    replaced = true;
+    rows = [{ id: "hotel", version: 4, values: { item: "Another", amount: 88 } }];
+  }
+
+  it.each(["Delete", "Edit", "Undo"])(
+    "does not move %s to another table with matching IDs",
+    async (action) => {
+      const finish = await delayedAdd();
+      if (action === "Delete") await press("Delete");
+      else {
+        await press("Edit Item: Hotel");
+        setControlValue(
+          host.querySelector<HTMLTextAreaElement>(".named-cell-editor textarea")!,
+          "Draft",
+        );
+        if (action === "Undo") {
+          await press("Save");
+          await settle(() => !!button("Undo"));
+        }
+      }
+      replace();
+      if (action === "Undo") rows[0]!.version = 5;
+      heldPath = "collectionRecords";
+      await act(async () => finish());
+      await settle(() => letGo !== null);
+      const submit = action === "Delete" ? "Confirm delete" : action === "Edit" ? "Save" : "Undo";
+      expect(button(submit)).toBeUndefined();
+      if (action === "Edit") expect(text()).toContain("Draft");
+      await act(async () => letGo!());
+      await settle(() => !!button("Edit Plan: Another"));
+      expect(button(submit)).toBeUndefined();
+      if (action === "Edit") expect(button("Copy unsent change")).toBeDefined();
+      expect(writes).toHaveLength(action === "Undo" ? 2 : 1);
+      expect(items()).toEqual(["Another"]);
+    },
+  );
+
+  it("keeps partial numbers and the original change when a single-row read finishes late", async () => {
+    const finish = await delayedAdd();
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 80 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    setControlValue(host.querySelector<HTMLInputElement>(".named-cell-editor input")!, "1,2.");
+    replace();
+    await act(async () => finish());
+    await act(async () => letGo!());
+    expect(text()).toContain("1,2.");
+    expect(slot()?.textContent).toContain("1010");
+    expect(button("Save")).toBeUndefined();
+    expect(writes).toHaveLength(2);
+  });
+
+  it.each(["widget", "retry", "missing history"])(
+    "revokes a sibling delete when %s observes a restore",
+    async (via) => {
+      twoWidgets = via === "widget";
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      if (twoWidgets) await settle(() => !!button("Edit Amount: 960", second));
+      else {
+        fates = ["lost-request"];
+        await edit("95", "Edit Amount: 80");
+        await shows("dohc could not confirm this change.");
+      }
+      await press("Delete", first);
+      expect(button("Confirm delete", first)?.disabled).toBe(false);
+      history_ = via === "missing history" ? undefined : RESTORED;
+      rows[0] = { id: "hotel", version: 4, values: { item: "Another person", amount: 88 } };
+      heldPath = "collectionRecords";
+      if (twoWidgets) {
+        await press("Refresh", second);
+        await settle(() => !!letGo);
+      } else {
+        await press("Try again");
+        await shows("It may have saved.");
+      }
+      await act(async () => button("Confirm delete", first)?.click());
+      if (letGo) await act(async () => letGo!());
+      expect(button("Confirm delete", first)).toBeUndefined();
+      expect(writes.filter((w) => w.operation === "collectionDelete")).toEqual([]);
+      expect(rows[0]?.values.amount).toBe(88);
+    },
+  );
+
+  it.each([true, false])(
+    "does not install a late first page after an incompatible observation (restored %s)",
+    async (restored) => {
+      twoWidgets = true;
+      heldPath = "collectionRecords";
+      await open(ownerCanvasPath(HOME, TRIP));
+      await settle(() => !!letGo && !!button("Edit Item: Hotel"));
+      const widgets = [...host.querySelectorAll("section.cv-card")];
+      const early = widgets.find((each) => button("Edit Item: Hotel", each))!;
+      const late = widgets.find((each) => each !== early)!;
+      if (restored) {
+        history_ = RESTORED;
+        rows = [{ id: "hotel", version: 4, values: { item: "Another person", amount: 88 } }];
+      }
+      await press("Refresh", early);
+      await settle(
+        () => !!button(restored ? "Edit Item: Another person" : "Edit Item: Hotel", early),
+      );
+      await act(async () => letGo!());
+      expect(!!button("Edit Item: Hotel", late)).toBe(!restored);
+    },
+  );
+
+  it.each(["refresh", "dialog", "preflight", "late success"])(
+    "protects a historyless edit across %s",
+    async (via) => {
+      history_ = undefined;
+      await openTrip();
+      if (via === "late success") heldPath = "collectionEdit";
+      else fates = ["lost-request"];
+      await edit("1010");
+      if (via === "late success") await settle(() => !!letGo);
+      else await shows("dohc could not confirm this change.");
+      if (via === "dialog" || via === "preflight") {
+        await press("Try again");
+        await asked();
+      }
+      history_ = RESTORED;
+      rows = [{ id: "hotel", version: 4, values: { item: "Another person", amount: 88 } }];
+      if (via !== "preflight") await press("Refresh");
+      if (dialog()) await press("Try again", dialog()!);
+      if (letGo) await act(async () => letGo!());
+      expect(rows[0]!.values.amount).toBe(88);
+      expect(writes).toHaveLength(1);
+      await shows("It may have saved.");
+      expect(text()).toContain("1010");
+      await press("Load current row");
+      await shows("It now says: 88");
+      expect(writes).toHaveLength(1);
+      await press("Save");
+      await settle(() => writes.length === 2);
+      expect(writes[1]?.history).toBe(RESTORED);
+      expect(writes[1]?.idempotencyKey).not.toBe(writes[0]!.idempotencyKey);
+    },
+  );
 });
