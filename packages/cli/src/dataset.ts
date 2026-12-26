@@ -252,6 +252,17 @@ export const DatasetPlace = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("server"), host }).strict(),
 ]);
 export type DatasetPlace = z.infer<typeof DatasetPlace>;
+const columnTypes = [
+  "text",
+  "number",
+  "checkbox",
+  "date",
+  "select",
+  "multi-select",
+  "url",
+  "attachment",
+] as const;
+
 export const DatasetSchemaChange = z.discriminatedUnion("kind", [
   z
     .object({ kind: z.literal("renameCollection"), name: z.string().trim().min(1).max(128) })
@@ -276,17 +287,7 @@ export const DatasetSchemaChange = z.discriminatedUnion("kind", [
       kind: z.literal("changeField"),
       tableId: identity,
       fieldId: identity,
-      type: z.enum([
-        "text",
-        "number",
-        "checkbox",
-        "date",
-        "select",
-        "multi-select",
-        "url",
-        "attachment",
-        "relation",
-      ]),
+      type: z.enum([...columnTypes, "relation"]),
       required: z.boolean(),
       options: z.array(z.string().trim().min(1).max(200)).min(1).max(100).optional(),
     })
@@ -313,20 +314,11 @@ export const DatasetSchemaChange = z.discriminatedUnion("kind", [
       field: z
         .object({
           name: z.string().trim().min(1).max(128),
-          type: z.enum([
-            "text",
-            "number",
-            "checkbox",
-            "date",
-            "select",
-            "multi-select",
-            "url",
-            "attachment",
-          ]),
+          type: z.enum(columnTypes),
           required: z.boolean(),
           unique: z.boolean(),
           default: json.optional(),
-          options: z.array(z.string().min(1).max(128)).min(1).max(100).optional(),
+          options: z.array(z.string().min(1).max(200)).min(1).max(100).optional(),
         })
         .strict(),
     })
@@ -511,34 +503,7 @@ function datasetAction<Shape extends z.ZodRawShape>(shape: Shape) {
   });
 }
 
-const DATASET_ACCESS_OPTIONS = [
-  datasetAction({
-    ...selection,
-    action: z.literal("permissions"),
-    after: z.string().min(1).max(1024).optional(),
-    limit: z.number().int().min(1).max(100).optional(),
-  }),
-  datasetAction({
-    ...selection,
-    action: z.literal("setGrant"),
-    grantId: z.string().min(1).max(256),
-    grant: DatasetDataGrant,
-  }),
-  datasetAction({
-    ...selection,
-    action: z.literal("removeGrant"),
-    principalKey: z.string().min(1).max(256),
-  }),
-  datasetAction({ ...selection, action: z.literal("approval") }),
-] as const;
 const DATASET_RULE_OPTIONS = {
-  list: datasetAction({
-    ...workspace,
-    action: z.literal("list"),
-    after: identity.optional(),
-    limit: z.number().int().min(1).max(100).optional(),
-    includeArchived: z.boolean().optional(),
-  }),
   describe: datasetAction({
     ...selection,
     action: z.literal("describe"),
@@ -574,23 +539,10 @@ const DATASET_RULE_OPTIONS = {
         "One entry per record. Each input is what invoke takes, and each idempotencyKey is new for that change.",
       ),
   }),
-  create: datasetAction({ ...workspace, action: z.literal("create"), definition }),
   prepareSchemaChange: datasetAction({
     ...pinned,
     action: z.literal("prepareSchemaChange"),
     change: DatasetSchemaChange,
-  }),
-  prepareMigration: datasetAction({
-    ...selection,
-    action: z.literal("prepareMigration"),
-    migrationPath: z.string().min(1).max(1024).nullable().optional(),
-  }),
-  migrationPreviewPage: datasetAction({
-    ...workspace,
-    action: z.literal("migrationPreviewPage"),
-    preparationId: identity,
-    after: z.string().min(1).max(1024).optional(),
-    limit: z.number().int().min(1).max(100).optional(),
   }),
   approveMigration: datasetAction({
     ...workspace,
@@ -604,11 +556,6 @@ const DATASET_RULE_OPTIONS = {
         "The changeSha256 of the change you were asked to apply. The host refuses the approval if the prepared change differs.",
       )
       .optional(),
-  }),
-  discardMigration: datasetAction({
-    ...workspace,
-    action: z.literal("discardMigration"),
-    preparationId: identity,
   }),
 } as const;
 const uploadFields = {
@@ -665,7 +612,13 @@ const DATASET_REQUEST_OPTIONS = [
     tables: z.boolean().optional(),
   }),
   watchRequest,
-  DATASET_RULE_OPTIONS.list,
+  datasetAction({
+    ...workspace,
+    action: z.literal("list"),
+    after: identity.optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    includeArchived: z.boolean().optional(),
+  }),
   DATASET_RULE_OPTIONS.describe,
   datasetAction({ ...selection, action: z.literal("types") }),
   datasetAction({
@@ -723,7 +676,24 @@ const DATASET_REQUEST_OPTIONS = [
     reference: sha256,
     acknowledge: z.literal(true),
   }),
-  ...DATASET_ACCESS_OPTIONS,
+  datasetAction({
+    ...selection,
+    action: z.literal("permissions"),
+    after: z.string().min(1).max(1024).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
+  datasetAction({
+    ...selection,
+    action: z.literal("setGrant"),
+    grantId: z.string().min(1).max(256),
+    grant: DatasetDataGrant,
+  }),
+  datasetAction({
+    ...selection,
+    action: z.literal("removeGrant"),
+    principalKey: z.string().min(1).max(256),
+  }),
+  datasetAction({ ...selection, action: z.literal("approval") }),
   datasetAction({
     ...selection,
     action: z.literal("export"),
@@ -738,10 +708,8 @@ const DATASET_REQUEST_OPTIONS = [
     read: z.object({ operationId: identity, fieldId: identity, input: json }).strict().optional(),
   }),
   datasetAction({
-    ...selection,
+    ...pinned,
     action: z.literal("createForm"),
-    revision: z.number().int().positive(),
-    revisionSha256: sha256,
     tableId: identity,
     createOperationId: identity,
     appRoot: z.string().min(1).max(900),
@@ -761,7 +729,7 @@ const DATASET_REQUEST_OPTIONS = [
     fieldId: identity,
     labelFieldId: identity,
   }),
-  DATASET_RULE_OPTIONS.create,
+  datasetAction({ ...workspace, action: z.literal("create"), definition }),
   datasetAction({
     ...workspace,
     action: z.literal("prepare"),
@@ -778,17 +746,31 @@ const DATASET_REQUEST_OPTIONS = [
   datasetAction({ ...selection, action: z.literal("confirmApproval"), revisionSha256: sha256 }),
   datasetAction({ ...selection, action: z.literal("historyRevision"), revisionSha256: sha256 }),
   historyRestoreRequest,
-  DATASET_RULE_OPTIONS.prepareMigration,
+  datasetAction({
+    ...selection,
+    action: z.literal("prepareMigration"),
+    migrationPath: z.string().min(1).max(1024).nullable().optional(),
+  }),
   datasetAction({
     ...selection,
     action: z.literal("askToApply"),
     migrationPath: z.string().min(1).max(1024).nullable().optional(),
     note: z.string().trim().min(1).max(500).optional(),
   }),
-  DATASET_RULE_OPTIONS.migrationPreviewPage,
+  datasetAction({
+    ...workspace,
+    action: z.literal("migrationPreviewPage"),
+    preparationId: identity,
+    after: z.string().min(1).max(1024).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+  }),
   DATASET_RULE_OPTIONS.prepareSchemaChange,
   DATASET_RULE_OPTIONS.approveMigration,
-  DATASET_RULE_OPTIONS.discardMigration,
+  datasetAction({
+    ...workspace,
+    action: z.literal("discardMigration"),
+    preparationId: identity,
+  }),
   DATASET_RULE_OPTIONS.invoke,
   DATASET_RULE_OPTIONS.invokeMany,
   datasetAction({ ...workspace, action: z.literal("cancelInvoke"), invocationId: identity }),
