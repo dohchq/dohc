@@ -34,7 +34,8 @@ mkdirSync(outputDir, { recursive: true });
 // Use dependencies from an installed workspace, keeping the projection and
 // workspace packages under test in the checkout that runs the generator.
 const roots = [repoRoot, join(repoRoot, "../../..")];
-const override = process.env.DOHC_YJS_BASE;
+const base = process.env.DOHC_YJS_BASE;
+const override = base && existsSync(base) ? realpathSync.native(base) : base;
 if (override) {
   // Accept a workspace root or an installed package such as yrs-interop/scripts.
   for (let dir = resolve(override); ; dir = dirname(dir)) {
