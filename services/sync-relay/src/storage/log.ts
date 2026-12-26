@@ -3,7 +3,6 @@ import { canvasListFolderOf } from "../canvasPaths";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
 import {
   commitHostedSettlement,
-  settlementCommitted,
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
@@ -226,13 +225,7 @@ export function appendLogBatchInTransaction(
   if (input.fileParts === false) storage.largeFiles.refuseOldReader(input.workspaceId);
   let inserted = 0;
   let skipped = 0;
-  let addedLogBytes = 0;
   const newOps: SyncRelayLogInput[] = [];
-  const maxStmt = storage.db.prepare(
-    `SELECT COALESCE(MAX(origin_seq), -1) AS max_seq
-         FROM sync_relay_log
-         WHERE workspace_id = ? AND origin_id = ?`,
-  );
   const existingStmt = storage.db.prepare(
     `SELECT relay_seq, op_kind, payload_json, recorded_at_ms, settlement_admission_json, admitted_author_snapshot_json
          FROM sync_relay_log
@@ -241,7 +234,7 @@ export function appendLogBatchInTransaction(
   // Read the current MAX(origin_seq) once, then track it locally: each
   // insert is exactly currentMax + 1, so re-querying per op (was N extra
   // SELECTs per batch) is unnecessary. Skipped ops leave it unchanged.
-  let currentMax = Number(maxStmt.get(input.workspaceId, input.originId)?.max_seq ?? -1);
+  let currentMax = maxOriginSeq(storage, input.workspaceId, input.originId);
   const firstCreationStmt = storage.db.prepare(
     `SELECT l.relay_seq, l.payload_json
      FROM sync_relay_object_moments m JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
@@ -335,10 +328,6 @@ export function appendLogBatchInTransaction(
     }
     currentMax = op.originSeq;
     newOps.push(op);
-    addedLogBytes += Buffer.byteLength(op.payloadJson, "utf8");
-    if (op.admittedAuthorSnapshot !== undefined) {
-      addedLogBytes += Buffer.byteLength(JSON.stringify(op.admittedAuthorSnapshot), "utf8");
-    }
   }
 
   admitIncomingWebhookOpsInTransaction(storage, input.workspaceId, newOps, Date.now());
@@ -399,12 +388,10 @@ export function appendLogBatchInTransaction(
       return true;
     return (
       op.opKind === "moment.append" &&
-      (settlementCommitted(op) ||
-        ydocRecovery(op.payloadJson) !== null ||
-        isDeleteMoment(op.payloadJson))
+      (ydocRecovery(op.payloadJson) !== null || isDeleteMoment(op.payloadJson))
     );
   };
-  addedLogBytes = newOps.reduce((bytes, op) => bytes + opBytes(op), 0);
+  const addedLogBytes = newOps.reduce((bytes, op) => bytes + opBytes(op), 0);
   const accountAddedLogBytes = newOps.reduce(
     (bytes, op) => (isAccountQuotaExempt(op) ? bytes : bytes + opBytes(op)),
     0,
@@ -1115,13 +1102,7 @@ export function appendBrowserChatBatch(
       }
       const firstSequence = existing
         ? existing.originSeq - input.ops.length + 1
-        : Number(
-            storage.db
-              .prepare(
-                `SELECT COALESCE(MAX(origin_seq), -1) AS seq FROM sync_relay_log WHERE workspace_id = ? AND origin_id = ?`,
-              )
-              .get(input.workspaceId, input.originId)?.seq ?? -1,
-          ) + 1;
+        : maxOriginSeq(storage, input.workspaceId, input.originId) + 1;
       const ops = input.ops.map((op, index) => {
         const payload = JSON.parse(op.payloadJson) as Record<string, unknown>;
         const recordedAtMs = existing?.recordedAtMs ?? op.recordedAtMs;

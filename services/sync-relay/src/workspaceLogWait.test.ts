@@ -59,10 +59,7 @@ describe("held device log reads", () => {
     });
     await claimWorkspace(h, "owner", "workspace");
     await appendLog(h, "owner", "workspace", [firstOp]);
-    const desktop = new Request("http://relay.test/sync/workspace/log?since=1&hold=30000", {
-      headers: { authorization: "Bearer user:owner", "x-dohc-relay-client-ip": "192.0.2.10" },
-    });
-    const held = h(desktop);
+    const held = h(request("owner", "/sync/workspace/log?since=1&hold=30000"));
     await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
     revoked.add("Bearer user:owner");
     storage.appendLogBatch({

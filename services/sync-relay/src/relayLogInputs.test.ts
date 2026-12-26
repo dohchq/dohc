@@ -2,20 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { parseNamedShareLogOps } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
 
-function message(authorKind: unknown, authorDisplayName: unknown = "Writer") {
-  return {
-    originSeq: 0,
-    recordedAtMs: 1,
-    opKind: "chat.message.append",
-    payload: {
-      ...(authorKind === undefined ? {} : { authorKind }),
-      authorDisplayName,
-      authorUserId: "recipient",
-      authorOwnerDisplayName: "Forged owner",
-    },
-  };
-}
-
 describe("named share log author admission", () => {
   it("uses one account lookup across document edits, posts, and reactions", async () => {
     const lookup = vi
@@ -36,6 +22,17 @@ describe("named share log author admission", () => {
         authorContext: { kind: "account", accountId: "recipient", agent },
       },
     };
+    const post = {
+      originSeq: 1,
+      recordedAtMs: 1,
+      opKind: "chat.message.append",
+      payload: {
+        authorKind: "human",
+        authorDisplayName: "Writer",
+        authorUserId: "recipient",
+        authorOwnerDisplayName: "Forged owner",
+      },
+    };
     const reaction = {
       originSeq: 2,
       recordedAtMs: 3,
@@ -52,11 +49,7 @@ describe("named share log author admission", () => {
         atMs: 3,
       },
     };
-    const ops = await parseNamedShareLogOps(
-      [document, { ...message("human"), originSeq: 1 }, reaction],
-      "recipient",
-      lookup,
-    );
+    const ops = await parseNamedShareLogOps([document, post, reaction], "recipient", lookup);
     const human = { kind: "human", humanId: "recipient", humanName: "Recipient" };
     expect(ops[0]?.admittedAuthorSnapshot).toEqual([
       human,
