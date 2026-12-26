@@ -112,14 +112,7 @@ fn real_reader_proves_frontmatter_source_without_rewriting_live_state() {
     let markdown = format!("---\ntitle: changed\n---\n{source}");
     doc.frontmatter_set_preserving_markdown_source("title", "changed", &markdown)
         .unwrap();
-    let sha = crate::hex_sha256(markdown.as_bytes());
-    conn.execute(
-        "UPDATE blobs SET sha256=?1,text=?2,byte_length=?3",
-        params![sha, markdown, markdown.len() as i64],
-    )
-    .unwrap();
-    conn.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
-        .unwrap();
+    store_source(&conn, &markdown);
     let before = doc.encode_full_state();
     run(pending(lookup(&conn, &key, &doc, &resolver)).resolve());
     assert_eq!(
@@ -128,6 +121,18 @@ fn real_reader_proves_frontmatter_source_without_rewriting_live_state() {
     );
     assert_eq!(doc.encode_full_state(), before);
     assert!(doc.has_reader_source());
+}
+
+fn store_source(conn: &Connection, markdown: &str) -> String {
+    let sha = crate::hex_sha256(markdown.as_bytes());
+    conn.execute(
+        "UPDATE blobs SET sha256=?1,text=?2,byte_length=?3",
+        params![sha, markdown, markdown.len() as i64],
+    )
+    .unwrap();
+    conn.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
+        .unwrap();
+    sha
 }
 
 fn lookup(
@@ -189,14 +194,7 @@ fn real_reader_checks_the_current_witness_and_holds_without_a_runtime() {
         Err(CollabError::MarkdownReaderUnavailable)
     ));
     let canonical = data["canonicalSource"].as_str().unwrap();
-    let sha = crate::hex_sha256(canonical.as_bytes());
-    conn.execute(
-        "UPDATE blobs SET sha256=?1,text=?2,byte_length=?3",
-        params![sha, canonical, canonical.len() as i64],
-    )
-    .unwrap();
-    conn.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
-        .unwrap();
+    store_source(&conn, canonical);
     let stale = Ydoc::wire();
     stale
         .apply(
@@ -210,14 +208,7 @@ fn real_reader_checks_the_current_witness_and_holds_without_a_runtime() {
         lookup(&conn, &key, &stale, &resolver),
         Err(CollabError::MarkdownReaderUnavailable)
     ));
-    let sha = crate::hex_sha256(source.as_bytes());
-    conn.execute(
-        "UPDATE blobs SET sha256=?1,text=?2,byte_length=?3",
-        params![sha, source, source.len() as i64],
-    )
-    .unwrap();
-    conn.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
-        .unwrap();
+    store_source(&conn, &source);
     let absent = ReaderResolver::new(Arc::new(Reader::new(None)));
     run(pending(lookup(&conn, &key, &doc, &absent)).resolve());
     assert!(matches!(
@@ -228,14 +219,7 @@ fn real_reader_checks_the_current_witness_and_holds_without_a_runtime() {
     run(pending(lookup(&conn, &key, &doc, &resolver)).resolve());
     assert_eq!(lookup(&conn, &key, &doc, &resolver).unwrap(), None);
     let canonical = doc.project(ContentKind::Richdoc).unwrap().content;
-    let sha = crate::hex_sha256(canonical.as_bytes());
-    conn.execute(
-        "UPDATE blobs SET sha256=?1,text=?2,byte_length=?3",
-        params![sha, canonical, canonical.len() as i64],
-    )
-    .unwrap();
-    conn.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
-        .unwrap();
+    let sha = store_source(&conn, &canonical);
     conn.execute("UPDATE ydoc_docs SET last_settled_sha=?1", [&sha])
         .unwrap();
     run(pending(lookup(&conn, &key, &doc, &resolver)).resolve());
