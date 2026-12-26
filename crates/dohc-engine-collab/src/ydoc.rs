@@ -9377,9 +9377,8 @@ fn render_table(children: &[MarkdownNode]) -> ProjectionResult<String> {
                     child, tag, attrs, children, index,
                 )?)?;
             }
-            let text = collapse_js_whitespace(&table_cell_line_breaks(
-                &prepare_rendered_table_cell(&raw.into_string())?,
-            ))?;
+            // Trim the whole cell only. Spaces inside a link target belong to the target.
+            let text = trim_js(&prepare_rendered_table_cell(&raw.into_string())?).to_owned();
             cell_text_bytes = checked_projection_len(cell_text_bytes, text.len())?;
             rendered_cells.push(TableCell {
                 text,
@@ -9513,7 +9512,7 @@ fn prepare_rendered_table_cell(markdown: &str) -> ProjectionResult<String> {
             0
         };
     }
-    Ok(output.into_string())
+    collapse_js_whitespace(&table_cell_line_breaks(&output.into_string()))
 }
 
 /// Tiptap's table renderer writes each line break in a cell, a hard break or a
@@ -9565,7 +9564,7 @@ fn collapse_js_whitespace(value: &str) -> ProjectionResult<String> {
             in_whitespace = false;
         }
     }
-    Ok(trim_js(&collapsed.into_string()).to_string())
+    Ok(collapsed.into_string())
 }
 
 fn render_inline(
