@@ -413,8 +413,14 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
-      - name: Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+      # The toolchain download overlaps the install. The engine's cache key needs rustc.
+      - name: Install dependencies and the Rust toolchain
+        run: |
+          (rustup show active-toolchain || rustup toolchain install) &
+          toolchain=$!
+          pnpm install --frozen-lockfile
+          pnpm --filter @dohc/app-backend-runtime build
+          wait "$toolchain"
       - id: linux-engine-key
         if: inputs.cache != 'cold'
         run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
@@ -426,14 +432,15 @@ jobs:
             target/debug/dohc-workspace-engine
             .dohc-dev/verification/build.json
           key: ${{ steps.linux-engine-key.outputs.key }}
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         if: inputs.cache != 'cold' && steps.linux-engine-bin.outputs.cache-hit != 'true'
         with:
           shared-key: js-daemon
           save-if: false
       - name: Build the native engine and desktop once
+        # A rebuilt engine takes longer than the whole desktop build, and a second bundler slows it.
+        env:
+          DOHC_DESKTOP_PARALLEL_BUILD: ${{ steps.linux-engine-bin.outputs.cache-hit == 'true' && '1' || '0' }}
         run: node scripts/verification/cloud.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
