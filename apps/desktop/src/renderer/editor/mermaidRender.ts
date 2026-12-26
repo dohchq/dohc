@@ -4,6 +4,7 @@ import {
   normalizeLanguage,
   stopEditorMouseEvent,
 } from "./pmHelpers";
+import {readColorScheme} from "../useColorScheme";
 import { CSS_TOKEN_NAMES, palette, type ThemeTokens } from "../tokens";
 import { throughEdit } from "./widgetOwnership";
 
@@ -30,15 +31,6 @@ type MermaidBlock = {
 };
 
 const isMermaidLanguage = (language: string) => language === "mermaid";
-
-/** Pure: walk the doc, return every `codeBlock` with `language: "mermaid"`. */
-export function computeMermaidBlocks(doc: ProseMirrorNode): MermaidBlock[] {
-  return mermaidBlocksBetween(doc, 0, doc.content.size).map(({ pos, end, text }) => ({
-    pos,
-    end,
-    text,
-  }));
-}
 
 export function mermaidBlocksBetween(
   doc: ProseMirrorNode,
@@ -72,13 +64,7 @@ export function isMermaidBlockCollapsed(
  *  and the render scheduler key are derived from, so a fence that merely
  *  shifts position (an edit above it) keeps its painted widget instead of
  *  having ProseMirror destroy and remint it. */
-export type MermaidWidgetEntry = {
-  id: string;
-  pos: number;
-  end: number;
-  text: string;
-  language?: string;
-};
+export type MermaidWidgetEntry = MermaidBlock & {id:string};
 
 /** Pure: reconcile the previous frame's widget entries against the freshly
  *  computed blocks, reusing an id whenever a block's (mapped) start position
@@ -213,25 +199,18 @@ export function updateMermaidEntries(
 // and fake timers (mermaid itself can't run in jsdom).
 
 export type MermaidRenderResult =
-  | { status: "pending" }
   | { status: "rendered"; svg: string }
   | { status: "error"; message: string }
   | { status: "skipped" };
 
-export type MermaidRenderFn = (id: string, source: string) => Promise<{ svg: string }>;
-
-/** Keyed by an opaque string (the plugin uses the block's doc position as a
- *  string) so concurrent blocks debounce independently. */
-export class MermaidRenderScheduler {
+/** A stable widget id lets each diagram debounce independently as its position changes. */
+class MermaidRenderScheduler {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly lastSource = new Map<string, string>();
   private readonly generation = new Map<string, number>();
 
   constructor(
-    private readonly render: MermaidRenderFn,
     private readonly onResult: (key: string, result: MermaidRenderResult) => void,
-    private readonly debounceMs: number = RENDER_DEBOUNCE_MS,
-    private readonly maxChars: number = MAX_MERMAID_CHARS,
   ) {}
 
   /** Schedule a debounced render for `key` if `source` changed since the
@@ -246,7 +225,7 @@ export class MermaidRenderScheduler {
     if (pending !== undefined) clearTimeout(pending);
     this.timers.delete(key);
 
-    if (source.length > this.maxChars) {
+    if (source.length > MAX_MERMAID_CHARS) {
       // Supersede any render already in flight for this key: a valid render
       // scheduled just before the edit crossed the guard could otherwise
       // resolve afterward (its generation still matched) and repaint its SVG
@@ -256,18 +235,17 @@ export class MermaidRenderScheduler {
       return;
     }
 
-    this.onResult(key, { status: "pending" });
     const gen = (this.generation.get(key) ?? 0) + 1;
     this.generation.set(key, gen);
     const timer = setTimeout(() => {
       void this.run(key, source, gen);
-    }, this.debounceMs);
+    }, RENDER_DEBOUNCE_MS);
     this.timers.set(key, timer);
   }
 
   private async run(key: string, source: string, gen: number): Promise<void> {
     try {
-      const { svg } = await this.render(`dohc-mermaid-${key}`, source);
+      const { svg } = await renderMermaidDiagram(`dohc-mermaid-${key}`, source);
       if (this.generation.get(key) !== gen) return; // superseded by a newer edit
       this.onResult(key, { status: "rendered", svg });
     } catch (error) {
@@ -320,10 +298,6 @@ type MermaidModule = {
 let mermaidModulePromise: Promise<MermaidModule> | null = null;
 let initializedThemeKey: string | null = null;
 
-/** Reads the same attribute theme.ts writes to <html data-theme>. */
-function currentThemeName(): "light" | "dark" {
-  return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-}
 
 /** Map dohc's warm-paper/graphite CSS tokens onto mermaid's `base` theme
  *  variables so diagrams read as part of the document instead of a
@@ -356,7 +330,7 @@ async function loadMermaid(): Promise<MermaidModule> {
     );
   }
   const mermaid = await mermaidModulePromise;
-  const themeKey = currentThemeName();
+  const themeKey = readColorScheme();
   if (initializedThemeKey !== themeKey) {
     mermaid.initialize({
       startOnLoad: false,
@@ -375,9 +349,6 @@ async function loadMermaid(): Promise<MermaidModule> {
   return mermaid;
 }
 
-/** The production `MermaidRenderFn`. Most tests inject a fake or mock the
- *  import; the focused math integration test supplies jsdom's missing SVG
- *  layout APIs and exercises the real package. */
 export async function renderMermaidDiagram(id: string, source: string): Promise<{ svg: string }> {
   const mermaid = await loadMermaid();
   return mermaid.render(id, source);
@@ -488,11 +459,6 @@ function applyMermaidResult(container: HTMLElement, result: MermaidRenderResult)
   const status = container.querySelector<HTMLElement>(".dohc-mermaid-preview-status");
   if (!canvas || !status) return;
 
-  if (result.status === "pending") {
-    // Keep whatever is already painted (last good render, or nothing yet)
-    // — no flicker while the debounce/render round-trip is in flight.
-    return;
-  }
   container.classList.remove("dohc-mermaid-preview--error", "dohc-mermaid-preview--skipped");
   if (result.status === "rendered") {
     // `svg` is mermaid's OWN sanitized output (securityLevel: 'strict'),
@@ -549,7 +515,7 @@ export function sameIds(a: readonly string[], b: readonly string[]): boolean {
 
 const mermaidPreviewKey = new PluginKey<MermaidPluginState>("dohc-mermaid-preview");
 
-export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaidDiagram) {
+export function makeMermaidPreviewPlugin() {
   return new Plugin<MermaidPluginState>({
     key: mermaidPreviewKey,
     state: {
@@ -627,8 +593,8 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
     view(editorView) {
       const painted = new Map<string, MermaidRenderResult>();
       paintedResults.set(editorView, painted);
-      const scheduler = new MermaidRenderScheduler(render, (key, result) => {
-        if (result.status !== "pending") painted.set(key, result);
+      const scheduler = new MermaidRenderScheduler((key, result) => {
+        painted.set(key, result);
         const container = editorView.dom.querySelector<HTMLElement>(
           `.dohc-mermaid-preview[data-mermaid-id="${key}"]`,
         );
@@ -686,12 +652,12 @@ export function makeMermaidPreviewPlugin(render: MermaidRenderFn = renderMermaid
         }
       }
 
-      let lastThemeKey = currentThemeName();
+      let lastThemeKey = readColorScheme();
       // Theme flips happen via a plain attribute write on <html> (theme.ts),
       // not a ProseMirror transaction — a MutationObserver is the only way
       // to notice one and re-render every visible diagram's colors.
       const observer = new MutationObserver(() => {
-        const themeKey = currentThemeName();
+        const themeKey = readColorScheme();
         if (themeKey === lastThemeKey) return;
         lastThemeKey = themeKey;
         syncBlocks(editorView, { force: true });

@@ -23,11 +23,10 @@ const checker = `${checkerUrl.slice(checkerUrl.lastIndexOf("/") + 1)} ${navigato
 const VERDICTS: readonly unknown[] = ["clear", "lossy", "unfit"] satisfies NoteVerdict[];
 const verdicts = storedVerdicts();
 const checks = new Map<string, Promise<NoteVerdict>>();
-type Answer = { verdict: NoteVerdict };
 const requests = new Map<
   number,
   {
-    resolve: (answer: Answer) => void;
+    resolve: (answer: NoteVerdict) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
   }
@@ -101,7 +100,7 @@ function startWorker(): Worker {
     if (!request) return;
     requests.delete(data.id);
     clearTimeout(request.timer);
-    if (VERDICTS.includes(data.verdict)) request.resolve({ verdict: data.verdict! });
+    if (VERDICTS.includes(data.verdict)) request.resolve(data.verdict!);
     else request.reject(new Error(data.error ?? "The note check failed."));
     if (!requests.size) idle();
   };
@@ -118,14 +117,10 @@ export function warmLossyNoteCheck(): void {
   }
 }
 
-export function knownLossyNoteVerdict(contentHash: string): NoteVerdict | undefined {
-  return verdicts.get(contentHash);
-}
-
 function ask(
   note: { markdown: string } | { state: Uint8Array; headSha256: string | null },
-): Promise<Answer> {
-  return new Promise<Answer>((resolve, reject) => {
+): Promise<NoteVerdict> {
+  return new Promise<NoteVerdict>((resolve, reject) => {
     clearTimeout(idleTimer);
     try {
       worker ??= startWorker();
@@ -150,7 +145,7 @@ export function checkLossyNote(contentHash: string, markdown: string): Promise<N
   const running = checks.get(contentHash);
   if (running) return running;
   const check = ask({ markdown })
-    .then(({ verdict }) => {
+    .then((verdict) => {
       remember(contentHash, verdict);
       return verdict;
     })
@@ -221,7 +216,7 @@ export function useLossyNote(input: {
   const verdict = useVerdict(
     input.open,
     hash,
-    hash === null ? undefined : knownLossyNoteVerdict(hash),
+    hash === null ? undefined : verdicts.get(hash),
     () =>
       hash === null || markdown === null
         ? Promise.resolve("lossy")
@@ -286,9 +281,7 @@ export function useBoundNoteCheck(input: {
   doc.current = input.doc;
   const verdict = useVerdict(input.open, key, undefined, () => {
     if (!doc.current || input.headSha256 === undefined) return Promise.resolve("lossy");
-    return ask({ state: Y.encodeStateAsUpdate(doc.current), headSha256: input.headSha256 }).then(
-      (answer) => answer.verdict,
-    );
+    return ask({ state: Y.encodeStateAsUpdate(doc.current), headSha256: input.headSha256 });
   });
   if (!asks) return "clear";
   return verdict ?? "checking";
