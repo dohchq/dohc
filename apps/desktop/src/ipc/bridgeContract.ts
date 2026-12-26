@@ -30,7 +30,6 @@ import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/li
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
 import { SECRET_PREFIXES } from "@dohc/security-contract/secret-prefix";
-import { PublicationAgent } from "@dohc/cli/app-publication";
 import {
   ServerAccountDeletionPreview,
   ServerAccountDeleteRequest,
