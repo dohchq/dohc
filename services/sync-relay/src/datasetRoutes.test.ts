@@ -54,6 +54,31 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+it("treats a dataset JSON read that reaches its deadline as temporarily busy", async () => {
+  const f = await httpFixture();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const elapsed = AbortSignal.abort(new DOMException("Timed out", "TimeoutError"));
+  const clock = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) => (ms === 30_000 ? elapsed : timeout(ms)));
+  try {
+    const result = await f.invoke();
+    expect(result.status).toBe(503);
+    expect(await result.json()).toMatchObject({ code: "server_busy" });
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("reports a conflict when exporting a Collection before it is set up", async () => {
+  const f = await httpFixture();
+  expect((await f.http(`${f.path}/export`)).status).toBe(409);
+  expect((await f.activate()).status).toBe(200);
+  const ready = await f.http(`${f.path}/export`);
+  expect(ready.status).toBe(200);
+  await ready.body!.cancel();
+});
+
 it("transfers a recovery archive over 21 MiB through the production HTTP adapter", async () => {
   const source = await httpFixture(),
     target = await httpFixture();

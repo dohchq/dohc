@@ -45,7 +45,7 @@ const released: HandlerOverrides = {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  closeTestStorages();
+  return closeTestStorages();
 });
 
 type Fixture = {

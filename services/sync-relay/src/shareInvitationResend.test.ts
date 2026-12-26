@@ -19,9 +19,7 @@ import {
   RELAY_EXCHANGE_KEY,
 } from "./testing";
 
-afterEach(() => {
-  closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const INTERVAL_MS = SHARE_INVITATION_EMAIL_GRANT_INTERVAL_SECONDS * 1000;
 const browserSessions = {

@@ -78,7 +78,7 @@ export function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "dataset-relay-test-"));
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "relay.sqlite");
-  let storage = openSyncRelayStorage(path) as StorageContext;
+  const storage = openSyncRelayStorage(path) as StorageContext;
   cleanups.push(() => storage.close());
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.createShare({
@@ -123,15 +123,9 @@ export function fixture() {
     blobs: [{ sha256: sha(bytes), bytes }],
   });
   return {
-    get storage() {
-      return storage;
-    },
+    storage,
     publicationId: publication.publicationId,
-    restart() {
-      storage.close();
-      storage = openSyncRelayStorage(path) as StorageContext;
-    },
-    link(id: string, expiresAtMs = 1000): AppBackendAuth {
+    link(id: string, expiresAtMs: number): AppBackendAuth {
       storage.mintLinkSession({
         session: {
           sessionId: `session-${id}`,

@@ -147,7 +147,7 @@ function grant(grantId: string, userId: string, access: "read-only" | "read-writ
 const history = `messages?shareId=${shareId}&channelWireId=${channelWireId}`;
 afterEach(() => {
   vi.useRealTimers();
-  closeTestStorages();
+  return closeTestStorages();
 });
 
 describe("named browser chat authorization and replication", () => {

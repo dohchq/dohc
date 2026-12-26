@@ -80,8 +80,8 @@ export function createDatasetWebhooks(input: {
     approved.definition.operations.find(
       (operation) => operation.name === name && operation.access === "webhook",
     );
-  /** Resolves the current approved revision if the webhook can run its action, or explains why not. */
-  function resolveTarget({
+  /** Checks the Collection and the action before checking or refreshing the pinned revision. */
+  function currentAction({
     workspaceId,
     ownerUserId,
     dataset: target,
@@ -107,6 +107,13 @@ export function createDatasetWebhooks(input: {
         reason:
           "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
       };
+    return { ok: true, approved };
+  }
+  function resolveTarget(webhook: DatasetWebhook): ReturnType<typeof currentAction> {
+    const current = currentAction(webhook);
+    if (!current.ok) return current;
+    const { approved } = current;
+    const { workspaceId, ownerUserId, dataset: target } = webhook;
     const scope = { workspaceId, datasetId: target.datasetId };
     try {
       resolveCompatibleDatasetRevision(storage.db, scope, target, approved);
@@ -132,40 +139,17 @@ export function createDatasetWebhooks(input: {
     };
   }
   /** Validates owner-authorized resume and returns the current pinned target when the webhook action still exists. */
-  function resume({
-    workspaceId,
-    ownerUserId,
-    dataset: target,
-  }: DatasetWebhook):
-    | { ok: true; target: IncomingWebhookDatasetTarget }
-    | { ok: false; problem: string } {
-    const owner = { kind: "named" as const, workspaceId, userId: ownerUserId };
-    const approved = approvedOf(owner, workspaceId, target.datasetId);
-    if (!approved || input.fileMissing(workspaceId, target.datasetId))
-      return { ok: false, problem: "Its Collection was deleted." };
-    if (archived(workspaceId, target.datasetId))
-      return {
-        ok: false,
-        problem: "Its Collection is archived. Restore the Collection, then resume this webhook.",
-      };
-    const operation = webhookAction(approved, target.action);
-    if (!operation)
-      return {
-        ok: false,
-        problem: `Its Collection no longer offers "${target.action}" to webhooks.`,
-      };
-    if (operation.operationId !== target.operationId)
-      return {
-        ok: false,
-        problem:
-          "Its Collection's rules changed. Create the webhook again to run the action under the new rules.",
-      };
+  function resume(
+    webhook: DatasetWebhook,
+  ): { ok: true; target: IncomingWebhookDatasetTarget } | { ok: false; problem: string } {
+    const current = currentAction(webhook);
+    if (!current.ok) return { ok: false, problem: current.reason };
     return {
       ok: true,
       target: {
-        ...target,
-        revision: approved.revision,
-        revisionSha256: approved.revisionSha256,
+        ...webhook.dataset,
+        revision: current.approved.revision,
+        revisionSha256: current.approved.revisionSha256,
       },
     };
   }
@@ -276,12 +260,6 @@ export function createDatasetWebhooks(input: {
         approvedRevisionSha256: initial.approved.revisionSha256,
         signal: AbortSignal.any([storage.unavailable, signal]),
       };
-      const unable = (): DatasetWebhookOutcome | null => {
-        const checked = verifyIncomingWebhookPublicationAuthority(storage, held.lease);
-        if (!checked.ok) return { stop: checked.reason };
-        const paused = problem({ ...delivery, dataset: target });
-        return paused ? { paused } : null;
-      };
       let body: JsonValue;
       try {
         body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(delivery.payloadBytes));
@@ -317,16 +295,15 @@ export function createDatasetWebhooks(input: {
       } catch (error) {
         if (held.stop) return { stop: held.stop };
         // The Collection or the webhook may have changed while the action ran.
-        const late = unable();
-        if (late) return late;
-        if (error instanceof DatasetHostError) {
-          const currentTarget = resolveTarget({ ...delivery, dataset: target });
-          if (
-            currentTarget.ok &&
-            currentTarget.approved.revisionSha256 !== held.approvedRevisionSha256
-          )
-            throw error;
-        }
+        const checked = verifyIncomingWebhookPublicationAuthority(storage, held.lease);
+        if (!checked.ok) return { stop: checked.reason };
+        const currentTarget = resolveTarget({ ...delivery, dataset: target });
+        if (!currentTarget.ok) return { paused: currentTarget.reason };
+        if (
+          error instanceof DatasetHostError &&
+          currentTarget.approved.revisionSha256 !== held.approvedRevisionSha256
+        )
+          throw error;
         // The action refused this body, or the body broke a limit: sending it again changes nothing.
         if (
           isAppBackendRuntimeError(error) ||

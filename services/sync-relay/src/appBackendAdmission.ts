@@ -97,7 +97,7 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
   return (scope: AppBackendAdmissionScope, action: string, nowMs: number): (() => void) => {
     const participantKey = JSON.stringify([scope.dataset, scope.participant]);
     const count = participants.get(participantKey) ?? 0;
-    const recovering = action === "restore" || action === "export";
+    const recovering = action === "import" || action === "export";
     const uploading = action === "upload";
     const fileRead = action === "app-file";
     const { owner } = scope;

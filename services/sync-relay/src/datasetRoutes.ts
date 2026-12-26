@@ -42,7 +42,7 @@ import { CHAIN_STOPPED_PRESS } from "@dohc/automation-executor/automation-failed
 import type { DatasetServerPress } from "./datasetAutomations";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
 import type { RelayDatasetHost } from "./datasetHost";
-import type { AppBackendAuth } from "./appBackendAuthority";
+import { resolveTargetCapability, type AppBackendAuth } from "./appBackendAuthority";
 import type { AppBackendRoute } from "./appBackendRoutes";
 import { createAppBackendAdmission, type AppBackendAdmissionLimits } from "./appBackendAdmission";
 import { badRequest, notFound, relayError } from "./errors";
@@ -149,7 +149,7 @@ export interface DatasetRoute {
     | "deletion-status"
     | "trace";
 }
-const headers = {
+export const datasetHeaders = {
   "cache-control": "private, no-store",
   "cross-origin-resource-policy": "same-origin",
   "x-content-type-options": "nosniff",
@@ -212,7 +212,11 @@ export function parseDataGrant(raw: unknown, discover?: boolean) {
     revisionSha256: digest(value.revisionSha256),
   };
 }
-function cursor(value: unknown, scope: { workspaceId: string; datasetId: string }): DatasetCursor {
+function cursor(
+  value: unknown,
+  scope: { workspaceId: string; datasetId: string },
+  message = "Invalid dataset cursor.",
+): DatasetCursor {
   const row = record(value, [
     "workspaceId",
     "datasetId",
@@ -227,9 +231,10 @@ function cursor(value: unknown, scope: { workspaceId: string; datasetId: string 
     !Number.isSafeInteger(row.revision) ||
     Number(row.revision) < 0
   )
-    throw badRequest("Invalid dataset cursor.");
+    throw badRequest(message);
   return {
-    ...scope,
+    workspaceId: scope.workspaceId,
+    datasetId: scope.datasetId,
     hostEpoch: text(row.hostEpoch),
     approvedRevisionHash: digest(row.approvedRevisionHash),
     revision: Number(row.revision),
@@ -277,7 +282,7 @@ function fileResponse(
   return guardedStreamResponse(
     read.bytes,
     {
-      ...headers,
+      ...datasetHeaders,
       "content-type": "application/octet-stream",
       "content-length": String(read.file.byteLength),
       "x-dohc-app-file": encodeURIComponent(JSON.stringify(read.file)),
@@ -297,6 +302,7 @@ async function json(
   request: Request,
   signal: AbortSignal,
   maximum: number,
+  deadline: AbortSignal,
 ): Promise<{ raw: unknown; requestBytes: number }> {
   if (
     request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
@@ -310,6 +316,7 @@ async function json(
       requestBytes: bytes.byteLength,
     };
   } catch (error) {
+    if (deadline.aborted && signal.reason === deadline.reason) throw relayError("server_busy");
     signal.throwIfAborted();
     if (error instanceof RangeError) throw relayError("payload_too_large", error.message);
     throw badRequest("Invalid dataset JSON.");
@@ -318,62 +325,63 @@ async function json(
 export async function response(run: () => unknown, deadline?: AbortSignal): Promise<Response> {
   try {
     const value = await run();
-    return value instanceof Response ? value : Response.json(value, { headers });
+    return value instanceof Response ? value : Response.json(value, { headers: datasetHeaders });
   } catch (error) {
-    if (
-      error instanceof AppBackendLimitError ||
-      (error instanceof Error && error.name === "AppBackendLimitError")
-    )
-      throw relayError("payload_too_large", error.message);
-    if (isAppBackendRuntimeError(error))
-      return Response.json(
-        { code: error.refusal.code, message: error.refusal.message },
-        { status: 409, headers },
-      );
-    if (isDatasetReopenWaitError(error) || isDatasetWorkerFailure(error))
-      return Response.json(
-        error.storageFull
-          ? { code: DATASET_STORAGE_FULL, message: error.storageFull }
-          : { code: error.code, message: error.message },
-        {
-          status: 503,
-          headers: {
-            ...headers,
-            ...(error.retryAfterMs
-              ? { "retry-after": String(Math.ceil(error.retryAfterMs / 1000)) }
-              : {}),
-          },
+    return datasetErrorResponse(error, deadline);
+  }
+}
+
+export function datasetErrorResponse(error: unknown, deadline?: AbortSignal): Response {
+  if (error instanceof Error && error.name === "AppBackendLimitError")
+    throw relayError("payload_too_large", error.message);
+  if (isAppBackendRuntimeError(error))
+    return Response.json(
+      { code: error.refusal.code, message: error.refusal.message },
+      { status: 409, headers: datasetHeaders },
+    );
+  if (isDatasetReopenWaitError(error) || isDatasetWorkerFailure(error))
+    return Response.json(
+      error.storageFull
+        ? { code: DATASET_STORAGE_FULL, message: error.storageFull }
+        : { code: error.code, message: error.message },
+      {
+        status: 503,
+        headers: {
+          ...datasetHeaders,
+          ...(error.retryAfterMs
+            ? { "retry-after": String(Math.ceil(error.retryAfterMs / 1000)) }
+            : {}),
         },
-      );
-    if (deadline?.aborted && error === deadline.reason) throw relayError("server_busy");
-    if (error instanceof JournalError)
-      throw relayError(error.code === "invalid" ? "bad_request" : "conflict");
+      },
+    );
+  if (deadline?.aborted && error === deadline.reason) throw relayError("server_busy");
+  if (error instanceof JournalError)
+    throw relayError(error.code === "invalid" ? "bad_request" : "conflict");
+  if (
+    error instanceof DatasetBindingPendingAttemptError ||
+    error instanceof DatasetNotArchivedError ||
+    error instanceof DatasetChangedError
+  )
+    throw relayError("conflict", error.message);
+  if (error instanceof DatasetHostError)
+    throw relayError(
+      error.code === "not_authorized"
+        ? "not_found"
+        : error.code === "invalid"
+          ? "bad_request"
+          : "conflict",
+    );
+  if (error instanceof Error && error.name === "PersistentRuntimeError") {
+    const code = (error as { code?: unknown }).code;
     if (
-      error instanceof DatasetBindingPendingAttemptError ||
-      error instanceof DatasetNotArchivedError ||
-      error instanceof DatasetChangedError
+      code === "stale_revision" ||
+      code === "pending_operation" ||
+      (code === "operation_failed" && error.message.includes("intake_not_empty:"))
     )
       throw relayError("conflict", error.message);
-    if (error instanceof DatasetHostError)
-      throw relayError(
-        error.code === "not_authorized"
-          ? "not_found"
-          : error.code === "invalid"
-            ? "bad_request"
-            : "conflict",
-      );
-    if (error instanceof Error && error.name === "PersistentRuntimeError") {
-      const code = (error as { code?: unknown }).code;
-      if (
-        code === "stale_revision" ||
-        code === "pending_operation" ||
-        (code === "operation_failed" && error.message.includes("intake_not_empty:"))
-      )
-        throw relayError("conflict", error.message);
-      if (code === "invalid_schema" || code === "invalid_input") throw badRequest(error.message);
-    }
-    throw error;
+    if (code === "invalid_schema" || code === "invalid_input") throw badRequest(error.message);
   }
+  throw error;
 }
 
 function invocationResponse(
@@ -387,7 +395,7 @@ function invocationResponse(
 ): Response {
   return Response.json(result, {
     headers: {
-      ...headers,
+      ...datasetHeaders,
       ...app,
       ...(profile === "bulk" ? { [APP_BACKEND_PROFILE_HEADER]: profile } : {}),
     },
@@ -456,29 +464,7 @@ export function createDatasetRoutes(
       } catch {
         throw badRequest("Invalid recovery source cursor.");
       }
-      const cursor = record(value, [
-        "workspaceId",
-        "datasetId",
-        "hostEpoch",
-        "approvedRevisionHash",
-        "revision",
-        "digest",
-      ]);
-      if (
-        cursor.workspaceId !== scope.workspaceId ||
-        cursor.datasetId !== scope.datasetId ||
-        !Number.isSafeInteger(cursor.revision) ||
-        Number(cursor.revision) < 0
-      )
-        throw badRequest("Invalid recovery source cursor.");
-      const sourceCursor = {
-        workspaceId: scope.workspaceId,
-        datasetId: scope.datasetId,
-        hostEpoch: text(cursor.hostEpoch),
-        approvedRevisionHash: digest(cursor.approvedRevisionHash),
-        revision: Number(cursor.revision),
-        digest: digest(cursor.digest),
-      };
+      const sourceCursor = cursor(value, scope, "Invalid recovery source cursor.");
       const manifestSha256 = digest(request.headers.get("x-dohc-dataset-manifest-sha256"));
       const release = admit(
         {
@@ -486,7 +472,7 @@ export function createDatasetRoutes(
           participant: auth.userId,
           owner: auth.userId,
         },
-        "restore",
+        route.action,
         options.nowMs(),
       );
       try {
@@ -562,7 +548,7 @@ export function createDatasetRoutes(
     const { raw, requestBytes } =
       read || meta
         ? { raw: undefined, requestBytes: undefined }
-        : await json(request, signal, datasetRequestBytes(route.action, owner));
+        : await json(request, signal, datasetRequestBytes(route.action, owner), deadline);
     let upload: ReturnType<RelayDatasetHost["ownerUpload"]> | undefined;
     if (meta) {
       const refused = await response(
@@ -726,32 +712,12 @@ export function createDatasetRoutes(
           const body = record(raw, ["expected", "reviewToken", "acknowledge"]);
           if (body.acknowledge !== true)
             throw badRequest("Permanent deletion requires acknowledgment.");
-          const expected = record(body.expected, [
-            "workspaceId",
-            "datasetId",
-            "hostEpoch",
-            "approvedRevisionHash",
-            "revision",
-            "digest",
-          ]);
-          if (
-            expected.workspaceId !== scope.workspaceId ||
-            expected.datasetId !== scope.datasetId ||
-            !Number.isSafeInteger(expected.revision) ||
-            Number(expected.revision) < 0
-          )
-            throw badRequest("Invalid dataset cursor.");
+          const expected = cursor(body.expected, scope);
           return host.deleteDataset(auth, {
             ...scope,
             acknowledge: true,
             reviewToken: digest(body.reviewToken),
-            expected: {
-              ...scope,
-              hostEpoch: text(expected.hostEpoch),
-              approvedRevisionHash: digest(expected.approvedRevisionHash),
-              revision: Number(expected.revision),
-              digest: digest(expected.digest),
-            },
+            expected,
           });
         }
         if (route.action === "archive" || route.action === "restore") {
@@ -858,32 +824,12 @@ export function createDatasetRoutes(
             throw badRequest("Dataset migrations cannot change capacity through this route.");
           if (body.restore !== undefined && body.restore !== true)
             throw badRequest("Invalid restore flag.");
-          const expected = record(body.expected, [
-            "workspaceId",
-            "datasetId",
-            "hostEpoch",
-            "approvedRevisionHash",
-            "revision",
-            "digest",
-          ]);
-          if (
-            expected.workspaceId !== scope.workspaceId ||
-            expected.datasetId !== scope.datasetId ||
-            !Number.isSafeInteger(expected.revision) ||
-            Number(expected.revision) < 0
-          )
-            throw badRequest("Invalid dataset cursor.");
+          const expected = cursor(body.expected, scope);
           return host.prepareMigration(auth, {
             ...input,
             migrationSql: text(body.migrationSql, 256 * 1024),
             ...(body.restore === true ? { restore: true as const } : {}),
-            expected: {
-              ...scope,
-              hostEpoch: text(expected.hostEpoch),
-              approvedRevisionHash: digest(expected.approvedRevisionHash),
-              revision: Number(expected.revision),
-              digest: digest(expected.digest),
-            },
+            expected,
           });
         }
         if (route.action === "press") {
@@ -1123,7 +1069,7 @@ export function createDatasetAppRoutes(
           .map(({ dataset, revision }) => ({ dataset, revision }));
         const holdMs = deadlineAtMs - Date.now();
         if (changed.length || holdMs <= 0 || signal.aborted)
-          return Response.json({ changed }, { headers });
+          return Response.json({ changed }, { headers: datasetHeaders });
         await options.events.wait({
           workspaceId: current.workspaceId,
           actor: current.actor,
@@ -1144,7 +1090,7 @@ export function createDatasetAppRoutes(
       if (!options.publications && !served.local) throw notFound();
       const deadline = AbortSignal.timeout(30_000);
       const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
-      const { raw } = await json(request, signal, APP_BACKEND_REQUEST_BYTES);
+      const { raw } = await json(request, signal, APP_BACKEND_REQUEST_BYTES, deadline);
       const stillServed = async () => {
         if (auth.kind === "named") await auth.launch?.recheck();
         if (
@@ -1200,6 +1146,7 @@ export function createDatasetAppRoutes(
             route.action === "invoke" && owner
               ? APP_BACKEND_BULK_LIMITS.requestBytes
               : APP_BACKEND_REQUEST_BYTES,
+            deadline,
           );
     // A phone launch's reach may have ended while its body arrived.
     if (raw !== undefined && auth.kind === "named") await auth.launch?.recheck();
@@ -1218,18 +1165,7 @@ export function createDatasetAppRoutes(
         }
         targetDatasetAlias = value;
       }
-      if (capabilities.length === 1) {
-        const only = capabilities[0]!;
-        if (targetDatasetAlias !== undefined && only.alias !== targetDatasetAlias) throw notFound();
-        targetCapability = only;
-      } else {
-        if (targetDatasetAlias === undefined) {
-          throw badRequest("Choose which Collection this app action targets.");
-        }
-        const matched = capabilities.find((cap) => cap.alias === targetDatasetAlias);
-        if (!matched) throw notFound();
-        targetCapability = matched;
-      }
+      targetCapability = resolveTargetCapability(capabilities, targetDatasetAlias);
     }
     const pageRows = appBackendPageRows(request.headers);
     const changes = appBackendChanges(request.headers);
@@ -1308,7 +1244,7 @@ export function createDatasetAppRoutes(
         if (!bytes || bytes.byteLength !== file.byteLength) throw notFound();
         signal.throwIfAborted();
         return new Response(Uint8Array.from(bytes), {
-          headers: { ...headers, "content-type": file.contentType },
+          headers: { ...datasetHeaders, "content-type": file.contentType },
         });
       }
       if (query.size) throw badRequest("App operations do not accept a query.");

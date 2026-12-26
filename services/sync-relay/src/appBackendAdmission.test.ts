@@ -20,11 +20,14 @@ it("bounds datasets, global work, large bodies and participant-map churn", () =>
   expect(() => admit(scope("c", "5"), "invoke", 0)).toThrow();
   const upload = admit(scope("a", "owner", true), "upload", 0);
   expect(() => admit(scope("a", "helper", true), "upload", 0)).toThrow();
-  const restore = admit(scope("a", "owner", true), "restore", 0);
-  expect(() => admit(scope("b", "owner", true), "restore", 0)).toThrow();
+  const importing = admit(scope("a", "owner", true), "import", 0);
+  // Unarchiving a different Collection doesn't use the recovery stream.
+  admit(scope("b", "owner", true), "restore", 0)();
+  expect(() => admit(scope("b", "owner", true), "import", 0)).toThrow();
+  expect(() => admit(scope("b", "owner", true), "export", 0)).toThrow();
   upload();
-  restore();
-  admit(scope("a", "owner", true), "restore", 0)();
+  importing();
+  admit(scope("a", "owner", true), "import", 0)();
   admit(scope("c", "5"), "invoke", 1000)();
   expect(() => createAppBackendAdmission({ maxPending: NaN })).toThrow();
   expect(() =>
