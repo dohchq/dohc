@@ -1,7 +1,7 @@
 import { readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { RefreshMentionAccountNames } from "./accountDisplayName";
-import type { DiscussionActivityHub } from "./discussionActivity";
+import { releaseWaitSlot, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
 import { linkRefusal } from "./linkRefusal";
 import { isAgentRequest, type LinkAuthorityResolver, type LinkJsonResponse } from "./linkAuthority";
@@ -136,11 +136,6 @@ export function createLinkChatRoutes(options: {
   const { storage } = options;
   const followsByWorkspace = new Map<string, number>();
   const followsByGrant = new Map<string, number>();
-  const release = (counts: Map<string, number>, key: string) => {
-    const count = (counts.get(key) ?? 1) - 1;
-    if (count === 0) counts.delete(key);
-    else counts.set(key, count);
-  };
   // Who posts comes from the capability and the profile secret alone. The
   // request names no workspace, share, grant or author, and an account
   // cookie is refused, so it can never change who the author is.
@@ -343,8 +338,8 @@ export function createLinkChatRoutes(options: {
       );
     } finally {
       if (following) {
-        release(followsByWorkspace, share.workspaceId);
-        release(followsByGrant, capability.grantId);
+        releaseWaitSlot(followsByWorkspace, share.workspaceId);
+        releaseWaitSlot(followsByGrant, capability.grantId);
       }
     }
   };
