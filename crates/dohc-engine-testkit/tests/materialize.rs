@@ -14,8 +14,10 @@ use dohc_engine_storage::{
     MaterializationJobSpec, NoFaults, Preimage, StorageError, enqueue_delete_job, enqueue_job,
     hex_sha256,
 };
-use dohc_engine_testkit::ScriptedFaults;
-use dohc_test_scratch::ScratchDir;
+use dohc_engine_testkit::{
+    ScratchDir, ScriptedFaults, engine_db_path,
+    harness::{shm_sidecar, wal_sidecar},
+};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Mutex,
@@ -29,21 +31,16 @@ impl Scratch {
     fn new(tag: &str) -> Self {
         let root =
             ScratchDir::new_named(&format!("r04-mat-{tag}")).expect("create scratch directory");
-        std::fs::create_dir_all(root.join(".dohc").join("engine")).expect("mkdir engine dir");
         Scratch { root }
     }
     fn workspace(&self) -> &Path {
         &self.root
     }
     fn db(&self) -> PathBuf {
-        self.root.join(".dohc").join("engine").join("engine.db")
+        engine_db_path(&self.root).expect("engine db path")
     }
     fn target(&self, rel: &str) -> PathBuf {
-        let mut p = self.root.to_path_buf();
-        for seg in rel.split('/') {
-            p.push(seg);
-        }
-        p
+        self.root.join(rel)
     }
 }
 
@@ -87,84 +84,36 @@ fn crash_after_rename_before_complete_replays_exactly_once() {
     stage_job(&mut store, content, &job);
 
     let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterRenameBeforeComplete);
-    let results = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::none(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 20,
-            faults: faults.as_ref(),
-        },
-    )
-    .expect("run");
-    assert!(matches!(results[0].outcome, JobOutcome::Crashed(_)));
+    assert_eq!(
+        drain(&store, &sc, 20, &StdReplacer, faults.as_ref()),
+        vec![JobOutcome::Crashed(
+            FaultPoint::MaterializeAfterRenameBeforeComplete
+        )]
+    );
     assert_eq!(std::fs::read(sc.target("a.md")).expect("read"), content);
     assert_eq!(store.pending_materialization_count().expect("pending"), 1);
 
     drop(store);
     let store = EngineStore::open(&sc.db(), 30).expect("reopen");
-    let results = run_pending_jobs(
-        &store,
-        sc.workspace(),
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::none(),
-            replacer: &StdReplacer,
-            backoff: &NoBackoff,
-            now_ms: 40,
-            faults: &NoFaults,
-        },
-    )
-    .expect("replay");
-    assert_eq!(results[0].outcome, JobOutcome::AlreadyMaterialized);
+    assert_eq!(
+        drain(&store, &sc, 40, &StdReplacer, &NoFaults),
+        vec![JobOutcome::AlreadyMaterialized]
+    );
     assert_eq!(std::fs::read(sc.target("a.md")).expect("read"), content);
     assert_eq!(store.pending_materialization_count().expect("pending"), 0);
 }
 
 // --- bounded atomic-replace retry (env.sharing-violation-transient) ---------
 
-/// A replacer that fails the first `fail_count` attempts with a transient
-/// sharing-violation, then delegates to a real rename. Counts every attempt.
-struct FlakyReplacer {
-    remaining_failures: AtomicU32,
+#[derive(Default)]
+struct LockedTarget {
     attempts: AtomicU32,
 }
-impl FlakyReplacer {
-    fn new(fail_count: u32) -> Self {
-        FlakyReplacer {
-            remaining_failures: AtomicU32::new(fail_count),
-            attempts: AtomicU32::new(0),
-        }
-    }
-}
-impl FlakyReplacer {
-    /// Count the attempt, and fail it while injected failures remain.
-    fn fail(&self) -> Option<std::io::Error> {
-        self.attempts.fetch_add(1, Ordering::AcqRel);
-        self.remaining_failures
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                n.checked_sub(1).or(Some(0))
-            })
-            .is_ok_and(|prev| prev > 0)
-            .then(transient_lock_error)
-    }
-}
-impl AtomicReplacer for FlakyReplacer {
-    fn displace(&self, target: &Path, displaced: &Path) -> std::io::Result<()> {
-        match self.fail() {
-            Some(err) => Err(err),
-            None => StdReplacer.displace(target, displaced),
-        }
-    }
 
-    fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-        match self.fail() {
-            Some(err) => Err(err),
-            None => StdReplacer.place(incoming, target),
-        }
+impl AtomicReplacer for LockedTarget {
+    fn place(&self, _incoming: &Path, _target: &Path) -> std::io::Result<Placement> {
+        self.attempts.fetch_add(1, Ordering::AcqRel);
+        Err(transient_lock_error())
     }
 }
 
@@ -272,9 +221,7 @@ fn bounded_retry_fails_closed_at_the_cap_and_leaves_job_pending() {
     let job = spec("j1", "a.md", &hex_sha256(content), Preimage::Absent, 1, 10);
     stage_job(&mut store, content, &job);
 
-    // 5 (>= cap) transient failures ⇒ fail closed after exactly 5 attempts; the
-    // final (5th) failure returns immediately without backing off.
-    let replacer = FlakyReplacer::new(5);
+    let replacer = LockedTarget::default();
     let backoff = RecordingBackoff::default();
     let err = run_pending_jobs(
         &store,
@@ -319,6 +266,7 @@ const OUTSIDE: &[u8] = b"bytes another program wrote after the check";
 fn drain(
     store: &EngineStore,
     sc: &Scratch,
+    now_ms: i64,
     replacer: &dyn AtomicReplacer,
     faults: &dyn FaultInjector,
 ) -> Vec<JobOutcome> {
@@ -330,7 +278,7 @@ fn drain(
             policy: DurabilityPolicy::none(),
             replacer,
             backoff: &NoBackoff,
-            now_ms: 20,
+            now_ms,
             faults,
         },
     )
@@ -441,46 +389,26 @@ fn assert_nothing_displaced(sc: &Scratch, store: &EngineStore) {
     );
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RenameStep {
-    Displace,
-    Place,
+struct BeforeDisplace<F> {
+    race: F,
+    fired: AtomicBool,
 }
 
-type Race = Box<dyn Fn() + Send + Sync>;
-
-/// Lets other programs act once each, the moment before the named rename
-/// runs for the first time.
-struct RaceBefore {
-    races: Vec<(RenameStep, Race, AtomicBool)>,
-}
-
-impl RaceBefore {
-    fn new(step: RenameStep, race: impl Fn() + Send + Sync + 'static) -> Self {
-        RaceBefore {
-            races: vec![(step, Box::new(race), AtomicBool::new(false))],
-        }
-    }
-
-    fn arrive(&self, step: RenameStep) {
-        for (at, race, fired) in &self.races {
-            if *at == step && !fired.swap(true, Ordering::SeqCst) {
-                race();
-                return;
-            }
+impl<F> BeforeDisplace<F> {
+    fn new(race: F) -> Self {
+        Self {
+            race,
+            fired: AtomicBool::new(false),
         }
     }
 }
 
-impl AtomicReplacer for RaceBefore {
+impl<F: Fn() + Send + Sync> AtomicReplacer for BeforeDisplace<F> {
     fn displace(&self, target: &Path, displaced: &Path) -> std::io::Result<()> {
-        self.arrive(RenameStep::Displace);
+        if !self.fired.swap(true, Ordering::SeqCst) {
+            (self.race)();
+        }
         StdReplacer.displace(target, displaced)
-    }
-
-    fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-        self.arrive(RenameStep::Place);
-        StdReplacer.place(incoming, target)
     }
 }
 
@@ -502,12 +430,12 @@ fn a_version_switch_lets_no_writer_in_as_it_moves_a_file() {
     );
     stage_job(&mut store, OURS, &job);
     let target = sc.target("a.md");
-    let opens = RaceBefore::new(RenameStep::Displace, move || {
+    let opens = BeforeDisplace::new(move || {
         let writer = std::fs::OpenOptions::new().write(true).open(&target);
         let refused = writer.expect_err("the switch holds the file");
         assert_eq!(refused.raw_os_error(), Some(32));
     });
-    let outcomes = drain(&store, &sc, &opens, &NoFaults);
+    let outcomes = drain(&store, &sc, 20, &opens, &NoFaults);
     assert_eq!(outcomes, vec![JobOutcome::Completed]);
     assert_eq!(read(&sc, "a.md").as_deref(), Some(OURS));
 }
@@ -534,7 +462,7 @@ fn a_notes_text_staged_before_a_crash_stays_kept_whether_or_not_its_file_is_ther
             open_note_text_row(&sc, &store);
         }
         let store = EngineStore::open(&sc.db(), 30).expect("reopen");
-        drain(&store, &sc, &StdReplacer, &NoFaults);
+        drain(&store, &sc, 20, &StdReplacer, &NoFaults);
         let outside = (!deleted).then_some(OUTSIDE);
         assert_eq!(read(&sc, "a.md").as_deref(), outside, "{deleted}");
         let kept = store.list_kept_displacements("ws").expect("kept");
@@ -584,28 +512,25 @@ fn delete_crash_points_preserve_closed_writer_bytes() {
                 let mut store = EngineStore::open(&sc.db(), 1).expect("open");
                 stage_delete(&sc, &mut store);
                 let target = sc.target("a.md");
-                let writer = RaceBefore::new(
-                    RenameStep::Displace,
-                    Box::new(move || {
-                        if rename {
-                            let tmp = target.with_extension("save");
-                            std::fs::write(&tmp, OUTSIDE).expect("save");
-                            std::fs::rename(&tmp, &target).expect("rename save");
-                        } else {
-                            std::fs::write(&target, OUTSIDE).expect("closed write");
-                        }
-                    }),
-                );
+                let writer = BeforeDisplace::new(move || {
+                    if rename {
+                        let tmp = target.with_extension("save");
+                        std::fs::write(&tmp, OUTSIDE).expect("save");
+                        std::fs::rename(&tmp, &target).expect("rename save");
+                    } else {
+                        std::fs::write(&target, OUTSIDE).expect("closed write");
+                    }
+                });
                 let faults = ScriptedFaults::crash_at(point);
                 assert_eq!(
-                    drain(&store, &sc, &writer, faults.as_ref()),
+                    drain(&store, &sc, 20, &writer, faults.as_ref()),
                     vec![JobOutcome::Crashed(point)]
                 );
                 assert_eq!(read(&sc, &staged("6a31.0")).as_deref(), Some(OUTSIDE));
             }
             let store = EngineStore::open(&sc.db(), 30).expect("reopen");
             assert_eq!(
-                drain(&store, &sc, &StdReplacer, &NoFaults),
+                drain(&store, &sc, 20, &StdReplacer, &NoFaults),
                 vec![JobOutcome::Conflict]
             );
             assert_eq!(read(&sc, "a.md").as_deref(), Some(OUTSIDE));
@@ -622,7 +547,7 @@ fn crash_between_displace_and_place_puts_the_file_back_and_replays() {
         stage_overwrite(&sc, &mut store);
         let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterDisplaceBeforePlace);
         assert_eq!(
-            drain(&store, &sc, &StdReplacer, faults.as_ref()),
+            drain(&store, &sc, 20, &StdReplacer, faults.as_ref()),
             vec![JobOutcome::Crashed(
                 FaultPoint::MaterializeAfterDisplaceBeforePlace
             )]
@@ -634,7 +559,7 @@ fn crash_between_displace_and_place_puts_the_file_back_and_replays() {
     }
     let store = EngineStore::open(&sc.db(), 30).expect("reopen");
     assert_eq!(
-        drain(&store, &sc, &StdReplacer, &NoFaults),
+        drain(&store, &sc, 20, &StdReplacer, &NoFaults),
         vec![JobOutcome::Completed]
     );
     assert_eq!(read(&sc, "a.md").as_deref(), Some(OURS));
@@ -643,26 +568,10 @@ fn crash_between_displace_and_place_puts_the_file_back_and_replays() {
 
 const NEWER: &[u8] = b"a newer save that landed while dohc moved its own content aside";
 
-/// Two outside saves during one replace: OUTSIDE before dohc moves the
-/// preimage aside, NEWER before it moves its own content aside to put
-/// OUTSIDE back. The process can stop right after the second move, and the
-/// put-back of a displaced file can stay locked.
-struct TwoSaves {
+/// Save twice during one replace and keep the displaced files locked for put-back.
+struct TwoSaves<'a> {
     displaces: AtomicU32,
-    crash_after_second_move: bool,
-    lock_put_backs: bool,
-    snapshot_before_second_move: Option<DbSnapshot>,
-}
-
-impl TwoSaves {
-    fn new(crash_after_second_move: bool, lock_put_backs: bool) -> Self {
-        TwoSaves {
-            displaces: AtomicU32::new(0),
-            crash_after_second_move,
-            lock_put_backs,
-            snapshot_before_second_move: None,
-        }
-    }
+    snapshot_before_second_move: &'a DbSnapshot,
 }
 
 /// A copy of the engine database at one moment. Restoring it while the files
@@ -674,22 +583,11 @@ struct DbSnapshot {
 }
 
 impl DbSnapshot {
-    fn files(&self) -> Vec<(PathBuf, PathBuf)> {
-        let name = self
-            .db
-            .file_name()
-            .expect("db name")
-            .to_string_lossy()
-            .into_owned();
-        ["", "-wal"]
-            .into_iter()
-            .map(|suffix| {
-                (
-                    self.db.with_file_name(format!("{name}{suffix}")),
-                    self.dir.join(format!("{name}{suffix}")),
-                )
-            })
-            .collect()
+    fn files(&self) -> [(PathBuf, PathBuf); 2] {
+        [self.db.clone(), wal_sidecar(&self.db)].map(|live| {
+            let saved = self.dir.join(live.file_name().expect("db name"));
+            (live, saved)
+        })
     }
 
     /// Copy through a handle that shares read, write and delete, as SQLite
@@ -711,16 +609,7 @@ impl DbSnapshot {
 
     /// Put the copy back. The store must be closed.
     fn restore(&self) {
-        let shm = {
-            let name = self
-                .db
-                .file_name()
-                .expect("db name")
-                .to_string_lossy()
-                .into_owned();
-            self.db.with_file_name(format!("{name}-shm"))
-        };
-        let _ = std::fs::remove_file(shm);
+        let _ = std::fs::remove_file(shm_sidecar(&self.db));
         for (live, saved) in self.files() {
             let _ = std::fs::remove_file(&live);
             if saved.exists() {
@@ -730,28 +619,22 @@ impl DbSnapshot {
     }
 }
 
-impl AtomicReplacer for TwoSaves {
+impl AtomicReplacer for TwoSaves<'_> {
     fn displace(&self, target: &Path, displaced: &Path) -> std::io::Result<()> {
         let n = self.displaces.fetch_add(1, Ordering::SeqCst);
         match n {
             0 => std::fs::write(target, OUTSIDE).expect("first outside save"),
-            1 => std::fs::write(target, NEWER).expect("newer outside save"),
+            1 => {
+                std::fs::write(target, NEWER).expect("newer outside save");
+                self.snapshot_before_second_move.take();
+            }
             _ => {}
         }
-        if n == 1
-            && let Some(snapshot) = &self.snapshot_before_second_move
-        {
-            snapshot.take();
-        }
-        StdReplacer.displace(target, displaced)?;
-        if n == 1 && self.crash_after_second_move {
-            panic!("the process stops right after moving the newer save aside");
-        }
-        Ok(())
+        StdReplacer.displace(target, displaced)
     }
 
     fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
-        if self.lock_put_backs && is_staged(incoming) {
+        if is_staged(incoming) {
             return Err(transient_lock_error());
         }
         StdReplacer.place(incoming, target)
@@ -792,11 +675,10 @@ fn a_power_loss_after_the_synced_row_still_returns_the_newer_save() {
     {
         let mut store = EngineStore::open(&sc.db(), 1).expect("open");
         stage_overwrite(&sc, &mut store);
-        let mut replacer = TwoSaves::new(false, true);
-        replacer.snapshot_before_second_move = Some(DbSnapshot {
-            db: snapshot.db.clone(),
-            dir: snapshot.dir.clone(),
-        });
+        let replacer = TwoSaves {
+            displaces: AtomicU32::new(0),
+            snapshot_before_second_move: &snapshot,
+        };
         run_pending_jobs(
             &store,
             sc.workspace(),
@@ -822,7 +704,7 @@ fn a_power_loss_after_the_synced_row_still_returns_the_newer_save() {
         vec![DisplacementState::Open, DisplacementState::Open],
         "the newer save's synced row survived; the later keep was lost"
     );
-    drain(&store, &sc, &StdReplacer, &NoFaults);
+    drain(&store, &sc, 20, &StdReplacer, &NoFaults);
     assert_newer_save_shown(&sc, &store);
 }
 

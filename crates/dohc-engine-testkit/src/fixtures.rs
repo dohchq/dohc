@@ -42,20 +42,3 @@ pub fn decode_hex(encoded: &str) -> Vec<u8> {
         })
         .collect()
 }
-
-/// Replace the unique occurrence of a byte in a fixture.
-pub fn flip_byte(update: &[u8], from: u8, to: u8) -> Vec<u8> {
-    let positions: Vec<usize> = update
-        .iter()
-        .enumerate()
-        .filter_map(|(index, byte)| (*byte == from).then_some(index))
-        .collect();
-    assert_eq!(
-        positions.len(),
-        1,
-        "payload byte must be unambiguous in the wire bytes"
-    );
-    let mut hostile = update.to_vec();
-    hostile[positions[0]] = to;
-    hostile
-}
