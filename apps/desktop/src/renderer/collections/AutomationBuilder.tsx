@@ -1674,7 +1674,8 @@ export function AutomationBuilder(props: {
             );
   // Reopening a draft changes its start and conflicts can change its baseline.
   // Neither should convert an untouched text literal to a number.
-  const triggerEdited = !sameJsonValue(draft.when, props.initialWhen);
+  // Retyping the same digits is an edit. KeptWork retains object identity.
+  const triggerEdited = draft.when !== props.initialWhen;
   const when: AutomationTrigger =
     triggerEdited && draft.when.kind === "field-changed" && draft.when.to?.kind === "literal"
       ? {

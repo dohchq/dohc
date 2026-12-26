@@ -452,12 +452,13 @@ describe("the builder", () => {
     expect(screen.getByText("Enter a number.")).toBeTruthy();
     expect(written).toEqual([]);
     await user.clear(input);
-    await user.type(input, "12");
+    // Retyping the same digits should now save the typed number.
+    await user.type(input, "001");
     await user.click(save);
     await waitFor(() => expect(written).toHaveLength(1));
     expect(written[0]!.automations[0]!.when).toEqual({
       ...when,
-      to: { kind: "literal", value: 12 },
+      to: { kind: "literal", value: 1 },
     });
   });
 
