@@ -7,7 +7,7 @@ import type { WorkspaceTarget } from "./workspaceTarget";
 import { memberDocument, openMemberPage } from "./memberLive";
 import "./MemberLivePage";
 import { liveSession } from "./liveTesting";
-import { jsonResponse, setControlValue, settle } from "./testing";
+import { jsonResponse, setControlValue, settle, stubDialogs, stubLayout } from "./testing";
 import { writeDraft } from "./drafts";
 
 // A workspace member's page in a browser: the workspace's files, a page, and
@@ -55,7 +55,6 @@ const chat = (
   thread: {
     threadId?: string;
     lane?: "posts" | "chat";
-    parentMessageId?: string | null;
     startsPost?: boolean;
   } = {},
 ) => ({
@@ -71,7 +70,7 @@ const chat = (
   body,
   bodyTooLarge: false,
   lane: thread.lane ?? "posts",
-  parentMessageId: thread.parentMessageId ?? null,
+  parentMessageId: null,
   startsPost: thread.startsPost ?? (thread.lane ?? "posts") === "posts",
 });
 type Held = {
@@ -82,6 +81,7 @@ type Held = {
 };
 
 let container: HTMLDivElement, root: Root, held: Held[], posts: Record<string, unknown>[];
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
@@ -90,35 +90,7 @@ beforeEach(() => {
   held = [];
   posts = [];
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: false,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-  // jsdom has no layout, so nothing resizes.
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
+  stubLayout();
 });
 afterEach(async () => {
   sessionStorage.clear();
@@ -128,8 +100,6 @@ afterEach(async () => {
   container.remove();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 function server(
@@ -218,10 +188,6 @@ function server(
       signedIn = false;
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === "/api/workspaces") {
-      if (!signedIn) return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-      return jsonResponse({ ok: true, owned: [], joined: [] });
-    }
     // share-web gives an account that holds no membership the answer it gives an unknown grant.
     if (
       options.member === false &&
@@ -266,16 +232,6 @@ function server(
           access: access(),
         })),
       });
-    if (url.pathname === "/api/named-chat/wakes") {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      posts.push({ wakes: body });
-      return jsonResponse({
-        shareId: body.shareId,
-        channelWireId: body.channelWireId,
-        messageId: body.messageId,
-        wakes: [],
-      });
-    }
     if (url.pathname === "/api/named-chat/messages/delete") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       posts.push({ deleted: body });
@@ -301,17 +257,10 @@ function server(
       if (gone(body)) return jsonResponse({ ok: false, error: "not found" }, 404);
       const place =
         typeof body.path === "string" ? { path: body.path } : { channelWireId: body.channelWireId };
-      const threadId = typeof body.threadId === "string" ? body.threadId : undefined,
-        parentMessageId = typeof body.parentMessageId === "string" ? body.parentMessageId : null;
       return jsonResponse({
         shareId: "share",
         ...place,
-        message: chat(39 + posts.length, String(body.body), "sam", {
-          threadId,
-          parentMessageId,
-          lane: body.lane === "chat" || parentMessageId || threadId === "t-chat" ? "chat" : "posts",
-          startsPost: threadId === undefined && body.lane !== "chat",
-        }),
+        message: chat(39 + posts.length, String(body.body), "sam"),
       });
     }
     // A file's Comments, by the file's path.
@@ -328,10 +277,7 @@ function server(
         path,
         nextCursor: 30,
         olderCursor: null,
-        // The relay keeps Comments on the file's object, so a new file at the same path has none.
-        messages: files().some((file) => file.path === path && file.objectId === FILES[0]!.objectId)
-          ? [chat(9, "Nine is early")]
-          : [],
+        messages: path === FILES[0]!.path ? [chat(9, "Nine is early")] : [],
       });
     }
     if (url.pathname === "/api/named-chat/messages" && url.searchParams.has("since"))
@@ -634,7 +580,6 @@ async function editing(options: { level?: Level; user?: string }) {
 }
 const recovery = () => container.querySelector<HTMLElement>('[aria-label="Unsent edits"]');
 
-// Item 5: another account signed in on the same tab sees none of the first one's unsent work.
 it("keeps each account's drafts and unsent edits from another account signed in on the same tab", async () => {
   const options: { level: Level; user?: string } = { level: "edit" };
   await editing(options);

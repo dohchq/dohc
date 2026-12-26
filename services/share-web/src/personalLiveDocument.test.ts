@@ -1,3 +1,4 @@
+import { testBrowserLimits } from "./testing/liveLimits";
 import { afterEach, expect, it } from "vitest";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
@@ -15,31 +16,7 @@ import { servePersonalMcp } from "./personalMcp";
 import { createPersonalLiveClient } from "./personalLiveClient";
 import { LIVE_DOCUMENT_PREPARING } from "./remoteLiveDocument";
 
-const limits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const limits = testBrowserLimits();
 const origin = "https://share.example.test",
   resource = `${origin}/mcp/agent/w/trip`,
   exchangeKey = "test-exchange-key-at-least-thirty-two-bytes";

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { initialLiveState } from "./liveTesting";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -9,20 +10,7 @@ import { NamedDocumentEditor } from "./NamedDocumentEditor";
 let container: HTMLDivElement, root: Root;
 function session(markdown: string) {
   const doc = markdownToYDoc(markdown);
-  const state: NamedLiveBrowserState = {
-    status: "live",
-    reason: null,
-    binding: null,
-    hostEpoch: null,
-    pendingUpdates: 0,
-    unsent: false,
-    pendingBytes: 0,
-    lastApplied: null,
-    membership: null,
-    typingAhead: false,
-    typingStopped: false,
-    holds: true,
-  };
+  const state: NamedLiveBrowserState = { ...initialLiveState, status: "live", holds: true };
   const value = {
     id: doc.guid,
     doc,
