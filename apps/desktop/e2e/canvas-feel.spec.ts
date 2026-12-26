@@ -769,7 +769,7 @@ test("@canvas-feel a running app dropped on a tab is added there once, and stays
 });
 
 // Counts what the page asks Web Audio for, from its first context on.
-const listen = (page: Page) =>
+const listenForTones = (page: Page) =>
   page.evaluateHandle(() => {
     const heard = { contexts: [] as AudioContext[], tones: 0 };
     const start = OscillatorNode.prototype.start;
@@ -800,7 +800,7 @@ test("@canvas-feel sound is off until chosen, rests when idle, and the choice ho
     await createCanvas(page);
     const garden = await placeCanvasFile(page, "Garden.md");
     await cameraStill(page);
-    const heard = await listen(page);
+    const heard = await listenForTones(page);
     const now = () =>
       heard.evaluate(({ contexts, tones }) => ({ tones, states: contexts.map((c) => c.state) }));
     // Says whether the window has focus, whatever else is open on this computer.
