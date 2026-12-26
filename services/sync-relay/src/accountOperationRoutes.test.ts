@@ -478,6 +478,166 @@ describe("an account read's deadline", () => {
   });
 });
 
+describe("a slow request's time to arrive", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** A server on a fake clock, for requests whose arguments arrive only when the test says so. */
+  async function slowServer(owners: readonly string[] = ["ana"]) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Vitest's clock leaves AbortSignal.timeout on real time.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const late = new AbortController();
+      setTimeout(() => late.abort(new DOMException("late", "TimeoutError")), ms);
+      return late.signal;
+    });
+    const storage = await testStorage();
+    for (const owner of owners) {
+      const workspaceId = `home-${owner}`;
+      storage.workspaces.claim({ workspaceId, ownerUserId: owner, createdAtMs: 1 });
+      storage.claimWorkspaceIdentity({
+        workspaceId,
+        replicationEpoch: "epoch",
+        streamIdentity: `stream-${owner}`,
+      });
+    }
+    const resolve = vi.fn(resolveAccountSession);
+    const save = vi.fn(async () => ({ ok: true }));
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolve,
+      serverCopies: () => ({ withServerCopy: save, hold() {}, endHold() {} }) as never,
+    });
+    /** Sends a request, and returns once the server waits for the rest of its arguments. */
+    const start = async (operation: string, owner = "ana") => {
+      const bytesBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64");
+      const args = JSON.stringify(
+        operation === "captureInboxPhoto"
+          ? { requestId: "request-1", photo: { bytesBase64 } }
+          : { requestId: "request-1", path: "photo.jpg", bytesBase64 },
+      );
+      const gone = new AbortController();
+      let body!: ReadableStreamDefaultController<Uint8Array>;
+      let waits!: () => void;
+      const waiting = new Promise<void>((done) => (waits = done));
+      const request = new Request(`http://relay.test/sync/home-${owner}/ops/${operation}`, {
+        method: "POST",
+        headers: { ...signedIn(owner), "content-type": "application/json" },
+        signal: gone.signal,
+        duplex: "half",
+        body: new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              controller.enqueue(new TextEncoder().encode(args.slice(0, 20)));
+            },
+            pull: () => waits(),
+          },
+          { highWaterMark: 0 },
+        ),
+      } as RequestInit & { duplex: "half" });
+      const answered = vi.fn();
+      const answer = h(request);
+      void answer.then(answered, answered);
+      await Promise.race([waiting, answer]);
+      return {
+        answer,
+        answered,
+        leave: () => gone.abort(),
+        arrive() {
+          body.enqueue(new TextEncoder().encode(args.slice(20)));
+          body.close();
+        },
+      };
+    };
+    return { storage, resolve, save, start };
+  }
+
+  it.each(["uploadFile", "captureInboxPhoto"])(
+    "saves %s when it takes 119 s to arrive",
+    async (operation) => {
+      const { save, start } = await slowServer();
+      const upload = await start(operation);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(upload.answered).not.toHaveBeenCalled();
+      upload.arrive();
+      expect((await upload.answer).status).toBe(200);
+      expect(save).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["uploadFile", 120_000],
+    ["captureInboxPhoto", 120_000],
+    ["saveSketch", 30_000],
+    ["drawCanvas", 30_000],
+    ["createPage", 10_000],
+  ])("asks for %s again, and never refuses it for good, after %i ms", async (operation, limit) => {
+    const { save, start } = await slowServer();
+    const request = await start(operation);
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(request.answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const late = await request.answer;
+    expect(late.status).toBe(503);
+    expect(await json(late)).toMatchObject({ ok: false, code: "server_busy" });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("frees all 8 photo places, 2 for each account, after a timeout, a disconnect and a success", async () => {
+    const owners = ["ana", "ben", "cam", "dee"];
+    const { start } = await slowServer([...owners, "eve"]);
+    const fill = async () => {
+      const photos = [];
+      for (const owner of [...owners, ...owners])
+        photos.push(await start("captureInboxPhoto", owner));
+      for (const [owner, reason] of [
+        ["ana", "This account is sending 2 photos"],
+        ["eve", "Your server is taking in 8 photos"],
+      ] as const) {
+        const refused = await (await start("captureInboxPhoto", owner)).answer;
+        expect(refused.status).toBe(503);
+        expect((await json(refused)).error).toContain(reason);
+      }
+      return photos;
+    };
+    for (const end of ["timeout", "disconnect", "success"] as const) {
+      const photos = await fill();
+      if (end === "timeout") await vi.advanceTimersByTimeAsync(120_000);
+      for (const photo of photos) {
+        if (end === "disconnect") photo.leave();
+        if (end === "success") photo.arrive();
+      }
+      const ended = await Promise.allSettled(photos.map((photo) => photo.answer));
+      if (end !== "disconnect")
+        expect(
+          ended.map((each) => each.status === "fulfilled" && each.value.status),
+          end,
+        ).toEqual(photos.map(() => (end === "timeout" ? 503 : 200)));
+    }
+    await fill();
+  });
+
+  it.each(["uploadFile", "captureInboxPhoto"])(
+    "checks the sign-in and the owner again once %s has arrived",
+    async (operation) => {
+      const { storage, resolve, save, start } = await slowServer();
+      const signedOut = await start(operation);
+      resolve.mockRejectedValue(new UnauthorizedError());
+      signedOut.arrive();
+      expect((await signedOut.answer).status).toBe(401);
+      resolve.mockImplementation(resolveAccountSession);
+
+      const lost = await start(operation);
+      vi.spyOn(storage, "phoneRole").mockReturnValue(null);
+      lost.arrive();
+      expect((await lost.answer).status).toBe(404);
+      expect(save).not.toHaveBeenCalled();
+    },
+  );
+});
+
 it("tells the phone which chats on a shared file only the owner reads", async () => {
   const { engine, h, storage } = await relay();
   const { onPage } = await seedTrip(engine);

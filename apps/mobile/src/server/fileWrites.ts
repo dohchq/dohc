@@ -13,7 +13,8 @@ import type { ServerClient } from "./client";
 import type { WorkspaceData } from "./workspaceData";
 
 export const FILE_WRITE_TIMEOUT_MS = 45_000;
-const UPLOAD_TIMEOUT_MS = 60_000;
+/** The server gives a file 120 s to arrive. The phone waits longer, so it hears the answer, with about 30 s for the save. */
+const UPLOAD_TIMEOUT_MS = 150_000;
 
 const REFUSAL_TEXT = {
   "path-exists": () => documentWords.refusedExists,

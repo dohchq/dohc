@@ -124,7 +124,9 @@ const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
 const SAVE_SKETCH_BODY_RECEIPT_MS = 30_000;
-const UPLOAD_BODY_RECEIPT_MS = 60_000;
+// Long enough for a large photo or file on a slow phone connection, and below the read limits of common proxies in front
+// of the server, about 125 s, so the phone gets this server's answer and not the proxy's.
+const UPLOAD_BODY_RECEIPT_MS = 120_000;
 
 /**
  * The answer while this server has no copies to read from, as when it is still starting. It is the copies' own refusal
