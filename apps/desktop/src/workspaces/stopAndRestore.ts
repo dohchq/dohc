@@ -216,7 +216,11 @@ export async function restoreDirectWrites(
   // are protected here cannot be restored here, so it goes to review.
   const review = new Map<string, ReviewFile>();
   type Receipt = { receipt: RestoreReceipt; originalMomentId: string; folder?: string };
-  const recovered: Receipt[] = [];
+  // Reserve each intent's place before checking files. Review-only paths are
+  // checked last, but Undo needs the original write order across both passes.
+  const recovered = new Map<string, Receipt | undefined>(
+    dependencies.pendingRestoreIds?.map((id) => [id, undefined]),
+  );
   const known = new Set(dependencies.recordedRestores?.map((receipt) => receipt.restoredMomentId));
   const recoveredFolders = new Set<string>();
   // A protected automations.yaml hides which automations they changed, so
@@ -407,7 +411,7 @@ export async function restoreDirectWrites(
       return null;
     }
   };
-  const unchecked = new Set(dependencies.pendingRestoreIds);
+  const unchecked = new Set(recovered.keys());
   for (const entry of written) {
     const after = await dependencies.momentsAfter(entry.first.objectId, entry.first.momentId);
     const readLater = laterReader();
@@ -446,7 +450,7 @@ export async function restoreDirectWrites(
         if (known.has(receipt.restoredMomentId)) {
           if (folder) recoveredFolders.add(folder);
         } else
-          recovered.push({
+          recovered.set(entry.first.momentId, {
             receipt: { ...receipt, ...(entry.first.created ? { removed: true } : {}) },
             originalMomentId: entry.first.momentId,
             folder,
@@ -466,7 +470,7 @@ export async function restoreDirectWrites(
     if (!requestId) continue;
     const receipt = await lookup(originalMomentId, requestId);
     if (receipt && !known.has(receipt.restoredMomentId))
-      recovered.push({ receipt, originalMomentId });
+      recovered.set(originalMomentId, { receipt, originalMomentId });
   }
 
   // The automations the person wrote: in each of their writes, each
@@ -572,7 +576,7 @@ export async function restoreDirectWrites(
   });
   try {
     await dependencies.recordDefinitions?.(definitions);
-    for (const receipt of recovered) await receipts.add(receipt);
+    for (const receipt of recovered.values()) if (receipt) await receipts.add(receipt);
     await receipts.flush();
     if (pendingError) return done(pendingError.message);
     for (let start = 0; start < restorable.length; start += DURABLE_BATCH_ITEMS) {
