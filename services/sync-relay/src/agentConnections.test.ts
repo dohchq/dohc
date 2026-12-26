@@ -19,7 +19,6 @@ import {
   storagePath,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
 
 const OWNER = "owner";
@@ -53,22 +52,17 @@ type Connected = {
   connectionId: string;
 };
 
-function handler(
-  storage: SyncRelayStorage,
-  now: { value: number },
-  overrides: HandlerOverrides = {},
-): SyncRelayHandler {
+function handler(storage: SyncRelayStorage, now: { value: number }): SyncRelayHandler {
   return testHandler(storage, {
     nowMs: () => now.value,
     relayExchangeKey: RELAY_EXCHANGE_KEY,
-    ...overrides,
   });
 }
 
-async function fixture(overrides: HandlerOverrides = {}): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
   const storage = await testStorage();
   const now = { value: 10_000 };
-  const h = handler(storage, now, overrides);
+  const h = handler(storage, now);
   await claimWorkspace(h, OWNER, WORKSPACE);
   return { storage, dbPath: storagePath(storage), h, now };
 }
@@ -90,13 +84,15 @@ async function expectRefused(response: Response): Promise<void> {
   });
 }
 
-async function createLink(f: Fixture, paths: string[] = ["docs"], access = "view"): Promise<Link> {
+async function createLink(f: Fixture, paths: string[] = ["docs"]): Promise<Link> {
   const shareId = await createShare(f.h, OWNER, WORKSPACE, {
     recipientUserId: "seed-recipient",
     paths,
   });
   const link = await ok(
-    await f.h(request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access }))),
+    await f.h(
+      request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access: "view" })),
+    ),
   );
   const secret = linkSecret(link.url);
   return { shareId, grantId: String(link.grantId), secret, resource: resourceFor(secret) };
@@ -131,13 +127,12 @@ function begin(
   link: Link,
   clientId: string,
   redirectUri = REDIRECT,
-  verifier = VERIFIER,
 ): Promise<Response> {
   return internal(f, "agent-authorizations", {
     clientId,
     resource: link.resource,
     redirectUri,
-    codeChallenge: pkceS256Challenge(verifier),
+    codeChallenge: pkceS256Challenge(VERIFIER),
     codeChallengeMethod: "S256",
     state: "agent-state",
   });
@@ -155,15 +150,10 @@ function decide(
   return internal(f, "agent-authorizations/decision", { requestId, decision });
 }
 
-async function authorize(
-  f: Fixture,
-  link: Link,
-  clientId: string,
-  redirectUri = REDIRECT,
-): Promise<string> {
-  const requestId = String((await ok(await begin(f, link, clientId, redirectUri))).requestId);
+async function authorize(f: Fixture, link: Link, clientId: string): Promise<string> {
+  const requestId = await beginRequest(f, link, clientId);
   const decided = await ok(await decide(f, requestId));
-  expect(decided).toMatchObject({ redirectUri, state: "agent-state" });
+  expect(decided).toMatchObject({ redirectUri: REDIRECT, state: "agent-state" });
   return String(decided.code);
 }
 
@@ -228,10 +218,9 @@ function listAgents(
   f: Fixture,
   user: string,
   link: Link,
-  options: { workspaceId?: string; cursor?: string } = {},
+  workspaceId = WORKSPACE,
 ): Promise<Response> {
-  const query = options.cursor ? `?cursor=${encodeURIComponent(options.cursor)}` : "";
-  return f.h(request(user, `${agentsPath(link, options.workspaceId)}${query}`));
+  return f.h(request(user, agentsPath(link, workspaceId)));
 }
 
 function disconnect(
@@ -380,7 +369,7 @@ describe("agent sign-in for share links", () => {
     await expectRefused(await begin(f, link, narrow, "https://evil.example.test/callback"));
 
     const both = await registerClient(f, [REDIRECT, OTHER_REDIRECT]);
-    const code = await authorize(f, link, both, REDIRECT);
+    const code = await authorize(f, link, both);
     await expectRefused(
       await redeem(f, {
         clientId: both,
@@ -438,7 +427,7 @@ describe("agent sign-in for share links", () => {
     const other = await createLink(f, ["notes"]);
     const agent = await connect(f, link);
 
-    await expectRefused(await listAgents(f, OWNER, link, { workspaceId: OWNER_SECOND_WORKSPACE }));
+    await expectRefused(await listAgents(f, OWNER, link, OWNER_SECOND_WORKSPACE));
     await expectRefused(
       await disconnect(f, OWNER, link, agent.connectionId, OWNER_SECOND_WORKSPACE),
     );

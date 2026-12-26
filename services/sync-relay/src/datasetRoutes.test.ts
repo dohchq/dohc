@@ -9,9 +9,10 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { Client, Pool } from "pg";
+import { Pool } from "pg";
 import { createAppAuth } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { postgresAvailable } from "../../../packages/workspace-auth/src/postgres.test-helper";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
@@ -2822,19 +2823,7 @@ it("does not commit local-app approval when the request aborts during desktop se
 // App sign-in runs against the dev Postgres in a throwaway schema, as workspace-auth's tests do. Without a reachable
 // Postgres these tests skip, unless DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-const pgAvailable = await (async () => {
-  const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-  try {
-    await probe.connect();
-    await probe.end();
-    return true;
-  } catch (error) {
-    if (process.env.DOHC_REQUIRE_POSTGRES !== "1") return false;
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-})();
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
   const SHARE_WEB = "https://share.test",

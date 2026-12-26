@@ -34,7 +34,7 @@ const unavailable = {
   },
 };
 
-function calls(options: { hold?: Promise<void> } = {}) {
+function calls() {
   const storage = {
     workspaces: { owner: () => "owner" },
     readWorkspaceSecretForExecution: () => null,
@@ -45,7 +45,6 @@ function calls(options: { hold?: Promise<void> } = {}) {
     nowMs: () => 0,
     transport: {
       resolve: async (url) => {
-        await options.hold;
         throw new Error(url);
       },
       read: async () => {

@@ -3,12 +3,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   LINK_DISCUSSION_BODY_CODE_POINT_LIMIT,
   LINK_DISCUSSION_BODY_INPUT_BYTE_LIMIT,
-  LINK_DISCUSSION_IDEMPOTENCY_KEY_LIMIT,
   DISCUSSION_LIFETIME_MESSAGE_LIMIT,
   DISCUSSION_MESSAGE_RATE_LIMIT,
   DISCUSSION_MESSAGE_RATE_WINDOW_MS,
   LINK_DISCUSSION_NAME_BYTE_LIMIT,
-  LINK_DISCUSSION_NAME_CODE_POINT_LIMIT,
   LINK_DISCUSSION_PAGE_LIMIT,
   LINK_DISCUSSION_PRINCIPAL_LIMIT,
   DISCUSSION_NON_OWNER_SHARE_ROW_LIMIT,
@@ -19,10 +17,11 @@ import {
   closeTestStorage,
   closeTestStorages,
   countRows,
-  inspect,
+  discussionUsage,
   inspectDatabase,
   reopenTestStorage,
   seedLinkGrant,
+  seedNamedShare,
   seedLinkSession,
   storagePath,
   testStorage,
@@ -63,27 +62,15 @@ function seedShare(
   expect(storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs })).toBe(
     "created",
   );
-  storage.createShare({
-    share: {
-      shareId,
-      workspaceId,
-      granterUserId: OWNER,
-      selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-      createdAtMs,
-    },
-    grant: {
-      grantId: `named-${suffix}`,
-      shareId,
-      principalKind: "user",
-      principalUserId: RECIPIENT,
-      principalEmail: null,
-      access: "comment",
-      generation: 1,
-      status: "active",
-      createdAtMs,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId,
+    workspaceId,
+    granterUserId: OWNER,
+    selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
+    createdAtMs,
+    grantId: `named-${suffix}`,
+    principalUserId: RECIPIENT,
+    access: "comment",
   });
   seedLinkGrant(storage, {
     grantId,
@@ -124,27 +111,6 @@ function append(
     body: input.body ?? "Hello",
     idempotencyKey: input.idempotencyKey ?? "append-1",
     createdAtMs: input.createdAtMs ?? 2_000,
-  });
-}
-
-function discussionUsageBytes(dbPath: string): number {
-  return inspect(dbPath, (db) => {
-    const messageBytes = Number(
-      db
-        .prepare(
-          "SELECT COALESCE(SUM(storage_bytes), 0) AS bytes FROM sync_relay_share_discussion_messages",
-        )
-        .get()?.bytes ?? 0,
-    );
-    const principalBytes = Number(
-      db
-        .prepare(
-          `SELECT COALESCE(SUM(storage_bytes), 0) AS bytes
-           FROM sync_relay_link_principals`,
-        )
-        .get()?.bytes ?? 0,
-    );
-    return messageBytes + principalBytes;
   });
 }
 
@@ -361,9 +327,7 @@ describe("durable link discussion storage", () => {
     expect({
       bodyCodePoints: LINK_DISCUSSION_BODY_CODE_POINT_LIMIT,
       bodyBytes: LINK_DISCUSSION_BODY_INPUT_BYTE_LIMIT,
-      nameCodePoints: LINK_DISCUSSION_NAME_CODE_POINT_LIMIT,
       nameBytes: LINK_DISCUSSION_NAME_BYTE_LIMIT,
-      keyBytes: LINK_DISCUSSION_IDEMPOTENCY_KEY_LIMIT,
       principals: LINK_DISCUSSION_PRINCIPAL_LIMIT,
       rollingMessages: DISCUSSION_MESSAGE_RATE_LIMIT,
       rollingWindowMs: DISCUSSION_MESSAGE_RATE_WINDOW_MS,
@@ -373,9 +337,7 @@ describe("durable link discussion storage", () => {
     }).toEqual({
       bodyCodePoints: 2_000,
       bodyBytes: 8_000,
-      nameCodePoints: 40,
       nameBytes: 160,
-      keyBytes: 64,
       principals: 100,
       rollingMessages: 10,
       rollingWindowMs: 60_000,
@@ -444,18 +406,12 @@ describe("durable link discussion storage", () => {
       }),
     ).toMatchObject({ ok: false, reason: "lifetime-limit" });
 
-    expect(
-      storage.mintLinkSession({
-        session: {
-          sessionId: "session-two",
-          capabilityHash: capabilityHash("capability-two"),
-          grantId: seeded.grantId,
-          generation: 1,
-          mintedAtMs: 2_100,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(storage, {
+      sessionId: "session-two",
+      capabilityHash: capabilityHash("capability-two"),
+      grantId: seeded.grantId,
+      mintedAtMs: 2_100,
+    });
     expect(
       append(storage, seeded, {
         profile: "two",
@@ -465,18 +421,12 @@ describe("durable link discussion storage", () => {
         createdAtMs: 62_002,
       }),
     ).toMatchObject({ ok: true });
-    expect(
-      storage.mintLinkSession({
-        session: {
-          sessionId: "session-three",
-          capabilityHash: capabilityHash("capability-three"),
-          grantId: seeded.grantId,
-          generation: 1,
-          mintedAtMs: 2_200,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(storage, {
+      sessionId: "session-three",
+      capabilityHash: capabilityHash("capability-three"),
+      grantId: seeded.grantId,
+      mintedAtMs: 2_200,
+    });
     expect(
       append(storage, seeded, {
         profile: "three",
@@ -523,18 +473,12 @@ describe("durable link discussion storage", () => {
       message: { body: "🙂".repeat(2_000) },
     });
     const cfCapability = capabilityHash("bounds-cf");
-    expect(
-      boundsStore.storage.mintLinkSession({
-        session: {
-          sessionId: "bounds-cf-session",
-          capabilityHash: cfCapability,
-          grantId: boundsSeed.grantId,
-          generation: 1,
-          mintedAtMs: 1_500,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(boundsStore.storage, {
+      sessionId: "bounds-cf-session",
+      capabilityHash: cfCapability,
+      grantId: boundsSeed.grantId,
+      mintedAtMs: 1_500,
+    });
     expect(
       append(boundsStore.storage, boundsSeed, {
         profile: "cf",
@@ -550,18 +494,12 @@ describe("durable link discussion storage", () => {
       ok: true,
     });
     const secondGenerationOneCapability = capabilityHash("population-second-one");
-    expect(
-      populationStore.storage.mintLinkSession({
-        session: {
-          sessionId: "population-second-one",
-          capabilityHash: secondGenerationOneCapability,
-          grantId: populationSeed.grantId,
-          generation: 1,
-          mintedAtMs: 2_100,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(populationStore.storage, {
+      sessionId: "population-second-one",
+      capabilityHash: secondGenerationOneCapability,
+      grantId: populationSeed.grantId,
+      mintedAtMs: 2_100,
+    });
     expect(
       append(populationStore.storage, populationSeed, {
         profile: "second",
@@ -584,18 +522,13 @@ describe("durable link discussion storage", () => {
       }),
     ).toMatchObject({ ok: true, grant: { generation: 2 } });
     const secondGenerationTwoCapability = capabilityHash("population-second-two");
-    expect(
-      populationStore.storage.mintLinkSession({
-        session: {
-          sessionId: "population-second-two",
-          capabilityHash: secondGenerationTwoCapability,
-          grantId: populationSeed.grantId,
-          generation: 2,
-          mintedAtMs: 3_001,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(populationStore.storage, {
+      sessionId: "population-second-two",
+      capabilityHash: secondGenerationTwoCapability,
+      grantId: populationSeed.grantId,
+      generation: 2,
+      mintedAtMs: 3_001,
+    });
     expect(
       append(populationStore.storage, populationSeed, {
         profile: "second",
@@ -645,18 +578,13 @@ describe("durable link discussion storage", () => {
       }),
     ).toMatchObject({ ok: true, grant: { generation: 2 } });
     const debtGenerationTwoCapability = capabilityHash("debt-generation-two");
-    expect(
-      debtStore.storage.mintLinkSession({
-        session: {
-          sessionId: "debt-generation-two",
-          capabilityHash: debtGenerationTwoCapability,
-          grantId: debtSeed.grantId,
-          generation: 2,
-          mintedAtMs: 3_001,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
+    seedLinkSession(debtStore.storage, {
+      sessionId: "debt-generation-two",
+      capabilityHash: debtGenerationTwoCapability,
+      grantId: debtSeed.grantId,
+      generation: 2,
+      mintedAtMs: 3_001,
+    });
     expect(
       append(debtStore.storage, debtSeed, {
         capabilityHash: debtGenerationTwoCapability,
@@ -681,7 +609,7 @@ describe("durable link discussion storage", () => {
         createdAtMs: 2_001,
       }),
     ).toMatchObject({ ok: true });
-    const twoRowUsage = discussionUsageBytes(quotaProbe.dbPath);
+    const twoRowUsage = discussionUsage(quotaProbe.dbPath);
     const quotaStore = await openStorage({ workspaceQuotaBytes: twoRowUsage - 1 });
     const quotaSeed = seedShare(quotaStore.storage, { suffix: "quota" });
     expect(

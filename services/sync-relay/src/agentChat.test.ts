@@ -72,7 +72,8 @@ function appendOwnerOps(storage: SyncRelayStorage, ops: ChatOp[]) {
   ownerSeq += ops.length;
 }
 
-async function fixture(folder = "team"): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
+  const folder = "team";
   ownerSeq = 0;
   const storage = await testStorage();
   const activity = new DiscussionActivityHub();
@@ -136,7 +137,8 @@ function internal(f: Fixture, path: string, body: unknown): Promise<Response> {
   );
 }
 
-async function createLink(f: Fixture, access: string, shareId = f.shareId): Promise<Link> {
+async function createLink(f: Fixture, access: string): Promise<Link> {
+  const { shareId } = f;
   const link = await ok(
     await f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access }))),
   );
