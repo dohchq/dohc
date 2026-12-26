@@ -1,3 +1,4 @@
+import { closeProof } from "./testing/closeProof.js";
 import type { NamedFrameNativeHost } from "../../sync-relay/src/namedLiveFrameHost.js";
 import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -837,35 +838,16 @@ it("preserves and delivers owner drafts across two real native replicas and auth
       }
       throw error;
     } finally {
-      const cleanupErrors: unknown[] = [];
-      for (const client of ownerClients) {
-        try {
+      await closeProof("Owner proof resource cleanup failed.", [
+        ...Array.from(ownerClients, (client) => async () => {
           client.close();
           await client.waitForExit();
-        } catch (error) {
-          cleanupErrors.push(error);
-        }
-      }
-      for (const close of closes.reverse()) {
-        try {
-          await close();
-        } catch (error) {
-          cleanupErrors.push(error);
-        }
-      }
-      try {
-        await active?.close();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      try {
-        deployment.storage.close();
-      } catch (error) {
-        cleanupErrors.push(error);
-      }
-      ownerDoc.destroy();
-      if (cleanupErrors.length)
-        throw new AggregateError(cleanupErrors, "Owner proof resource cleanup failed.");
+        }),
+        ...closes.reverse(),
+        () => active?.close(),
+        () => deployment.storage.close(),
+        () => ownerDoc.destroy(),
+      ]);
     }
   } finally {
     await database.close();

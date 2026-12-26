@@ -1,3 +1,4 @@
+import { closeProof } from "./testing/closeProof.js";
 import { listenLoopback, loopbackRequest } from "./testing/nativeLoopback.js";
 import type { NamedLiveBrowserContext } from "../../sync-relay/src/namedLiveBrowserAuth";
 import { createServer as createHttpsServer } from "node:https";
@@ -170,7 +171,11 @@ async function browserRequest(
 }
 
 const harness = vi.hoisted(() => ({
-  relayUrl: "",
+  relayPort: 0,
+  get relayUrl() {
+    if (!this.relayPort) throw new Error("The proof relay has not started.");
+    return `http://127.0.0.1:${this.relayPort}`;
+  },
   holdAdoption: true,
   committed: undefined as undefined | (() => void),
   failed: undefined as undefined | ((error: Error) => void),
@@ -489,6 +494,38 @@ function openProofRelay(configPath: string) {
   });
 }
 
+function shareProofFolder(
+  storage: ReturnType<typeof openRelayDeployment>["storage"],
+  ownerUserId: string,
+  namedUserId: string,
+  folder?: string,
+) {
+  const suffix = folder === undefined ? "" : `-${folder}`;
+  const shareId = `share${suffix}`;
+  return storage.createShare({
+    share: {
+      shareId,
+      workspaceId: "workspace",
+      granterUserId: ownerUserId,
+      selectorJson: JSON.stringify({ paths: [folder ?? "docs"], versionId: null }),
+      createdAtMs: Date.now(),
+    },
+    grant: {
+      grantId: `grant${suffix}`,
+      shareId,
+      principalKind: "user",
+      principalUserId: namedUserId,
+      principalEmail: null,
+      access: "edit",
+      generation: 1,
+      status: "active",
+      createdAtMs: Date.now(),
+      revokedAtMs: null,
+      parentGrantId: null,
+    },
+  });
+}
+
 function proofReplication({ storage, history }: ReturnType<typeof openRelayDeployment>) {
   return createServiceHostReplication({
     activity: { followLog() {} },
@@ -558,34 +595,10 @@ async function startProofAuth(
   return `http://127.0.0.1:${authHttpPort}`;
 }
 
-async function closeProofServices(
-  supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined,
-  clients: (ProofClient | undefined)[],
-  closes: (() => Promise<void>)[],
-) {
-  const errors: unknown[] = [];
-  try {
-    await supervisor?.close();
-  } catch (error) {
-    errors.push(error);
-  }
-  for (const client of clients) {
-    if (!client) continue;
-    try {
-      client.close();
-      await client.waitForExit();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  for (const close of closes.reverse()) {
-    try {
-      await close();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  return errors;
+async function closeProofClient(client: ProofClient | undefined) {
+  if (!client) return;
+  client.close();
+  await client.waitForExit();
 }
 
 function proofInputs() {
@@ -682,10 +695,9 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    const relayHttpPort = await listenLoopback(relayHttp);
+    harness.relayPort = await listenLoopback(relayHttp);
     closes.push(() => closeServer(relayHttp, 0));
-    const relayUrl = `http://127.0.0.1:${relayHttpPort}`;
-    harness.relayUrl = relayUrl;
+    const relayUrl = harness.relayUrl;
     const ownerConfigPath = join(root, "owner-ingress.json");
     writeFileSync(ownerConfigPath, JSON.stringify(profile.nativeIngress));
     owner = await startProofEngine(executable, root, "owner", ownerConfigPath);
@@ -743,28 +755,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     expect(
       relayRead.prepare("SELECT COUNT(*) AS count FROM sync_relay_live_documents").get()!.count,
     ).toBe(0);
-    storage.createShare({
-      share: {
-        shareId: "share",
-        workspaceId: "workspace",
-        granterUserId: ownerUser.id,
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: Date.now(),
-      },
-      grant: {
-        grantId: "grant",
-        shareId: "share",
-        principalKind: "user",
-        principalUserId: namedUser.id,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: Date.now(),
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    shareProofFolder(storage, ownerUser.id, namedUser.id);
     const identity = storage.getWorkspaceBootstrap("workspace").identity;
     if (!identity) throw new Error("Ordinary source owner did not establish a relay identity.");
     workspace = join(
@@ -1615,17 +1606,18 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       ),
     );
   } finally {
-    for (const provider of providers) {
-      provider.close();
-      provider.doc.destroy();
-    }
-    sockets.forEach((socket) => socket.terminate());
-    const errors = await closeProofServices(supervisor, [owner, peer], closes);
-    await Promise.allSettled(upgrades);
-    deployment?.storage.close();
-    ownerDoc.destroy();
-    await database.close();
-    if (errors.length) throw new AggregateError(errors, "Service activation proof cleanup failed.");
+    await closeProof("Service activation proof cleanup failed.", [
+      ...providers.flatMap((provider) => [() => provider.close(), () => provider.doc.destroy()]),
+      ...sockets.map((socket) => () => socket.terminate()),
+      () => supervisor?.close(),
+      () => closeProofClient(owner),
+      () => closeProofClient(peer),
+      ...closes.reverse(),
+      () => Promise.allSettled(upgrades),
+      () => deployment?.storage.close(),
+      () => ownerDoc.destroy(),
+      () => database.close(),
+    ]);
   }
 }, 120000);
 
@@ -1642,6 +1634,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   mkdirSync(hostRoot);
   mkdirSync(join(ownerRoot, "docs"), { recursive: true });
   Object.assign(harness, {
+    relayPort: 0,
     holdAdoption: false,
     committed: undefined,
     failed: undefined,
@@ -1666,10 +1659,13 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined,
     owner: ProofClient | undefined;
   async function close() {
-    const errors = await closeProofServices(supervisor, [owner], closes);
-    deployment?.storage.close();
-    await database.close();
-    if (errors.length) throw new AggregateError(errors, "Self-host proof cleanup failed.");
+    await closeProof("Self-host proof cleanup failed.", [
+      () => supervisor?.close(),
+      () => closeProofClient(owner),
+      ...closes.reverse(),
+      () => deployment?.storage.close(),
+      () => database.close(),
+    ]);
   }
   try {
     if (useBrowser) {
@@ -1752,10 +1748,9 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       oversized: () => new Response(null, { status: 404 }),
       failure: () => new Response(null, { status: 500 }),
     });
-    const relayHttpPort = await listenLoopback(relayHttp);
+    harness.relayPort = await listenLoopback(relayHttp);
     closes.push(() => closeServer(relayHttp, 0));
-    const relayUrl = `http://127.0.0.1:${relayHttpPort}`;
-    harness.relayUrl = relayUrl;
+    const relayUrl = harness.relayUrl;
     owner = await startProofEngine(executable, root, "owner");
     let requestId = 1;
     const handle = await openProofWorkspace(owner, requestId++, ownerRoot, relayUrl, bearer);
@@ -1885,28 +1880,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     };
     const first = await ownerDocument("docs/a.md", "Hello\n"),
       objectId = first.objectId;
-    storage.createShare({
-      share: {
-        shareId: "share",
-        workspaceId: "workspace",
-        granterUserId: ownerUser.id,
-        selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-        createdAtMs: Date.now(),
-      },
-      grant: {
-        grantId: "grant",
-        shareId: "share",
-        principalKind: "user",
-        principalUserId: namedUser.id,
-        principalEmail: null,
-        access: "edit",
-        generation: 1,
-        status: "active",
-        createdAtMs: Date.now(),
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-    });
+    shareProofFolder(storage, ownerUser.id, namedUser.id);
     const identity = storage.getWorkspaceBootstrap("workspace").identity;
     if (!identity) throw new Error("Ordinary source owner did not establish a relay identity.");
     const store = join(
@@ -1975,6 +1949,14 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     };
     const captureNative: ReturnType<typeof live>["captureNative"] = (...args) =>
       live().captureNative(...args);
+    // A relay restart replaces storage. Each mint and redemption pair uses the same instance.
+    const hostTickets = (origin: string) =>
+      createLiveTickets({
+        storage,
+        audience: origin,
+        key: ticketKey,
+        hostReports: createLiveHostReports({ storage, captureNative }),
+      });
     const browserShare = async () => {
       if (!publicHttps) throw new Error("Browser proof was not enabled.");
       const authUrl = await startProofAuth(auth, closes);
@@ -2006,12 +1988,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
           return liveNoteStanding(row.note.state, () => readiness.state(row));
         },
         sessions: { resolve: relayApp.resolveNamedBrowserSession },
-        tickets: createLiveTickets({
-          storage,
-          audience: browserOrigin,
-          key: ticketKey,
-          hostReports: createLiveHostReports({ storage, captureNative }),
-        }),
+        tickets: hostTickets(browserOrigin),
       });
       browserRoutes = routes;
       closes.push(async () => routes.close());
@@ -2079,12 +2056,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       });
     };
     const ticketFor = async (viewer: NamedLiveBrowserContext, object = objectId) => {
-      const tickets = createLiveTickets({
-        storage,
-        audience,
-        key: ticketKey,
-        hostReports: createLiveHostReports({ storage, captureNative }),
-      });
+      const tickets = hostTickets(audience);
       const minted = await tickets.mint({ objectId: object }, viewer);
       return minted ? ((await tickets.redeem(minted.token, viewer)) ?? undefined) : undefined;
     };
@@ -2172,7 +2144,16 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         await closing?.waitForExit();
       },
       ownerFrameHost,
-      validate,
+      rooms: () =>
+        createLiveRooms({
+          storage,
+          openSaver: ownerFrameHost,
+          maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
+          maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
+          maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
+          policy: profile.validation,
+          validate,
+        }),
       ownerEdit: first.edit,
       frameHost,
       collaboratorFrameHost,
@@ -2200,28 +2181,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       stopSupervisor,
       /** Shares another folder with the named collaborator for Edit, so the host enrolls the notes already in it. */
       shareFolder: (folder: string) =>
-        storage.createShare({
-          share: {
-            shareId: `share-${folder}`,
-            workspaceId: "workspace",
-            granterUserId: ownerUser.id,
-            selectorJson: JSON.stringify({ paths: [folder], versionId: null }),
-            createdAtMs: Date.now(),
-          },
-          grant: {
-            grantId: `grant-${folder}`,
-            shareId: `share-${folder}`,
-            principalKind: "user",
-            principalUserId: namedUser.id,
-            principalEmail: null,
-            access: "edit",
-            generation: 1,
-            status: "active",
-            createdAtMs: Date.now(),
-            revokedAtMs: null,
-            parentGrantId: null,
-          },
-        }),
+        shareProofFolder(storage, ownerUser.id, namedUser.id, folder),
       /** The relay storage the running relay opened. */
       get storage() {
         return storage;
@@ -2240,15 +2200,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
           new Request(relayUrl, { headers: { authorization: `Bearer ${token}` } }),
         );
         expect(caller.clientKind).toBe("phone");
-        const tickets = createLiveTickets({
-          storage,
-          audience,
-          key: ticketKey,
-          hostReports: createLiveHostReports({
-            storage,
-            captureNative,
-          }),
-        });
+        const tickets = hostTickets(audience);
         const pages = createPhonePages({
           storage,
           history,
@@ -2549,18 +2501,6 @@ async function openSelfHostProof(name: string, useBrowser = false) {
 }
 type SelfHostProof = Awaited<ReturnType<typeof openSelfHostProof>>["proof"];
 
-function proofRooms(proof: SelfHostProof) {
-  return createLiveRooms({
-    storage: proof.storage,
-    openSaver: proof.ownerFrameHost,
-    maxUpdateBytes: profile.namedLive.host.maxSubmissionBytes,
-    maxNoteBytes: profile.namedLive.host.maxAdmissionBytes,
-    maxAppliedBytes: profile.namedLive.host.maxAppliedUpdateBytes,
-    policy: profile.validation,
-    validate: proof.validate,
-  });
-}
-
 async function refusedNote(proof: SelfHostProof, path: string) {
   const from = harness.calls.length;
   const note = await proof.ownerDocument(path, "Typed\n", {
@@ -2683,7 +2623,7 @@ it.each(["names it", "names none"] as const)(
           expect([typeof base.seedMomentId, typeof base.seedBlobSha256]).toEqual(
             naming === "names it" ? ["string", "string"] : ["undefined", "undefined"],
           );
-          const rooms = proofRooms(proof);
+          const rooms = proof.rooms();
           const doc = new Y.Doc();
           const signal = AbortSignal.timeout(30_000);
           try {
@@ -3049,7 +2989,7 @@ it(
       const activations = proof.activations().length,
         captures = proof.started("captureOwnerActivation"),
         registrations = proof.started("liveApplication.register");
-      const rooms = proofRooms(proof);
+      const rooms = proof.rooms();
       const roomDoc = new Y.Doc();
       const signal = AbortSignal.timeout(90_000);
       const submitTo =

@@ -35,6 +35,6 @@ export function loopbackRequest(url: string, init: RequestInit): Promise<Respons
       },
     );
     outgoing.once("error", reject);
-    outgoing.end(init.body);
+    outgoing.end(init.body ?? undefined);
   });
 }

@@ -1,3 +1,4 @@
+import { closeProof } from "./closeProof.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Client, Pool } from "pg";
@@ -32,16 +33,12 @@ export function nativeProofDatabase(
         );
       return pool;
     },
-    async close() {
-      try {
-        await pool.end();
-      } finally {
-        try {
-          if (schemaCreated) await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
-        } finally {
-          await admin.end();
-        }
-      }
+    close() {
+      return closeProof("Proof database cleanup failed.", [
+        () => pool.end(),
+        () => (schemaCreated ? admin.query(`DROP SCHEMA "${schema}" CASCADE`) : undefined),
+        () => admin.end(),
+      ]);
     },
   };
 }

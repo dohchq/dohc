@@ -1,3 +1,4 @@
+import { closeProof } from "./testing/closeProof.js";
 import { listenLoopback, loopbackRequest } from "./testing/nativeLoopback.js";
 import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -482,21 +483,13 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     expect(hash(readFileSync(executable))).toBe(expectedHash);
     acknowledgement = ack;
   } finally {
-    const errors: unknown[] = [];
-    for (const close of [
+    await closeProof("Native MCP cleanup failed.", [
       ...clients.map((client) => () => client.close()),
       ...closes.reverse(),
       () => active?.close(),
       () => deployment.storage.close(),
       () => ownerDoc.destroy(),
-    ]) {
-      try {
-        await close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, "Native MCP cleanup failed.");
+    ]);
   }
   writeFileSync(
     join(root, "result.json"),
@@ -724,18 +717,10 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
       ],
     });
   } finally {
-    const errors: unknown[] = [];
-    for (const close of [
+    await closeProof("Personal MCP cleanup failed.", [
       ...clients.map((client) => () => client.close()),
       ...closes.reverse(),
       async () => deployment.storage.close(),
-    ]) {
-      try {
-        await close();
-      } catch (error) {
-        errors.push(error);
-      }
-    }
-    if (errors.length) throw new AggregateError(errors, "Personal MCP cleanup failed.");
+    ]);
   }
 }, 60000);
