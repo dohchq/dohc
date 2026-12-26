@@ -1,7 +1,7 @@
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import { test, expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { basename, join, resolve } from "node:path";
+import { basename, join } from "node:path";
 import { type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { canonicalWorkspaceRoot } from "../src/workspaces/createWorkspaceFolder";
