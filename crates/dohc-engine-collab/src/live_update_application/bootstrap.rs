@@ -369,13 +369,7 @@ mod tests {
                 let mut budget = budget::Budget {
                     remaining: crate::limits::MAX_YDOC_UPDATE_BYTES,
                 };
-                let history = accepted_history::read_inner(
-                    tx,
-                    &held,
-                    0,
-                    &mut budget,
-                    accepted_history::CHECKPOINT_EVENTS as usize,
-                )?;
+                let history = accepted_history::read_inner(tx, &held, 0, &mut budget)?;
                 assert!(history.doc.has_reader_source());
                 Ok::<_, ApplicationError>(())
             })

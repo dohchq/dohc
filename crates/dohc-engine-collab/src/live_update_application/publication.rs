@@ -71,13 +71,7 @@ fn native_accepted(
     let Some((held, through)) = native_head(conn, key, budget)? else {
         return Ok(None);
     };
-    let history = accepted_history::read_inner(
-        conn,
-        &held,
-        through,
-        budget,
-        accepted_history::CHECKPOINT_EVENTS as usize,
-    )?;
+    let history = accepted_history::read_inner(conn, &held, through, budget)?;
     Ok(Some((held, history.doc)))
 }
 
@@ -167,13 +161,7 @@ pub(crate) fn adoption_contains_predecessor_in(
             return Ok(false);
         }
         current_in(conn, &held, &mut budget)?;
-        let history = accepted_history::read_inner(
-            conn,
-            &held,
-            cursor,
-            &mut budget,
-            accepted_history::CHECKPOINT_EVENTS as usize,
-        )?;
+        let history = accepted_history::read_inner(conn, &held, cursor, &mut budget)?;
         let projection = history.doc.project(crate::ContentKind::Richdoc)?.content;
         if let Some(source) = history.doc.preserved_markdown_source(&projection) {
             return Ok(hex_sha256(source.as_bytes()) == digest);
