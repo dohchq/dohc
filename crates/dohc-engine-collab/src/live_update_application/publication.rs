@@ -85,7 +85,7 @@ fn native_head(
     };
     current_in(conn, &held, budget)?;
     let through =
-        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
+        settlement::latest_receipt_with(conn, &held, Some(budget))?.map_or(0, |r| r.journal_cursor);
     Ok(Some((held, through)))
 }
 
@@ -225,7 +225,6 @@ fn registration_in(
                 let selectors: String = row.get(3)?;
                 Ok(Registration {
                     namespace: row.get(0)?,
-                    workspace_id: key.workspace_id.clone(),
                     binding: LiveObjectBinding {
                         workspace_id: key.workspace_id.clone(),
                         main_version_id: key.version_id.clone(),

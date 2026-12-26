@@ -1039,7 +1039,6 @@ pub enum ApplicationResult {
 
 #[derive(Debug)]
 struct Registration {
-    workspace_id: String,
     namespace: String,
     coordinate: ApplicationHostCoordinate,
     binding: LiveObjectBinding,
@@ -1057,7 +1056,6 @@ pub fn initialize_adopted_history_for_test(
     let baseline =
         get_binary_blob(tx, &binding.lineage_claim_id)?.ok_or(ApplicationError::Corrupt)?;
     let held = Registration {
-        workspace_id: binding.workspace_id.clone(),
         namespace: namespace.into(),
         coordinate: ApplicationHostCoordinate {
             host_id: "test-host".into(),
@@ -1276,7 +1274,6 @@ impl ApplicationOwner {
             self.current.remove(index);
         }
         let registration = Registration {
-            workspace_id: self.workspace_id.clone(),
             namespace,
             coordinate,
             binding,
@@ -1634,7 +1631,7 @@ fn invalidate_registration(
     let b = &held.binding;
     let outcome = store.write_with(&NoFaults, |tx| {
             tx.execute("UPDATE live_device_application_bindings SET available=0 WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND host_id=?5 AND host_epoch=?6 AND instance_id=?7 AND connection_id=?8 AND activation_id IS ?9",
-                params![held.namespace, held.workspace_id, b.main_version_id, b.object_id, c.host_id, c.host_epoch, c.instance_id, c.connection_id, held.activation_id]).map_err(write_sql)?;
+                params![held.namespace, b.workspace_id, b.main_version_id, b.object_id, c.host_id, c.host_epoch, c.instance_id, c.connection_id, held.activation_id]).map_err(write_sql)?;
             Ok::<_, ApplicationError>(())
         })?;
     if matches!(outcome, TxnOutcome::Committed(())) {
@@ -1654,7 +1651,7 @@ impl Drop for ApplicationOwner {
 }
 
 fn require_workspace(tx: &Connection, registration: &Registration) -> Result<(), ApplicationError> {
-    require_binding_workspace(tx, &registration.workspace_id, &registration.binding)
+    require_binding_workspace(tx, &registration.binding)
 }
 
 /// A hosted replica refuses a document its current scope holds but not ready,
@@ -1684,7 +1681,12 @@ pub fn validate_application_binding(
     binding: &LiveObjectBinding,
 ) -> Result<(), ApplicationError> {
     binding.validate_canonical().map_err(invalid)?;
-    store.read_with(|conn| require_binding_workspace(conn, workspace_id, binding))
+    store.read_with(|conn| {
+        if workspace_id != binding.workspace_id {
+            return Err(ApplicationError::WorkspaceMismatch);
+        }
+        require_binding_workspace(conn, binding)
+    })
 }
 
 /// Refuse an activation this binding's registration cannot serve, or one
@@ -1708,12 +1710,9 @@ pub fn validate_registration_activation(
 
 fn require_binding_workspace(
     tx: &Connection,
-    workspace_id: &str,
     binding: &LiveObjectBinding,
 ) -> Result<(), ApplicationError> {
-    if workspace_id != binding.workspace_id {
-        return Err(ApplicationError::WorkspaceMismatch);
-    }
+    let workspace_id = &binding.workspace_id;
     let main: Option<String> = tx
         .query_row(
             "SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1",
@@ -1755,8 +1754,23 @@ fn install_binding(tx: &Transaction<'_>, r: &Registration) -> Result<(), Applica
     let b = &r.binding;
     let c = &r.coordinate;
     tx.execute("INSERT INTO live_device_application_bindings (relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,host_id,host_epoch,instance_id,connection_id,available,activation_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,1,?13) ON CONFLICT(relay_database_namespace,workspace_id,main_version_id,object_id) DO UPDATE SET lineage_claim_id=excluded.lineage_claim_id,current_path=excluded.current_path,selector_paths_json=excluded.selector_paths_json,restore_fence_generation=excluded.restore_fence_generation,host_id=excluded.host_id,host_epoch=excluded.host_epoch,instance_id=excluded.instance_id,connection_id=excluded.connection_id,available=1,activation_id=excluded.activation_id",
-        params![r.namespace,r.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id,b.current_path,serde_json::to_string(&b.selector_paths).map_err(|_| invalid("selector JSON"))?,b.restore_fence_generation,c.host_id,c.host_epoch,c.instance_id,c.connection_id,r.activation_id]).map_err(write_sql)?;
+        params![r.namespace,b.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id,b.current_path,serde_json::to_string(&b.selector_paths).map_err(|_| invalid("selector JSON"))?,b.restore_fence_generation,c.host_id,c.host_epoch,c.instance_id,c.connection_id,r.activation_id]).map_err(write_sql)?;
     Ok(())
+}
+
+fn binding_is_current(conn: &Connection, held: &Registration) -> Result<bool, ApplicationError> {
+    Ok(
+        read_binding(conn, held)?.is_some_and(|(binding, coordinate, available)| {
+            available && binding == held.binding && coordinate == held.coordinate
+        }),
+    )
+}
+
+fn marker_matches_binding(marker: &durable::Marker, b: &LiveObjectBinding) -> bool {
+    marker.regime == Regime::Replicated
+        && marker.lineage_claim_status == durable::LineageClaimStatus::Exact
+        && marker.lineage_claim_id.as_deref() == Some(&b.lineage_claim_id)
+        && marker.path.as_deref() == Some(&b.current_path)
 }
 
 fn read_binding(
@@ -1765,9 +1779,9 @@ fn read_binding(
 ) -> Result<Option<(LiveObjectBinding, ApplicationHostCoordinate, bool)>, ApplicationError> {
     let b = &r.binding;
     conn.query_row("SELECT lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,host_id,host_epoch,instance_id,connection_id,available FROM live_device_application_bindings WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4",
-        params![r.namespace,r.workspace_id,b.main_version_id,b.object_id], |row| {
+        params![r.namespace,b.workspace_id,b.main_version_id,b.object_id], |row| {
             let selectors: String = row.get(2)?;
-            let binding = LiveObjectBinding { workspace_id:r.workspace_id.clone(),main_version_id:b.main_version_id.clone(),object_id:b.object_id.clone(),lineage_claim_id:row.get(0)?,current_path:row.get(1)?,selector_paths:serde_json::from_str(&selectors).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))?,restore_fence_generation:row.get(3)? };
+            let binding = LiveObjectBinding { workspace_id:b.workspace_id.clone(),main_version_id:b.main_version_id.clone(),object_id:b.object_id.clone(),lineage_claim_id:row.get(0)?,current_path:row.get(1)?,selector_paths:serde_json::from_str(&selectors).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))?,restore_fence_generation:row.get(3)? };
             let coordinate = ApplicationHostCoordinate { host_id:row.get(4)?,host_epoch:row.get(5)?,instance_id:row.get(6)?,connection_id:row.get(7)? };
             let available: i64 = row.get(8)?;
             Ok((binding,coordinate,available))
@@ -1848,7 +1862,7 @@ pub fn apply_committed_with_settlement_limit(
         .lock()
         .map_err(|_| ApplicationError::Interrupted)?;
     let b = &event.metadata.accepted.binding;
-    if b.workspace_id != held.workspace_id {
+    if b.workspace_id != held.binding.workspace_id {
         return Err(ApplicationError::WorkspaceMismatch);
     }
     if !held.live {
@@ -1868,12 +1882,7 @@ pub fn apply_committed_with_settlement_limit(
                     ApplicationPending::BindingMismatch,
                 ));
             }
-            let Some((binding, coordinate, available)) = read_binding(tx, &held)? else {
-                return Ok(ApplicationResult::Pending(
-                    ApplicationPending::ApplicabilityUnavailable,
-                ));
-            };
-            if !available || coordinate != held.coordinate || binding != held.binding {
+            if !binding_is_current(tx, &held)? {
                 return Ok(ApplicationResult::Pending(
                     ApplicationPending::ApplicabilityUnavailable,
                 ));
@@ -1884,11 +1893,7 @@ pub fn apply_committed_with_settlement_limit(
                     ApplicationPending::BaselineUnavailable,
                 ));
             };
-            if marker.regime != Regime::Replicated
-                || marker.lineage_claim_status != durable::LineageClaimStatus::Exact
-                || marker.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
-                || marker.path.as_deref() != Some(&b.current_path)
-            {
+            if !marker_matches_binding(&marker, b) {
                 return Ok(ApplicationResult::Pending(
                     ApplicationPending::BindingMismatch,
                 ));

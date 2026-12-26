@@ -2985,7 +2985,6 @@ pub(super) fn retiring_registration(
     let (binding, _) = read_bound_binding(conn, scope.namespace, &retiring.doc)?
         .ok_or(ApplicationError::Conflict)?;
     let mut held = Registration {
-        workspace_id: scope.workspace_id.to_owned(),
         namespace: scope.namespace.to_owned(),
         coordinate: host.clone(),
         binding,

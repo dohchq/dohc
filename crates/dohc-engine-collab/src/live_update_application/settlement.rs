@@ -202,24 +202,36 @@ fn audit_error(error: ApplicationError) -> ApplicationError {
 }
 
 impl LiveSettlementAudit {
-    pub fn markdown_retry_inputs(&self) -> serde_json::Value {
-        serde_json::to_value(crate::markdown_write_obligations::AuditedRetry {
-            namespace: self.namespace.clone(),
-            binding: self.binding.clone(),
-            terminal_cursor: self.terminal_cursor,
-            head_update_seq: self.observed_head,
-        })
-        .expect("audited retry inputs are serializable")
-    }
-
-    pub fn markdown_operation_id(&self) -> String {
+    fn markdown_retry(&self) -> crate::markdown_write_obligations::AuditedRetry {
         crate::markdown_write_obligations::AuditedRetry {
             namespace: self.namespace.clone(),
             binding: self.binding.clone(),
             terminal_cursor: self.terminal_cursor,
             head_update_seq: self.observed_head,
         }
-        .operation_id()
+    }
+
+    pub fn markdown_retry_inputs(&self) -> serde_json::Value {
+        serde_json::to_value(self.markdown_retry()).expect("audited retry inputs are serializable")
+    }
+
+    pub fn markdown_operation_id(&self) -> String {
+        self.markdown_retry().operation_id()
+    }
+
+    fn checked_registration(&self, conn: &Connection) -> Result<Registration, ApplicationError> {
+        let registration = Registration {
+            namespace: self.namespace.clone(),
+            coordinate: self.coordinate.clone(),
+            binding: self.binding.clone(),
+            activation_id: None,
+            live: true,
+        };
+        require_workspace(conn, &registration).map_err(audit_error)?;
+        if !binding_is_current(conn, &registration).map_err(audit_error)? {
+            return Err(StorageError::StateCorrupt { source: None }.into());
+        }
+        Ok(registration)
     }
 
     /// A compensated filesystem marker can be restored only for this retained
@@ -241,23 +253,7 @@ impl LiveSettlementAudit {
         empty: bool,
     ) -> Result<bool, ApplicationError> {
         let b = &self.binding;
-        let registration = Registration {
-            workspace_id: b.workspace_id.clone(),
-            namespace: self.namespace.clone(),
-            coordinate: self.coordinate.clone(),
-            binding: b.clone(),
-            activation_id: None,
-            live: true,
-        };
-        require_workspace(conn, &registration).map_err(audit_error)?;
-        if !read_binding(conn, &registration)
-            .map_err(audit_error)?
-            .is_some_and(|(binding, coordinate, available)| {
-                available && binding == *b && coordinate == self.coordinate
-            })
-        {
-            return Err(StorageError::StateCorrupt { source: None }.into());
-        }
+        self.checked_registration(conn)?;
         type SavedProjection = (String, String, i64, String, i64, String, Option<String>);
         let saved: Option<SavedProjection> = conn
             .query_row(
@@ -430,26 +426,10 @@ impl LiveSettlementAudit {
         vector: &str,
         now_ms: i64,
     ) -> Result<String, ApplicationError> {
+        let corrupt = || ApplicationError::Storage(StorageError::StateCorrupt { source: None });
+        let b = &self.binding;
         {
-            let corrupt = || ApplicationError::Storage(StorageError::StateCorrupt { source: None });
-            let b = &self.binding;
-            let registration = Registration {
-                workspace_id: b.workspace_id.clone(),
-                namespace: self.namespace.clone(),
-                coordinate: self.coordinate.clone(),
-                binding: b.clone(),
-                activation_id: None,
-                live: true,
-            };
-            require_workspace(tx, &registration).map_err(audit_error)?;
-            if !read_binding(tx, &registration)
-                .map_err(audit_error)?
-                .is_some_and(|(binding, coordinate, available)| {
-                    available && binding == *b && coordinate == self.coordinate
-                })
-            {
-                return Err(corrupt());
-            }
+            let registration = self.checked_registration(tx)?;
             let latest = latest_receipt(tx, &registration).map_err(audit_error)?;
             if latest.as_ref().map_or(0, |receipt| receipt.journal_cursor) != self.terminal_cursor {
                 return Err(corrupt());
@@ -473,8 +453,6 @@ impl LiveSettlementAudit {
                 return Err(corrupt());
             }
         }
-        let corrupt = || ApplicationError::Storage(StorageError::StateCorrupt { source: None });
-        let b = &self.binding;
         let matches_projection: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM snapshots s JOIN ydoc_docs d ON d.workspace_id=s.workspace_id AND d.version_id=s.version_id AND d.object_id=s.object_id WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND s.path=?4 AND s.latest_moment_id=?5 AND s.blob_sha256=?6 AND d.path=?4 AND d.lineage_claim_id=?7 AND d.last_settled_sha=?6)",
             params![b.workspace_id,b.main_version_id,b.object_id,b.current_path,moment,markdown,b.lineage_claim_id],|row|row.get(0)).map_err(StorageError::persist_public)?;
         if !matches_projection {
@@ -784,13 +762,13 @@ where
     }
     let audit = store.read_with(|conn| -> Result<LiveSettlementAudit, ApplicationError> {
         require_workspace(conn, held)?;
-        if !read_binding(conn,held)?.is_some_and(|(binding,coordinate,available)| available && binding == held.binding && coordinate == held.coordinate) { return Err(ApplicationError::Interrupted); }
+        if !binding_is_current(conn, held)? { return Err(ApplicationError::Interrupted); }
         let b = &held.binding;
         validate_historical_binding(b,b)?;
         let key = DocKey::new(&b.workspace_id,&b.main_version_id,&b.object_id)?;
         restore_fence::require_open(conn,&key)?;
         let marker = durable::read_marker_in(conn,&key)?.ok_or(ApplicationError::Corrupt)?;
-        if marker.regime != Regime::Replicated || marker.lineage_claim_status != durable::LineageClaimStatus::Exact || marker.content_kind != crate::ContentKind::Richdoc || marker.lineage_claim_id.as_deref()!=Some(b.lineage_claim_id.as_str()) || marker.path.as_deref()!=Some(b.current_path.as_str()) { return Err(ApplicationError::Conflict); }
+        if marker.content_kind != crate::ContentKind::Richdoc || !marker_matches_binding(&marker, b) { return Err(ApplicationError::Conflict); }
         let owner_origin = adoption::read_origin(conn,held)?;
         let (original_binding,origin_moment,origin_digest,origin_cursor,origin_sequence) = if let Some(origin) = &owner_origin {
             (origin.binding.clone(),origin.source_moment.clone(),origin.source_digest.clone(),origin.terminal.as_ref().map_or(0,|r|r.journal_cursor),origin.sequence)
@@ -1170,16 +1148,7 @@ pub(super) fn latest_receipt(
     latest_receipt_with(conn, registration, None)
 }
 
-/// The same receipt, with each raw text read charged to a publication proof's budget.
-pub(super) fn latest_receipt_in(
-    conn: &Connection,
-    registration: &Registration,
-    budget: &mut budget::Budget,
-) -> Result<Option<LiveUpdateReceipt>, ApplicationError> {
-    latest_receipt_with(conn, registration, Some(budget))
-}
-
-fn latest_receipt_with(
+pub(super) fn latest_receipt_with(
     conn: &Connection,
     registration: &Registration,
     mut budget: Option<&mut budget::Budget>,
