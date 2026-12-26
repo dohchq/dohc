@@ -1,5 +1,6 @@
 import { expect, vi } from "vitest";
 import { resolve } from "node:path";
+import { READY_WATCHER_STATUS } from "./liveEngineSessions";
 import type { WatcherStatusResult } from "@dohc/workspace-engine-client";
 import { registerSharedViewsIpcHandlers } from "../ipc/sharedViewsIpc";
 import { createWorkspaceRootApproval } from "../ipc/workspaceRegistryIpc";
@@ -48,34 +49,14 @@ export const outcome = {
   refusedOps: 1,
   refusedDetail: "refused path",
 };
-export const ready: WatcherStatusResult = {
-  phase: "ready",
-  terminal: false,
-  running: true,
-  degraded: false,
-  noAtomicPlacement: false,
-  recoveryUnavailable: false,
-  secretKeyChecked: true,
-  deferredWrites: [],
-  keptFiles: [],
-  captureRecoveries: [],
-  mergeRemovals: [],
-  heldFiles: [],
-  outsideChanges: [],
-  outgrownFiles: [],
-  setAsideFiles: [],
-  retainedCopies: { count: 0, bytes: 0 },
-};
 
 export async function createSharedViewsIpcHarness(
   options: {
     rootPath?: string;
     syncNotices?: (isCurrent: () => boolean) => Promise<void>;
-    // How the authority and the open flow resolve roots. Real folders use canonicalWorkspaceRoot.
-    canonicalizeRoot?: (root: string) => string;
   } = {},
 ) {
-  const canonicalizeRoot = options.canonicalizeRoot ?? ((root: string) => root);
+  const canonicalizeRoot = (root: string) => root;
   const steps: string[] = [];
   const home = resolve("/shared-views-ipc-home").replace(/\\/g, "/");
   const rootPath = `${home}/received`;
@@ -106,14 +87,11 @@ export async function createSharedViewsIpcHarness(
     (operation) => operation.workspace.attachmentId,
   );
   let rendererCurrent = true;
-  let rendererClosed = false;
-  // After a restart, Updating access shows with no workspace open in its window.
-  let rendererSession = true;
   const session = {
     workspaceId: "existing",
     attachmentId,
     generation: 1,
-    isCurrent: () => rendererCurrent && !rendererClosed,
+    isCurrent: () => rendererCurrent,
   };
   type Event = { sender: string; trusted: boolean };
   type Workspace = PhysicalWorkspace<RegistryEntry>;
@@ -128,7 +106,7 @@ export async function createSharedViewsIpcHarness(
     object,
     typeof session
   >({
-    currentSession: () => (rendererSession ? session : undefined),
+    currentSession: () => session,
     withPhysicalOperation: (id, work) => authorities.withOperation(id, work),
   });
   // As main ends it with each credential change.
@@ -152,7 +130,6 @@ export async function createSharedViewsIpcHarness(
   });
   const probeLog = vi.fn<Dependencies["probeShareViewLog"]>(async () => ({ unchanged: true }));
   const registryRead = vi.fn((id: string) => registry.get(id)!);
-  const workspaceOperation = vi.fn(withRendererWorkspaceOperation);
   const fetchAccess = vi.fn<Dependencies["fetchShareViewAccess"]>(async () => ({ access: "edit" }));
   const readRoom = vi.fn<Dependencies["readLinkedRoom"]>(async () => null);
   const followRoom = vi.fn<Dependencies["followLinkedRoom"]>(async () => false);
@@ -240,7 +217,7 @@ export async function createSharedViewsIpcHarness(
   );
   const status = vi.fn<() => Promise<WatcherStatusResult>>(async () => {
     steps.push("capture-ready");
-    return ready;
+    return READY_WATCHER_STATUS;
   });
   const storeFor = vi.fn<Dependencies["receivedShareEngine"]["storeFor"]>(
     () =>
@@ -277,7 +254,6 @@ export async function createSharedViewsIpcHarness(
       await commit([], { paths: [], unchecked: false, checked: 0 });
     },
   );
-  const closed = new Set<() => void>();
   const open = vi.fn<Dependencies["openWorkspaceActivity"]>(async () => {
     steps.push("open");
   });
@@ -291,21 +267,15 @@ export async function createSharedViewsIpcHarness(
     assertTrustedSender: (event) => {
       if (!event.trusted) throw new Error("untrusted");
     },
-    withRendererWorkspaceOperation:
-      workspaceOperation as Dependencies["withRendererWorkspaceOperation"],
+    withRendererWorkspaceOperation,
     loadAndCacheCurrentCredentials: load,
     warmCredentialCache: warm,
     currentCredentials: () => cache.snapshot().credentials,
     engineDaemonStartup: startup,
-    currentRendererSession: () => (rendererSession ? session : undefined),
+    currentRendererSession: () => session,
     probeShareViewLog: probeLog,
     currentCredentialGeneration: () => cache.snapshot().generation,
-    onSenderClosed: (_sender, close) => {
-      closed.add(close);
-      return () => {
-        closed.delete(close);
-      };
-    },
+    onSenderClosed: () => () => {},
     fetchShareViewInfo: fetchInfo,
     fetchShareViewAccess: fetchAccess,
     readLinkedRoom: readRoom,
@@ -352,8 +322,6 @@ export async function createSharedViewsIpcHarness(
   return {
     workspace,
     registry,
-    authorities,
-    attachmentId,
     roots,
     cache,
     load,
@@ -363,24 +331,16 @@ export async function createSharedViewsIpcHarness(
     readDir,
     mkdir,
     createFolder,
-    cleanup,
     notify,
     surfaces,
     setView,
     recordIdentity,
-    relayFor,
     status,
     storeFor,
     reconcile,
     syncNotices,
-    showsLive,
-    rebuild,
-    readRebuild,
-    finishRebuild,
-    resumeRebuilds,
     probeLog,
     registryRead,
-    workspaceOperation,
     open,
     end,
     narrow,
@@ -389,22 +349,12 @@ export async function createSharedViewsIpcHarness(
     followRoom,
     sendRoomPosts,
     moveWidgets,
-    fetchReach,
-    closed,
-    recordRefusal,
     handlers,
     invoke,
     openPayload,
     steps,
-    closeRenderer: () => {
-      rendererClosed = true;
-      for (const close of [...closed]) close();
-    },
     retireRenderer: () => {
       rendererCurrent = false;
-    },
-    withoutRendererSession: () => {
-      rendererSession = false;
     },
   };
 }

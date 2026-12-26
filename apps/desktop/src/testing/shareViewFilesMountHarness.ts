@@ -19,20 +19,45 @@ import {
 } from "../workspaces/workspaceAssets";
 import type { CaptureVersionedTextStore } from "../workspaces/workspaceEngineCaptureLiveStore";
 
-export async function refreshStandaloneShareThroughOwnerForTest(input: {
-  rootDir: string;
-  workspaceId: string;
-  /** The attachment the view's store opened under, as main resolves it. */
-  attachmentId?: symbol;
-  relay: SyncRelayConnection;
-  shareId: string;
-  store: CaptureVersionedTextStore;
-  pinnedSelector: unknown;
-  pull: Parameters<ReturnType<typeof createShareViewLifecycle>["refreshOnce"]>[0]["pull"];
-  recordRefusals: Parameters<
-    ReturnType<typeof createShareViewLifecycle>["refreshOnce"]
-  >[0]["recordRefusals"];
-}): Promise<RefreshSharedViewOutcome> {
+const mountPorts = {
+  signedInAccount: { settle: async () => undefined, current: () => null },
+  updateUnsavedPaths: async () => {
+    throw new Error("Mounted shares have no unsaved paths");
+  },
+  markEnded: async () => undefined,
+  retireTarget: async () => undefined,
+};
+type RefreshPorts = Pick<
+  Parameters<ReturnType<typeof createShareViewLifecycle>["refreshOnce"]>[0],
+  "pull" | "recordRefusals"
+>;
+function refreshPorts(
+  input: RefreshPorts,
+): Pick<Parameters<typeof createShareViewFiles>[0], "pull" | "recordRefusals"> {
+  return {
+    pull: async (current, relay, pullInput) =>
+      input.pull({
+        rootDir: current.rootPath,
+        workspaceId: current.storeWorkspaceId,
+        relay,
+        shareId: current.shareId,
+        ...pullInput,
+      }),
+    recordRefusals: async (_current, refusals) => input.recordRefusals([...refusals]),
+  };
+}
+export async function refreshStandaloneShareThroughOwnerForTest(
+  input: RefreshPorts & {
+    rootDir: string;
+    workspaceId: string;
+    /** The attachment the view's store opened under, as main resolves it. */
+    attachmentId?: symbol;
+    relay: SyncRelayConnection;
+    shareId: string;
+    store: CaptureVersionedTextStore;
+    pinnedSelector: unknown;
+  },
+): Promise<RefreshSharedViewOutcome> {
   const target: ResolvedShareViewFilesTarget = {
     kind: "standalone",
     workspaceId: input.workspaceId,
@@ -50,27 +75,14 @@ export async function refreshStandaloneShareThroughOwnerForTest(input: {
     workspaceId: input.workspaceId,
   };
   const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
+    ...mountPorts,
     resolveTarget: (candidate) =>
       candidate.kind === "standalone" && candidate.workspaceId === requested.workspaceId
         ? target
         : null,
     openStore: () => input.store,
     resolveRelay: async () => input.relay,
-    pull: async (current, relay, pullInput) =>
-      input.pull({
-        rootDir: current.rootPath,
-        workspaceId: current.storeWorkspaceId,
-        relay,
-        shareId: current.shareId,
-        ...pullInput,
-      }),
-    recordRefusals: async (_current, refusals) => input.recordRefusals([...refusals]),
-    updateUnsavedPaths: async () => {
-      throw new Error("Mounted shares have no unsaved paths");
-    },
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
+    ...refreshPorts(input),
     assertProjectionRoot: async () => undefined,
     createMount: async () => undefined,
     removeMount: async () => {
@@ -93,22 +105,20 @@ export async function refreshStandaloneShareThroughOwnerForTest(input: {
  * Production behavior stays in that owner; this supplies only registry,
  * relay, and store ports that focused tests do not have a main process for.
  */
-export async function refreshShareMountThroughOwnerForTest(input: {
-  hostWorkspaceId: string;
-  hostRoot: string;
-  mount: Pick<ShareMountRecord, "shareId" | "label">;
-  relay: SyncRelayConnection;
-  pull: Parameters<ReturnType<typeof createShareViewLifecycle>["refreshOnce"]>[0]["pull"];
-  pinnedSelector: unknown;
-  recordRefusals: Parameters<
-    ReturnType<typeof createShareViewLifecycle>["refreshOnce"]
-  >[0]["recordRefusals"];
-  openStore: (workspace: {
-    workspaceId: string;
-    rootPath: string;
-    shareMount: true;
-  }) => CaptureVersionedTextStore;
-}): Promise<RefreshSharedViewOutcome> {
+export async function refreshShareMountThroughOwnerForTest(
+  input: RefreshPorts & {
+    hostWorkspaceId: string;
+    hostRoot: string;
+    mount: Pick<ShareMountRecord, "shareId" | "label">;
+    relay: SyncRelayConnection;
+    pinnedSelector: unknown;
+    openStore: (workspace: {
+      workspaceId: string;
+      rootPath: string;
+      shareMount: true;
+    }) => CaptureVersionedTextStore;
+  },
+): Promise<RefreshSharedViewOutcome> {
   const target: ResolvedShareViewFilesTarget = {
     kind: "mount",
     workspaceId: input.hostWorkspaceId,
@@ -127,7 +137,7 @@ export async function refreshShareMountThroughOwnerForTest(input: {
     shareId: input.mount.shareId,
   };
   const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
+    ...mountPorts,
     resolveTarget: (candidate) =>
       candidate.kind === "mount" &&
       candidate.workspaceId === requested.workspaceId &&
@@ -141,20 +151,7 @@ export async function refreshShareMountThroughOwnerForTest(input: {
         shareMount: true,
       }),
     resolveRelay: async () => input.relay,
-    pull: async (current, relay, pullInput) =>
-      input.pull({
-        rootDir: current.rootPath,
-        workspaceId: current.storeWorkspaceId,
-        relay,
-        shareId: current.shareId,
-        ...pullInput,
-      }),
-    recordRefusals: async (_current, refusals) => input.recordRefusals([...refusals]),
-    updateUnsavedPaths: async () => {
-      throw new Error("Mounted shares have no unsaved paths");
-    },
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
+    ...refreshPorts(input),
     assertProjectionRoot: async (current) => {
       if (!current.mountLabel) throw new Error("Share mount record has no label.");
       await assertRealMountRoot(current.schedulingRootPath, current.mountLabel);
@@ -215,7 +212,7 @@ function mountMutationOwner(input: {
     shareId: input.target.shareId,
   };
   const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
+    ...mountPorts,
     resolveTarget: (candidate) =>
       registered &&
       candidate.kind === "mount" &&
@@ -234,11 +231,6 @@ function mountMutationOwner(input: {
         throw new Error("Unexpected pull");
       }),
     recordRefusals: async () => undefined,
-    updateUnsavedPaths: async () => {
-      throw new Error("Mounted shares have no unsaved paths");
-    },
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
     assertProjectionRoot: async (current) => {
       await assertRealMountRoot(current.schedulingRootPath, current.mountLabel ?? "");
     },

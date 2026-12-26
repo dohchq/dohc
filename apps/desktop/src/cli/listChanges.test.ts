@@ -12,7 +12,7 @@ async function home() {
   let clock = 1;
   const { store } = createCaptureLiveStores(
     { workspaceId, rootPath: await createTestScratch("list-changes-"), attachmentId: Symbol() },
-    mockLiveSessions(new VersionedLoopbackEngine(), undefined, undefined, (request) => {
+    mockLiveSessions(new VersionedLoopbackEngine(), undefined, (request) => {
       if (request.method === "versionedText.write")
         (request.params as Record<string, unknown>).nowMs = clock;
     }),

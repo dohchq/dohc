@@ -133,9 +133,7 @@ export function listMain(place: "here" | "server", rules = listRules()) {
     refuse: undefined as ((asked: Asked) => string | undefined) | undefined,
     status: undefined as (() => Promise<unknown>) | undefined,
     copyToken: "copy-1",
-    now: () => now,
     signed: (): boolean => now.account !== null && !now.expired,
-    answer,
     /** Main tells the window of its account, in a sign-in's two steps or as one, and perhaps of the next at once. */
     tell: (phase: "changing" | "ready" = "ready", rightAfter?: string | null): Promise<void> =>
       act(async () => {
@@ -303,7 +301,6 @@ export function listMain(place: "here" | "server", rules = listRules()) {
   Object.defineProperty(window, "dohcDesktop", { configurable: true, value: bridge });
   return main;
 }
-export type ListMain = ReturnType<typeof listMain>;
 
 const board: CollectionTableView = {
   viewId: "board",
@@ -470,7 +467,6 @@ export function listHand(place: () => Element = () => document.body) {
   };
   return hand;
 }
-export type ListHand = ReturnType<typeof listHand>;
 export const type = (input: Element, value: string) =>
   fireEvent.change(input, { target: { value } });
 export const key = (input: Element, name: string) => fireEvent.keyDown(input, { key: name });
