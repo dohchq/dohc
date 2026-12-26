@@ -254,9 +254,15 @@ pub(super) fn baseline(
         token,
         None,
     );
+    baseline_settled(outcome)
+}
+
+fn baseline_settled(
+    outcome: Result<super::ydoc::YdocSettleOutcome, RuntimeError>,
+) -> Result<bool, RuntimeError> {
     match outcome.and_then(super::ydoc::YdocSettleOutcome::into_settlement_for_internal_caller) {
         Ok(_) => {}
-        Err(error) if error.code() == "file-locked" => return Err(StorageError::FileLocked.into()),
+        Err(error) if error.is_file_locked() => return Err(StorageError::FileLocked.into()),
         Err(
             error @ RuntimeError::Collab(
                 dohc_engine_collab::CollabError::MarkdownWitnessCheckPending { .. }
@@ -335,6 +341,23 @@ mod tests {
     use super::*;
     use dohc_engine_collab::{FileExportLane, LineageClaimStatus, Regime};
     use yrs::{Any, Map as _, ReadTxn as _, Text as _, Transact as _, Xml as _, XmlElementPrelim};
+
+    #[test]
+    fn a_busy_document_during_settlement_keeps_the_rewrite_retryable() {
+        let busy = RuntimeError::Collab(dohc_engine_collab::CollabError::Storage(
+            StorageError::FileLocked,
+        ));
+        assert!(matches!(
+            baseline_settled(Err(busy)),
+            Err(RuntimeError::Storage(StorageError::FileLocked))
+        ));
+        assert!(
+            !baseline_settled(Err(RuntimeError::Collab(
+                dohc_engine_collab::CollabError::FrontmatterEditRefused
+            )))
+            .unwrap()
+        );
+    }
 
     fn marker() -> Marker {
         Marker {
