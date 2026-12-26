@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use dohc_engine_collab::{ContentKind, Regime};
+use crate::support::plaintext;
 use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::{CancellationToken, NoFaults, SearchResult, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -86,58 +86,18 @@ async fn ydoc_settle_replaces_old_search_content_with_projected_text() {
         .expect("certify old index");
     assert_eq!(search(&actor, scratch.path(), WS, OLD, 21).await.len(), 1);
 
-    let open = actor
-        .ydoc_open_state(
-            WS.to_owned(),
-            30,
-            true,
-            None,
-            VERSION.to_owned(),
-            PATH.to_owned(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open ydoc");
+    let open = plaintext::open(&actor, WS, PATH, 30).await;
     let update = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, NEW);
-    actor
-        .ydoc_record_update(
-            open.key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            update,
-            None,
-            None,
-            None,
-            true,
-            None,
-            None,
-            40,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("record ydoc edit");
-    actor
-        .ydoc_settle(
-            scratch.path().to_path_buf(),
-            open.key,
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            open.lineage_claim_id,
-            open.head_blob_sha256,
-            "fts-settle-session".to_owned(),
-            Arc::new(()),
-            50,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("settle ydoc");
+    plaintext::record(&actor, PATH, &open.key, update, 40, true).await;
+    plaintext::settle(
+        &actor,
+        scratch.path(),
+        &open,
+        PATH,
+        "fts-settle-session",
+        50,
+    )
+    .await;
 
     let new_hits = search(&actor, scratch.path(), WS, NEW, 60).await;
     assert_eq!(

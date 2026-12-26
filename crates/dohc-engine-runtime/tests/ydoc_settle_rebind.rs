@@ -3,7 +3,8 @@
 //! sha passes the stale-head guard, and only the object-id check separates
 //! "my settled head" from "someone else's identical bytes".
 
-use dohc_engine_collab::{ContentKind, Regime};
+use crate::support::plaintext;
+use dohc_engine_collab::ContentKind;
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore};
 use dohc_engine_runtime::{
     CancellationToken, CaptureIngest, NoFaults, RuntimeError, WorkspaceSupervisor,
@@ -21,59 +22,11 @@ async fn idempotent_settle_refuses_a_rebound_path_even_with_identical_content() 
 
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
-    let state = handle
-        .ydoc_open_state(
-            WS.to_owned(),
-            10,
-            true,
-            None,
-            "main".to_owned(),
-            PATH.to_owned(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open");
+    let state = plaintext::open(&handle, WS, PATH, 10).await;
     let key = state.key.clone();
     let update = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "same text");
-    handle
-        .ydoc_record_update(
-            key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            update,
-            None,
-            None,
-            None,
-            true,
-            None,
-            None,
-            20,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("record");
-    handle
-        .ydoc_settle(
-            scratch.path().to_path_buf(),
-            key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            state.lineage_claim_id.clone(),
-            state.head_blob_sha256.clone(),
-            "session-rebind".to_owned(),
-            Arc::new(()),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("first settle");
+    plaintext::record(&handle, PATH, &key, update, 20, true).await;
+    plaintext::settle(&handle, scratch.path(), &state, PATH, "session-rebind", 30).await;
     supervisor.close(&db).expect("close actor");
 
     // Rebind: rename the settled file away, then capture identical bytes at
