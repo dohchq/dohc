@@ -1,7 +1,6 @@
 //! The open ritual and the v2 fingerprint fence.
 //!
-//! `open_engine_db` is the **only** place pragmas are set. It
-//! is ordered so the **fingerprint fence never mutates a rejected database**:
+//! The order of the open checks keeps rejected databases unchanged.
 //!
 //! 1. Reject a non-empty file too small to hold a SQLite header, before the
 //!    connection is opened at all ([`reject_undersized_database`]).
@@ -23,7 +22,7 @@
 //!    writes, before the first of them.
 
 use crate::error::StorageError;
-use crate::faults::{FaultInjector, NoFaults};
+use crate::faults::NoFaults;
 use crate::limits::{
     ENGINE_SCHEMA_VERSION, ENGINE_SQLITE_BUSY_TIMEOUT_MS, SQLITE_DATABASE_HEADER_BYTES,
 };
@@ -313,9 +312,7 @@ enum Disposition {
     ExistingV2,
 }
 
-/// Open-or-create the engine database at `path`, applying the full open ritual
-/// and the v1-vs-v2 fingerprint fence, then running the ordered migration
-/// ledger. Any non-v2 fingerprint is rejected without mutating the file.
+/// Connection and checkpoint state returned by a successful open.
 pub(crate) struct OpenedEngineDb {
     pub conn: Connection,
     pub freshly_created: bool,
@@ -442,7 +439,7 @@ pub(crate) fn open_engine_db_configured(
     cancelled: Option<Arc<AtomicBool>>,
     pages_later: bool,
 ) -> Result<OpenedEngineDb, StorageError> {
-    // Step 1: "is this file empty?" is our question, not the VFS's.
+    // "Is this file empty?" is our question, not the VFS's.
     reject_undersized_database(path)?;
     let (work_again, cancelled_again) = (work.clone(), cancelled.clone());
 
@@ -458,14 +455,14 @@ pub(crate) fn open_engine_db_configured(
         .map_err(StorageError::corrupt)?;
     count_open_work(&mut conn, work, cancelled)?;
 
-    // Step 2: session-scoped pragmas only — these do not touch the file.
+    // Session-scoped pragmas only — these do not touch the file.
     apply_session_pragmas(&conn)?;
     if background_checkpoints {
         conn.pragma_update(None, "wal_autocheckpoint", 0)
             .map_err(StorageError::persist)?;
     }
 
-    // Step 3: classify from read-only queries. A rejected store returns here
+    // Classify from read-only queries. A rejected store returns here
     // before any persistent pragma runs, so the file is left byte-unchanged.
     // One snapshot, so a store another opener commits meanwhile is seen whole.
     let disposition = {
@@ -495,7 +492,7 @@ pub(crate) fn open_engine_db_configured(
         }
     }
 
-    // Step 4: the store is ours. Actor connections leave close checkpoints
+    // The store is ours. Actor connections leave close checkpoints
     // to the background connection, including failed startup and worker exits.
     conn.set_db_config(
         DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
@@ -522,10 +519,9 @@ pub(crate) fn open_engine_db_configured(
         ctx.initial_root_token = root_token.map(str::to_owned);
     }
     ctx.pages_checked_after_open = pages_unchecked;
-    let no_faults = NoFaults;
     let newly_applied = if disposition == Disposition::Fresh {
-        if !crate::new_store::create(&mut conn, &ctx, passive, &no_faults)? {
-            // Another opener made this store since step 3. Its role and pages
+        if !crate::new_store::create(&mut conn, &ctx, passive)? {
+            // Another opener made this store after classification. Its role and pages
             // are checked as any existing store's are, before a checkpoint.
             conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
                 .map_err(StorageError::corrupt)?;
@@ -544,12 +540,7 @@ pub(crate) fn open_engine_db_configured(
         }
         0
     } else {
-        match run_migrations(
-            &mut conn,
-            BASELINE_MIGRATIONS,
-            &ctx,
-            &no_faults as &dyn FaultInjector,
-        )? {
+        match run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults)? {
             MigrationOutcome::Applied { newly_applied } => newly_applied,
             MigrationOutcome::Crashed => {
                 return Err(StorageError::MigrationFailed { source: None });
@@ -791,7 +782,7 @@ fn classify_fingerprint(conn: &Connection) -> Result<Disposition, StorageError> 
             // Distinguish by a read-only integrity probe: a store that fails
             // `quick_check` is classified corrupt regardless of the version it
             // claims. (A genuine foreign db passes the probe.)
-            if probe_integrity_ok(conn) {
+            if integrity_check(conn).is_ok() {
                 Err(StorageError::UnsupportedFingerprint {
                     found: other,
                     expected: ENGINE_SCHEMA_VERSION,
@@ -801,15 +792,6 @@ fn classify_fingerprint(conn: &Connection) -> Result<Disposition, StorageError> 
             }
         }
     }
-}
-
-/// A read-only `quick_check` probe used during classification. Returns `false`
-/// on any failure (a corrupt store that cannot even be checked is not "ok"). No
-/// file mutation — safe to run before the persistent pragmas.
-fn probe_integrity_ok(conn: &Connection) -> bool {
-    conn.pragma_query_value(None, "quick_check", |row| row.get::<_, String>(0))
-        .map(|result| result.eq_ignore_ascii_case("ok"))
-        .unwrap_or(false)
 }
 
 pub(crate) fn has_any_user_object(conn: &Connection) -> Result<bool, StorageError> {
@@ -842,10 +824,8 @@ fn validate_v2(conn: &Connection) -> Result<(), StorageError> {
             }
         }
     }
-    for table in REQUIRED_TABLES {
-        if missing_tables.contains(table.as_bytes()) {
-            return Err(StorageError::StateCorrupt { source: None });
-        }
+    if !missing_tables.is_empty() {
+        return Err(StorageError::StateCorrupt { source: None });
     }
     for (table, column) in REQUIRED_COLUMNS {
         let present: bool = conn
@@ -893,11 +873,30 @@ pub(crate) fn integrity_check(conn: &Connection) -> Result<(), StorageError> {
     let result: String = conn
         .pragma_query_value(None, "quick_check", |row| row.get(0))
         .map_err(StorageError::corrupt)?;
+    page_verdict(&result)
+}
+
+pub(crate) fn page_verdict(result: &str) -> Result<(), StorageError> {
     if result.eq_ignore_ascii_case("ok") {
-        Ok(())
-    } else {
-        Err(StorageError::StateCorrupt { source: None })
+        return Ok(());
     }
+    // SQLite's checkTreePage can report a failed read in a quick_check
+    // result row. Give it the same classification as a returned SQLite error
+    // so the background check can retry without declaring the store damaged.
+    for line in result.lines() {
+        if let Some((tree, code)) = line.split_once(": unable to get the page. error code=")
+            && tree.starts_with("Tree ")
+            && let Ok(code) = code.parse::<i32>()
+        {
+            let error = rusqlite::ffi::Error::new(code);
+            if error.code == rusqlite::ErrorCode::SystemIoFailure {
+                return Err(StorageError::corrupt(rusqlite::Error::SqliteFailure(
+                    error, None,
+                )));
+            }
+        }
+    }
+    Err(StorageError::StateCorrupt { source: None })
 }
 
 #[cfg(test)]

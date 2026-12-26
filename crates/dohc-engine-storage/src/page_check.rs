@@ -93,7 +93,7 @@ pub(crate) fn unmark(path: &Path) {
 /// that could not be opened or read just then, says nothing about the pages.
 fn is_damage(error: &StorageError) -> bool {
     match error {
-        // `quick_check` answered, and not with "ok", or the schema is not this build's.
+        // A failed integrity check or schema mismatch without a SQLite error.
         StorageError::StateCorrupt { source: None } => true,
         StorageError::StateCorrupt {
             source: Some(source),
@@ -270,6 +270,20 @@ mod tests {
             rusqlite::ffi::Error::new(code),
             None,
         ))
+    }
+
+    #[test]
+    fn a_page_read_error_reported_as_text_is_retryable() {
+        for (code, damaged) in [
+            (rusqlite::ffi::SQLITE_IOERR_READ, false),
+            (rusqlite::ffi::SQLITE_CORRUPT, true),
+        ] {
+            let report = format!(
+                "*** in database main ***\nTree 2 page 5: unable to get the page. error code={code}\nPage 6: never used"
+            );
+            let error = crate::schema::page_verdict(&report).unwrap_err();
+            assert_eq!(is_damage(&error), damaged);
+        }
     }
 
     #[test]

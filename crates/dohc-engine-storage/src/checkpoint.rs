@@ -292,8 +292,6 @@ impl Checkpoints {
             conn,
             WRITER_CHECKPOINT_FRAMES,
             MAX_WRITER_BACKFILL_FRAMES,
-            #[cfg(test)]
-            false,
             #[cfg(feature = "fault-injection")]
             None,
         );
@@ -309,8 +307,6 @@ impl Checkpoints {
             conn,
             0,
             i64::MAX,
-            #[cfg(test)]
-            true,
             #[cfg(feature = "fault-injection")]
             Some(&mut phase),
         );
@@ -346,8 +342,6 @@ impl Checkpoints {
             conn,
             0,
             MAX_WRITER_BACKFILL_FRAMES,
-            #[cfg(test)]
-            true,
             #[cfg(feature = "fault-injection")]
             Some(&mut phase),
         );
@@ -358,7 +352,6 @@ impl Checkpoints {
         conn: &Connection,
         minimum_log_frames: i64,
         maximum_tail: i64,
-        #[cfg(test)] startup: bool,
         #[cfg(feature = "fault-injection")] mut phase: Option<&mut crate::capture_phase::Phase>,
     ) {
         let Ok((log, backfilled)) = frames(conn) else {
@@ -386,8 +379,6 @@ impl Checkpoints {
         }
         #[cfg(feature = "fault-injection")]
         let _writer_phase = crate::capture_phase::Measure::new("writer_PASSIVE");
-        #[cfg(test)]
-        let began = std::time::Instant::now();
         if let Ok((latest, finished)) =
             conn.query_row("PRAGMA main.wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
@@ -406,16 +397,7 @@ impl Checkpoints {
                 });
             }
             #[cfg(test)]
-            {
-                assert!(latest < 0 || finished - backfilled <= maximum_tail);
-                if startup {
-                    eprintln!(
-                        "STARTUP_PASSIVE fresh={} elapsed_us={} starting_log={log} starting_backfilled={backfilled} finished={finished}",
-                        maximum_tail == i64::MAX,
-                        began.elapsed().as_micros()
-                    );
-                }
-            }
+            assert!(latest < 0 || finished - backfilled <= maximum_tail);
             #[cfg(not(test))]
             let _ = (latest, finished);
         } else {
@@ -752,7 +734,6 @@ mod tests {
             .env(CHILD, scratch.path())
             .spawn()
             .unwrap();
-        std::fs::write(scratch.path().join("child-pid"), child.id().to_string()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let ready = loop {
             if scratch.path().join("catch-up-started").exists()

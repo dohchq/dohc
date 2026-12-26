@@ -141,9 +141,7 @@ pub fn read_sized(conn: &Connection, sha256: &str, byte_length: i64) -> rusqlite
         .query_row(rusqlite::params![sha256, byte_length], |row| row.get(0))
 }
 
-pub fn put_materialization(conn: &Connection, bytes: &[u8]) -> Result<String, crate::StorageError> {
-    crate::put_binary_blob(conn, bytes)
-}
+pub use crate::put_binary_blob as put_materialization;
 
 pub fn with_length(conn: &Connection, sha256: &str) -> rusqlite::Result<(i64, String)> {
     conn.prepare_cached("SELECT byte_length,text FROM blobs WHERE sha256=?1")?
