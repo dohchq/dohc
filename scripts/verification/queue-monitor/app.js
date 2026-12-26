@@ -19,12 +19,13 @@ const clockFormat = new Intl.DateTimeFormat(undefined, {
 });
 const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: "short", day: "numeric" });
 const at = (t) => clockFormat.format(new Date(t));
-const dur = (ms) =>
-  ms == null || !Number.isFinite(ms)
-    ? "unknown"
-    : ms >= HOUR
-      ? `${Math.floor(ms / HOUR)} h ${String(Math.round((ms % HOUR) / MIN)).padStart(2, "0")} m`
-      : `${Math.max(0, Math.round(ms / MIN))} min`;
+const dur = (ms) => {
+  if (!Number.isFinite(ms)) return "unknown";
+  const minutes = Math.max(0, Math.round(ms / MIN));
+  return minutes >= 60
+    ? `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, "0")} m`
+    : `${minutes} min`;
+};
 const stopwatch = (ms) => {
   const s = Math.max(0, Math.floor((ms ?? 0) / 1000));
   const h = Math.floor(s / 3600),
@@ -39,12 +40,14 @@ const freshness = (t) => {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
   return s < 5 ? "just now" : s < 60 ? `${s} s ago` : ago(t);
 };
-const seconds = (s) =>
-  s == null
-    ? ""
-    : s >= 60
-      ? `${Math.floor(s / 60)}m ${String(Math.round(s % 60)).padStart(2, "0")}s`
-      : `${Math.round(s)}s`;
+const seconds = (s) => {
+  if (s == null) return "";
+  const rounded = Math.round(s);
+  return rounded >= 60
+    ? `${Math.floor(rounded / 60)}m ${String(rounded % 60).padStart(2, "0")}s`
+    : `${rounded}s`;
+};
+const pct = (n, total) => (total ? `${((n / total) * 100).toFixed(1)}%` : "0%");
 const OUTCOME = {
   passed: "Passed",
   failed: "Failed",
@@ -138,11 +141,16 @@ async function call(url, options = {}) {
       { offline: true },
     );
   }
-  if (!response.ok)
-    throw new Error(text.trim() || `the dashboard server answered ${response.status}`);
+  if (!response.ok) {
+    const missing = response.status === 404 && text.trim() === "null";
+    const message =
+      missing && url.startsWith("api/output?")
+        ? "the log is unavailable"
+        : text.trim() || `the dashboard server answered ${response.status}`;
+    throw Object.assign(new Error(message), { missing });
+  }
   return JSON.parse(text);
 }
-const getJson = (url) => call(url);
 const postJson = (url, body) =>
   call(url, {
     method: "POST",
@@ -179,7 +187,8 @@ function showTab(tab) {
   if (location.hash.slice(1) !== ui.tab) history.replaceState(null, "", `#${ui.tab}`);
   render();
   if (ui.tab === "now") refreshTerminals();
-  if (ui.tab === "queue" && !ui.load[ui.loadRange]) refreshLoad(ui.loadRange);
+  if (ui.tab === "queue" && (ui.loadRange === 7 || !ui.load[ui.loadRange]))
+    refreshLoad(ui.loadRange);
 }
 
 /* Lanes for attempts recorded before the service stored them: the first lane free at the start. */
@@ -414,8 +423,21 @@ function renderStrip({ data, running, finished, starts }) {
     machines = count((run) => machine(run.outcome));
   const oldest = Math.min(...data.queued.map((q) => Date.parse(q.submittedAt)));
   const clears = data.queued.length && data.typicalMs ? starts.at(-1) + data.typicalMs : null;
+  const clearTime = clears
+    ? data.pause
+      ? dur(clears - data.now)
+      : `≈ ${at(clears)}`
+    : data.queued.length
+      ? "Unknown"
+      : "Now";
+  const clearNote = clears
+    ? data.pause
+      ? "after resume"
+      : `in ${dur(clears - data.now)} if nothing new arrives`
+    : data.queued.length
+      ? "no typical time yet"
+      : "no backlog";
   const health = data.service?.health ?? {};
-  const pct = (n, total) => (total ? `${((n / total) * 100).toFixed(1)}%` : "0%");
   const meter = (label, value, fill, cls = "") =>
     `<div class="meter"><span class="m-label">${label}</span><b>${value}</b><div class="m-bar"><i class="${cls}" style="width:${Math.max(0, Math.min(100, fill))}%"></i></div></div>`;
   const cpu = health.cpuBusyPercent,
@@ -426,7 +448,7 @@ function renderStrip({ data, running, finished, starts }) {
     `
     <div class="stat"><div class="label">Running</div><div class="value">${busy} of ${lanes}</div><div class="sub">${busy >= lanes ? "every lane busy" : `${lanesText(lanes - busy)} free`}${data.lanes?.holders.some((h) => h.kind === "inline") ? ", with an inline gate" : ""}</div></div>
     <div class="stat"><div class="label">Waiting</div><div class="value${data.queued.length > 2 * lanes ? " warn" : ""}">${data.queued.length}</div><div class="sub">${data.queued.length ? `oldest waited ${esc(dur(data.now - oldest))}` : "nothing waiting"}</div></div>
-    <div class="stat"><div class="label">Line clears</div><div class="value${clears && clears - data.now > 2 * HOUR ? " warn" : ""}">${clears ? (data.pause ? esc(dur(clears - data.now)) : `≈ ${esc(at(clears))}`) : "Now"}</div><div class="sub">${clears ? (data.pause ? "after resume" : `in ${esc(dur(clears - data.now))} if nothing new arrives`) : "no backlog"}</div></div>
+    <div class="stat"><div class="label">Line clears</div><div class="value${clears && clears - data.now > 2 * HOUR ? " warn" : ""}">${esc(clearTime)}</div><div class="sub">${esc(clearNote)}</div></div>
     <div class="stat"><div class="label">Last 24 hours</div><div class="value">${day.length ? Math.round((passed / day.length) * 100) : 0}% <span class="muted" style="font-size:14px">passed</span></div>
       <div class="mini" title="${passed} passed, ${failed} failed, ${machines} machine failures"><i class="passed" style="width:${pct(passed, day.length)}"></i><i class="failed" style="width:${pct(failed, day.length)}"></i><i class="environment" style="width:${pct(machines, day.length)}"></i></div>
       <div class="sub">${passed} passed, ${failed} failed, ${machines} machine</div></div>
@@ -489,7 +511,6 @@ function laneViews({ data, running }) {
         n,
         source: `slot:${n}:${holder.startedAt}`,
         inline: true,
-        item: holder,
         title: titleOf(holder),
         sub: subOf(holder) ?? holder.checkout,
         branch: holder.branch,
@@ -507,14 +528,13 @@ function laneViews({ data, running }) {
       ? running.find((r) => r.id === holder.requestId)
       : running.find((r) => r.lane === n);
     if (!run) {
-      views.push({ n, waitingFor: holder?.requestId ?? null });
+      views.push({ n });
       continue;
     }
     views.push({
       n,
       source: `run:${runKey(run)}`,
       run,
-      item: run,
       title: titleOf(run),
       sub: subOf(run),
       branch: run.branch,
@@ -559,7 +579,7 @@ function renderLanes(d) {
       patch(
         $(".lane-next", el),
         next
-          ? `Next up: <b>${esc(titleOf(next))}</b>, starts ${esc(startText(data, starts[0]))}`
+          ? `Next up: <b>${esc(titleOf(next))}</b>${data.typicalMs ? `, starts ${esc(startText(data, starts[0]))}` : ""}`
           : "Nothing is waiting.",
       );
       continue;
@@ -584,25 +604,15 @@ function renderLanes(d) {
     );
     // The step track: each finished or running step is as wide as its time; the mark is the typical gate.
     const steps = (view.steps ?? []).filter((step) => step.verdict);
-    const elapsed = (step) =>
-      step.seconds ?? (step.startedAt ? (data.now - Date.parse(step.startedAt)) / 1000 : 0);
-    const total = Math.max(
-      (data.typicalMs ?? 0) / 1000,
-      steps.reduce((sum, step) => sum + elapsed(step), 0),
-      1,
+    const packages = (view.packages ?? []).filter(
+      (step) => step.verdict && step.name !== "inventory",
     );
-    const typicalMark = data.typicalMs
-      ? `<span class="typical" style="left:${Math.min(100, (data.typicalMs / 1000 / total) * 100)}%" data-tip="Typical passing gate\n${stopwatch(data.typicalMs)}"></span>`
-      : "";
     patch(
       $(".lane-track", el),
-      `<div class="steptrack">${steps
-        .map((step) => {
-          const cls = step.verdict === "NOT RUN" ? "NOT" : step.verdict;
-          const typical = stepTimes.get(step.name);
-          return `<i class="seg-${esc(cls)}"${step.log ? ` data-console-log="${esc(step.log)}"` : ""} style="flex:0 0 ${((elapsed(step) / total) * 100).toFixed(2)}%" data-tip="${esc(`${step.name}\n${step.verdict === "RUNNING" ? "running for" : step.verdict.toLowerCase()} ${seconds(elapsed(step))}${typical ? `, typically ${seconds(typical)}` : ""}${step.log ? "\nSelect to show its log" : ""}`)}"></i>`;
-        })
-        .join("")}${typicalMark}</div>${packageTrack(view, data.now)}`,
+      stepTrack(steps, data.now, stepTimes, data.typicalMs) +
+        (packages.length
+          ? `<div class="pkgtrack"><span class="pkg-label">tests</span>${stepTrack(packages, data.now)}</div>`
+          : ""),
     );
     const active = steps.filter((step) => step.verdict === "RUNNING");
     const done = steps.filter((step) => step.verdict !== "RUNNING");
@@ -678,24 +688,28 @@ const sizeText = (bytes) =>
       ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
       : `${Math.max(1, Math.round(bytes / 1024))} KB`;
 
-// The test packages under the gate's steps: each as wide as its time, and selecting one shows its log.
-function packageTrack(view, now) {
-  const packages = (view.packages ?? []).filter(
-    (step) => step.verdict && step.name !== "inventory",
-  );
-  if (!packages.length) return "";
+// Only the gate has typical times. Its packages use the thinner track below it.
+function stepTrack(steps, now, stepTimes, typicalMs = 0) {
   const elapsed = (step) =>
     step.seconds ?? (step.startedAt ? (now - Date.parse(step.startedAt)) / 1000 : 0);
   const total = Math.max(
+    typicalMs / 1000,
+    steps.reduce((sum, step) => sum + elapsed(step), 0),
     1,
-    packages.reduce((sum, step) => sum + elapsed(step), 0),
   );
-  return `<div class="pkgtrack"><span class="pkg-label">tests</span><div class="steptrack thin">${packages
-    .map((step) => {
-      const cls = step.verdict === "NOT RUN" ? "NOT" : step.verdict;
-      return `<i class="seg-${esc(cls)}"${step.log ? ` data-console-log="${esc(step.log)}"` : ""} style="flex:0 0 ${((elapsed(step) / total) * 100).toFixed(2)}%" data-tip="${esc(`${step.name}\n${stepState(step, now)}${step.log ? "\nSelect to show its log" : ""}`)}"></i>`;
-    })
-    .join("")}</div></div>`;
+  const typicalMark = typicalMs
+    ? `<span class="typical" style="left:${Math.min(100, (typicalMs / 1000 / total) * 100)}%" data-tip="Typical passing gate\n${stopwatch(typicalMs)}"></span>`
+    : "";
+  const segments = steps.map((step) => {
+    const cls = step.verdict === "NOT RUN" ? "NOT" : step.verdict;
+    const typical = stepTimes?.get(step.name);
+    const state = stepTimes
+      ? `${step.verdict === "RUNNING" ? "running for" : step.verdict.toLowerCase()} ${seconds(elapsed(step))}${typical ? `, typically ${seconds(typical)}` : ""}`
+      : stepState(step, now);
+    const tip = `${step.name}\n${state}${step.log ? "\nSelect to show its log" : ""}`;
+    return `<i class="seg-${esc(cls)}"${step.log ? ` data-console-log="${esc(step.log)}"` : ""} style="flex:0 0 ${((elapsed(step) / total) * 100).toFixed(2)}%" data-tip="${esc(tip)}"></i>`;
+  });
+  return `<div class="steptrack${stepTimes ? "" : " thin"}">${segments.join("")}${typicalMark}</div>`;
 }
 
 // The console's picker: every log in run order, grouped into gate steps, test packages, and other logs. Selecting one keeps showing it.
@@ -789,7 +803,7 @@ async function refreshTerminalsOnce() {
         : `api/output?id=${encodeURIComponent(view.run.id)}&attempt=${encodeURIComponent(view.run.attempt)}&file=${encodeURIComponent(file)}`;
       const key = `${view.source}:${file}`;
       try {
-        const log = await getJson(url);
+        const log = await call(url);
         if (el.dataset.source !== view.source || consoleFile(view) !== file) return;
         ui.logMeta.set(key, { size: log?.size ?? null, modifiedAt: log?.modifiedAt ?? null });
         const step = stepOfLog(view, file);
@@ -839,7 +853,7 @@ function renderTower({ data, starts }) {
     (entry, i) => `<li>
       <span class="pos">${i + 1}</span>
       <span class="tower-branch" title="${esc(`${titleOf(entry)}\n${entry.branch}`)}">${esc(titleOf(entry))}${entry.nightly ? '<span class="tag nightly">nightly</span>' : ""}${entry.retry ? '<span class="tag retry">retry</span>' : ""}${movedTag(entry)}</span>
-      <span class="tower-time">${data.typicalMs ? `≈ ${esc(at(starts[i]))}` : ""}</span>
+      <span class="tower-time">${data.typicalMs ? esc(startText(data, starts[i])) : ""}</span>
       <span class="tower-sub"><span class="mono">${esc(entry.thread ? entry.branch : "")}</span><span>waited ${esc(dur(data.now - Date.parse(entry.submittedAt)))}</span></span>
     </li>`,
   );
@@ -848,14 +862,14 @@ function renderTower({ data, starts }) {
     rows.length
       ? rows.join("") +
           (data.queued.length > 10
-            ? `<li class="tower-more">and ${data.queued.length - 10} more, the last starting ≈ ${esc(at(starts.at(-1)))}</li>`
+            ? `<li class="tower-more">and ${data.queued.length - 10} more${data.typicalMs ? `, the last starting ${esc(startText(data, starts.at(-1)))}` : ""}</li>`
             : "")
       : '<li class="tower-more">Nothing is waiting.</li>',
   );
 }
 
 /* The lanes' runs over a day or a week. */
-function renderTrack(el, { data, runs }, days, { matches = () => true, tall = false } = {}) {
+function renderTrack(el, { data, runs }, days, matches = () => true) {
   const span = days * DAY,
     start = data.now - span;
   const pos = (t) => `${Math.max(0, ((t - start) / span) * 100).toFixed(3)}%`;
@@ -882,7 +896,6 @@ function renderTrack(el, { data, runs }, days, { matches = () => true, tall = fa
   let ticks = "";
   for (let t = Math.ceil((start - offset) / step) * step + offset; t <= data.now; t += step)
     ticks += `<span style="left:${pos(t)}">${esc(days === 1 ? at(t) : dayFormat.format(new Date(t)))}</span>`;
-  el.classList.toggle("tall", tall);
   patch(el, `${html}<div class="axis">${ticks}</div>`);
 }
 
@@ -980,7 +993,7 @@ function renderQueue({ data, starts }) {
   patch(
     $("#queue-summary"),
     data.queued.length
-      ? `${data.queued.length} waiting.${owners > 1 ? ` ${owners} owners take turns.` : ""} Start times assume each run takes the typical ${esc(dur(data.typicalMs))}.`
+      ? `${data.queued.length} waiting.${owners > 1 ? ` ${owners} owners take turns.` : ""}${data.typicalMs ? ` Start times assume each run takes the typical ${esc(dur(data.typicalMs))}.` : ""}`
       : "",
   );
   patch(
@@ -1017,7 +1030,11 @@ function historyMatch(run) {
 function renderHistory(d) {
   const { data, finished } = d;
   $("#history-title").textContent = ui.range === 1 ? "Last 24 hours" : "Last 7 days";
-  renderTrack($("#track-history"), d, ui.range, { matches: historyMatch, tall: true });
+  for (const b of $$("[data-range]"))
+    b.setAttribute("aria-pressed", String(Number(b.dataset.range) === ui.range));
+  for (const b of $$("[data-filter]"))
+    b.setAttribute("aria-pressed", String(b.dataset.filter === ui.filter));
+  renderTrack($("#track-history"), d, ui.range, historyMatch);
   patch($("#legend-history"), legendHtml);
   const today = new Date(data.now);
   today.setHours(0, 0, 0, 0);
@@ -1091,9 +1108,7 @@ function renderHistory(d) {
       <div class="muted">${total} runs ${ui.range === 1 ? "in the last 24 hours" : "in the last 7 days"}</div></div></div>`,
   );
   // The runs themselves.
-  const rows = finished
-    .filter((run) => Date.parse(run.endedAt) > data.now - ui.range * DAY && historyMatch(run))
-    .reverse();
+  const rows = inRange.filter(historyMatch).reverse();
   patch($("#runs-summary"), `${rows.length} shown`);
   patch(
     $("#runs-table"),
@@ -1120,7 +1135,6 @@ function renderHistory(d) {
 
 function renderThreads({ data }) {
   const rows = data.threads ?? [];
-  const pct = (n, total) => (total ? `${((n / total) * 100).toFixed(1)}%` : "0%");
   patch(
     $("#threads-table"),
     rows.length
@@ -1237,7 +1251,7 @@ const refresh = singleFlight(() => refreshOnce());
 async function refreshOnce() {
   const asked = (ui.asked += 1);
   try {
-    const data = await getJson("api/state");
+    const data = await call("api/state");
     if (asked <= ui.staleBefore) return;
     ui.data = data;
     ui.offline = null;
@@ -1259,7 +1273,7 @@ const refreshLoad = (days = 1) =>
   (loadFetchers[days] ??= singleFlight(() => refreshLoadOnce(days)))();
 async function refreshLoadOnce(days = 1) {
   try {
-    ui.load[days] = (await getJson(`api/load?days=${days}`)).samples;
+    ui.load[days] = (await call(`api/load?days=${days}`)).samples;
     render();
   } catch {
     /* The next refresh tries again. */
@@ -1299,18 +1313,23 @@ async function loadRunOnce() {
   const drawer = ui.drawer;
   if (!drawer) return;
   try {
-    const data = await getJson(
+    const data = await call(
       `api/run?id=${encodeURIComponent(drawer.id)}&attempt=${encodeURIComponent(drawer.attempt)}`,
     );
     if (ui.drawer !== drawer) return;
     drawer.data = data;
     renderDrawer();
     if (drawer.pane === "logs") await loadDrawerLog();
-  } catch {
-    if (ui.drawer === drawer) {
-      $("#drawer-title").textContent = "This run is no longer recorded.";
-      patch($("#drawer-body"), "");
+  } catch (error) {
+    if (ui.drawer !== drawer) return;
+    if (!error.missing) {
+      $("#drawer-title").textContent = `Could not refresh this run: ${error.message}. Retrying…`;
+      return;
     }
+    drawer.data = null;
+    $("#drawer-title").textContent = "This run is no longer recorded.";
+    patch($("#drawer-facts"), "");
+    patch($("#drawer-body"), "");
   }
 }
 
@@ -1403,18 +1422,17 @@ async function loadDrawerLog() {
   if (!file) return;
   const pre = $("#drawer-log");
   if (!pre) return;
+  const source = `${drawer.id}/${drawer.attempt}:${file}`;
   try {
-    const log = await getJson(
+    const log = await call(
       `api/output?id=${encodeURIComponent(drawer.id)}&attempt=${encodeURIComponent(drawer.attempt)}&file=${encodeURIComponent(file)}`,
     );
     if (ui.drawer === drawer && drawer.file === file)
-      writeTerminal(
-        pre,
-        log?.text || "This log is empty.",
-        `${drawer.id}/${drawer.attempt}:${file}`,
-      );
-  } catch {
-    /* The next refresh tries again. */
+      writeTerminal(pre, log?.text || "This log is empty.", source);
+  } catch (error) {
+    if (ui.drawer !== drawer || drawer.file !== file) return;
+    if (error.missing || pre._source !== source)
+      writeTerminal(pre, `Could not load ${file}: ${error.message}.`, source, true);
   }
 }
 
@@ -1496,14 +1514,12 @@ document.addEventListener("DOMContentLoaded", () => {
     if (range) {
       ui.range = Number(range.dataset.range);
       ui.shown = 25;
-      for (const b of $$("[data-range]")) b.setAttribute("aria-pressed", String(b === range));
       return render();
     }
     const filter = event.target.closest("[data-filter]");
     if (filter) {
       ui.filter = filter.dataset.filter;
       ui.shown = 25;
-      for (const b of $$("[data-filter]")) b.setAttribute("aria-pressed", String(b === filter));
       return render();
     }
     const loadRange = event.target.closest("[data-load-range]");
@@ -1516,6 +1532,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     const thread = event.target.closest("[data-thread]");
     if (thread) {
+      ui.range = 7;
+      ui.filter = "all";
       ui.search = thread.dataset.thread;
       $("#search").value = ui.search;
       ui.shown = 25;
@@ -1582,13 +1600,14 @@ document.addEventListener("DOMContentLoaded", () => {
   let resized;
   window.addEventListener("resize", () => {
     clearTimeout(resized);
-    resized = setTimeout(() => {
-      for (const el of $$("[id^=chart-]")) el._html = null;
-      render();
-    }, 150);
+    resized = setTimeout(render, 150);
   });
 
   // Poll while the page is visible: the state every four seconds, the lanes' output every three, the load every minute.
+  const refreshCharts = () => {
+    refreshLoad(1);
+    if (ui.tab === "queue" && ui.loadRange === 7) refreshLoad(7);
+  };
   let timers = [];
   const schedule = () => {
     for (const timer of timers) clearInterval(timer);
@@ -1597,7 +1616,7 @@ document.addEventListener("DOMContentLoaded", () => {
       : [
           setInterval(refresh, 4000),
           setInterval(refreshTerminals, 3000),
-          setInterval(() => refreshLoad(1), 60_000),
+          setInterval(refreshCharts, 60_000),
           setInterval(() => {
             if (ui.drawer && (ui.drawer.data?.state === "running" || !ui.drawer.data?.endedAt)) {
               loadRun();
@@ -1609,6 +1628,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!document.hidden) {
       refresh();
       refreshTerminals();
+      refreshCharts();
     }
     schedule();
   });

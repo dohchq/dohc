@@ -66,11 +66,12 @@ const median = (values) => {
 };
 const clip = (text, length) =>
   typeof text === "string" && text.length > length ? `${text.slice(0, length)}…` : (text ?? null);
-const names = (path) => {
+// A busy log should not prevent the overview from showing the other lanes.
+const bestEffort = (read) => {
   try {
-    return readdirSync(path);
+    return read();
   } catch {
-    return [];
+    return null;
   }
 };
 // A request's last move for its mark's tooltip: who moved it on the first line, why on the second.
@@ -109,24 +110,21 @@ function historyReader(root) {
 }
 
 /** An attempt's logs, newest first, as paths relative to its folder. */
-function attemptLogs(folder) {
+function attemptLogs(folder, read) {
   return ["", "js-tests"]
     .flatMap((dir) =>
-      names(join(folder, dir))
+      (read(() => readdirSync(join(folder, dir))) ?? [])
         .filter((name) => name.endsWith(".log"))
         .flatMap((name) => {
-          try {
-            const stat = statSync(join(folder, dir, name));
-            return [
-              {
-                file: dir ? `${dir}/${name}` : name,
-                size: stat.size,
-                modifiedAt: new Date(stat.mtimeMs).toISOString(),
-              },
-            ];
-          } catch {
-            return [];
-          }
+          const stat = read(() => statSync(join(folder, dir, name)));
+          if (!stat) return [];
+          return [
+            {
+              file: dir ? `${dir}/${name}` : name,
+              size: stat.size,
+              modifiedAt: new Date(stat.mtimeMs).toISOString(),
+            },
+          ];
         }),
     )
     .sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt));
@@ -155,13 +153,8 @@ function liveSteps(folder) {
     packages: (readJson(join(folder, "js-tests", "result.json"))?.steps ?? []).map((step) =>
       stepRow(step, folder),
     ),
-    logs: attemptLogs(folder),
+    logs: attemptLogs(folder, bestEffort),
   };
-}
-
-/** A running attempt's live view. */
-function progress(root, id, n) {
-  return liveSteps(queuePaths(root).attempt(id, n));
 }
 
 /**
@@ -280,7 +273,8 @@ function checkoutBranch(checkout) {
 /** An inline gate's evidence folder: the newest in its checkout for the commit it verifies. */
 function inlineFolder(checkout, commit) {
   const dir = join(checkout, ".agent-artifacts", "verification");
-  for (const name of names(dir).sort().reverse().slice(0, 6)) {
+  const names = bestEffort(() => readdirSync(dir)) ?? [];
+  for (const name of names.sort().reverse().slice(0, 6)) {
     const receipt = readJson(join(dir, name, "result.json"));
     if (receipt && (!commit || receipt.commit === commit)) return join(dir, name);
   }
@@ -440,7 +434,7 @@ export function monitorState(
               ? {
                   phase: live.phase,
                   moved: noteOf(entry.status),
-                  ...progress(root, entry.id, row.n),
+                  ...liveSteps(queuePaths(root).attempt(entry.id, row.n)),
                 }
               : {}),
           },
@@ -478,36 +472,21 @@ export function monitorState(
   const events = history(days, now);
   const tests = new Map();
   const steps = new Map();
+  const testFor = ({ step, test }) => {
+    const key = `${step}\n${test}`;
+    if (!tests.has(key))
+      tests.set(key, { step, test, flaky: 0, passedAlone: 0, slow: [], last: null });
+    return tests.get(key);
+  };
   for (const event of events) {
     for (const row of event.flaky ?? []) {
-      const key = `${row.step}\n${row.test}`;
-      const item = tests.get(key) ?? {
-        step: row.step,
-        test: row.test,
-        flaky: 0,
-        passedAlone: 0,
-        slow: [],
-        last: null,
-      };
+      const item = testFor(row);
       // A test that passed only alone failed both tries, so before the isolated retry it would have failed the gate.
       if (row.passedAlone) item.passedAlone += 1;
       else item.flaky += 1;
       item.last = event.at;
-      tests.set(key, item);
     }
-    for (const row of event.slowest ?? []) {
-      const key = `${row.step}\n${row.test}`;
-      const item = tests.get(key) ?? {
-        step: row.step,
-        test: row.test,
-        flaky: 0,
-        passedAlone: 0,
-        slow: [],
-        last: null,
-      };
-      item.slow.push(row.seconds);
-      tests.set(key, item);
-    }
+    for (const row of event.slowest ?? []) testFor(row).slow.push(row.seconds);
     if (event.outcome === "passed")
       for (const [name, seconds] of Object.entries(event.steps ?? {}))
         steps.set(name, [...(steps.get(name) ?? []), seconds]);
@@ -642,16 +621,23 @@ export function monitorState(
 const failureSummary =
   /^(✖ failing tests:|\s*⎯+ Failed Tests? \d+ ⎯+|\s*\d+ failed$|\s*Summary \[.*\].*failed)/mu;
 
+// Only missing files mean "unavailable". Let the server report other read errors so the
+// dashboard keeps the last good result while a file is locked or a write is in progress.
+function readOptional(read) {
+  try {
+    return read();
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
 /** The real path of a log inside `folder`, or null for any path outside it, including through a link. */
 function inside(folder, path) {
   if (typeof path !== "string") return null;
-  try {
-    const full = realpathSync(resolve(folder, path));
-    const within = relative(realpathSync(folder), full);
-    return !within || within.startsWith("..") || isAbsolute(within) ? null : full;
-  } catch {
-    return null;
-  }
+  const full = realpathSync(resolve(folder, path));
+  const within = relative(realpathSync(folder), full);
+  return !within || within.startsWith("..") || isAbsolute(within) ? null : full;
 }
 
 /** The end of a file: its last `bytes`, without the partial first line when it was cut. Reads only that end, however large the file. */
@@ -671,9 +657,9 @@ function readEnd(path, bytes) {
 
 /** A failing log's test summary, or its last lines, without terminal colors. A runner prints its summary at the end, so only the last 2 MB are read. */
 function failureExcerpt(folder, path) {
-  const full = inside(folder, path);
-  if (!full) return null;
   try {
+    const full = inside(folder, path);
+    if (!full) return null;
     const lines = plain(readEnd(full, 2 * 1024 * 1024)).split(/\r?\n/u);
     const start = lines.findLastIndex((line) => failureSummary.test(line));
     return (start >= 0 ? lines.slice(start, start + 200) : lines.slice(-80))
@@ -702,13 +688,15 @@ const attemptFolder = (root, id, n) =>
 export function runDetails(root, id, n) {
   const folder = attemptFolder(root, id, n);
   if (!folder) return null;
-  const request = readJson(join(queuePaths(root).request(id), "request.json"));
-  const status = readJson(join(queuePaths(root).request(id), "status.json"));
+  const readRecord = (path) => readOptional(() => JSON.parse(readFileSync(path, "utf8")));
+  const dir = queuePaths(root).request(id);
+  const request = readRecord(join(dir, "request.json"));
+  const status = readRecord(join(dir, "status.json"));
   if (!request || !status) return null;
   const row = status.attempts.find((attempt) => attempt.n === Number(n));
   if (!row) return null;
-  const receipt = readJson(join(folder, "result.json"));
-  const js = readJson(join(folder, "js-tests", "result.json"));
+  const receipt = readRecord(join(folder, "result.json"));
+  const js = readRecord(join(folder, "js-tests", "result.json"));
   const step = (item, group) => ({
     group,
     ...stepRow(item, folder),
@@ -740,7 +728,7 @@ export function runDetails(root, id, n) {
     ],
     flaky: receipt?.flaky ?? [],
     slowest: (receipt?.slowest ?? []).slice(0, 10),
-    logs: attemptLogs(folder),
+    logs: attemptLogs(folder, readOptional),
   };
 }
 
@@ -751,9 +739,10 @@ export function runLog(root, id, n, file) {
 
 /** The end of a log by its name inside `folder`, or null for any other name. */
 function logIn(folder, file) {
-  const full = folder && logName.test(file ?? "") ? inside(folder, file) : null;
-  if (!full) return null;
-  try {
+  if (!folder || !logName.test(file ?? "")) return null;
+  return readOptional(() => {
+    const full = inside(folder, file);
+    if (!full) return null;
     const stat = statSync(full);
     return {
       file,
@@ -761,9 +750,7 @@ function logIn(folder, file) {
       modifiedAt: new Date(stat.mtimeMs).toISOString(),
       text: tail(full),
     };
-  } catch {
-    return null;
-  }
+  });
 }
 
 /** The end of a log of the inline gate holding verification slot `slot`, found from the slot's own record. */
