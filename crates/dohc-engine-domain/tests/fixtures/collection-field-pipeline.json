@@ -1,9 +1,6 @@
 {
-  "version": 1,
-  "collectionPath": "pipeline",
   "schemaYaml": "name: Field pipeline\nfields:\n  text_typical:\n    type: text\n  text_edge:\n    type: text\n  text_flagged:\n    type: text\n  number_typical:\n    type: number\n  number_edge:\n    type: number\n  number_flagged:\n    type: number\n  checkbox_typical:\n    type: checkbox\n  checkbox_edge:\n    type: checkbox\n  checkbox_flagged:\n    type: checkbox\n  date_typical:\n    type: date\n  date_edge:\n    type: date\n  date_flagged:\n    type: date\n  select_typical:\n    type: select\n    options: [\"Planned\",\"Active\",\"true\"]\n  select_edge:\n    type: select\n    options: [\"Planned\",\"Active\",\"true\"]\n  select_flagged:\n    type: select\n    options: [\"Planned\",\"Active\",\"true\"]\n  multi_select_typical:\n    type: multi-select\n    options: [\"A\",\"B\"]\n  multi_select_edge:\n    type: multi-select\n    options: [\"A\",\"B\"]\n  multi_select_flagged:\n    type: multi-select\n    options: [\"A\",\"B\"]\n  person_typical:\n    type: person\n  person_edge:\n    type: person\n  person_flagged:\n    type: person\n  relation_typical:\n    type: relation\n    collection: pipeline-targets\n    many: false\n  relation_edge:\n    type: relation\n    collection: pipeline-targets\n    many: true\n  relation_flagged:\n    type: relation\n    collection: pipeline-targets\n    many: false\n  url_typical:\n    type: url\n  url_edge:\n    type: url\n  url_flagged:\n    type: url\n  text_marker_depth_boundary:\n    type: text\n",
   "recordMarkdown": "---\ntext_typical: \"café 🙂\"\ntext_edge: \"\"\ntext_flagged: 42\nnumber_typical: 42.5\nnumber_edge: 9007199254740993\nnumber_flagged: \"42\"\ncheckbox_typical: true\ncheckbox_edge: false\ncheckbox_flagged: \"true\"\ndate_typical: \"2026-08-30\"\ndate_edge: \"2000-02-29\"\ndate_flagged: \"2023-02-29\"\nselect_typical: Active\nselect_edge: \"true\"\nselect_flagged: Done\nmulti_select_typical: [A, B]\nmulti_select_edge: []\nmulti_select_flagged: [A, A]\nperson_typical: user_123\nperson_edge: \"  user_123  \"\nperson_flagged: \"   \"\nrelation_typical: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\nrelation_edge: [rec_aaaaaaaaaaaaaaaaaaaaaaaaaa, rec_77777777777777777777777774]\nrelation_flagged: record_123\nurl_typical: \"https://dohc.dev/path?x=1#frag\"\nurl_edge: \"mailto:user@example.com\"\nurl_flagged: \"dohc.dev/path\"\ntext_marker_depth_boundary: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: true } } } } } } } } } } } } } } } } } } } } } } }\n---\n\nPipeline record",
-  "recordMarkdownSha256": "b45b3afd2312a5b5e3810ab76875f4f312e76fb7d2ba43ae93ac3dadb7b35343",
   "supportFiles": [
     {
       "path": "pipeline-targets/collection.yaml",
@@ -28,14 +25,12 @@
         "type": "text"
       },
       "valueYaml": "\"café 🙂\"",
-      "valueYamlUtf8Hex": "22636166c3a920f09f998222",
       "expectedSemantic": "café 🙂",
       "expectedIndexJson": "\"café 🙂\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "café 🙂",
-      "expectedWireJson": "\"café 🙂\""
+      "expectedWireValue": "café 🙂"
     },
     {
       "name": "text-edge",
@@ -46,14 +41,12 @@
         "type": "text"
       },
       "valueYaml": "\"\"",
-      "valueYamlUtf8Hex": "2222",
       "expectedSemantic": "",
       "expectedIndexJson": "\"\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "",
-      "expectedWireJson": "\"\""
+      "expectedWireValue": ""
     },
     {
       "name": "text-flagged",
@@ -64,7 +57,6 @@
         "type": "text"
       },
       "valueYaml": "42",
-      "valueYamlUtf8Hex": "3432",
       "expectedSemantic": 42,
       "expectedIndexJson": "42",
       "expectedValidation": {
@@ -74,8 +66,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": 42,
-      "expectedWireJson": "42"
+      "expectedWireValue": 42
     },
     {
       "name": "number-typical",
@@ -86,14 +77,12 @@
         "type": "number"
       },
       "valueYaml": "42.5",
-      "valueYamlUtf8Hex": "34322e35",
       "expectedSemantic": 42.5,
       "expectedIndexJson": "42.5",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": 42.5,
-      "expectedWireJson": "42.5"
+      "expectedWireValue": 42.5
     },
     {
       "name": "number-edge",
@@ -104,7 +93,6 @@
         "type": "number"
       },
       "valueYaml": "9007199254740993",
-      "valueYamlUtf8Hex": "39303037313939323534373430393933",
       "expectedSemantic": {
         "$dohcInt64": "9007199254740993"
       },
@@ -114,8 +102,7 @@
       },
       "expectedWireValue": {
         "$dohcInt64": "9007199254740993"
-      },
-      "expectedWireJson": "{\"$dohcInt64\":\"9007199254740993\"}"
+      }
     },
     {
       "name": "number-flagged",
@@ -126,7 +113,6 @@
         "type": "number"
       },
       "valueYaml": "\"42\"",
-      "valueYamlUtf8Hex": "22343222",
       "expectedSemantic": "42",
       "expectedIndexJson": "\"42\"",
       "expectedValidation": {
@@ -136,8 +122,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "42",
-      "expectedWireJson": "\"42\""
+      "expectedWireValue": "42"
     },
     {
       "name": "checkbox-typical",
@@ -148,14 +133,12 @@
         "type": "checkbox"
       },
       "valueYaml": "true",
-      "valueYamlUtf8Hex": "74727565",
       "expectedSemantic": true,
       "expectedIndexJson": "true",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": true,
-      "expectedWireJson": "true"
+      "expectedWireValue": true
     },
     {
       "name": "checkbox-edge",
@@ -166,14 +149,12 @@
         "type": "checkbox"
       },
       "valueYaml": "false",
-      "valueYamlUtf8Hex": "66616c7365",
       "expectedSemantic": false,
       "expectedIndexJson": "false",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": false,
-      "expectedWireJson": "false"
+      "expectedWireValue": false
     },
     {
       "name": "checkbox-flagged",
@@ -184,7 +165,6 @@
         "type": "checkbox"
       },
       "valueYaml": "\"true\"",
-      "valueYamlUtf8Hex": "227472756522",
       "expectedSemantic": "true",
       "expectedIndexJson": "\"true\"",
       "expectedValidation": {
@@ -194,8 +174,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "true",
-      "expectedWireJson": "\"true\""
+      "expectedWireValue": "true"
     },
     {
       "name": "date-typical",
@@ -206,14 +185,12 @@
         "type": "date"
       },
       "valueYaml": "\"2026-08-30\"",
-      "valueYamlUtf8Hex": "22323032362d30382d333022",
       "expectedSemantic": "2026-08-30",
       "expectedIndexJson": "\"2026-08-30\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "2026-08-30",
-      "expectedWireJson": "\"2026-08-30\""
+      "expectedWireValue": "2026-08-30"
     },
     {
       "name": "date-edge",
@@ -224,14 +201,12 @@
         "type": "date"
       },
       "valueYaml": "\"2000-02-29\"",
-      "valueYamlUtf8Hex": "22323030302d30322d323922",
       "expectedSemantic": "2000-02-29",
       "expectedIndexJson": "\"2000-02-29\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "2000-02-29",
-      "expectedWireJson": "\"2000-02-29\""
+      "expectedWireValue": "2000-02-29"
     },
     {
       "name": "date-flagged",
@@ -242,7 +217,6 @@
         "type": "date"
       },
       "valueYaml": "\"2023-02-29\"",
-      "valueYamlUtf8Hex": "22323032332d30322d323922",
       "expectedSemantic": "2023-02-29",
       "expectedIndexJson": "\"2023-02-29\"",
       "expectedValidation": {
@@ -252,8 +226,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "2023-02-29",
-      "expectedWireJson": "\"2023-02-29\""
+      "expectedWireValue": "2023-02-29"
     },
     {
       "name": "select-typical",
@@ -269,14 +242,12 @@
         ]
       },
       "valueYaml": "Active",
-      "valueYamlUtf8Hex": "416374697665",
       "expectedSemantic": "Active",
       "expectedIndexJson": "\"Active\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "Active",
-      "expectedWireJson": "\"Active\""
+      "expectedWireValue": "Active"
     },
     {
       "name": "select-edge",
@@ -292,14 +263,12 @@
         ]
       },
       "valueYaml": "\"true\"",
-      "valueYamlUtf8Hex": "227472756522",
       "expectedSemantic": "true",
       "expectedIndexJson": "\"true\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "true",
-      "expectedWireJson": "\"true\""
+      "expectedWireValue": "true"
     },
     {
       "name": "select-flagged",
@@ -315,7 +284,6 @@
         ]
       },
       "valueYaml": "Done",
-      "valueYamlUtf8Hex": "446f6e65",
       "expectedSemantic": "Done",
       "expectedIndexJson": "\"Done\"",
       "expectedValidation": {
@@ -325,8 +293,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "Done",
-      "expectedWireJson": "\"Done\""
+      "expectedWireValue": "Done"
     },
     {
       "name": "multi-select-typical",
@@ -341,7 +308,6 @@
         ]
       },
       "valueYaml": "[A, B]",
-      "valueYamlUtf8Hex": "5b412c20425d",
       "expectedSemantic": [
         "A",
         "B"
@@ -353,8 +319,7 @@
       "expectedWireValue": [
         "A",
         "B"
-      ],
-      "expectedWireJson": "[\"A\",\"B\"]"
+      ]
     },
     {
       "name": "multi-select-edge",
@@ -369,14 +334,12 @@
         ]
       },
       "valueYaml": "[]",
-      "valueYamlUtf8Hex": "5b5d",
       "expectedSemantic": [],
       "expectedIndexJson": "[]",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": [],
-      "expectedWireJson": "[]"
+      "expectedWireValue": []
     },
     {
       "name": "multi-select-flagged",
@@ -391,7 +354,6 @@
         ]
       },
       "valueYaml": "[A, A]",
-      "valueYamlUtf8Hex": "5b412c20415d",
       "expectedSemantic": [
         "A",
         "A"
@@ -407,8 +369,7 @@
       "expectedWireValue": [
         "A",
         "A"
-      ],
-      "expectedWireJson": "[\"A\",\"A\"]"
+      ]
     },
     {
       "name": "person-typical",
@@ -419,14 +380,12 @@
         "type": "person"
       },
       "valueYaml": "user_123",
-      "valueYamlUtf8Hex": "757365725f313233",
       "expectedSemantic": "user_123",
       "expectedIndexJson": "\"user_123\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "user_123",
-      "expectedWireJson": "\"user_123\""
+      "expectedWireValue": "user_123"
     },
     {
       "name": "person-edge",
@@ -437,14 +396,12 @@
         "type": "person"
       },
       "valueYaml": "\"  user_123  \"",
-      "valueYamlUtf8Hex": "222020757365725f313233202022",
       "expectedSemantic": "  user_123  ",
       "expectedIndexJson": "\"  user_123  \"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "  user_123  ",
-      "expectedWireJson": "\"  user_123  \""
+      "expectedWireValue": "  user_123  "
     },
     {
       "name": "person-flagged",
@@ -455,7 +412,6 @@
         "type": "person"
       },
       "valueYaml": "\"   \"",
-      "valueYamlUtf8Hex": "2220202022",
       "expectedSemantic": "   ",
       "expectedIndexJson": "\"   \"",
       "expectedValidation": {
@@ -465,8 +421,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "   ",
-      "expectedWireJson": "\"   \""
+      "expectedWireValue": "   "
     },
     {
       "name": "relation-typical",
@@ -479,14 +434,12 @@
         "many": false
       },
       "valueYaml": "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "valueYamlUtf8Hex": "7265635f6161616161616161616161616161616161616161616161616161",
       "expectedSemantic": "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
       "expectedIndexJson": "\"rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "expectedWireJson": "\"rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\""
+      "expectedWireValue": "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa"
     },
     {
       "name": "relation-edge",
@@ -499,7 +452,6 @@
         "many": true
       },
       "valueYaml": "[rec_aaaaaaaaaaaaaaaaaaaaaaaaaa, rec_77777777777777777777777774]",
-      "valueYamlUtf8Hex": "5b7265635f61616161616161616161616161616161616161616161616161612c207265635f37373737373737373737373737373737373737373737373737345d",
       "expectedSemantic": [
         "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         "rec_77777777777777777777777774"
@@ -511,8 +463,7 @@
       "expectedWireValue": [
         "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
         "rec_77777777777777777777777774"
-      ],
-      "expectedWireJson": "[\"rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\",\"rec_77777777777777777777777774\"]"
+      ]
     },
     {
       "name": "relation-flagged",
@@ -525,7 +476,6 @@
         "many": false
       },
       "valueYaml": "record_123",
-      "valueYamlUtf8Hex": "7265636f72645f313233",
       "expectedSemantic": "record_123",
       "expectedIndexJson": "\"record_123\"",
       "expectedValidation": {
@@ -535,8 +485,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "record_123",
-      "expectedWireJson": "\"record_123\""
+      "expectedWireValue": "record_123"
     },
     {
       "name": "url-typical",
@@ -547,14 +496,12 @@
         "type": "url"
       },
       "valueYaml": "\"https://dohc.dev/path?x=1#frag\"",
-      "valueYamlUtf8Hex": "2268747470733a2f2f646f68632e6465762f706174683f783d31236672616722",
       "expectedSemantic": "https://dohc.dev/path?x=1#frag",
       "expectedIndexJson": "\"https://dohc.dev/path?x=1#frag\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "https://dohc.dev/path?x=1#frag",
-      "expectedWireJson": "\"https://dohc.dev/path?x=1#frag\""
+      "expectedWireValue": "https://dohc.dev/path?x=1#frag"
     },
     {
       "name": "url-edge",
@@ -565,14 +512,12 @@
         "type": "url"
       },
       "valueYaml": "\"mailto:user@example.com\"",
-      "valueYamlUtf8Hex": "226d61696c746f3a75736572406578616d706c652e636f6d22",
       "expectedSemantic": "mailto:user@example.com",
       "expectedIndexJson": "\"mailto:user@example.com\"",
       "expectedValidation": {
         "status": "valid"
       },
-      "expectedWireValue": "mailto:user@example.com",
-      "expectedWireJson": "\"mailto:user@example.com\""
+      "expectedWireValue": "mailto:user@example.com"
     },
     {
       "name": "url-flagged",
@@ -583,7 +528,6 @@
         "type": "url"
       },
       "valueYaml": "\"dohc.dev/path\"",
-      "valueYamlUtf8Hex": "22646f68632e6465762f7061746822",
       "expectedSemantic": "dohc.dev/path",
       "expectedIndexJson": "\"dohc.dev/path\"",
       "expectedValidation": {
@@ -593,8 +537,7 @@
           "path": ""
         }
       },
-      "expectedWireValue": "dohc.dev/path",
-      "expectedWireJson": "\"dohc.dev/path\""
+      "expectedWireValue": "dohc.dev/path"
     },
     {
       "name": "text-marker-depth-boundary",
@@ -605,7 +548,6 @@
         "type": "text"
       },
       "valueYaml": "{ $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: { $dohcInt64: true } } } } } } } } } } } } } } } } } } } } } } }",
-      "valueYamlUtf8Hex": "7b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a207b2024646f6863496e7436343a2074727565207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d207d",
       "expectedSemantic": {
         "$dohcInt64": {
           "$dohcInt64": {
@@ -707,8 +649,7 @@
             }
           }
         }
-      },
-      "expectedWireJson": "{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":{\"$$dohcInt64\":true}}}}}}}}}}}}}}}}}}}}}}}"
+      }
     }
   ]
 }

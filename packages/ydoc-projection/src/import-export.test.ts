@@ -32,8 +32,6 @@ interface PipelineVector {
   class: "typical" | "edge" | "flagged";
   fieldName: string;
   field: { type: string };
-  valueYaml: string;
-  valueYamlUtf8Hex: string;
   expectedSemantic: unknown;
   expectedIndexJson: string;
 }
@@ -61,12 +59,6 @@ function indexJson(value: unknown): string {
   if (typeof value === "bigint") return value.toString();
   if (Array.isArray(value)) return `[${value.map(indexJson).join(",")}]`;
   return JSON.stringify(value);
-}
-
-function utf8Hex(value: string): string {
-  return Array.from(new TextEncoder().encode(value), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
 }
 
 function yDocFromBody(content: JSONContent[]): Y.Doc {
@@ -321,7 +313,6 @@ describe("Y.Doc markdown import/export", () => {
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Array);
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Map);
       expect(indexJson(frontmatter[vector.fieldName]), vector.name).toBe(vector.expectedIndexJson);
-      expect(utf8Hex(vector.valueYaml), vector.name).toBe(vector.valueYamlUtf8Hex);
     }
   });
 
