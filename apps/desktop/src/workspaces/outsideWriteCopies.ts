@@ -11,11 +11,12 @@ import {
   unlink,
   type FileHandle,
 } from "node:fs/promises";
-import { dirname, join, posix, relative, sep } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { z } from "zod";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
-import { identityOf } from "./folderIdentity";
+import { folderIdentity, identityOf } from "./folderIdentity";
 import {
   localStateFolder,
   localStateOpened,
@@ -137,28 +138,46 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       access: "entry",
     });
   const checked = async (path: string) => (await resolved(path)).resolvedAbsolute;
-  // An unresolved folder cannot be the resolved destination of this write.
-  // Keep its receipts and report the problem when listing them. Never turn
-  // an unreadable path into permission to replace a file there.
-  async function copyPath(path: string, writing?: string) {
-    return checked(path).catch((error: unknown) => {
-      if (writing === undefined || posix.dirname(path) === posix.dirname(writing)) throw error;
-      return undefined;
-    });
-  }
-  async function copyEntry(path: string, writing?: string) {
-    const absolute = await copyPath(path, writing);
-    if (!absolute) return undefined;
+  async function copyEntry(path: string) {
+    const absolute = await checked(path);
     const entry = await lstat(absolute, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
       throw error;
     });
     return entry?.isFile() ? entry : null;
   }
+  // Keep an inaccessible receipt and report it when listing. Do not let
+  // another directory's failure block this write. Compare the folders on
+  // disk too, since realpath can preserve the case supplied by the caller.
+  async function relatedPath(copy: string, path: string, target: string) {
+    try {
+      const saved = await checked(copy);
+      if (dirname(saved) === dirname(target)) return saved;
+      const folder = await folderIdentity(dirname(saved));
+      if (folder && folder === (await folderIdentity(dirname(target)))) return saved;
+    } catch (error) {
+      if (pathCollisionKey(posix.dirname(copy)) === pathCollisionKey(posix.dirname(path)))
+        throw error;
+    }
+    return undefined;
+  }
+  async function sameLink(saved: string, target: string) {
+    const left = basename(await realpath(saved));
+    const right = basename(await realpath(target));
+    if (left === right) return true;
+    const key = pathCollisionKey(left);
+    if (key !== pathCollisionKey(right)) return false;
+    // On a case-folding disk realpath can preserve the caller's spelling,
+    // but the directory still lists a single name for that link.
+    const names = (await readdir(dirname(saved))).filter((name) => pathCollisionKey(name) === key);
+    if (names.length === 1) return true;
+    if (names.includes(left) && names.includes(right)) return false;
+    throw new Error(`Cannot identify the entry for the kept copy at ${saved}.`);
+  }
   // If the engine stopped without a reply, only the original file counts.
   // Another program might have taken the name first, or kept writing through
   // an open handle after the move. Neither the name nor the digest suffices.
-  async function recoverMove(dir: string, name: string, retry: (error: unknown) => undefined) {
+  async function recoverMove(dir: string, name: string, deferred: Map<string, unknown>) {
     const match =
       /^(moved-[a-f0-9-]{36}\.json)\.(\d+)\.(\d+)(?:\.([a-f0-9]{64})\.(\d+)\.(\d+))?\.moving$/.exec(
         name,
@@ -166,8 +185,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     if (!match) return;
     const moving = join(dir, name);
     const record = await readRecord(moving);
-    const copy = await copyEntry(record.copy).catch(retry);
-    if (copy === undefined) return { ...record, name };
+    const retry = (error: unknown) => {
+      deferred.set(record.id, error);
+      return { ...record, name };
+    };
     const original = (entry: BigIntStats | null) =>
       entry !== null && String(entry.dev) === match[2] && String(entry.ino) === match[3];
     // Each attempt has its own pending name. A failed attempt can still
@@ -175,6 +196,12 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     if (!/^[a-f0-9-]{36}$/.test(record.id))
       throw new CopyRecordError(moving, new Error("Invalid kept copy id."));
     const receipt = join(dir, `moved-${record.id}.json`);
+    let copy: BigIntStats | null;
+    try {
+      copy = await copyEntry(record.copy);
+    } catch (error) {
+      return retry(error);
+    }
     if (original(copy)) {
       await rename(moving, receipt);
       return;
@@ -190,17 +217,20 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       throw error;
     });
     if (previous?.id === record.id) {
-      const prior = await copyEntry(previous.copy).catch(retry);
-      if (prior === undefined) return { ...record, name };
-      // An editor can even save the incoming bytes before the move. Require
-      // the identity of the file the engine actually staged as well.
-      if (
-        !prior ||
-        (String(prior.dev) === match[5] &&
-          String(prior.ino) === match[6] &&
-          (await digest(await checked(previous.copy))) === match[4])
-      )
-        await unlink(receipt);
+      try {
+        const prior = await copyEntry(previous.copy);
+        // An editor can even save the incoming bytes before the move. Require
+        // the identity of the file the engine actually staged as well.
+        if (
+          !prior ||
+          (String(prior.dev) === match[5] &&
+            String(prior.ino) === match[6] &&
+            (await digest(await checked(previous.copy))) === match[4])
+        )
+          await unlink(receipt);
+      } catch (error) {
+        return retry(error);
+      }
     }
     if (copy) {
       // A save may have won the last race before the rename, followed by
@@ -213,21 +243,19 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   let loaded: Promise<{
     rows: SavedCopy[];
     errors: CopyRecordError[];
-    deferred: unknown[];
+    deferred: Map<string, unknown>;
   }> | null = null;
   async function records() {
     if (loaded === null)
       loaded = directory()
         .then(async (dir) => {
           const errors: CopyRecordError[] = [];
-          const deferred: unknown[] = [];
+          const deferred = new Map<string, unknown>();
           const names = await readdir(dir);
           const moves = names.filter((name) => name.endsWith(".moving"));
           const uncertain: SavedCopy[] = [];
           for (const name of moves) {
-            const row = await recoverMove(dir, name, (error) => {
-              deferred.push(error);
-            });
+            const row = await recoverMove(dir, name, deferred);
             if (row) uncertain.push(row);
           }
           const rows = await Promise.all(
@@ -251,7 +279,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           throw error;
         });
     const result = await loaded;
-    if (result.errors.length || result.deferred.length) loaded = null;
+    if (result.errors.length || result.deferred.size) loaded = null;
     return result;
   }
   async function readSource(path: string) {
@@ -269,7 +297,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
   }
   function keptName(path: string) {
-    return posix.basename(path).toLowerCase().includes(" (kept copy");
+    return pathCollisionKey(posix.basename(path)).includes(" (kept copy");
   }
   // Another page can take a kept name, even through an alias of its folder.
   // Check the original itself before allowing an ordinary write to replace it.
@@ -277,18 +305,18 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     // A Windows short name can alias a copy only while the entry exists.
     if (!keptName(path) && !(process.platform === "win32" && posix.basename(path).includes("~")))
       return;
-    const { rows, errors } = await records();
+    const { rows, errors, deferred } = await records();
     if (errors.length) throw errors[0];
     let moved: SavedCopy | undefined;
     for (const row of rows) {
       if (!row.name.startsWith("moved-")) continue;
-      const saved = await copyPath(row.copy, path);
+      const saved = await relatedPath(row.copy, path, source.absolute);
       if (!saved) continue;
       if (saved === source.absolute) {
+        if (deferred.has(row.id)) throw deferred.get(row.id);
         moved = row;
         break;
       }
-      if (dirname(saved) !== dirname(source.absolute)) continue;
       const entry = await lstat(saved, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
         throw error;
@@ -297,11 +325,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         continue;
       // One entry can have several spellings. Two hard links can also
       // share a file number, but only the entry being moved loses its name.
-      if (
-        (entry.nlink === 1n && entry.ino !== 0n) ||
-        (await realpath(saved)) === (await realpath(source.absolute))
-      )
+      if ((entry.nlink === 1n && entry.ino !== 0n) || (await sameLink(saved, source.absolute))) {
+        if (deferred.has(row.id)) throw deferred.get(row.id);
         moved = row;
+      }
     }
     // An editor can save identical bytes through a rename while we hash
     // or look up the notice. Never downgrade that race to an ordinary write.
@@ -320,13 +347,16 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   // Someone may have moved a copy away since the last notice poll. Reuse
   // its name only after retiring the old receipt, including a pending move.
   async function beforeReuse(path: string) {
-    const { rows, errors } = await records();
+    const { rows, errors, deferred } = await records();
     if (errors.length) throw errors[0];
-    const leaf = (name: string) => posix.basename(name).normalize("NFC").toLowerCase();
+    const leaf = (name: string) => pathCollisionKey(posix.basename(name));
     const name = leaf(path);
+    const target = await checked(path);
     for (const row of [...rows]) {
       if (leaf(row.copy) !== name) continue;
-      if ((await copyEntry(row.copy, path)) === null) await forget(rows, row);
+      if (!(await relatedPath(row.copy, path, target))) continue;
+      if (deferred.has(row.id)) throw deferred.get(row.id);
+      if (!(await copyEntry(row.copy))) await forget(rows, row);
     }
   }
   async function list(onReadError: (error: unknown) => void): Promise<[string, string, string][]> {
@@ -338,8 +368,9 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     });
     const { rows: savedRecords, errors, deferred } = await records();
     errors.forEach(onReadError);
-    deferred.forEach(onReadError);
+    for (const error of deferred.values()) onReadError(error);
     for (const record of [...savedRecords].sort((a, b) => a.createdAtMs - b.createdAtMs)) {
+      if (deferred.has(record.id)) continue;
       const exists = await copyEntry(record.copy).catch((error: unknown) => {
         onReadError(error);
       });

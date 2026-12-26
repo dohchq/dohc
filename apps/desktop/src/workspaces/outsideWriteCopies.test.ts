@@ -8,6 +8,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rmdir,
   symlink,
@@ -246,6 +247,56 @@ describe("materialization keeps outside bytes before replacement", () => {
     for (const [, name] of after) expect(await readFile(file(name), "utf8")).toBe("local");
   });
 
+  it("recognizes a kept file even when realpath preserves an alternate folder spelling", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const folder = join(rootPath, "Photos");
+    const alias = join(rootPath, "alternate");
+    await mkdir(folder);
+    await symlink(folder, alias, process.platform === "win32" ? "junction" : "dir");
+    const film = join(folder, "a.mov");
+    await writeFile(film, "local");
+    await copies.beforeWrite(
+      "Photos/a.mov",
+      { sha256: hash("other") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(film, join(folder, name)),
+    );
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const root = await actual.realpath(rootPath);
+    vi.mocked(realpath).mockImplementation((async (path: PathLike) =>
+      path === alias ? join(root, "alternate") : actual.realpath(path)) as typeof realpath);
+    await expect(
+      copies.beforeWrite(
+        "alternate/a (kept copy).mov",
+        Buffer.from("local"),
+        () => true,
+        isRecorded,
+      ),
+    ).resolves.toMatchObject({ unchanged: true });
+  });
+
+  it("retires a missing notice before reuse with a Unicode-equivalent name", async () => {
+    const { rootPath, copies, isRecorded } = await setup();
+    const film = join(rootPath, "Straße.mov");
+    await writeFile(film, "local");
+    await copies.beforeWrite(
+      "Straße.mov",
+      { sha256: hash("other") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(film, join(rootPath, name)),
+    );
+    await rename(join(rootPath, "Straße (kept copy).mov"), film);
+    await copies.beforeWrite(
+      "STRASSE (kept copy).mov",
+      Buffer.from("other"),
+      () => true,
+      isRecorded,
+    );
+    expect(await readdir(join(rootPath, ".dohc/local/outside-write-copies"))).toEqual([]);
+  });
+
   it("never falls back to an ordinary replacement after a save while reading a kept file", async () => {
     const { rootPath, copies, isRecorded } = await setup();
     const film = join(rootPath, "film.mov");
@@ -374,36 +425,49 @@ describe("materialization keeps outside bytes before replacement", () => {
     ).resolves.toMatchObject({ kept: false });
   });
 
-  it("does not let a replaced parent folder block another kept copy", async () => {
-    const { rootPath, copies, workspace, isRecorded } = await setup();
-    const file = (path: string) => join(rootPath, path);
-    const move = async (folder: string) => {
-      const path = folder + "/a.mov";
-      await mkdir(file(folder));
-      await writeFile(file(path), "local");
-      await copies.beforeWrite(
-        path,
-        { sha256: hash("other") },
-        () => true,
-        isRecorded,
-        async (_, dest) => rename(file(path), file(folder + "/" + dest)),
-      );
-    };
-    await move("first");
-    await rename(file("first"), file("elsewhere"));
-    await writeFile(file("first"), "new");
-    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
-      if (path === file("first/a (kept copy).mov"))
-        throw Object.assign(new Error("Not a directory"), { code: "ENOTDIR" });
-      return actual.lstat(path, options);
-    }) as typeof lstat);
-    await move("second");
-    expect(await outsideWriteCopies(workspace).list()).toEqual([
-      ["second/a.mov", "second/a (kept copy).mov", expect.any(String)],
-    ]);
-    expect(await readFile(file("elsewhere/a (kept copy).mov"), "utf8")).toBe("local");
-  });
+  it.each(["ENOTDIR", "EACCES"])(
+    "does not let a parent folder with %s block another kept copy",
+    async (code) => {
+      const { rootPath, copies, workspace, isRecorded } = await setup();
+      const file = (path: string) => join(rootPath, path);
+      const move = async (folder: string) => {
+        const path = folder + "/a.mov";
+        await mkdir(file(folder));
+        await writeFile(file(path), "local");
+        await copies.beforeWrite(
+          path,
+          { sha256: hash("other") },
+          () => true,
+          isRecorded,
+          async (_, dest) => rename(file(path), file(folder + "/" + dest)),
+        );
+      };
+      await move("first");
+      if (code === "ENOTDIR") {
+        await rename(file("first"), file("elsewhere"));
+        await writeFile(file("first"), "new");
+      }
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+        if (path === file("first/a (kept copy).mov"))
+          throw Object.assign(new Error(code), { code });
+        return actual.lstat(path, options);
+      }) as typeof lstat);
+      await move("second");
+      const report = vi.fn();
+      const reopened = outsideWriteCopies(workspace);
+      expect(await reopened.list(report)).toEqual([
+        ["second/a.mov", "second/a (kept copy).mov", expect.any(String)],
+      ]);
+      if (code === "EACCES") {
+        expect(report).toHaveBeenCalledTimes(1);
+        vi.mocked(lstat).mockRestore();
+        expect(await reopened.list()).toHaveLength(2);
+      } else {
+        expect(await readFile(file("elsewhere/a (kept copy).mov"), "utf8")).toBe("local");
+      }
+    },
+  );
 
   // The engine identifies its temporary file in the pending receipt
   // before moving either directory entry.
