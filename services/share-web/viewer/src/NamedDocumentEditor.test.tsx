@@ -62,9 +62,7 @@ it("takes no edit from an editor still on the document the session left", async 
   const live = session("Old text");
   const replaced = live.doc,
     successor = markdownToYDoc("New text");
-  await act(async () =>
-    root.render(<NamedDocumentEditor session={live} path="docs/a.md" onState={() => {}} />),
-  );
+  await act(async () => root.render(<NamedDocumentEditor session={live} path="docs/a.md" />));
   live.doc = successor;
   await act(async () => quote());
   expect(yDocToMarkdown(replaced)).not.toContain(">");

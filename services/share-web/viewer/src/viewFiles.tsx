@@ -766,6 +766,7 @@ interface FileViewProps {
 }
 
 export function FileView(props: FileViewProps) {
+  const [heading, setHeading] = useState<{ path: string; hash: string; session: string }>();
   if (props.scope === null) return <FileLoading />;
   // A new object at the same path is a different file. Without an object ID
   // we can't distinguish a save from a replacement, so reset on each hash.
@@ -775,6 +776,15 @@ export function FileView(props: FileViewProps) {
     <FilePreview
       key={JSON.stringify([props.scope, session, file.path, identity, file.contentKind])}
       {...props}
+      onNavigate={(path, hash) => {
+        setHeading(hash ? { path, hash, session } : undefined);
+        props.onSelect(path);
+      }}
+      takeHeading={() => {
+        if (!heading) return;
+        setHeading(undefined);
+        if (heading.session === session && heading.path === file.path) return heading.hash;
+      }}
     />
   );
 }
@@ -784,7 +794,12 @@ type Preview =
   | { status: "drawing"; scene: PublicExcalidrawScene }
   | { status: "refreshing" | "unavailable" };
 
-function FilePreview(props: FileViewProps) {
+function FilePreview(
+  props: FileViewProps & {
+    onNavigate: (path: string, hash: string) => void;
+    takeHeading: () => string | undefined;
+  },
+) {
   const missing = useRef(false);
   const cacheKey = `${props.session}:${props.file.blobSha256}`;
   const [preview, setPreview] = useState<Preview>();
@@ -887,7 +902,8 @@ function FilePreview(props: FileViewProps) {
         resolveLink={(href) =>
           found(href, resolveSharedFile(href, props.file.path, fileMap)?.path ?? null)
         }
-        onNavigate={props.onSelect}
+        onNavigate={props.onNavigate}
+        takeHeading={props.takeHeading}
         collapseProperties
       />
     );
@@ -1005,6 +1021,18 @@ export function DownloadCard(props: { file: SharedFile; session: string }) {
 }
 
 /** A page that stands alone: the mark, what happened, and the next step when there is one. */
+export function VersionMismatchPage({ children }: { children?: ReactNode }) {
+  return (
+    <StatePage icon="refresh" title="This page does not match its server.">
+      <p>Reload it to get the version the server expects.</p>
+      <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
+        Reload
+      </button>
+      {children}
+    </StatePage>
+  );
+}
+
 export function StatePage(props: {
   icon: "unlink" | "alert" | "refresh" | "users" | "info";
   failed?: boolean;
@@ -1040,7 +1068,7 @@ function FileLoading() {
   );
 }
 
-export function Opening() {
+export function Opening({ label = "Opening shared files" }: { label?: string }) {
   return (
     <div className="state-page">
       <span className="bar-mark">
@@ -1049,7 +1077,7 @@ export function Opening() {
       <main className="state opening" aria-busy="true">
         <div className="pending-state">
           <span className="pending-ring" aria-hidden="true" />
-          <span>Opening shared files</span>
+          <span>{label}</span>
         </div>
       </main>
     </div>

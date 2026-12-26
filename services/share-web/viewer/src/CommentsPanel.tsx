@@ -11,14 +11,13 @@ import {
   parseDiscussionActivity,
   parseDiscussionPage,
   parseDiscussionWriteState,
-  type DeletedDiscussionMessage,
   type PublicDiscussionMessage,
   type PublicDiscussionPage,
   type ShareAccess,
 } from "./model";
 import { RETRY_BUDGET_MS, RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import { LINK_REFUSALS, parseLinkRefusal } from "@dohc/security-contract/link-refusal";
-import { untilVisible } from "./viewFiles";
+import { SESSION_HEADER, untilVisible, waitForRetry } from "./viewFiles";
 
 class VerifiedLinkRefusal extends Error {
   constructor(
@@ -47,7 +46,6 @@ async function readLinkRefusal(response: Response): Promise<VerifiedLinkRefusal 
 const refusalMessage = (error: unknown, fallback: string) =>
   error instanceof VerifiedLinkRefusal ? error.message : fallback;
 
-const SESSION_HEADER = "x-dohc-link-session";
 const DISCUSSION_ACTIVITY_HOLD_MS = 30_000;
 const DISCUSSION_ACTIVITY_LIMIT = 100;
 const SUBMIT_STATUS_ID = "comment-submit-status";
@@ -62,25 +60,6 @@ interface SubmitIntent {
   body: string;
   claimedName?: string;
   idempotencyKey: string;
-}
-
-function waitForRetry(delayMs: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(new Error("cancelled"));
-      return;
-    }
-    let timeoutId = 0;
-    const cancel = () => {
-      window.clearTimeout(timeoutId);
-      reject(new Error("cancelled"));
-    };
-    timeoutId = window.setTimeout(() => {
-      signal.removeEventListener("abort", cancel);
-      resolve();
-    }, delayMs);
-    signal.addEventListener("abort", cancel, { once: true });
-  });
 }
 
 async function boundedRequest(
@@ -133,7 +112,6 @@ async function loadDiscussionPage(
   session: string,
   cursor: string | null,
   signal: AbortSignal,
-  isCurrent: () => boolean,
 ): Promise<PublicDiscussionPage> {
   const search = new URLSearchParams({ direction: "newest-first" });
   if (cursor !== null) search.set("cursor", cursor);
@@ -143,14 +121,14 @@ async function loadDiscussionPage(
     false,
     signal,
   );
-  if (!isCurrent()) {
+  if (signal.aborted) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error("cancelled");
   }
   if (!response.ok) throw new Error("refused");
   const body: unknown = await response.json();
-  if (!isCurrent()) throw new Error("cancelled");
-  const page = parseDiscussionPage(body, "newest-first");
+  if (signal.aborted) throw new Error("cancelled");
+  const page = parseDiscussionPage(body);
   if (!page) throw new Error("refused");
   return page;
 }
@@ -159,14 +137,13 @@ async function followDiscussionActivity(
   session: string,
   baselineRevision: number,
   signal: AbortSignal,
-  isCurrent: () => boolean,
   apply: (activity: NonNullable<ReturnType<typeof parseDiscussionActivity>>) => boolean,
   refused: (message: string | null) => void,
 ): Promise<ActivityFollowerResult> {
   let since = baselineRevision;
   let holdMs = 0;
   let retryDelayMs = RETRY_INITIAL_MS;
-  while (isCurrent() && !signal.aborted) {
+  while (!signal.aborted) {
     if (document.visibilityState === "hidden") {
       await untilVisible(signal);
       // Reads what was missed at once, then waits for more.
@@ -188,17 +165,17 @@ async function followDiscussionActivity(
         signal,
       );
     } catch {
-      if (!isCurrent() || signal.aborted) return "cancelled";
+      if (signal.aborted) return "cancelled";
       await waitForRetry(retryDelayMs, signal).catch(() => undefined);
       retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
       continue;
     }
-    if (!isCurrent()) {
+    if (signal.aborted) {
       await response.body?.cancel().catch(() => undefined);
       return "cancelled";
     }
     const refusal = await readLinkRefusal(response);
-    if (!isCurrent() || signal.aborted) return "cancelled";
+    if (signal.aborted) return "cancelled";
     if (refusal) {
       refused(refusal.message);
       if (!refusal.retryable) return "stopped";
@@ -218,7 +195,7 @@ async function followDiscussionActivity(
     try {
       body = await response.json();
     } catch (error: unknown) {
-      if (!isCurrent() || signal.aborted) return "cancelled";
+      if (signal.aborted) return "cancelled";
       if (error instanceof SyntaxError) {
         refused(null);
         return "stopped";
@@ -227,7 +204,7 @@ async function followDiscussionActivity(
       retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
       continue;
     }
-    if (!isCurrent()) return "cancelled";
+    if (signal.aborted) return "cancelled";
     const activity = parseDiscussionActivity(body);
     if (
       !activity ||
@@ -307,17 +284,22 @@ function CommentRow({ message, nowMs }: { message: PublicDiscussionMessage; nowM
   );
 }
 
-export function CommentsPanel(props: {
+interface CommentsPanelProps {
   access: ShareAccess;
   session: string;
   onAccessChange?: (session: string, access: ShareAccess) => void;
   /** Hears how many comments are loaded, and whether earlier ones remain. */
   onCount?: (count: number, more: boolean) => void;
-}) {
+}
+
+export function CommentsPanel(props: CommentsPanelProps) {
+  return <SessionComments key={props.session} {...props} />;
+}
+
+function SessionComments(props: CommentsPanelProps) {
   const [messages, setMessages] = useState<PublicDiscussionMessage[] | null>(null);
   const [loadState, setLoadState] = useState<InitialLoadState>("loading");
   const [loadError, setLoadError] = useState("Comments didn't load.");
-  const [loadStateSession, setLoadStateSession] = useState(props.session);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [earlierCursor, setEarlierCursor] = useState<string | null>(null);
   const [earlierPending, setEarlierPending] = useState(false);
@@ -330,15 +312,12 @@ export function CommentsPanel(props: {
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [followerError, setFollowerError] = useState<string | null>(null);
   const [followerPhase, setFollowerPhase] = useState<FollowerPhase>("live");
-  const sessionRef = useRef(props.session);
   const messagesRef = useRef<PublicDiscussionMessage[] | null>(null);
-  const pageTokenRef = useRef<symbol | null>(null);
   const pageControllerRef = useRef<AbortController | null>(null);
   const earlierPendingRef = useRef(false);
   const hasEarlierHistoryRef = useRef(false);
   const seenEarlierCursorsRef = useRef(new Set<string>());
-  const withheldTombstonesRef = useRef(new Map<string, DeletedDiscussionMessage>());
-  const submitTokenRef = useRef<symbol | null>(null);
+  const withheldTombstonesRef = useRef(new Map<string, PublicDiscussionMessage>());
   const submitControllerRef = useRef<AbortController | null>(null);
   const pendingRef = useRef(false);
   const intentRef = useRef<SubmitIntent | null>(null);
@@ -350,7 +329,6 @@ export function CommentsPanel(props: {
   const normalizedName =
     claimedName.length === 0 ? null : normalizeShareDiscussionDisplayName(claimedName);
   const nameInvalid = normalizedName?.ok === false ? normalizedName.reason : null;
-  sessionRef.current = props.session;
   onAccessChangeRef.current = props.onAccessChange;
 
   const adoptProfileName = (profileName: string | null) => {
@@ -379,13 +357,8 @@ export function CommentsPanel(props: {
         windowMerge.withheldTombstones,
       );
       if (!retained) return false;
-      const retainedTombstones: DeletedDiscussionMessage[] = [];
-      for (const message of retained) {
-        if (!message.deleted) return false;
-        retainedTombstones.push(message);
-      }
       withheldTombstonesRef.current = new Map(
-        retainedTombstones.map((message) => [message.messageId, message]),
+        retained.map((message) => [message.messageId, message]),
       );
       merged = windowMerge.messages;
     } else {
@@ -411,57 +384,27 @@ export function CommentsPanel(props: {
     session: string,
     baselineRevision: number,
     controller: AbortController,
-    isCurrent: () => boolean,
     recovering: boolean,
   ) => {
     void followDiscussionActivity(
       session,
       baselineRevision,
       controller.signal,
-      isCurrent,
       (activity) => applyActivity(session, activity, recovering),
       setFollowerError,
     ).then((result) => {
-      if (result === "stopped" && isCurrent()) enterFollowerPhase("stopped");
+      if (result === "stopped" && !controller.signal.aborted) enterFollowerPhase("stopped");
     });
   };
 
   useEffect(() => {
-    const token = Symbol("discussion-page");
     const controller = new AbortController();
     pageControllerRef.current?.abort();
     pageControllerRef.current = controller;
-    pageTokenRef.current = token;
-    submitTokenRef.current = null;
-    submitControllerRef.current?.abort();
-    submitControllerRef.current = null;
-    pendingRef.current = false;
-    intentRef.current = null;
-    composerRevisionRef.current = 0;
-    followerPhaseRef.current = "live";
-    messagesRef.current = null;
-    earlierPendingRef.current = false;
-    hasEarlierHistoryRef.current = false;
-    seenEarlierCursorsRef.current = new Set();
-    withheldTombstonesRef.current = new Map();
-    setMessages(null);
     setLoadState("loading");
-    setLoadStateSession(props.session);
-    setEarlierCursor(null);
-    setEarlierPending(false);
-    setEarlierError(null);
-    setBody("");
-    setClaimedName("");
-    setNameLocked(false);
-    setPending(false);
-    setComposerState("syncing");
-    setSubmitError(null);
-    setFollowerPhase("live");
-    setFollowerError(null);
-    const isCurrent = () => pageTokenRef.current === token && sessionRef.current === props.session;
-    void loadDiscussionPage(props.session, null, controller.signal, isCurrent)
+    void loadDiscussionPage(props.session, null, controller.signal)
       .then((loaded) => {
-        if (!isCurrent()) return;
+        if (controller.signal.aborted) return;
         messagesRef.current = loaded.messages;
         hasEarlierHistoryRef.current = loaded.nextCursor !== null;
         setMessages(loaded.messages);
@@ -473,20 +416,18 @@ export function CommentsPanel(props: {
         setClaimedName(loaded.profileName ?? "");
         setNameLocked(loaded.profileName !== null);
         setLoadState("ready");
-        startFollower(props.session, loaded.activityRevision, controller, isCurrent, false);
+        startFollower(props.session, loaded.activityRevision, controller, false);
       })
       .catch((error: unknown) => {
-        if (isCurrent() && !controller.signal.aborted) {
+        if (!controller.signal.aborted) {
           setLoadError(refusalMessage(error, "Comments didn't load."));
           setLoadState("failed");
         }
       });
     return () => {
-      pageTokenRef.current = null;
       pageControllerRef.current?.abort();
       pageControllerRef.current = null;
       earlierPendingRef.current = false;
-      submitTokenRef.current = null;
       submitControllerRef.current?.abort();
       submitControllerRef.current = null;
       pendingRef.current = false;
@@ -495,28 +436,26 @@ export function CommentsPanel(props: {
 
   const loadEarlierComments = async () => {
     const cursor = earlierCursor;
-    const token = pageTokenRef.current;
     const controller = pageControllerRef.current;
     const session = props.session;
     if (
       cursor === null ||
-      token === null ||
       controller === null ||
       followerPhaseRef.current !== "live" ||
       earlierPendingRef.current
     ) {
       return;
     }
-    const isCurrent = () =>
-      pageTokenRef.current === token &&
-      sessionRef.current === session &&
-      !controller.signal.aborted;
     earlierPendingRef.current = true;
     setEarlierPending(true);
     setEarlierError(null);
     try {
-      const page = await loadDiscussionPage(session, cursor, controller.signal, isCurrent);
-      if (!isCurrent() || followerPhaseRef.current !== "live" || !messagesRef.current) {
+      const page = await loadDiscussionPage(session, cursor, controller.signal);
+      if (
+        controller.signal.aborted ||
+        followerPhaseRef.current !== "live" ||
+        !messagesRef.current
+      ) {
         return;
       }
       if (page.nextCursor !== null && seenEarlierCursorsRef.current.has(page.nextCursor)) {
@@ -539,11 +478,11 @@ export function CommentsPanel(props: {
       setMessages(merged);
       setEarlierCursor(page.nextCursor);
     } catch (error: unknown) {
-      if (isCurrent() && followerPhaseRef.current === "live") {
+      if (!controller.signal.aborted && followerPhaseRef.current === "live") {
         setEarlierError(refusalMessage(error, "Earlier comments didn't load."));
       }
     } finally {
-      if (isCurrent()) {
+      if (!controller.signal.aborted) {
         earlierPendingRef.current = false;
         setEarlierPending(false);
       }
@@ -553,20 +492,14 @@ export function CommentsPanel(props: {
   const recoverDiscussion = () => {
     if (followerPhaseRef.current !== "stopped") return;
     const session = props.session;
-    const token = Symbol("discussion-recovery");
     const controller = new AbortController();
     pageControllerRef.current?.abort();
     pageControllerRef.current = controller;
-    pageTokenRef.current = token;
     enterFollowerPhase("recovering");
     setFollowerError(null);
-    const isCurrent = () =>
-      pageTokenRef.current === token &&
-      sessionRef.current === session &&
-      !controller.signal.aborted;
-    void loadDiscussionPage(session, null, controller.signal, isCurrent)
+    void loadDiscussionPage(session, null, controller.signal)
       .then((loaded) => {
-        if (!isCurrent()) return;
+        if (controller.signal.aborted) return;
         messagesRef.current = loaded.messages;
         hasEarlierHistoryRef.current = loaded.nextCursor !== null;
         seenEarlierCursorsRef.current = new Set(
@@ -583,10 +516,10 @@ export function CommentsPanel(props: {
           loaded.activityRevision,
         );
         adoptProfileName(loaded.profileName);
-        startFollower(session, loaded.activityRevision, controller, isCurrent, true);
+        startFollower(session, loaded.activityRevision, controller, true);
       })
       .catch((error: unknown) => {
-        if (isCurrent()) {
+        if (!controller.signal.aborted) {
           setFollowerError(refusalMessage(error, "Comments stopped updating."));
           enterFollowerPhase("stopped");
         }
@@ -618,16 +551,13 @@ export function CommentsPanel(props: {
       normalizedName?.ok === true ? normalizedName.value : "",
     );
     intentRef.current = intent;
-    const token = Symbol("discussion-submit");
     const session = props.session;
     const controller = new AbortController();
-    submitTokenRef.current = token;
     submitControllerRef.current?.abort();
     submitControllerRef.current = controller;
     pendingRef.current = true;
     setPending(true);
 
-    const isCurrent = () => submitTokenRef.current === token && sessionRef.current === session;
     try {
       const serialized = JSON.stringify({
         body: intent.body,
@@ -650,10 +580,10 @@ export function CommentsPanel(props: {
         true,
         controller.signal,
       );
-      if (!isCurrent()) return;
+      if (controller.signal.aborted) return;
       if (response.status === 403 || response.status === 413) {
         const result = await response.json();
-        if (!isCurrent()) return;
+        if (controller.signal.aborted) return;
         const resultState = parseDiscussionWriteState(result);
         const recognizedState =
           (response.status === 403 &&
@@ -668,10 +598,7 @@ export function CommentsPanel(props: {
             return;
           }
           if (resultState.activityRevision >= composerRevisionRef.current) {
-            composerRevisionRef.current = Math.max(
-              composerRevisionRef.current,
-              resultState.activityRevision,
-            );
+            composerRevisionRef.current = resultState.activityRevision;
             intentRef.current = null;
             setSubmitError(null);
             setComposerState((current) => {
@@ -685,7 +612,7 @@ export function CommentsPanel(props: {
         }
       } else if (response.ok) {
         const result = await response.json();
-        if (!isCurrent()) return;
+        if (controller.signal.aborted) return;
         const acknowledgement = parseDiscussionAppendResult(result);
         const merged =
           acknowledgement && messagesRef.current
@@ -706,10 +633,10 @@ export function CommentsPanel(props: {
       }
       setSubmitError("The comment didn't post. Try again.");
     } catch (error: unknown) {
-      if (isCurrent()) setSubmitError(refusalMessage(error, "The comment didn't post. Try again."));
+      if (!controller.signal.aborted)
+        setSubmitError(refusalMessage(error, "The comment didn't post. Try again."));
     } finally {
-      if (isCurrent()) {
-        submitTokenRef.current = null;
+      if (!controller.signal.aborted) {
         submitControllerRef.current = null;
         pendingRef.current = false;
         setPending(false);
@@ -722,7 +649,6 @@ export function CommentsPanel(props: {
     onCount?.(messages?.length ?? 0, earlierCursor !== null);
   }, [onCount, messages, earlierCursor]);
 
-  const currentLoadState = loadStateSession === props.session ? loadState : "loading";
   const disabled = pending || composerState !== "available" || followerPhase !== "live";
   const stateCopy =
     composerState === "blocked"
@@ -751,7 +677,7 @@ export function CommentsPanel(props: {
         </p>
       </div>
       <div className="comments-scroll">
-        {currentLoadState === "ready" && earlierCursor !== null ? (
+        {loadState === "ready" && earlierCursor !== null ? (
           <div>
             {earlierError ? (
               <p className="comments-empty" role="status">
@@ -769,9 +695,9 @@ export function CommentsPanel(props: {
             </div>
           </div>
         ) : null}
-        {currentLoadState === "loading" ? (
+        {loadState === "loading" ? (
           <p className="comments-empty">Loading comments…</p>
-        ) : currentLoadState === "failed" ? (
+        ) : loadState === "failed" ? (
           <div>
             <p className="comments-empty">{loadError}</p>
             <div className="comment-submit-row">
@@ -789,12 +715,12 @@ export function CommentsPanel(props: {
             ))}
           </ol>
         )}
-        {currentLoadState === "ready" && followerPhase === "live" && followerError ? (
+        {loadState === "ready" && followerPhase === "live" && followerError ? (
           <p className="comment-submit-status" role="status">
             {followerError}
           </p>
         ) : null}
-        {currentLoadState === "ready" && followerPhase !== "live" ? (
+        {loadState === "ready" && followerPhase !== "live" ? (
           <div>
             <p className="comment-submit-status" role="status">
               {followerError ?? "Comments stopped updating."}
@@ -811,7 +737,7 @@ export function CommentsPanel(props: {
           </div>
         ) : null}
       </div>
-      {currentLoadState === "ready" && props.access !== "view" ? (
+      {loadState === "ready" && props.access !== "view" ? (
         <form
           className="comment-composer"
           aria-describedby={`${NAME_HELP_ID} ${SUBMIT_STATUS_ID}`}

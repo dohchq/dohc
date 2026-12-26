@@ -10,15 +10,13 @@ import {
 } from "../../src/collectionWrites";
 import { DiscardDraft } from "./DiscardDraft";
 
-const SESSION_HEADER = "x-dohc-link-session";
+import { api, SESSION_HEADER } from "./viewFiles";
 // The largest of a Collection's own files: its automations.yaml.
 const MAX_FILE_BYTES = 256 * 1024;
 
-export { isCollectionOwnFile } from "./model";
-
 type Status =
   | { kind: "loading" }
-  | { kind: "load-failed" }
+  | { kind: "load-failed"; hash: string }
   | { kind: "editing" }
   | { kind: "saving" }
   | { kind: "sent" }
@@ -66,11 +64,7 @@ export function CollectionFileEditor({
     const controller = new AbortController();
     request.current = controller;
     setStatus({ kind: "loading" });
-    void fetch(`/api/view/blob/${hash}`, {
-      credentials: "same-origin",
-      headers: { [SESSION_HEADER]: session },
-      signal: controller.signal,
-    })
+    void api(session, `/api/view/blob/${hash}`, controller.signal)
       .then(async (response) => {
         if (!response.ok) throw new Error("refused");
         const bytes = new Uint8Array(await response.arrayBuffer());
@@ -85,7 +79,7 @@ export function CollectionFileEditor({
         setStatus({ kind: "editing" });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setStatus({ kind: "load-failed" });
+        if (!controller.signal.aborted) setStatus({ kind: "load-failed", hash });
       });
   };
   useEffect(() => {
@@ -186,10 +180,7 @@ export function CollectionFileEditor({
               </p>
               {available && (
                 <div className="edit-notice-actions">
-                  <button
-                    className="handoff-button secondary"
-                    onClick={() => load(base.blobSha256)}
-                  >
+                  <button className="handoff-button secondary" onClick={() => load(status.hash)}>
                     Try again
                   </button>
                 </div>

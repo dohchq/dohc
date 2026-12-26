@@ -1,3 +1,4 @@
+import { useNarrow } from "./viewFiles";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fetchShareWeb } from "./apiVersion";
 import { useLiveNote, type LiveNoteDoor } from "./liveNote";
@@ -21,20 +22,6 @@ type Account = { id: string; name: string };
 type Target = { path: string; objectId: string; opened: number };
 const OPEN_FAILED =
   "dohc could not open this invitation. Retry or sign in with the invited account.";
-const NARROW_MEDIA = "(max-width: 720px), (pointer: coarse) and (max-height: 500px)";
-
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW_MEDIA).matches ?? false);
-  useEffect(() => {
-    const query = window.matchMedia?.(NARROW_MEDIA);
-    if (!query) return;
-    const update = () => setNarrow(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return narrow;
-}
-
 export default function NamedRecipientApp({ grantId }: { grantId: string | null }) {
   const narrow = useNarrow();
   const [account, setAccount] = useState<Account | null>(null),
@@ -352,6 +339,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               <NamedDocumentEditor
                 key={note.session.id}
                 session={note.session}
+                state={note.state}
                 path={selection.path}
                 bodyHidden={!note.shown}
                 onReopen={() => open(selection.objectId, selection.path)}

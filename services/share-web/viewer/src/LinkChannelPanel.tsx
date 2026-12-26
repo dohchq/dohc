@@ -3,7 +3,6 @@ import { normalizeShareDiscussionDisplayName } from "@dohc/security-contract/sha
 import { linkChatClient, openLinkChannel, type LinkChannel } from "./linkChat";
 import { ChannelView, ended, type ChatChannelClient } from "./ChatChannel";
 import { NamedChatError } from "./namedChat";
-import "./namedRecipient.css";
 import "./namedChat.css";
 
 const ENDED = "This link no longer opens this channel. Ask the owner for a new link.";

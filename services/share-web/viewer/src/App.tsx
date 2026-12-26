@@ -38,6 +38,7 @@ import {
   RetryExhaustedError,
   SESSION_HEADER,
   StatePage,
+  VersionMismatchPage,
   VIEW_LOG_HOLD_MS,
   VersionMismatchError,
   ViewResponseError,
@@ -884,16 +885,7 @@ export function App() {
     if (state.status === "version-mismatch") {
       return (
         // The server serves this page, so a reload brings the version it expects, whichever side is older.
-        <StatePage icon="refresh" title="This page does not match its server.">
-          <p>Reload it to get the version the server expects.</p>
-          <button
-            className="handoff-button secondary"
-            type="button"
-            onClick={() => location.reload()}
-          >
-            Reload
-          </button>
-        </StatePage>
+        <VersionMismatchPage />
       );
     }
     if (state.status === "loading") return <Opening />;
@@ -986,6 +978,25 @@ export function App() {
   // A link that holds only apps leads with them, unless a direct ?app= link already leads with its launch card.
   const appsLead = appToOpen === null && files.length === 0 && apps === "some" && !editing;
   const discussion = meta?.channel ? "Channel" : "Comments";
+  const discussionButton = (
+    <button
+      className={surface === "comments" ? "icon-button on" : "icon-button"}
+      type="button"
+      aria-label={discussion}
+      title={discussion}
+      aria-expanded={surface === "comments"}
+      aria-controls="link-discussion"
+      onClick={toggle("comments")}
+    >
+      <Icon name="message" />
+      {!meta?.channel && comments.count > 0 ? (
+        <span>
+          {comments.count}
+          {comments.more ? "+" : ""}
+        </span>
+      ) : null}
+    </button>
+  );
   return (
     <div className={editing ? "viewer link-page editing" : "viewer link-page"}>
       {several && !editing && !appLanding ? (
@@ -1052,25 +1063,7 @@ export function App() {
           </div>
           {editing ? (
             <div className="header-actions">
-              {ready ? (
-                <button
-                  className={surface === "comments" ? "icon-button on" : "icon-button"}
-                  type="button"
-                  aria-label={discussion}
-                  title={discussion}
-                  aria-expanded={surface === "comments"}
-                  aria-controls="link-discussion"
-                  onClick={toggle("comments")}
-                >
-                  <Icon name="message" />
-                  {!meta?.channel && comments.count > 0 ? (
-                    <span>
-                      {comments.count}
-                      {comments.more ? "+" : ""}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
+              {ready ? discussionButton : null}
               <div className="editor-bar-slot" ref={setBarSlot}>
                 {editing.linkEditor === "loading" && (
                   <button type="button" className="handoff-button secondary" onClick={stopEditing}>
@@ -1082,23 +1075,7 @@ export function App() {
           ) : (
             <div className="header-actions">
               <span className="freshness">{updated}</span>
-              <button
-                className={surface === "comments" ? "icon-button on" : "icon-button"}
-                type="button"
-                aria-label={discussion}
-                title={discussion}
-                aria-expanded={surface === "comments"}
-                aria-controls="link-discussion"
-                onClick={toggle("comments")}
-              >
-                <Icon name="message" />
-                {!meta?.channel && comments.count > 0 ? (
-                  <span>
-                    {comments.count}
-                    {comments.more ? "+" : ""}
-                  </span>
-                ) : null}
-              </button>
+              {discussionButton}
               {apps === "some" ? (
                 <button
                   className={surface === "apps" ? "icon-button on" : "icon-button"}
@@ -1336,6 +1313,7 @@ export function App() {
               hidden={surface !== "apps" && !appsLead}
             >
               <PublishedApps
+                key={ready.session}
                 session={ready.session}
                 onState={setApps}
                 onPublications={reportPublications}

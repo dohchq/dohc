@@ -22,6 +22,7 @@
   },
   "dependencies": {
     "@dohc/app-browser": "workspace:*",
+    "@dohc/brand": "workspace:*",
     "@dohc/interface-words": "workspace:*",
     "@dohc/live-session-contract": "workspace:*",
     "@dohc/security-contract": "workspace:*",
@@ -44,7 +45,6 @@
   },
   "devDependencies": {
     "@dohc/workspace-auth": "workspace:*",
-    "@dohc/app-backend-runtime": "workspace:*",
     "@dohc/sync-relay": "workspace:*",
     "@modelcontextprotocol/client": "2.0.0",
     "@peculiar/x509": "^2.1.0",

@@ -3,16 +3,12 @@ import { ended, type ChatChannelClient, type Ended } from "./ChatChannel";
 import {
   CHAT_FOLLOW_HOLD_MS,
   CHAT_PAGE_LIMIT,
-  chatBodyTooLong,
   chatMessage,
+  namedClient,
   chatRequest,
   deletedMessage,
   deleteNamedChatMessage,
-  followNamedChat,
   NamedChatError,
-  normalizeChatBody,
-  postNamedChatMessage,
-  readNamedChatHistory,
   readNamedChatWakes,
   type DeletedChatMessage,
   type NamedChatChannel,
@@ -20,7 +16,7 @@ import {
   type NamedChatMessage,
   type NamedChatPlace,
 } from "./namedChat";
-import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
+import { RETRY_INITIAL_MS, RETRY_MAX_MS, wait } from "./retry";
 
 // A workspace member's browser reads the workspace's Groups through its grant. The account
 // cookie names the person; the page names only the grant.
@@ -103,15 +99,9 @@ const ownerWakes = (place: NamedChatPlace): Pick<ChatChannelClient, "wakes"> =>
 /** A current file's Comments: read, followed and posted by the file's path. */
 export function commentsClient(comments: NamedChatComments, moderates: boolean): ChatChannelClient {
   return {
-    access: comments.access,
-    readerUserId: comments.userId,
+    ...namedClient(comments),
     remove: memberRemove(comments, moderates),
-    readHistory: (before, signal) => readNamedChatHistory(comments, before, signal),
-    follow: (since, holdMs, signal) => followNamedChat(comments, since, holdMs, signal),
-    post: (post, signal) => postNamedChatMessage(comments, post, signal),
     ...ownerWakes(comments),
-    normalize: (text) => normalizeChatBody(text, comments),
-    tooLong: (text) => chatBodyTooLong(text, comments),
   };
 }
 
@@ -158,18 +148,6 @@ export async function followMemberGroups(
   };
 }
 
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
-
 // Enough for any Group a person reads at once. An older message is in the Group's history.
 const BUFFERED_PER_GROUP = 500;
 type FollowPage = {
@@ -196,14 +174,12 @@ type Waiter = {
 export function createGroupFollow(options: {
   shareId: string;
   userId: string;
-  follow?: typeof followMemberGroups;
   onMessages(counts: ReadonlyMap<string, number>): void;
   onMoved(): void;
   onEnded(reason: Ended): void;
   // Where an earlier follow stopped. A follow that starts there needs no open Group to start it.
   since?: number | null;
 }) {
-  const follow = options.follow ?? followMemberGroups;
   // A delete names no Group, so every Group's view hears it; one it does not hold changes nothing.
   // Each is kept with the cursor of the page that brought it.
   let deletes: { at: number; deleted: DeletedChatMessage }[] = [];
@@ -287,7 +263,7 @@ export function createGroupFollow(options: {
         hold = 0;
       while (current()) {
         try {
-          const page = await follow(options.shareId, cursor!, hold, controller.signal);
+          const page = await followMemberGroups(options.shareId, cursor!, hold, controller.signal);
           if (!current()) return;
           hold = page.hasMore ? 0 : CHAT_FOLLOW_HOLD_MS;
           delay = RETRY_INITIAL_MS;
@@ -307,7 +283,7 @@ export function createGroupFollow(options: {
             loop = null;
             return;
           }
-          await pause(delay, controller.signal);
+          await wait(delay, controller.signal);
           delay = Math.min(delay * 2, RETRY_MAX_MS);
         }
       }
@@ -365,15 +341,10 @@ export function createGroupFollow(options: {
     },
     client(group: NamedChatChannel, moderates: boolean): ChatChannelClient {
       return {
-        access: group.access,
-        readerUserId: group.userId,
+        ...namedClient(group),
         remove: memberRemove(group, moderates),
-        readHistory: (before, signal) => readNamedChatHistory(group, before, signal),
         follow: (since, _holdMs, signal) => followGroup(group.channelWireId, since, signal),
-        post: (post, signal) => postNamedChatMessage(group, post, signal),
         ...ownerWakes(group),
-        normalize: (text) => normalizeChatBody(text, group),
-        tooLong: (text) => chatBodyTooLong(text, group),
       };
     },
     close() {

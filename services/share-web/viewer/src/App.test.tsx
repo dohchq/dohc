@@ -665,6 +665,35 @@ describe("App", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("opens a shared Markdown link at the requested heading when the new file arrives", async () => {
+    const first = shared("Team #1/A.md", "a"),
+      next = shared("Team #1/B.md", "b");
+    const link = heldEditLink([first, next], { [first.blobSha256]: "[Next](B.md#plan-1)" });
+    const reached: string[] = [];
+    const prior = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      value(this: Element) {
+        reached.push(this.id);
+      },
+    });
+    try {
+      await renderApp();
+      const anchor = container.querySelector<HTMLAnchorElement>("article.markdown a");
+      expect(anchor?.textContent).toBe("Next");
+      await act(async () => anchor!.click());
+      const blob = "/api/view/blob/" + next.blobSha256;
+      await settle(() => link.waits(blob));
+      expect(reached).toEqual([]);
+      await link.reply(blob, new Response("# Plan\n# Plan"));
+      expect(reached).toEqual(["h-plan-1"]);
+      expect(location.hash).toBe("");
+    } finally {
+      if (prior) Object.defineProperty(Element.prototype, "scrollIntoView", prior);
+      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
   it("keeps tree selection and relative Markdown links inside the projected namespace", async () => {
     const readme: SharedFile = {
       path: "docs/guides/readme.md",

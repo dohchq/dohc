@@ -4,23 +4,24 @@ const PREFIX = "dohc.draft.";
 const memory = new Map<string, string>();
 
 export function readDraft(key: string): string {
+  if (memory.has(key)) return memory.get(key)!;
   try {
     const stored = sessionStorage.getItem(PREFIX + key);
     if (stored !== null) return stored;
   } catch {
-    /* Storage is unavailable; memory holds the draft. */
+    /* No stored draft is available. */
   }
-  return memory.get(key) ?? "";
+  return "";
 }
 
 /** An empty text clears the draft. */
 export function writeDraft(key: string, text: string): void {
-  if (text) memory.set(key, text);
-  else memory.delete(key);
   try {
     if (text) sessionStorage.setItem(PREFIX + key, text);
     else sessionStorage.removeItem(PREFIX + key);
+    memory.delete(key);
   } catch {
-    /* Storage is unavailable or full; memory holds the draft. */
+    // A failed write can leave an older draft in storage, including after a clear.
+    memory.set(key, text);
   }
 }

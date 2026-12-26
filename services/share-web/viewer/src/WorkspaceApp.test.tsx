@@ -141,6 +141,7 @@ function server(
     member?: boolean;
     history?: Record<string, unknown[]>;
     deleteFails?: number;
+    postFails?: number;
     user?: string;
     // The view session the page must send, where it is not the member's.
     session?: string;
@@ -152,6 +153,7 @@ function server(
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
+    postFails = options.postFails ?? 0,
     deleteFails = options.deleteFails ?? 0;
   // A test can change the level or the rules while the page is open; the next read carries them.
   const files = () =>
@@ -292,6 +294,7 @@ function server(
     if (url.pathname === "/api/named-chat/messages" && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posts.push(body);
+      if (postFails-- > 0) throw new Error("Reply lost");
       if (gone(body)) return jsonResponse({ ok: false, error: "not found" }, 404);
       const place =
         typeof body.path === "string" ? { path: body.path } : { channelWireId: body.channelWireId };
@@ -428,7 +431,7 @@ async function opened() {
 const groupPanel = () => container.querySelector<HTMLElement>("#workspace-chats")!;
 const commentsPanel = () => container.querySelector<HTMLElement>("#workspace-comments")!;
 
-it("asks a signed-out browser to sign in with the invited account, then opens the workspace", async () => {
+it("asks a signed-out browser to sign in with an account that has access, then opens the workspace", async () => {
   server({ signedIn: false });
   await render();
   await settle(() => Boolean(container.querySelector('input[name="email"]')));
@@ -713,7 +716,7 @@ it("says the membership ended and shows none of the workspace once the member is
     "Your membership in Trip ended.",
   );
   expect(container.querySelector(".state-message p")?.textContent).toBe(
-    "Ask the owner to invite you again to keep working in it.",
+    "Ask the owner for a new share link.",
   );
   expect(container.querySelector('nav[aria-label="Workspace files"]')).toBeNull();
   expect(text()).not.toContain("Leave at nine.");
@@ -917,4 +920,54 @@ it("groups a post's replies in arrival order while keeping other posts separate"
   expect(bodies()).toEqual(["Plans start here", "Separate post"]);
   await click("2 replies");
   expect(bodies()).toEqual(["Plans start here", "First reply", "Last reply"]);
+});
+
+it("keeps the retry with its composer across navigation and a remount", async () => {
+  server({ level: "comment", postFails: 1 });
+  await render();
+  await opened();
+  await act(async () => setControlValue(composer(), "Are we meeting?"));
+  await click("Send");
+  await settle(() => Boolean(button("Try again")));
+  await click("Reply");
+  expect(groupPanel().textContent).not.toContain("Try again");
+  await click("Back to posts");
+  await click("Chat");
+  await click("Posts");
+  await act(async () => root.render(null));
+  await render();
+  await opened();
+  expect(composer().value).toBe("Are we meeting?");
+  await click("Send");
+  await settle(() => posts.length === 2);
+  expect(posts[0]!.id).toBeTruthy();
+  expect(posts[1]!.id).toBe(posts[0]!.id);
+});
+
+it("counts only new messages shown in this lane and scrolls on a lane change", async () => {
+  server();
+  await render();
+  await opened();
+  const scroller = groupPanel().querySelector<HTMLElement>(".chat-scroller")!;
+  Object.defineProperty(scroller, "scrollHeight", { value: 800 });
+  await act(async () => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await act(async () =>
+    following("chat")[0]!.answer({
+      shareId: "share",
+      nextCursor: 23,
+      hasMore: false,
+      messages: [
+        { ...chat(21, "From another lane", "ana", { lane: "chat" }), channelWireId: "wire-plans" },
+        { ...chat(22, "Visible here"), channelWireId: "wire-plans" },
+      ],
+    }),
+  );
+  await settle(() => groupPanel().textContent!.includes("Visible here"));
+  expect(groupPanel().querySelector(".chat-jump")?.textContent).toBe("1 new message");
+  await click("Chat");
+  expect(groupPanel().textContent).toContain("From another lane");
+  expect(scroller.scrollTop).toBe(800);
+  expect(groupPanel().querySelector(".chat-jump")).toBeNull();
 });

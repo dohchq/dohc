@@ -126,14 +126,10 @@ function recordAcknowledgedApp(session: string, publicationId: string): void {
 }
 
 function isBackForwardNavigation(): boolean {
-  try {
-    const entries = performance.getEntriesByType?.("navigation") as
-      | Array<{ type?: string }>
-      | undefined;
-    return entries?.[0]?.type === "back_forward";
-  } catch {
-    return false;
-  }
+  const entry = performance.getEntriesByType?.("navigation")[0] as
+    | PerformanceNavigationTiming
+    | undefined;
+  return entry?.type === "back_forward";
 }
 
 /** The email and code form for the apps on a share link, with 1-click account sign-in when signed in to dohc. */
@@ -222,7 +218,6 @@ function AppSignIn(props: { session: string; publicationId: string; onOpen(): vo
     setBusyMode(null);
     if (!result.ok) setError(result.message);
     else if (email === null) {
-      form.reset();
       setEmail(value);
     } else props.onOpen();
   }
@@ -321,20 +316,7 @@ function AppSignIn(props: { session: string; publicationId: string; onOpen(): vo
 export function LaunchFailure({ message, role }: { message: string; role: "alert" | "status" }) {
   return (
     <p className="launch-failure" role={role}>
-      <svg
-        className="launch-failure-mark"
-        aria-hidden="true"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth={2}
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <circle cx="12" cy="12" r="10" />
-        <line x1="12" x2="12" y1="8" y2="12" />
-        <line x1="12" x2="12.01" y1="16" y2="16" />
-      </svg>
+      <Icon name="alert" />
       <span>{message}</span>
     </p>
   );
@@ -362,15 +344,11 @@ export function OpenSharedApp({
     "idle" | "opening" | "failed" | "signing-in" | "signing-out" | "sign-out-failed"
   >(intent === "sign-in" ? "signing-in" : intent === "sign-out" ? "signing-out" : "idle");
   const active = useRef<AbortController | null>(null);
-  const autoLaunchConsumed = useRef(false);
   useEffect(() => () => active.current?.abort(), [session, publicationId]);
   useEffect(() => {
     if (intent === "sign-out") {
       void signOut();
-      return () => {
-        active.current?.abort();
-        active.current = null;
-      };
+      return;
     }
     // Auto-launch only on an explicit app landing (`leading`) that the visitor
     // already acknowledged in this tab — never on cold loads, back/forward,
@@ -378,21 +356,10 @@ export function OpenSharedApp({
     if (
       leading &&
       intent === null &&
-      !autoLaunchConsumed.current &&
       !isBackForwardNavigation() &&
       hasAcknowledgedApp(session, publicationId)
     ) {
-      autoLaunchConsumed.current = true;
       void open(false);
-      return () => {
-        if (active.current) {
-          active.current.abort();
-          active.current = null;
-          // Allow React StrictMode's remount to re-run auto-launch instead of leaving "Opening app" stuck.
-          autoLaunchConsumed.current = false;
-          setState("idle");
-        }
-      };
     }
   }, []);
   async function open(explicit: boolean) {
@@ -494,5 +461,34 @@ export function OpenSharedApp({
         <LaunchFailure role="status" message="dohc could not sign you out. Try again." />
       )}
     </section>
+  );
+}
+
+export function SwitchAccount({
+  pending,
+  failed,
+  signOut,
+}: {
+  pending: boolean;
+  failed: boolean;
+  signOut: () => void;
+}) {
+  return (
+    <>
+      <button
+        className="handoff-button secondary"
+        type="button"
+        disabled={pending}
+        onClick={signOut}
+      >
+        {pending ? "Signing out…" : "Switch account"}
+      </button>
+      {failed && (
+        <LaunchFailure
+          role="alert"
+          message="dohc could not sign you out. Choose Switch account to try again."
+        />
+      )}
+    </>
   );
 }
