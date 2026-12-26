@@ -199,10 +199,6 @@ async function throughServer(baseline: Uint8Array, people: Person[]) {
   return { note, refused };
 }
 
-function read(note: string) {
-  return shown(noteEditorDoc(note));
-}
-
 // Backspace at the start of a to-do on the desktop turns it into a plain line. Two people do that
 // to neighbouring to-dos at once.
 it("shows each person the note's to-do boxes after two people turn neighbouring to-dos into plain lines at once", async () => {
@@ -216,6 +212,7 @@ it("shows each person the note's to-do boxes after two people turn neighbouring 
   caretAtLineStart(b, 2);
   backspace(b);
   const { note, refused } = await throughServer(baseline, [a, b]);
-  for (const person of [a, b]) expect(shown(person.view.state.doc)).toEqual(read(note));
+  const expected = shown(noteEditorDoc(note));
+  for (const person of [a, b]) expect(shown(person.view.state.doc)).toEqual(expected);
   expect(refused.size).toBe(0);
 });

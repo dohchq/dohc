@@ -1,11 +1,9 @@
-import { hasPrimaryModifier, shortcutText } from "../../shortcuts/shortcutRegistry";
+import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { isEditableEditor } from "./pmHelpers";
+import { anchorSpan, anchoredSpan } from "./urlPaste";
 import type { CollabPositions } from "./collabPositions";
 import { isComposingKey, isMacContextClick } from "../ui/keys";
-// Link editing UI: the StarterKit Link mark + autolink are already active in
-// the schema (round-trips as `[text](url)` via @tiptap/markdown) — this file
-// is the missing UI layer on top of it.
-//
+// The editor uses DohcLink. This plugin handles links in the editor.
 //   - Cmd/Ctrl+K opens a popover: editing an existing link (selection or
 //     cursor inside one) prefills its URL; a plain selection wraps in a new
 //     link on confirm; an empty selection outside a link inserts the typed
@@ -13,20 +11,13 @@ import { isComposingKey, isMacContextClick } from "../ui/keys";
 //   - Clicking a rendered link opens the same popover (edit/open/remove);
 //     Cmd/Ctrl+click opens it directly instead.
 //   - Pasting a single URL over a non-empty selection links the selection.
-//
-// StarterKit's Link ships its own `openOnClick` (calls `window.open` — a
-// pure deny in this app's security model, see electronSecurity.ts) and
-// `linkOnPaste`. MarkdownEditor.tsx disables both via `.configure({ link: {
-// openOnClick: false, linkOnPaste: false } })` so this file owns click and
-// paste behavior exclusively, through a ProseMirror plugin (not
-// editorProps, which the image paste/drop handlers already own).
 
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import { Extension, getMarkRange, type Editor } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import { Check, Copy, ExternalLink, Link as LinkIcon, Trash2 } from "lucide-react";
+import { Check, Copy, ExternalLink, Trash2 } from "lucide-react";
 import {
   activateLinkHref,
   normalizeLinkUrl,
@@ -51,14 +42,9 @@ export type LinkMenuState =
        *  at (from === to). */
       from: number;
       to: number;
+      resolve: (view: EditorView) => { from: number; to: number } | null;
       url: string;
       hasLink: boolean;
-      x: number;
-      y: number;
-      bottom?: number | null;
-      maxHeight: number;
-      maxWidth?: number;
-      placement: FloatingMenuPlacement;
     };
 
 const LINK_FORM_HEIGHT = 46;
@@ -91,10 +77,6 @@ function placeLinkMenu(view: EditorView, from: number, minHeight: number): LinkM
 
 export const CLOSED_LINK_MENU_STATE: LinkMenuState = { open: false };
 
-function isViewEditable(view: EditorView): boolean {
-  return (view as { editable?: boolean }).editable !== false;
-}
-
 function linkHrefAt(
   doc: {
     nodeAt(
@@ -116,6 +98,7 @@ function linkHrefAt(
 export function computeLinkMenuState(
   view: EditorView,
   explicitRange?: { from: number; to: number },
+  positions: CollabPositions | null = null,
 ): LinkMenuState {
   const { state } = view;
   const linkType = state.schema.marks.link;
@@ -137,14 +120,45 @@ export function computeLinkMenuState(
   }
 
   const href = linkHrefAt(state.doc, from);
+  // A peer can replace the whole PM document. Pin the selected characters
+  // (or a neighbour of the caret) just as we do for a pending URL paste.
+  const { doc } = state;
+  const caret = from === to;
+  const after = caret && doc.resolve(from).nodeBefore?.isText;
+  const start = after ? from - 1 : from;
+  const end = caret && !after && doc.resolve(to).nodeAfter?.isText ? to + 1 : to;
+  const text = doc.textBetween(start, end);
+  const anchors =
+    positions && text && end - start === text.length
+      ? anchorSpan(positions, state, { from: start, to: end, text })
+      : null;
+  function resolve(current: EditorView) {
+    if (current !== view || current.isDestroyed || !current.editable) return null;
+    const next = current.state.doc;
+    // An identical replacement can leave PM's document unchanged even
+    // though the original Yjs characters have been deleted.
+    if (!positions || !anchors) return next === doc ? { from, to } : null;
+    const span = anchoredSpan(positions, current.state, anchors, text);
+    if (
+      !span ||
+      span.from < 0 ||
+      span.to > next.content.size ||
+      span.to - span.from !== text.length ||
+      !doc.slice(start, end).eq(next.slice(span.from, span.to))
+    )
+      return null;
+    if (!caret) return span;
+    const pos = after ? span.to : span.from;
+    return { from: pos, to: pos };
+  }
 
   return {
     open: true,
     from,
     to,
+    resolve,
     url: href ?? "",
     hasLink: href != null,
-    ...placeLinkMenu(view, from, LINK_FORM_HEIGHT),
   };
 }
 
@@ -162,6 +176,7 @@ function ownPageTarget(state: OpenLinkMenuState, value: string): WorkspaceLinkTa
  *  inserts the URL itself as new linked text. Returns false (without
  *  mutating the doc) when the input doesn't normalize to a safe URL. */
 export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: string): boolean {
+  if (editor.isDestroyed) return false;
   // Applying a page link's own address keeps it as written.
   if (ownPageTarget(state, rawUrl)) {
     editor.commands.focus();
@@ -170,7 +185,9 @@ export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: 
   const normalized = normalizeLinkUrl(rawUrl);
   if (!normalized) return false;
 
-  const { from, to } = state;
+  const range = state.resolve(editor.view);
+  if (!range) return false;
+  const { from, to } = range;
   if (from === to) {
     editor
       .chain()
@@ -201,13 +218,10 @@ export function applyLinkMenu(editor: Editor, state: OpenLinkMenuState, rawUrl: 
 }
 
 export function removeLinkMenu(editor: Editor, state: OpenLinkMenuState): void {
-  editor
-    .chain()
-    .focus()
-    .setTextSelection({ from: state.from, to: state.to })
-    .extendMarkRange("link")
-    .unsetLink()
-    .run();
+  if (editor.isDestroyed) return;
+  const range = state.resolve(editor.view);
+  if (!range) return;
+  editor.chain().focus().setTextSelection(range).extendMarkRange("link").unsetLink().run();
 }
 
 /** Standalone extension so MarkdownEditor.tsx only needs to add it to the
@@ -215,7 +229,9 @@ export function removeLinkMenu(editor: Editor, state: OpenLinkMenuState): void {
  *  shortcut itself. */
 export function makeLinkMenuExtension({
   setState,
+  positions,
 }: {
+  positions: CollabPositions | null;
   setState: Dispatch<SetStateAction<LinkMenuState>>;
 }) {
   return Extension.create({
@@ -223,7 +239,7 @@ export function makeLinkMenuExtension({
     addKeyboardShortcuts() {
       const open = () => {
         if (!isEditableEditor(this.editor)) return false;
-        setState(computeLinkMenuState(this.editor.view));
+        setState(computeLinkMenuState(this.editor.view, undefined, positions));
         return true;
       };
       return { "Mod-k": open };
@@ -244,10 +260,12 @@ export function makeDocumentChangeAutolinkGuard(positions: CollabPositions) {
  *  plugin (added into MarkdownEditor's existing dohcDecorations plugin
  *  array) so both behaviors live at the plugin level, not editorProps. */
 export function makeLinkMenuPlugin({
+  positions = null,
   stateRef,
   setState,
   openWorkspaceLink,
 }: {
+  positions?: CollabPositions | null;
   stateRef: RefObject<LinkMenuState>;
   setState: Dispatch<SetStateAction<LinkMenuState>>;
   openWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
@@ -267,9 +285,23 @@ export function makeLinkMenuPlugin({
 
   return new Plugin({
     key: new PluginKey("dohc-link-menu"),
+    view: () => ({
+      update(view, previous) {
+        if (!stateRef.current.open || previous.doc === view.state.doc) return;
+        const menu = stateRef.current;
+        const range = menu.resolve(view);
+        setState((current) =>
+          !current.open || current.resolve !== menu.resolve
+            ? current
+            : range
+              ? { ...current, ...range }
+              : CLOSED_LINK_MENU_STATE,
+        );
+      },
+    }),
     props: {
       handleClick(view, pos, event) {
-        if (!isViewEditable(view)) return false;
+        if (!view.editable) return false;
         const target = event.target as HTMLElement | null;
         const anchor = target?.closest("a[href]") as HTMLAnchorElement | null;
         if (!anchor) {
@@ -287,11 +319,11 @@ export function makeLinkMenuPlugin({
         const linkType = view.state.schema.marks.link;
         if (!linkType) return false;
         const range = getMarkRange(view.state.doc.resolve(pos), linkType) ?? { from: pos, to: pos };
-        setState(computeLinkMenuState(view, range));
+        setState(computeLinkMenuState(view, range, positions));
         return true;
       },
       handlePaste(view, event) {
-        if (!isViewEditable(view)) return false;
+        if (!view.editable) return false;
         const { state } = view;
         if (state.selection.empty) return false;
         const linkType = state.schema.marks.link;
@@ -310,15 +342,15 @@ export function makeLinkMenuPlugin({
       },
       handleDOMEvents: {
         click(view, event) {
-          if (isViewEditable(view)) return false;
+          if (view.editable) return false;
           return activateReadOnlyLink(event);
         },
         auxclick(view, event) {
-          if (isViewEditable(view) || event.button !== 1) return false;
+          if (view.editable || event.button !== 1) return false;
           return activateReadOnlyLink(event);
         },
         keydown(view, event) {
-          if (isViewEditable(view)) return false;
+          if (view.editable) return false;
           if (event.key !== "Enter") return false;
           return activateReadOnlyLink(event);
         },
@@ -344,7 +376,7 @@ export function LinkMenu({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const key = state.open ? `${state.from}:${state.to}:${state.url}` : "closed";
+  const key = state.open ? state.resolve : null;
 
   useEffect(() => {
     if (!state.open) return;
@@ -364,7 +396,7 @@ export function LinkMenu({
   useEffect(() => {
     if (!state.open) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || isComposingKey(event)) return;
       event.preventDefault();
       event.stopPropagation();
       onDismiss();
@@ -518,32 +550,5 @@ export function LinkMenu({
         <div className="dohc-link-menu__error">Enter a valid web or email link.</div>
       ) : null}
     </div>
-  );
-}
-
-/** Small, self-contained bubble-menu button (matches the styling of
- *  MarkdownEditor's inline BubbleButton helper without needing that helper
- *  exported). `active` is whether the selection sits inside a link; the
- *  toolbar reads it from the editor's state. */
-export function LinkBubbleButton({
-  editor,
-  active,
-  onOpen,
-}: {
-  editor: Editor;
-  active: boolean;
-  onOpen: (state: LinkMenuState) => void;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label="Link"
-      aria-pressed={active}
-      title={`Link (${shortcutText("editor-link", window.dohcDesktop?.platform)})`}
-      className={`dohc-bubble-menu__button${active ? " is-active" : ""}`}
-      onClick={() => onOpen(computeLinkMenuState(editor.view))}
-    >
-      <LinkIcon size={14} aria-hidden />
-    </button>
   );
 }

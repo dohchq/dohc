@@ -10,7 +10,6 @@ import {
 } from "./changeMarksModel";
 
 export const EMPTY_BLOCK_CHANGE_MARKS: readonly BlockChangeMark[] = [];
-const EMPTY_MARKS = EMPTY_BLOCK_CHANGE_MARKS;
 const MAX_UPDATING_RETRIES = 5;
 const UPDATING_RETRY_MS = 1_000;
 
@@ -35,32 +34,25 @@ export function resetMarkdownChangeMarksCacheForTests(): void {
   computedCache.clear();
 }
 
-export function useMarkdownChangeMarks(options: {
+type ChangeMarksOptions = {
   workspaceId: string;
   path: string;
-  engineObjectId: string | null;
-  enabled: boolean;
+  engineObjectId: string;
   receivedShare?: boolean;
   refreshKey?: number;
   notices?: AboutNotices | undefined;
   /** Optional seam for synced last-seen cursors. */
   seenUpToMs?: number | null;
-}): {
+};
+
+function useMarkdownChangeMarks(options: ChangeMarksOptions): {
   marks: readonly BlockChangeMark[];
   dismiss: () => void;
 } {
-  const {
-    workspaceId,
-    path,
-    engineObjectId,
-    enabled,
-    receivedShare,
-    refreshKey,
-    notices,
-    seenUpToMs,
-  } = options;
+  const { workspaceId, path, engineObjectId, receivedShare, refreshKey, notices, seenUpToMs } =
+    options;
   const session = useWorkspaceSession();
-  const [dismissEpoch, setDismissEpoch] = useState(0);
+  const [, setDismissEpoch] = useState(0);
   const [updatingRetries, setUpdatingRetries] = useState(0);
   // Keep active marks visible while the user types in the page until dismissed
   // or replaced by a newer external moment.
@@ -70,7 +62,7 @@ export function useMarkdownChangeMarks(options: {
     marks: readonly BlockChangeMark[];
   } | null>(null);
 
-  const scopeKey = `${workspaceId}\0${engineObjectId ?? ""}`;
+  const scopeKey = `${workspaceId}\0${engineObjectId}`;
   if (activeRef.current && activeRef.current.scope !== scopeKey) {
     activeRef.current = null;
   }
@@ -88,19 +80,17 @@ export function useMarkdownChangeMarks(options: {
     ]),
     manual: true,
     load: async (signal) => {
-      if (!enabled || engineObjectId === null) {
-        return { status: "ready", momentId: null, marks: EMPTY_MARKS };
-      }
       const listed = await bridge().listEngineMoments({
         workspaceId,
         objectId: engineObjectId,
         limit: 5,
       });
-      if (signal.aborted) return { status: "ready", momentId: null, marks: EMPTY_MARKS };
+      if (signal.aborted)
+        return { status: "ready", momentId: null, marks: EMPTY_BLOCK_CHANGE_MARKS };
       if ("status" in listed) {
         return listed.status === "updating"
           ? { status: "updating" }
-          : { status: "ready", momentId: null, marks: EMPTY_MARKS };
+          : { status: "ready", momentId: null, marks: EMPTY_BLOCK_CHANGE_MARKS };
       }
 
       const candidate = selectLatestExternalMoment(listed.moments, {
@@ -112,7 +102,7 @@ export function useMarkdownChangeMarks(options: {
         if (activeRef.current && activeRef.current.scope === scopeKey) {
           if (dismissedMoments.get(scopeKey) === activeRef.current.momentId) {
             activeRef.current = null;
-            return { status: "ready", momentId: null, marks: EMPTY_MARKS };
+            return { status: "ready", momentId: null, marks: EMPTY_BLOCK_CHANGE_MARKS };
           }
           return {
             status: "ready",
@@ -120,12 +110,12 @@ export function useMarkdownChangeMarks(options: {
             marks: activeRef.current.marks,
           };
         }
-        return { status: "ready", momentId: null, marks: EMPTY_MARKS };
+        return { status: "ready", momentId: null, marks: EMPTY_BLOCK_CHANGE_MARKS };
       }
 
       if (dismissedMoments.get(scopeKey) === candidate.id) {
         activeRef.current = null;
-        return { status: "ready", momentId: candidate.id, marks: EMPTY_MARKS };
+        return { status: "ready", momentId: candidate.id, marks: EMPTY_BLOCK_CHANGE_MARKS };
       }
 
       const cacheKey = `${scopeKey}\0${candidate.id}\0${receivedShare === true ? "1" : "0"}`;
@@ -137,9 +127,10 @@ export function useMarkdownChangeMarks(options: {
       }
 
       const detail = await bridge().readEngineMoment({ workspaceId, momentId: candidate.id });
-      if (signal.aborted) return { status: "ready", momentId: null, marks: EMPTY_MARKS };
+      if (signal.aborted)
+        return { status: "ready", momentId: null, marks: EMPTY_BLOCK_CHANGE_MARKS };
       if ("status" in detail || !detail.moment) {
-        return { status: "ready", momentId: candidate.id, marks: EMPTY_MARKS };
+        return { status: "ready", momentId: candidate.id, marks: EMPTY_BLOCK_CHANGE_MARKS };
       }
 
       const computed = computeBlockChangeMarks(
@@ -158,17 +149,16 @@ export function useMarkdownChangeMarks(options: {
 
   const retry = query.retry;
   useEffect(() => {
-    setUpdatingRetries(0);
-  }, [workspaceId, engineObjectId, enabled]);
-
-  useEffect(() => {
-    if (!enabled || engineObjectId === null) return;
     void retry();
-  }, [enabled, engineObjectId, refreshKey, retry]);
+  }, [refreshKey, retry]);
 
-  const isUpdating = enabled && engineObjectId !== null && query.value?.status === "updating";
+  const isUpdating = query.value?.status === "updating";
   useEffect(() => {
-    if (!isUpdating || updatingRetries >= MAX_UPDATING_RETRIES) return;
+    if (!isUpdating) {
+      setUpdatingRetries(0);
+      return;
+    }
+    if (updatingRetries >= MAX_UPDATING_RETRIES) return;
     const timer = setTimeout(() => {
       setUpdatingRetries((count) => count + 1);
       void retry();
@@ -179,7 +169,7 @@ export function useMarkdownChangeMarks(options: {
   const noticeIdentity = `markdown-change-marks:${path}`;
   useEffect(() => {
     if (!notices) return;
-    if (enabled && engineObjectId !== null && query.error) {
+    if (query.error) {
       notices.report({
         identity: noticeIdentity,
         message: "dohc could not check recent changes on this page.",
@@ -190,18 +180,17 @@ export function useMarkdownChangeMarks(options: {
       notices.clear(noticeIdentity);
     }
     return () => notices.clear(noticeIdentity);
-  }, [enabled, engineObjectId, noticeIdentity, notices, query.error, retry]);
+  }, [noticeIdentity, notices, query.error, retry]);
 
   const currentMomentId =
     query.value?.status === "ready" ? query.value.momentId : (activeRef.current?.momentId ?? null);
   const isDismissed =
     currentMomentId !== null && dismissedMoments.get(scopeKey) === currentMomentId;
-  const marks =
-    !enabled || isDismissed
-      ? EMPTY_MARKS
-      : query.value?.status === "ready"
-        ? query.value.marks
-        : (activeRef.current?.marks ?? EMPTY_MARKS);
+  const marks = isDismissed
+    ? EMPTY_BLOCK_CHANGE_MARKS
+    : query.value?.status === "ready"
+      ? query.value.marks
+      : (activeRef.current?.marks ?? EMPTY_BLOCK_CHANGE_MARKS);
 
   const dismiss = useCallback(() => {
     const id = currentMomentId ?? activeRef.current?.momentId ?? null;
@@ -210,9 +199,6 @@ export function useMarkdownChangeMarks(options: {
     setDismissEpoch((epoch) => epoch + 1);
   }, [currentMomentId, scopeKey]);
 
-  // Keep dismissEpoch read so React re-renders immediately on dismiss.
-  void dismissEpoch;
-
   return { marks, dismiss };
 }
 
@@ -220,18 +206,13 @@ export function useMarkdownChangeMarks(options: {
  * Headless reader that mounts `useMarkdownChangeMarks` only when a
  * WorkspaceSessionProvider is present and change marks are enabled.
  */
-export function MarkdownChangeMarksReader(props: {
-  workspaceId: string;
-  path: string;
-  engineObjectId: string;
-  receivedShare?: boolean;
-  refreshKey?: number;
-  notices?: AboutNotices | undefined;
-  seenUpToMs?: number | null;
-  onUpdate: (next: { marks: readonly BlockChangeMark[]; dismiss: () => void }) => void;
-}): null {
+export function MarkdownChangeMarksReader(
+  props: ChangeMarksOptions & {
+    onUpdate: (next: { marks: readonly BlockChangeMark[]; dismiss: () => void }) => void;
+  },
+): null {
   const { onUpdate, ...options } = props;
-  const { marks, dismiss } = useMarkdownChangeMarks({ ...options, enabled: true });
+  const { marks, dismiss } = useMarkdownChangeMarks(options);
   useEffect(() => {
     onUpdate({ marks, dismiss });
   }, [marks, dismiss, onUpdate]);

@@ -12,13 +12,7 @@
 /* While the person moves with the keyboard (keyboardNavigation.ts). */
 @custom-variant keyboard ([data-keyboard-nav] &);
 
-/* Warm paper + graphite palette (brand bible / packages/brand, supersedes the
- * zinc D-E5 draft). Every pair is contrast-solved — see tokens.test.ts.
- * SINGLE SOURCE OF TRUTH RULE: these values are mirrored in tokens.ts for
- * surfaces CSS cannot reach (window backgroundColor, titleBarOverlay);
- * tokens.test.ts parses this file and asserts both stay byte-identical. This
- * static block exists so first paint never waits on JS — edit values in BOTH
- * files or the sync test fails. */
+/* Keep these first-paint colors in sync with tokens.ts for native window chrome. */
 :root {
   /* Native controls (checkboxes, selects, pickers) draw in the app's theme,
    * not the OS theme that index.html's `light dark` follows. */
@@ -832,7 +826,7 @@ body {
   margin-right: 0;
 }
 
-.dohc-notion-editor :is(p, h1, h2, h3, li, blockquote, code, pre, td, th) {
+.dohc-notion-editor :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, code, pre, td, th) {
   cursor: text;
 }
 
@@ -874,6 +868,12 @@ body {
   line-height: 1.25;
 }
 
+.dohc-notion-editor :is(h4,h5,h6) {
+  margin: 20px auto 6px;
+  font-size: var(--dohc-editor-font-size);
+  font-weight: 600;
+}
+
 .dohc-notion-editor h3 {
   margin: 24px auto 8px;
   font-size: calc(var(--dohc-editor-font-size) * 17 / 15);
@@ -913,8 +913,7 @@ body {
 
 /* Task lists exist in two DOM shapes: TipTap's TaskList/TaskItem attrs
  * (data-type) and the markdown-parsed form where the li carries only
- * data-checked. --dohc-task-ul/-li match BOTH so the styling can never go
- * dead again when the parse path changes. */
+ * data-checked. */
 .dohc-notion-editor ul:not([data-type="taskList"]):not(:has(> li[data-checked])) {
   list-style-type: disc;
 }
@@ -1533,8 +1532,7 @@ body {
   color: var(--dohc-ink);
 }
 
-.dohc-code-block-toolbar.is-wrapped + pre,
-.dohc-notion-editor pre.dohc-code-wrapped {
+.dohc-code-block-toolbar.is-wrapped + pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1813,7 +1811,8 @@ body {
   text-decoration-color: var(--dohc-accent);
 }
 
-.dohc-notion-editor[contenteditable="false"] a {
+.dohc-notion-editor[contenteditable="false"] a,
+.dohc-notion-editor[contenteditable="false"] a code {
   cursor: pointer;
 }
 
@@ -1886,12 +1885,7 @@ body {
 }
 
 /* ── find & replace ───────────────────────────────────────────────────
- * Match highlighting reuses the SAME --dohc-match blue as the search
- * panel's <mark> (SearchView.tsx) and the atom highlight above — one hue
- * means "your match", everywhere. Non-active matches get a soft tint so
- * the active one still reads as distinct; the active match gets the
- * search panel's opaque-mark treatment (paper text, bold) so it's
- * unmistakable while scanning a long document. */
+ * A soft tint for other matches keeps the active match distinct. */
 .dohc-find-match {
   border-radius: 2px;
   background: color-mix(in srgb, var(--dohc-match) 22%, transparent);
@@ -2451,9 +2445,7 @@ body {
  * that carries `.dohc-notion-editor` (both come from the editor's `attributes`
  * prop) — whenever a resize boundary is active (hover AND drag). So the cursor
  * rule must be a COMPOUND selector on that element (and its cells, which would
- * otherwise inherit the editor's `cursor: text`), NOT a descendant selector:
- * there is no `.resize-cursor` descendant, which is exactly why the cursor
- * never changed before. */
+ * otherwise inherit the editor’s text cursor). */
 .dohc-notion-editor.resize-cursor,
 .dohc-notion-editor.resize-cursor td,
 .dohc-notion-editor.resize-cursor th {
@@ -2884,10 +2876,10 @@ body {
 }
 
 /* Folded: keep only the header row; body content stays in the document. */
-.dohc-callout[data-fold="-"] .dohc-callout-body > *:not(.dohc-callout-header) {
+.dohc-callout-body:has(> .dohc-callout-header > .dohc-callout-fold[aria-expanded="false"]) > *:not(.dohc-callout-header) {
   display: none;
 }
-.dohc-callout[data-fold="-"] .dohc-callout-body {
+.dohc-callout-body:has(> .dohc-callout-header > .dohc-callout-fold[aria-expanded="false"]) {
   padding-bottom: 6px;
 }
 
@@ -2923,7 +2915,7 @@ body {
   transform: rotate(90deg);
   @apply transition-[transform] duration-(--dohc-duration-move);
 }
-.dohc-callout[data-fold="-"] .dohc-callout-chevron {
+.dohc-callout-fold[aria-expanded="false"] .dohc-callout-chevron {
   transform: rotate(0deg);
 }
 
@@ -2953,12 +2945,7 @@ body {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  /* Label text needs to clear 4.5:1 (WCAG AA) on the 8%-tinted callout
-   * background in both themes. --dohc-callout-accent (esp. the default
-   * note/info blue) does not: ~3.4:1 light / ~3.7:1 dark. --dohc-ink does
-   * for every type in both themes (14.5–16:1). The accent stays on the
-   * icon, left bar, chevron, and hover fill, which are
-   * decorative/graphical (3:1 threshold) or non-text. */
+  /* Keep the label legible against every callout tint. */
   color: var(--dohc-ink);
   font: inherit;
   font-size: 12px;
@@ -3146,8 +3133,6 @@ mark.dohc-highlight,
 .dohc-mermaid-preview--skipped .dohc-mermaid-preview-status {
   border: 1px solid var(--dohc-line);
   background: var(--dohc-panel-2);
-  /* subtle-on-panel-2 fails WCAG AA at this size (light 3.46:1, dark
-   * 4.16:1). muted clears AA in both themes (light 6.37:1, dark 7.28:1). */
   color: var(--dohc-muted);
 }
 

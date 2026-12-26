@@ -245,19 +245,8 @@ function scrollToHeading(
   return revealDocPosition(
     editor,
     heading.pos,
-    () => {
-      // Resolve by document-order index against the live editor DOM. Some
-      // decoration plugins briefly retain stale position→DOM mappings while
-      // replacing block nodes, but heading order remains identical.
-      const headingIndex = extractOutline(editor.state.doc).findIndex(
-        (candidate) => candidate.pos === heading.pos,
-      );
-      if (headingIndex < 0) return null;
-      return (
-        editor.view.dom.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")[headingIndex] ??
-        null
-      );
-    },
+    // The flash marks the exact live node, even after blank headings or a redraw.
+    () => editor.view.dom.querySelector<HTMLElement>(`.${FLASH_CLASS}`),
     moveCursor ? heading.pos + 1 : undefined,
   );
 }
@@ -274,13 +263,6 @@ export type HeadingNavigationTarget = {
   nonce: number;
 };
 
-type AnchoredOutlineHeading = {
-  heading: OutlineHeading;
-  text: string;
-  anchor: string;
-  occurrence: number;
-};
-
 /** Resolve editor headings with the same base + numeric-suffix convention as
  * workspaceHeadings. Supporting both the canonical unique anchor (`plan-1`)
  * and `{ anchor: "plan", occurrence: 1 }` keeps navigation exact for records
@@ -290,14 +272,11 @@ export function resolveOutlineHeadingTarget(
   target: Pick<HeadingNavigationTarget, "anchor" | "occurrence">,
 ): OutlineHeading | null {
   const anchors = allocateWorkspaceHeadingAnchors(headings);
-  const anchored: AnchoredOutlineHeading[] = headings.map((heading, index) => {
-    const identity = anchors[index]!;
-    return {
-      heading,
-      text: heading.text,
-      ...identity,
-    };
-  });
+  const anchored = headings.map((heading, index) => ({
+    heading,
+    text: heading.text,
+    ...anchors[index]!,
+  }));
   return resolveWorkspaceHeadingAnchorTarget(anchored, target)?.heading ?? null;
 }
 
@@ -486,26 +465,14 @@ function OutlinePanelVisible({
     };
     const resizeObserver =
       typeof ResizeObserver === "undefined" ? null : new ResizeObserver(scheduleUpdate);
-    const observedElements = new Set<HTMLElement>();
     const refreshResizeTargets = () => {
-      if (editor.isDestroyed) return;
-      const nextElements = new Set<HTMLElement>([
-        scrollEl,
-        editor.view.dom,
-        ...(containerRef.current ? [containerRef.current] : []),
-        ...Array.from(scrollEl.children).filter(
-          (element): element is HTMLElement => element instanceof HTMLElement,
-        ),
-      ]);
-      for (const element of observedElements) {
-        if (nextElements.has(element)) continue;
-        resizeObserver?.unobserve(element);
-        observedElements.delete(element);
-      }
-      for (const element of nextElements) {
-        if (observedElements.has(element)) continue;
-        resizeObserver?.observe(element);
-        observedElements.add(element);
+      if (!resizeObserver || editor.isDestroyed) return;
+      resizeObserver.disconnect();
+      resizeObserver.observe(scrollEl);
+      resizeObserver.observe(editor.view.dom);
+      if (containerRef.current) resizeObserver.observe(containerRef.current);
+      for (const child of scrollEl.children) {
+        if (child instanceof HTMLElement) resizeObserver.observe(child);
       }
     };
     refreshResizeTargets();
@@ -516,23 +483,20 @@ function OutlinePanelVisible({
     // Mutations inside editor.view.dom go through scheduleEditUpdate so
     // ordinary typing/class changes reuse the activeHeadingStillBracketing
     // fast path instead of forcing posAtCoords on every keystroke.
-    const mutationObserver =
-      typeof MutationObserver === "undefined"
-        ? null
-        : new MutationObserver((records) => {
-            let scrollContainerMutated = false;
-            let scrollChildrenChanged = false;
-            for (const record of records) {
-              if (record.target === scrollEl) {
-                scrollContainerMutated = true;
-                if (record.type === "childList") scrollChildrenChanged = true;
-              }
-            }
-            if (scrollChildrenChanged) refreshResizeTargets();
-            if (scrollContainerMutated) scheduleUpdate();
-            else scheduleEditUpdate();
-          });
-    mutationObserver?.observe(editor.view.dom, {
+    const mutationObserver = new MutationObserver((records) => {
+      let scrollContainerMutated = false;
+      let scrollChildrenChanged = false;
+      for (const record of records) {
+        if (record.target === scrollEl) {
+          scrollContainerMutated = true;
+          if (record.type === "childList") scrollChildrenChanged = true;
+        }
+      }
+      if (scrollChildrenChanged) refreshResizeTargets();
+      if (scrollContainerMutated) scheduleUpdate();
+      else scheduleEditUpdate();
+    });
+    mutationObserver.observe(editor.view.dom, {
       attributes: true,
       attributeFilter: ["class", "hidden", "open", "style"],
       childList: true,
@@ -542,7 +506,7 @@ function OutlinePanelVisible({
     // inserted before the editor without touching the ProseMirror document.
     // Direct children are re-snapshotted below so later pane siblings also
     // receive ResizeObserver coverage.
-    mutationObserver?.observe(scrollEl, {
+    mutationObserver.observe(scrollEl, {
       attributes: true,
       attributeFilter: ["hidden"],
       childList: true,
@@ -572,12 +536,8 @@ function OutlinePanelVisible({
       resolutionQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
       resolutionQuery.addEventListener("change", handleResolutionChange);
     };
-    if (typeof window.matchMedia === "function") {
-      resolutionQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
-      resolutionQuery.addEventListener("change", handleResolutionChange);
-    }
-
-    scheduleUpdate();
+    if (typeof window.matchMedia === "function") handleResolutionChange();
+    else scheduleUpdate();
     return () => {
       scrollEl.removeEventListener("scroll", scheduleUpdate);
       editor.off("transaction", handleDocumentTransaction);
@@ -588,7 +548,7 @@ function OutlinePanelVisible({
       fonts?.removeEventListener("loadingdone", scheduleUpdate);
       fonts?.removeEventListener("loadingerror", scheduleUpdate);
       resolutionQuery?.removeEventListener("change", handleResolutionChange);
-      mutationObserver?.disconnect();
+      mutationObserver.disconnect();
       resizeObserver?.disconnect();
       if (frame) cancelAnimationFrame(frame);
     };

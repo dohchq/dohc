@@ -19,9 +19,7 @@ export type OutlineHeading = {
  *  no text (an empty "# " line mid-edit) are skipped — they have nothing to
  *  jump to and would just be noise in the rail/panel. */
 export function extractOutline(doc: ProseMirrorNode): OutlineHeading[] {
-  const headings: OutlineHeading[] = [];
-  doc.descendants((node, pos) => visitHeading(headings, node, pos));
-  return headings;
+  return headingsBetween(doc, 0, doc.content.size);
 }
 
 /** Pure: the outline of `doc`, given the outline of `before`. Only headings
@@ -60,7 +58,11 @@ function headingsBetween(doc: ProseMirrorNode, from: number, to: number): Outlin
 // A textblock holds only inline content, so the walk never enters one.
 function visitHeading(headings: OutlineHeading[], node: ProseMirrorNode, pos: number): boolean {
   if (node.type.name !== "heading") return !node.isTextblock;
-  const text = node.textContent.trim();
+  const text = node
+    .textBetween(0, node.content.size, "", (leaf) =>
+      leaf.type.name === "wikilink" ? leaf.attrs.label || leaf.attrs.target : "",
+    )
+    .trim();
   if (!text) return false;
   const level =
     typeof node.attrs.level === "number" && Number.isInteger(node.attrs.level)

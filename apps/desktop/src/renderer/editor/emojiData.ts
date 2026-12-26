@@ -3,6 +3,7 @@ export type EmojiEntry = {
   /** Canonical GitHub-style shortcode, no colons (e.g. "smile"). */
   shortcode: string;
   keywords: string[];
+  aliases?: string[];
 };
 
 export const EMOJI_DATA: readonly EmojiEntry[] = [
@@ -130,8 +131,13 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "👆", shortcode: "point_up_2", keywords: ["up", "direction"] },
   { emoji: "👇", shortcode: "point_down", keywords: ["down", "direction"] },
   { emoji: "☝️", shortcode: "point_up", keywords: ["up", "index"] },
-  { emoji: "👍", shortcode: "thumbsup", keywords: ["like", "yes", "+1", "good"] },
-  { emoji: "👎", shortcode: "thumbsdown", keywords: ["dislike", "no", "-1", "bad"] },
+  { emoji: "👍", shortcode: "thumbsup", aliases: ["+1"], keywords: ["like", "yes", "+1", "good"] },
+  {
+    emoji: "👎",
+    shortcode: "thumbsdown",
+    aliases: ["-1"],
+    keywords: ["dislike", "no", "-1", "bad"],
+  },
   { emoji: "✊", shortcode: "fist", keywords: ["punch", "solidarity"] },
   { emoji: "👊", shortcode: "facepunch", keywords: ["fist bump", "punch"] },
   { emoji: "🤛", shortcode: "fist_left", keywords: ["fist bump"] },
@@ -183,7 +189,7 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "🕺", shortcode: "man_dancing", keywords: ["dance", "party"] },
   { emoji: "🧘", shortcode: "person_in_lotus_position", keywords: ["yoga", "meditate", "zen"] },
   { emoji: "🛀", shortcode: "bath", keywords: ["bathtub", "clean"] },
-  { emoji: "😴", shortcode: "sleeping_bed", keywords: ["sleep", "bed"] },
+  { emoji: "🛌", shortcode: "sleeping_bed", keywords: ["sleep", "bed"] },
 
   { emoji: "❤️", shortcode: "heart", keywords: ["love", "red"] },
   { emoji: "🧡", shortcode: "orange_heart", keywords: ["love"] },
@@ -240,18 +246,33 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "⚪", shortcode: "white_circle", keywords: ["dot"] },
   { emoji: "🔶", shortcode: "large_orange_diamond", keywords: ["shape"] },
   { emoji: "🔷", shortcode: "large_blue_diamond", keywords: ["shape"] },
-  { emoji: "⭐", shortcode: "star", keywords: ["favorite", "rating"] },
-  { emoji: "🌟", shortcode: "star2", keywords: ["sparkle", "glow"] },
+  {
+    emoji: "⭐",
+    shortcode: "star",
+    aliases: ["star_medium"],
+    keywords: ["star_medium", "favorite", "rating"],
+  },
+  {
+    emoji: "🌟",
+    shortcode: "star2",
+    aliases: ["glowing_star"],
+    keywords: ["glowing_star", "sparkle", "glow"],
+  },
   { emoji: "✨", shortcode: "sparkles", keywords: ["shine", "magic", "new"] },
   { emoji: "⚡", shortcode: "zap", keywords: ["lightning", "fast", "power"] },
-  { emoji: "🔥", shortcode: "fire", keywords: ["hot", "lit", "flame"] },
+  { emoji: "🔥", shortcode: "fire", aliases: ["flame"], keywords: ["hot", "lit", "flame"] },
   { emoji: "🎉", shortcode: "tada", keywords: ["party", "celebrate", "congrats"] },
   { emoji: "🎊", shortcode: "confetti_ball", keywords: ["party", "celebrate"] },
-  { emoji: "🏆", shortcode: "trophy", keywords: ["win", "award", "champion"] },
+  {
+    emoji: "🏆",
+    shortcode: "trophy",
+    aliases: ["trophy2"],
+    keywords: ["trophy2", "win", "award", "champion"],
+  },
   { emoji: "🥇", shortcode: "first_place_medal", keywords: ["gold", "win"] },
   { emoji: "🥈", shortcode: "second_place_medal", keywords: ["silver"] },
   { emoji: "🥉", shortcode: "third_place_medal", keywords: ["bronze"] },
-  { emoji: "🎯", shortcode: "dart", keywords: ["target", "goal", "bullseye"] },
+  { emoji: "🎯", shortcode: "dart", aliases: ["target"], keywords: ["target", "goal", "bullseye"] },
   { emoji: "🔒", shortcode: "lock", keywords: ["secure", "private", "closed"] },
   { emoji: "🔓", shortcode: "unlock", keywords: ["open", "insecure"] },
   { emoji: "🔑", shortcode: "key", keywords: ["password", "unlock"] },
@@ -343,7 +364,7 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "🐫", shortcode: "camel", keywords: ["desert"] },
   { emoji: "🦘", shortcode: "kangaroo", keywords: ["australia"] },
   { emoji: "🐾", shortcode: "paw_prints", keywords: ["pet", "animal"] },
-  { emoji: "🐔", shortcode: "rooster", keywords: ["bird"] },
+  { emoji: "🐓", shortcode: "rooster", keywords: ["bird"] },
   { emoji: "🌵", shortcode: "cactus", keywords: ["desert", "plant"] },
   { emoji: "🌲", shortcode: "evergreen_tree", keywords: ["tree", "forest"] },
   { emoji: "🌳", shortcode: "deciduous_tree", keywords: ["tree", "forest"] },
@@ -373,10 +394,7 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "🌈", shortcode: "rainbow", keywords: ["pride", "weather"] },
   { emoji: "🌙", shortcode: "crescent_moon", keywords: ["night", "moon"] },
   { emoji: "🌕", shortcode: "full_moon", keywords: ["night", "moon"] },
-  { emoji: "🌟", shortcode: "glowing_star", keywords: ["star", "sparkle"] },
-  { emoji: "⭐", shortcode: "star_medium", keywords: ["favorite"] },
   { emoji: "🌊", shortcode: "ocean", keywords: ["wave", "sea"] },
-  { emoji: "🔥", shortcode: "flame", keywords: ["fire", "hot"] },
 
   { emoji: "🍎", shortcode: "apple", keywords: ["fruit"] },
   { emoji: "🍏", shortcode: "green_apple", keywords: ["fruit"] },
@@ -488,7 +506,6 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "🎲", shortcode: "game_die", keywords: ["dice", "board game"] },
   { emoji: "🧩", shortcode: "jigsaw", keywords: ["puzzle", "piece"] },
   { emoji: "♟️", shortcode: "chess_pawn", keywords: ["chess", "strategy"] },
-  { emoji: "🎯", shortcode: "target", keywords: ["dart", "goal"] },
   { emoji: "📚", shortcode: "books", keywords: ["read", "library"] },
   { emoji: "📖", shortcode: "book", keywords: ["read", "novel"] },
   { emoji: "📓", shortcode: "notebook", keywords: ["notes", "write"] },
@@ -535,7 +552,7 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "⚙️", shortcode: "gear", keywords: ["settings", "config"] },
   { emoji: "⛏️", shortcode: "pick", keywords: ["tools", "mining"] },
   { emoji: "🧲", shortcode: "magnet", keywords: ["attract", "tools"] },
-  { emoji: "🔗", shortcode: "chains", keywords: ["link", "connect"] },
+  { emoji: "⛓️", shortcode: "chains", keywords: ["link", "connect"] },
   { emoji: "🧪", shortcode: "test_tube", keywords: ["science", "chemistry"] },
   { emoji: "🔬", shortcode: "microscope", keywords: ["science", "lab"] },
   { emoji: "🔭", shortcode: "telescope", keywords: ["space", "astronomy"] },
@@ -625,7 +642,6 @@ export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "🚴", shortcode: "bicyclist", keywords: ["cycling"] },
   { emoji: "🏊", shortcode: "swimmer", keywords: ["swim", "pool"] },
   { emoji: "🧗", shortcode: "climbing", keywords: ["rock climbing"] },
-  { emoji: "🏆", shortcode: "trophy2", keywords: ["award", "win"] },
   { emoji: "🎖️", shortcode: "medal_military", keywords: ["award", "honor"] },
   { emoji: "🎗️", shortcode: "reminder_ribbon", keywords: ["awareness", "support"] },
 

@@ -1,8 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import type { AutocompleteState } from "./wikilinkPlugin";
 import { EMOJI_DATA, type EmojiEntry } from "./emojiData";
 import {
+  anchorAt,
   FLOATING_LIST_MIN_HEIGHT,
   floatingMenuBounds,
   resolveFloatingMenuPosition,
@@ -22,16 +24,8 @@ import {
   revealMenuRow,
 } from "../ui/Menu";
 
-export type EmojiPickerState =
-  | { open: false }
-  | {
-      open: true;
-      from: number;
-      query: string;
-    };
-
 type Props = {
-  state: EmojiPickerState;
+  state: AutocompleteState;
   view: EditorView | null;
   onDismiss: () => void;
 };
@@ -83,30 +77,30 @@ export function EmojiPicker({ state, view, onDismiss }: Props) {
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [state.open ? state.query : ""]);
+  }, [state.active ? state.query : ""]);
 
   // Only the list scrolls to show the active option; scrollIntoView would
   // scroll the editor pane under it too.
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (state.open && list) revealMenuRow(list, itemRefs.current[activeIdx]);
-  }, [activeIdx, state.open]);
+    if (state.active && list) revealMenuRow(list, itemRefs.current[activeIdx]);
+  }, [activeIdx, state.active]);
 
   const matches = useMemo(() => {
-    if (!state.open) return [];
+    if (!state.active) return [];
     return rankEmoji(state.query)
       .slice(0, 24)
       .map((x) => x.entry);
-  }, [state.open ? state.query : ""]);
+  }, [state.active ? state.query : ""]);
 
   function commit(entry: EmojiEntry) {
-    if (!view || !state.open) return;
+    if (!view || !state.active) return;
     applyEmojiPick(view, state.from, entry);
     onDismiss();
   }
 
   useEffect(() => {
-    if (!state.open) return;
+    if (!state.active) return;
     function onKey(e: KeyboardEvent) {
       // During IME composition, Enter, Tab, Escape and the arrows work the
       // candidate list. Some platforms mark those keys only with keyCode 229.
@@ -114,7 +108,7 @@ export function EmojiPicker({ state, view, onDismiss }: Props) {
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (view && state.open) dismissTrigger(view, state.from);
+        if (view && state.active) dismissTrigger(view, state.from);
         onDismiss();
         return;
       }
@@ -142,25 +136,16 @@ export function EmojiPicker({ state, view, onDismiss }: Props) {
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state.open, matches, activeIdx, onDismiss, view, state]);
+  }, [state.active, matches, activeIdx, onDismiss, view, state]);
 
-  const coords =
-    state.open && view
-      ? (() => {
-          try {
-            return view.coordsAtPos(state.from);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+  const coords = state.active && view ? anchorAt(view, state.from) : null;
 
-  useCloseOnScrollAway(listRef, view, state.open && coords ? state.from : null, () => {
-    if (view && state.open) dismissTrigger(view, state.from);
+  useCloseOnScrollAway(listRef, view, state.active && coords ? state.from : null, () => {
+    if (view && state.active) dismissTrigger(view, state.from);
     onDismiss();
   });
 
-  if (!state.open || !view || !coords) return null;
+  if (!state.active || !view || !coords) return null;
   const position = resolveFloatingMenuPosition({
     cursorRect: coords,
     bounds: floatingMenuBounds(view.dom),

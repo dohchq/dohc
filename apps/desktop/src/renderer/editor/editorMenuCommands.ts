@@ -5,10 +5,8 @@ import { isEditorMenuCommand, type EditorMenuCommand } from "../../ipc/channels"
 // when focus is outside every editor, so the shell can answer it instead.
 const EDITOR_MENU_COMMAND_EVENT = "dohc-editor-menu-command";
 
-export function sendToFocusedEditor(
-  command: EditorMenuCommand,
-  from: Element | null = document.activeElement,
-): boolean {
+export function sendToFocusedEditor(command: EditorMenuCommand): boolean {
+  const from = document.activeElement;
   return (
     !!from &&
     !from.dispatchEvent(

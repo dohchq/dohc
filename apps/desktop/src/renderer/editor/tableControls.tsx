@@ -56,6 +56,7 @@ import {
   addRowAfter,
   addRowBefore,
   cellAround,
+  findTable,
   CellSelection,
   columnResizingPluginKey,
   deleteColumn,
@@ -69,8 +70,8 @@ import { Mapping } from "@tiptap/pm/transform";
 import { evenOutTable, isUnevenTable } from "@dohc/ydoc-projection/body-sequence-tables";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 
-const tableControlsKey = new PluginKey("dohc-table-controls");
-let nextTableControlsInstanceId = 0;
+const tableControlsKey = new PluginKey<TableControlsState>("dohc-table-controls");
+let nextTableMenuId = 0;
 
 // Grips sit 13px out with an 8px pill; 18px covers that chrome (and the
 // 15px append strips) while the pointer crosses the table-edge gap.
@@ -144,24 +145,20 @@ type TableRowResizeState = {
 };
 
 type TableControlsRuntime = {
-  instanceId: number;
   activeDrag: TableDragState | null;
   activeRowResize: TableRowResizeState | null;
   cancelPointer: (() => void) | null;
   closeMenu: (() => void) | null;
   menuAnchor: HTMLElement | null;
-  menuSerial: number;
 };
 
 function createTableControlsRuntime(): TableControlsRuntime {
   return {
-    instanceId: nextTableControlsInstanceId++,
     activeDrag: null,
     activeRowResize: null,
     cancelPointer: null,
     closeMenu: null,
     menuAnchor: null,
-    menuSerial: 0,
   };
 }
 
@@ -186,25 +183,22 @@ const suppressTableGripClickUntil = new WeakMap<HTMLButtonElement, number>();
 
 type RectLike = Pick<DOMRect, "left" | "right" | "top" | "bottom" | "width" | "height">;
 
-export function resolveTableMenuPosition({
+function resolveTableMenuPosition({
   anchorRect,
   placement,
   viewportWidth,
   viewportHeight,
-  menuWidth = 220,
   menuHeight,
-  margin = 8,
-  gap = 8,
 }: {
   anchorRect: RectLike;
   placement: TableMenuPlacement;
   viewportWidth: number;
   viewportHeight: number;
-  menuWidth?: number;
   menuHeight: number;
-  margin?: number;
-  gap?: number;
 }): { x: number; y: number } {
+  const menuWidth = 220;
+  const margin = 8;
+  const gap = 8;
   const clamp = (value: number, min: number, max: number) =>
     Math.min(Math.max(value, min), Math.max(min, max));
 
@@ -238,7 +232,7 @@ export function resolveTableMenuPosition({
   };
 }
 
-export function resolveTableDropDestination({
+function resolveTableDropDestination({
   sourceIndex,
   targetIndex,
   side,
@@ -321,16 +315,6 @@ function setTableRowHeight(view: EditorView, rowPos: number, height: number | nu
   );
 }
 
-function tableAtCellPos(doc: PMNode, cellPos: number): { node: PMNode; pos: number } | null {
-  const $cell = doc.resolve(cellPos);
-  for (let depth = $cell.depth; depth > 0; depth -= 1) {
-    if ($cell.node(depth).type.name === "table") {
-      return { node: $cell.node(depth), pos: $cell.before(depth) };
-    }
-  }
-  return null;
-}
-
 // Where `pos`, inside a table, lands after the note changes from `before` to
 // `doc`, or null when the change touched that table. A synced change replaces
 // the whole document, so its own mapping loses every position; comparing the
@@ -338,7 +322,7 @@ function tableAtCellPos(doc: PMNode, cellPos: number): { node: PMNode; pos: numb
 function positionInUnchangedTable(before: PMNode, doc: PMNode, pos: number): number | null {
   const { range, mapping } = documentChange(before, doc);
   if (!range) return pos;
-  const table = tableAtCellPos(before, pos);
+  const table = findTable(before.resolve(pos));
   if (!table) return null;
   const unchanged = table.pos + table.node.nodeSize <= range.from || table.pos >= range.toBefore;
   return unchanged ? mapping.map(pos) : null;
@@ -503,22 +487,6 @@ function duplicateColumn(view: EditorView, cellPos: number): void {
   view.focus();
 }
 
-function appendColumn(view: EditorView, lastColCellPos: number): void {
-  if (view.editable === false) return;
-  const $cell = view.state.doc.resolve(lastColCellPos);
-  view.dispatch(view.state.tr.setSelection(CellSelection.colSelection($cell)));
-  addColumnAfter(view.state, view.dispatch);
-  view.focus();
-}
-
-function appendRow(view: EditorView, lastRowCellPos: number): void {
-  if (view.editable === false) return;
-  const $cell = view.state.doc.resolve(lastRowCellPos);
-  view.dispatch(view.state.tr.setSelection(CellSelection.rowSelection($cell)));
-  addRowAfter(view.state, view.dispatch);
-  view.focus();
-}
-
 const DANGER = { destructive: true, separatorBefore: true };
 const command = (run: TableCommand) => (view: EditorView) => runTableCommand(view, run);
 
@@ -586,20 +554,13 @@ function deleteTableAt(tablePos: number): TableCommand {
   };
 }
 
-/** What draws a grip menu row; what it does stays with the menu. */
-export type TableMenuRow = Pick<
-  GripMenuItem,
-  "label" | "icon" | "role" | "checked" | "destructive" | "separatorBefore"
->;
-
 /**
  * A grip menu's list and rows, drawn from the Menu part's recipe. ProseMirror
  * owns the grips, so this is built from the DOM, not the Menu component.
- * Exported for the states page, which draws it without an editor.
  */
-export function buildTableMenu(
+function buildTableMenu(
   ownerDocument: Document,
-  rows: readonly TableMenuRow[],
+  rows: readonly GripMenuItem[],
   menuId: string,
 ): { menu: HTMLElement; buttons: HTMLButtonElement[] } {
   const menu = ownerDocument.createElement("div");
@@ -683,7 +644,7 @@ function openGripMenu(
   const ownerDocument = view.dom.ownerDocument;
   const hostWindow = ownerWindow(view.dom);
   const menuHost = shadowHost(view);
-  const menuId = `dohc-table-menu-${runtime.instanceId}-${runtime.menuSerial++}`;
+  const menuId = `dohc-table-menu-${nextTableMenuId++}`;
   const { menu, buttons } = buildTableMenu(ownerDocument, items, menuId);
   const menuMaxHeight = Math.max(80, Math.min(280, hostWindow.innerHeight - 16));
   menu.style.maxHeight = `${menuMaxHeight}px`;
@@ -982,24 +943,10 @@ function tableDropTargetFromPoint(
   // DOM rowIndex/cellIndex describe physical elements, not ProseMirror's
   // logical table grid. Resolve the cell through TableMap so pasted rowspan
   // and colspan cells target the same indexes the move commands consume.
-  const insideCell = view.posAtDOM(cell, 0);
-  const $cell = view.state.doc.resolve(insideCell);
-  let cellDepth = -1;
-  let tableDepth = -1;
-  for (let depth = $cell.depth; depth > 0; depth -= 1) {
-    const name = $cell.node(depth).type.name;
-    if (cellDepth < 0 && (name === "tableCell" || name === "tableHeader")) {
-      cellDepth = depth;
-    } else if (cellDepth >= 0 && name === "table") {
-      tableDepth = depth;
-      break;
-    }
-  }
-  if (cellDepth < 0 || tableDepth < 0) return null;
-  const tableNode = $cell.node(tableDepth);
-  const map = TableMap.get(tableNode);
-  const cellOffset = $cell.before(cellDepth) - $cell.start(tableDepth);
-  const cellRect = map.findCell(cellOffset);
+  const $cell = cellAround(view.state.doc.resolve(view.posAtDOM(cell, 0)));
+  if (!$cell) return null;
+  const map = TableMap.get($cell.node(-1));
+  const cellRect = map.findCell($cell.pos - $cell.start(-1));
   const logicalStart = drag.band === "row" ? cellRect.top : cellRect.left;
   const logicalEnd = drag.band === "row" ? cellRect.bottom : cellRect.right;
   const span = Math.max(1, logicalEnd - logicalStart);
@@ -1122,7 +1069,8 @@ function finishTableDrop(
   suppressTableGripClickUntil.set(drag.sourceButton, Date.now() + 250);
 
   if (target && target.destination !== drag.index) {
-    const sourceTable = drag.band === "row" ? tableAtCellPos(view.state.doc, drag.cellPos) : null;
+    const sourceTable =
+      drag.band === "row" ? findTable(view.state.doc.resolve(drag.cellPos)) : null;
     const rowHeights = sourceTable
       ? Array.from({ length: sourceTable.node.childCount }, (_, index) => {
           const height = sourceTable.node.child(index).attrs.height;
@@ -1163,6 +1111,14 @@ function finishTableDrop(
   clearTableDragChrome(view);
 }
 
+function releasePointer(button: HTMLButtonElement, pointerId: number) {
+  try {
+    if (button.hasPointerCapture?.(pointerId)) button.releasePointerCapture(pointerId);
+  } catch {
+    // A browser-completed pointerup may have released capture.
+  }
+}
+
 function configureGripDrag(
   runtime: TableControlsRuntime,
   view: EditorView,
@@ -1180,7 +1136,6 @@ function configureGripDrag(
         startX: number;
         startY: number;
         dragging: boolean;
-        preview: HTMLElement | null;
       }
     | undefined;
 
@@ -1192,22 +1147,12 @@ function configureGripDrag(
     hostWindow.removeEventListener("keydown", handleWindowKeyDown, true);
   };
 
-  const releasePointer = (pointerId: number) => {
-    try {
-      if (button.hasPointerCapture?.(pointerId)) {
-        button.releasePointerCapture(pointerId);
-      }
-    } catch {
-      // The browser may release capture itself after pointerup/cancel.
-    }
-  };
-
   const cancelPointerDrag = (message?: string) => {
     const session = pointerSession;
     if (!session) return;
     detachReleaseFallbacks();
     runtime.cancelPointer = null;
-    session.preview?.remove();
+    runtime.activeDrag?.preview.remove();
     runtime.activeDrag?.indicator.remove();
     button.setAttribute("aria-grabbed", "false");
     if (session.dragging) {
@@ -1217,10 +1162,10 @@ function configureGripDrag(
     runtime.activeDrag = null;
     clearTableDragChrome(view);
     pointerSession = undefined;
-    releasePointer(session.pointerId);
+    releasePointer(button, session.pointerId);
   };
 
-  const beginPointerDrag = (event: PointerEvent): TableDragState | null => {
+  const beginPointerDrag = (): TableDragState | null => {
     const tableElement = button.closest("table");
     const sourceCellPos = cellPos();
     if (!tableElement || !pointerSession || sourceCellPos === undefined) return null;
@@ -1240,8 +1185,6 @@ function configureGripDrag(
     };
     runtime.activeDrag = drag;
     pointerSession.dragging = true;
-    pointerSession.preview = preview;
-    positionTableDragPreview(pointerSession.preview, event.clientX, event.clientY);
 
     // Do not create a ProseMirror row/column selection here. That dispatches a
     // transaction, rebuilds the table decorations, and detaches the handle
@@ -1267,7 +1210,7 @@ function configureGripDrag(
     runtime.cancelPointer = null;
     if (!session.dragging || !runtime.activeDrag) {
       pointerSession = undefined;
-      releasePointer(session.pointerId);
+      releasePointer(button, session.pointerId);
       return;
     }
     const drag = runtime.activeDrag;
@@ -1277,7 +1220,7 @@ function configureGripDrag(
       (hitTarget ? updateTableDragTarget(view, drag, hitTarget, clientX, clientY) : null) ??
       previousTarget;
     pointerSession = undefined;
-    releasePointer(session.pointerId);
+    releasePointer(button, session.pointerId);
     finishTableDrop(runtime, view, drag, target);
   };
 
@@ -1293,11 +1236,11 @@ function configureGripDrag(
       const dy = event.clientY - session.startY;
       if (dx * dx + dy * dy < 25) return;
     }
-    const drag = runtime.activeDrag ?? beginPointerDrag(event);
-    if (!drag || !pointerSession?.preview) return;
+    const drag = runtime.activeDrag ?? beginPointerDrag();
+    if (!drag) return;
     event.preventDefault();
     event.stopPropagation();
-    positionTableDragPreview(pointerSession.preview, event.clientX, event.clientY);
+    positionTableDragPreview(drag.preview, event.clientX, event.clientY);
     const hitTarget = editorElementFromPoint(view, event.clientX, event.clientY);
     updateTableDragTarget(view, drag, hitTarget, event.clientX, event.clientY);
   }
@@ -1324,7 +1267,6 @@ function configureGripDrag(
       startX: event.clientX,
       startY: event.clientY,
       dragging: false,
-      preview: null,
     };
     runtime.cancelPointer = () => cancelPointerDrag("Table reorder cancelled.");
     try {
@@ -1375,16 +1317,6 @@ function configureRowResize(
     hostWindow.removeEventListener("keydown", onKeyDown, true);
   };
 
-  const releasePointer = (pointerId: number) => {
-    try {
-      if (button.hasPointerCapture?.(pointerId)) {
-        button.releasePointerCapture(pointerId);
-      }
-    } catch {
-      // Synthetic renderers and a browser-completed pointerup may release it.
-    }
-  };
-
   const finish = (commit: boolean) => {
     const resize = runtime.activeRowResize;
     if (!resize || resize.handle !== button) return;
@@ -1396,7 +1328,7 @@ function configureRowResize(
     resize.rowElement.classList.remove("dohc-table-row-is-resizing");
     button.classList.remove("is-resizing");
     button.setAttribute("aria-grabbed", "false");
-    releasePointer(resize.pointerId);
+    releasePointer(button, resize.pointerId);
     if (commit && heightChanged) {
       setTableRowHeight(view, resize.rowPos, resize.currentHeight);
       announceTableDrag(
@@ -1518,81 +1450,66 @@ function configureRowResize(
   });
 }
 
+function tableButton(view: EditorView, className: string, title: string, label = title) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = className;
+  button.title = title;
+  button.setAttribute("aria-label", label);
+  button.setAttribute("contenteditable", "false");
+  button.disabled = !view.editable;
+  return button;
+}
+
 function buildRowResizeHandle(
   runtime: TableControlsRuntime,
   view: EditorView,
   rowPos: WidgetPos,
   rowIndex: number,
 ): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-row-resize";
+  const label = `Resize row ${rowIndex + 1}`;
+  const button = tableButton(
+    view,
+    "dohc-table-row-resize",
+    `${label}; double-click to reset`,
+    label,
+  );
   button.dataset.tableRowResize = String(rowIndex);
-  button.title = `Resize row ${rowIndex + 1}; double-click to reset`;
-  button.setAttribute("aria-label", `Resize row ${rowIndex + 1}`);
   button.setAttribute("aria-grabbed", "false");
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
   configureRowResize(runtime, view, button, rowPos, rowIndex);
   return button;
 }
 
-function buildColumnGrip(
+function buildGrip(
   runtime: TableControlsRuntime,
   view: EditorView,
   cellPos: WidgetPos,
-  colIndex: number,
-): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-grip dohc-table-grip--col";
-  button.dataset.col = String(colIndex);
-  button.title = `Column ${colIndex + 1}. Drag to reorder, click for options.`;
-  button.setAttribute("aria-label", `Select column ${colIndex + 1}`);
+  band: TableBand,
+  index: number,
+) {
+  const column = band === "column";
+  const axis = column ? "col" : "row";
+  const button = tableButton(
+    view,
+    `dohc-table-grip dohc-table-grip--${axis}`,
+    `${column ? "Column" : "Row"} ${index + 1}. Drag to reorder, click for options.`,
+    `Select ${band} ${index + 1}`,
+  );
+  button.dataset[axis] = String(index);
   button.setAttribute("aria-haspopup", "menu");
   button.setAttribute("aria-expanded", "false");
-  button.setAttribute("data-table-column", String(colIndex));
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
-  configureGripDrag(runtime, view, button, "column", colIndex, cellPos);
+  button.setAttribute(`data-table-${band}`, String(index));
+  configureGripDrag(runtime, view, button, band, index, cellPos);
   button.addEventListener("mousedown", stopPropagation);
   button.addEventListener("click", (event) => {
     stopEditorMouseEvent(event);
     if (Date.now() < (suppressTableGripClickUntil.get(button) ?? 0)) return;
-    const currentCellPos = cellPos();
-    if (currentCellPos === undefined) return;
-    selectColumn(view, currentCellPos);
-    openGripMenu(runtime, view, button, columnMenuItems(view.state, currentCellPos), "column");
-  });
-  return button;
-}
-
-function buildRowGrip(
-  runtime: TableControlsRuntime,
-  view: EditorView,
-  cellPos: WidgetPos,
-  rowIndex: number,
-): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-grip dohc-table-grip--row";
-  button.dataset.row = String(rowIndex);
-  button.title = `Row ${rowIndex + 1}. Drag to reorder, click for options.`;
-  button.setAttribute("aria-label", `Select row ${rowIndex + 1}`);
-  button.setAttribute("aria-haspopup", "menu");
-  button.setAttribute("aria-expanded", "false");
-  button.setAttribute("data-table-row", String(rowIndex));
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
-  configureGripDrag(runtime, view, button, "row", rowIndex, cellPos);
-  button.addEventListener("mousedown", stopPropagation);
-  button.addEventListener("click", (event) => {
-    stopEditorMouseEvent(event);
-    if (Date.now() < (suppressTableGripClickUntil.get(button) ?? 0)) return;
-    const currentCellPos = cellPos();
-    if (currentCellPos === undefined) return;
-    selectRow(view, currentCellPos);
-    openGripMenu(runtime, view, button, rowMenuItems(currentCellPos), "row");
+    const pos = cellPos();
+    if (pos === undefined) return;
+    if (column) selectColumn(view, pos);
+    else selectRow(view, pos);
+    const items = column ? columnMenuItems(view.state, pos) : rowMenuItems(pos);
+    openGripMenu(runtime, view, button, items, band);
   });
   return button;
 }
@@ -1602,13 +1519,7 @@ function buildTableMenuButton(
   view: EditorView,
   cellPos: WidgetPos,
 ): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-menu-btn";
-  button.title = "Table options";
-  button.setAttribute("aria-label", "Table options");
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
+  const button = tableButton(view, "dohc-table-menu-btn", "Table options");
   button.addEventListener("mousedown", stopEditorMouseEvent);
   button.addEventListener("click", (event) => {
     stopEditorMouseEvent(event);
@@ -1630,36 +1541,21 @@ function buildTableMenuButton(
 // cell-anchored widget can only span its own cell via CSS, so
 // sizeAppendStrips stretches each strip to the full table edge with inline
 // offsets.
-function buildAppendColumnButton(view: EditorView, lastColCellPos: WidgetPos): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-append dohc-table-append--col";
-  button.title = "Add column";
-  button.setAttribute("aria-label", "Add column");
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
+function buildAppendButton(view: EditorView, lastCell: WidgetPos, band: TableBand) {
+  const column = band === "column";
+  const button = tableButton(
+    view,
+    `dohc-table-append dohc-table-append--${column ? "col" : "row"}`,
+    `Add ${band}`,
+  );
   button.addEventListener("mousedown", stopEditorMouseEvent);
   button.addEventListener("click", (event) => {
     stopEditorMouseEvent(event);
-    const cellPos = lastColCellPos();
-    if (cellPos !== undefined) appendColumn(view, cellPos);
-  });
-  return button;
-}
-
-function buildAppendRowButton(view: EditorView, lastRowCellPos: WidgetPos): HTMLElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "dohc-table-append dohc-table-append--row";
-  button.title = "Add row";
-  button.setAttribute("aria-label", "Add row");
-  button.setAttribute("contenteditable", "false");
-  button.disabled = view.editable === false;
-  button.addEventListener("mousedown", stopEditorMouseEvent);
-  button.addEventListener("click", (event) => {
-    stopEditorMouseEvent(event);
-    const cellPos = lastRowCellPos();
-    if (cellPos !== undefined) appendRow(view, cellPos);
+    const pos = lastCell();
+    if (pos === undefined || !view.editable) return;
+    if (column) selectColumn(view, pos);
+    else selectRow(view, pos);
+    runTableCommand(view, column ? addColumnAfter : addRowAfter);
   });
   return button;
 }
@@ -1970,7 +1866,7 @@ function pushTableControls(
       widgetDecoration(
         cellPos + 1,
         cellPos,
-        (view, anchorPos) => buildColumnGrip(runtime, view, anchorPos, colIndex),
+        (view, anchorPos) => buildGrip(runtime, view, anchorPos, "column", colIndex),
         `dohc-table-col-${colIndex}`,
       ),
     );
@@ -1987,7 +1883,7 @@ function pushTableControls(
     widgetDecoration(
       topRightCellPos + 1,
       topRightCellPos,
-      (view, anchorPos) => buildAppendColumnButton(view, anchorPos),
+      (view, anchorPos) => buildAppendButton(view, anchorPos, "column"),
       "dohc-table-append-col",
     ),
   );
@@ -2005,7 +1901,7 @@ function pushTableControls(
         widgetDecoration(
           cellPos + 1,
           cellPos,
-          (view, anchorPos) => buildRowGrip(runtime, view, anchorPos, rowIndex),
+          (view, anchorPos) => buildGrip(runtime, view, anchorPos, "row", rowIndex),
           `dohc-table-row-${rowIndex}`,
         ),
       );
@@ -2035,7 +1931,7 @@ function pushTableControls(
     widgetDecoration(
       bottomLeftCellPos + 1,
       bottomLeftCellPos,
-      (view, anchorPos) => buildAppendRowButton(view, anchorPos),
+      (view, anchorPos) => buildAppendButton(view, anchorPos, "row"),
       "dohc-table-append-row",
     ),
   );
@@ -2101,7 +1997,7 @@ function sizeAppendStrips(tables: Iterable<HTMLElement>): void {
 }
 
 function sizeMountedAppendStrips(view: EditorView): void {
-  const state = tableControlsKey.getState(view.state) as TableControlsState | undefined;
+  const state = tableControlsKey.getState(view.state);
   if (!state || state.mounted.length === 0) return;
   const tables: HTMLElement[] = [];
   for (const pos of state.mounted) {
@@ -2139,8 +2035,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
   // resolves.
   let hovered: HoveredTable | null = null;
 
-  const stateOf = (view: EditorView) =>
-    tableControlsKey.getState(view.state) as TableControlsState | undefined;
+  const stateOf = (view: EditorView) => tableControlsKey.getState(view.state);
 
   const TABLE_CONTROL_SELECTOR =
     ".dohc-table-grip, .dohc-table-row-resize, .dohc-table-append, .dohc-table-menu-btn";
@@ -2210,11 +2105,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     // Over the chrome itself (strips float outside the corner cell's box):
     // keep the current handles rather than re-deriving them from the corner
     // anchor cell.
-    if (
-      target.closest(
-        ".dohc-table-grip, .dohc-table-row-resize, .dohc-table-append, .dohc-table-menu-btn",
-      )
-    ) {
+    if (target.closest(TABLE_CONTROL_SELECTOR)) {
       return false;
     }
     const targetTablePos = tablePosFromElement(view, target);
@@ -2247,10 +2138,6 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     // sibling counting drifts when a rowspan from above covers earlier
     // slots. A spanning cell activates its anchor row/column handle.
     const pos = view.posAtDOM(cell, 0);
-    if (pos < 0) {
-      clearHover();
-      return false;
-    }
     const $cell = cellAround(view.state.doc.resolve(pos));
     if (!$cell) {
       clearHover();
@@ -2341,7 +2228,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
     },
     props: {
       decorations(state) {
-        return (tableControlsKey.getState(state) as TableControlsState | undefined)?.decorations;
+        return tableControlsKey.getState(state)?.decorations;
       },
       handleDOMEvents: {
         mousemove: onMouseMove,
@@ -2473,9 +2360,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
           // and can change its box (added/removed rows): re-stretch its
           // strips and restore the hovered handles without waiting for the
           // next mousemove.
-          const prevMounted =
-            (tableControlsKey.getState(prevState) as TableControlsState | undefined)?.mounted ??
-            NO_TABLES;
+          const prevMounted = tableControlsKey.getState(prevState)?.mounted ?? NO_TABLES;
           const nextMounted = stateOf(view)?.mounted ?? NO_TABLES;
           const mountedChanged = !sameTablePositions(prevMounted, nextMounted);
           if (mountedChanged) {
@@ -2504,13 +2389,7 @@ export function makeTableControlsPlugin(options: { rowResizeEnabled?: boolean } 
           resizeObserver?.disconnect();
           observedTables.clear();
           runtime.cancelPointer?.();
-          runtime.cancelPointer = null;
           runtime.closeMenu?.();
-          runtime.closeMenu = null;
-          runtime.activeDrag?.preview.remove();
-          runtime.activeDrag?.indicator.remove();
-          runtime.activeDrag = null;
-          runtime.activeRowResize = null;
           removeTableDragStatus(view);
           hovered = null;
         },

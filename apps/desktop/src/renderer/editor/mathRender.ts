@@ -3,27 +3,10 @@ import type { EditorView, NodeView } from "@tiptap/pm/view";
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import { isComposingKey } from "../ui/keys";
 
-type KatexModule = {
-  render: (
-    tex: string,
-    element: HTMLElement,
-    options?: {
-      displayMode?: boolean;
-      throwOnError?: boolean;
-      errorColor?: string;
-    },
-  ) => void;
-};
-
-let katexPromise: Promise<KatexModule> | null = null;
-
-function loadKatex(): Promise<KatexModule> {
-  if (!katexPromise) {
-    katexPromise = Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(
-      ([mod]) => (mod.default ?? mod) as unknown as KatexModule,
-    );
-  }
-  return katexPromise;
+function loadKatex() {
+  return Promise.all([import("katex"), import("katex/dist/katex.min.css")]).then(
+    ([katex]) => katex.default,
+  );
 }
 
 // Render `tex` into `target`. Empty TeX gets an `--empty` placeholder class;
@@ -111,7 +94,8 @@ export function makeMathNodeView(
         const value = el.value;
         el.remove();
         preview.style.removeProperty("display");
-        if (nextValue !== null && value !== baseline) commit(value);
+        if (nextValue !== null && value !== baseline && value !== currentTex) commit(value);
+        else paint();
       }
     };
 

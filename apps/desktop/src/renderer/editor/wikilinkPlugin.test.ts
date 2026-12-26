@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { EditorView } from "@tiptap/pm/view";
 import { describe, expect, it } from "vitest";
 import { getDohcProseMirrorSchema } from "@dohc/ydoc-projection";
-import { makeWikilinkPlugin, wikilinkPluginKey, type WikilinkFile } from "./wikilinkPlugin";
+import {
+  wikilinkLookup,
+  makeWikilinkPlugin,
+  wikilinkPluginKey,
+  type WikilinkFile,
+} from "./wikilinkPlugin";
 
 const schema = getDohcProseMirrorSchema();
 
@@ -18,6 +24,54 @@ function docFromParagraphs(texts: string[]) {
 }
 
 describe("wikilinkPlugin incremental decorations", () => {
+  it.each([
+    { written: "Plan.md#Steps", target: "Plan.md#Steps", title: "Root plan" },
+    { written: "Plan.md", target: "Plan", title: "Other plan" },
+  ])("preserves navigation for [[$written]] from a third folder", ({ written, target, title }) => {
+    const files = [{ path: "other/Plan.md", title: "Other plan" }];
+    if (written.includes("#")) files.push({ path: "Plan.md", title: "Root plan" });
+    const known = wikilinkLookup(files);
+    const state = EditorState.create({
+      schema,
+      doc: docFromParagraphs([`See [[${written}]]`]),
+      plugins: [
+        makeWikilinkPlugin(
+          () => known,
+          () => {},
+        ),
+      ],
+    });
+    const view = new EditorView(null, { state });
+    try {
+      const pill = view.dom.querySelector(".dohc-wikilink-pill");
+      expect(pill?.textContent).toBe(title);
+      expect(pill?.getAttribute("data-wikilink-target")).toBe(target);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps a typed alias out of the navigation target and resolves headings by file", () => {
+    const known = wikilinkLookup([{ path: "Plan.md", title: "Our plan" }]);
+    const state = EditorState.create({
+      schema,
+      doc: docFromParagraphs([
+        "See [[Plan|The plan]], [[PLAN#Steps]] and [[plan.md#Steps|First step]].",
+      ]),
+      plugins: [
+        makeWikilinkPlugin(
+          () => known,
+          () => {},
+        ),
+      ],
+    });
+    expect(wikilinkPluginKey.getState(state)!.previews).toMatchObject([
+      { target: "Plan", display: "The plan", resolved: true },
+      { target: "PLAN#Steps", display: "Our plan", resolved: true },
+      { target: "plan.md#Steps", display: "First step", resolved: true },
+    ]);
+  });
+
   it("preserves unchanged decorations across whole-document replacement transactions (collab sync / undo)", () => {
     const knownFiles = new Map<string, WikilinkFile>([
       ["a", { path: "a.md", title: "Alpha" }],
@@ -50,7 +104,7 @@ describe("wikilinkPlugin incremental decorations", () => {
     state = state.apply(tr);
 
     const pluginState = wikilinkPluginKey.getState(state)!;
-    expect(pluginState.ranges.map((r) => r.target)).toEqual(["a", "b", "c"]);
+    expect(pluginState.previews.map((r) => r.target)).toEqual(["a", "b", "c"]);
     const afterDecos = pluginState.decorations.find();
     // All 3 wikilinks must still have both widget + inline decorations
     expect(afterDecos).toHaveLength(6);
@@ -72,7 +126,7 @@ describe("wikilinkPlugin incremental decorations", () => {
         ),
       ],
     });
-    const ranges = wikilinkPluginKey.getState(state)!.ranges;
+    const ranges = wikilinkPluginKey.getState(state)!.previews;
     expect(ranges).toHaveLength(2);
     const [a, b] = ranges as [(typeof ranges)[0], (typeof ranges)[0]];
     expect(a.to).toBe(b.from);
@@ -113,11 +167,11 @@ describe("wikilinkPlugin incremental decorations", () => {
         ),
       ],
     });
-    const [foo] = wikilinkPluginKey.getState(state)!.ranges;
+    const [foo] = wikilinkPluginKey.getState(state)!.previews;
     // Delete [[foo]] exactly from foo.from to foo.to
     state = state.apply(state.tr.delete(foo!.from, foo!.to));
     const pluginState = wikilinkPluginKey.getState(state)!;
-    expect(pluginState.ranges.map((r) => r.target)).toEqual(["bar"]);
+    expect(pluginState.previews.map((r) => r.target)).toEqual(["bar"]);
     // Only [[bar]]'s decorations remain (1 source inline or 1 widget + 1 hidden inline)
     const decos = pluginState.decorations.find();
     const expectedCount = pluginState.previews[0]!.source ? 1 : 2;
@@ -200,12 +254,12 @@ describe("wikilinkPlugin incremental decorations", () => {
         ),
       ],
     });
-    expect(wikilinkPluginKey.getState(state)!.ranges).toHaveLength(201);
+    expect(wikilinkPluginKey.getState(state)!.previews).toHaveLength(201);
 
     // Edit at the start of the dense paragraph
     state = state.apply(state.tr.insertText("x ", 1));
     const pluginState = wikilinkPluginKey.getState(state)!;
-    expect(pluginState.ranges).toHaveLength(201);
+    expect(pluginState.previews).toHaveLength(201);
     const expectedDecos = pluginState.previews.reduce((sum, p) => sum + (p.source ? 1 : 2), 0);
     expect(pluginState.decorations.find()).toHaveLength(expectedDecos);
   });
@@ -226,7 +280,7 @@ describe("wikilinkPlugin incremental decorations", () => {
       ],
     });
     const before = wikilinkPluginKey.getState(state)!;
-    expect(before.ranges).toHaveLength(1350);
+    expect(before.previews).toHaveLength(1350);
     const untouchedBefore = before.previews[200]!;
     const untouchedDecosBefore = before.decorations.find(
       untouchedBefore.from,
@@ -237,7 +291,7 @@ describe("wikilinkPlugin incremental decorations", () => {
 
     state = state.apply(state.tr.insertText("x ", 1));
     const after = wikilinkPluginKey.getState(state)!;
-    expect(after.ranges).toHaveLength(1350);
+    expect(after.previews).toHaveLength(1350);
     const untouchedAfter = after.previews[200]!;
     expect(untouchedAfter.id).toBe(untouchedBefore.id);
     // Incremental mapping preserves the exact decoration spec objects on untouched paragraphs;

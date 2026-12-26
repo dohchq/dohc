@@ -9,11 +9,7 @@ import rawHtml from "../../../../../packages/ydoc-projection/src/fixtures/raw-ht
 import { receivedYDoc } from "../markdown/frontmatter.edge-fixture";
 import { MarkdownEditor } from "./MarkdownEditor";
 
-// The desktop editor binds the documents the projection writes, so its schema
-// has to read every node, mark, and attribute the projection writes. These
-// tests compare the schema the mounted editor actually builds with the
-// projection's, on edge content that reached the editor through the Yjs wire.
-
+// Exercise rich document edits and recovery through the mounted editor.
 const canonical = getDohcProseMirrorSchema();
 
 const boundToNote = (editor: Editor) =>

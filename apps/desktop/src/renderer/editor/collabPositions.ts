@@ -6,21 +6,15 @@ import type { BodySequenceModules } from "./collaborationExtensions";
 
 /**
  * Places in a live note that survive everyone's changes, for plugins that must find their text
- * again after a peer's change or an undo. A plugin's `apply` passes its new and old states; a
- * view passes its current state twice.
+ * again after a peer's change or an undo.
  */
 export type CollabPositions = {
   isShownChange(tr: Transaction): boolean;
-  doc(state: EditorState, oldState: EditorState): Doc | null;
-  anchor(
-    state: EditorState,
-    oldState: EditorState,
-    pos: number,
-    assoc: number,
-  ): RelativePosition | null;
-  position(state: EditorState, oldState: EditorState, anchor: RelativePosition): number | null;
-  anchorTopLevelBlock(state: EditorState, oldState: EditorState, blockPos: number): object | null;
-  resolveTopLevelBlock(state: EditorState, oldState: EditorState, anchor: object): number | null;
+  doc(): Doc;
+  anchor(state: EditorState, pos: number, assoc: number): RelativePosition | null;
+  position(state: EditorState, anchor: RelativePosition): number | null;
+  anchorTopLevelBlock(state: EditorState, blockPos: number): object | null;
+  resolveTopLevelBlock(state: EditorState, anchor: object): number | null;
 };
 
 function firstLeafStart(doc: ProseMirrorNode, blockPos: number): number {
@@ -45,13 +39,13 @@ export function bodySequencePositions(ydoc: Doc, { editor }: BodySequenceModules
   return {
     isShownChange: editor.isBodySequenceChange,
     doc: () => ydoc,
-    anchor: (state, _oldState, pos, assoc) => editor.bodySequenceAnchor(state, pos, assoc),
-    position: (state, _oldState, anchor) => editor.bodySequenceAnchorPosition(state, anchor),
-    anchorTopLevelBlock: (state, _oldState, blockPos): TopLevelBlock | null => {
+    anchor: (state, pos, assoc) => editor.bodySequenceAnchor(state, pos, assoc),
+    position: (state, anchor) => editor.bodySequenceAnchorPosition(state, anchor),
+    anchorTopLevelBlock: (state, blockPos): TopLevelBlock | null => {
       const leaf = editor.bodySequenceBlockAnchor(state, firstLeafStart(state.doc, blockPos));
       return leaf && { leaf, container: topLevelContainer(leaf) };
     },
-    resolveTopLevelBlock: (state, _oldState, anchor) => {
+    resolveTopLevelBlock: (state, anchor) => {
       const { leaf: held, container } = anchor as TopLevelBlock;
       if (topLevelContainer(held) !== container) return null;
       const leaf = editor.bodySequenceBlockPosition(state, held);

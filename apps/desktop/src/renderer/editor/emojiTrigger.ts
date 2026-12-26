@@ -9,24 +9,17 @@ import { EMOJI_DATA, type EmojiEntry } from "./emojiData";
 
 export const emojiPluginKey = new PluginKey("dohc-emoji");
 
-// Lazily-built shortcode -> entry map. A module-level constant is fine —
-// EMOJI_DATA is a static built-in table, not something that changes at
-// runtime.
 const EMOJI_BY_SHORTCODE: ReadonlyMap<string, EmojiEntry> = new Map(
-  EMOJI_DATA.map((entry) => [entry.shortcode, entry]),
+  EMOJI_DATA.flatMap((entry) =>
+    [entry.shortcode, ...(entry.aliases ?? [])].map((name) => [name, entry] as const),
+  ),
 );
 
-export function lookupEmoji(shortcode: string): EmojiEntry | undefined {
-  return EMOJI_BY_SHORTCODE.get(shortcode);
-}
-
-// Opening trigger: `:` at a word boundary followed by 2+ shortcode-ish
-// characters (letters, digits, `_`, `+`, `-` — covers every entry in
-// emojiData.ts, e.g. `+1`, `t_rex`) with NO closing colon yet.
+// Start offering matches after two characters at a word boundary.
 const EMOJI_TRIGGER_RE = /(?<=^|\s):([a-zA-Z0-9_+-]{2,})$/;
 
-// Completion trigger: same, but the closing `:` has just been typed.
-const EMOJI_COMPLETE_RE = /(?<=^|\s):([a-zA-Z0-9_+-]{2,}):$/;
+// A complete shortcode may be a single character, such as :x: or :v:.
+const EMOJI_COMPLETE_RE = /(?<=^|\s):([a-zA-Z0-9_+-]+):$/;
 
 type CompleteEmojiShortcode = {
   from: number;
@@ -37,7 +30,7 @@ type CompleteEmojiShortcode = {
 /** Pure: detect a JUST-CLOSED `:shortcode:` at the cursor (the closing
  *  colon is the last character before cursorPos). Doesn't check whether
  *  the shortcode is actually known — callers combine this with
- *  `lookupEmoji`. */
+ *  `EMOJI_BY_SHORTCODE`. */
 export function detectCompleteEmojiShortcode(
   doc: ProseMirrorNode,
   cursorPos: number,
@@ -109,16 +102,12 @@ export function makeEmojiPlugin(onAutocompleteChange: (s: AutocompleteState) => 
     {
       key: emojiPluginKey,
       appendTransaction(transactions, _oldState, newState) {
-        if (!transactions.some((tr) => tr.docChanged)) return null;
         const sel = newState.selection;
         if (!sel.empty) return null;
-        // Only auto-replace when the LOCAL user just typed the closing colon at
-        // the cursor — not on remote collab edits or other doc changes that
-        // happen to leave the cursor after a literal `:shortcode:`.
         if (!insertedClosingColonAtCursor(transactions, sel.from)) return null;
         const found = detectCompleteEmojiShortcode(newState.doc, sel.from, sel.$from);
         if (!found) return null;
-        const entry = lookupEmoji(found.shortcode);
+        const entry = EMOJI_BY_SHORTCODE.get(found.shortcode);
         if (!entry) return null;
         return newState.tr.insertText(entry.emoji, found.from, found.to);
       },
