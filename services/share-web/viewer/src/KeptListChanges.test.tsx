@@ -75,6 +75,8 @@ let host: HTMLDivElement,
   heldPath: string | null,
   letGo: (() => void) | null,
   replaced: boolean,
+  denyRows: boolean,
+  labelField: "relation" | "attachment" | null,
   twoTables: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
@@ -115,6 +117,8 @@ const never = (signal: AbortSignal | null | undefined) =>
   );
 
 async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (String(input).endsWith("/api/named/collection-attachment/upload"))
+    return jsonResponse({ ok: true, result: { file: { fileId: "receipt-id" } } });
   const url = new URL(String(input), "https://share.test"),
     body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
   const canvas = (id: string): NonNullable<BrowserCanvases["canvas"]> => ({
@@ -270,6 +274,18 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                     canCreate: true,
                     canDelete: true,
                     fields: [
+                      ...(labelField
+                        ? [
+                            {
+                              fieldId: "detail",
+                              name: "Detail",
+                              type: labelField,
+                              ...(labelField === "relation" ? { relation: { many: false } } : {}),
+                              editable: true,
+                              reversible: false,
+                            },
+                          ]
+                        : []),
                       {
                         fieldId: "item",
                         name: "Item",
@@ -295,6 +311,13 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           },
         });
       }
+      if (operation === "collectionRelationOptions")
+        return jsonResponse({
+          ok: true,
+          result: { options: [{ value: "person-id", label: "Maya" }], nextCursor: null },
+        });
+      if (operation === "collectionRecords" && denyRows)
+        return jsonResponse({ ok: true, result: { status: "refused", reason: "no-read" } });
       if (operation === "collectionRecords")
         return jsonResponse({
           ok: true,
@@ -357,6 +380,8 @@ beforeEach(() => {
   fates = [];
   release = letGo = heldPath = null;
   replaced = twoTables = twoWidgets = withPage = false;
+  denyRows = false;
+  labelField = null;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -1422,6 +1447,113 @@ describe("record actions across a refresh", () => {
     replaced = true;
     rows = [{ id: "hotel", version: 4, values: { item: "Another", amount: 88 } }];
   }
+
+  async function staleEdit() {
+    rows[0] = { id: "hotel", version: 7, values: { item: "Hotel", amount: 500 } };
+    await edit("1010");
+    await shows("This row changed since it loaded.");
+  }
+
+  it.each(["page", "row"])(
+    "revokes a sibling confirmation before restarting a crossed %s read",
+    async (via) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      if (via === "row") await staleEdit();
+      heldPath = "collection";
+      history_ = RESTORED;
+      await press(via === "row" ? "Load current row" : "Refresh", first);
+      await settle(() => !!letGo);
+      history_ = FIRST;
+      await press("Refresh", second);
+      const train = button("Edit Amount: 80", second)!.closest("tr")!;
+      await press("Delete", train);
+      expect(button("Confirm delete", second)?.disabled).toBe(false);
+      history_ = RESTORED;
+      listFails = true;
+      await act(async () => letGo!());
+      await act(async () => button("Confirm delete", second)?.click());
+      expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+      expect(button("Confirm delete", second)).toBeUndefined();
+    },
+  );
+
+  it.each(["page", "row"])("stops both views when a %s read loses access", async (via) => {
+    twoWidgets = true;
+    await openTrip();
+    const [first, second] = host.querySelectorAll("section.cv-card");
+    await settle(() => !!button("Edit Amount: 960", second));
+    if (via === "row") await staleEdit();
+    await press("Delete", button("Edit Amount: 80", second)!.closest("tr")!);
+    denyRows = true;
+    await press(via === "row" ? "Load current row" : "Refresh", first);
+    await act(async () => button("Confirm delete", second)?.click());
+    expect(writes.filter((write) => write.operation === "collectionDelete")).toEqual([]);
+    expect(button("Edit Amount: 80")).toBeUndefined();
+    if (via === "row") expect(slot()?.textContent).toContain("1010");
+  });
+
+  it("uses the latest value and version from the required full recovery read", async () => {
+    await openTrip();
+    await staleEdit();
+    history_ = RESTORED;
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    rows[0] = { id: "hotel", version: 8, values: { item: "Hotel", amount: 600 } };
+    await act(async () => letGo!());
+    expect(text()).toContain("It now says: 600");
+    await press("Save");
+    expect(writes.at(-1)).toMatchObject({ expectedVersion: 8, history: RESTORED });
+  });
+
+  it("finishes loading when rules change during the required recovery read", async () => {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    await settle(() => !!button("Edit Amount: 960"));
+    await staleEdit();
+    history_ = RESTORED;
+    heldPath = "collectionRecords";
+    await press("Load current row");
+    await settle(() => !!letGo);
+    replace();
+    await act(async () => letGo!());
+    expect(button("Edit Plan: Another")).toBeDefined();
+    expect(slot()?.textContent).toContain("1010");
+    expect(button("Save")).toBeUndefined();
+  });
+
+  it.each(["relation", "attachment"] as const)(
+    "copies the %s label selected during a delayed refresh",
+    async (kind) => {
+      labelField = kind;
+      const finish = await delayedAdd();
+      replace();
+      heldPath = "collection";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      await press("Edit Detail: empty");
+      const label = kind === "relation" ? "Maya" : "Receipt.pdf";
+      if (kind === "relation") {
+        await shows(label);
+        await act(async () =>
+          host.querySelector<HTMLInputElement>('.named-cell-editor input[type="radio"]')!.click(),
+        );
+      } else {
+        const file = host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+        Object.defineProperty(file, "files", { value: [new File(["receipt"], label)] });
+        await act(async () => {
+          file.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        await shows(label);
+      }
+      await act(async () => letGo!());
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(label);
+      expect(writes).toHaveLength(1);
+    },
+  );
 
   it.each(["Delete", "Edit", "Undo"])(
     "does not move %s to another table with matching IDs",

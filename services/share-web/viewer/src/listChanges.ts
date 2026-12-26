@@ -113,7 +113,7 @@ export class ListChanges {
       const reason =
         "description" in event && !canEdit(event.description, request)
           ? "rules"
-          : difference(request, event);
+          : difference(request, request.tableId, event);
       if (!reason) return change;
       if (this.#blocked.get(request) !== "rules") this.#blocked.set(request, reason);
       if (this.#writing.has(request)) return change;
@@ -317,8 +317,13 @@ export class ListChanges {
     )
       return "account";
     const { changes } = this.#snapshot;
-    if (replaces?.kind === "edit" && this.get(replaces.id)?.request === replaces.request)
-      replaces = this.get(replaces.id);
+    if (replaces?.kind === "edit") {
+      const existing = this.get(replaces.id);
+      if (existing?.request !== replaces.request) return "moved";
+      // A retry can take ownership while the editor waits for the account check.
+      if (existing.state === "saving") return "busy";
+      replaces = existing;
+    }
     if (replaces && this.get(replaces.id) !== replaces) return "moved";
     if (
       change.kind === "edit" &&

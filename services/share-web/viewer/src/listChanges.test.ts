@@ -128,6 +128,30 @@ it("asks before it sends a change that names no history, and sends only after a 
   expect(keys).toEqual(["a", "a"]);
 });
 
+it.each(["before", "during"])(
+  "protects an in-flight retry from an editor opened %s the retry",
+  async (when) => {
+    let finish!: (answer: ListAnswer) => void;
+    answers = [
+      "none",
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    ];
+    await lists.submit(change("a"));
+    await left("a", "saving");
+    const before = lists.get("a")!;
+    await lists.tryAgain("a");
+    await vi.waitFor(() => expect(keys).toEqual(["a", "a"]));
+    const result = await lists.submit(change("b"), when === "before" ? before : lists.get("a"));
+    finish({ saved: { version: 5 } });
+    await left("a", "saving");
+    expect(result).toBe("busy");
+    expect(keys).toEqual(["a", "a"]);
+    expect(lists.count).toBe(0);
+  },
+);
+
 it("sends nothing to a server that stopped naming histories", async () => {
   answers = ["none"];
   await lists.submit(change("a"));
@@ -136,6 +160,33 @@ it("sends nothing to a server that stopped naming histories", async () => {
   await lists.tryAgain("a");
   expect(state("a")).toBe("check");
   expect(keys).toEqual(["a"]);
+});
+
+it("protects a retry that starts while a new save waits for account verification", async () => {
+  let resume!: (ready: boolean) => void, finish!: (answer: ListAnswer) => void;
+  answers = [
+    "none",
+    new Promise((resolve) => {
+      finish = resolve;
+    }),
+  ];
+  await lists.submit(change("a"));
+  await left("a", "saving");
+  vi.spyOn(lists, "ready").mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resume = resolve;
+      }),
+  );
+  const save = lists.submit(change("b"), lists.get("a"));
+  await lists.tryAgain("a");
+  await vi.waitFor(() => expect(keys).toEqual(["a", "a"]));
+  resume(true);
+  expect(await save).toBe("busy");
+  finish({ saved: { version: 5 } });
+  await left("a", "saving");
+  expect(keys).toEqual(["a", "a"]);
+  expect(lists.count).toBe(0);
 });
 
 it("sends nothing under another account that signed in while the page slept", async () => {

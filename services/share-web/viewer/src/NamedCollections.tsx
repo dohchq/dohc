@@ -93,6 +93,8 @@ type Saved = {
 type DraftValue = string | boolean | string[] | Array<string | number>;
 type Editing = {
   id: object;
+  /** Keep labels from the moment of selection, even if a later page omits them. */
+  draftText?: string;
   context: Context;
   field: Field;
   undo?: boolean;
@@ -641,9 +643,11 @@ export function CollectionTable(props: {
   const key = targetKey(target);
   const [described, setDescribed] = useState<Described | null>(null),
     [tableId, setTableId] = useState<string | null>(null),
-    [rows, setRows] = useState<Row[] | null>(null),
-    [files, setFiles] = useState<Record<string, string>>({}),
-    [relations, setRelations] = useState<Record<string, Record<string, string>>>({}),
+    [rows, setRows, latestRows] = useCurrent<Row[] | null>(null),
+    [files, setFiles, latestFiles] = useCurrent<Record<string, string>>({}),
+    [relations, setRelations, latestRelations] = useCurrent<Record<string, Record<string, string>>>(
+      {},
+    ),
     [next, setNext] = useState<unknown>(null),
     [state, setState] = useState<"loading" | "slow" | "failed" | "no-table" | "no-read" | "ready">(
       "loading",
@@ -696,6 +700,14 @@ export function CollectionTable(props: {
   const changeOf = (recordId: string) =>
     changes.find((change) => sameRecord(change, { ...change.request, recordId }));
 
+  function copyText(edit: Editing) {
+    return (
+      edit.copy ??
+      edit.draftText ??
+      shown(edit.draft, edit.field, latestFiles.current, latestRelations.current)
+    );
+  }
+
   function invalidate(reason: "rules" | "history", keepRow = false) {
     setContext(null);
     setSaved(null);
@@ -710,7 +722,7 @@ export function CollectionTable(props: {
     if (edit.undo || (!changed(edit) && !edit.from && !edit.attempt && !edit.saving))
       return setEditing(null);
     if (reason === "rules") {
-      const text = shown(edit.draft, edit.field, files, relations);
+      const text = copyText(edit);
       setEditing(
         changed(edit) || !edit.from
           ? { ...edit, copy: text, saving: false, attempt: undefined }
@@ -732,7 +744,11 @@ export function CollectionTable(props: {
     for (const events of observations.current.values()) events.push(event);
     const active = usable.current;
     if (active && !compatible(active.rules, active.tableId, event)) {
-      invalidate(difference(active.rules, event) ?? "rules");
+      invalidate(difference(active.rules, active.tableId, event) ?? "rules");
+      if ("rejected" in event && event.unreadableTable) {
+        setState("no-read");
+        return;
+      }
       setState("failed");
       if (!reading.current) void load(undefined, active.tableId, false, false);
     }
@@ -761,6 +777,12 @@ export function CollectionTable(props: {
     }
   }
 
+  function noRead(rules: Described, tableId: string, source: AbortController) {
+    publish({ rejected: rules, reason: "rules", unreadableTable: tableId }, source);
+    invalidate("rules");
+    setState("no-read");
+  }
+
   /** A quiet read leaves compatible controls alone. Only a complete coherent page grants new ones. */
   const load = async (
     after?: unknown,
@@ -777,8 +799,9 @@ export function CollectionTable(props: {
       slow = setTimeout(() => setState((state) => (state === "loading" ? "slow" : state)), 150);
     const observationsDuringRead: Observation[] = [];
     observations.current.set(controller, observationsDuringRead);
-    const pending = () =>
-      !controller.signal.aborted && session === lists?.session && !recovery?.signal.aborted;
+    // Recovery can be superseded by the description itself. The table still needs
+    // to finish its own read, even when the old editor can no longer use the row.
+    const pending = () => !controller.signal.aborted && session === lists?.session;
     if (!after && !quiet) setState("loading");
     try {
       const rules = (await call(
@@ -802,7 +825,8 @@ export function CollectionTable(props: {
         setState("failed");
         return null;
       };
-      if (crossed()) return interrupted();
+      // A crossed answer cannot install a page, but it can still revoke actions
+      // elsewhere. Neither description is known to be the newer one.
       publish({ description: rules }, controller);
       const prior = usable.current;
       const matches =
@@ -833,6 +857,7 @@ export function CollectionTable(props: {
         if (after) after = undefined;
         setState("loading");
       }
+      if (crossed()) return interrupted();
       if (!picked) {
         setState(widget ? "no-table" : "failed");
         return null;
@@ -864,13 +889,17 @@ export function CollectionTable(props: {
         throw error;
       });
       if (!pending()) return null;
-      if (crossed()) return interrupted();
       if (queried && (!page || page.reason === "unsupported-query")) {
+        if (crossed()) return interrupted();
         if (after) throw Error("Unavailable");
         queried = false;
         page = await records({});
       }
       if (!pending() || !page) return null;
+      if (page.reason === "no-read") {
+        noRead(rules, picked.tableId, controller);
+        return null;
+      }
       if (crossed()) return interrupted();
       if (page.status === "ready" && page.history !== rules.history) {
         rejected(rules, "history");
@@ -1035,6 +1064,7 @@ export function CollectionTable(props: {
       fieldId,
       version: expectedVersion,
       draft: change.drafts as DraftValue,
+      draftText: change.text,
       history,
       from: change,
       checkFirst: change.state === "check",
@@ -1137,6 +1167,7 @@ export function CollectionTable(props: {
       !described ||
       !table ||
       edit.saving ||
+      (edit.from && lists?.get(edit.from.id)?.state === "saving") ||
       !current(edit.context) ||
       openEdit.current !== edit ||
       edit.copy !== undefined
@@ -1293,8 +1324,15 @@ export function CollectionTable(props: {
       )) as unknown as Described;
       if (!validDescription(rules, collection.datasetId)) throw Error("Unavailable");
       const crossed = () => events.some((event) => !compatible(rules, tableId, event));
-      if (!pending() || crossed()) return;
+      if (!pending()) return;
       publish({ description: rules }, controller);
+      if (crossed()) {
+        if (!compatible(edit.context.rules, tableId, { description: rules })) {
+          invalidate(difference(edit.context.rules, tableId, { description: rules }) ?? "rules");
+          setState("failed");
+        }
+        return;
+      }
       if (
         !canEdit(rules, { ...edit.context.rules, tableId, fieldId: edit.fieldId }) ||
         !compatible({ ...edit.context.rules, history: rules.history }, tableId, {
@@ -1321,6 +1359,7 @@ export function CollectionTable(props: {
         props.onRefused,
       );
       if (!pending()) return;
+      if (page.reason === "no-read") return noRead(rules, tableId, controller);
       if (crossed()) throw Error("Unavailable");
       if (page.status !== "ready") throw Error("Unavailable");
       if (page.history !== rules.history) {
@@ -1340,9 +1379,17 @@ export function CollectionTable(props: {
       )
         return;
       const read = page.rows as Row[];
-      const row = read[0];
-      if (!row || row.id !== edit.rowId || read.length !== 1)
+      const single = read[0];
+      if (!single || single.id !== edit.rowId || read.length !== 1)
         return update({ notice: "gone", checkFirst: true, fresh: false });
+      // The full recovery page can already have a newer value than the single-row
+      // response. Show and submit one version, including its display labels.
+      const visible = latestRows.current?.find((each) => each.id === single.id);
+      const row =
+        visible &&
+        (visible.version > single.version || (restored && visible.version === single.version))
+          ? visible
+          : single;
       setRows(
         (list) =>
           list?.map((each) => (each.id === row.id && each.version <= row.version ? row : each)) ??
@@ -1357,8 +1404,12 @@ export function CollectionTable(props: {
         now: shown(
           row.values[edit.fieldId],
           edit.field,
-          { ...files, ...(page.files as typeof files) },
-          { ...relations, ...(page.relations as typeof relations) },
+          row === visible
+            ? latestFiles.current
+            : { ...latestFiles.current, ...(page.files as typeof files) },
+          row === visible
+            ? latestRelations.current
+            : { ...latestRelations.current, ...(page.relations as typeof relations) },
         ),
         attempt: undefined,
         notice: undefined,
@@ -1744,11 +1795,9 @@ export function CollectionTable(props: {
             ? collectionWords.rulesReplaced
             : collectionWords.notConfirmed}
         </p>
-        <p className="named-kept-value">
-          {editing.copy ?? shown(editing.draft, editing.field, files, relations)}
-        </p>
+        <p className="named-kept-value">{copyText(editing)}</p>
         <CopyWork
-          text={editing.copy ?? shown(editing.draft, editing.field, files, relations)}
+          text={copyText(editing)}
           label="Copy unsent change"
           failure="dohc could not copy this change. Select its text to copy it."
         />
@@ -1988,7 +2037,12 @@ export function CollectionTable(props: {
     const set = (draft: DraftValue) =>
       setEditing((current) =>
         current && current.id === edit.id && !current.saving && current.copy === undefined
-          ? { ...current, draft, notice: undefined }
+          ? {
+              ...current,
+              draft,
+              draftText: shown(draft, field, latestFiles.current, latestRelations.current),
+              notice: undefined,
+            }
           : current,
       );
     const keys = (event: KeyboardEvent<HTMLFormElement>) => {
@@ -2028,7 +2082,7 @@ export function CollectionTable(props: {
         <button
           type="submit"
           className="handoff-button primary"
-          disabled={edit.saving || uploadingField !== null}
+          disabled={edit.saving || edit.from?.state === "saving" || uploadingField !== null}
         >
           {edit.saving ? "Saving…" : edit.notice === "uncertain" ? "Try again" : "Save"}
         </button>

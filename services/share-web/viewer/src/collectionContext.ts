@@ -5,14 +5,16 @@ type Table = { tableId: string; canRead?: boolean; canDelete?: boolean; fields: 
 export type Description = Rules & { tables: Table[] };
 export type Observation =
   | { description: Description }
-  | { rejected: Rules; reason: "rules" | "history" };
+  | { rejected: Rules; reason: "rules" | "history"; unreadableTable?: string };
 
 export const sameRules = (a: Rules, b: Rules) =>
   a.revision === b.revision && a.revisionSha256 === b.revisionSha256;
 
-export function difference(stamp: Rules, event: Observation) {
+export function difference(stamp: Rules, tableId: string, event: Observation) {
   if ("rejected" in event)
-    return sameRules(stamp, event.rejected) && stamp.history === event.rejected.history
+    return (!event.unreadableTable || event.unreadableTable === tableId) &&
+      sameRules(stamp, event.rejected) &&
+      stamp.history === event.rejected.history
       ? event.reason
       : null;
   if (!sameRules(stamp, event.description)) return "rules";
@@ -23,7 +25,7 @@ const tableOf = (description: Description, tableId: string) =>
   description.tables.find((table) => table.tableId === tableId);
 
 export function compatible(description: Description, tableId: string, event: Observation) {
-  if (difference(description, event)) return false;
+  if (difference(description, tableId, event)) return false;
   if ("rejected" in event) return true;
   const before = tableOf(description, tableId);
   const after = tableOf(event.description, tableId);
