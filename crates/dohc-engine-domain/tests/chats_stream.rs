@@ -120,6 +120,37 @@ fn ids(page: &StreamPage) -> Vec<String> {
 }
 
 #[test]
+fn deleted_agent_replies_do_not_hide_the_last_visible_reply() {
+    let (_scratch, mut store) = store();
+    group(&mut store);
+    let thread = start(
+        &mut store,
+        "group",
+        "post",
+        "opening",
+        ChatThreadLane::Posts,
+        10,
+    );
+    send(&mut store, reply_input(&thread, "first", 20));
+    send(&mut store, reply_input(&thread, "second", 30));
+    for (deleted, expected) in [("second", Some("first")), ("first", None)] {
+        store
+            .write_with(&NO_FAULTS, |tx| {
+                dohc_engine_domain::chats::erase_deleted_message(tx, WS, &thread, deleted, 40)
+            })
+            .expect("delete reply");
+        let stream = page(&mut store, None, 10);
+        let post = stream.items[0].post.as_ref().expect("post");
+        assert_eq!(
+            post.latest_agent_reply
+                .as_ref()
+                .map(|reply| reply.message_id.as_str()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn the_stream_merges_both_lanes_in_one_order_and_pages_from_the_newest_end() {
     let (_scratch, mut store) = store();
     group(&mut store);

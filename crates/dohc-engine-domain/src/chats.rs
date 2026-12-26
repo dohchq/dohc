@@ -12,11 +12,10 @@
 //!
 //! Content identity is caller-supplied: `channel_id`, `thread_id`,
 //! `message_id`, and `run_id` are inputs, as `object_id` and `moment_id` are
-//! in the versioning domain. This lets the differential harness pin exact
-//! rows. Local replication origins are store-owned and initialized lazily.
+//! in the versioning domain. The store initializes local replication origins lazily.
 //! Bookmark ids are derived deterministically from their owner and target.
 //!
-//! Parity-critical surfaces, validated against real TS output:
+//! Stored formats and cursor rules
 //! - [`channel_slug_for_name`]: NFC + lowercase + dash-collapse slug. A rename
 //!   never forks channel state (durable rows key on `channel_id`; the slug is
 //!   a lookup alias).
@@ -24,8 +23,7 @@
 //!   `sha256` + base32-lowercase digest into `.dohc/chats/v1-<b32>.md`. An NFD
 //!   input yields the byte-identical path as the NFC input.
 //! - [`encode_feed_cursor`] / [`decode_feed_cursor`]: unpadded base64url of a
-//!   JSON `[createdAtMs, messageId]` body. A TS-minted cursor round-trips; any
-//!   decode/shape failure fails closed as `invalid-follow-target`.
+//!   JSON `[createdAtMs, messageId]` body. Invalid cursors return `invalid-follow-target`.
 
 mod deleted;
 mod dispatch;
@@ -108,7 +106,7 @@ pub const PENDING_CHAT_WORKSPACE_EXISTS_SQL: &str = "\
 SELECT EXISTS( \
   SELECT 1 FROM chat_pending_replication \
   WHERE workspace_id=?1 LIMIT 1)";
-/// The default linked-chat projection kind (`linkedChatStore.ts:90`).
+/// The default linked-chat projection kind.
 pub const LINKED_CHAT_PROJECTION_KIND: &str = "thread";
 
 /// Message body byte cap (64 KiB UTF-8, `normalizeBody`).
@@ -160,13 +158,7 @@ const MAX_ATTACHMENT_HEADING_ANCHOR_UTF16_UNITS: usize = 400;
 const OPENING_MESSAGE_BODY_SNIPPET_UTF16_UNITS: usize = 500;
 const MAX_FEED_CURSOR_LEN: usize = 512;
 const MAX_FEED_CURSOR_MESSAGE_ID_CHARS: usize = 256;
-/// Maximum UTF-8 bytes available to a message id in a worst-case feed cursor.
-/// A 512-byte unpadded-base64url value decodes to at most 384 bytes. The JSON
-/// `[i64::MIN,"id"]` framing costs exactly 25 bytes (20 timestamp bytes plus
-/// `[`, `,"`, and `"]`), leaving 359 bytes for the unescaped id.
-const MAX_FEED_CURSOR_MESSAGE_ID_BYTES: usize = (MAX_FEED_CURSOR_LEN / 4) * 3 - 25;
-/// Required dispatch ids are trimmed before storage and bounded like the TS
-/// store's JavaScript strings (UTF-16 code units).
+/// Dispatch ids are trimmed and bounded in UTF-16 code units.
 const MAX_DISPATCH_ID_UTF16_UNITS: usize = 512;
 /// Replicated chat identifiers use the sync payload validator's UTF-16 and
 /// UTF-8 bounds.
@@ -187,7 +179,7 @@ pub const MAX_MESSAGE_PAGE: i64 = 500;
 /// Maximum rows in one convenience list read. Channel and follow RPC lists
 /// use bounded keyset pages to continue beyond it.
 const MAX_LIST_ROWS: i64 = 10_000;
-/// base32 lowercase (RFC 4648, no padding) alphabet (`linkedChatStore.ts:557`).
+/// base32 lowercase (RFC 4648, no padding) alphabet.
 const BASE32_LOWERCASE_ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
 /// A chat channel kind.
@@ -986,7 +978,7 @@ pub struct AgentRunRecord {
     pub failure_handled: bool,
 }
 
-/// A message-to-run link in the oracle's run-first ordering.
+/// A message-to-run link in run-first order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecordLink {
     pub message_id: String,
@@ -1719,21 +1711,8 @@ pub fn encode_feed_cursor(value: &FeedCursorValue) -> String {
     URL_SAFE_NO_PAD.encode(body.as_bytes())
 }
 
-/// Decode a personal-feed cursor, failing closed as `invalid-follow-target` on
-/// any decode/shape violation (`decodeFeedCursor`). Accepts exactly
-/// the strings the TS engine emits (unpadded url-safe base64 of the JSON body).
-///
-/// Deliberate divergence (Rust is stricter, fail-closed, on NON-engine-minted
-/// cursors): (1) `createdAtMs` must be an
-/// integral i64 here, whereas TS accepts any finite JS number (our feed only
-/// ever emits integral coordinates, so a fractional/out-of-range value is never
-/// a cursor this engine minted); (2) the message-id length cap counts Unicode
-/// scalar values (`chars().count()`) rather than JS UTF-16 units, so an astral
-/// string near the 256 boundary can be rejected on one engine and accepted on
-/// the other. Engine-MINTED cursors round-trip byte-exact on both sides (pinned
-/// by the differential); the divergence only tightens acceptance of adversarial
-/// client input, which is the safe direction. The differential must treat this
-/// as intended, not a bug.
+/// Decode a base64url JSON pair. The timestamp must be an integer and
+/// the message id limit counts Unicode scalar values.
 pub fn decode_feed_cursor(cursor: &str) -> Result<FeedCursorValue, DomainError> {
     let invalid = || DomainError::chat("invalid-follow-target", "Feed cursor is invalid.");
     if cursor.is_empty() || cursor.len() > MAX_FEED_CURSOR_LEN {
@@ -1742,29 +1721,14 @@ pub fn decode_feed_cursor(cursor: &str) -> Result<FeedCursorValue, DomainError> 
     let bytes = URL_SAFE_NO_PAD
         .decode(cursor.as_bytes())
         .map_err(|_| invalid())?;
-    let text = String::from_utf8(bytes).map_err(|_| invalid())?;
-    let parsed: serde_json::Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-    let arr = parsed.as_array().ok_or_else(invalid)?;
-    if arr.len() != 2 {
-        return Err(invalid());
-    }
-    // TS keeps createdAtMs as a finite JS number; our feed only ever emits
-    // integral coordinates, so a non-integral / out-of-i64-range number is not a
-    // cursor this engine minted — fail closed.
-    let created_at_ms = arr
-        .first()
-        .and_then(serde_json::Value::as_i64)
-        .ok_or_else(invalid)?;
-    let message_id = arr
-        .get(1)
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(invalid)?;
+    let (created_at_ms, message_id): (i64, String) =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if message_id.is_empty() || message_id.chars().count() > MAX_FEED_CURSOR_MESSAGE_ID_CHARS {
         return Err(invalid());
     }
     Ok(FeedCursorValue {
         created_at_ms,
-        message_id: message_id.to_owned(),
+        message_id,
     })
 }
 
@@ -1802,7 +1766,6 @@ fn validate_message_id(message_id: &str) -> Result<(), DomainError> {
     if message_id.is_empty()
         || has_projection_control_char(message_id)
         || message_id.chars().count() > MAX_FEED_CURSOR_MESSAGE_ID_CHARS
-        || message_id.len() > MAX_FEED_CURSOR_MESSAGE_ID_BYTES
         || encode_feed_cursor(&FeedCursorValue {
             created_at_ms: i64::MIN,
             message_id: message_id.to_owned(),
@@ -3353,10 +3316,7 @@ impl<'a> LinkedChatStore<'a> {
                 .query_row(
                     "SELECT 1 FROM chat_thread_read_state \
                      WHERE workspace_id = ?1 \
-                       AND (last_read_sequence < 0 \
-                            OR last_read_sequence <> CAST(last_read_sequence AS INTEGER) \
-                            OR revision < 0 \
-                            OR revision <> CAST(revision AS INTEGER)) \
+                       AND (last_read_sequence < 0 OR revision < 0) \
                      LIMIT 1",
                     params![workspace_id],
                     |_| Ok(()),
@@ -3445,7 +3405,7 @@ impl<'a> LinkedChatStore<'a> {
     /// Find a non-placeholder channel by slug (`findChannelBySlug`). The input is
     /// run through [`channel_slug_for_name`] first, so a display-name-like value
     /// (`"Client ACME  Launch"`) resolves the channel stored under its derived
-    /// slug (`client-acme-launch`), matching the TS lookup. A value that derives
+    /// slug (`client-acme-launch`). A value that derives
     /// an empty slug matches nothing.
     pub fn find_channel_by_slug(
         &self,
@@ -3476,9 +3436,7 @@ impl<'a> LinkedChatStore<'a> {
         })
     }
 
-    /// Return the stable cross-machine wire identity for a local channel id.
-    /// An existing channel without a mapping resolves to `None`; an unknown
-    /// channel is rejected by the same precheck as the TS store.
+    /// An unmapped channel has no wire identity. An unknown channel is an error.
     pub fn get_channel_wire_id(
         &self,
         workspace_id: &str,
@@ -3739,7 +3697,7 @@ impl<'a> LinkedChatStore<'a> {
                 receipts::replayed_thread(conn, &input.workspace_id, request_id)
             })?;
             if let Some(thread) = kept {
-                let message = self.reconstruct_message(&input.workspace_id, &input.message_id)?;
+                let message = self.get_message(&input.workspace_id, &input.message_id)?;
                 return Ok((thread, message));
             }
             self.require_stage_receipt(&input.workspace_id, request_id)?;
@@ -4179,7 +4137,7 @@ impl<'a> LinkedChatStore<'a> {
                 return Err(DomainError::IdempotencyKeyReuseMismatch);
             }
             self.require_stage_receipt(&input.workspace_id, request_id)?;
-            return self.reconstruct_message(&input.workspace_id, &input.message_id);
+            return self.get_message(&input.workspace_id, &input.message_id);
         }
 
         let input = input.clone();
@@ -4651,16 +4609,6 @@ impl<'a> LinkedChatStore<'a> {
         })
     }
 
-    /// Replay a previously-committed `send_message` for an exactly-once retry.
-    fn reconstruct_message(
-        &self,
-        workspace_id: &str,
-        message_id: &str,
-    ) -> Result<ChatMessage, DomainError> {
-        self.store
-            .read_with(|conn| require_message(conn, workspace_id, message_id))
-    }
-
     /// One message with its attachments. A Group automation reads a message
     /// whose body its claim carried truncated.
     pub fn get_message(
@@ -4668,7 +4616,8 @@ impl<'a> LinkedChatStore<'a> {
         workspace_id: &str,
         message_id: &str,
     ) -> Result<ChatMessage, DomainError> {
-        self.reconstruct_message(workspace_id, message_id)
+        self.store
+            .read_with(|conn| require_message(conn, workspace_id, message_id))
     }
 
     /// Threads in the workspace, ordered by `(created_at_ms, thread_id)` with
@@ -4683,18 +4632,12 @@ impl<'a> LinkedChatStore<'a> {
         let (has_after, after_created_at_ms, after_thread_id) = chat_after(after);
         self.store.read_with(|conn| {
             let mut stmt = conn
-                .prepare_cached(
-                    "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, t.updated_at_ms, \
-                     t.channel_id, t.linked_object_id, t.linked_path_hint, t.linked_at_ms, t.lane, \
-                     (SELECT m.body FROM chat_messages m \
-                      WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
-                      ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
-                     EXISTS(SELECT 1 FROM chat_channels c \
-                       WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id) \
+                .prepare_cached(&format!(
+                    "SELECT {THREAD_COLUMNS} \
                      FROM chat_threads t WHERE t.workspace_id = ?1 \
                        AND (?2 = 0 OR (t.created_at_ms, t.thread_id) > (?3, ?4)) \
-                     ORDER BY t.created_at_ms, t.thread_id LIMIT ?5",
-                )
+                     ORDER BY t.created_at_ms, t.thread_id LIMIT ?5"
+                ))
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
                 .query_map(
@@ -4712,25 +4655,8 @@ impl<'a> LinkedChatStore<'a> {
         })
     }
 
-    /// Full per-thread aggregate for one real channel, newest activity first.
-    pub fn list_channel_threads(
-        &self,
-        workspace_id: &str,
-        channel_id: &str,
-        after: Option<(i64, String)>,
-        limit: i64,
-    ) -> Result<Vec<ChannelThreadSummary>, DomainError> {
-        self.list_channel_threads_in_lane(
-            workspace_id,
-            channel_id,
-            ChatThreadLane::Posts,
-            after,
-            limit,
-        )
-    }
-
-    /// [`Self::list_channel_threads`] for one lane. The posts lane is the
-    /// group's feed; the chat lane holds its running conversation.
+    /// Per-thread summaries in one channel lane, newest activity first.
+    /// The posts lane is the group's feed; the chat lane holds its running conversation.
     pub fn list_channel_threads_in_lane(
         &self,
         workspace_id: &str,
@@ -4749,16 +4675,7 @@ impl<'a> LinkedChatStore<'a> {
             // instead of five point queries per thread.
             let page = {
                 let sql = format!(
-                        "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, \
-                                t.updated_at_ms, t.channel_id, t.linked_object_id, \
-                                t.linked_path_hint, t.linked_at_ms, t.lane, \
-                                (SELECT m.body FROM chat_messages m \
-                                 WHERE m.workspace_id = t.workspace_id \
-                                   AND m.thread_id = t.thread_id \
-                                 ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
-                                EXISTS(SELECT 1 FROM chat_channels c \
-                                  WHERE c.workspace_id = t.workspace_id \
-                                    AND c.channel_id = t.channel_id), \
+                        "SELECT {THREAD_COLUMNS}, \
                                 (SELECT COUNT(*) FROM chat_messages m \
                                  WHERE m.workspace_id = t.workspace_id \
                                    AND m.thread_id = t.thread_id), \
@@ -4873,11 +4790,6 @@ impl<'a> LinkedChatStore<'a> {
                 opening_id,
             ) in page
             {
-                if !persisted_nonnegative_safe(message_count) {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "channel summary message count is corrupt",
-                    });
-                }
                 let stored_read_sequence = stored_read_sequence.unwrap_or(0);
                 if !persisted_nonnegative_safe(stored_read_sequence) {
                     return Err(DomainError::StateCorrupt {
@@ -4899,11 +4811,6 @@ impl<'a> LinkedChatStore<'a> {
                         )
                     }
                 };
-                if !persisted_nonnegative_safe(open_decision_count) {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "channel summary decision count is corrupt",
-                    });
-                }
                 validated.push((
                     thread,
                     message_count,
@@ -4925,14 +4832,11 @@ impl<'a> LinkedChatStore<'a> {
                         reason: "opening message id set is corrupt",
                     })?;
                 let mut stmt = conn
-                    .prepare_cached(
-                        "SELECT workspace_id, thread_id, message_order, message_id, author_kind, \
-                         author_display_name, author_user_id, parent_message_id, origin, body, \
-                         created_at_ms, author_owner_display_name, automation_id, chain_depth, author_actor_key, \
-                         link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms \
+                    .prepare_cached(&format!(
+                        "SELECT {MESSAGE_COLUMNS} \
                          FROM chat_messages WHERE workspace_id = ?1 \
-                           AND message_id IN (SELECT value FROM json_each(?2))",
-                    )
+                           AND message_id IN (SELECT value FROM json_each(?2))"
+                    ))
                     .map_err(DomainError::sql_corrupt)?;
                 let rows = stmt
                     .query_map(params![workspace_id, opening_ids_json], map_message_row)
@@ -5013,23 +4917,14 @@ impl<'a> LinkedChatStore<'a> {
         let (has_after, after_created_at_ms, after_thread_id) = chat_after(after);
         self.store.read_with(|conn| {
             let mut stmt = conn
-                .prepare_cached(
-                    "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, \
-                            t.updated_at_ms, t.channel_id, t.linked_object_id, \
-                            t.linked_path_hint, t.linked_at_ms, t.lane, \
-                            (SELECT m.body FROM chat_messages m \
-                             WHERE m.workspace_id = t.workspace_id \
-                               AND m.thread_id = t.thread_id \
-                             ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
-                            EXISTS(SELECT 1 FROM chat_channels c \
-                              WHERE c.workspace_id = t.workspace_id \
-                                AND c.channel_id = t.channel_id) \
+                .prepare_cached(&format!(
+                    "SELECT {THREAD_COLUMNS} \
                      FROM chat_threads t \
                      WHERE t.workspace_id = ?1 AND t.linked_object_id = ?2 \
                        AND (?3 = 0 OR t.created_at_ms > ?4 \
                          OR (t.created_at_ms = ?4 AND t.thread_id > ?5)) \
-                     ORDER BY t.created_at_ms, t.thread_id LIMIT ?6",
-                )
+                     ORDER BY t.created_at_ms, t.thread_id LIMIT ?6"
+                ))
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
                 .query_map(
@@ -5420,16 +5315,7 @@ impl<'a> LinkedChatStore<'a> {
             let place = agent_reader(conn, workspace_id, &reader)?;
             let mut stmt = conn
                 .prepare_cached(&format!(
-                    "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, \
-                            t.updated_at_ms, t.channel_id, t.linked_object_id, \
-                            t.linked_path_hint, t.linked_at_ms, t.lane, \
-                            (SELECT m.body FROM chat_messages m \
-                             WHERE m.workspace_id = t.workspace_id \
-                               AND m.thread_id = t.thread_id \
-                             ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
-                            EXISTS(SELECT 1 FROM chat_channels c \
-                              WHERE c.workspace_id = t.workspace_id \
-                                AND c.channel_id = t.channel_id), \
+                    "SELECT {THREAD_COLUMNS}, \
                             latest.created_at_ms, latest.message_id, \
                             COALESCE(ars.last_read_created_at_ms, 0), \
                             COALESCE(ars.last_read_message_id, '') \
@@ -5528,16 +5414,17 @@ impl<'a> LinkedChatStore<'a> {
             let probe = limit.saturating_add(1);
             let after = after_message_order.unwrap_or(-1);
             let mut stmt = conn
-                .prepare_cached(
-                    "SELECT workspace_id, thread_id, message_order, message_id, author_kind, \
-                     author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
-                     automation_id, chain_depth, author_actor_key, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms \
+                .prepare_cached(&format!(
+                    "SELECT {MESSAGE_COLUMNS} \
                      FROM chat_messages WHERE workspace_id = ?1 AND thread_id = ?2 \
-                       AND message_order > ?3 ORDER BY message_order ASC LIMIT ?4",
-                )
+                       AND message_order > ?3 ORDER BY message_order ASC LIMIT ?4"
+                ))
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
-                .query_map(params![workspace_id, thread_id, after, probe], map_message_row)
+                .query_map(
+                    params![workspace_id, thread_id, after, probe],
+                    map_message_row,
+                )
                 .map_err(DomainError::sql_corrupt)?;
             let mut messages: Vec<ChatMessage> = collect(rows)?;
             hydrate_attachments_for_messages(conn, workspace_id, &mut messages)?;
@@ -5547,8 +5434,10 @@ impl<'a> LinkedChatStore<'a> {
             } else {
                 None
             };
-            let message_ids: Vec<String> =
-                messages.iter().map(|message| message.message_id.clone()).collect();
+            let message_ids: Vec<String> = messages
+                .iter()
+                .map(|message| message.message_id.clone())
+                .collect();
             let agent_requests =
                 stream::agent_requests_for_messages(conn, workspace_id, &message_ids)?;
             Ok(ChatMessagePage {
@@ -5613,7 +5502,7 @@ impl<'a> LinkedChatStore<'a> {
                 advance_account_thread_read(
                     tx, &ws, &account, &tid, target, cover, now_ms, journal,
                 )?;
-                state.last_read_sequence = account_thread_position(tx, &ws, &account, &tid)?.0;
+                state.last_read_sequence = account_thread_position(tx, &ws, &account, &tid)?;
             }
             Ok(state)
         })?;
@@ -5672,7 +5561,7 @@ impl<'a> LinkedChatStore<'a> {
                     now_ms,
                     journal,
                 )?;
-                state.last_read_sequence = account_thread_position(tx, &ws, &account, &tid)?.0;
+                state.last_read_sequence = account_thread_position(tx, &ws, &account, &tid)?;
             }
             Ok(state)
         })?;
@@ -5691,7 +5580,7 @@ impl<'a> LinkedChatStore<'a> {
             let mut state = read_state_for_thread(conn, workspace_id, thread_id)?;
             if let Some(account) = account_read_scope_for_thread(conn, workspace_id, thread_id)? {
                 state.last_read_sequence =
-                    account_thread_position(conn, workspace_id, &account, thread_id)?.0;
+                    account_thread_position(conn, workspace_id, &account, thread_id)?;
             }
             Ok(state)
         })
@@ -5800,6 +5689,7 @@ impl<'a> LinkedChatStore<'a> {
                                  AND m.message_order < COALESCE({FIRST_LATE_ORDER}, \
                                    (SELECT u.message_order FROM chat_messages u \
                                     WHERE u.workspace_id = t.workspace_id AND u.thread_id = t.thread_id \
+                                      AND u.deleted_at_ms IS NULL \
                                       AND (a.last_read_message_id IS NULL \
                                         OR (u.created_at_ms, u.message_id) \
                                            > (a.last_read_created_at_ms, a.last_read_message_id)) \
@@ -6154,11 +6044,7 @@ impl<'a> LinkedChatStore<'a> {
                 current.last_read_created_at_ms,
                 current.last_read_message_id.clone(),
             );
-            // Oracle parity (linkedChatStore.ts:3101-3109): no-op when the
-            // clamped target is at or below the current cursor — a fresh cursor
-            // is the (0, "") floor, so a negative-timestamp latest leaves the
-            // thread unread-but-unmarkable exactly like the oracle (the daemon
-            // does not advance onto a negative coordinate the oracle refuses).
+            // A fresh cursor starts at (0, ""). Never move it backwards.
             if target <= current_coordinate {
                 read_late()?;
                 return Ok(current);
@@ -6242,7 +6128,9 @@ impl<'a> LinkedChatStore<'a> {
             // names a currently-visible feed item under the same predicate before
             // persisting (`markPersonalFeedSeen`), else a caller could mark
             // arbitrary future/DM/unfollowed messages as seen.
-            if !feed_coordinate_visible(tx, &ws, &owner, last_seen_created_at_ms, &msg)? {
+            if resolve_feed_coordinate(tx, &ws, &owner, last_seen_created_at_ms, &msg)?
+                != FeedCoordinateResolution::Visible
+            {
                 return Err(DomainError::chat(
                     "invalid-follow-target",
                     "Feed cursor is stale or no longer visible.",
@@ -6301,13 +6189,15 @@ impl<'a> LinkedChatStore<'a> {
                     at_ms,
                 )?;
             }
-            require_feed_read_state(tx, &ws, &owner)
+            feed_read_state(tx, &ws, &owner)?.ok_or(DomainError::StateCorrupt {
+                reason: "feed read-state upsert left no row",
+            })
         })?;
         committed(outcome)
     }
 
     /// A cursor-paged, cross-thread personal feed (`listPersonalFeed`), newest
-    /// first, gated by the exact TS visibility predicate (DM/placeholder hidden;
+    /// first, gated by the feed visibility predicate (DM/placeholder hidden;
     /// author/thread/channel follows). The cursor is unpadded base64url
     /// ([`encode_feed_cursor`]); a bad cursor fails closed as
     /// `invalid-follow-target`. Returns fully hydrated feed items while retaining
@@ -6338,8 +6228,14 @@ impl<'a> LinkedChatStore<'a> {
                 None => (i64::MAX, String::new()),
             };
             let has_cursor = decoded.is_some() as i64;
+            let sql = format!(
+                "SELECT m.message_id, m.thread_id, m.created_at_ms \
+                 {FEED_VISIBILITY} \
+                   AND (?3 = 0 OR (m.created_at_ms < ?4 OR (m.created_at_ms = ?4 AND m.message_id < ?5))) \
+                 ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT ?6"
+            );
             let mut stmt = conn
-                .prepare_cached(PERSONAL_FEED_SQL)
+                .prepare_cached(&sql)
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
                 .query_map(
@@ -6492,7 +6388,7 @@ impl<'a> LinkedChatStore<'a> {
             )?;
             let head = conn
                 .query_row(
-                    PERSONAL_FEED_SQL,
+                    &sql,
                     params![workspace_id, owner_user_id, 0, i64::MAX, "", 1],
                     |row| {
                         Ok(FeedCursorValue {
@@ -6504,25 +6400,7 @@ impl<'a> LinkedChatStore<'a> {
                 .optional()
                 .map_err(DomainError::sql_corrupt)?;
             let head_cursor = head.as_ref().map(encode_feed_cursor);
-            let read_state = conn
-                .query_row(
-                    "SELECT workspace_id, owner_user_id, last_seen_created_at_ms, \
-                            last_seen_message_id, updated_at_ms \
-                     FROM chat_feed_read_state \
-                     WHERE workspace_id = ?1 AND owner_user_id = ?2",
-                    params![workspace_id, owner_user_id],
-                    |row| {
-                        Ok(ChatFeedReadState {
-                            workspace_id: row.get(0)?,
-                            owner_user_id: row.get(1)?,
-                            last_seen_created_at_ms: row.get(2)?,
-                            last_seen_message_id: row.get(3)?,
-                            updated_at_ms: row.get(4)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(DomainError::sql_corrupt)?;
+            let read_state = feed_read_state(conn, workspace_id, &owner_user_id)?;
             Ok(ChatFeedPage {
                 items,
                 next_cursor,
@@ -6738,7 +6616,7 @@ impl<'a> LinkedChatStore<'a> {
     }
 
     /// Keyset page for the projection worker's poll. The exclusive coordinate
-    /// is the oracle order `(outbox.updated_at_ms, bookmark_id)`.
+    /// is `(outbox.updated_at_ms, bookmark_id)`.
     pub fn list_pending_bookmarks_page(
         &self,
         workspace_id: &str,
@@ -6759,7 +6637,7 @@ impl<'a> LinkedChatStore<'a> {
         self.store.read_with(|conn| {
             let mut stmt = conn
                 .prepare_cached(&format!(
-                    "{PENDING_BOOKMARK_SELECT} \
+                    "{BOOKMARK_SELECT} \
                      WHERE b.workspace_id = ?1 AND b.owner_user_id = ?2 \
                        AND o.projection_state = 'pending' \
                        AND (?3 = 0 OR o.updated_at_ms > ?4 \
@@ -7123,10 +7001,8 @@ impl<'a> LinkedChatStore<'a> {
     }
 }
 
-/// The personal-feed candidate query: exact TS visibility predicate with a
-/// keyset cursor gated by `?3` (has_cursor). Newest first.
-const PERSONAL_FEED_SQL: &str = "\
-SELECT m.message_id, m.thread_id, m.created_at_ms
+/// Shared by the feed page, its head and the mark-seen check.
+const FEED_VISIBILITY: &str = "\
 FROM chat_messages m
 JOIN chat_threads t ON t.workspace_id = m.workspace_id AND t.thread_id = m.thread_id
 LEFT JOIN chat_channels c ON c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id
@@ -7154,56 +7030,9 @@ WHERE m.workspace_id = ?1
           AND f.owner_user_id = ?2 AND f.state = 'following'
           AND f.target_kind = 'channel' AND f.target_id = w.wire_id
         WHERE w.workspace_id = t.workspace_id AND w.channel_id = t.channel_id))
-  )
-  AND (?3 = 0 OR (m.created_at_ms < ?4 OR (m.created_at_ms = ?4 AND m.message_id < ?5)))
-ORDER BY m.created_at_ms DESC, m.message_id DESC
-LIMIT ?6";
-
-/// Single-coordinate visibility probe: the personal-feed predicate pinned to one
-/// `(message_id ?3, created_at_ms ?4)` for owner `?2` in workspace `?1`
-/// (`markPersonalFeedSeen`'s visibility gate).
-const FEED_COORDINATE_VISIBLE_SQL: &str = "\
-SELECT 1
-FROM chat_messages m
-JOIN chat_threads t ON t.workspace_id = m.workspace_id AND t.thread_id = m.thread_id
-LEFT JOIN chat_channels c ON c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id
-WHERE m.workspace_id = ?1 AND m.message_id = ?3 AND m.created_at_ms = ?4
-  AND t.lane = 'posts'
-  AND (t.channel_id IS NULL OR c.kind <> 'dm')
-  AND (t.channel_id IS NULL OR NOT EXISTS (
-    SELECT 1 FROM chat_channel_placeholders placeholder
-    WHERE placeholder.workspace_id = t.workspace_id
-      AND placeholder.channel_id = t.channel_id))
-  AND (
-    EXISTS (SELECT 1 FROM chat_follows f WHERE f.workspace_id = m.workspace_id
-      AND f.owner_user_id = ?2 AND f.state = 'following'
-      AND f.target_kind = CASE m.author_kind WHEN 'agent' THEN 'agent' WHEN 'human' THEN 'person' END
-      AND f.target_id = m.author_user_id)
-    OR EXISTS (SELECT 1 FROM chat_follows f WHERE f.workspace_id = m.workspace_id
-      AND f.owner_user_id = ?2 AND f.state = 'following'
-      AND f.target_kind = 'thread' AND f.target_id = m.thread_id)
-    OR (
-      m.message_id = (SELECT first.message_id FROM chat_messages first
-        WHERE first.workspace_id = m.workspace_id AND first.thread_id = m.thread_id
-        ORDER BY first.created_at_ms, first.message_id LIMIT 1)
-      AND EXISTS (SELECT 1 FROM chat_channel_wire_ids w
-        JOIN chat_follows f ON f.workspace_id = w.workspace_id
-          AND f.owner_user_id = ?2 AND f.state = 'following'
-          AND f.target_kind = 'channel' AND f.target_id = w.wire_id
-        WHERE w.workspace_id = t.workspace_id AND w.channel_id = t.channel_id))
-  )
-LIMIT 1";
+  )";
 
 const BOOKMARK_SELECT: &str = "\
-SELECT b.bookmark_id, b.owner_user_id, b.target_kind, b.target_id, b.thread_id, b.message_id, \
-       b.mode, b.destination_path, b.state, b.created_at_ms, b.updated_at_ms, \
-       o.generation, o.projected_generation, o.projection_state, o.last_projected_at_ms, \
-       o.projection_object_id, o.failure_reason \
-FROM chat_bookmarks b \
-JOIN chat_bookmark_outbox o \
-  ON o.workspace_id = b.workspace_id AND o.bookmark_id = b.bookmark_id";
-
-const PENDING_BOOKMARK_SELECT: &str = "\
 SELECT b.bookmark_id, b.owner_user_id, b.target_kind, b.target_id, b.thread_id, b.message_id, \
        b.mode, b.destination_path, b.state, b.created_at_ms, b.updated_at_ms, \
        o.generation, o.projected_generation, o.projection_state, o.last_projected_at_ms, \
@@ -7358,29 +7187,6 @@ fn add_local_attachments(
     Ok(stored)
 }
 
-fn attachments_for_message(
-    conn: &Connection,
-    workspace_id: &str,
-    thread_id: &str,
-    message_id: &str,
-) -> Result<Vec<ChatAttachment>, DomainError> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT attachment_id, thread_id, message_id, target_kind, object_id, path_hint, \
-                    heading_text, heading_anchor, heading_occurrence, created_at_ms \
-             FROM chat_attachments WHERE workspace_id = ?1 AND thread_id = ?2 AND message_id = ?3 \
-             ORDER BY created_at_ms, attachment_id",
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    let rows = stmt
-        .query_map(
-            params![workspace_id, thread_id, message_id],
-            map_attachment_row,
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    collect(rows)
-}
-
 fn active_reactions_for_messages(
     conn: &Connection,
     workspace_id: &str,
@@ -7420,8 +7226,7 @@ fn active_reactions_for_messages(
     Ok(grouped)
 }
 
-/// Batched [`attachments_for_message`]: one query for the whole batch instead
-/// of one per message. The `chat_messages` join pins each attachment to its
+/// Hydrate a batch in one query. The `chat_messages` join pins each attachment to its
 /// own message's thread, so the result is exactly the union of the per-message
 /// lookups, and the global `(created_at_ms, attachment_id)` order preserves
 /// each message's per-message order. The batch may repeat a message (a feed
@@ -7522,7 +7327,9 @@ pub fn resolve_feed_coordinate(
     }
     let found: Option<i64> = conn
         .query_row(
-            FEED_COORDINATE_VISIBLE_SQL,
+            &format!(
+                "SELECT 1 {FEED_VISIBILITY} AND m.message_id = ?3 AND m.created_at_ms = ?4 LIMIT 1"
+            ),
             params![workspace_id, owner_user_id, message_id, created_at_ms],
             |r| r.get(0),
         )
@@ -7533,22 +7340,6 @@ pub fn resolve_feed_coordinate(
     } else {
         FeedCoordinateResolution::Missing
     })
-}
-
-/// Whether a `(created_at_ms, message_id)` coordinate names a message currently
-/// visible to `owner_user_id` under the personal-feed predicate. Used to gate
-/// `mark_feed_seen` so receiver-private state cannot skip past unseen items.
-pub fn feed_coordinate_visible(
-    conn: &Connection,
-    workspace_id: &str,
-    owner_user_id: &str,
-    created_at_ms: i64,
-    message_id: &str,
-) -> Result<bool, DomainError> {
-    Ok(
-        resolve_feed_coordinate(conn, workspace_id, owner_user_id, created_at_ms, message_id)?
-            == FeedCoordinateResolution::Visible,
-    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -8014,17 +7805,8 @@ fn require_channel(
     workspace_id: &str,
     channel_id: &str,
 ) -> Result<ChatChannel, DomainError> {
-    conn.query_row(
-        "SELECT workspace_id, channel_id, name, slug, kind, created_at_ms, updated_at_ms, \
-                type, purpose, folder_path, agent_id \
-         FROM chat_channels WHERE workspace_id = ?1 AND channel_id = ?2",
-        params![workspace_id, channel_id],
-        map_channel_row,
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)?
-    .transpose()?
-    .ok_or_else(|| DomainError::chat("channel-not-found", "Chat channel was not found."))
+    channel_by_id(conn, workspace_id, channel_id)?
+        .ok_or_else(|| DomainError::chat("channel-not-found", "Chat channel was not found."))
 }
 
 fn require_thread(
@@ -8033,14 +7815,10 @@ fn require_thread(
     thread_id: &str,
 ) -> Result<ChatThread, DomainError> {
     conn.query_row(
-        "SELECT t.workspace_id, t.thread_id, t.title, t.created_at_ms, t.updated_at_ms, \
-         t.channel_id, t.linked_object_id, t.linked_path_hint, t.linked_at_ms, t.lane, \
-         (SELECT m.body FROM chat_messages m \
-          WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
-          ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
-         EXISTS(SELECT 1 FROM chat_channels c \
-           WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id) \
-         FROM chat_threads t WHERE t.workspace_id = ?1 AND t.thread_id = ?2",
+        &format!(
+            "SELECT {THREAD_COLUMNS} \
+         FROM chat_threads t WHERE t.workspace_id = ?1 AND t.thread_id = ?2"
+        ),
         params![workspace_id, thread_id],
         map_thread_row,
     )
@@ -8470,18 +8248,17 @@ fn deleted_unread_by_mark() -> &'static str {
 
 /// An account's place in one thread as the human read projections show it:
 /// how many messages come before the earliest unread one in arrival order,
-/// and how many are unread. A message is unread when it sorts after the mark,
+/// including deleted positions. A message is unread when it sorts after the mark,
 /// or arrived behind it and has not been read since.
 fn account_thread_position(
     conn: &Connection,
     workspace_id: &str,
     account_user_id: &str,
     thread_id: &str,
-) -> Result<(i64, i64), DomainError> {
-    let (before_first_unread, unread): (i64, i64) = conn
-        .query_row(
-            &format!(
-                "SELECT \
+) -> Result<i64, DomainError> {
+    conn.query_row(
+        &format!(
+            "SELECT \
                (SELECT COUNT(*) FROM chat_messages m \
                 WHERE m.workspace_id = ?1 AND m.thread_id = ?3 \
                   AND m.message_order < COALESCE({FIRST_LATE_ORDER}, \
@@ -8492,27 +8269,15 @@ fn account_thread_position(
                          OR (u.created_at_ms, u.message_id) \
                             > (a.last_read_created_at_ms, a.last_read_message_id)) \
                      ORDER BY u.created_at_ms, u.message_id LIMIT 1), \
-                    9223372036854775807)), \
-               (SELECT COUNT(*) FROM chat_messages m \
-                WHERE m.workspace_id = ?1 AND m.thread_id = ?3 \
-                  AND (a.last_read_message_id IS NULL \
-                    OR (m.created_at_ms, m.message_id) \
-                       > (a.last_read_created_at_ms, a.last_read_message_id))) \
-               + {LATE_UNREAD_COUNT} \
+                    9223372036854775807)) \
              FROM (SELECT 1) one \
              LEFT JOIN chat_account_thread_read_state a \
                ON a.workspace_id = ?1 AND a.account_user_id = ?2 AND a.thread_id = ?3"
-            ),
-            params![workspace_id, account_user_id, thread_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    if !persisted_nonnegative_safe(before_first_unread) || !persisted_nonnegative_safe(unread) {
-        return Err(DomainError::StateCorrupt {
-            reason: "account read position is corrupt",
-        });
-    }
-    Ok((before_first_unread, unread))
+        ),
+        params![workspace_id, account_user_id, thread_id],
+        |row| row.get(0),
+    )
+    .map_err(DomainError::sql_corrupt)
 }
 
 /// Whether an account read coordinate names a message in its own thread.
@@ -8708,7 +8473,6 @@ fn thread_read_journaled(
 /// dohc that keeps none. A local-only message never names a mark in the account's
 /// log, and neither does a late message still unread here: the record names
 /// the newest other message at or below the place, and the mark here stays.
-/// Answers whether anything was published or the mark moved.
 #[allow(clippy::too_many_arguments)]
 fn advance_account_thread_read(
     tx: &Transaction<'_>,
@@ -8719,7 +8483,7 @@ fn advance_account_thread_read(
     cover: LateCover<'_>,
     now_ms: i64,
     journal: bool,
-) -> Result<bool, DomainError> {
+) -> Result<(), DomainError> {
     let current: Option<((i64, String), i64)> = tx
         .query_row(
             "SELECT last_read_created_at_ms, last_read_message_id, updated_at_ms \
@@ -8745,10 +8509,10 @@ fn advance_account_thread_read(
     // Whether the target is the stored mark or past it.
     let reaches = moves || (target.is_some() && target.as_ref() == stored);
     let Some((created_at_ms, message_id)) = (if moves { target } else { stored.cloned() }) else {
-        return Ok(false);
+        return Ok(());
     };
     if !reaches && late_message_ids.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     if reaches && !moves {
         // This copy keeps late messages from now on, even when it may not
@@ -8809,7 +8573,7 @@ fn advance_account_thread_read(
         }
     };
     if !moves && publish.is_none() {
-        return Ok(false);
+        return Ok(());
     }
     // A later update time keeps the stored cell pointing at this write.
     let at_ms = current.as_ref().map_or(now_ms, |(_, updated_at_ms)| {
@@ -8864,7 +8628,7 @@ fn advance_account_thread_read(
             None => break,
         }
     }
-    Ok(true)
+    Ok(())
 }
 
 /// A person's own message is read for them. On a copy that shows an account's
@@ -9475,11 +9239,6 @@ fn local_replication_coordinate(
     let origin_seq = previous.checked_add(1).ok_or(DomainError::StateCorrupt {
         reason: "local replication origin sequence overflowed",
     })?;
-    if origin_seq < 0 {
-        return Err(DomainError::StateCorrupt {
-            reason: "local replication origin sequence is corrupt",
-        });
-    }
     Ok((origin_id, origin_seq))
 }
 
@@ -9538,11 +9297,11 @@ fn journal_local_op_in_tx(
     Ok(())
 }
 
-fn require_feed_read_state(
+fn feed_read_state(
     conn: &Connection,
     workspace_id: &str,
     owner_user_id: &str,
-) -> Result<ChatFeedReadState, DomainError> {
+) -> Result<Option<ChatFeedReadState>, DomainError> {
     conn.query_row(
         "SELECT workspace_id, owner_user_id, last_seen_created_at_ms, \
                 last_seen_message_id, updated_at_ms \
@@ -9559,10 +9318,7 @@ fn require_feed_read_state(
         },
     )
     .optional()
-    .map_err(DomainError::sql_corrupt)?
-    .ok_or(DomainError::StateCorrupt {
-        reason: "feed read-state upsert left no row",
-    })
+    .map_err(DomainError::sql_corrupt)
 }
 
 fn require_follow(
@@ -9647,8 +9403,7 @@ fn require_message(
     message_id: &str,
 ) -> Result<ChatMessage, DomainError> {
     let mut message = require_message_row(conn, workspace_id, message_id)?;
-    message.attachments =
-        attachments_for_message(conn, workspace_id, &message.thread_id, &message.message_id)?;
+    hydrate_attachments_for_messages(conn, workspace_id, [&mut message])?;
     Ok(message)
 }
 
@@ -9728,10 +9483,10 @@ fn message_by_id(
     message_id: &str,
 ) -> Result<Option<ChatMessage>, DomainError> {
     conn.query_row(
-        "SELECT workspace_id, thread_id, message_order, message_id, author_kind, \
-         author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
-         automation_id, chain_depth, author_actor_key, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms \
-         FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2",
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} \
+         FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2"
+        ),
         params![workspace_id, message_id],
         map_message_row,
     )
@@ -9748,11 +9503,11 @@ fn first_message_for_thread(
     thread_id: &str,
 ) -> Result<Option<ChatMessage>, DomainError> {
     conn.query_row(
-        "SELECT workspace_id, thread_id, message_order, message_id, author_kind, \
-         author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, \
-         automation_id, chain_depth, author_actor_key, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms \
+        &format!(
+            "SELECT {MESSAGE_COLUMNS} \
          FROM chat_messages WHERE workspace_id = ?1 AND thread_id = ?2 \
-         ORDER BY created_at_ms, message_id LIMIT 1",
+         ORDER BY created_at_ms, message_id LIMIT 1"
+        ),
         params![workspace_id, thread_id],
         map_message_row,
     )
@@ -9887,9 +9642,21 @@ fn map_channel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<ChatChann
     }))
 }
 
-/// Column layout every thread select shares: 0..=8 the row, 9 `lane`,
-/// 10 the opening body, 11 whether the owning channel exists. Callers
-/// that add aggregates start at 12.
+const MESSAGE_COLUMNS: &str = "workspace_id, thread_id, message_order, message_id, author_kind, \
+     author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, \
+     author_owner_display_name, automation_id, chain_depth, author_actor_key, link_grant_id, \
+     link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms";
+
+/// Columns 0..=8 hold the thread row, 9 the lane, 10 the opening body and
+/// 11 whether the owning channel exists. Additional aggregates start at 12.
+const THREAD_COLUMNS: &str = "t.workspace_id, t.thread_id, t.title, t.created_at_ms, t.updated_at_ms, \
+     t.channel_id, t.linked_object_id, t.linked_path_hint, t.linked_at_ms, t.lane, \
+     (SELECT m.body FROM chat_messages m \
+      WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
+      ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
+     EXISTS(SELECT 1 FROM chat_channels c \
+       WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id)";
+
 fn map_thread_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<ChatThread, DomainError>> {
     let stored_title: String = row.get(2)?;
     let lane_str: String = row.get(9)?;

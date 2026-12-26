@@ -527,6 +527,56 @@ fn bookmark_find_is_owner_and_workspace_scoped() {
 }
 
 #[test]
+fn file_thread_account_position_skips_a_deleted_first_unread_message() {
+    let (_scratch, mut store) = open_store();
+    base_chat(&mut store);
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats
+        .create_thread(
+            &dohc_engine_domain::CreateFileThread {
+                workspace_id: WS.to_owned(),
+                thread_id: "file".to_owned(),
+                linked_object_id: "object".to_owned(),
+                linked_path_hint: None,
+                title: String::new(),
+                now_ms: 10,
+                request_id: "create-file-thread".to_owned(),
+            },
+            &NO_FAULTS,
+        )
+        .expect("file thread");
+    for (id, at) in [("deleted", 20), ("visible", 30)] {
+        chats
+            .send_message(
+                &send_input("file", id, ChatActorKind::Human, at),
+                &NO_FAULTS,
+            )
+            .expect("send");
+    }
+    chats
+        .seed_account_reads(WS, "reader", false, 40, &NO_FAULTS)
+        .expect("account");
+    store
+        .write_with(&NO_FAULTS, |tx| {
+            dohc_engine_domain::chats::erase_deleted_message(tx, WS, "file", "deleted", 50)
+        })
+        .expect("delete first");
+    let chats = LinkedChatStore::new(&mut store);
+    let unread = chats
+        .list_unread_file_threads(WS, None, 10)
+        .expect("unread");
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].last_read_sequence, 1);
+    assert_eq!(
+        unread[0].last_read_sequence,
+        chats
+            .read_state(WS, "file")
+            .expect("position")
+            .last_read_sequence
+    );
+}
+
+#[test]
 fn find_thread_channel_id_hides_foreign_and_file_threads() {
     let (_scratch, mut store) = open_store();
     base_chat(&mut store);
