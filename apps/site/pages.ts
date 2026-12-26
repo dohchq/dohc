@@ -598,7 +598,6 @@ ${assembled}
 
   const outline: { id: string; label: string }[] = [];
   const headingIds = new Set<string>();
-  const headingCounts = new Map<string, number>();
   const internalLinks: RenderedPage["internalLinks"] = [];
   const missingRepoTargets: string[] = [];
 
@@ -628,12 +627,7 @@ ${assembled}
         const inlineHtml = this.parser.parseInline(tokens);
         const base = githubHeadingSlug(stripTagsAndDecode(inlineHtml));
         let id = base;
-        let suffix = headingCounts.get(base) ?? 0;
-        while (headingIds.has(id)) {
-          suffix += 1;
-          id = `${base}-${suffix}`;
-        }
-        headingCounts.set(base, suffix);
+        for (let suffix = 1; headingIds.has(id); suffix++) id = `${base}-${suffix}`;
         headingIds.add(id);
         if (depth === 2) outline.push({ id, label: stripTagsAndDecode(inlineHtml) });
         const heading = `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>`;
