@@ -1525,6 +1525,82 @@ fn typed_updates_that_come_with_their_page_are_not_downloaded() {
 }
 
 #[test]
+fn updates_over_the_page_or_row_limit_download_normally() {
+    let mut updates = vec![vec![0; 1025]];
+    updates.extend((1..=129).map(|n| vec![n; 1024]));
+    let (server, downloads) = typed_server(updates, |b| Some(base64_of(b)));
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine, &json!({}));
+    RelaySyncClient::new(transport(&server))
+        .fetch_pull(&mut engine, "ws", &NoFaults)
+        .expect("download the oversized row and the last update");
+    assert_eq!(*downloads.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_page_only_supplies_downloads_for_its_own_stream_until_the_next_pull() {
+    let bytes = b"typed".to_vec();
+    let (server, downloads) = typed_server(vec![bytes.clone()], |b| Some(base64_of(b)));
+    let relay = transport(&server);
+    let page = PullRequest {
+        workspace_id: "ws".into(),
+        replication_epoch: "epoch".into(),
+        stream_identity: "stream".into(),
+        cursor: 0,
+        limit: 1,
+        include_work_references: false,
+        reference_after: None,
+    };
+    let fetch = |ws: &str, epoch: &str, stream: &str, limit_bytes| {
+        relay
+            .download_blobs(BlobDownloadBatchRequest {
+                workspace_id: ws.into(),
+                replication_epoch: epoch.into(),
+                stream_identity: stream.into(),
+                likely_small: true,
+                blobs: vec![BlobDownloadSpec {
+                    sha256: hex_sha256(&bytes),
+                    limit_bytes,
+                    part: None,
+                }],
+            })
+            .unwrap()
+            .results
+            .pop()
+            .unwrap()
+    };
+    relay.pull(page.clone()).unwrap();
+    assert_eq!(fetch("ws", "epoch", "stream", 5).unwrap().bytes, bytes);
+    assert_eq!(*downloads.lock().unwrap(), 0);
+    for (ws, epoch, stream) in [
+        ("other", "epoch", "stream"),
+        ("ws", "later", "stream"),
+        ("ws", "epoch", "new"),
+    ] {
+        assert_eq!(fetch(ws, epoch, stream, 5).unwrap().bytes, bytes);
+    }
+    assert_eq!(*downloads.lock().unwrap(), 3);
+    assert!(matches!(
+        fetch("ws", "epoch", "stream", 4),
+        Err(RelayError::BlobTooLarge { .. })
+    ));
+    // The server still returns rows for ws. Neither the old page nor the
+    // rejected one can supply a later download on this transport.
+    let before = *downloads.lock().unwrap();
+    assert_eq!(
+        relay.pull(PullRequest {
+            workspace_id: "other".into(),
+            ..page
+        }),
+        Err(RelayError::InvalidResponse)
+    );
+    for ws in ["ws", "other"] {
+        assert_eq!(fetch(ws, "epoch", "stream", 5).unwrap().bytes, bytes);
+    }
+    assert_eq!(*downloads.lock().unwrap(), before + 2);
+}
+
+#[test]
 fn a_typed_update_that_is_not_the_one_its_row_names_is_refused() {
     let (_scratch, _path, mut engine) = open_store();
     seed_identity(&mut engine, &json!({}));
