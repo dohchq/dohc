@@ -284,6 +284,11 @@ mod tests {
             let error = crate::schema::page_verdict(&report).unwrap_err();
             assert_eq!(is_damage(&error), damaged);
         }
+        let mixed = format!(
+            "*** in database main ***\nTree 2 page 4: free space corruption\nTree 2 page 5: unable to get the page. error code={}",
+            rusqlite::ffi::SQLITE_IOERR_READ
+        );
+        assert!(is_damage(&crate::schema::page_verdict(&mixed).unwrap_err()));
     }
 
     #[test]

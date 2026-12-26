@@ -880,20 +880,21 @@ pub(crate) fn page_verdict(result: &str) -> Result<(), StorageError> {
     if result.eq_ignore_ascii_case("ok") {
         return Ok(());
     }
-    // SQLite's checkTreePage can report a failed read in a quick_check
-    // result row. Give it the same classification as a returned SQLite error
-    // so the background check can retry without declaring the store damaged.
-    for line in result.lines() {
-        if let Some((tree, code)) = line.split_once(": unable to get the page. error code=")
-            && tree.starts_with("Tree ")
-            && let Ok(code) = code.parse::<i32>()
-        {
-            let error = rusqlite::ffi::Error::new(code);
-            if error.code == rusqlite::ErrorCode::SystemIoFailure {
-                return Err(StorageError::corrupt(rusqlite::Error::SqliteFailure(
-                    error, None,
-                )));
-            }
+    // SQLite's checkTreePage can report a read failure as text. It can
+    // cause later diagnostics such as unused pages, but cannot explain a
+    // failure reported before the read. Keep the first diagnostic.
+    if let Some(line) = result
+        .lines()
+        .find(|line| !line.starts_with("*** in database "))
+        && let Some((tree, code)) = line.split_once(": unable to get the page. error code=")
+        && tree.starts_with("Tree ")
+        && let Ok(code) = code.parse::<i32>()
+    {
+        let error = rusqlite::ffi::Error::new(code);
+        if error.code == rusqlite::ErrorCode::SystemIoFailure {
+            return Err(StorageError::corrupt(rusqlite::Error::SqliteFailure(
+                error, None,
+            )));
         }
     }
     Err(StorageError::StateCorrupt { source: None })
