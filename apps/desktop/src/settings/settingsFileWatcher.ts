@@ -4,7 +4,7 @@ import { join } from "node:path";
 type WatchSettings = (
   directory: string,
   fileName: string,
-  listener: (fileName: string | null) => void,
+  listener: () => void,
   onError: (error: Error) => void,
 ) => { close(): void };
 
@@ -19,7 +19,7 @@ const watchSettings: WatchSettings = (directory, fileName, listener, onError) =>
   const openFile = () => {
     closeFile();
     try {
-      fileWatcher = watch(join(directory, fileName), () => listener(fileName));
+      fileWatcher = watch(join(directory, fileName), listener);
       fileWatcher.on("error", onError);
       fileWatcher.unref();
     } catch (error) {
@@ -35,7 +35,7 @@ const watchSettings: WatchSettings = (directory, fileName, listener, onError) =>
       onError(error instanceof Error ? error : new Error(String(error)));
       return;
     }
-    listener(name);
+    listener();
   });
   directoryWatcher.on("error", onError);
   // Neither watch keeps the process alive on its own.
@@ -57,7 +57,7 @@ const watchSettings: WatchSettings = (directory, fileName, listener, onError) =>
 /**
  * Calls onChange once a burst of changes to one file settles. An editor's
  * save is often several events: a write, a rename, a timestamp touch. A watch
- * that fails, at the start or later, is started again after `retryMs`.
+ * that fails, at the start or later, is started again after two seconds.
  * The file counts as changed after every successful open, because an edit
  * may have landed while nothing watched. Answers the function that stops the watch.
  */
@@ -65,13 +65,11 @@ export function watchSettingsFile(options: {
   directory: string;
   fileName: string;
   debounceMs: number;
-  retryMs?: number;
   onChange: () => void;
   onError: (error: Error) => void;
   watchSettings?: WatchSettings;
 }): () => void {
   const start = options.watchSettings ?? watchSettings;
-  const retryMs = options.retryMs ?? 2000;
   let debounce: ReturnType<typeof setTimeout> | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let watcher: { close(): void } | null = null;
@@ -89,7 +87,7 @@ export function watchSettingsFile(options: {
     retry = setTimeout(() => {
       retry = undefined;
       if (open()) changed();
-    }, retryMs);
+    }, 2000);
     retry.unref?.();
   };
   const open = (): boolean => {
@@ -97,10 +95,7 @@ export function watchSettingsFile(options: {
       watcher = start(
         options.directory,
         options.fileName,
-        (fileName) => {
-          // Some platforms omit the name, so that change may be this file.
-          if (fileName === null || fileName === options.fileName) changed();
-        },
+        changed,
         restartLater,
       );
       return true;

@@ -5,14 +5,11 @@ export async function runInKeyedLane<T, Key = string>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const previous = lanes.get(key) ?? Promise.resolve();
-  let release: () => void = () => undefined;
-  const current = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const queued = previous.catch(() => undefined).then(() => current);
+  const { promise: current, resolve: release } = Promise.withResolvers<void>();
+  const queued = previous.then(() => current);
   lanes.set(key, queued);
 
-  await previous.catch(() => undefined);
+  await previous;
   try {
     return await operation();
   } finally {

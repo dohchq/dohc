@@ -7,7 +7,7 @@ import { CANVAS_NUMBER_COMMANDS, CHANNELS, type FrameKeyCommand } from "../ipc/c
 import { palette, TITLEBAR_HEIGHT_PX } from "../renderer/tokens";
 import {
   createMainWindowWebPreferences,
-  decideNavigation,
+  allowsNavigation,
   validateDevServerUrl,
   type NavigationPolicy,
 } from "../security/electronSecurity";
@@ -137,7 +137,7 @@ export function frameNavigationAllowed(
     parentIsMainFrame: !event.isMainFrame && event.frame?.parent === owner.mainFrame,
   });
   if (visual !== "not-visual") return visual === "admit";
-  return decideNavigation(event.url, navigationPolicy()).action !== "deny";
+  return allowsNavigation(event.url, navigationPolicy());
 }
 
 // A visual frame runs in its own process, so the window's page never hears a
@@ -334,7 +334,7 @@ export function createMainWindow(options: {
   // Top-frame navigations, server redirects, and subframe navigations all
   // go through the same policy: each is a separate Electron surface.
   const denyDisallowed = (event: { preventDefault(): void }, url: string) => {
-    if (decideNavigation(url, navigationPolicy()).action === "deny") {
+    if (!allowsNavigation(url, navigationPolicy())) {
       event.preventDefault();
     }
   };

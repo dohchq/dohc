@@ -1,59 +1,5 @@
 import type { StaticCommandId } from "../renderer/commands/commandRows";
 
-// These ids already have owners outside the palette's command rows.
-type EditorShortcutId =
-  | "editor-mac-backspace"
-  | "editor-mac-delete"
-  | "editor-mac-line-start"
-  | "editor-mac-line-end"
-  | "editor-link"
-  | "editor-bold"
-  | "editor-undo"
-  | "editor-redo"
-  | "editor-find"
-  | "editor-replace"
-  | "editor-paragraph"
-  | "editor-heading-1"
-  | "editor-heading-2"
-  | "editor-heading-3"
-  | "editor-heading-4"
-  | "editor-heading-5"
-  | "editor-heading-6"
-  | "editor-delete-word"
-  | "editor-backspace-word"
-  | "editor-hard-break"
-  | "editor-select-all"
-  | "editor-highlight"
-  | "editor-blockquote"
-  | "editor-bullet-list"
-  | "editor-code"
-  | "editor-code-block"
-  | "editor-italic"
-  | "editor-strike"
-  | "editor-underline"
-  | "editor-ordered-list"
-  | "editor-move-up"
-  | "editor-move-down"
-  | "editor-toggle-done"
-  | "editor-task-list";
-type OwnedShortcutId =
-  | "command-palette"
-  | "close-window"
-  | "quit"
-  | "history-restore-undo"
-  | EditorShortcutId
-  | "palette-move"
-  | "palette-accept"
-  | "palette-dismiss"
-  | "find-next"
-  | "find-previous"
-  | "find-again-next"
-  | "find-again-previous"
-  | "find-close"
-  | "app-inspect"
-  | "explorer-rename"
-  | "explorer-delete"
-  | "menu-delete";
 export type ShortcutOwner =
   | "history-restore"
   | "shell"
@@ -64,7 +10,6 @@ export type ShortcutOwner =
   | "palette"
   | "find"
   | "find-field"
-  | "app"
   | "explorer"
   | "menu";
 interface ShortcutKeys {
@@ -131,7 +76,6 @@ export const SHORTCUTS = {
   "zoom-out": { owner: "main", accelerators: ["CommandOrControl+-", "CommandOrControl+numsub"] },
   "zoom-reset": { owner: "main", accelerators: ["CommandOrControl+0"] },
   "history-restore-undo": { owner: "history-restore", accelerators: ["CommandOrControl+Z"] },
-  "app-inspect": { owner: "app", accelerators: ["CommandOrControl+Shift+I"] },
   "toggle-markdown-source": { owner: "document", accelerators: ["CommandOrControl+/"] },
   "editor-undo": {
     owner: "editor",
@@ -143,7 +87,6 @@ export const SHORTCUTS = {
     accelerators: ["CommandOrControl+Shift+Z", "CommandOrControl+Y"],
     layoutAliases: ["CommandOrControl+Shift+Я"],
   },
-  "editor-select-all": { owner: "editor", accelerators: ["CommandOrControl+A"] },
   "editor-bold": { owner: "editor", accelerators: ["CommandOrControl+B"] },
   "editor-italic": { owner: "editor", accelerators: ["CommandOrControl+I"] },
   "editor-underline": { owner: "editor", accelerators: ["CommandOrControl+U"] },
@@ -151,15 +94,6 @@ export const SHORTCUTS = {
   "editor-code": { owner: "editor", accelerators: ["CommandOrControl+E"] },
   "editor-highlight": { owner: "editor", accelerators: ["CommandOrControl+Shift+H"] },
   "editor-link": { owner: "editor", accelerators: ["CommandOrControl+K"] },
-  "editor-paragraph": { owner: "editor", accelerators: ["CommandOrControl+Alt+0"] },
-  "editor-heading-1": { owner: "editor", accelerators: ["CommandOrControl+Alt+1"] },
-  "editor-heading-2": { owner: "editor", accelerators: ["CommandOrControl+Alt+2"] },
-  "editor-heading-3": { owner: "editor", accelerators: ["CommandOrControl+Alt+3"] },
-  "editor-heading-4": { owner: "editor", accelerators: ["CommandOrControl+Alt+4"] },
-  "editor-heading-5": { owner: "editor", accelerators: ["CommandOrControl+Alt+5"] },
-  "editor-heading-6": { owner: "editor", accelerators: ["CommandOrControl+Alt+6"] },
-  "editor-bullet-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+8"] },
-  "editor-ordered-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+7"] },
   "editor-move-up": {
     owner: "editor",
     accelerators: ["Alt+ArrowUp"],
@@ -171,24 +105,6 @@ export const SHORTCUTS = {
     mac: { accelerators: ["Ctrl+CommandOrControl+ArrowDown"] },
   },
   "editor-toggle-done": { owner: "editor", accelerators: ["CommandOrControl+Shift+Enter"] },
-  "editor-task-list": { owner: "editor", accelerators: ["CommandOrControl+Shift+9"] },
-  "editor-blockquote": { owner: "editor", accelerators: ["CommandOrControl+Shift+B"] },
-  "editor-code-block": { owner: "editor", accelerators: ["CommandOrControl+Alt+C"] },
-  "editor-hard-break": { owner: "editor", accelerators: ["CommandOrControl+Enter"] },
-  "editor-backspace-word": { owner: "editor", accelerators: ["CommandOrControl+Backspace"] },
-  "editor-mac-backspace": {
-    owner: "editor",
-    platforms: ["darwin"],
-    accelerators: ["Ctrl+H", "Alt+Backspace"],
-  },
-  "editor-delete-word": { owner: "editor", accelerators: ["CommandOrControl+Delete"] },
-  "editor-mac-delete": {
-    owner: "editor",
-    platforms: ["darwin"],
-    accelerators: ["Ctrl+D", "Ctrl+Alt+Backspace", "Alt+Delete", "Alt+D"],
-  },
-  "editor-mac-line-start": { owner: "editor", platforms: ["darwin"], accelerators: ["Ctrl+A"] },
-  "editor-mac-line-end": { owner: "editor", platforms: ["darwin"], accelerators: ["Ctrl+E"] },
   "editor-find": { owner: "editor", accelerators: ["CommandOrControl+F"] },
   // macOS keeps ⌘H for Hide, so Replace takes ⌥⌘F there, as in Xcode and Pages.
   "editor-replace": {
@@ -224,7 +140,7 @@ export const SHORTCUTS = {
     mac: { accelerators: ["CommandOrControl+Backspace"] },
   },
   "menu-delete": { owner: "menu", accelerators: ["Delete"], mac: { accelerators: ["Backspace"] } },
-} as const satisfies Partial<Record<StaticCommandId | OwnedShortcutId, ShortcutDefinition>>;
+} as const satisfies Record<string, ShortcutDefinition>;
 
 export type ShortcutId = keyof typeof SHORTCUTS;
 export type ShellShortcutId = {
@@ -240,7 +156,7 @@ function shortcutOn(id: ShortcutId, platform: string | undefined): ShortcutKeys 
 
 // Every chord the row answers, its layout aliases last.
 export function shortcutAccelerators(
-  id: StaticCommandId | OwnedShortcutId,
+  id: StaticCommandId | ShortcutId,
   platform: string | undefined,
 ): readonly string[] {
   if (!Object.hasOwn(SHORTCUTS, id)) return [];
@@ -310,7 +226,7 @@ export function shortcutText(id: ShortcutId, platform: string | undefined): stri
 
 // The chord as aria-keyshortcuts spells it: Meta+N on macOS, Control+N elsewhere.
 export function shortcutAria(
-  id: StaticCommandId | OwnedShortcutId,
+  id: StaticCommandId | ShortcutId,
   platform: string | undefined,
 ): string | undefined {
   return shortcutAccelerators(id, platform)[0]
@@ -342,14 +258,6 @@ export function matchShellShortcut(
   platform: string | undefined,
 ): ShellShortcutId | null {
   if (event.repeat || event.isComposing) return null;
-  return matchShellShortcutChord(event, platform);
-}
-
-// Modal guards also consume held and composing chords before native menu fallback.
-export function matchShellShortcutChord(
-  event: KeyboardEvent,
-  platform: string | undefined,
-): ShellShortcutId | null {
   // Every shell chord holds Control or Command, so typing returns here.
   if ((!event.ctrlKey && !event.metaKey) || event.defaultPrevented) return null;
   for (const id of Object.keys(SHORTCUTS) as ShortcutId[]) {

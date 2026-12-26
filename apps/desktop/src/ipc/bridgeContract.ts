@@ -494,8 +494,6 @@ export const DefaultWorkspaceRootResult = PATH_STRING;
 // dialog; the renderer never invents roots.
 export const DefaultShareRootPayload = z.object({
   shareId: z.string().min(1).max(128),
-  // A membership's workspace name, which names its folder.
-  name: z.string().min(1).max(320).optional(),
   // Another folder when an earlier copy left files in the share's own.
   unused: z.literal(true).optional(),
 });

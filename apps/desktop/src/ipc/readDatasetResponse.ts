@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import {
+  parseAppBackendRefusal,
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_PROFILE_HEADER,
@@ -81,22 +82,14 @@ export async function readDatasetResponse(
   const value: unknown = await readBoundedJson(response, limit, signal);
   if (profile === "bulk" && response.ok && value && typeof value === "object" && "result" in value)
     return { ...value, profile };
-  if (
-    response.status === 409 &&
-    (action === "invoke" || action === "external") &&
-    value &&
-    typeof value === "object" &&
-    !Array.isArray(value)
-  ) {
-    const refusal = value as Record<string, unknown>;
-    if (
-      Object.keys(refusal).sort().join() === "code,message" &&
-      typeof refusal.code === "string" &&
-      /^[a-z][a-z0-9_]{0,63}$/.test(refusal.code) &&
-      typeof refusal.message === "string" &&
-      Buffer.byteLength(refusal.message) <= 1024
-    )
-      throw new AppBackendRuntimeError({ code: refusal.code, message: refusal.message });
+  if (response.status === 409 && (action === "invoke" || action === "external")) {
+    let refusal;
+    try {
+      refusal = parseAppBackendRefusal(value);
+    } catch {
+      return value;
+    }
+    throw new AppBackendRuntimeError(refusal);
   }
   return value;
 }

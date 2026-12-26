@@ -11,7 +11,6 @@ const SHARE_HANDOFF_PROTOCOL_PATTERN = /^dohc:/iu;
 
 /** What a link asks dohc to open: a share link's one-time code, or a named canvas invitation. */
 export type PendingShareIntent = ShareHandoffIntent | CanvasInvitationLink;
-export type ShareHandoffOfferResult = "stored" | "duplicate" | "replaced";
 export type ShareHandoffArgumentIntent = "plain" | "accepted" | "rejected";
 
 export interface ShareHandoffIntentSnapshot {
@@ -20,8 +19,7 @@ export interface ShareHandoffIntentSnapshot {
 }
 
 export interface ShareHandoffIntentSlot {
-  offer(intent: PendingShareIntent): ShareHandoffOfferResult;
-  pending(): PendingShareIntent | null;
+  offer(intent: PendingShareIntent): void;
   snapshot(): ShareHandoffIntentSnapshot;
   settle(intent: PendingShareIntent): boolean;
 }
@@ -77,14 +75,9 @@ export function createShareHandoffIntentSlot(): ShareHandoffIntentSlot {
   let generation = 0;
   return {
     offer(intent) {
-      if (sameIntent(pendingIntent, intent)) return "duplicate";
-      const result = pendingIntent === null ? "stored" : "replaced";
+      if (sameIntent(pendingIntent, intent)) return;
       pendingIntent = { ...intent };
       generation += 1;
-      return result;
-    },
-    pending() {
-      return pendingIntent;
     },
     snapshot() {
       return { intent: pendingIntent, generation };

@@ -84,16 +84,13 @@ export function createUsageStore(deps: {
   stateDir(): string;
   appVersion: string;
   coverage?: readonly UsageBuildPair[];
-  now?: () => Date;
   io?: UsageFileSystem;
-  onWriteFailure?: () => void;
   // A timed save stopped counting, because the file changed outside dohc.
   onStop?: () => void;
 }) {
   const appVersion = UsageAppVersion.parse(deps.appVersion);
   const buildCoverage = UsageVersionCoverage.parse({ appVersion, pairs: deps.coverage ?? [] });
   const io = deps.io ?? nodeFiles;
-  const now = deps.now ?? (() => new Date());
   const days = new Map<string, UsageDayRecord>();
   const counts = new Map<string, UsageCount>();
   const coverage = new Map<string, UsageVersionCoverage>();
@@ -138,7 +135,7 @@ export function createUsageStore(deps: {
     writeTimer = setTimeout(() => {
       writeTimer = undefined;
       void enqueue(async () => {
-        if (now().getTime() - lastWriteAt < USAGE_WRITE_INTERVAL_MS) {
+        if (Date.now() - lastWriteAt < USAGE_WRITE_INTERVAL_MS) {
           scheduleWrite();
           return;
         }
@@ -147,7 +144,7 @@ export function createUsageStore(deps: {
     }, USAGE_WRITE_INTERVAL_MS);
     writeTimer.unref?.();
   }
-  function incomplete(day = localUsageDay(now())) {
+  function incomplete(day = localUsageDay(new Date())) {
     const record = days.get(day);
     if (record?.complete) {
       record.complete = false;
@@ -169,15 +166,15 @@ export function createUsageStore(deps: {
     }
   }
   function oldestDay() {
-    const cutoff = new Date(now());
+    const cutoff = new Date();
     cutoff.setDate(cutoff.getDate() - (USAGE_RETENTION_DAYS - 1));
     return localUsageDay(cutoff);
   }
   function refreshDay() {
-    const today = localUsageDay(now());
+    const today = localUsageDay(new Date());
     if (activeDay === today && days.has(today)) return;
     const oldest = oldestDay();
-    for (const map of [days, counts]) {
+    for (const map of [days, counts, unknownCounts]) {
       for (const [key, row] of map) {
         if (row.day < oldest) {
           map.delete(key);
@@ -185,23 +182,13 @@ export function createUsageStore(deps: {
         }
       }
     }
-    for (const [key, row] of unknownCounts) {
-      if (row.day < oldest) {
-        unknownCounts.delete(key);
-        changed();
-      }
-    }
     const versions = new Set([...days.values()].flatMap((day) => day.appVersions));
-    for (const version of coverage.keys()) {
-      if (version !== appVersion && !versions.has(version)) {
-        coverage.delete(version);
-        changed();
-      }
-    }
-    for (const version of unknownCoverage.keys()) {
-      if (version !== appVersion && !versions.has(version)) {
-        unknownCoverage.delete(version);
-        changed();
+    for (const map of [coverage, unknownCoverage]) {
+      for (const version of map.keys()) {
+        if (version !== appVersion && !versions.has(version)) {
+          map.delete(version);
+          changed();
+        }
       }
     }
     touchDay(today);
@@ -210,7 +197,7 @@ export function createUsageStore(deps: {
   function scheduleDay() {
     if (closing) return;
     if (dayTimer) clearTimeout(dayTimer);
-    const date = now();
+    const date = new Date();
     const midnight = new Date(date);
     midnight.setHours(24, 0, 0, 0);
     dayTimer = setTimeout(
@@ -306,7 +293,7 @@ export function createUsageStore(deps: {
         // An unflushed crash can straddle midnight. Preserve both days' gaps.
         const previous = restored?.days
           .map((day) => day.day)
-          .filter((day) => day <= localUsageDay(now()))
+          .filter((day) => day <= localUsageDay(new Date()))
           .sort()
           .at(-1);
         if (previous && restored && !restored.cleanExit) incomplete(previous);
@@ -320,30 +307,7 @@ export function createUsageStore(deps: {
     return loading;
   }
   function snapshot(cleanExit = false): UsageSnapshot {
-    return {
-      version: 1,
-      enabled,
-      cleanExit,
-      days: [...days.values()].map((row) => ({
-        day: row.day,
-        appVersions: row.appVersions.slice(),
-        complete: row.complete,
-      })),
-      counts: [...counts.values()].map((row) => ({
-        day: row.day,
-        capabilityId: row.capabilityId,
-        door: row.door,
-        count: row.count,
-      })),
-      coverage: [...coverage.values()].map((version) => ({
-        appVersion: version.appVersion,
-        pairs: version.pairs.map((pair) => ({
-          capabilityId: pair.capabilityId,
-          door: pair.door,
-          status: pair.status,
-        })),
-      })),
-    };
+    return structuredClone<UsageSnapshot>({ version: 1, enabled, cleanExit, days: [...days.values()], counts: [...counts.values()], coverage: [...coverage.values()] });
   }
   function storedSnapshot(cleanExit = false): StoredSnapshot {
     const current: StoredSnapshot = snapshot(cleanExit);
@@ -366,7 +330,7 @@ export function createUsageStore(deps: {
     if (writeTimer) clearTimeout(writeTimer);
     writeTimer = undefined;
     const writingRevision = revision;
-    lastWriteAt = now().getTime();
+    lastWriteAt = Date.now();
     try {
       if (!justRead && (await readIfPresent(path)) !== lastBytes) {
         // Someone replaced or removed the file. Count nothing until it is read
@@ -398,11 +362,6 @@ export function createUsageStore(deps: {
       if (admissionReady) applyPending();
     } catch (error) {
       incomplete();
-      try {
-        deps.onWriteFailure?.();
-      } catch {
-        /* Preserve the write error. */
-      }
       throw error;
     } finally {
       scheduleWrite();
@@ -576,7 +535,7 @@ export function createUsageStore(deps: {
       if (closing || controls || unreadable) return false;
       const parsed = UsageInvocation.safeParse(input);
       if (!parsed.success) return false;
-      const row = { day: localUsageDay(now()), ...parsed.data, count: 1 };
+      const row = { day: localUsageDay(new Date()), ...parsed.data, count: 1 };
       if (loaded) {
         refreshDay();
         if (!enabled) return false;
@@ -658,7 +617,6 @@ export function createUsageStore(deps: {
       });
     },
     setEnabled(value: boolean): Promise<void> {
-      if (typeof value !== "boolean") return Promise.reject(new Error("Invalid usage setting"));
       return control(async () => {
         const previous = enabled;
         const previousBytes = lastBytes;

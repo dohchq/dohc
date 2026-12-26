@@ -1,6 +1,6 @@
 import {
   UpdateActionResult,
-  UpdateCheckResult,
+  type UpdateCheckResult,
   updateOperations,
   type UpdateStateEvent,
 } from "./bridgeContract";
@@ -28,14 +28,14 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
   return async () => {
     const controller = dependencies.autoUpdateController;
     if (!controller) {
-      return UpdateActionResult.parse({
+      return {
         accepted: false,
         state: currentUpdateState(),
-      });
+      };
     }
     if (staging) return staging;
     if (currentUpdateState().status !== "ready") {
-      return UpdateActionResult.parse({ accepted: false, state: currentUpdateState() });
+      return { accepted: false, state: currentUpdateState() };
     }
     // Ask every workspace window at the quit boundary: the requesting
     // renderer checked before it called, another window may hold drafts of
@@ -50,11 +50,11 @@ export function createUpdateInstall<Participant = unknown>(dependencies: {
     // it, and the round retracts both if the staging fails.
     const install = round.outcome.then(async (outcome) => {
       if (outcome !== "proceed") {
-        return UpdateActionResult.parse({
+        return {
           accepted: false,
           cancelled: true,
           state: currentUpdateState(),
-        });
+        };
       }
       quitGuard.approve();
       let result: UpdateActionResult;
@@ -99,16 +99,14 @@ export function createUpdateActions(dependencies: {
     check: async () => {
       const controller = dependencies.autoUpdateController;
       if (!controller)
-        return UpdateCheckResult.parse({ checked: false, state: currentUpdateState() });
-      return UpdateCheckResult.parse(await controller.checkForUpdates(true));
+        return { checked: false, state: currentUpdateState() };
+      return controller.checkForUpdates(true);
     },
     download: async () =>
-      UpdateActionResult.parse(
-        dependencies.autoUpdateController?.downloadUpdate() ?? {
+      dependencies.autoUpdateController?.downloadUpdate() ?? {
           accepted: false,
           state: currentUpdateState(),
         },
-      ),
     install: () => dependencies.installUpdate(),
   };
 }

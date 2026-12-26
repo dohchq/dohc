@@ -35,9 +35,7 @@ export function createVersionRounds<Window>(options: {
   windowId(window: Window): number;
   isGone(window: Window): boolean;
   send(window: Window, message: VersionRoundMessage): void;
-  timeoutMs?: number;
 }) {
-  const timeoutMs = options.timeoutMs ?? VERSION_ROUND_TIMEOUT_MS;
   let sequence = 0;
   const joined = new Map<number, string>();
   type Round = {
@@ -92,7 +90,7 @@ export function createVersionRounds<Window>(options: {
   async function run<Result>(
     workspaceId: string,
     change: () => Promise<Result>,
-    announce: { done(result: Result): VersionChange; failed?: VersionChange },
+    announce: { done(result: Result): VersionChange },
     // The window that asked. It saved its own edits and moves itself.
     asker?: number,
   ): Promise<Result> {
@@ -108,7 +106,7 @@ export function createVersionRounds<Window>(options: {
     const refusal = await new Promise<string | null>((resolve) => {
       const timer = setTimeout(
         () => round.settle(allReady(round) ? null : SILENT_REASON),
-        timeoutMs,
+        VERSION_ROUND_TIMEOUT_MS,
       );
       timer.unref?.();
       const round: Round = {
@@ -134,7 +132,7 @@ export function createVersionRounds<Window>(options: {
     try {
       result = await change();
     } catch (error) {
-      end(announce.failed ?? null);
+      end({});
       throw error;
     }
     end(announce.done(result));

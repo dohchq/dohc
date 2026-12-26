@@ -54,6 +54,7 @@ import {
 import { actOnTypingCopy, type TypingCopyResult } from "./workspaces/typingRecoveryActions";
 import {
   appViewOperations,
+  systemMotionOperations,
   browserViewOperations,
   appPreviewOperations,
   visualPreviewOperations,
@@ -139,7 +140,6 @@ import {
   createUpdateInstall,
   registerUpdatesIpcHandlers,
 } from "./ipc/updatesIpc";
-import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
 import { registerWorkspaceCopyIpc } from "./ipc/workspaceCopyIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
@@ -606,7 +606,7 @@ import { finishLaunch } from "./launch/launchMarker";
 import { startupFailureBox } from "./launch/startupFailureBox";
 import { createExitRounds, createQuitGuard, type ExitKind } from "./quitGuard";
 import { createVersionRounds } from "./versionRounds";
-import { decideNavigation } from "./security/electronSecurity";
+import { allowsNavigation } from "./security/electronSecurity";
 import { windowsAppUserModelId } from "./systemThemeIcon";
 import { createDesktopTray } from "./window/desktopTray";
 import { linuxTrayShown } from "./window/linuxTrayShown";
@@ -10755,7 +10755,7 @@ function policy() {
 // IPC is an untrusted boundary: handlers only answer frames the navigation
 // policy itself would allow (exact dev origin or the packaged bundle).
 function isTrustedFrame(frameUrl: string): boolean {
-  return decideNavigation(frameUrl, policy()).action === "allow";
+  return allowsNavigation(frameUrl, policy());
 }
 
 const handledChannels = new Set<string>();
@@ -11209,7 +11209,9 @@ const workspaceChatLinks = createChatLinksReader({
 function registerIpcHandlers(): AgentDoors {
   registerWorkspaceFolderNameIpc(operationBoundary, workspaceRootApproval.usableRoot);
   registerOperations(operationBoundary, privateAskOperations, privateAsks.handlers);
-  registerSystemMotionIpc(operationBoundary, () => systemPreferences.getAnimationSettings());
+  registerOperations(operationBoundary, systemMotionOperations, {
+    getSystemReducedMotion: () => systemPreferences.getAnimationSettings().prefersReducedMotion,
+  });
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
   );
@@ -11433,7 +11435,7 @@ function registerIpcHandlers(): AgentDoors {
     prioritizePreferredWorkspace: (workspaces, event) =>
       prioritizePreferredWorkspace(workspaces, event.sender),
     thisComputer,
-    createWorkspaceFolder: createWorkspaceFolderWithFreshness,
+    createWorkspaceFolder,
     forgetWorkspace: (workspaceId) =>
       endedCopies.removeFromList(workspaceId, () => forgetWorkspace(workspaceId)),
     showItemInFolder: (path) => shell.showItemInFolder(path),

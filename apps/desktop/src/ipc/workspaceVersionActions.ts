@@ -22,7 +22,7 @@ export type VersionOperation = { workspace: { workspaceId: string }; assertCurre
 // Versions record no author. A window that asks names itself, since it saved its own edits already.
 export type VersionDoor = { window: number } | "agent";
 
-type Announce<Result> = { done(result: Result): VersionChange; failed?: VersionChange };
+type Announce<Result> = { done(result: Result): VersionChange };
 
 export interface WorkspaceVersionActionDependencies {
   requireEngineCapture(
@@ -39,7 +39,7 @@ export interface WorkspaceVersionActionDependencies {
 
 export type WorkspaceVersionActions = ReturnType<typeof createWorkspaceVersionActions>;
 
-const UNCHANGED: Announce<unknown> = { done: () => ({}), failed: {} };
+const UNCHANGED: Announce<unknown> = { done: () => ({}) };
 
 // The version changes for the window and agents alike: the engine call and
 // what follows it. Each door shapes the result for its caller.
@@ -103,7 +103,6 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
       if (finished) return finished;
       return change(operation, door, (capture) => capture.switchVersion(input.versionId), {
         done: (switched) => ({ activeVersionId: switched.activeVersionId }),
-        failed: {},
       });
     },
     merge: (operation: VersionOperation, input: { versionId: string }, door: VersionDoor) =>
@@ -137,11 +136,10 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
     archive: (
       operation: VersionOperation,
       input: { versionId: string; archived: boolean },
-      door: VersionDoor,
     ) =>
       change(
         operation,
-        door,
+        "agent",
         (capture) => capture.setVersionArchived(input.versionId, input.archived),
         null,
       ),

@@ -12,6 +12,8 @@ type Operations = Awaited<ReturnType<Dependencies["requireEngineCapture"]>>["cap
 type ActionOperations = Operations &
   Pick<
     WorkspaceEngineCapture,
+    | "switchVersion"
+    | "resolveConflict"
     | "finishVersionSwitch"
     | "mergeVersionIntoMain"
     | "updateVersionFromMain"
@@ -93,7 +95,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
   const operations = {
     heldNoteChange: vi.fn<Operations["heldNoteChange"]>(),
     listVersions: vi.fn<Operations["listVersions"]>().mockResolvedValue(snapshot),
-    switchVersion: vi.fn<Operations["switchVersion"]>(async () => {
+    switchVersion: vi.fn<ActionOperations["switchVersion"]>(async () => {
       steps.push("switch");
       return { activeVersionId: versionId, changedFileCount: 2 };
     }),
@@ -126,7 +128,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
       steps.push("conflicts");
       return conflictPage;
     }),
-    resolveConflict: vi.fn<Operations["resolveConflict"]>(async () => {
+    resolveConflict: vi.fn<ActionOperations["resolveConflict"]>(async () => {
       steps.push("resolve");
       return { conflict, remaining: conflictPage };
     }),

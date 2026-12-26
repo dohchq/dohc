@@ -532,19 +532,18 @@ export function registerStopAndRestoreIpc<
         const targetKey = restoreId(input.target);
         // Finish the old Undo without losing a Stop for newly granted access.
         // An unreadable store must still let Stop revoke access before reporting it.
-        let entries = await automations
-          .pendingRestores()
-          .then((pending) =>
-            pending.filter(
-              (entry) => entry.session && restoreId(entry.session.target) === targetKey,
-            ),
-          )
-          .catch(() => undefined);
-        let interruptedUndo = entries?.find(
-          (entry) => entry.session?.undoingFiles || entry.session?.nextGrants?.length,
-        );
-        let followingRestore = entries?.find((entry) => entry.session?.restoreGrants?.length);
-        let nextRestoreId = interruptedUndo ? `${interruptedUndo.id}:next` : undefined;
+        const readPending = async () => {
+          const entries = (await automations.pendingRestores()).filter(
+            (entry) => entry.session && restoreId(entry.session.target) === targetKey,
+          );
+          const interruptedUndo = entries.find(
+            (entry) => entry.session?.undoingFiles || entry.session?.nextGrants?.length,
+          );
+          const followingRestore = entries.find((entry) => entry.session?.restoreGrants?.length);
+          const nextRestoreId = interruptedUndo ? `${interruptedUndo.id}:next` : undefined;
+          return {entries, interruptedUndo, followingRestore, nextRestoreId};
+        };
+        let { entries, interruptedUndo, followingRestore, nextRestoreId } = await readPending().catch(() => ({ entries: undefined, interruptedUndo: undefined, followingRestore: undefined, nextRestoreId: undefined }));
         const releaseTarget = async () => {
           for (const entry of await automations.pendingRestores()) {
             if (entry.session && restoreId(entry.session.target) === targetKey)
@@ -666,16 +665,7 @@ export function registerStopAndRestoreIpc<
 
         // Fresh Stop saves progress after revocation; resumed Undo also saves its next grants before it.
         try {
-          if (entries === undefined) {
-            entries = (await automations.pendingRestores()).filter(
-              (entry) => entry.session && restoreId(entry.session.target) === targetKey,
-            );
-            interruptedUndo = entries.find(
-              (entry) => entry.session?.undoingFiles || entry.session?.nextGrants?.length,
-            );
-            followingRestore = entries.find((entry) => entry.session?.restoreGrants?.length);
-            nextRestoreId = interruptedUndo ? `${interruptedUndo.id}:next` : undefined;
-          }
+          if (entries === undefined) ({entries, interruptedUndo, followingRestore, nextRestoreId} = await readPending());
         } catch (cause) {
           throw new Error(
             "Access stopped. dohc could not read unfinished Stop and restore progress.",
@@ -893,18 +883,10 @@ export function registerStopAndRestoreIpc<
           });
         } catch (error) {
           const kept = knownKept(target);
-          return finish(
-            StopAndRestoreResult.parse({
-              status: "restored",
-              restored: [],
-              review: [],
-              runsUndone: 0,
-              runsLeft: 0,
+          return finish({
+              ...interrupted(),
               runChangesKept: kept.length,
-              wroteAutomations: false,
-              sendsMessages: false,
               keptFields: kept,
-              fieldsMissing: 0,
               unfinished: {
                 step: progress.filesUndone ? "runs" : "files",
                 message:
@@ -914,8 +896,7 @@ export function registerStopAndRestoreIpc<
                       ? error.message
                       : String(error),
               },
-            }),
-          );
+            });
         }
 
         async function restoreGrantWrites(
@@ -1035,15 +1016,7 @@ export function registerStopAndRestoreIpc<
                       workspaceId,
                       target,
                       definitions,
-                      (again) =>
-                        operation.state.collectionAutomations.undoRunsOf(
-                          definitions,
-                          async (relativePath) => {
-                            await dependencies.deletePath(event, { workspaceId, relativePath });
-                          },
-                          again,
-                          id,
-                        ),
+                      (again) => undoHere(definitions, again),
                       id,
                       automations,
                     ),

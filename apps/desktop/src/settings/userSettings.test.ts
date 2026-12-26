@@ -14,7 +14,6 @@ import {
   readCachedUserSettingsFile,
   readUserSettingsFile,
   reloadUserSettingsFile,
-  replaceUserSettingsFile,
   USER_SETTINGS_FILE,
   writeUserSettingsFile,
 } from "./userSettingsStore";
@@ -379,7 +378,7 @@ describe("desktop user settings store", () => {
     });
   });
 
-  it("refuses to save over a file dohc cannot use, and reset replaces it", async () => {
+  it("preserves a broken file and reads it again after a manual repair", async () => {
     const root = await createTestScratch("dohc-user-settings-");
     const path = join(root, USER_SETTINGS_FILE);
     await writeFile(path, '{ "appearance": ');
@@ -389,7 +388,7 @@ describe("desktop user settings store", () => {
       `dohc did not save settings. dohc could not use ${path}: it is not valid JSON. Fix the file, then try again.`,
     );
     expect(await readFile(path, "utf8")).toBe('{ "appearance": ');
-    await replaceUserSettingsFile(root, DEFAULT_USER_SETTINGS);
+    await writeFile(path, JSON.stringify(DEFAULT_USER_SETTINGS));
     expect(await readUserSettingsFile(root)).toEqual({
       settings: DEFAULT_USER_SETTINGS,
       source: "stored",
