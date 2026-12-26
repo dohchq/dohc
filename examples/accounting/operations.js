@@ -1364,8 +1364,7 @@
         linked: Boolean(linked),
         confirmed: Boolean(confirmed),
         closed: Boolean(through) && row.date <= through,
-        candidates: candidateIds
-          .map((pick) => ({ ...existing.get(pick.id), sure: pick.sure })),
+        candidates: candidateIds.map((pick) => ({ ...existing.get(pick.id), sure: pick.sure })),
         match: matchInvoiceId && !sure ? invoices.get(matchInvoiceId) : null,
         payables: payableIds
           .map((id) => invoices.get(id))
@@ -1493,10 +1492,10 @@
       reviewQueue,
       existing,
       booksCents: ctx.db.query(
-      `SELECT coalesce(sum(l.debit_cents-l.credit_cents),0) AS n FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id
+        `SELECT coalesce(sum(l.debit_cents-l.credit_cents),0) AS n FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id
       WHERE l.account_id=? AND e.currency=? AND e.entry_date<=?`,
-      [bank.id, code, statementDate],
-    )[0].n,
+        [bank.id, code, statementDate],
+      )[0].n,
       ...clearing(ctx, bank.id, code, statementDate),
     };
   }
@@ -1703,7 +1702,9 @@
     return { changed };
   }
   function bankRow(ctx, id, expected) {
-    const row = ctx.db.query("SELECT base_hash AS baseHash,status FROM bank_imports WHERE id=?", [id])[0];
+    const row = ctx.db.query("SELECT base_hash AS baseHash,status FROM bank_imports WHERE id=?", [
+      id,
+    ])[0];
     if (!row) ctx.refuse("not_found", "That bank row does not exist.");
     if (row.status !== expected) {
       const reason = expected === "duplicate" ? "not duplicate" : "so it cannot be matched";

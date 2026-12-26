@@ -156,9 +156,9 @@ export function Invoices() {
     } else if (event.key === "k" || event.key === "ArrowUp") {
       event.preventDefault();
       move(-1);
-    } else if ((event.key === "Enter" || event.key === "o") && rows[Math.max(0,cursor)]) {
+    } else if ((event.key === "Enter" || event.key === "o") && rows[Math.max(0, cursor)]) {
       event.preventDefault();
-      open(rows[Math.max(0,cursor)]!.id);
+      open(rows[Math.max(0, cursor)]!.id);
     } else if (event.key === "Escape" && selected) {
       event.preventDefault();
       open(null);
@@ -940,24 +940,24 @@ function InvoiceEditor({
             : !/^(?:\d+(?:\.\d{0,2})?|\.\d{1,2})?$/.test(taxRate.trim())
               ? "Enter a tax rate with at most two decimal places"
               : !Number.isFinite(taxRateBp) || taxRateBp < 0 || taxRateBp > 10000
-              ? "Enter a tax rate from 0 to 100"
-              : !issueDate || !dueDate
-                ? "Enter the issue and due dates"
-                : dueDate < issueDate
-                  ? "The due date is before the issue date"
-                  : parsed.some((line) => !line.description)
-                    ? "Describe each line"
-                    : parsed.some((line) => !line.quantityOk)
-                      ? "Enter each quantity with up to three decimals"
-                      : parsed.some(
-                            (line) => line.unitPriceCents === null || line.unitPriceCents < 0,
-                          )
-                        ? "Fix the prices"
-                        : parsed.some((line) => !line.revenueAccountId)
-                          ? "Choose an income account for each line"
-                          : tooLarge
-                            ? "The invoice total is too large"
-                            : null;
+                ? "Enter a tax rate from 0 to 100"
+                : !issueDate || !dueDate
+                  ? "Enter the issue and due dates"
+                  : dueDate < issueDate
+                    ? "The due date is before the issue date"
+                    : parsed.some((line) => !line.description)
+                      ? "Describe each line"
+                      : parsed.some((line) => !line.quantityOk)
+                        ? "Enter each quantity with up to three decimals"
+                        : parsed.some(
+                              (line) => line.unitPriceCents === null || line.unitPriceCents < 0,
+                            )
+                          ? "Fix the prices"
+                          : parsed.some((line) => !line.revenueAccountId)
+                            ? "Choose an income account for each line"
+                            : tooLarge
+                              ? "The invoice total is too large"
+                              : null;
   async function save() {
     if (reason || saving) return;
     setSaving(true);

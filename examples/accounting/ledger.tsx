@@ -864,7 +864,9 @@ function ReceiptView({ entryId, fileId }: { entryId: string; fileId: string }) {
         <div className="b-receipt-file">
           <FileText size={28} aria-hidden />
           <span>{receipt.name}</span>
-          <span className="b-muted">{receipt.contentType === "image/heic" ? "HEIC receipt" : "PDF receipt"}</span>
+          <span className="b-muted">
+            {receipt.contentType === "image/heic" ? "HEIC receipt" : "PDF receipt"}
+          </span>
         </div>
       )}
       <figcaption>
@@ -1073,7 +1075,11 @@ export function Composer({ onClose }: { onClose: () => void }) {
   const balanceLine = (index: number) => {
     const line = parsed[index]!;
     const need = (line.debitCents ?? 0) - (line.creditCents ?? 0) - delta;
-    if (need) update(index, {debit: need > 0 ? centsInput(need, code) : "", credit: need < 0 ? centsInput(-need, code) : ""});
+    if (need)
+      update(index, {
+        debit: need > 0 ? centsInput(need, code) : "",
+        credit: need < 0 ? centsInput(-need, code) : "",
+      });
   };
   const autoBalance = () => {
     if (delta === 0) return;
@@ -1093,19 +1099,18 @@ export function Composer({ onClose }: { onClose: () => void }) {
     setLines((list) => [...list, line]);
     focusNext.current = `${line.key}:account`;
   };
-  const amountKeys =
-    (index: number) => (event: KeyboardEvent<HTMLInputElement>) => {
-      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-      if (event.key === "=") {
-        event.preventDefault();
-        balanceLine(index);
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        const next = lines[index + 1];
-        if (next) fields.current.get(`${next.key}:account`)?.focus();
-        else addLine();
-      }
-    };
+  const amountKeys = (index: number) => (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (event.key === "=") {
+      event.preventDefault();
+      balanceLine(index);
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const next = lines[index + 1];
+      if (next) fields.current.get(`${next.key}:account`)?.focus();
+      else addLine();
+    }
+  };
   async function submit() {
     if (inFlight.current || reason) return;
     inFlight.current = true;

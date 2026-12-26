@@ -151,7 +151,11 @@ export function decide(row: BankRow, stored: Choice = {}): Decision {
     notMatched,
     undecided,
     matchesOnEnter:
-      Boolean(invoice || entry) && !stored.override && !stored.accountId && !stored.splits && !undecided,
+      Boolean(invoice || entry) &&
+      !stored.override &&
+      !stored.accountId &&
+      !stored.splits &&
+      !undecided,
     needsRest: Boolean(invoice && row.amountCents > invoice.balanceCents && !stored.restAccountId),
     pick: pickFor(row, choice, row.candidates.length && !unseen ? notMatched : undefined),
   };

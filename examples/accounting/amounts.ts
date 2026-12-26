@@ -37,6 +37,14 @@ export function parseAmount(value: string, currency: string): number | null {
 export function centsInput(minor: number, currency: string) {
   if (!minor) return "";
   const code = /^[A-Z]{3}$/.test(currency) ? currency : "USD";
-  const format = new Intl.NumberFormat(undefined, {style: "currency", currency: code, useGrouping: false});
-  return format.formatToParts(majorUnits(minor, code)).filter(part => part.type !== "currency" && part.type !== "literal").map(part=>part.value).join("");
+  const format = new Intl.NumberFormat(undefined, {
+    style: "currency",
+    currency: code,
+    useGrouping: false,
+  });
+  return format
+    .formatToParts(majorUnits(minor, code))
+    .filter((part) => part.type !== "currency" && part.type !== "literal")
+    .map((part) => part.value)
+    .join("");
 }

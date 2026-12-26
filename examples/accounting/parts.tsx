@@ -282,10 +282,7 @@ export function Topbar({
   );
 }
 
-export const MOD =
-  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)
-    ? "⌘"
-    : "Ctrl";
+export const MOD = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
 
 export function Kbd({ children }: { children: ReactNode }) {
   return <kbd className="b-kbd">{children}</kbd>;
@@ -327,10 +324,7 @@ export function modalOpen() {
   return Boolean(document.querySelector(".kit-modal"));
 }
 
-export function useKeys(
-  handler: (event: globalThis.KeyboardEvent) => void,
-  capture = false,
-) {
+export function useKeys(handler: (event: globalThis.KeyboardEvent) => void, capture = false) {
   const ref = useRef(handler);
   useLayoutEffect(() => {
     ref.current = handler;

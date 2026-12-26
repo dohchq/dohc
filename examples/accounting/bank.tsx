@@ -68,7 +68,8 @@ interface Posted {
 }
 
 const PAGE = 100;
-const focusAccount = () => document.querySelector<HTMLInputElement>(".b-bank-insp .b-insp-form [role=combobox]")?.focus();
+const focusAccount = () =>
+  document.querySelector<HTMLInputElement>(".b-bank-insp .b-insp-form [role=combobox]")?.focus();
 const focusCandidates = () =>
   document.querySelector<HTMLInputElement>(".b-bank-insp .b-match-pick input")?.focus();
 
@@ -132,8 +133,8 @@ export function BankWorkbench() {
   const rows = (page?.rows ?? []).filter((row) => row.status === source && !hidden.has(row.id));
   const previousPage = Boolean(page && offset && !rows.length && page.nextOffset === null);
   useEffect(() => {
-    if (previousPage) setStarts(list => list.slice(0, -1));
-  }, [previousPage,offset]);
+    if (previousPage) setStarts((list) => list.slice(0, -1));
+  }, [previousPage, offset]);
   const index = Math.max(
     0,
     rows.findIndex((row) => row.id === cursorId),
@@ -251,10 +252,14 @@ export function BankWorkbench() {
   const runRow = <T,>(row: BankRow, from: Queue, ...args: Parameters<typeof run<T>>) => {
     advance();
     settle([row.id], from);
-    void run<T>(...args).then(result=>{if(result===undefined) unsettle([row.id]);});
+    void run<T>(...args).then((result) => {
+      if (result === undefined) unsettle([row.id]);
+    });
   };
   const link = (row: BankRow, existing: { id: string; number: number }) => {
-    runRow<{ number: number }>(row, "new",
+    runRow<{ number: number }>(
+      row,
+      "new",
       "linkBankRow",
       { id: row.id, entryId: existing.id },
       {
@@ -277,7 +282,9 @@ export function BankWorkbench() {
     );
   };
   const unlink = (row: BankRow) => {
-    runRow(row, "posted",
+    runRow(
+      row,
+      "posted",
       "unlinkBankRow",
       { id: row.id },
       { done: "Back in review", failed: "Could not undo the match" },
@@ -295,7 +302,9 @@ export function BankWorkbench() {
       document.querySelector<HTMLInputElement>(".b-apply-rest [role=combobox]")?.focus();
       return;
     }
-    runRow<{ paymentEntryId: string; balanceCents: number; restCents: number }>(row, "new",
+    runRow<{ paymentEntryId: string; balanceCents: number; restCents: number }>(
+      row,
+      "new",
       "recordPayment",
       {
         id: match.id,
@@ -329,7 +338,9 @@ export function BankWorkbench() {
   };
   const ignore = (row: BankRow | undefined, ignored = true) => {
     if (!row) return;
-    runRow(row, ignored ? "new" : "ignored",
+    runRow(
+      row,
+      ignored ? "new" : "ignored",
       "setBankRowsIgnored",
       { ids: [row.id], ignored },
       {
@@ -350,7 +361,9 @@ export function BankWorkbench() {
     );
   };
   const keepDuplicate = (row: BankRow) => {
-    runRow(row, "duplicate",
+    runRow(
+      row,
+      "duplicate",
       "keepDuplicateBankRow",
       { id: row.id },
       { done: "Moved to review", failed: "Could not keep the row" },
@@ -1165,7 +1178,13 @@ function BankInspector({
                       value={split.amount}
                       onChange={(event) => setSplit(at, { amount: event.target.value })}
                       onKeyDown={(event) => {
-                        if (event.key === "=" && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+                        if (
+                          event.key === "=" &&
+                          !event.ctrlKey &&
+                          !event.metaKey &&
+                          !event.shiftKey &&
+                          !event.altKey
+                        ) {
                           event.preventDefault();
                           const own = parseAmount(split.amount, row.currency) ?? 0;
                           setSplit(at, {
