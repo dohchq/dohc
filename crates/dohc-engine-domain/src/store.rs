@@ -253,10 +253,8 @@ impl<'a> VersionedTextStore<'a> {
             return self.require_version(workspace_id, &existing_main);
         }
 
-        let ws = workspace_id.to_owned();
-        let ver = main_version_id.to_owned();
         let outcome = self.store.write_with(faults, |tx| {
-            ensure_main_version_in_tx(tx, &ws, &ver, now_ms)
+            ensure_main_version_in_tx(tx, workspace_id, main_version_id, now_ms)
         })?;
         committed(outcome)
     }
@@ -929,11 +927,9 @@ impl<'a> VersionedTextStore<'a> {
                      WHERE s.workspace_id = ?1 AND s.version_id = ?2 ORDER BY s.path",
                 )
                 .map_err(DomainError::sql_corrupt)?;
-            let ws = workspace_id.to_owned();
-            let ver = version_id.to_owned();
             let rows = stmt
-                .query_map(params![workspace_id, version_id], move |row| {
-                    map_snapshot_row(row, &ws, &ver)
+                .query_map(params![workspace_id, version_id], |row| {
+                    map_snapshot_row(row, workspace_id, version_id)
                 })
                 .map_err(DomainError::sql_corrupt)?;
             let mut out = Vec::new();
@@ -965,11 +961,9 @@ impl<'a> VersionedTextStore<'a> {
                      WHERE f.workspace_id = ?1 AND f.version_id = ?2 ORDER BY f.path",
                 )
                 .map_err(DomainError::sql_corrupt)?;
-            let ws = workspace_id.to_owned();
-            let ver = version_id.to_owned();
             let rows = stmt
-                .query_map(params![workspace_id, version_id], move |row| {
-                    map_snapshot_row(row, &ws, &ver)
+                .query_map(params![workspace_id, version_id], |row| {
+                    map_snapshot_row(row, workspace_id, version_id)
                 })
                 .map_err(DomainError::sql_corrupt)?;
             let mut out = Vec::new();
@@ -1199,20 +1193,19 @@ impl<'a> VersionedTextStore<'a> {
         version_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<VersionRecord, DomainError> {
-        let ws = workspace_id.to_owned();
-        let ver = version_id.to_owned();
         let outcome = self.store.write_with(faults, |tx| {
-            let record = get_version(tx, &ws, &ver)?.ok_or(DomainError::VersionNotFound)?;
+            let record =
+                get_version(tx, workspace_id, version_id)?.ok_or(DomainError::VersionNotFound)?;
             if record.archived_at_ms.is_some() {
                 return Err(DomainError::InvalidInput {
                     reason: "version-archived",
                 });
             }
-            ensure_no_pending_undo_in(tx, &ws)?;
+            ensure_no_pending_undo_in(tx, workspace_id)?;
             tx.execute(
                 "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
                  ON CONFLICT(workspace_id) DO UPDATE SET version_id = excluded.version_id",
-                params![ws, ver],
+                params![workspace_id, version_id],
             )
             .map_err(DomainError::sql_persist)?;
             Ok::<_, DomainError>(record)
