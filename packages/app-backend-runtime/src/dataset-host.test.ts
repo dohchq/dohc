@@ -938,18 +938,22 @@ it("exposes complete migration previews only to the current owner and commits th
   expect(() => f.host.migrationPreviewPage("helper", request)).toThrow();
   expect(f.host.migrationPreviewPage("owner", request)).toEqual(candidate.preview.firstPage);
   expect((await f.invoke("owner", id(7))).result).toMatchObject([{ value: "saved" }]);
+  const approval = { ...request, checkpointSha256: candidate.checkpointSha256 };
+  const cancelled = AbortSignal.abort(new Error("Cancelled before approval"));
+  await expect(f.host.approveMigration("owner", { ...approval, signal: cancelled })).rejects.toBe(
+    cancelled.reason,
+  );
+  expect(f.host.approvedArtifacts("owner", scope).cursor).toEqual(expected);
+
   const controller = new AbortController();
-  const approve = f.supervisor.approveMigration.bind(f.supervisor);
-  vi.spyOn(f.supervisor, "approveMigration").mockImplementationOnce(async (input) => {
-    const cursor = await approve(input);
-    controller.abort();
+  const commit = f.journal.transitionCheckpoint.bind(f.journal);
+  vi.spyOn(f.journal, "transitionCheckpoint").mockImplementationOnce((input) => {
+    const cursor = commit(input);
+    controller.abort(new Error("Cancelled after commit"));
     return cursor;
   });
-  const result = await f.host.approveMigration("owner", {
-    signal: controller.signal,
-    ...request,
-    checkpointSha256: candidate.checkpointSha256,
-  });
+  const result = await f.host.approveMigration("owner", { ...approval, signal: controller.signal });
+  expect(controller.signal.aborted).toBe(true);
   expect(result.revision).toEqual(revision);
   const rows = await f.host.invoke("owner", {
     ...scope,

@@ -1588,6 +1588,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           raw.approvalAgent === undefined ? undefined : parseApprovalAgent(raw.approvalAgent),
         authorityKey,
         authorize,
+        authorizeAfterCommit: checkAccess,
         signal: raw.signal,
         accountStage(allocation) {
           if (options.accountCheckpointStage)
@@ -1968,7 +1969,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         activate = raw.activate === true;
       if (sourceCursor.workspaceId !== key.workspaceId || sourceCursor.datasetId !== key.datasetId)
         throw new DatasetHostError("invalid", "This recovery file holds a different Collection.");
-      const { authorize } = captureOwner(context, key, raw.signal);
+      const { authorize: owns } = captureOwner(context, key);
+      const authorize = () => {
+        raw.signal?.throwIfAborted();
+        owns();
+      };
       const installer = recoveryInstaller();
       const prior = installer.status({ ...key, transferId, authorize });
       if (prior) {
