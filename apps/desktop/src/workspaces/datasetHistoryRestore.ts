@@ -1,7 +1,4 @@
-import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import {
-  datasetBaseFolder,
   parseDatasetDefinition,
   type DatasetField,
   type DatasetOperation,
@@ -11,6 +8,7 @@ import {
   verifyDatasetArtifacts,
 } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetHistoryRevision } from "@dohc/cli/dataset";
+import { datasetRevisionSources, setDatasetRevisionPaths } from "./datasetGenerator";
 import {
   datasetColumnShape,
   datasetOperationsMatchForHistoryRestore,
@@ -133,7 +131,6 @@ export function generateDatasetHistoryRestore(
   if (
     restoresSource &&
     (current.revision.operationsSha256 !== changed.revision.operationsSha256 ||
-      saved.revision.schemaSha256 !== changed.revision.schemaSha256 ||
       current.revision.schemaSha256 !== changed.revision.schemaSha256 ||
       !datasetOperationsMatchForHistoryRestore(
         current.revision.definition.operations,
@@ -145,42 +142,24 @@ export function generateDatasetHistoryRestore(
     );
   }
   definition.name = restoreLabel(old.name, after.name, definition.name, "Collection name");
-  const base = datasetBaseFolder(definition);
-  const directory = posix.join(
-    base,
-    "revisions",
-    `${current.revision.revision + 1}-${randomUUID()}`,
+  setDatasetRevisionPaths(
+    definition,
+    current.revision.revision,
+    restoresSource ? old.operationsPath : definition.operationsPath,
   );
-  definition.schemaPath = posix.join(directory, "schema.sql");
-  definition.operationsPath = posix.join(
-    directory,
-    `operations${posix.extname(restoresSource ? old.operationsPath : definition.operationsPath)}`,
-  );
-  const parsed = parseDatasetDefinition(definition),
-    descriptorPath = posix.join(directory, "revision.json"),
-    migrationPath = posix.join(directory, "migration.sql");
-  const schemaSql = current.schemaSql,
-    operationSource = operationSourceToApprove(
-      {
-        definition: parsed,
-        schemaSql,
-        operationSource: restoresSource ? saved.operationSource : current.operationSource,
-      },
-      current.revision,
-    ),
-    migrationSql = "SELECT 1;";
-  return {
-    definition: parsed,
-    descriptorPath,
-    migrationPath,
-    schemaSql,
-    operationSource,
-    migrationSql,
-    files: {
-      [descriptorPath]: JSON.stringify(parsed, null, 2) + "\n",
-      [definition.schemaPath]: schemaSql,
-      [definition.operationsPath]: operationSource,
-      [migrationPath]: migrationSql,
+  const parsed = parseDatasetDefinition(definition);
+  const operationSource = operationSourceToApprove(
+    {
+      definition: parsed,
+      schemaSql: current.schemaSql,
+      operationSource: restoresSource ? saved.operationSource : current.operationSource,
     },
-  };
+    current.revision,
+  );
+  return datasetRevisionSources({
+    definition: parsed,
+    schemaSql: current.schemaSql,
+    operationSource,
+    migrationSql: "SELECT 1;",
+  });
 }
