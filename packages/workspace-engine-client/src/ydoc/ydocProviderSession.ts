@@ -7,11 +7,9 @@ import {
 } from "../live/daemonLiveAdapter";
 import {
   isLineageChange,
-  RemoteYdocApplyError,
   YdocLiveAdapter,
   YdocOwnerDraftPendingError,
   type ApplyLocalUpdateOptions,
-  type YdocResyncNeededError,
   type EngineTransport,
   type LargeSeedReading,
   type SeedClients,
@@ -79,12 +77,6 @@ export class YdocReleasedWithSettleFailureError extends Error {
 export interface EngineYdocProviderSessionOptions {
   allowLossySourceSha256?: string;
   transport: EngineTransport;
-  // Share one adapter across every doc on a given transport so request ids stay
-  // unique per session generation. When omitted a private adapter is created
-  // and disposed with this session; a shared adapter is never disposed here.
-  // A framed transport should additionally own id allocation as the hard
-  // guarantee.
-  adapter?: YdocLiveAdapter;
   workspace: string;
   versionId: string;
   path: string;
@@ -100,11 +92,9 @@ export interface EngineYdocProviderSessionOptions {
   largeSeed?: LargeSeedReading;
   // `head` comes with a resync's state and with this session's own settle.
   onRemoteUpdate: (update: Uint8Array, head?: YdocDeliveredHead) => void;
-  onRemoteApplyError?: (error: RemoteYdocApplyError) => void;
   onLocalEditError?: (error: unknown) => void;
   // Forwarded to the adapter: one list of pending edits for every generation.
   pendingEdits?: YdocPendingEdits;
-  onResyncNeeded?: (error: YdocResyncNeededError) => void;
   onLineageReplaced?: (doc: Y.Doc, recoveredPaths: string[], head?: YdocDeliveredHead) => void;
   onSessionError?: (error: unknown) => void;
   // Complete a durable set-aside handoff before a terminal release drops unsent state.
@@ -221,8 +211,7 @@ export interface EngineYdocProviderSession {
 export async function openEngineYdocProviderSession(
   options: EngineYdocProviderSessionOptions,
 ): Promise<EngineYdocProviderSession> {
-  const ownsAdapter = options.adapter === undefined;
-  const adapter = options.adapter ?? new YdocLiveAdapter(options.transport);
+  const adapter = new YdocLiveAdapter(options.transport);
   let session: YdocAdapterSession;
   try {
     session = await adapter.openSession({
@@ -244,7 +233,7 @@ export async function openEngineYdocProviderSession(
       ...(options.pendingEdits ? { pendingEdits: options.pendingEdits } : {}),
     });
   } catch (error) {
-    if (ownsAdapter) adapter.dispose();
+    adapter.dispose();
     throw error;
   }
 
@@ -447,14 +436,7 @@ export async function openEngineYdocProviderSession(
     // A head with no change is nothing to save.
     if (update.byteLength > 2) requestSettle();
   });
-  const unsubscribeRemoteError = session.onRemoteApplyError((error) => {
-    noteDocumentChange();
-    options.onRemoteApplyError?.(error);
-  });
-  const unsubscribeResync = session.onResyncNeeded((error) => {
-    noteDocumentChange();
-    options.onResyncNeeded?.(error);
-  });
+  const unsubscribeResync = session.onResyncNeeded(noteDocumentChange);
   const unsubscribeReplacement = session.onLineageReplaced((replacement, recoveredPaths, head) => {
     observedDoc.off("update", noteDocumentChange);
     observedDoc = replacement;
@@ -486,7 +468,6 @@ export async function openEngineYdocProviderSession(
     cancelSettle?.();
     cancelSettle = null;
     unsubscribeRemote();
-    unsubscribeRemoteError();
     unsubscribeResync();
     unsubscribeReplacement();
     unsubscribeSessionError();
@@ -714,7 +695,7 @@ export async function openEngineYdocProviderSession(
         // pending edits are preserved.
         await session.close({ settle: true });
       }
-      if (ownsAdapter) adapter.dispose();
+      adapter.dispose();
       observedDoc.off("update", noteDocumentChange);
       closeComplete = true;
       if (preCloseError !== undefined) {
@@ -737,7 +718,7 @@ export async function openEngineYdocProviderSession(
       }
       await preserveMissingState(resendError);
       await session.evict();
-      if (ownsAdapter) adapter.dispose();
+      adapter.dispose();
       observedDoc.off("update", noteDocumentChange);
       closeComplete = true;
     },
