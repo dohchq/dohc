@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,17 +100,7 @@ const definition: DatasetDefinition = {
 async function setupHost() {
   const dir = await mkdtemp(join(tmpdir(), "dohc-inspector-"));
   const db = new DatabaseSync(join(dir, "host.sqlite"));
-  const transaction = <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = run();
-      db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      if (db.isTransaction) db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const supervisor = await createDatasetSupervisor({
     journal,

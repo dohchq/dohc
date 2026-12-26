@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { readFileSync } from "node:fs";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -34,15 +35,14 @@ const receipt = {
 type Context = "owner" | "helper" | "friend";
 type Result = Record<string, any>;
 
-async function fixture(app = "fundraiser") {
+async function fixture() {
+  const app = "fundraiser";
   const definition = parseDatasetDefinition(JSON.parse(read(app, "dataset.json")));
   const schemaSql = read(app, "schema.sql"),
     operationSource = read(app, "backend.ts");
   const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
-  const declaration = JSON.parse(
-    read(app, app === "fundraiser" ? "app.publish.json" : "app.binding.json"),
-  );
-  const reference = parseAppDatasetReference(declaration.dataset ?? declaration);
+  const declaration = JSON.parse(read(app, "app.publish.json"));
+  const reference = parseAppDatasetReference(declaration.dataset);
   expect(reference.datasetPath).toBe(`${app}/dataset.json`);
   const resolved = parseDatasetDefinition(
     JSON.parse(
@@ -52,26 +52,15 @@ async function fixture(app = "fundraiser") {
   );
   const binding = resolveAppDatasetReferenceBinding(reference, resolved.datasetId, revision);
   expect(binding.revisionSha256).toBe(revision.revisionSha256);
-  if (declaration.inputs)
-    expect(declaration.inputs.map((path: string) => `${app}/${path}`)).not.toEqual(
-      expect.arrayContaining([definition.schemaPath, definition.operationsPath]),
-    );
+  expect(declaration.inputs.map((path: string) => `${app}/${path}`)).not.toEqual(
+    expect.arrayContaining([definition.schemaPath, definition.operationsPath]),
+  );
   const directory = await mkdtemp(join(tmpdir(), "dohc-example-dataset-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   db.exec(
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE attachments(file_id TEXT PRIMARY KEY);",
   );
-  function transaction<T>(run: () => T): T {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const supervisor = await createDatasetSupervisor({
     journal,
@@ -175,15 +164,10 @@ async function fixture(app = "fundraiser") {
     definition.tables
       .find((t) => t.sqlName === table)!
       .fields.find((f) => f.type !== "button" && f.sqlColumn === column)!.fieldId;
-  return { host, db, scope, definition, revision, binding, operation, call, result, field };
+  return { host, db, scope, operation, call, result, field };
 }
 
-const group = (sessionId: string, count = 1) => ({
-  sessionId,
-  players: Array.from({ length: count }, (_, index) => `Player Person${index}`),
-  spectators: [],
-});
-function registration(sessions: AppBackendJson[] = [group("s1")]) {
+function registration(sessions: AppBackendJson[]) {
   return {
     fullName: "Synthetic Contact",
     mobile: "0917 123 4567",
@@ -204,7 +188,7 @@ it("shares fundraiser records and rules across the public app, admin app, and Co
       players: ["First Player", "Second Player"],
       spectators: ["Watching Friend"],
     },
-    group("s2"),
+    { sessionId: "s2", players: ["Player Person0"], spectators: [] },
   ]);
   const accepted = await f.call("register", input, "friend", "form", "submission");
   const saved = accepted.result as Result;

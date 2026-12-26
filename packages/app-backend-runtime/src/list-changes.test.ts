@@ -1,3 +1,5 @@
+import { random } from "./random.test-helper";
+import { transactions } from "./transaction.test-helper";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,17 +95,7 @@ type Reply = { result: Page; revision: number; changes?: { token: string; ids?: 
 async function fixture(used = definition, schemaSql = generateDatasetSchema(used)) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-list-changes-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
-  const transaction = <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const supervisor = await createDatasetSupervisor({
     journal,
@@ -323,16 +315,6 @@ function app(f: Fixture) {
   return { calls, hooks, page, list, notifyDatasetChanged };
 }
 
-function random(seed: number) {
-  const next = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let value = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-  };
-  const below = (limit: number) => Math.floor(next() * limit);
-  return { below, pick: <T>(values: readonly T[]) => values[below(values.length)]! };
-}
 // Text whose UTF-16 and UTF-8 orders differ, letter case, accents, shared beginnings and nothing at all.
 const TEXTS = [null, "", "a", "A", "B", "b", "ab", "é", "e\u0301", "\uff5e", "\u{1f600}", "\ufffd"];
 const values = ({ below, pick }: ReturnType<typeof random>) => ({

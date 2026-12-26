@@ -1,3 +1,4 @@
+import { random } from "./random.test-helper";
 import { constants, DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { expect, it } from "vitest";
@@ -6,16 +7,6 @@ import { createKeyChangeCorrection } from "./key-changes.ts";
 // Longer runs: KEY_CHANGE_CASES=100000 KEY_CHANGE_SEED=7 pnpm exec vitest run src/key-changes.test.ts
 const CASES = Number(process.env.KEY_CHANGE_CASES ?? 1500);
 const SEED = Number(process.env.KEY_CHANGE_SEED ?? 1);
-
-function random(seed: number) {
-  let state = seed >>> 0;
-  return <T>(items: readonly T[]): T => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
-    return items[Math.floor((((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32) * items.length)]!;
-  };
-}
 
 const TEXT = [
   ..."a|A|a |b|B|é".split("|").map((key) => `'${key}'`),
@@ -42,7 +33,7 @@ it("records every change so that a copy ends with the same rows or finds a confl
   let unusable = 0;
   for (let index = 0; index < CASES; index++) {
     const seed = SEED * 1_000_003 + index;
-    const pick = random(seed);
+    const { pick } = random(seed);
     const [type, collation, values, options] = pick(KEYS);
     const second = pick([false, false, true]);
     const inKey = type === "TEXT" ? pick(["", "", " COLLATE NOCASE", " COLLATE BINARY"]) : "";

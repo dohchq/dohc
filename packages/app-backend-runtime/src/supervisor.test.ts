@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { spawn } from "node:child_process";
@@ -72,17 +73,7 @@ async function fixture(
   db.exec(
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE grants(allowed INTEGER); INSERT INTO grants VALUES(1); CREATE TABLE files(attached INTEGER); INSERT INTO files VALUES(0); COMMIT;",
   );
-  function transaction<T>(work: () => T): T {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const scope = { workspaceId: "workspace", datasetId: "dataset" };
   const authorize = () => {
@@ -123,8 +114,9 @@ async function fixture(
   function invoke(
     input: DatasetInvocation["input"] = {},
     overrides: Partial<DatasetInvocation> = {},
+    target = supervisor,
   ) {
-    return supervisor.invoke({
+    return target.invoke({
       scope,
       tables: options.tables ?? ["items"],
       operation: "run",
@@ -253,8 +245,6 @@ it("rejects changed owner and stale data and replaces a discarded candidate with
 function launcher(
   hook: (command: any, controls: { stop(): void; deliver(): void }) => void,
   observe?: (message: unknown) => void,
-  pids?: number[],
-  closedPids?: number[],
 ): AppRuntimeLauncher {
   return (options) => {
     const child = spawn(
@@ -268,8 +258,6 @@ function launcher(
         windowsHide: true,
       },
     );
-    pids?.push(child.pid!);
-    child.on("close", () => closedPids?.push(child.pid!));
     child.on("error", options.onError);
     child.on("close", options.onExit);
     child.on("message", (message) => {
@@ -291,22 +279,11 @@ function launcher(
 }
 
 it("retires active and queued operations after permanent deletion without reviving their worker", async () => {
-  let entered!: () => void;
-  const running = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  const f = await fixture({
-    launch: launcher((command, controls) => {
-      if (command.command.kind === "prepare") {
-        entered();
-        return;
-      }
-      controls.deliver();
-    }),
-  });
+  const hold = holdFirstAction();
+  const f = await fixture({ launch: hold.launch });
   const first = f.invoke({ id: "first", value: "private" });
   const firstCheck = expect(first).rejects.toThrow();
-  await running;
+  await hold.holding;
   const queued = f.invoke({ id: "queued", value: "private" }, { idempotencyKey: "queued" });
   const queuedCheck = expect(queued).rejects.toMatchObject({
     name: "DatasetChangedError",
@@ -1260,18 +1237,7 @@ it.each(["full hash", "schema"])(
       },
     });
     cleanups.push(() => reopened.close());
-    const result = await reopened.invoke({
-      scope: f.scope,
-      tables: ["items"],
-      operation: "run",
-      caller: { kind: "owner" },
-      callerKey: "owner",
-      input: {},
-      idempotencyKey: "read",
-      payloadSha256: hash("{}"),
-      readOnly: true,
-      authorize: f.authorize,
-    });
+    const result = await f.invoke({}, { idempotencyKey: "read", readOnly: true }, reopened);
     expect(result.result).toEqual([{ id: "one", value: "saved" }]);
     expect(replayed).toEqual([1]);
     expect(errors).toHaveLength(1);
@@ -1323,19 +1289,11 @@ async function fourSavesHeld() {
   });
   cleanups.push(() => supervisor.close());
   const read = (datasetId: string, signal?: AbortSignal) =>
-    supervisor.invoke({
-      scope: { ...f.scope, datasetId },
-      tables: ["items"],
-      operation: "run",
-      caller: { kind: "owner" },
-      callerKey: "owner",
-      input: {},
-      idempotencyKey: "read",
-      payloadSha256: hash("{}"),
-      readOnly: true,
-      authorize: f.authorize,
-      signal,
-    });
+    f.invoke(
+      {},
+      { scope: { ...f.scope, datasetId }, idempotencyKey: "read", readOnly: true, signal },
+      supervisor,
+    );
   const cancel = new AbortController();
   const saving = Promise.all([..."ABCD"].map((datasetId) => read(datasetId)));
   await vi.waitFor(() => expect(held).toHaveLength(4), workerWait);
@@ -1460,18 +1418,7 @@ it("enforces the worker SQLite memory ceiling and serves the next call cleanly",
     }`,
   });
   await f.invoke({ id: "one", value: "saved" });
-  const bomb = f.supervisor.invoke({
-    scope: f.scope,
-    tables: ["items"],
-    operation: "bomb",
-    caller: { kind: "owner" },
-    callerKey: "owner",
-    input: {},
-    idempotencyKey: "bomb",
-    payloadSha256: hash("{}"),
-    readOnly: true,
-    authorize: f.authorize,
-  });
+  const bomb = f.invoke({}, { operation: "bomb", idempotencyKey: "bomb", readOnly: true });
   if (sqliteEnforcesHardHeap) {
     await expect(bomb).rejects.toMatchObject({
       name: "AppBackendRuntimeError",
@@ -1555,18 +1502,7 @@ it(
     });
     cleanups.push(() => reopened.close());
     const read = (input: { find?: string; id?: string; value?: string }) =>
-      reopened.invoke({
-        scope: f.scope,
-        tables: ["items"],
-        operation: "run",
-        caller: { kind: "owner" },
-        callerKey: "owner",
-        input,
-        idempotencyKey: JSON.stringify(input),
-        payloadSha256: hash(JSON.stringify(input)),
-        readOnly: !input.id,
-        authorize: f.authorize,
-      });
+      f.invoke(input, { idempotencyKey: JSON.stringify(input), readOnly: !input.id }, reopened);
     expect((await read({})).result).toEqual([{ id: "one", value: "saved", note: "migrated" }]);
     expect((await read({ find: "saved" })).result).toEqual(["one"]);
     // The search opened a second connection to the records. The next snapshot must still

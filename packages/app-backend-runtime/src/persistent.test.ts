@@ -3,24 +3,15 @@ import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { createHash } from "node:crypto";
+import { hash, initial, scope, event } from "./persistent.test-helper";
 import { describe, expect, it } from "vitest";
 import { openPersistentAppBackend } from "./persistent.ts";
 import type {
   PersistentAppBackend,
   PersistentOpenInput,
   PersistentPrepareInput,
-  PreparedOperation,
 } from "./persistent.ts";
 
-const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
-const initial = { revision: 0, digest: hash("initial") };
-const scope = {
-  workspaceId: "workspace",
-  datasetId: "dataset",
-  hostEpoch: "epoch-1",
-  approvedRevisionHash: hash("approved"),
-};
 const schemaSql = "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL);";
 const source = `globalThis.operations={run(ctx,input){
   if(input.refuse) ctx.refuse('full','No spaces remain.');
@@ -39,16 +30,6 @@ function operation(
     nowMs: 1000,
     requestId: "request",
     expected,
-  };
-}
-function event(prepared: PreparedOperation, previous = initial) {
-  return {
-    proposalId: prepared.proposalId,
-    previousDigest: previous.digest,
-    revision: previous.revision + 1,
-    digest: hash(previous.digest + prepared.changesetSha256),
-    changesetSha256: prepared.changesetSha256,
-    changeset: prepared.changeset,
   };
 }
 async function fixture(
@@ -603,58 +584,43 @@ it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefi
     swap(ctx){ ctx.db.execute("UPDATE items SET value='tmp' WHERE id=1"); ctx.db.execute("UPDATE items SET value='a' WHERE id=2"); ctx.db.execute("UPDATE items SET value='b' WHERE id=1"); return true; },
     read(ctx){ return { items: ctx.db.query('SELECT id,value FROM items ORDER BY id'), audit: ctx.db.query('SELECT note FROM audit ORDER BY id') }; }
   };`;
-  const directory = await mkdtemp(join(tmpdir(), "dohc-trigger-batch-"));
-  const opened: PersistentAppBackend[] = [];
-  const open = async (name: string) => {
-    const dir = join(directory, name);
-    await mkdir(dir, { recursive: true });
-    const worker = await openPersistentAppBackend({
-      directory: dir,
-      schemaSql: triggerSchema,
-      tables: ["items", "audit"],
-      scope,
-      cursor: initial,
-    });
-    opened.push(worker);
-    return worker;
-  };
-  try {
-    const writer = await open("writer");
-    const events: Array<{
-      revision: number;
-      digest: string;
-      previousDigest: string;
-      changesetSha256: string;
-      changeset: Uint8Array;
-    }> = [];
+  await fixture(async ({ open }) => {
+    const openWithTriggers = () => open({ schemaSql: triggerSchema, tables: ["items", "audit"] });
+    const writer = await openWithTriggers();
+    const events: ReturnType<typeof event>[] = [];
     let cur = initial;
-    const record = async (op: string, input: Record<string, string | number> = {}) => {
-      const prep = await writer.prepare({
-        expected: cur,
+    const write = async (
+      worker: PersistentAppBackend,
+      previous: typeof initial,
+      op: string,
+      input: PersistentPrepareInput["input"],
+      requestId: string,
+    ) => {
+      const prepared = await worker.prepare({
+        ...operation(previous, input),
         source: triggerSource,
         operation: op,
-        caller: { kind: "owner" },
-        input,
         nowMs: 1,
-        requestId: `req-${cur.revision + 1}`,
+        requestId,
         readOnly: false,
       });
-      const next = { revision: cur.revision + 1, digest: hash(`rev-${cur.revision + 1}`) };
-      await writer.finalize({
-        proposalId: prep.proposalId,
-        previousDigest: cur.digest,
-        revision: next.revision,
-        digest: next.digest,
-        changesetSha256: prep.changesetSha256,
+      const next = event(prepared, previous);
+      await worker.finalize(next);
+      return next;
+    };
+    const read = (worker: PersistentAppBackend, expected: typeof initial, requestId: string) =>
+      worker.prepare({
+        ...operation(expected),
+        source: triggerSource,
+        operation: "read",
+        nowMs: 1,
+        requestId,
+        readOnly: true,
       });
-      events.push({
-        revision: next.revision,
-        digest: next.digest,
-        previousDigest: cur.digest,
-        changesetSha256: prep.changesetSha256,
-        changeset: prep.changeset,
-      });
-      cur = next;
+    const record = async (op: string, input: Record<string, string | number> = {}) => {
+      const next = await write(writer, cur, op, input, `req-${cur.revision + 1}`);
+      events.push(next);
+      cur = { revision: next.revision, digest: next.digest };
     };
     await record("add", { id: 1, value: "a" });
     await record("add", { id: 2, value: "b" });
@@ -663,36 +629,14 @@ it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefi
     await record("add", { id: 3, value: "c" });
 
     // 1. Full batch including mid-batch shadow fallback: no duplicate trigger rows, and triggers fire on next write.
-    const full = await open("full");
+    const full = await openWithTriggers();
     expect(await full.applyBatch(events)).toEqual(cur);
-    const livePrep = await full.prepare({
-      expected: cur,
-      source: triggerSource,
-      operation: "add",
-      caller: { kind: "owner" },
-      input: { id: 4, value: "d" },
-      nowMs: 1,
-      requestId: "req-live",
-      readOnly: false,
-    });
-    const liveCursor = { revision: cur.revision + 1, digest: hash("live") };
-    await full.finalize({
-      proposalId: livePrep.proposalId,
-      previousDigest: cur.digest,
-      revision: liveCursor.revision,
-      digest: liveCursor.digest,
-      changesetSha256: livePrep.changesetSha256,
-    });
-    const fullRead = await full.prepare({
-      expected: liveCursor,
-      source: triggerSource,
-      operation: "read",
-      caller: { kind: "owner" },
-      input: {},
-      nowMs: 1,
-      requestId: "req-read",
-      readOnly: true,
-    });
+    const fullWrite = await write(full, cur, "add", { id: 4, value: "d" }, "req-live");
+    const fullRead = await read(
+      full,
+      { revision: fullWrite.revision, digest: fullWrite.digest },
+      "req-read",
+    );
     expect(fullRead.result).toEqual({
       items: [
         { id: 1, value: "b" },
@@ -712,37 +656,21 @@ it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefi
     });
 
     // 2. chunkMs: 0 returns a partial prefix with triggers restored and firing on subsequent writes.
-    const partial = await open("partial");
+    const partial = await openWithTriggers();
     const prefix = await partial.applyBatch(events, 0);
     expect(prefix.revision).toBe(1);
-    const afterPrefix = await partial.prepare({
-      expected: prefix,
-      source: triggerSource,
-      operation: "add",
-      caller: { kind: "owner" },
-      input: { id: 9, value: "z" },
-      nowMs: 1,
-      requestId: "req-after-prefix",
-      readOnly: false,
-    });
-    const afterPrefixCursor = { revision: 2, digest: hash("after-prefix") };
-    await partial.finalize({
-      proposalId: afterPrefix.proposalId,
-      previousDigest: prefix.digest,
-      revision: afterPrefixCursor.revision,
-      digest: afterPrefixCursor.digest,
-      changesetSha256: afterPrefix.changesetSha256,
-    });
-    const partialRead = await partial.prepare({
-      expected: afterPrefixCursor,
-      source: triggerSource,
-      operation: "read",
-      caller: { kind: "owner" },
-      input: {},
-      nowMs: 1,
-      requestId: "req-partial-read",
-      readOnly: true,
-    });
+    const partialWrite = await write(
+      partial,
+      prefix,
+      "add",
+      { id: 9, value: "z" },
+      "req-after-prefix",
+    );
+    const partialRead = await read(
+      partial,
+      { revision: partialWrite.revision, digest: partialWrite.digest },
+      "req-partial-read",
+    );
     expect(partialRead.result).toEqual({
       items: [
         { id: 1, value: "a" },
@@ -750,10 +678,7 @@ it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefi
       ],
       audit: [{ note: "ins:a" }, { note: "ins:z" }],
     });
-  } finally {
-    await Promise.allSettled(opened.map((worker) => worker.close()));
-    await rm(directory, { recursive: true, force: true });
-  }
+  });
 });
 
 // Runs each SQL list as one saved action on a host, and applies it to a copy and with SQLite alone. The action returns the message of any error SQLite throws.
@@ -843,36 +768,28 @@ it("applies a primary key's change to an equal one on every copy", async () => {
 
 it("still reads a number key's changes as SQLite recorded them", async () => {
   const schemaSql = "CREATE TABLE items(id REAL PRIMARY KEY NOT NULL, value TEXT) STRICT;";
-  const db = new DatabaseSync(":memory:");
-  db.exec(schemaSql);
-  const recorded = [
-    "INSERT INTO items VALUES(1,'x'); UPDATE items SET value='y' WHERE id=1;",
-    "DELETE FROM items WHERE id=1; INSERT INTO items VALUES(1,'again');",
-  ].map((sql) => {
-    const session = db.createSession();
-    db.exec(sql);
-    const changeset = session.changeset();
-    session.close();
-    return changeset;
-  });
-  db.close();
+  const firstSql = "INSERT INTO items VALUES(1,'x'); UPDATE items SET value='y' WHERE id=1;";
+  const first = saved(recorded(schemaSql, "", firstSql));
+  const second = saved(
+    recorded(
+      schemaSql,
+      firstSql,
+      "DELETE FROM items WHERE id=1; INSERT INTO items VALUES(1,'again');",
+    ),
+    { revision: first.revision, digest: first.digest },
+  );
   await fixture(async ({ open }) => {
     const copy = await open({ schemaSql, tables: ["items"] });
-    let cursor = initial;
-    const events = recorded.map((changeset) => {
-      const change = event(
-        { proposalId: "saved", changeset, changesetSha256: hash(changeset) } as PreparedOperation,
-        cursor,
-      );
-      cursor = { revision: change.revision, digest: change.digest };
-      return change;
-    });
-    for (const change of events) await copy.apply(change);
+    await copy.apply(first);
+    await copy.apply(second);
+    const cursor = { revision: second.revision, digest: second.digest };
     const read = await copy.prepare({ ...operation(cursor), tables: ["items"], readOnly: true });
     expect(read.result).toEqual([{ id: 1, value: "again" }]);
   });
 });
 
+const saved = (changeset: Uint8Array, previous = initial) =>
+  event({ proposalId: "saved", changeset, changesetSha256: hash(changeset) }, previous);
 const recorded = (schemaSql: string, before: string, change: string) => {
   using db = new DatabaseSync(":memory:");
   db.exec(schemaSql + before);
@@ -884,11 +801,6 @@ const recorded = (schemaSql: string, before: string, change: string) => {
 it("refuses a saved change that conflicts with the copy's records", async () => {
   const schemaSql =
     "CREATE TABLE items(id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, value TEXT) STRICT;";
-  const saved = (changeset: Uint8Array, previous = initial) =>
-    event(
-      { proposalId: "saved", changeset, changesetSha256: hash(changeset) } as PreparedOperation,
-      previous,
-    );
   await fixture(async ({ open }) => {
     for (const method of ["apply", "applyBatch"] as const) {
       const copy = await open({ schemaSql, tables: ["items"] });

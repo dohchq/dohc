@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { readdirSync, statSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -182,16 +183,7 @@ async function inlineStore() {
   );
   db.prepare("INSERT INTO files VALUES(?,?,?)").run("w", metadata(PNG), PNG);
   f.refs.add(`w/${sha(PNG)}`);
-  const transaction = (work: () => void) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      work();
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const contents = () =>
     db
       .prepare("SELECT content FROM files ORDER BY rowid")
