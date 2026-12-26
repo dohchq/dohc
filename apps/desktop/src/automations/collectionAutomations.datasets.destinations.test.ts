@@ -18,6 +18,8 @@ it("checks document buttons against the caller's destination grant and refuses a
     "      - invoke: invoices.settle\n        collection: Budget\n        input: {id: destination}",
     { descriptor: ACTION_DESCRIPTOR, operations: ACTION_OPERATIONS },
   );
+  // Missing confirmation must win even when the source record is gone.
+  f.documents.delete(f.input.recordId);
   const input = {
     collectionPath: "Log",
     field: "Send",
