@@ -1767,6 +1767,42 @@ describe("record actions across a refresh", () => {
     },
   );
 
+  it.each(["named", "unnamed"])(
+    "rejects a late selection after a second restore at the same row version (%s)",
+    async (history) => {
+      twoWidgets = true;
+      labelField = "attachment";
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      await press("Edit Detail: empty", first);
+      const input = () =>
+        first!.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+      await select(input(), "Original.pdf");
+      await shows("Original.pdf");
+      history_ = RESTORED;
+      await press("Refresh", second);
+      await settle(() => !!button("Load current row", first));
+      const file = input();
+      history_ = history === "named" ? "3".repeat(64) : undefined;
+      heldPath = "collection";
+      await press("Refresh", second);
+      await settle(() => !!letGo);
+      await sleep();
+      await act(async () => letGo!());
+      await select(file, "Late.pdf");
+      await wake();
+      await settle(() => !!button("Save", first));
+      expect(uploads()).toHaveLength(1);
+      expect(file.isConnected).toBe(false);
+      expect(first!.textContent).toContain("Original.pdf");
+      await select(input(), "Current.pdf");
+      await shows("Current.pdf");
+      expect(uploads()).toHaveLength(2);
+      expect(writes).toEqual([]);
+    },
+  );
+
   it.each(["before", "during"])(
     "keeps unsent numbers private when a sibling restores the list %s an account check",
     async (timing) => {

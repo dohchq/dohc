@@ -2094,7 +2094,8 @@ export function CollectionTable(props: {
       return (
         <div className="named-attachment-input">
           <input
-            key={picker?.version}
+            // A restore can reuse a version. Disconnect the old phone picker before it returns.
+            key={picker && JSON.stringify([picker.context.rules.history, picker.version])}
             type="file"
             aria-label={concealed ? undefined : label}
             disabled={busy}
