@@ -14,16 +14,12 @@ import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost.js";
 import type { LiveHostConnectionCoordinate } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
 import { readServiceActivationRetirement } from "./storage/serviceActivationRetirement.js";
-import { type ServiceHostRetirementPreparation } from "./storage/serviceHostEnrollment.js";
 import { preparedStop } from "./liveTickets.test-helper.js";
 import { LiveCommittedDeliveryStore } from "./storage/liveCommittedDelivery.js";
 import { initialAcceptedHistoryDigest } from "./liveAcceptedHistory.js";
 import { ServiceActivationDriver } from "./serviceActivationDriver.js";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
-import {
-  markdownToYDoc,
-  yDocToMarkdown,
-} from "../../../packages/ydoc-projection/src/import-export.js";
+import { markdownToYDoc } from "../../../packages/ydoc-projection/src/import-export.js";
 import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -81,15 +77,8 @@ async function fixture() {
   const configPath = join(root, "service.json");
   const save = () => writeFile(configPath, JSON.stringify(config));
   await save();
-  let closed = false;
-  const closeStorage = () => {
-    if (!closed) {
-      deployment.storage.close();
-      closed = true;
-    }
-  };
   cleanup.push(async () => {
-    closeStorage();
+    deployment.storage.close();
     await rm(root, { recursive: true, force: true });
   });
   const passEnds = new Set<() => void>();
@@ -100,7 +89,6 @@ async function fixture() {
     config,
     configPath,
     save,
-    closeStorage,
     passEnds,
     onPass: () => {
       for (const listener of [...passEnds]) listener();
@@ -165,7 +153,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-const hostedPass = (overrides: Record<string, unknown> = {}) => ({
+const hostedPass = () => ({
   fetched: 0,
   applied: 0,
   refused: 0,
@@ -185,16 +173,14 @@ const hostedPass = (overrides: Record<string, unknown> = {}) => ({
   newlyHeldOmitted: 0,
   departed: [],
   departedThrough: null,
-  ...overrides,
 });
-const hostedCommit = (overrides: Record<string, unknown> = {}) => ({
+const hostedCommit = (departed: string[]) => ({
   committed: true,
   hasMore: false,
   retirement: null,
-  departed: [],
+  departed,
   departedThrough: null,
   sharingDeclined: [],
-  ...overrides,
 });
 const pushReply = {
   status: "complete",
@@ -220,7 +206,10 @@ it("refuses forged engine discovery before opening relay admission", async () =>
   expect(f.storage.getLiveHostControl()?.admissionState).toBe("closed");
 });
 
-async function configureActivation(f: Awaited<ReturnType<typeof fixture>>, limits = {}) {
+function configureActivation(
+  f: Awaited<ReturnType<typeof fixture>>,
+  validation: Parameters<typeof createLiveMarkdownRegistrationValidator>[0],
+) {
   Object.assign(f.config.workspaces[0]!, {
     hostedReplication: {
       relay: { baseUrl: "https://relay.example", bearerToken: "service-token" },
@@ -245,29 +234,19 @@ async function configureActivation(f: Awaited<ReturnType<typeof fixture>>, limit
       workingReserveBytes: 1_000_000,
     },
     activation: {
-      targets: [{ workspaceId: "workspace", path: "file.md" }],
+      targets: [],
       maxCaptureBytes: 1_000_000,
       maxEntriesPerDrain: 10,
       maxBytesPerDrain: 1_000_000,
       maxDocumentsPerPass: 1,
-      pollIntervalMs: 60_000,
+      pollIntervalMs: 20,
       idlePollIntervalMs: 1,
-      passDeadlineMs: 1000,
+      passDeadlineMs: 10_000,
       idleUnloadMs: 600_000,
       idleRetryMs: 30_000,
-      validation: {
-        maxStructVisits: 1000,
-        maxValueNodeVisits: 1000,
-        maxDecodedPayloadByteVisits: 1000,
-        maxStructClientGroupVisits: 1000,
-        maxDeleteClientGroupVisits: 1000,
-        maxDeleteIntervalVisits: 1000,
-        maxIndexOperations: 1000,
-      },
-      ...limits,
+      validation,
     },
   });
-  await f.save();
 }
 
 const { DatabaseSync } = createRequire(import.meta.url)(
@@ -278,7 +257,13 @@ const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest(
 // A service owner whose activation completed under an earlier connection, as
 // after a restart. The started host resumes it from real relay storage; only
 // the engine is mocked. `park` holds the next engine request for one method.
-async function completedServiceOwner(options: { frameChanges?: boolean; adopted?: boolean } = {}) {
+async function completedServiceOwner(
+  options: {
+    frameChanges?: boolean;
+    adopted?: boolean;
+    idleClock?: Parameters<typeof startServiceLiveHost>[0]["idleClock"];
+  } = {},
+) {
   const adopted = options.adopted ?? true;
   const f = await fixture(),
     raw = new DatabaseSync(join(f.root, "relay", "relay.sqlite"));
@@ -494,12 +479,7 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
   }
 
   // An empty host activates documents it gains on its next pass, every 20 ms.
-  await configureActivation(f, {
-    targets: [],
-    passDeadlineMs: 10_000,
-    validation: policy,
-    pollIntervalMs: 20,
-  });
+  configureActivation(f, policy);
   const workspace = f.config.workspaces[0]! as ServiceWorkspace;
   f.config.workspaces = [];
   await f.save();
@@ -512,72 +492,33 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
       }
     | undefined;
   const requestListeners = new Set<(method: string) => void>();
-  // `replies` overrides every hosted pass, commit and push until a test changes it.
-  // With `heldPerPass` and `departedPerPass`, a pass and its commit list at most that many, as when the rest do not fit.
-  // `loseCommit` loses the next commit's reply after the commit stood.
-  // `diverge` refuses each pull as diverged. `create` fails each create, as diverged when a relay is ahead at the replica's origin.
-  const replies: {
-    pass: Record<string, unknown>;
-    commit: Record<string, unknown>;
-    push: Record<string, unknown>;
-    diverge?: boolean;
-    heldPerPass?: number;
-    departedPerPass?: number;
-    loseCommit?: boolean;
-    create?: "diverged" | Error;
-  } = { pass: {}, commit: {}, push: {} };
+  const replies = { diverge: false };
   const divergence = (id: number) =>
     new EngineRequestError(id, {
       code: "INVALID_PARAMS",
       message: "relay-origin-diverged",
       retry: "no",
     } as never);
-  // As the engine does, a list names the documents after where the pull asked, and says where it stops if cut.
   let departedAfter: string | undefined;
-  const page = (ids: readonly string[], after: string | undefined, limit: number | undefined) => {
-    const rest = ids.filter((id) => after === undefined || id > after),
-      listed = rest.slice(0, limit ?? rest.length);
-    return { listed, through: listed.length < rest.length ? listed.at(-1)! : null };
-  };
-  // What the engine applied of each accepted row, by delivery ID. `lost` loses each application's
-  // reply and every ACK read after it, as when the engine applied a row the relay never recorded.
-  // While `pending` is set, the engine answers each application pending and applies nothing.
+  // While pending, the engine applies nothing.
   const applied = new Map<string, Record<string, unknown>>(),
-    lost = { replies: false, pending: false };
+    lost = { pending: false };
   // Applied rows no settlement reached the file with yet. They keep the document's unload pending.
   const unsettled = new Set<string>();
   // Whether the engine's settlement reaches the file. Until it does, the same terminal settles again.
   const settlement = { materialized: true };
-  // The engine's side of a retirement. Reconciliation first asks the journal for each delivery in `unproven`, and
-  // records each answer in `journals`. It then reports the adoption, if the activation adopted, and a page of what
-  // it applied after the relay's tip, in journal order, and asks to settle until a retirement settled through all
-  // of it. `refusal` refuses it. Release keeps its first boundary. An adopted activation releases only once its
-  // document parked, which a commit listing it departed or settled output still `unpushed` prevents, and then only
-  // once it settled through what it applied, unless `releasePending` names another reason. Native capture returns
-  // `capture`, as a test sets for a successor, which adopts at its predecessor's boundary; `adoption` is what the
-  // engine last adopted. `generation` is the restore generation the document's application binding has, once a
-  // restore moved it past its queues'. `prepared` is the activation whose local appends a Stop's preparation blocks,
-  // until its release, its retirement's reconciliation, or the end of the connection; `releaseFailure` fails each release.
+  // Release waits for settlement and a push, then keeps its first boundary.
+  // Stop blocks local appends until the preparation is released or retirement begins.
   const engine: {
-    refusal?: Error;
     boundary?: unknown;
     settledThrough?: number;
     reconciledThrough?: number;
-    unproven: string[];
-    journals: unknown[];
     unpushed: number;
-    releasePending?: string;
     capture: NativeOwnerActivation;
     adoption: { activationId: string; throughCursor: number | null };
-    generation?: number;
-    abandonableSeed?: boolean;
     prepared?: Record<string, unknown>;
-    prepareFailure?: Error;
-    releaseFailure?: Error;
   } = {
     capture,
-    unproven: [],
-    journals: [],
     unpushed: 0,
     adoption: { activationId: capture.activationId, throughCursor: adopted ? 0 : null },
   };
@@ -698,16 +639,11 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
   const membership: { method: string; workspace?: string; params: unknown }[] = [];
   // A refused queue the engine keeps, with one entry, as the host's own connection reads it.
   // A granted Try again keeps the document's unload pending, as the engine does.
-  // Its head's append key tells an adoption seed from later work. Other queues the test adds keep their own state; the engine
-  // answers one it no longer holds as not found. `checkpoint` is the accepted state a recovery copy reads.
-  // A drained one holds no pending entry, as once the engine abandoned its seed.
   type KeptOutbox = {
     binding: unknown;
     state: string;
     retryDeliveryId: string | null;
     appendKey: string;
-    checkpoint?: Buffer;
-    drained?: boolean;
   };
   const keptOutbox: KeptOutbox = {
     binding: undefined,
@@ -715,43 +651,15 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
     retryDeliveryId: null,
     appendKey: "append-1",
   };
-  const keptOutboxes = new Map<string, KeptOutbox | null>();
-  const outboxOf = (request: { id: number; params: Record<string, unknown> }) => {
-    const found = keptOutboxes.get(String(request.params.outboxId));
-    if (found === null)
-      throw new EngineRequestError(request.id, {
-        code: "INVALID_PARAMS",
-        message: "owner-outbox-not-found",
-        retry: "no",
-      } as never);
-    return found ?? keptOutbox;
-  };
-  // A queue holding its owner's refused adoption seed at the document's current restore generation, which no settlement passes.
-  const seeded = (queue: KeptOutbox | null | undefined): queue is KeptOutbox =>
-    queue?.binding !== undefined &&
-    queue.state === "quarantined" &&
-    queue.appendKey.startsWith("owner-adoption:") &&
-    (engine.generation === undefined ||
-      engine.generation ===
-        (queue.binding as { restoreFenceGeneration: number }).restoreFenceGeneration);
+  const keptOutboxes = new Map<string, KeptOutbox>();
+  const outboxOf = (request: { params: Record<string, unknown> }) =>
+    keptOutboxes.get(String(request.params.outboxId)) ?? keptOutbox;
+  const retryGranted = () =>
+    [keptOutbox, ...keptOutboxes.values()].some((queue) => queue.retryDeliveryId !== null);
   // Earlier stores open read-only for recovery, by workspace, at most one each as the engine allows.
   // Each serves its own queue, whose head's append key names its root.
-  // A closing store reads nothing and keeps its workspace from opening another, as the engine's.
-  const recoveryStores = new Map<string, { root: string; handle: string; closing?: boolean }>();
+  const recoveryStores = new Map<string, { root: string; handle: string }>();
   let recoveryOpens = 0;
-  // `loseOpen` loses the next open's answer after the engine opened the store; `failOpen` fails the next open before it opens;
-  // `failClose` fails the next close before it closes; `preparing` answers that many recovery reads with `preparing`;
-  // `failRead` fails the next recovery read, and `failCurrentRead` the next read of an attached store; while `worker`
-  // is pending, the first close of a store times out and leaves it closing, and a later one waits for it.
-  const recoveryFaults: {
-    loseOpen?: boolean;
-    failOpen?: Error;
-    failClose?: Error;
-    preparing?: number;
-    failRead?: Error;
-    failCurrentRead?: Error;
-    worker?: Promise<void>;
-  } = {};
   const keptPage = (
     request: { id: number; params: Record<string, unknown> },
     queue = outboxOf(request),
@@ -763,8 +671,8 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
         baseUpdateDigest: (queue.binding as { lineageClaimId: string }).lineageClaimId,
         baseByteLength: 1,
         state: queue.state,
-        pendingBytes: queue.drained ? 0 : 1,
-        pendingEntryCount: queue.drained ? 0 : 1,
+        pendingBytes: 1,
+        pendingEntryCount: 1,
         nextSequence: 2,
         oldestEntryAtMs: 1,
         quarantineReason: "invalid-update",
@@ -776,40 +684,31 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
       cursor = (part: string, sequence = 0) => ({ snapshot, part, sequence, offset: 0 });
     const requested = (params.cursor as ReturnType<typeof cursor> | undefined) ?? cursor("header");
     if (requested.snapshot !== snapshot) return { kind: "readChanged" };
-    // Outside the snapshot, as the engine's: the frozen answer and the checkpoint a copy reads now, which
-    // a copy of a queue holding a refused seed, at any restore generation, must hold.
-    const checkpointDigest = queue.checkpoint ? sha256(queue.checkpoint) : null;
-    const refusedSeed =
-      queue.state === "quarantined" &&
-      queue.appendKey.startsWith("owner-adoption:") &&
-      queue.retryDeliveryId === null;
     const live = {
-      firstEntryCursor: queue.drained ? null : cursor("entryHeader", 1),
-      frozenAtRefusedSeed: seeded(queue) && queue.retryDeliveryId === null,
-      checkpointDigest,
-      recoveryCheckpointDigest: refusedSeed ? checkpointDigest : null,
+      firstEntryCursor: cursor("entryHeader", 1),
+      frozenAtRefusedSeed: false,
+      checkpointDigest: null,
+      recoveryCheckpointDigest: null,
     };
-    if (requested.part === "checkpoint" && !queue.checkpoint) return { kind: "readChanged" };
+    if (requested.part === "checkpoint") return { kind: "readChanged" };
     const [bytes, nextCursor] =
       requested.part === "header"
         ? ([Buffer.from(JSON.stringify({ ...header, ...live })), cursor("base")] as const)
-        : requested.part === "checkpoint"
-          ? ([queue.checkpoint!, null] as const)
-          : requested.part === "entryHeader"
-            ? ([
-                Buffer.from(
-                  JSON.stringify({
-                    sequence: 1,
-                    appendKey: queue.appendKey,
-                    deliveryId: "refused",
-                    updateDigest: sha256(update),
-                    byteLength: 1,
-                    createdAtMs: 1,
-                  }),
-                ),
-                cursor("update", 1),
-              ] as const)
-            : ([update, null] as const);
+        : requested.part === "entryHeader"
+          ? ([
+              Buffer.from(
+                JSON.stringify({
+                  sequence: 1,
+                  appendKey: queue.appendKey,
+                  deliveryId: "refused",
+                  updateDigest: sha256(update),
+                  byteLength: 1,
+                  createdAtMs: 1,
+                }),
+              ),
+              cursor("update", 1),
+            ] as const)
+          : ([update, null] as const);
     return {
       kind: "page",
       ...requested,
@@ -819,8 +718,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
       nextCursor,
     };
   };
-  // As the engine refuses to settle past a seed frozen at the current generation.
-  const seedFrozen = () => [keptOutbox, ...keptOutboxes.values()].some(seeded);
   let client!: ReturnType<typeof clientFrom>["client"] & {
     captureOwnerActivation: ReturnType<typeof vi.fn>;
     sendLiveApplication: ReturnType<typeof vi.fn>;
@@ -888,7 +785,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
             localYDocSequence: receipt.journalCursor + 1,
           });
           unsettled.add(receipt.deliveryId);
-          if (lost.replies) throw new Error("Application reply lost.");
           return {
             id: input.id,
             result: {
@@ -900,7 +796,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
       ),
       readLiveApplicationAck: vi.fn(
         async (_input: { id: number }, identity: { deliveryId: string }) => {
-          if (lost.replies) throw new Error("ACK read lost.");
           const ack = applied.get(identity.deliveryId);
           return ack ? { ...ack, applicationReplayed: true } : null;
         },
@@ -943,15 +838,8 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
         case "liveApplication.detachWorkspace":
           return reply({ detached: true });
         case "liveApplication.unloadDocument": {
-          if (
-            [keptOutbox, ...keptOutboxes.values()].some(
-              (queue) => queue && queue.retryDeliveryId !== null,
-            )
-          )
-            return reply({ status: "pending", reason: "delivery-pending" });
-          // As the engine's settlement clause, which a queue frozen at its owner's adoption seed excuses.
-          if (unsettled.size && !seedFrozen())
-            return reply({ status: "pending", reason: "settlement-pending" });
+          if (retryGranted()) return reply({ status: "pending", reason: "delivery-pending" });
+          if (unsettled.size) return reply({ status: "pending", reason: "settlement-pending" });
           return reply({ status: "unloaded" });
         }
         // Native registration accepts exactly the binding and the activation it serves.
@@ -973,16 +861,11 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
         }
         // As the engine's, a preparation needs every queue of the activation to hold nothing deliverable and no Try again.
         case "liveApplication.prepareRetirement": {
-          if (engine.prepareFailure) throw engine.prepareFailure;
           validatePreparationParams(request.params);
           const deliverable =
             native.entries.length > 0 &&
             (native.state === "active" || native.retryDeliveryId !== null);
-          const granted =
-            native.retryDeliveryId !== null ||
-            [keptOutbox, ...keptOutboxes.values()].some(
-              (queue) => queue && queue.retryDeliveryId !== null,
-            );
+          const granted = native.retryDeliveryId !== null || retryGranted();
           if (deliverable || granted)
             return reply(
               granted ? preparationWire.retryOutstanding : preparationWire.nativePending,
@@ -991,7 +874,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
           return reply(preparationWire.prepared);
         }
         case "liveApplication.releaseRetirementPreparation": {
-          if (engine.releaseFailure) throw engine.releaseFailure;
           validatePreparationParams(request.params);
           const released = JSON.stringify(engine.prepared) === JSON.stringify(request.params);
           if (released) engine.prepared = undefined;
@@ -1000,25 +882,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
         case "liveApplication.reconcileActivation": {
           // Its retirement began, which ends the block.
           engine.prepared = undefined;
-          if (engine.refusal) throw engine.refusal;
-          if (request.params.journal) {
-            engine.journals.push(request.params.journal);
-            engine.unproven = [];
-          }
-          if (engine.unproven.length)
-            return reply({ status: "pending", reason: "delivery", deliveries: engine.unproven });
-          // A refused seed holds the retirement until the journal proves it absent, and the engine abandons it
-          // only when nothing applied it: its queue keeps its quarantine and refusal for the owner's copy.
-          if (seedFrozen()) {
-            if (!request.params.journal || !engine.abandonableSeed)
-              return reply({
-                status: "pending",
-                reason: "seed-quarantined",
-                deliveries: ["refused"],
-              });
-            for (const queue of [keptOutbox, ...keptOutboxes.values()])
-              if (seeded(queue)) Object.assign(queue, { appendKey: "append-1", drained: true });
-          }
           const after =
             (request.params.afterReceipt as { journalCursor: number } | null)?.journalCursor ?? 0;
           const cursor = (ack: Record<string, unknown>) => ack.journalCursor as number;
@@ -1053,26 +916,14 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
           const adoptedHere = engine.adoption.throughCursor !== null,
             replayed = engine.boundary !== undefined;
           if (adoptedHere && !replayed) {
-            if (
-              engine.unpushed ||
-              ((replies.commit.departed ?? []) as string[]).includes(document.objectId)
-            )
-              return reply({ status: "pending", reason: "parking" });
-            if (engine.releasePending)
-              return reply({ status: "pending", reason: engine.releasePending });
-            if (engine.unproven.length || engine.settledThrough !== engine.reconciledThrough)
+            if (engine.unpushed) return reply({ status: "pending", reason: "parking" });
+            if (engine.settledThrough !== engine.reconciledThrough)
               return reply({ status: "pending", reason: "reconciliation" });
           }
           engine.boundary ??= adoptedHere ? ownerBoundary() : null;
           return reply({ status: "released", replayed, boundary: engine.boundary });
         }
         case "liveApplication.settle": {
-          if (seedFrozen())
-            throw new EngineRequestError(request.id, {
-              code: "INVALID_PARAMS",
-              message: "live-application-invalid-input",
-              retry: "no",
-            } as never);
           const terminal = request.params.terminalReceipt as { journalCursor: number } | null;
           // A retirement's settlement that reached the file leaves output its replica must push before the document parks.
           if (request.params.retirement && settlement.materialized) {
@@ -1143,32 +994,16 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
         }
         case "ydoc.ownerOutbox.readPending": {
           if (request.params.outboxId === NATIVE) return reply(nativePage(request.params));
-          if (!request.workspace?.startsWith("recovery-")) {
-            const currentFailure = recoveryFaults.failCurrentRead;
-            if (currentFailure) {
-              recoveryFaults.failCurrentRead = undefined;
-              throw currentFailure;
-            }
-            return reply(keptPage(request));
-          }
+          if (!request.workspace?.startsWith("recovery-")) return reply(keptPage(request));
           const open = [...recoveryStores.values()].find(
             (store) => store.handle === request.workspace,
           );
-          if (!open || open.closing)
+          if (!open)
             throw new EngineRequestError(request.id, {
               code: "WORKSPACE_UNAVAILABLE",
               message: "workspace handle is unavailable",
               retry: "no",
             } as never);
-          if (recoveryFaults.preparing) {
-            recoveryFaults.preparing--;
-            return reply({ kind: "preparing" });
-          }
-          const readFailure = recoveryFaults.failRead;
-          if (readFailure) {
-            recoveryFaults.failRead = undefined;
-            throw readFailure;
-          }
           return reply(
             keptPage(request, {
               binding: keptOutbox.binding,
@@ -1179,100 +1014,44 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
           );
         }
         case "liveApplication.openRecoveryStore": {
-          const openFailure = recoveryFaults.failOpen;
-          if (openFailure) {
-            recoveryFaults.failOpen = undefined;
-            throw openFailure;
-          }
           const { root, workspaceId } = request.params as { root: string; workspaceId: string },
             open = recoveryStores.get(workspaceId);
-          if (open && (open.root !== root || open.closing))
+          if (open && open.root !== root)
             throw new EngineRequestError(request.id, {
               code: "CONFLICT",
               message: "a recovery store is already open for this workspace",
               retry: "no",
             } as never);
           recoveryStores.set(workspaceId, open ?? { root, handle: `recovery-${++recoveryOpens}` });
-          if (recoveryFaults.loseOpen) {
-            recoveryFaults.loseOpen = false;
-            throw new Error("Open reply lost.");
-          }
           return reply({ workspaceHandle: recoveryStores.get(workspaceId)!.handle });
         }
         case "liveApplication.closeRecoveryStore": {
-          const open = [...recoveryStores].find(([, store]) => store.handle === request.workspace),
-            failure = recoveryFaults.failClose;
-          if (failure) {
-            recoveryFaults.failClose = undefined;
-            throw failure;
-          }
+          const open = [...recoveryStores].find(([, store]) => store.handle === request.workspace);
           if (!open)
             throw new EngineRequestError(request.id, {
               code: "WORKSPACE_UNAVAILABLE",
               message: "workspace handle is unavailable",
               retry: "no",
             } as never);
-          const worker = recoveryFaults.worker;
-          if (worker && !open[1].closing) {
-            open[1].closing = true;
-            throw new EngineRequestError(request.id, {
-              code: "DEADLINE_EXCEEDED",
-              message: "request deadline exceeded",
-              retry: "afterBackoff",
-            } as never);
-          }
-          await worker;
           recoveryStores.delete(open[0]);
           return reply({ closed: true });
         }
         case "sync.createHostedReplica":
-          if (replies.create)
-            throw replies.create === "diverged" ? divergence(request.id) : replies.create;
           return reply({ hosted: true });
-        // A push waiting for owner admission pushes nothing.
-        case "sync.push": {
-          if (!((replies.push.ownerAdmissionPending ?? []) as unknown[]).length)
-            engine.unpushed = 0;
-          return reply({ ...pushReply, ...replies.push });
-        }
-        case "sync.pullHosted": {
+        case "sync.push":
+          engine.unpushed = 0;
+          return reply({ ...pushReply });
+        case "sync.pullHosted":
           if (replies.diverge) throw divergence(request.id);
-          const pass = hostedPass(replies.pass),
-            holds = pass.held as { objectId: string }[];
-          const held = page(
-            holds.map((hold) => hold.objectId),
-            request.params.heldAfter as string | undefined,
-            replies.heldPerPass,
-          );
           departedAfter = request.params.departedAfter as string | undefined;
-          const departed = page(pass.departed as string[], departedAfter, replies.departedPerPass);
-          return reply({
-            ...pass,
-            held: holds.filter((hold) => held.listed.includes(hold.objectId)),
-            heldThrough: held.through,
-            departed: departed.listed,
-            departedThrough: departed.through,
-          });
-        }
+          return reply(hostedPass());
         case "sync.materializePendingCursor":
           return reply({ materialized: true });
         case "sync.commitCursor": {
-          if (replies.loseCommit) {
-            replies.loseCommit = false;
-            throw new Error("Commit reply lost.");
-          }
-          const commit = hostedCommit(replies.commit);
-          if (!commit.departed) return reply(commit);
-          // A document with output still unpushed cannot park, so its replica lists it departed.
-          const listed = commit.departed as string[];
-          const departed = page(
-            engine.unpushed && !listed.includes(document.objectId)
-              ? [...listed, document.objectId].sort()
-              : listed,
-            departedAfter,
-            replies.departedPerPass,
-          );
-          return reply({ ...commit, departed: departed.listed, departedThrough: departed.through });
+          // A document with unpushed output cannot park. List it after the requested cursor.
+          const departed =
+            engine.unpushed && (departedAfter === undefined || document.objectId > departedAfter);
+          return reply(hostedCommit(departed ? [document.objectId] : []));
         }
       }
       throw new Error(`Unexpected engine request ${request.method}.`);
@@ -1334,6 +1113,7 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
   };
   const host = await startServiceLiveHost({
     ...f,
+    ...(options.idleClock ? { idleClock: options.idleClock } : {}),
     ...(options.frameChanges ? { frameChanges: createNamedFrameChanges(16) } : {}),
   });
   cleanup.push(() => host.close());
@@ -1350,7 +1130,6 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
     keptOutbox,
     keptOutboxes,
     recoveryStores,
-    recoveryFaults,
     native,
     nativeEdits,
     requestListeners,
@@ -1364,8 +1143,8 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
     lost,
     validateJournal,
     prepareEdit: (value: string) => prepareEdit(value, host.coordinate),
-    acceptEdit(value: string, coordinate = host.coordinate) {
-      const committed = prepareEdit(value, coordinate)();
+    acceptEdit(value: string) {
+      const committed = prepareEdit(value, host.coordinate)();
       if (committed.result.kind !== "accepted")
         throw new Error(`Live edit was not accepted: ${JSON.stringify(committed.result)}`);
       return committed.result.receipt;
@@ -1400,9 +1179,7 @@ async function completedServiceOwner(options: { frameChanges?: boolean; adopted?
 async function emptyServiceHost(options: Parameters<typeof completedServiceOwner>[0] = {}) {
   const o = await completedServiceOwner(options);
   const sibling = { workspaceId: "workspace", objectId: "object", path: "docs/a.md" };
-  const other = { workspaceId: "workspace", objectId: "object-b", path: "docs/b.md" };
   const activate = ServiceActivationDriver.prototype.activate,
-    loaded = ServiceActivationDriver.prototype.loaded,
     passes = { deliver: true };
   vi.spyOn(ServiceActivationDriver.prototype, "activate").mockImplementation(function (
     this: ServiceActivationDriver,
@@ -1410,15 +1187,7 @@ async function emptyServiceHost(options: Parameters<typeof completedServiceOwner
   ) {
     if (!passes.deliver && args[0].path === sibling.path)
       return Promise.resolve({ kind: "pending" as const, reason: "paused" });
-    return args[0].path === other.path
-      ? Promise.resolve({ kind: "pending" as const, reason: "held" })
-      : activate.apply(this, args);
-  });
-  vi.spyOn(ServiceActivationDriver.prototype, "loaded").mockImplementation(function (
-    this: ServiceActivationDriver,
-    target,
-  ) {
-    return target.path === other.path || loaded.call(this, target);
+    return activate.apply(this, args);
   });
   cleanup.push(async () => {
     vi.restoreAllMocks();
@@ -1441,7 +1210,6 @@ async function emptyServiceHost(options: Parameters<typeof completedServiceOwner
   return {
     ...o,
     sibling,
-    other,
     attach,
     detach,
     passes,
@@ -1463,6 +1231,17 @@ async function emptyServiceHost(options: Parameters<typeof completedServiceOwner
   };
 }
 const stay = { departing: [] };
+
+it("arms the idle timer when a restarted host regains a departing note", async () => {
+  const schedule = vi.fn((_atMs: number, _fire: () => void) => () => {});
+  const o = await emptyServiceHost({ idleClock: { nowMs: () => 100, schedule } });
+  const workspaces = [o.workspace];
+  await o.host.update({ workspaces, documents: [], departing: [o.sibling] });
+  expect(o.host.retains(o.sibling)).toBe(true);
+  expect(schedule).not.toHaveBeenCalled();
+  await o.host.update({ workspaces, documents: [o.sibling], ...stay });
+  expect(schedule).toHaveBeenCalledWith(600_100, expect.any(Function));
+});
 
 // An empty host with the document shared with Edit, enrolled and ready.
 async function enrolledServiceHost(options: { frameChanges?: boolean } = {}) {
@@ -1507,8 +1286,8 @@ async function enrolledServiceHost(options: { frameChanges?: boolean } = {}) {
         }),
       ).toMatchObject({ enabled: false, retired: true });
     },
-    depart: (host = o.host) =>
-      host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] }),
+    depart: () =>
+      o.host.update({ workspaces: [o.workspace], documents: [], departing: [o.sibling] }),
   };
 }
 
@@ -1638,19 +1417,16 @@ it("retires a stopped last document once it settled and published and a pull con
 
 function keptEdits(o: Awaited<ReturnType<typeof enrolledServiceHost>>) {
   o.keptOutbox.binding = o.binding;
-  let refusals = 0;
   const identity = o.workspace.hostedReplication!.identity;
-  const refuse = () =>
-    o.f.storage.recordServiceKeptEdits({
-      identity,
-      outboxId: "kept-outbox",
-      binding: o.binding,
-      reason: "invalid-update",
-      headDeliveryId: "refused",
-      refusalKey: `refusal-${++refusals}`,
-      nowMs: 1,
-    });
-  refuse();
+  o.f.storage.recordServiceKeptEdits({
+    identity,
+    outboxId: "kept-outbox",
+    binding: o.binding,
+    reason: "invalid-update",
+    headDeliveryId: "refused",
+    refusalKey: "refusal-1",
+    nowMs: 1,
+  });
   const engine = (method: string) =>
     o
       .client()
@@ -1658,7 +1434,7 @@ function keptEdits(o: Awaited<ReturnType<typeof enrolledServiceHost>>) {
         (call) => (call as unknown[])[0] as { method: string; workspace?: string; params: unknown },
       )
       .filter((request) => request.method === method);
-  const other = (outboxId: string, copied = true) => {
+  const other = (outboxId: string) => {
     o.keptOutboxes.set(outboxId, {
       binding: o.binding,
       state: "quarantined",
@@ -1674,23 +1450,8 @@ function keptEdits(o: Awaited<ReturnType<typeof enrolledServiceHost>>) {
       refusalKey: `${outboxId}-refusal`,
       nowMs: 1,
     });
-    if (copied)
-      o.f.storage.confirmServiceKeptEditsCopy({
-        workspaceId: "workspace",
-        outboxId,
-        generation: o.f.storage.readServiceKeptEdits(queue(outboxId))!.generation,
-        checkpointDigest: null,
-      });
   };
-  const queue = (outboxId: string) => ({ workspaceId: "workspace", identity, outboxId });
-  return {
-    refuse,
-    other,
-    engine,
-    identity,
-    queue,
-    row: () => o.f.storage.readServiceKeptEdits(queue("kept-outbox")),
-  };
+  return { other, engine, identity };
 }
 
 function leaveStopUnfinished(storage: StorageContext) {
@@ -1705,7 +1466,7 @@ it("reads an earlier store's kept edits through one recovery handle, and closes 
   vi.spyOn(console, "error").mockImplementation(() => {});
   await o.host.close();
   o.stop();
-  k.other("second-outbox", false);
+  k.other("second-outbox");
   leaveStopUnfinished(o.f.storage as StorageContext);
   const older = { replicationEpoch: "epoch-0", streamIdentity: "stream-0" };
   o.f.storage.recordServiceKeptEdits({
@@ -1922,13 +1683,10 @@ const rebuildEdits = (
       if (update.kind !== "committed") throw new Error("Missing accepted edits.");
       Y.applyUpdate(doc, update.admitted.updateBytes);
     }
-    const acceptedText = yDocToMarkdown(doc),
-      acceptedEdit = doc.getMap("frontmatter").get("edit");
+    const acceptedEdit = doc.getMap("frontmatter").get("edit");
     for (const entry of queued) Y.applyUpdate(doc, entry.update);
     return {
-      acceptedText,
       acceptedEdit,
-      queuedText: yDocToMarkdown(doc),
       queuedEdit: doc.getMap("frontmatter").get("edit"),
     };
   } finally {
@@ -2140,8 +1898,7 @@ it("recovers a lost adoption reply after a restart while Stop retires the docume
 });
 
 // Proves: a diverged replica stops and detaches, its documents stay retained,
-// and no later update attaches its store again on this daemon. A new
-// identity's store is another store, so it attaches.
+// and no later update attaches its store again on this daemon.
 it("detaches a diverged workspace for good, retains its documents, and keeps its identity", async () => {
   const o = await emptyServiceHost(),
     workspaces = [o.workspace];
@@ -2173,12 +1930,9 @@ it("detaches a diverged workspace for good, retains its documents, and keeps its
   ).toBe("live-notes");
 });
 
-// The owner's Stop through the running host, as the route asks it: the host
-// delivers and prepares the document, then `fence` runs the relay's Stop.
-const hostStop = (
-  o: Awaited<ReturnType<typeof enrolledServiceHost>>,
-  signal?: AbortSignal,
-  fence = (prepared?: ServiceHostRetirementPreparation) =>
+// The running host delivers and prepares the document before applying Stop.
+const hostStop = (o: Enrolled) =>
+  o.host.stop({ workspaceId: "workspace", objectId: "object" }, (prepared) =>
     o.f.storage.setServiceHostEnrollmentEnabled({
       workspaceId: "workspace",
       ownerUserId: "owner",
@@ -2189,7 +1943,8 @@ const hostStop = (
       guard() {},
       ...(prepared ? { prepared } : {}),
     }),
-) => o.host.stop({ workspaceId: "workspace", objectId: "object" }, fence, signal);
+  );
+
 // The document's own native queue holding `d`, which the relay refused, and
 // `e` behind it, with the refusal the server keeps for its owner. Passes
 // leave its delivery to the test.
@@ -2218,6 +1973,21 @@ function refusedNative(o: Awaited<ReturnType<typeof enrolledServiceHost>>) {
     },
   };
 }
+
+it("keeps the owner queue revision stable during native reads and acknowledgements", async () => {
+  const targets = vi.spyOn(ServiceActivationDriver.prototype, "addTarget");
+  const o = await enrolledServiceHost();
+  const driver = targets.mock.contexts[0];
+  if (!(driver instanceof ServiceActivationDriver)) throw new Error("Missing activation driver.");
+  const { changes } = driver.options;
+  await refusedNative(o).grant();
+  const revision = changes?.();
+  expect(revision).toBeDefined();
+  await o.host.drain(o.document);
+  expect(o.native.entries).toEqual([]);
+  expect(changes?.()).toBe(revision);
+});
+
 // The live journal's cursors for a delivery.
 const journaled = (o: Awaited<ReturnType<typeof enrolledServiceHost>>, deliveryId: string) =>
   o.raw
