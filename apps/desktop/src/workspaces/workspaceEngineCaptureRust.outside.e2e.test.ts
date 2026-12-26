@@ -12,10 +12,10 @@ import {
   RECOVERED_COPY,
 } from "./workspaceEngineCaptureRust.fixture";
 
-it.skipIf(engine.missing).each([["person", "reload", "rename"]] as const)(
-  "keeps the %s's unsaved edit in a copy on %s after a %s write outside dohc (#2463)",
-  async (author, action, style) => {
-    const opened = await openRealCapture(`reload-unsaved-${author}-${action}-${style}`, {
+it.skipIf(engine.missing)(
+  "keeps the person's unsaved edit in a copy on reload after a rename outside dohc (#2463)",
+  async () => {
+    const opened = await openRealCapture("reload-unsaved-person-reload-rename", {
       settleDebounceMs: 60_000,
     });
     try {
@@ -23,19 +23,17 @@ it.skipIf(engine.missing).each([["person", "reload", "rename"]] as const)(
       await writeFile(absolute, "base\n", "utf8");
       await waitForPathMoments(opened.capture, "note.md", 1);
       const note = await openNote(opened.capture);
-      note.type("typed ", author);
-      await writeOutside(absolute, "written outside dohc\n", style);
+      note.type("typed ", "person");
+      await writeOutside(absolute, "written outside dohc\n", "rename");
       opened.capture.start();
       await vi.waitFor(() => expect(note.changedOutside).toEqual([true]), {
         timeout: REAL_DAEMON_DEADLINE_MS,
       });
       expect(note.text()).toBe("typed base\n");
       await note.session.close();
-      if (action === "reload") {
-        const reopened = await openNote(opened.capture);
-        expect(reopened.text()).toBe("written outside dohc\n");
-        await reopened.session.close();
-      }
+      const reopened = await openNote(opened.capture);
+      expect(reopened.text()).toBe("written outside dohc\n");
+      await reopened.session.close();
       expect(await readFile(absolute, "utf8")).toBe("written outside dohc\n");
       const copies = (await readdir(opened.root)).filter((name) => RECOVERED_COPY.test(name));
       expect(copies).toHaveLength(1);

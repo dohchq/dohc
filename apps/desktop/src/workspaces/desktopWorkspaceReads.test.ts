@@ -213,32 +213,25 @@ describe("desktop workspace reads", () => {
     }
   });
 
-  it.each([{ shareMounts: [] }])(
-    "refuses damaged mount paths while keeping ordinary files: %j",
-    async ({ shareMounts }) => {
-      const test = await fixture();
-      Object.assign(test.workspace, { shareMounts });
-      const attached = { ...test.attached, shareMounts } as unknown as typeof test.attached;
-      await test.disk("local.md", "local");
-      await test.disk("shared-with-me/alice/stale.md", "stale");
-      const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
-      const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
-      expect(listed.files.map((file) => file.path)).toEqual(["local.md"]);
-      expect(
-        await test.reads
-          .ownedWorkspaceReadsFor(attached)
-          .listFiles({ path: "shared-with-me", recursive: false }),
-      ).toEqual({ files: [], folders: ["shared-with-me"] });
-      await expect(
-        test.reads.readOwnedWorkspaceTextFor(attached, "shared-with-me/alice/stale.md"),
-      ).rejects.toThrow();
-      expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-      expect(test.lateReads).toContain("engine");
-      if (Array.isArray(shareMounts) && shareMounts.length > 0) {
-        expect(logged).toHaveBeenCalledTimes(2);
-      }
-    },
-  );
+  it("hides stale shared files with an empty mount registry while keeping ordinary files", async () => {
+    const test = await fixture();
+    Object.assign(test.workspace, { shareMounts: [] });
+    const attached = { ...test.attached, shareMounts: [] };
+    await test.disk("local.md", "local");
+    await test.disk("shared-with-me/alice/stale.md", "stale");
+    const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
+    expect(listed.files.map((file) => file.path)).toEqual(["local.md"]);
+    expect(
+      await test.reads
+        .ownedWorkspaceReadsFor(attached)
+        .listFiles({ path: "shared-with-me", recursive: false }),
+    ).toEqual({ files: [], folders: ["shared-with-me"] });
+    await expect(
+      test.reads.readOwnedWorkspaceTextFor(attached, "shared-with-me/alice/stale.md"),
+    ).rejects.toThrow();
+    expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
+    expect(test.lateReads).toContain("engine");
+  });
 
   async function holdBack(test: Awaited<ReturnType<typeof fixture>>, paths: string[]) {
     readLocalStateFrom({
@@ -291,34 +284,18 @@ describe("desktop workspace reads", () => {
   });
 });
 
-it.each(["local"] as const)(
-  "looks up exact %s owner files without the complete listing",
-  async (mode) => {
-    const test = await fixture(mode);
-    await test.disk(test.path("present.txt"), "raw");
-    await test.disk(test.path("folder/child.txt"), "child");
-    await test.disk(test.path("excluded.txt"), "raw only");
-    test.canonical.set("present.txt", { kind: "text", bytes: Buffer.from("owner") });
-    const list = vi.spyOn(test.reads, "listOwnedWorkspaceFilesFor");
-    const paths = [
-      "present.txt",
-      "folder",
-      "missing",
-      ...(mode === "local" ? [] : ["excluded.txt"]),
-    ].map(test.path);
-    const found = await test.reads.lookupOwnedWorkspaceFilesFor(test.attached, paths);
-    expect(found.files.map((file) => file.path)).toEqual([test.path("present.txt")]);
-    expect(list).not.toHaveBeenCalled();
-    expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
-    if (mode !== "local")
-      expect(test.store.resolveFiles).toHaveBeenCalledWith(
-        expect.objectContaining({
-          versionId: "main",
-          targets: expect.arrayContaining([{ path: "present.txt" }]),
-        }),
-      );
-  },
-);
+it("looks up exact local owner files without the complete listing", async () => {
+  const test = await fixture("local");
+  await test.disk(test.path("present.txt"), "raw");
+  await test.disk(test.path("folder/child.txt"), "child");
+  test.canonical.set("present.txt", { kind: "text", bytes: Buffer.from("owner") });
+  const list = vi.spyOn(test.reads, "listOwnedWorkspaceFilesFor");
+  const paths = ["present.txt", "folder", "missing"].map(test.path);
+  const found = await test.reads.lookupOwnedWorkspaceFilesFor(test.attached, paths);
+  expect(found.files.map((file) => file.path)).toEqual([test.path("present.txt")]);
+  expect(list).not.toHaveBeenCalled();
+  expect(test.store.listTextFileMetadata).not.toHaveBeenCalled();
+});
 
 it("rejects a failed canonical mount lookup after repair rather than selecting the root app", async () => {
   const test = await fixture("mount");
@@ -338,16 +315,14 @@ it("rejects a failed canonical mount lookup after repair rather than selecting t
   expect(test.store.resolveFiles).not.toHaveBeenCalled();
 });
 
-it.each(["shared-with-me"])(
-  "hides a bare projection-root disk file %s when the registry exists",
-  async (path) => {
-    const test = await fixture();
-    const attached = { ...test.attached, shareMounts: [] };
-    await test.disk(path, "not an owned file");
-    await test.disk("local.md", "local");
-    const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
-    const found = await test.reads.lookupOwnedWorkspaceFilesFor(attached, [path, "local.md"]);
-    expect(found.files.map((file) => file.path)).toEqual(["local.md"]);
-    expect(found.files.map((file) => file.path)).toEqual(listed.files.map((file) => file.path));
-  },
-);
+it("hides a bare shared-with-me disk file when the registry exists", async () => {
+  const path = "shared-with-me";
+  const test = await fixture();
+  const attached = { ...test.attached, shareMounts: [] };
+  await test.disk(path, "not an owned file");
+  await test.disk("local.md", "local");
+  const listed = await test.reads.listOwnedWorkspaceFilesFor(attached);
+  const found = await test.reads.lookupOwnedWorkspaceFilesFor(attached, [path, "local.md"]);
+  expect(found.files.map((file) => file.path)).toEqual(["local.md"]);
+  expect(found.files.map((file) => file.path)).toEqual(listed.files.map((file) => file.path));
+});

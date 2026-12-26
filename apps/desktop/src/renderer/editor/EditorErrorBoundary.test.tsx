@@ -1,21 +1,10 @@
 // @vitest-environment jsdom
-import { useState } from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorErrorBoundary } from "./EditorErrorBoundary";
 
 function BrokenEditor(): never {
   throw new Error("broken editor");
-}
-
-function Harness() {
-  const [broken, setBroken] = useState(true);
-  return (
-    <EditorErrorBoundary resetKey="notes/test.md">
-      {broken ? <BrokenEditor /> : <button onClick={() => undefined}>Editor ready</button>}
-      <button onClick={() => setBroken(false)}>repair</button>
-    </EditorErrorBoundary>
-  );
 }
 
 afterEach(() => {
@@ -26,10 +15,14 @@ afterEach(() => {
 describe("EditorErrorBoundary", () => {
   it("contains an editor failure and can retry without blanking the workspace", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    render(<Harness />);
-
+    const { rerender } = render(
+      <EditorErrorBoundary resetKey="notes/test.md">
+        <BrokenEditor />
+      </EditorErrorBoundary>,
+    );
     expect(screen.getByTestId("editor-crash-recovery")).toBeTruthy();
+    rerender(<EditorErrorBoundary resetKey="notes/test.md">Editor ready</EditorErrorBoundary>);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(screen.getByTestId("editor-crash-recovery")).toBeTruthy();
+    expect(screen.getByText("Editor ready")).toBeTruthy();
   });
 });

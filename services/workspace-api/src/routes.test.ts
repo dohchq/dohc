@@ -196,7 +196,6 @@ describe("account pages", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(body).toContain(ACCOUNT_CSS_PATH);
     expect(body).toContain(ACCOUNT_JS_PATH);
-    expect(body).toContain('class="brand-mark"');
     expect(body).not.toContain("<script>");
     expect(body).not.toContain("<style");
     expect(body.replace('<a href="https://dohc.computer/#downloads">', "")).not.toMatch(

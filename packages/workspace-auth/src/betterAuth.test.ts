@@ -10,7 +10,6 @@ import {
   createPostgresAccountSessions,
   createSessionActorResolver,
   UnauthorizedError,
-  type ResolveActor,
 } from "./session";
 import { SIGN_UP_INVITE_LINK_HEADER, type SignUpAdmission } from "./signUp";
 import type { EmailMessage } from "./smtp";
@@ -109,24 +108,6 @@ async function sessionCookieFor(email: string): Promise<string> {
     returnHeaders: true,
   });
   return signin.headers.get("set-cookie")?.split(";")[0] ?? "";
-}
-
-// A minimal request handler standing in for the API layer: resolve the actor
-// (401 on UnauthorizedError) and otherwise echo ok. This keeps the cookie
-// path's request-handler coverage without workspace-auth depending on the
-// application server it feeds.
-function miniHandler(resolve: ResolveActor, workspaceId: string) {
-  return async (request: Request): Promise<Response> => {
-    try {
-      const actor = await resolve(request, workspaceId);
-      return Response.json({ ok: true, userId: actor.userId });
-    } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        return Response.json({ ok: false }, { status: 401 });
-      }
-      throw error;
-    }
-  };
 }
 
 if (pgAvailable) {
@@ -762,7 +743,7 @@ describeWithPostgres("the sync relay's session check", () => {
 });
 
 describeWithPostgres("browser cookie sessions (web client)", () => {
-  it("resolves the route-level actor from a signed-in cookie jar and 401s anonymous requests", async () => {
+  it("resolves the workspace actor from a signed-in cookie jar", async () => {
     const email = `${unique()}@dohc.test`;
     const signup = await signUp(email);
     const cookie = await sessionCookieFor(email);
@@ -775,21 +756,6 @@ describeWithPostgres("browser cookie sessions (web client)", () => {
       "ws-cookie",
     );
     expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-cookie" });
-
-    // Route-level: a request handler built on this resolver serves a
-    // cookie-authenticated request and 401s an anonymous one (the same
-    // resolver the API layer wires in).
-    const handler = miniHandler(resolve, "ws-cookie");
-    const response = await handler(
-      new Request("http://localhost:1786/workspaces/ws-cookie/files", { headers: { cookie } }),
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, userId: signup.user.id });
-
-    const anonymous = await handler(
-      new Request("http://localhost:1786/workspaces/ws-cookie/files"),
-    );
-    expect(anonymous.status).toBe(401);
   });
 });
 

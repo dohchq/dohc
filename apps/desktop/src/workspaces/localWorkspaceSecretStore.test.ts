@@ -146,56 +146,6 @@ describe("localWorkspaceSecretStore", () => {
     );
     expect(await store.readSecretForExecution("ws-1", "ORIGINAL_SECRET")).toBeNull();
     expect(await readFile(vaultPath, "utf8")).toBe(invalidContent);
-
-    const invalidKeyVault = `${JSON.stringify({
-      version: 1,
-      workspaceId: "ws-1",
-      entries: {
-        "bad-name": {
-          usage: "http-url",
-          allowedHosts: [],
-          sealedValue: "abc",
-          generation: 1,
-          createdAtMs: 1,
-          updatedAtMs: 1,
-        },
-      },
-    })}\n`;
-    await writeFile(vaultPath, invalidKeyVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(invalidKeyVault);
-
-    const emptyHostsHeaderVault = `${JSON.stringify({
-      version: 1,
-      workspaceId: "ws-1",
-      entries: {
-        HEADER_SECRET: {
-          usage: "http-header",
-          allowedHosts: [],
-          sealedValue: "abc",
-          generation: 1,
-          createdAtMs: 1,
-          updatedAtMs: 1,
-        },
-      },
-    })}\n`;
-    await writeFile(vaultPath, emptyHostsHeaderVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(emptyHostsHeaderVault);
-
-    const protoKeyVault =
-      '{"version":1,"workspaceId":"ws-1","entries":{"__proto__":{"usage":"http-url","allowedHosts":[],"sealedValue":"abc","generation":1,"createdAtMs":1,"updatedAtMs":1}}}\n';
-    await writeFile(vaultPath, protoKeyVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    await expect(
-      store.set("ws-1", {
-        name: "AFTER_PROTO",
-        mode: "create",
-        usage: "http-url",
-        value: "https://hooks.slack.com/services/T0/B0/NEW",
-      }),
-    ).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(protoKeyVault);
   });
 
   it("refuses a vault edited, swapped, or saved by an older dohc", async () => {

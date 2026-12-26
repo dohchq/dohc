@@ -24,24 +24,18 @@ function check(failure: UpdateFailure) {
 }
 
 describe("an update after a failure", () => {
-  it.each(["startup"] as const)(
-    "restarts into the update the person chose to download when dohc could not start (%s)",
-    async (failure) => {
-      const update = check(failure);
-      expect(await update.run()).toBe(true);
-      expect(update.confirmDownload).toHaveBeenCalledOnce();
-      expect(update.confirmRestart).not.toHaveBeenCalled();
-      expect(update.install).toHaveBeenCalledOnce();
-    },
-  );
+  it("restarts into the update the person chose to download when dohc could not start", async () => {
+    const update = check("startup");
+    expect(await update.run()).toBe(true);
+    expect(update.confirmDownload).toHaveBeenCalledOnce();
+    expect(update.confirmRestart).not.toHaveBeenCalled();
+    expect(update.install).toHaveBeenCalledOnce();
+  });
 
-  it.each(["window-crash"] as const)(
-    "asks before restarting after a window failure, where work may be open (%s)",
-    async (failure) => {
-      const update = check(failure);
-      expect(await update.run()).toBe(true);
-      expect(update.confirmDownload).toHaveBeenCalledOnce();
-      expect(update.confirmRestart).toHaveBeenCalledExactlyOnceWith(failure, "2.0.0");
-    },
-  );
+  it("asks before restarting after a window failure, where work may be open", async () => {
+    const update = check("window-crash");
+    expect(await update.run()).toBe(true);
+    expect(update.confirmDownload).toHaveBeenCalledOnce();
+    expect(update.confirmRestart).toHaveBeenCalledExactlyOnceWith("window-crash", "2.0.0");
+  });
 });

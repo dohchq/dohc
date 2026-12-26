@@ -239,37 +239,32 @@ it("lists and discards only set-aside drafts while pending typing checkpoints st
   expect(await hasWorkspaceLiveDrafts(directory, "workspace")).toBe(false);
 });
 
-it.each(["EBUSY"])(
-  "reports %s as a read failure and refuses to prove restore safe",
-  async (code) => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-recovery-io-"));
-    directories.push(directory);
-    await preserveLiveDraft(directory, "workspace", {
-      path: "a.txt",
-      objectId: "object",
-      contentKind: "plaintext",
-      text: "unseen typing",
-      update: new Uint8Array([0, 0]),
-    });
-    const error = Object.assign(new Error("temporary read failure"), { code });
-    vi.mocked(readFile).mockRejectedValue(error);
-    await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toBe(error);
-    await expect(hasRetainedLiveDraft(directory, "workspace", "a.txt", "object")).rejects.toBe(
-      error,
-    );
-    await expect(
-      removeLiveDraftCopies(
-        directory,
-        "workspace",
-        "object",
-        snapshotSha(new Uint8Array([0, 0])),
-        Date.now(),
-        "a.txt",
-      ),
-    ).rejects.toBe(error);
-    expect(await readdir(directory)).toHaveLength(1);
-  },
-);
+it("reports EBUSY as a read failure and refuses to prove restore safe", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-recovery-io-"));
+  directories.push(directory);
+  await preserveLiveDraft(directory, "workspace", {
+    path: "a.txt",
+    objectId: "object",
+    contentKind: "plaintext",
+    text: "unseen typing",
+    update: new Uint8Array([0, 0]),
+  });
+  const error = Object.assign(new Error("temporary read failure"), { code: "EBUSY" });
+  vi.mocked(readFile).mockRejectedValue(error);
+  await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toBe(error);
+  await expect(hasRetainedLiveDraft(directory, "workspace", "a.txt", "object")).rejects.toBe(error);
+  await expect(
+    removeLiveDraftCopies(
+      directory,
+      "workspace",
+      "object",
+      snapshotSha(new Uint8Array([0, 0])),
+      Date.now(),
+      "a.txt",
+    ),
+  ).rejects.toBe(error);
+  expect(await readdir(directory)).toHaveLength(1);
+});
 
 it("keeps a complete recovery when a repeated snapshot write fails after partial output", async () => {
   const directory = await mkdtemp(join(tmpdir(), "dohc-atomic-recovery-"));
@@ -352,64 +347,50 @@ it("writes sensitive recovery records with owner-only permissions", async () => 
     expect((await stat(join(directory, (await readdir(directory))[0]!))).mode & 0o777).toBe(0o600);
 });
 
-it.each([true])(
-  "keeps recovery records until registry removal succeeds: refusal=%s",
-  async (refused) => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-forget-confirmed-"));
-    directories.push(directory);
-    const initial = { workspaceId: "workspace", rootPath: "original-root" };
-    let registered: typeof initial | null = initial;
-    const owner = createWorkspaceAuthorityOwner({
-      findWorkspace: () => registered,
-      canonicalizeRoot: (path) => path,
-      createState: () => ({}),
-    });
-    const binding = owner.currentBinding(initial.workspaceId);
-    await preserveLiveDraft(directory, initial.workspaceId, {
-      path: "a.md",
-      objectId: "object",
-      remoteWorkspaceId: "owner",
-      update: new Uint8Array([0, 0]),
-    });
-    const names = await readdir(directory);
-    const original = await readFile(join(directory, names[0]!));
-    const removeDrafts = vi.fn((workspaceId: string) =>
-      removeWorkspaceLiveDrafts(directory, workspaceId),
-    );
-    const removeWorkspace = vi.fn(() => {
-      registered = null;
-    });
-    const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
-      retireBinding: (target, retirement) => owner.retireBinding(target, retirement),
-      findWorkspace: () => registered,
-      removeWorkspace,
-      removeDrafts,
-      onError: vi.fn(),
-    });
-    const removing = removePhysicalWorkspace(binding, () => {
-      if (refused) registered = { ...initial, rootPath: "replacement-root" };
-    });
-    if (refused) {
-      await expect(removing).rejects.toThrow(
-        "The workspace registry binding changed before removal completed.",
-      );
-      expect(registered).toEqual({ ...initial, rootPath: "replacement-root" });
-      expect(await readdir(directory)).toEqual(names);
-      expect(await readFile(join(directory, names[0]!))).toEqual(original);
-      expect(removeWorkspace).not.toHaveBeenCalled();
-      expect(removeDrafts).not.toHaveBeenCalled();
-    } else {
-      await removing;
-      expect(registered).toBeNull();
-      expect(removeWorkspace).toHaveBeenCalledOnce();
-      expect(removeDrafts).toHaveBeenCalledExactlyOnceWith(initial.workspaceId);
-      expect(removeWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
-        removeDrafts.mock.invocationCallOrder[0]!,
-      );
-      expect(await readdir(directory)).toEqual([]);
-    }
-  },
-);
+it("keeps recovery records when the registry binding changes during removal", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "dohc-forget-confirmed-"));
+  directories.push(directory);
+  const initial = { workspaceId: "workspace", rootPath: "original-root" };
+  let registered: typeof initial | null = initial;
+  const owner = createWorkspaceAuthorityOwner({
+    findWorkspace: () => registered,
+    canonicalizeRoot: (path) => path,
+    createState: () => ({}),
+  });
+  const binding = owner.currentBinding(initial.workspaceId);
+  await preserveLiveDraft(directory, initial.workspaceId, {
+    path: "a.md",
+    objectId: "object",
+    remoteWorkspaceId: "owner",
+    update: new Uint8Array([0, 0]),
+  });
+  const names = await readdir(directory);
+  const original = await readFile(join(directory, names[0]!));
+  const removeDrafts = vi.fn((workspaceId: string) =>
+    removeWorkspaceLiveDrafts(directory, workspaceId),
+  );
+  const removeWorkspace = vi.fn(() => {
+    registered = null;
+  });
+  const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
+    retireBinding: (target, retirement) => owner.retireBinding(target, retirement),
+    findWorkspace: () => registered,
+    removeWorkspace,
+    removeDrafts,
+    onError: vi.fn(),
+  });
+  const removing = removePhysicalWorkspace(binding, () => {
+    registered = { ...initial, rootPath: "replacement-root" };
+  });
+  await expect(removing).rejects.toThrow(
+    "The workspace registry binding changed before removal completed.",
+  );
+  expect(registered).toEqual({ ...initial, rootPath: "replacement-root" });
+  expect(await readdir(directory)).toEqual(names);
+  expect(await readFile(join(directory, names[0]!))).toEqual(original);
+  expect(removeWorkspace).not.toHaveBeenCalled();
+  expect(removeDrafts).not.toHaveBeenCalled();
+});
 
 // A removal and a write of the same draft never overlap: the write renames
 // its file before it counts itself, and a removal in that gap would delete

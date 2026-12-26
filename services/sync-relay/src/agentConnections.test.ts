@@ -455,64 +455,37 @@ describe("agent sign-in for share links", () => {
     await ok(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
   });
 
-  // Each change, once through the owner route and once straight in storage, so a
-  // race can commit it inside a sign-in step after the route has read its request.
-  const changes: Array<
-    [
-      name: string,
-      change: (f: Fixture, link: Link) => Promise<Response>,
-      changeInStorage: (storage: SyncRelayStorage, link: Link, atMs: number) => unknown,
-    ]
-  > = [
-    [
-      "End link",
-      endLink,
-      (storage, link, atMs) =>
-        storage.revokeShareGrant({
-          shareId: link.shareId,
-          grantId: link.grantId,
-          revokedAtMs: atMs,
-        }),
-    ],
-  ];
+  it("ends the link's connections, pending consent, and unredeemed codes", async () => {
+    const f = await fixture();
+    const link = await createLink(f);
+    const other = await createLink(f, ["notes"]);
+    const agent = await connect(f, link);
+    const bystander = await connect(f, other);
+    const pending = await beginRequest(f, link, agent.clientId);
+    const code = await authorize(f, link, agent.clientId);
 
-  describe.each(changes)("%s", (_name, change, changeInStorage) => {
-    it("ends the link's connections, pending consent, and unredeemed codes", async () => {
-      const f = await fixture();
-      const link = await createLink(f);
-      const other = await createLink(f, ["notes"]);
-      const agent = await connect(f, link);
-      const bystander = await connect(f, other);
-      const pending = await beginRequest(f, link, agent.clientId);
-      const code = await authorize(f, link, agent.clientId);
+    await ok(await endLink(f, link));
 
-      await ok(await change(f, link));
-
-      await expectRefused(await introspect(f, agent.accessToken));
-      await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-      await expectRefused(
-        await internal(f, "agent-authorizations/consent", { requestId: pending }),
-      );
-      await expectRefused(await decide(f, pending));
-      await expectRefused(
-        await redeem(f, { clientId: agent.clientId, code, resource: link.resource }),
-      );
-      const remaining = inspect(f.dbPath, (db) => ({
-        authorizations: db
-          .prepare(
-            "SELECT COUNT(*) AS count FROM sync_relay_agent_authorizations WHERE grant_id = ?",
-          )
-          .get(link.grantId)?.count,
-        tokens: db
-          .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_tokens WHERE connection_id = ?")
-          .get(agent.connectionId)?.count,
-        status: db
-          .prepare("SELECT status FROM sync_relay_agent_connections WHERE connection_id = ?")
-          .get(agent.connectionId)?.status,
-      }));
-      expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
-      await ok(await introspect(f, bystander.accessToken));
-    });
+    await expectRefused(await introspect(f, agent.accessToken));
+    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
+    await expectRefused(await internal(f, "agent-authorizations/consent", { requestId: pending }));
+    await expectRefused(await decide(f, pending));
+    await expectRefused(
+      await redeem(f, { clientId: agent.clientId, code, resource: link.resource }),
+    );
+    const remaining = inspect(f.dbPath, (db) => ({
+      authorizations: db
+        .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_authorizations WHERE grant_id = ?")
+        .get(link.grantId)?.count,
+      tokens: db
+        .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_tokens WHERE connection_id = ?")
+        .get(agent.connectionId)?.count,
+      status: db
+        .prepare("SELECT status FROM sync_relay_agent_connections WHERE connection_id = ?")
+        .get(agent.connectionId)?.status,
+    }));
+    expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
+    await ok(await introspect(f, bystander.accessToken));
   });
 
   it("refuses an expired consent request, an expired code, and an expired access token", async () => {

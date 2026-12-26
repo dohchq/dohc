@@ -657,33 +657,3 @@ fn explicit_recovery_keeps_old_writes_refused_and_installs_only_the_host_checkpo
         "an active queue cannot silently reset"
     );
 }
-
-#[test]
-#[ignore = "manual first-enrollment guard timing"]
-fn measure_prepare_stop_guard() {
-    let (_dir, store, observed, _) = fixture();
-    let binding = &observed.binding;
-    store.read_with(|conn| {
-        let baseline = || {
-            validate_identifier("relay", "invalid relay namespace").unwrap();
-            assert!(super::super::draft::descriptor_for_key_in(conn, &key(binding).unwrap()).unwrap().is_none());
-            binding.validate_canonical().unwrap();let key = key(binding).unwrap();
-            let configured:bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_application_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3)",params![key.workspace_id,key.version_id,key.object_id],|r|r.get(0)).unwrap();
-            assert!(!configured && !super::super::has_adopted_owner_in(conn,&key).unwrap());
-            super::super::draft::require_ordinary_write(conn,&key).unwrap();
-            crate::live_update_application::require_restore_open(conn,&key).unwrap();
-            let marker = crate::read_marker_in(conn,&key).unwrap().unwrap();
-            assert_eq!(marker.content_kind,crate::ContentKind::Richdoc);assert_eq!(marker.regime,crate::Regime::Replicated);
-            assert_eq!(marker.lineage_claim_id.as_ref(),Some(&binding.lineage_claim_id));assert_eq!(marker.path.as_ref(),Some(&binding.current_path));
-            let doc = crate::load_doc_in(conn,&key).unwrap();assert!(!doc.has_pending_dependencies());
-            std::hint::black_box(OwnerEnrollmentCapture {native_head_sequence:marker.head_update_seq,local_state_digest:hex_sha256(&bounded(&doc).unwrap())});
-        };
-        for _ in 0..100 {baseline();std::hint::black_box(prepare_in(conn,binding,"relay",false).unwrap());}
-        for round in 0..5 {
-            let time = |guard: bool| {let start = std::time::Instant::now();for _ in 0..1_000 {if guard {std::hint::black_box(prepare_in(conn,binding,"relay",false).unwrap());} else {baseline();}} start.elapsed().as_secs_f64()*1_000.0};
-            let (before,after) = if round%2==0 {(time(false),time(true))} else {let after=time(true);(time(false),after)};
-            println!("prepare_stop_guard round={round} samples=1000 baseline_ms={before:.3} guarded_ms={after:.3}");
-        }
-        Ok::<_, OwnerOutboxError>(())
-    }).unwrap();
-}

@@ -1053,7 +1053,6 @@ automations:
     );
     expect(fencedDuringDns.status).toBe(404);
     expect(fenceSent).toHaveLength(0);
-    expect(storage).toBeDefined();
   });
 
   it("rechecks desktop sign-in inside automation-server/allow before committing an HTTP approval and blocks non-desktop callers", async () => {

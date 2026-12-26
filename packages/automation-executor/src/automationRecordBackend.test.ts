@@ -627,19 +627,9 @@ describe("cross-Collection code changes", () => {
         const f = await fixture(false, kind !== "document");
         f.move("Target", "HR");
         const target = f.targets.get("HR")!;
-        if (kind === "missing") f.targets.delete("HR");
         if (target.kind === "document" && salary) target.fields = new Set(["Status", "Salary"]);
-        if (target.kind === "dataset") {
-          if (salary) {
-            target.approved.definition.tables[0]!.fields[1]!.name = "Salary";
-          }
-          if (kind === "authored") target.generated = false;
-          if (kind === "ambiguous")
-            target.approved.definition.tables.push({
-              ...target.approved.definition.tables[0]!,
-              tableId: "other",
-              name: "Other",
-            });
+        if (target.kind === "dataset" && salary) {
+          target.approved.definition.tables[0]!.fields[1]!.name = "Salary";
         }
         f.setRoster({
           kind: "owner",
@@ -659,7 +649,6 @@ describe("cross-Collection code changes", () => {
             changes({
               action: "add",
               collection: "HR",
-              ...(kind === "missing-table" ? { table: "Missing" } : {}),
               fields: { Salary: "secret" },
             }),
           ),

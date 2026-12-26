@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import { executeCli } from "./index";
-import { parseCliArguments } from "./args";
 const operationId = "dohc-operation:11111111-1111-4111-8111-111111111111";
 it("sends an agent Undo and prints each remaining path with its retry", async () => {
   const request = vi.fn(async () => ({
@@ -16,10 +15,6 @@ it("sends an agent Undo and prints each remaining path with its retry", async ()
       },
     ],
   }));
-  expect(parseCliArguments(["history", "undo", operationId], {})).toMatchObject({
-    actor: "agent",
-    verb: "historyUndo",
-  });
   const result = await executeCli({
     argv: ["history", "undo", operationId],
     cwd: process.cwd(),

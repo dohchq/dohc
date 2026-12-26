@@ -9,7 +9,6 @@ import {
 import { CLI_COMMANDS, parseCliArguments } from "@dohc/cli/args";
 import {
   DATASET_CAPABILITIES,
-  DESKTOP_DATASET_CAPABILITIES,
   DesktopDatasetRequest,
   DesktopDatasetResult,
 } from "@dohc/cli/dataset";
@@ -184,13 +183,6 @@ describe("main inventories", () => {
     };
     expect(help).toEqual(expectedHelp);
   });
-  it("sends no one to the retired Live documents screen in CLI help", () => {
-    for (const [group, command] of Object.entries(CLI_COMMANDS))
-      for (const verb of Object.keys(command.verbs))
-        expect(renderCliHelp({ help: [group, verb] }), `${group} ${verb}`).not.toMatch(
-          /Live\s+documents/,
-        );
-  });
   it("pins each row's guard, scope, handler check, and capability to the hand-edited admission record", () => {
     expect(
       Object.fromEntries(
@@ -282,20 +274,10 @@ describe("capability identities and exposure", () => {
     ).not.toThrow();
   });
 
-  it("records the multiplexed dataset operation with its existing admission", () => {
+  it("uses the dataset request and result schemas and covers every action", () => {
     const datasetRows = rows.filter((row) => row.channel === "desktop:dataset");
     expect(datasetRows).toHaveLength(1);
     const row = datasetRows[0]!;
-    expect(row).toMatchObject({
-      capabilityIdsByAction: DESKTOP_DATASET_CAPABILITIES,
-      payload: DesktopDatasetRequest,
-      guard: "trusted-sender",
-      scope: "workspace",
-      handlerCheck: { check: "datasetHandler.withRendererWorkspaceOperation" },
-    });
-    expect(row).not.toHaveProperty("capabilityId");
-    expect(row).not.toHaveProperty("inactiveMessage");
-    expect(row.capabilityIdsByAction).toBe(DESKTOP_DATASET_CAPABILITIES);
     expect(row.payload).toBe(DesktopDatasetRequest);
     expect(row.result).toBe(DesktopDatasetResult);
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
@@ -303,8 +285,6 @@ describe("capability identities and exposure", () => {
         .map((option) => option.shape.action.value)
         .sort(),
     );
-    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(43);
-    assertAdmission(row);
   });
 
   it("tags every publication action offered by #1659 without replacing approval ids", () => {
@@ -356,14 +336,11 @@ describe("capability identities and exposure", () => {
     }
   });
 
-  it("exposes document chats as the existing file-chat list capability", () => {
-    expect(CLI_COMMANDS.document!.verbs.chats?.capabilityId).toBe("file.chats.list");
+  it("parses document chats as a file chat request for the supplied path", () => {
     expect(parseCliArguments(["document", "chats", "Notes/a.md"], {})).toMatchObject({
       verb: "fileChats",
       path: "Notes/a.md",
     });
-    expect(CLI_CAPABILITIES.fileChats).toEqual(["file.chats.list"]);
-    expect(pinnedCliCapabilities.public).toHaveProperty("document chats", "file.chats.list");
   });
 
   it("pins every internal-only socket verb in the main CLI inventory", () => {

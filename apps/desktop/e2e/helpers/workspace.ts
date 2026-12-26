@@ -2,7 +2,6 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { normalizeAbsolutePath } from "@dohc/workspace-core";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../../src/workspaces/workspaceSettings";
 import { canonicalWorkspaceRoot } from "../../src/workspaces/createWorkspaceFolder";
 import { createTestScratch, removeTestScratch } from "../../src/workspaces/testTemp";
 import { waitForPaintedFrames } from "./desktopApp";
@@ -89,32 +88,6 @@ function assertSafeRelativePath(path: string): void {
   }
 }
 
-// Seeds .dohc/local/settings.local.json before launch so a spec can set
-// per-workspace settings without driving the settings UI. Built FROM
-// DEFAULT_WORKSPACE_SETTINGS (the strict schema's canonical default) so the
-// seed can never drift from the shape the app parses.
-export async function seedWorkspaceSettings(
-  workspace: Pick<TempWorkspace, "rootPath">,
-  overrides: {
-    files?: Partial<(typeof DEFAULT_WORKSPACE_SETTINGS)["files"]>;
-  } = {},
-): Promise<void> {
-  const settings = {
-    ...DEFAULT_WORKSPACE_SETTINGS,
-    files: {
-      ...DEFAULT_WORKSPACE_SETTINGS.files,
-      ...overrides.files,
-    },
-  };
-  // The engine's first open takes this folder and makes it private.
-  const dir = join(workspace.rootPath, ".dohc", "local");
-  await mkdir(dir, { recursive: true });
-  // dohc reads a settings file only if no other user can write it.
-  await writeFile(join(dir, "settings.local.json"), `${JSON.stringify(settings, null, 2)}\n`, {
-    mode: 0o600,
-  });
-}
-
 // Seeds.dohc/manifest.json with a known workspace id before launch so a
 // spec can pre-populate per-workspace state (engine.db moments, chats) that
 // the app will adopt — createWorkspaceFolder preserves an existing manifest's
@@ -162,8 +135,6 @@ export async function seedWorkspaceRegistry(
       serverUrl: string;
       ownerUserId: string;
     };
-    // Mount records as the registry stores them (`ShareMountRecord`).
-    shareMounts?: ReadonlyArray<Record<string, unknown>>;
   }>,
 ): Promise<void> {
   await mkdir(workspace.homeDir, { recursive: true });
@@ -179,7 +150,6 @@ export async function seedWorkspaceRegistry(
           rootPath: normalizeAbsolutePath(entry.rootPath),
           ...SEEDED_WORKSPACE_SHAPE,
           ...(entry.remote ? { remote: entry.remote } : {}),
-          ...(entry.shareMounts ? { shareMounts: entry.shareMounts } : {}),
         })),
       },
       null,
@@ -240,10 +210,6 @@ function cssString(value: string): string {
     .replace(/\t/g, "\\9 ")
     .replace(/\f/g, "\\c ")
     .replace(/"/g, '\\"')}"`;
-}
-
-export function explorerRow(page: Page, path: string) {
-  return page.locator(`[data-testid="tree-row"][data-path=${cssString(path)}]`);
 }
 
 /**
@@ -362,14 +328,6 @@ export async function showReceivedShares(page: Page): Promise<Locator> {
   await sheet.getByTestId("canvas-sharing-tab").click();
   await sheet.getByTestId("sharing-lane-received").click();
   return sheet;
-}
-
-// A received share's row in the Sharing tab, by the name it shows.
-export function receivedShareRow(page: Page, name: string): Locator {
-  return page
-    .getByTestId("canvas-sync-sheet")
-    .getByTestId("sharing-received-row")
-    .filter({ hasText: name });
 }
 
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
@@ -502,90 +460,6 @@ export async function waitForWorkspaceFile(
     },
     { expectedPath: path, id: workspaceId },
   );
-}
-
-function ancestorsOf(path: string): string[] {
-  const segments = path.split("/");
-  return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("/"));
-}
-
-export async function revealExplorerPath(page: Page, path: string): Promise<void> {
-  assertSafeRelativePath(path);
-  await openExplorerView(page);
-  for (const folder of ancestorsOf(path)) {
-    const row = explorerRow(page, folder);
-    await expect(row).toBeVisible();
-    if ((await row.getAttribute("aria-expanded")) !== "true") {
-      await row.getByTestId("tree-row-chevron").click();
-    }
-  }
-  await expect(explorerRow(page, path)).toBeVisible();
-}
-
-// Opens one of the left sidebar panels from the activity rail (idempotent).
-async function openRailPanel(
-  page: Page,
-  view: "explorer" | "history" | "sharing",
-): Promise<Locator> {
-  const button = page.getByTestId(`activity-${view}`);
-  if ((await button.getAttribute("aria-pressed")) !== "true") {
-    await button.click();
-  }
-  await expect(button).toHaveAttribute("aria-pressed", "true");
-  const panel = page.getByTestId("side-panel");
-  await expect(panel).toBeVisible();
-  return panel;
-}
-
-// Shows the sidebar's workspace tree, Pinned, Apps and Collections.
-export async function openExplorerView(page: Page): Promise<void> {
-  await openRailPanel(page, "explorer");
-  await expect(page.getByTestId("file-tree")).toBeVisible();
-}
-
-// Opens the workspace's History sidebar panel.
-export async function openHistoryView(page: Page): Promise<Locator> {
-  return openRailPanel(page, "history");
-}
-
-// Opens the workspace's Sharing sidebar panel.
-export async function openSharingView(page: Page): Promise<Locator> {
-  await openRailPanel(page, "sharing");
-  const view = page.getByTestId("sharing-view");
-  await expect(view).toBeVisible();
-  return view;
-}
-
-// Opens Settings from the activity rail (idempotent) and returns its dialog.
-export async function openSettings(page: Page): Promise<Locator> {
-  const dialog = page.getByTestId("settings-dialog");
-  if (!(await dialog.isVisible())) {
-    await page.getByTestId("activity-settings").click();
-  }
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-// Opens the right-hand About rail — the active file's chats, history and
-// access (idempotent: the rail's visibility persists in ui-state, so a
-// relaunch may restore it already open).
-export async function openAboutPanel(page: Page): Promise<void> {
-  const rail = page.getByTestId("about-rail");
-  if (!(await rail.isVisible())) {
-    await page.getByTestId("titlebar-about-sidebar").click();
-    await expect(rail).toBeVisible();
-  }
-}
-
-// Opens the full Chats tab from the workspace sidebar and returns its directory:
-// Posts, Groups, direct messages and agents. The Posts feed sits beside it.
-export async function openChatsView(page: Page): Promise<Locator> {
-  const directory = page.getByTestId("chats-view");
-  if (!(await directory.isVisible())) {
-    await page.getByTestId("activity-chats").click();
-  }
-  await expect(directory).toBeVisible();
-  return directory;
 }
 
 /** Waits for a zoom, fit, reveal or flick to finish. Measure positions after this. */

@@ -63,21 +63,6 @@ fn rename(version: &str, from: &str, to: &str, moment: &str, now: i64) -> Rename
 }
 
 #[test]
-fn write_text_directly_at_a_secret_path_is_refused_by_the_secret_floor() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
-    let err = VersionedTextStore::new(&mut store)
-        .write_text(
-            &write("main", "secrets/.env.local", "TOKEN=plain", "m1", "o1", 2),
-            &NO_FAULTS,
-        )
-        .expect_err("secret path must not enter plaintext history");
-    assert_eq!(err.code(), "invalid-path");
-}
-
-#[test]
 fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");

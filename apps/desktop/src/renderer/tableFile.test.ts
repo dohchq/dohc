@@ -185,51 +185,45 @@ const sentRows = (a: { sent: { request: { input: unknown } }[] }) =>
   a.sent.map(({ request }) => (request.input as { values: { name: string } }).values.name);
 
 describe("a second request to remove one change", () => {
-  it.each([0, 2100])(
-    "fails %i ms after the first worked, and a new edit is neither warned about nor sent early",
-    async (later) => {
-      const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
-      await turn(stay("A", { expired: true }));
-      const file = slowly();
-      const { discard, close } = copy();
-      discard("Lisbon");
-      await pass();
-      close();
-      await turn(stay("A"));
-      await file.removals(keys.Lisbon!)[0]!.works();
-      await pass(later);
-      a.queue.enqueue(create("Porto"));
-      await pass();
-      for (const again of file.removals(keys.Lisbon!)) await again.fails();
-      expect(words()).toEqual([]);
-      expect(tableDelivery("w")).toBe("pending");
-      expect(sentRows(a)).toEqual(["Lisbon"]);
-      await file.recovers();
-      expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
-    },
-  );
+  it("is unnecessary after sign-in resumes and a new edit waits for disk", async () => {
+    const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
+    await turn(stay("A", { expired: true }));
+    const file = slowly();
+    const { discard, close } = copy();
+    discard("Lisbon");
+    await pass();
+    close();
+    await turn(stay("A"));
+    await file.removals(keys.Lisbon!)[0]!.works();
+    await pass(2100);
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
+    expect(words()).toEqual([]);
+    expect(tableDelivery("w")).toBe("pending");
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+  });
 
-  it.each([0, 2100])(
-    "from another copy fails %i ms after the first worked, and says nothing of what is let go of next",
-    async (later) => {
-      const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
-      await turn(stay("A", { expired: true }));
-      const file = slowly(),
-        [one, two] = [copy(), copy()];
-      one.discard("Lisbon");
-      await pass();
-      two.discard("Lisbon");
-      await pass();
-      await file.removals(keys.Lisbon!)[0]!.works();
-      await pass(later);
-      two.discard("Porto");
-      await pass();
-      for (const again of file.removals(keys.Lisbon!)) await again.fails();
-      expect(words()).toEqual([]);
-      await file.recovers();
-      expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
-    },
-  );
+  it("is unnecessary after another copy succeeds and a different change is discarded", async () => {
+    const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
+    await turn(stay("A", { expired: true }));
+    const file = slowly(),
+      [one, two] = [copy(), copy()];
+    one.discard("Lisbon");
+    await pass();
+    two.discard("Lisbon");
+    await pass();
+    await file.removals(keys.Lisbon!)[0]!.works();
+    await pass(2100);
+    two.discard("Porto");
+    await pass();
+    expect(file.removals(keys.Lisbon!)).toHaveLength(0);
+    expect(words()).toEqual([]);
+    await file.recovers();
+    expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
+  });
 
   it("by Try again worked, and the one that hung fails: a new edit is neither warned about nor sent early", async () => {
     const { a, keys, slowly, words, tryAgain } = await opened(["Lisbon"]);
@@ -1089,8 +1083,10 @@ it("leaves a change to the file once its save works while A is away", async () =
   await pass();
   await turn(become(null));
   expect(hasWriteQueueForTests(scope)).toBe(true);
+  expect(parkedWork()).toEqual([expect.objectContaining({ settling: true })]);
   await file.puts("Lisbon")[0]!.works();
   expect(hasWriteQueueForTests(scope)).toBe(false);
+  expect(parkedWork()).toEqual([]);
 });
 
 it("keeps here what came of a change while A was away, as main deletes the file once B signs in", async () => {
@@ -1317,17 +1313,6 @@ describe("the warning", () => {
     await pass();
     expect([pc.disk.size, words()]).toEqual([1, []]);
   });
-});
-
-it("counts nothing for A while signed out once the save that was out works", async () => {
-  const { a, slowly } = await opened([], { offline: true });
-  const file = slowly();
-  a.queue.enqueue(create("Lisbon"));
-  await pass();
-  await turn(become(null));
-  expect(parkedWork()).toEqual([expect.objectContaining({ settling: true })]);
-  await file.puts("Lisbon")[0]!.works();
-  expect(parkedWork()).toEqual([]);
 });
 
 it("says a list needs the person though its file has everything", async () => {

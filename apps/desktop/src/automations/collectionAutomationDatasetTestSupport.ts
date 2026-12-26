@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, vi } from "vitest";
@@ -38,15 +38,9 @@ import {
   type AutomationFailureReport,
   type CollectionAutomationEngine,
   type CollectionAutomationsOptions,
-  type PressSettled,
-  type PressWaitReason,
 } from "@dohc/automation-executor/collection-automations";
 import { definitionHash } from "@dohc/automation-executor/automation-plan";
-import {
-  AutomationRunWait,
-  SHARED_BUTTON_DENIED,
-  SHARED_BUTTON_UNCHECKED,
-} from "@dohc/automation-executor/button-presser";
+import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
 import { type RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
 import { unguardedCollections } from "../testing/collectionsHolder";
 
@@ -56,11 +50,6 @@ export function datasetAutomationFixture() {
   const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
 
   const OWNER: ReachRoster = { kind: "owner", ownerUserId: "user-owner", grants: [] };
-
-  const UNKNOWN: ReachRoster = {
-    kind: "unknown",
-    problem: { kind: "unchecked", next: "dohc checks again when the server answers." },
-  };
 
   const BUDGET = id(1);
 
@@ -308,13 +297,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
 };
 `;
 
-  const HELPER_ACTION_DESCRIPTOR = JSON.stringify({
-    ...(JSON.parse(ACTION_DESCRIPTOR) as DatasetDefinition),
-    operations: (JSON.parse(ACTION_DESCRIPTOR) as DatasetDefinition).operations.map((operation) =>
-      operation.operationId === SETTLE ? { ...operation, access: "helper" } : operation,
-    ),
-  });
-
   async function sharedButtonWorld(steps: string, options: Parameters<typeof world>[0] = {}) {
     const f = await world({ documents: true, ...options });
     await mkdir(join(f.root, "Log"), { recursive: true });
@@ -346,19 +328,14 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     options: {
       documents?: boolean;
       roster?: ReachRoster;
-      hostOpen?: boolean;
       evaluator?: AutomationFormulaEvaluator;
       groups?: boolean;
-      mayRetryPress?: boolean;
-      storeFails?: boolean;
       operations?: string;
       descriptor?: string;
       agentRun?: () => LocalDatasetAgent | null;
       onMessage?: (message: AutomationChatMessage) => Promise<void>;
       onFailure?: (report: AutomationFailureReport) => Promise<void>;
       documentCollection?: string;
-      /** Every source file of the dataset, in place of the default ones. */
-      sources?: Record<string, string>;
       /** Runs once, after the first automation invocation commits and before its run hears back, as a crash there would. */
       afterInvoke?: () => Promise<void>;
     } = {},
@@ -366,7 +343,7 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     // Runs once, after the next invocation of an operation as the owner commits and before its caller hears back.
     let afterOwnerInvoke: { operationId: string; run: () => Promise<void> } | undefined;
     const root = await createTestScratch("dohc-dataset-automations-");
-    for (const [path, text] of Object.entries(options.sources ?? files)) {
+    for (const [path, text] of Object.entries(files)) {
       await mkdir(join(root, dirname(path)), { recursive: true });
       const given =
         path === definition.operationsPath
@@ -542,25 +519,15 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
 
     const documents = new Map<string, { id: string; path: string; status: string }>();
     const authorities = new Map<string, RelayButtonAuthority>();
-    let authorityAvailable = true;
     const resolveAuthority = async (id: string) => {
-      if (!authorityAvailable) throw new AutomationRunWait(SHARED_BUTTON_UNCHECKED, "roster");
       const held = authorities.get(id);
       if (!held) throw new Error(SHARED_BUTTON_DENIED);
       return held;
     };
-    let documentPath = "Log";
-    // Group subscriptions the executor asks the engine for.
-    const subscribed: unknown[] = [];
-    // The Group subscriptions the executor last asked the engine to watch.
-    const watched: unknown[] = [];
+    const documentPath = "Log";
     // Claims the engine holds for this Collection's automations, as a schedule or a Group message makes them.
     const engineClaims: AutomationClaim[] = [];
     const engineFailures: Array<Omit<AutomationFailure, "datasetInstance" | "neverStarted">> = [];
-    const engineRetries: string[] = [];
-    let engineReadable = true;
-    // How many claims the engine has served.
-    let served = 0;
     const engine = {
       pressAutomation: async ({
         pressId,
@@ -649,17 +616,12 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
           nextBeforeHistoryId: null,
         };
       },
-      subscribeAutomation: async (input: unknown) => {
-        subscribed.push(input);
-      },
+      subscribeAutomation: async () => {},
       releaseAutomationGroups: async () => ({
         watchedGeneration: 0,
         handover: { floorMs: 0, automations: [] },
       }),
-      watchAutomationGroups: async (input: { subscriptions: unknown[] }) => {
-        watched.splice(0, watched.length, ...input.subscriptions);
-        return { needsHandover: false };
-      },
+      watchAutomationGroups: async () => ({ needsHandover: false }),
       // Serves the oldest pending claim, as the engine drains its queue.
       makeAutomationWritesDurable: async () => {},
       claimNextAutomation: async () => {
@@ -667,7 +629,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
           .filter((claim) => claim.state === "pending")
           .sort((left, right) => left.createdAtMs - right.createdAtMs)[0];
         if (next === undefined) return null;
-        served += 1;
         Object.assign(next, { state: "running", attempts: next.attempts + 1 });
         return structuredClone(next);
       },
@@ -701,7 +662,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         before?: string;
         limit?: number;
       }) => {
-        if (!engineReadable) throw new Error("The engine could not read its claims.");
         const [atMs, id] =
           before === undefined
             ? [Infinity, ""]
@@ -737,7 +697,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
       pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
       listAutomationFailures: async () => ({ failures: engineFailures }),
       retryAutomationClaim: async ({ claimId }: { claimId: string }) => {
-        engineRetries.push(claimId);
         const claim = engineClaims.find((candidate) => candidate.claimId === claimId)!;
         Object.assign(claim, { state: "pending", run: claim.run + 1 });
         return claim;
@@ -746,44 +705,17 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     } as unknown as CollectionAutomationEngine;
     let roster = options.roster ?? OWNER;
     let afterInvoke = options.afterInvoke;
-    let hostOpen = options.hostOpen ?? true;
-    let metadataFailure: "unavailable" | "generated" | "grants" | null = null;
-    let listedForFailure = false;
-    // Rules the executor sees in place of the approved ones, as after a schema change it indexes.
-    let indexed: DatasetDefinition | null = null;
-    // Whether saved rules still resolve, as before an approved change that drops them.
-    let rulesResolve = true;
-    // Whether opening the dataset store fails, as when another process holds it.
-    let storeFails = options.storeFails ?? false;
-    // Each pass over the saved runs that reached their end.
-    let expiries = 0;
-    // Why the host takes no press, as after the dataset moved to a server; the runtime tests fence a real journal.
-    let unpressable: string | null = null;
-    const opened: boolean[] = [];
     const errors: Array<{ context: string; error: unknown }> = [];
-    let automationsChanged = 0;
-    // What the pressing window hears.
-    const settled: PressSettled[] = [];
-    const waiting: Array<{ claimId: string; reason: PressWaitReason }> = [];
     const messages: AutomationChatMessage[] = [];
     const notices: AutomationNotice[] = [];
     const failureReports: AutomationFailureReport[] = [];
-    // Runs once after the next run is saved, as when its plan is on disk.
-    let afterSave: (() => void) | null = null;
     const store = ((): AutomationRunStore => {
       const base = createAutomationRunStore(preparedAutomationStoreFolder(root));
       return {
         ...base,
-        save: async (run) => {
-          await base.save(run);
-          const hook = afterSave;
-          afterSave = null;
-          hook?.();
-        },
         expire: async (now, standing, from) => {
           const next = await base.expire(now, standing, from);
           if (next === null) {
-            expiries += 1;
             wake();
           }
           return next;
@@ -836,15 +768,9 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         },
         personName: (userId) => `Person ${userId}`,
         localPersonId: () => "user-ana",
-        mayRetryPress: async () => options.mayRetryPress ?? false,
-        onPressSettled: (event) => {
-          settled.push(event);
-          wake();
-        },
-        onPressWaiting: (event) => {
-          waiting.push(event);
-          wake();
-        },
+        mayRetryPress: async () => false,
+        onPressSettled: wake,
+        onPressWaiting: wake,
         groupHost: async () => (options.groups ? 0 : null),
         groupRelayRecord: async () => ({ generation: 0, handover: null }),
         reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
@@ -896,68 +822,13 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         withdrawFailure: async () => undefined,
         onSwitchedOff: () => undefined,
         onHoldsChanged: () => undefined,
-        onAutomationsChanged: () => {
-          automationsChanged += 1;
-          wake();
-        },
+        onAutomationsChanged: wake,
         onError: (context, error) => {
           errors.push({ context, error });
           wake();
         },
-        withDatasetHost: async (work, open) => {
-          opened.push(open);
-          if (!hostOpen && !open) return null;
-          if (!hostOpen && storeFails)
-            throw new Error("The dataset store is in use by another process.");
-          hostOpen = true;
-          const override = indexed;
-          const current =
-            override === null
-              ? host.automations
-              : {
-                  ...host.automations,
-                  datasets: () => ({
-                    definitions: [override],
-                    failures: [] as Array<{ datasetId: string; error: unknown }>,
-                  }),
-                  revision: (datasetId: string) => ({
-                    ...host.automations.revision(datasetId),
-                    definition: override,
-                  }),
-                };
-          if (metadataFailure !== null) {
-            if (!listedForFailure)
-              return await work({
-                ...current,
-                datasets: () => {
-                  const listed = current.datasets();
-                  listedForFailure = true;
-                  return listed;
-                },
-              });
-            const failure = metadataFailure;
-            metadataFailure = null;
-            listedForFailure = false;
-            if (failure === "unavailable") return null;
-            const fail = () => {
-              throw new Error(`Cannot read ${failure}`);
-            };
-            return await work({
-              ...current,
-              ...(failure === "generated" ? { generated: fail } : { dataGrants: fail }),
-            });
-          }
-          const resolving = rulesResolve ? current : { ...current, resolves: () => false };
-          const moved = unpressable;
-          const pressable =
-            moved === null
-              ? resolving
-              : {
-                  ...resolving,
-                  assertPressable: () => {
-                    throw new Error(moved);
-                  },
-                };
+        withDatasetHost: async (work) => {
+          const pressable = host.automations;
           const after = afterInvoke;
           const invoking =
             after === undefined
@@ -993,11 +864,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
       }));
     makeExecutor();
     return {
-      authorities,
-      readText,
-      setAuthorityAvailable: (available: boolean) => {
-        authorityAvailable = available;
-      },
       registerPress: (input: Parameters<CollectionAutomations["pressRelayed"]>[0]) => {
         authorities.set(input.pressId, {
           workspaceId: "workspace",
@@ -1015,7 +881,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
       },
       host,
       root,
-      adapter,
       documents,
       rules,
       approved,
@@ -1025,29 +890,16 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
       records,
       until,
       errors,
-      opened,
-      subscribed,
-      watched,
       writeAutomations,
       makeExecutor,
-      settled,
-      waiting,
       messages,
       notices,
       failureReports,
-      expiries: () => expiries,
       engineClaims,
-      engineFailures,
-      engineRetries,
-      setEngineReadable: (readable: boolean) => {
-        engineReadable = readable;
-      },
-      served: () => served,
       get executor() {
         return executor!;
       },
       claims: () => host.automations.claims(AUTOMATION).claims,
-      automationsChanged: () => automationsChanged,
       setRoster: (next: ReachRoster) => {
         roster = next;
       },
@@ -1078,42 +930,6 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
         } finally {
           store.close();
         }
-      },
-      openHost: () => {
-        hostOpen = true;
-        executor!.datasetsChanged();
-      },
-      changeRules: (next: DatasetDefinition) => {
-        indexed = next;
-        executor!.datasetsChanged();
-      },
-      dropRules: () => {
-        rulesResolve = false;
-      },
-      keepRules: () => {
-        rulesResolve = true;
-      },
-      fixStore: () => {
-        storeFails = false;
-      },
-      failStore: () => {
-        hostOpen = false;
-        storeFails = true;
-      },
-      failNextMetadata: (failure: NonNullable<typeof metadataFailure>) => {
-        metadataFailure = failure;
-      },
-      afterNextSave: (hook: () => void) => {
-        afterSave = hook;
-      },
-      moveDocuments: async (path: string) => {
-        await rename(join(root, documentPath), join(root, path));
-        for (const record of documents.values())
-          record.path = path + record.path.slice(documentPath.length);
-        documentPath = path;
-      },
-      moveToServer: () => {
-        unpressable = "This Collection moved to a server, so its buttons can't run here.";
       },
     };
   }
@@ -1150,87 +966,29 @@ globalThis.operations["invoices.release"] = (ctx, input) => {
     };
   }
 
-  async function authoredDestination(f: Awaited<ReturnType<typeof world>>) {
-    const destination: DatasetDefinition = {
-      ...(JSON.parse(ACTION_DESCRIPTOR) as DatasetDefinition),
-      datasetId: id(200),
-      name: "Other",
-      schemaPath: "Other/schema.sql",
-      operationsPath: "Other/operations.js",
-    };
-    const sources = {
-      "Other/dataset.json": JSON.stringify(destination),
-      "Other/schema.sql": files[definition.schemaPath]!,
-      "Other/operations.js": ACTION_OPERATIONS,
-    };
-    for (const [path, text] of Object.entries(sources)) {
-      await mkdir(dirname(join(f.root, path)), { recursive: true });
-      await writeFile(join(f.root, path), text);
-    }
-    const prepared = await f.host.prepare({
-      descriptorPath: "Other/dataset.json",
-      adapter: f.adapter,
-    });
-    const approved = await f.host.approve({
-      preparationId: prepared.preparationId,
-      revisionSha256: prepared.revision.revisionSha256,
-    });
-    const rules = {
-      datasetId: destination.datasetId,
-      revision: approved.revision,
-      revisionSha256: approved.revisionSha256,
-    };
-    const created = await f.host.action({
-      ...rules,
-      operationId: CREATE,
-      input: { values: { [STATUS]: "Original" } },
-      idempotencyKey: "seed-other",
-    });
-    const record = created.result as { id: string };
-    return {
-      rules,
-      record,
-      rows: () =>
-        f.host.query({
-          ...rules,
-          operationId: LIST,
-          input: { limit: 50 },
-          idempotencyKey: "check-other",
-        }),
-    };
-  }
-
   return {
     id,
     OWNER,
-    UNKNOWN,
     BUDGET,
     AUTOMATION,
     TABLE,
     PAID,
     STATUS,
     NOTES,
-    FINISHED,
-    MARK_PAID,
     LIST,
     CREATE,
     EDIT,
     STATUS_ONLY,
     REMOVE,
     definition,
-    files,
     closePaid,
     sharedEvaluator,
     AUTHORED_OPERATIONS,
     SETTLE,
-    HOLD,
-    RELEASE,
     ACTION_DESCRIPTOR,
     ACTION_OPERATIONS,
-    HELPER_ACTION_DESCRIPTOR,
     sharedButtonWorld,
     world,
     engineClaim,
-    authoredDestination,
   };
 }

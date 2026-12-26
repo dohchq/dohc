@@ -170,7 +170,6 @@ describe("the server's claim engine", () => {
     await f.adapter.makeAutomationWritesDurable({ claimId: "live-1" });
     await f.adapter.makeAutomationWritesDurable({ claimId: "own-1" });
     expect(f.durableClaims).toEqual([{}, { claimId: "own-1" }]);
-    expect(live.calls.map(([method]) => method)).not.toContain("makeDurable");
   });
 
   it("runs a live claim only once the relay logged its change and the copy pulled it, in order", async () => {

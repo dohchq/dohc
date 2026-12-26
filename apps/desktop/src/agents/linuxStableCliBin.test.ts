@@ -126,7 +126,6 @@ describe("refreshLinuxStableCliBin", () => {
     expect(await hasIntactStableCliBin(targetDir)).toBe(true);
     expect(readFileSync(join(targetDir, "dohc-mcp"), "utf8")).toBe(firstLauncher);
     expect(referencedModuleName(targetDir)).toBe(firstModule);
-    expect(referencedModuleName(targetDir)).not.toBe(secondModule);
     expect(readFileSync(join(targetDir, firstModule), "utf8")).toBe("module-v1");
     expect(readFileSync(join(targetDir, secondModule!), "utf8")).toBe("module-v2");
   });

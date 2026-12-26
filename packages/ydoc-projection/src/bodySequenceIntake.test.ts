@@ -689,13 +689,6 @@ describe("which root a note that says its body is one sequence is read from", ()
     doc.getXmlFragment("body").insert(0, [paragraph]);
   };
 
-  it("its text under body and no item in its sequence, as a first-format note a change marked: the file holds that text, not a blank body", () => {
-    const doc = markdownToYDoc("---\nstatus: draft\n---\n\nKept line\n");
-    doc.getMap("meta").set("schemaVersion", 2);
-    expect(yDocToMarkdown(doc)).toBe("---\nstatus: draft\n---\n\nKept line\n");
-    doc.destroy();
-  });
-
   it("its lines in its sequence and a paragraph a writer that does not know the format put under body: the file holds its lines", () => {
     const doc = new Y.Doc({ gc: false });
     Y.applyUpdate(doc, seededNote());

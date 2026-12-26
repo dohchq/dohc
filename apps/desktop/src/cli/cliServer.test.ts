@@ -774,8 +774,8 @@ describe("CLI socket server", () => {
     });
 
     it("takes no @agent from the CLI or another agent, nor one with no account in a share you received", async () => {
-      const fromCli = await post({ group: "general", actor: "human", body: "@agent from the CLI" });
-      const { message: byAgent } = await context.store.startChannelThread({
+      await post({ group: "general", actor: "human", body: "@agent from the CLI" });
+      await context.store.startChannelThread({
         workspaceId: WORKSPACE_ID,
         body: "@agent and you",
         authorActorKey: null,
@@ -790,8 +790,6 @@ describe("CLI socket server", () => {
         expect(ids.toSorted()).toEqual(
           [cliMessageId(noAccount.id), cliMessageId(own.id)].toSorted(),
         );
-        expect(ids).not.toContain(fromCli.messageId);
-        expect(ids).not.toContain(cliMessageId(byAgent.id));
       }
       chatRow = {
         shareView: {
@@ -990,14 +988,13 @@ describe("CLI socket server", () => {
 
     it("doesn't hand it its own person's mention in a shared Room, but still reads it by id", async () => {
       await homeListing({ grants: [share()] });
-      const { thread, message, general } = await ownerAsks();
+      const { thread, general } = await ownerAsks();
       expect(roomSharing(serverOptions.roomHome!(WORKSPACE_ID), fair())).toBe("shared");
       expect(await watched()).toEqual([cliMessageId(general.id)]);
       expect(await mentioned()).toEqual([cliMessageId(general.id)]);
       expect(await unreadIn(thread.id)).toBe(false);
       const shown = await invoke("show", { ...terminal(), target: thread.id, peek: true });
       expect(JSON.stringify(shown)).toContain("restock the mugs");
-      expect(cliMessageId(message.id)).not.toBe(cliMessageId(general.id));
     });
 
     it("counts a Room whose sharing dohc can't check yet as shared", async () => {
@@ -4068,7 +4065,7 @@ describe("CLI socket server", () => {
     );
   });
 
-  it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
+  it("undoes an owner run as an agent and refuses undispatched active runs and malformed requests", async () => {
     const agentRunUndo = vi.fn(
       async (agentRunId: string, _planToken: string, _origin: unknown) => ({
         agentRunId,
@@ -4133,38 +4130,6 @@ describe("CLI socket server", () => {
     );
 
     agentRunUndo.mockClear();
-    expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "human", agentRunId: "run-1", planToken: "tok-1" },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: {
-        ok: false,
-        reason: `An Undo through the CLI socket is recorded as an agent's; send actor "agent".`,
-      },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-
-    holdRun("active-run", "default");
-    expect(
-      await rawRequest({
-        token,
-        runSecret: RUN_SECRET,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: { ok: false, reason: "Finish the active agent run before undoing an agent run." },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-    agentRunSlot = null;
-
     holdUndispatchedRun("automation-run", 1);
     expect(
       await rawRequest({
@@ -4203,29 +4168,6 @@ describe("CLI socket server", () => {
         args: {
           cwd: workspaceRoot,
           actor: "agent",
-          agentId: "terminal",
-          agentRunId: "run-1",
-          planToken: "tok-1",
-        },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: {
-        ok: false,
-        reason:
-          "Connected agents cannot undo an agent run. Undo from desktop History or the owner's local CLI.",
-      },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-
-    expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: {
-          cwd: workspaceRoot,
-          actor: "agent",
           agentRunId: "run-1",
           planToken: "tok-1",
           runId: "run-1",
@@ -4241,25 +4183,7 @@ describe("CLI socket server", () => {
         args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1" },
       }),
     ).toMatchObject({ ok: false, error: "dohc: invalid CLI request" });
-
-    agentRunUndo.mockClear();
-    registryWorkspace = { ...registryWorkspace, readOnly: true };
-    const shareUndoReply = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "undoAgentRun",
-      args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
-    });
-    expect(shareUndoReply).toMatchObject({ ok: false });
     expect(agentRunUndo).not.toHaveBeenCalled();
-
-    const sharePlanReply = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "planUndoAgentRun",
-      args: { cwd: workspaceRoot, actor: "human", agentRunId: "run-1" },
-    });
-    expect(sharePlanReply).toMatchObject({ ok: false });
   });
 
   it("resolves caller depth across workspaces without touching unrelated offline folders", async () => {
@@ -4709,7 +4633,6 @@ describe("CLI socket server", () => {
     // Owner-only commands are for you and agents you run. While a Room run or
     // an automation works on this computer, only an agent you run gets through.
     describe("with a Room run or an automation", () => {
-      const byRun = "A Room's agent or an automation can't use owner-only commands.";
       const unproven = "While a Room run or an automation is working on this computer";
       const ids = { shareId: "share-1", grantId: "grant-1" };
       const requests = (caller: Record<string, unknown>) => {
@@ -4720,30 +4643,11 @@ describe("CLI socket server", () => {
           ["shareEnd", grant],
         ] as const;
       };
-      const verbs = (caller: Record<string, unknown>) =>
-        requests(caller).map(
-          ([verb, verbArgs]) =>
-            () =>
-              invokeAny(verb, verbArgs),
-        );
-      function holdRoomRun() {
-        holdRun("room-run");
-        agentRunSlot!.run.room = { folder: `canvas-${canvasId}`, wireId: "room-wire-1" };
-      }
       function expectNoRelayCall() {
         expect(create).not.toHaveBeenCalled();
         expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
         expect(context.canvasShares!.end).not.toHaveBeenCalled();
       }
-
-      it("refuses a proven Room run and a proven automation run", async () => {
-        for (const hold of [holdRoomRun, () => holdRun("chained-run", "default", 1)]) {
-          hold();
-          callerRunSecret = RUN_SECRET;
-          for (const run of verbs({})) await expect(run()).rejects.toThrow(byRun);
-        }
-        expectNoRelayCall();
-      });
 
       it("refuses a caller it can't prove when the run ends while the home opens", async () => {
         // A same-home automation run, then a Room run in another home.

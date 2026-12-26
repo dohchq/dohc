@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { assertNativeProof, runJavascript } from "./cloud.mjs";
 import { runBounded } from "./js-tests.mjs";
+import { simulateJavascript } from "./shards.mjs";
 import { affectedPackages } from "./selection.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
 
@@ -112,6 +113,48 @@ for (const [limit, slots] of [
     }
   });
 }
+
+test("a ready browser proof gets the next two slots before smaller tasks refill them", async () => {
+  const prepared = deferred(),
+    slow = deferred(),
+    fast = deferred();
+  const groups = [
+    { id: "browser", weight: 12, native: true, slots: 2 },
+    { id: "slow", weight: 10 },
+    { id: "fast", weight: 6 },
+    { id: "small", weight: 4 },
+  ];
+  const started = [];
+  let ready = false;
+  const run = runBounded(
+    groups,
+    async ({ id }) => {
+      started.push(id);
+      if (id === "slow") await slow.promise;
+      if (id === "fast") await fast.promise;
+    },
+    2,
+    prepared.promise,
+    { changed: prepared.promise, canRun: (group) => ready || !group.native },
+  );
+  try {
+    await new Promise(setImmediate);
+    ready = true;
+    prepared.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ["slow", "fast"]);
+    fast.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ["slow", "fast", "browser", "small"]);
+  } finally {
+    prepared.resolve();
+    fast.resolve();
+    slow.resolve();
+    await run;
+  }
+  const plan = simulateJavascript(groups, { inventory: 0, postgres: 0, nativeReady: 2 });
+  assert.equal(plan.steps.find((step) => step.id === "browser").startedAt, 6);
+});
 
 test("package scheduling bounds concurrency and serializes shared database consumers", async () => {
   const tasks = [

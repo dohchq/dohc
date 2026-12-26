@@ -158,19 +158,6 @@ mod os {
         }
         Ok(())
     }
-    #[test]
-    #[cfg(target_os = "linux")]
-    #[ignore = "release measurement; run alone with pinned affinity"]
-    fn descriptor_fallback_measurement() {
-        for round in 0..31 {
-            let start = std::time::Instant::now();
-            descriptor_fallback(65_536).unwrap();
-            println!(
-                "fallback {round} {}",
-                start.elapsed().as_secs_f64() * 1000.0
-            );
-        }
-    }
     pub fn spawn(command: &mut Command) -> io::Result<Pipes> {
         #[cfg(target_os = "linux")]
         // SAFETY: getrlimit writes a correctly sized local struct.

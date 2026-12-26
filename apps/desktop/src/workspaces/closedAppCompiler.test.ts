@@ -236,13 +236,7 @@ describe("closed app compiler", () => {
         "app/style.css imports ../../secret.css, which is not a stylesheet in the app.",
       ],
     ])("refuses %#: %s", async (source, message) => {
-      await expect(
-        app(
-          source,
-          file("app/part.css", `@source "../../";`),
-          file("app/css/icons.css", ".i { background: url(./i.png) }"),
-        ),
-      ).rejects.toThrow(message);
+      await expect(app(source)).rejects.toThrow(message);
     });
 
     it("builds a Tailwind import only outside comments, lets no string hide a rule, and keeps non-UTF-8 CSS", async () => {

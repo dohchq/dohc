@@ -2604,47 +2604,19 @@ mod tests {
             recorded_at_ms: 7,
         };
         let wire = serde_json::to_value(&change).expect("serialize");
-        let record = wire.as_object().expect("a change is a JSON object");
-        for field in [
-            "basedOnPath",
-            "basedOnBlobSha256",
-            "afterPath",
-            "afterBlobSha256",
-            "afterContentKind",
-            "afterByteLength",
-        ] {
-            assert_eq!(
-                record.get(field),
-                Some(&serde_json::Value::Null),
-                "{field} must be sent as an explicit null, never skipped",
-            );
-        }
         assert_eq!(
-            record.get("operation").and_then(serde_json::Value::as_str),
-            Some("delete"),
-        );
-        assert_eq!(
-            record
-                .get("recordedAtMs")
-                .and_then(serde_json::Value::as_i64),
-            Some(7),
-        );
-        // The exact field set. `ShareProposalChange` derives `Serialize`, so a
-        // field added to the struct reaches the granter's relay without anyone
-        // deciding it should. This is what makes that a test failure instead.
-        assert_eq!(
-            record.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                "basedOnPath",
-                "basedOnBlobSha256",
-                "operation",
-                "afterPath",
-                "afterBlobSha256",
-                "afterContentKind",
-                "afterByteLength",
-                "recordedAtMs",
-            ]),
-            "a new field on ShareProposalChange must not silently join the wire",
+            wire,
+            serde_json::json!({
+                "basedOnPath": null,
+                "basedOnBlobSha256": null,
+                "operation": "delete",
+                "afterPath": null,
+                "afterBlobSha256": null,
+                "afterContentKind": null,
+                "afterByteLength": null,
+                "recordedAtMs": 7,
+            }),
+            "send absent fields as explicit nulls and expose only the agreed fields",
         );
     }
 

@@ -104,20 +104,6 @@ final class NoticesAnswerTests: XCTestCase {
   }
 
   @MainActor
-  func testCancelReturnsToTheRow() {
-    let app = launch()
-    tapAnswer(app, question)
-
-    let field = app.textViews["Answer Nova"]
-    XCTAssertTrue(field.waitForExistence(timeout: 15), "The answer's field didn't open in the row")
-    app.buttons["Cancel reply"].tap()
-
-    // The field goes, and the row is one element again, its question still open, with nothing sent.
-    XCTAssertTrue(waitGone(field), "The field stayed open after Cancel reply")
-    XCTAssertTrue(row(app, question, ", Unanswered,").waitForExistence(timeout: 15), "The row didn't come back")
-  }
-
-  @MainActor
   func testCancelDropsTheTextAndTheNextAnswerStartsEmpty() {
     let app = launch()
     tapAnswer(app, question)

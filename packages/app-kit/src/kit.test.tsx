@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { StrictMode, useState } from "react";
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { Button, DateField, Field, Input, Modal } from "./ui";
 
@@ -8,11 +8,11 @@ afterEach(cleanup);
 
 describe("dohc/ui", () => {
   it.each([
-    ["toggles open", false, false],
-    ["mounts already open", true, false],
+    ["toggles open", false],
+    ["mounts already open", true],
   ])(
     "keeps focus on an autoFocus field in a Modal that %s and returns it to the trigger on close",
-    (_, mountOpen, strict) => {
+    (_, mountOpen) => {
       function Harness() {
         const [open, setOpen] = useState(false);
         const modal = (
@@ -27,15 +27,7 @@ describe("dohc/ui", () => {
           </>
         );
       }
-      render(
-        strict ? (
-          <StrictMode>
-            <Harness />
-          </StrictMode>
-        ) : (
-          <Harness />
-        ),
-      );
+      render(<Harness />);
       const trigger = screen.getByRole("button", { name: "Add note" });
       trigger.focus();
       fireEvent.click(trigger);

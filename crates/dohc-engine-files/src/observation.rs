@@ -1441,7 +1441,7 @@ pub(crate) fn editor_noise(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CancellationToken, ScanBounds, Scanner};
+    use crate::{CancellationToken, ScanBounds};
     use dohc_test_scratch::ScratchDir;
 
     /// Whether test listings fold names, as the default volume does.
@@ -1777,85 +1777,6 @@ mod tests {
         assert_eq!(
             f.feed.scoped_observation_count(),
             scoped_after_incomplete + 1
-        );
-    }
-
-    #[test]
-    #[ignore = "manual 10,000-file cost measurement"]
-    fn observation_large_workspace_cost() {
-        let f = Fixture::new();
-        for i in 0..10_000 {
-            f.write(&format!("dir-{}/file-{i}.md", i / 100), "abc");
-        }
-        let baseline = Scanner::new(ScanBounds::default()).unwrap();
-        let crate::ScanOutcome::Completed(listing) = baseline
-            .scan(f.root.path(), &CancellationToken::new())
-            .unwrap()
-        else {
-            panic!("cancelled")
-        };
-        let prior = crate::ScanManifest::from_entries(listing.files.into_iter().map(|e| {
-            (
-                e.path,
-                crate::ManifestEntry {
-                    size: e.size,
-                    sha256: e.sha256,
-                    mtime_ms: e.mtime_ms,
-                    file_identity: e.file_identity,
-                },
-            )
-        }));
-        f.scan(&f.cursor());
-        let mut times = Vec::new();
-        let mut baseline_times = Vec::new();
-        for _ in 0..20 {
-            let start = std::time::Instant::now();
-            baseline
-                .scan_with_prior(f.root.path(), &prior, &CancellationToken::new())
-                .unwrap();
-            baseline_times.push(start.elapsed());
-            let start = std::time::Instant::now();
-            f.scanner
-                .observe(f.root.path(), &CancellationToken::new())
-                .unwrap();
-            times.push(start.elapsed());
-        }
-        times.sort();
-        baseline_times.sort();
-        let state = f.feed.state.lock().unwrap();
-        let memory: usize = state.listing.capacity() * std::mem::size_of::<ObservedEntry>()
-            + state
-                .listing
-                .iter()
-                .map(|e| {
-                    let bytes = e.path.capacity();
-                    #[cfg(any(windows, target_vendor = "apple"))]
-                    let bytes = bytes + e.key.capacity();
-                    bytes
-                })
-                .sum::<usize>();
-        let listing = state.listing.clone();
-        drop(state);
-        let start = std::time::Instant::now();
-        for _ in 0..100 {
-            f.feed
-                .publish(
-                    listing.clone(),
-                    vec![],
-                    BTreeMap::new(),
-                    &[],
-                    200_000,
-                    FOLDS,
-                )
-                .unwrap();
-        }
-        eprintln!(
-            "OBSERVATION_COST files=10000 baseline_scan_median_ms={:.3} observed_scan_median_ms={:.3} listing_clone_sort_diff_ms={:.3} listing_bytes={} bytes_per_path={:.1}",
-            baseline_times[10].as_secs_f64() * 1000.0,
-            times[10].as_secs_f64() * 1000.0,
-            start.elapsed().as_secs_f64() * 10.0,
-            memory,
-            memory as f64 / 10000.0
         );
     }
 

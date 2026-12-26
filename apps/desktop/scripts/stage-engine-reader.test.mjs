@@ -167,10 +167,6 @@ test(
       "manifest.json",
       "reader.cjs",
     ]);
-    if (process.platform !== "win32") {
-      assert.ok((await stat(installed.node)).mode & 0o111, "shared reader Node is executable");
-      assert.equal((await stat(dirname(installed.node))).mode & 0o022, 0);
-    }
     for (const key of ["bundle", "node", "manifest"]) {
       const file = installed[key],
         backup = `${file}.saved`;

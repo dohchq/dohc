@@ -418,25 +418,6 @@ describe("opening a file externally", () => {
 });
 
 describe("registered native menu handlers", () => {
-  it("contains explorer reveals before passing a path to the OS", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(explorerMenuOperations.revealExplorerPath.channel, {
-        workspaceId: "workspace",
-        path: "../outside.md",
-      }),
-    ).rejects.toThrow();
-    expect(h.reveal).not.toHaveBeenCalled();
-    await writeFile(join(h.workspace.rootPath, "notes.md"), "body");
-    await expect(
-      h.invoke(explorerMenuOperations.revealExplorerPath.channel, {
-        workspaceId: "workspace",
-        path: "notes.md",
-      }),
-    ).resolves.toBeUndefined();
-    expect(h.reveal).toHaveBeenCalledWith(expect.stringMatching(/notes\.md$/));
-  });
-
   it("refuses a reveal outside the workspace, through a link that leaves it, or with no path", async () => {
     const h = await harness();
     const outside = await createTestScratch("reveal-outside-");

@@ -595,14 +595,6 @@ it("offers the work summary and open access only to a Main app on a canvas", asy
   const f = fixture();
   await f.open("side");
   await f.open("tab", "card-0");
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "canvas",
-    canvasPlacementId: "card-1",
-    colorScheme: "dark",
-  });
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
   await f.invoke({
     action: "open",
@@ -613,23 +605,11 @@ it("offers the work summary and open access only to a Main app on a canvas", asy
     colorScheme: "dark",
     versionId: "feature",
   });
-  f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
-  await f.invoke({
-    action: "open",
-    workspaceId: "w",
-    appRoot: "app",
-    viewId: "feature-canvas",
-    canvasPlacementId: "card-2",
-    colorScheme: "dark",
-    versionId: "feature",
-  });
   expect(
     f.launches.map(({ actions }) => [actions.workSummary, typeof actions.beginOpenAccess]),
   ).toEqual([
     [undefined, "undefined"],
     [true, "function"],
-    [true, "function"],
-    [undefined, "undefined"],
     [undefined, "undefined"],
   ]);
 });

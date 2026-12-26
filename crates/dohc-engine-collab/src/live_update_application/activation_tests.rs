@@ -227,7 +227,7 @@ fn prove_owner(
                 return other.map(|outcome| match outcome {
                     TxnOutcome::Committed(retained) => retained,
                     _ => panic!("crash"),
-                })
+                });
             }
         }
     }
@@ -373,8 +373,8 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
         }
         if case == "valid" {
             let captured = captured.unwrap();
-            for _ in 0..2 {
-                let result = resume_imported_owner_activation(
+            let resumed = reader_application_result(|| {
+                resume_imported_owner_activation(
                     &mut f.store,
                     "namespace",
                     &f.key,
@@ -382,17 +382,10 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
                     &captured.activation_id,
                     1_000_000,
                     Some(&resolver),
-                );
-                match result {
-                    Err(ApplicationError::Collab(CollabError::MarkdownReaderPending(pending))) => {
-                        crate::reader_resolver::tests::run(pending.resolve())
-                    }
-                    other => {
-                        assert_eq!(other.unwrap().full_state, captured.full_state);
-                        break;
-                    }
-                }
-            }
+                )
+            })
+            .unwrap();
+            assert_eq!(resumed.full_state, captured.full_state);
             f.cut.adoption_id = captured.activation_id.clone();
             assert!(matches!(
                 f.adopt(),
@@ -400,8 +393,8 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
                     CollabError::MarkdownReaderUnavailable
                 ))
             ));
-            for _ in 0..3 {
-                match adopt_owner_committed(
+            let adopted = reader_application_result(|| {
+                adopt_owner_committed(
                     &mut f.store,
                     &f.handle,
                     f.cut.clone(),
@@ -411,16 +404,10 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
                     &NoFaults,
                     Some(&resolver),
                     |_, _, _, _| Ok(()),
-                ) {
-                    Err(ApplicationError::Collab(CollabError::MarkdownReaderPending(pending))) => {
-                        crate::reader_resolver::tests::run(pending.resolve())
-                    }
-                    other => {
-                        assert!(!other.unwrap().adoption_replayed);
-                        break;
-                    }
-                }
-            }
+                )
+            })
+            .unwrap();
+            assert!(!adopted.adoption_replayed);
             assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 1);
             assert!(crate::replay_parity::structurally_equal_v2(
                 &f.store

@@ -323,51 +323,45 @@ describe("forwarding", () => {
     expect(marks).toEqual(["m1", "m2"]);
   });
 
-  it.each([
-    ["a pull starts", "unchecked"],
-    ["the canvas is shared", "shared"],
-  ] as const)(
-    "sends nothing from a Room when %s while the tool gets ready, and keeps it unread",
-    async (_what, then) => {
-      let standing: "open" | "shared" | "unchecked" = "open";
-      const room = { folderPath: "canvas-1" } as unknown as Room;
-      const rooms = () => ({
-        roomOf: async () => room,
-        open: () => standing === "open",
-        standing: () => standing,
-        asked: () => 0,
-      });
-      const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
-        rooms,
-      });
-      let ready = () => {};
-      const readying = new Promise<void>((resolve) => (ready = resolve));
-      // The tool opens its session late, then sends only what still goes.
-      tool.forward.mockImplementation(async (input) => {
-        await readying;
-        if (input.stillGoes && !input.stillGoes()) return "held";
-        sent.push(input);
-      });
+  it("sends nothing when the canvas is shared while the tool gets ready, and keeps the Room unread", async () => {
+    let standing: "open" | "shared" = "open";
+    const room = { folderPath: "canvas-1" } as unknown as Room;
+    const rooms = () => ({
+      roomOf: async () => room,
+      open: () => standing === "open",
+      standing: () => standing,
+      asked: () => 0,
+    });
+    const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
+      rooms,
+    });
+    let ready = () => {};
+    const readying = new Promise<void>((resolve) => (ready = resolve));
+    // The tool opens its session late, then sends only what still goes.
+    tool.forward.mockImplementation(async (input) => {
+      await readying;
+      if (input.stillGoes && !input.stillGoes()) return "held";
+      sent.push(input);
+    });
 
-      const pass = forwarding.wake(WORKSPACE);
-      await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
-      standing = then;
-      ready();
-      await pass;
+    const pass = forwarding.wake(WORKSPACE);
+    await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
+    standing = "shared";
+    ready();
+    await pass;
 
-      expect(sent).toEqual([]);
-      expect(marks).toEqual([]);
-      expect(tool.forward).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+    expect(marks).toEqual([]);
+    expect(tool.forward).toHaveBeenCalledOnce();
 
-      // A listing finds the Room private: each request goes once, in order.
-      standing = "open";
-      await forwarding.wake(WORKSPACE);
-      await forwarding.wake(WORKSPACE);
-      expect(sent.map((message) => message.forwardId)).toEqual([
-        forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
-        forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
-      ]);
-      expect(marks).toEqual(["m1", "m2"]);
-    },
-  );
+    // A listing finds the Room private: each request goes once, in order.
+    standing = "open";
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+    ]);
+    expect(marks).toEqual(["m1", "m2"]);
+  });
 });

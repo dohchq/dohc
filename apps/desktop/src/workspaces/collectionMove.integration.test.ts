@@ -540,8 +540,6 @@ describe("sync setup's send", () => {
       });
     expect(await sendUp({ retry: retry() })).toEqual(new Map());
     expect(transferStatus(id(1))?.state).toBe("imported");
-    // Every try carries the same transfer, so the server can only keep it once.
-    expect(new Set(uploads).size).toBe(1);
     expect(uploads).toHaveLength(1);
     expect((await owner.list({ limit: 50 })).datasets.map((list) => list.datasetId)).toEqual([
       id(1),

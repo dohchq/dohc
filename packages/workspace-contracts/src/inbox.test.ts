@@ -3,7 +3,6 @@ import {
   formatInboxRecordMarkdown,
   isInboxAttachmentPath,
   isInboxRecordPath,
-  MAX_INBOX_IMAGE_BYTES,
   sanitizeInboxSingleLine,
   validateInboxUrl,
 } from "./inbox";
@@ -53,6 +52,5 @@ describe("inbox contracts", () => {
     expect(isInboxAttachmentPath("Incoming/files/../secret.txt")).toBe(false);
     expect(isInboxAttachmentPath("Notes/receipt.pdf")).toBe(false);
     expect(sanitizeInboxSingleLine("a\u0000b\nc\td")).toBe("a b c d");
-    expect(MAX_INBOX_IMAGE_BYTES).toBe(5 * 1024 * 1024);
   });
 });

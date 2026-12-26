@@ -12,7 +12,7 @@ import { buildRelay } from "../scripts/build.mjs";
 export const projectionEngine = requireEngineBinaryOrSkip();
 
 // Child startup has a 45s deadline. Allow its assertions and cleanup to finish
-// within this file's budget, including the development source-entry proof.
+// within this file's budget.
 vi.setConfig({ testTimeout: 90_000, hookTimeout: 30_000 });
 
 // Some sandboxes refuse loopback listens with EPERM. Every test below spawns
@@ -31,11 +31,6 @@ if (loopbackListenDenied && process.env.DOHC_REQUIRE_ENGINE_E2E === "1") {
 export const WORKSPACE_ID = "workspace-live-relay";
 
 export const USER_ID = "sync-user";
-
-// Outlasts SHUTDOWN_EXIT_WAIT_MS, so an exit within that wait shows shutdown did
-// not wait out its grace period. The wait itself only has to outlast a loaded
-// gate host: a 1 s bound there measured the host, not the relay.
-export const TEST_SHUTDOWN_GRACE_PERIOD_MS = 60_000;
 
 export const SHUTDOWN_EXIT_WAIT_MS = 10_000;
 
@@ -182,27 +177,16 @@ syncBuiltinESMExports();
     dbPath: string,
     envOverrides: Record<string, string | undefined> = {},
     bootstrap: {
-      rejectPoolEnd?: boolean;
-      sourceEntry?: boolean;
       projectionHandshake?: boolean;
       emptyDeletionJobs?: boolean;
     } = {},
   ): Promise<RunningRelay> {
-    const mainUrl = bootstrap.sourceEntry
-      ? new URL("./main.ts", import.meta.url)
-      : pathToFileURL(join(buildDirectory, "main.js"));
+    const mainUrl = pathToFileURL(join(buildDirectory, "main.js"));
     const childArguments = [
-      ...(bootstrap.sourceEntry
-        ? ["--import", process.platform === "win32" ? "tsx" : "tsx/esm"]
-        : []),
       "--input-type=module",
       "--eval",
       `process.on("message", (message) => {
       if (message === "SIGTERM") process.emit("SIGTERM");
-      if (message === "DOUBLE_SIGTERM") {
-        process.emit("SIGTERM");
-        process.emit("SIGTERM");
-      }
       if (
         typeof message === "object" &&
         message !== null &&
@@ -214,14 +198,6 @@ syncBuiltinESMExports();
         process.stderr.write(marker);
       }
     });
-    if (${bootstrap.rejectPoolEnd === true}) {
-      const { Pool } = await import("pg");
-      const { writeSync } = await import("node:fs");
-      Pool.prototype.end = async function () {
-        writeSync(2, "SYNC_RELAY_TEST_POOL_END_REJECTED\\n");
-        throw new Error("injected pool shutdown failure");
-      };
-    }
     ${bootstrap.emptyDeletionJobs ? EMPTY_DELETION_JOBS_BOOTSTRAP : ""}
     ${bootstrap.projectionHandshake ? PROJECTION_HANDSHAKE_BOOTSTRAP : ""}
     await import(${JSON.stringify(mainUrl.href)});`,
@@ -399,22 +375,6 @@ syncBuiltinESMExports();
     });
   }
 
-  async function postJsonAs(
-    baseUrl: string,
-    userId: string,
-    path: string,
-    value: unknown,
-  ): Promise<Response> {
-    return fetch(`${baseUrl}${path}`, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer test:${userId}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(value),
-    });
-  }
-
   async function putBytes(baseUrl: string, path: string, bytes: Uint8Array): Promise<Response> {
     return fetch(`${baseUrl}${path}`, {
       method: "PUT",
@@ -428,23 +388,6 @@ syncBuiltinESMExports();
 
   function sha256(bytes: Uint8Array): string {
     return createHash("sha256").update(bytes).digest("hex");
-  }
-
-  async function settleWithin<T>(
-    promise: Promise<T>,
-    timeoutMs: number,
-  ): Promise<{ kind: "settled"; value: T } | { kind: "pending" }> {
-    let timeout: NodeJS.Timeout | undefined;
-    try {
-      return await Promise.race([
-        promise.then((value) => ({ kind: "settled" as const, value })),
-        new Promise<{ kind: "pending" }>((resolve) => {
-          timeout = setTimeout(() => resolve({ kind: "pending" }), timeoutMs);
-        }),
-      ]);
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
   }
 
   async function spawnRelayExpectExit(
@@ -505,27 +448,6 @@ syncBuiltinESMExports();
     });
   }
 
-  function waitForExit(
-    child: ChildProcess,
-  ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
-    }
-    return new Promise((resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    });
-  }
-
-  function sendTerminationSignal(child: ChildProcess): void {
-    const sent = process.platform === "win32" ? child.send("SIGTERM") : child.kill("SIGTERM");
-    if (!sent) throw new Error("failed to send SIGTERM to sync relay");
-  }
-
-  function sendDoubleTerminationSignal(child: ChildProcess): void {
-    const sent = child.send("DOUBLE_SIGTERM");
-    if (!sent) throw new Error("failed to send duplicate SIGTERM to sync relay");
-  }
-
   return {
     tempRoot,
     spawnRelay,
@@ -533,13 +455,8 @@ syncBuiltinESMExports();
     authHeaders,
     postJson,
     exchangeLink,
-    postJsonAs,
     putBytes,
     sha256,
-    settleWithin,
     spawnRelayExpectExit,
-    waitForExit,
-    sendTerminationSignal,
-    sendDoubleTerminationSignal,
   };
 }

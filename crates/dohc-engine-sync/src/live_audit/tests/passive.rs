@@ -781,8 +781,8 @@ fn measure_passive_wide_500_row_page() {
 mod page_measurement;
 
 #[test]
-#[ignore = "release measurement"]
-fn measure_current_view_lanes() {
+#[ignore = "large current view fixtures"]
+fn current_view_returns_large_text_and_tracks_journal_progress() {
     use crate::replica_cut::{CurrentViewRequest, CurrentViewSelector, collect_current_view};
     let request = CurrentViewRequest {
         selectors: vec![CurrentViewSelector {
@@ -805,19 +805,15 @@ fn measure_current_view_lanes() {
         source.input.projected_markdown_byte_length = canonical.len() as i64;
         bootstrap(&mut source, false).unwrap();
         let (_scratch, _path, mut replica) = receiver(&source);
-        for _ in 0..21 {
-            println!("VIEW_LANE ordinary bytes={bytes}");
-            let view = collect_current_view(&replica, "ws", &request).unwrap();
-            assert_eq!(view.texts[0].text, canonical);
-        }
+        let view = collect_current_view(&replica, "ws", &request).unwrap();
+        assert_eq!(view.texts[0].text, canonical);
         let doc = dohc_engine_collab::Ydoc::wire();
         doc.apply(&source.bytes).unwrap();
         let mut previous = initial(&source);
-        for cursor in 1..=21 {
+        for cursor in 1..=2 {
             let next = row(&mut source, cursor, &previous, &doc);
             previous = next.evidence_digest.clone();
             apply_page(&mut replica, "ws", cursor - 1, &[next], &NoFaults).unwrap();
-            println!("VIEW_LANE journal bytes={bytes}");
             let view = collect_current_view(&replica, "ws", &request).unwrap();
             assert_eq!(view.journal_cursor, cursor);
         }

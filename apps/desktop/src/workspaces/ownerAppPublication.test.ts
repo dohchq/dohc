@@ -405,26 +405,15 @@ describe("owner dataset publication", () => {
   it.each(["stale", "backend"])("refuses %s dataset bindings before compilation", async (kind) => {
     const resolve = vi.fn(async () => approved);
     const h = harness(resolve);
-    let value: unknown = declaration;
-    if (kind === "stale") value = { ...declaration, dataset: { ...reference, revision: 2 } };
-    if (kind === "unknown")
-      value = { ...declaration, dataset: { ...reference, operationIds: [id(99)] } };
-    if (kind === "source")
-      value = { ...declaration, dataset: { ...reference, source: "replace rules" } };
-    if (kind === "operations")
-      value = {
-        ...declaration,
-        dataset: {
-          ...reference,
-          operations: [{ name: "submit", access: "link", readOnly: true }],
-        },
-      };
-    if (kind === "backend") value = { ...declaration, backend };
+    const value =
+      kind === "stale"
+        ? { ...declaration, dataset: { ...reference, revision: 2 } }
+        : { ...declaration, backend };
     h.sources.set("private/dataset.json", JSON.stringify(approved.definition));
     h.setDeclaration(value);
     await expect(h.prepare()).rejects.toThrow();
     expect(h.compile).not.toHaveBeenCalled();
-    if (["source", "operations", "backend"].includes(kind)) expect(resolve).not.toHaveBeenCalled();
+    if (kind === "backend") expect(resolve).not.toHaveBeenCalled();
   });
 
   it("finds a list an app names by its id among the ones set up here, and no other", async () => {

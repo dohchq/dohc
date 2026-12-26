@@ -4,7 +4,7 @@ import { appendFile, readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { DESKTOP_CLOSE_GRACE_MS } from "../../../scripts/verification/desktop-close-policy.mjs";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
-import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { relayJson } from "./helpers/relayPeer";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
@@ -274,7 +274,7 @@ window.addEventListener("message",event=>{
       for (const mark of privateMarks()) expect(text, `${where} holds ${mark}`).not.toContain(mark);
     };
     /** What each visitor's browser sent and received, checked for private data afterwards. */
-    const traffic: string[] = [];
+    const traffic: (string | Promise<string>)[] = [];
     const visitor = async () => {
       const guest = await shared!.browser.newPage();
       guest.on("pageerror", (error) => shared!.failures.push(error.message));
@@ -282,9 +282,30 @@ window.addEventListener("message",event=>{
         traffic.push(`${request.method()} ${request.url()}\n${request.postData() ?? ""}`),
       );
       guest.on("response", (response) => {
-        void response.text().then(
-          (body) => traffic.push(`${response.status()} ${response.url()}\n${body}`),
-          () => {},
+        traffic.push(`${response.status()} ${response.url()}`);
+        traffic.push(
+          response.text().then(
+            async (body) => {
+              // The public viewer knows the layout filename. Only omit a script when
+              // its bytes match our own built asset, so dynamic responses stay covered.
+              const url = new URL(response.url());
+              const asset = /^\/s\/assets\/([\w.-]+\.js)$/u.exec(url.pathname)?.[1];
+              if (
+                asset &&
+                url.origin === sharedDatasetViewerOrigin &&
+                body.includes("canvas.dohc.json")
+              ) {
+                const file = join(
+                  desktopRoot,
+                  "../../services/share-web/viewer/dist/assets",
+                  asset,
+                );
+                if (body === (await readFile(file, "utf8").catch(() => null))) return "";
+              }
+              return body;
+            },
+            () => "",
+          ),
         );
       });
       return guest;
@@ -609,7 +630,7 @@ window.addEventListener("message",event=>{
     // Checked last, after every later step gave delivery time to repeat: each response arrived once.
     expect(await ownerCount(`Outsider ${tag}`)).toBe(1);
     expect(await ownerCount(`Offline ${tag}`)).toBe(1);
-    expectNothingPrivateIn("visitor traffic", traffic.join("\n"));
+    expectNothingPrivateIn("visitor traffic", (await Promise.all(traffic)).join("\n"));
     expectNothingPrivateIn("desktop writes", writes.join("\n"));
     expect(shared.failures).toEqual([]);
     expect(desktop!.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

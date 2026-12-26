@@ -212,15 +212,13 @@ describe("share-web e2e-lite", () => {
     expect(Number.isSafeInteger(handoff.expiresAtMs)).toBe(true);
     expect(Number(handoff.expiresAtMs)).toBeGreaterThan(Date.now());
 
-    const redeemPayload = { code: handoff.code };
-    expect(Object.keys(redeemPayload)).toEqual(["code"]);
     const redeemed = await fetch(`${relayUrl}/sync/link-redeem`, {
       method: "POST",
       headers: {
         authorization: "Bearer user:handoff-recipient",
         "content-type": "application/json",
       },
-      body: JSON.stringify(redeemPayload),
+      body: JSON.stringify({ code: handoff.code }),
     });
     expect(redeemed.status).toBe(200);
     const namedGrant = await body(redeemed);

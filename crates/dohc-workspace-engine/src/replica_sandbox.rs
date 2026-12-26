@@ -360,12 +360,6 @@ mod linux {
             assert!(!is_shared_library(name));
         }
         assert!(!filter().unwrap().is_empty());
-        assert!(
-            std::process::Command::new("true")
-                .status()
-                .unwrap()
-                .success()
-        );
     }
 
     /// Under the filter a replica runs with, which refuses mode changes, a

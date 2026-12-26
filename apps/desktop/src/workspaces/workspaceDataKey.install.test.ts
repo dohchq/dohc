@@ -68,29 +68,16 @@ async function onPlatform<T>(platform: NodeJS.Platform, run: () => Promise<T>): 
   }
 }
 
-// Faking another Unix on Windows would still meet Windows file modes and folders.
-const platforms: NodeJS.Platform[] =
-  process.platform === "win32" ? ["win32"] : ["win32", process.platform];
-describe.each(platforms)("key publication on %s", (platform) => {
-  it("handles a failed hard link: ENOTSUP", async () => {
-    const { root, path } = await keyFolder();
-    drive.link = { code: "ENOTSUP", errno: -4049 };
-    const installed = onPlatform(platform, () =>
-      installWorkspaceDataKey(root, Buffer.alloc(32, 7)),
-    );
-    if (platform !== "win32") {
-      await installed;
-      expect(await readFile(path, "utf8")).toBe(keyFile(7));
-      expect(await readdir(dirname(path))).toEqual(["secret.key"]);
-      return;
-    }
-    await expect(installed).rejects.toMatchObject({
-      name: "SecretFileStoreError",
-      code: "key-install-unsupported",
-      message: unsupportedWords,
-    });
-    expect(await readdir(dirname(path))).toEqual([]);
+it("refuses key installation on Windows when hard links are unsupported", async () => {
+  const { root, path } = await keyFolder();
+  drive.link = { code: "ENOTSUP", errno: -4049 };
+  const installed = onPlatform("win32", () => installWorkspaceDataKey(root, Buffer.alloc(32, 7)));
+  await expect(installed).rejects.toMatchObject({
+    name: "SecretFileStoreError",
+    code: "key-install-unsupported",
+    message: unsupportedWords,
   });
+  expect(await readdir(dirname(path))).toEqual([]);
 });
 
 describe.runIf(process.platform !== "win32")("on a drive without hard links", () => {
@@ -98,8 +85,10 @@ describe.runIf(process.platform !== "win32")("on a drive without hard links", ()
     const { root, path } = await keyFolder();
     drive.link = { code: "ENOTSUP", errno: -4049 };
     await installWorkspaceDataKey(root, Buffer.alloc(32, 7));
-    expect((await stat(path)).mode & 0o777).toBe(0o600);
     expect(drive.events.slice(-2)).toEqual(["flush secret.key", "flush engine"]);
+    expect(await readFile(path, "utf8")).toBe(keyFile(7));
+    expect(await readdir(dirname(path))).toEqual(["secret.key"]);
+    expect((await stat(path)).mode & 0o777).toBe(0o600);
   });
 
   it("keeps a different key that claims the name first", async () => {

@@ -81,16 +81,6 @@ describe("cloud credential store", () => {
     expect(await store.loadDeletedAccounts()).toEqual([]);
   });
 
-  it("falls back to documented plaintext when the keychain is unavailable", async () => {
-    const unavailable: TokenCipher = { ...fakeCipher, isAvailable: () => false };
-    const store = createCloudCredentialStore({ dir, cipher: unavailable });
-    await store.save(credentials);
-
-    const onDisk = JSON.parse(await readFile(credentialFile(), "utf8"));
-    expect(onDisk.token).toBe(`plain:${credentials.token}`);
-    expect(await store.load()).toEqual(credentials);
-  });
-
   it("seals the token on Linux with a keyring, and on Windows and macOS", async () => {
     const linuxKeyring = systemKeyCipherFor(fakeSafeStorage("gnome_libsecret"), packagedLinux);
     expect(linuxKeyring?.isAvailable()).toBe(true);

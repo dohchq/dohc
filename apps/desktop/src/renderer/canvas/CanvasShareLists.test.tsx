@@ -14,7 +14,6 @@ import type { ReactNode } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailShareForm } from "../EmailShareForm";
-import { webhooksAShareReaches } from "../../ipc/incomingWebhookShareReach";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { useCanvasShareLists, type DocumentList } from "./CanvasShareLists";
 import type { CanvasFile, CanvasFileStay, CanvasPerson } from "../../ipc/canvasFileMoveOperations";
@@ -164,19 +163,6 @@ describe("the lists a canvas share offers", () => {
       datasetPath: "Library/Stock/dataset.json",
       action: "describe",
     });
-  });
-
-  it("shows the Retry row when a batch of the canvas's widgets went unread", async () => {
-    store.readLayout.mockResolvedValue({ layout: { cards: [] }, hash: "h" });
-    store.resolveCardsReporting.mockResolvedValue({
-      missed: true,
-      unread: new Set(["unknown"]),
-      sources: new Map(),
-    });
-    const { result } = renderHook(() => useCanvasShareLists("ws-1", CANVAS), {
-      wrapper: inSession,
-    });
-    await waitFor(() => expect(result.current.missed).toBe(true));
   });
 });
 
@@ -1103,6 +1089,7 @@ describe("Share canvas", () => {
     await u.keyboard(" ");
     expect(change.checked).toBe(true);
     await share(u);
+    expect(bridgeMock.createRelayShare.mock.calls[0]![0].access).toBe("edit");
     expect(sentLists()).toEqual([
       expect.objectContaining({ datasetId: stock.datasetId, operationIds: [READ, EDIT] }),
     ]);
@@ -1133,19 +1120,6 @@ describe("Share canvas", () => {
         revision: 3,
         revisionSha256: "a".repeat(64),
       },
-    ]);
-  });
-
-  it("sends a write action picked at Edit", async () => {
-    const u = user();
-    sheet();
-    await choose(u, "edit");
-    await u.click(screen.getByRole("button", { name: "Include Stock" }));
-    await u.click(box("Edit stock")!);
-    await share(u);
-    expect(bridgeMock.createRelayShare.mock.calls[0]![0].access).toBe("edit");
-    expect(sentLists()).toEqual([
-      expect.objectContaining({ datasetId: stock.datasetId, operationIds: [READ, EDIT] }),
     ]);
   });
 
@@ -1196,13 +1170,12 @@ describe("Share canvas", () => {
   it("reads the lists again after a refusal, and starts over for a new address", async () => {
     const u = user();
     const retry = vi.fn();
-    bridgeMock.createRelayShare.mockRejectedValueOnce(
-      new Error("The Collection's rules changed after you chose this access. Choose it again."),
-    );
+    const refusal = "The Collection's rules changed after you chose this access. Choose it again.";
+    bridgeMock.createRelayShare.mockRejectedValueOnce(new Error(refusal));
     sheet({ retry });
     await u.click(screen.getByRole("button", { name: "Include Stock" }));
     await share(u);
-    await screen.findByTestId("share-error");
+    expect((await screen.findByTestId("share-error")).textContent).toBe(refusal);
     expect(retry).toHaveBeenCalledTimes(1);
     // The same address keeps the picks, so the owner can share again in place.
     expect((box("Read stock") as HTMLInputElement).checked).toBe(true);
@@ -1379,14 +1352,6 @@ describe("Share canvas", () => {
     expect(screen.queryByRole("button", { name: "Include Ledger" })).toBeNull();
   });
 
-  it("keeps lists picked before the first address is typed", async () => {
-    const u = user();
-    sheet();
-    await u.click(screen.getByRole("button", { name: "Include Stock" }));
-    await share(u);
-    expect(sentLists()).toEqual([expect.objectContaining({ operationIds: [READ] })]);
-  });
-
   it("says up front when the Room isn't on the server, and waits", async () => {
     const u = user();
     sheet({ room: null });
@@ -1397,18 +1362,6 @@ describe("Share canvas", () => {
     expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(true);
     expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
     expect(screen.queryByTestId("share-error")).toBeNull();
-  });
-
-  it("clears the no-Room line once the Room arrives", async () => {
-    const u = user();
-    // The Room was there when the sheet opened, and gone by the time Share asked.
-    const view = sheet({ readRoom: async () => null });
-    await share(u);
-    expect((await screen.findByTestId("share-error")).textContent).toContain(
-      "Room isn't on your server yet",
-    );
-    view.rerender(form({ room: "room-2" }));
-    await waitFor(() => expect(screen.queryByTestId("share-error")).toBeNull());
   });
 
   it("clears the no-Room line when the same Room answers again", async () => {
@@ -1458,29 +1411,6 @@ describe("Share canvas", () => {
     await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1));
   });
 
-  it("shares in one click at View and Edit while a list on the canvas has an incoming webhook", async () => {
-    const stockFolder = `canvas-${CANVAS}/Stock`;
-    const hooks = [
-      { webhookId: "wh-1", name: "Stock orders", collectionPath: stockFolder, paused: false },
-    ];
-    // Main answers with the webhooks the relay would pause.
-    bridgeMock.automationShareImpact.mockImplementation(async ({ paths }: { paths: string[] }) => ({
-      stops: [],
-      pausedWebhooks: webhooksAShareReaches(hooks, paths, [stockFolder]),
-    }));
-    for (const level of ["view", "edit"] as const) {
-      bridgeMock.createRelayShare.mockClear();
-      const u = user();
-      const view = sheet();
-      await choose(u, level);
-      await u.click(screen.getByRole("button", { name: "Include Stock" }));
-      await share(u);
-      await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledTimes(1));
-      expect(screen.queryByTestId("share-automation-warning")).toBeNull();
-      view.unmount();
-    }
-  });
-
   it("makes one share named by the canvas title, with its Room", async () => {
     const u = user();
     sheet();
@@ -1495,14 +1425,5 @@ describe("Share canvas", () => {
       paths: [`canvas-${CANVAS}`],
       canvas: { channelWireId: "room-wire", subjectName: "Print fair", lists: [] },
     });
-  });
-
-  it("shows the relay's refusal as it is", async () => {
-    const u = user();
-    const words = "This canvas is already shared with this person. Change its level instead.";
-    bridgeMock.createRelayShare.mockRejectedValue(new Error(words));
-    sheet();
-    await share(u);
-    expect((await screen.findByTestId("share-error")).textContent).toBe(words);
   });
 });

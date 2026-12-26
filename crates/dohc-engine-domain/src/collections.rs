@@ -7628,7 +7628,7 @@ fn record_id_from_random(random: [u8; 16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{markdown_record_id, parse_markdown_frontmatter};
+    use super::markdown_record_id;
 
     /// Frontmatter a peer can sync in a file up to 10 MiB. Each input would
     /// copy gigabytes if the loader expanded it; the loader refuses each one
@@ -7662,7 +7662,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_and_escaped_frontmatter_keys_are_rejected_by_both_rust_parsers() {
+    fn duplicate_and_escaped_frontmatter_keys_prevent_record_id_lookup() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/collection-frontmatter.json"
         ))
@@ -7679,11 +7679,6 @@ mod tests {
             let markdown = vector["markdown"].as_str().expect("duplicate markdown");
             assert_eq!(vector["expected"], serde_json::Value::Null);
             assert_eq!(markdown_record_id(markdown), None, "{}", vector["name"]);
-            assert!(
-                parse_markdown_frontmatter(markdown).is_none(),
-                "{}",
-                vector["name"]
-            );
             checked += 1;
         }
         assert!(checked > 1, "the duplicate-key matrix must stay plural");

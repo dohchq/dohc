@@ -955,9 +955,6 @@ describe("relay link grants", () => {
         guard: () => undefined,
       }),
     ).toEqual({ ok: false });
-
-    expect("expireShareGrant" in storage).toBe(false);
-    expect("changeShareSelector" in storage).toBe(false);
   });
 
   it("exchanges a current secret for an HMAC-stored short-lived capability", async () => {

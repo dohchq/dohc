@@ -649,24 +649,20 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
             Ok::<_, SyncError>(())
         })
         .expect("plant thread");
-    for (index, kind, payload) in [
+    for (kind, payload) in [
         (
-            0_i64,
             "chat.message.append",
             json!({"messageId":"m","threadId":"thread-out","authorKind":"human","authorDisplayName":"G","body":"x","createdAtMs":1}),
         ),
         (
-            0,
             "chat.reaction.set",
             json!({"reactionId":"r","messageId":"m","threadId":"thread-out","emoji":"👍","authorId":"u","authorKind":"human","authorDisplayName":"U","state":"added","atMs":1}),
         ),
         (
-            0,
             "chat.decision.set",
             json!({"threadId":"thread-out","messageId":"m","state":"open","atMs":1}),
         ),
         (
-            0,
             "chat.attachment.add",
             json!({"attachmentId":"a","threadId":"thread-out","messageId":"m","targetKind":"file","createdAtMs":1}),
         ),
@@ -676,7 +672,7 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
                 apply_shared_envelope(
                     &mut engine,
                     &boundary,
-                    &envelope("granter", index, kind, payload),
+                    &envelope("granter", 0, kind, payload),
                     &NoFaults
                 ),
                 Err(SyncError::ShareBoundaryViolation)

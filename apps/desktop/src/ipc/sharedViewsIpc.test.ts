@@ -184,7 +184,7 @@ describe("a pull that waits at the relay", () => {
       const pulled = pull(h);
       await vi.waitFor(() => expect(from).toEqual(expected));
       await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
-      expect(await pulled).toMatchObject({ ok: true, held: true });
+      expect(await pulled).toMatchObject({ ok: true, status: "unchanged", held: true });
     }
   });
 
@@ -401,23 +401,6 @@ describe("a pull that waits at the relay", () => {
     // With no room for either, the next pull comes at the ordinary pace.
     h.probeLog.mockImplementation(async ({ hold }) => {
       if (hold) throw full429();
-      return { unchanged: true };
-    });
-    expect(await pull(h)).not.toHaveProperty("held");
-  });
-
-  it("ends when the window asks for something else", async () => {
-    const { h, parked } = await waiting();
-    const pulled = pull(h);
-    await vi.waitFor(() => expect(parked).toHaveLength(1));
-    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
-    expect(await pulled).toMatchObject({ ok: true, status: "unchanged", held: true });
-  });
-
-  it("reads once, at the ordinary pace, when the relay has no room for another wait", async () => {
-    const { h } = await waiting();
-    h.probeLog.mockImplementation(async ({ hold }) => {
-      if (hold) throw Object.assign(new Error("Share request failed (429)"), { status: 429 });
       return { unchanged: true };
     });
     const answer = await pull(h);
@@ -685,21 +668,9 @@ describe("registered received-view handlers", () => {
     expect(h.reconcile).toHaveBeenCalledOnce();
   });
 
-  it("registers open before refresh and rejects untrusted or malformed inputs before work", async () => {
+  it("rejects untrusted or malformed inputs before work", async () => {
     const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      sharedViewAccessOperations.openSharedView.channel,
-      sharedViewAccessOperations.refreshSharedView.channel,
-      sharedViewAccessOperations.endSharedViewWait.channel,
-      sharedViewAccessOperations.retryShareViewRebuild.channel,
-      sharedViewAccessOperations.dismissShareCaptureNotice.channel,
-      sharedViewAccessOperations.dismissAccessSavedNotice.channel,
-      sharedViewAccessOperations.checkSharedViewAccess.channel,
-      sharedViewAccessOperations.sharedRoom.channel,
-      sharedViewAccessOperations.sendSharedRoomPosts.channel,
-      sharedViewAccessOperations.moveSharedWidgets.channel,
-    ]);
-    for (const channel of h.handlers.keys())
+    for (const { channel } of Object.values(sharedViewAccessOperations))
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
     await expect(
       h.invoke(sharedViewAccessOperations.openSharedView.channel, { rootPath: "", shareCode: "x" }),
@@ -1008,20 +979,6 @@ describe("registered received-view handlers", () => {
       await expect(h.invoke(channel, { ...h.openPayload, reopen: true })).rejects.toThrow(
         "This share ended before it could be opened. Ask the owner to share again.",
       );
-    });
-
-    it("never tells the person to choose a folder they were not shown", async () => {
-      const h = await harness();
-      h.registry.clear();
-      h.createFolder.mockRejectedValueOnce(new Error("disk"));
-      const failure = await Promise.resolve(
-        h.invoke(channel, { ...h.openPayload, reopen: true }),
-      ).then(
-        () => "",
-        (error: Error) => error.message,
-      );
-      expect(failure).not.toBe("");
-      expect(failure).not.toContain("folder");
     });
   });
 

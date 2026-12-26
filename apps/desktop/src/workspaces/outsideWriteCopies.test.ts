@@ -24,21 +24,18 @@ async function setup() {
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 describe("materialization keeps outside bytes before replacement", () => {
-  it.each(["different"])(
-    "keeps bytes with a %s baseline and rediscovers the copy after restart",
-    async (baseline) => {
-      const { rootPath, workspace, copies, recorded, isRecorded } = await setup();
-      await writeFile(join(rootPath, "n.md"), Buffer.from([65, 255, 0, 10]));
-      if (baseline === "different") recorded.set("n.md", hash("BASE"));
-      await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
-      const rows = await outsideWriteCopies(workspace).list();
-      expect(rows).toEqual([["n.md", "n (kept copy).md", expect.any(String)]]);
-      expect(await readFile(join(rootPath, rows[0]![1]))).toEqual(Buffer.from([65, 255, 0, 10]));
-      expect(await readFile(join(rootPath, "n.md"))).toEqual(Buffer.from([65, 255, 0, 10]));
-      await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
-      expect(await copies.list()).toEqual(rows);
-    },
-  );
+  it("keeps bytes with a different baseline and rediscovers the copy after restart", async () => {
+    const { rootPath, workspace, copies, recorded, isRecorded } = await setup();
+    await writeFile(join(rootPath, "n.md"), Buffer.from([65, 255, 0, 10]));
+    recorded.set("n.md", hash("BASE"));
+    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
+    const rows = await outsideWriteCopies(workspace).list();
+    expect(rows).toEqual([["n.md", "n (kept copy).md", expect.any(String)]]);
+    expect(await readFile(join(rootPath, rows[0]![1]))).toEqual(Buffer.from([65, 255, 0, 10]));
+    expect(await readFile(join(rootPath, "n.md"))).toEqual(Buffer.from([65, 255, 0, 10]));
+    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
+    expect(await copies.list()).toEqual(rows);
+  });
 
   it("does not replace the original if the durable receipt fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();

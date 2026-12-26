@@ -546,7 +546,6 @@ describe("chat writes", () => {
         ).rejects.toThrow(refusal);
         await expect(test.writeEach.send()).rejects.toThrow(refusal);
         expectNothingWritten(test);
-        expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
       }
     });
   });

@@ -15,9 +15,9 @@ import { appendToLine } from "../testing/noteLines";
 
 const engine = requireEngineBinaryOrSkip();
 
-it.skipIf(engine.missing).each(["quit"] as const)(
-  "%s drains unacknowledged typing after a refused settle and recovers it once",
-  async (mode) => {
+it.skipIf(engine.missing)(
+  "quit drains unacknowledged typing after a refused settle and recovers it once",
+  async () => {
     const rootPath = await createTestScratch("dohc-quit-refused-settle-");
     const workspaceId = "quit-refused-settle";
     const path = "note.md";
@@ -67,15 +67,10 @@ it.skipIf(engine.missing).each(["quit"] as const)(
       session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, before));
       await recording.promise;
       expect(journaled).toBe(false);
-      if (mode === "quit") {
-        running.capture.beginShutdown();
-        running.sessions.beginShutdown();
-      }
-      const closing = session.close(mode === "quit" ? { shuttingDown: true } : undefined);
-      const outcome =
-        mode === "quit"
-          ? expect(closing).resolves.toBeUndefined()
-          : expect(closing).rejects.toThrow("conflict-stale-target");
+      running.capture.beginShutdown();
+      running.sessions.beginShutdown();
+      const closing = session.close({ shuttingDown: true });
+      const outcome = expect(closing).resolves.toBeUndefined();
       acknowledge.resolve();
       await outcome;
       expect(journaled).toBe(true);

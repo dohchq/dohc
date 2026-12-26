@@ -304,8 +304,7 @@ it("sends agent hues only to each window's currently admitted workspace", async 
   const f = fixture();
   const first = new Window(),
     same = new Window(),
-    other = new Window(),
-    utility = new Window();
+    other = new Window();
   for (const window of [first, same, other]) f.windows.trackWorkspaceWindow(window.native);
   await f.sessions.open(
     first.webContents.native,
@@ -330,7 +329,6 @@ it("sends agent hues only to each window's currently admitted workspace", async 
       event,
     );
   expect(other.webContents.send).not.toHaveBeenCalled();
-  expect(utility.webContents.send).not.toHaveBeenCalled();
   await f.sessions.retireAfterCrash(first.webContents.native);
   first.webContents.send.mockClear();
   f.windows.broadcastAgentColor(event);

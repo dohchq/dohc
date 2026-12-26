@@ -29,7 +29,7 @@ const LISTED =
 
 type Step = (editor: Person) => void;
 
-function conflict(mine: Step, theirs: Step, seen = false): OwnerYDocOutboxRecovery {
+function conflict(mine: Step, theirs: Step): OwnerYDocOutboxRecovery {
   const start = markdownToYDoc(NOTE);
   const baseUpdate = Y.encodeStateAsUpdate(start);
   start.destroy();
@@ -37,7 +37,6 @@ function conflict(mine: Step, theirs: Step, seen = false): OwnerYDocOutboxRecove
   const other = person(baseUpdate, 2);
   mine(me);
   const update = Y.mergeUpdates(me.sent);
-  if (seen) other.receive(update);
   theirs(other);
   const checkpoint = Y.encodeStateAsUpdate(other.doc);
   return {
@@ -135,21 +134,9 @@ async function saved(recovery: OwnerYDocOutboxRecovery) {
   };
 }
 
-it.each<[string, Step, Step, boolean, string, string, number]>([
-  [
-    "a tick on a to-do someone else deleted",
-    tick(true),
-    (editor) => remove(editor, named("taskList")),
-    false,
-    NOTE.replace("- [ ] tick me\n\n", ""),
-    "Ticked a to-do that was deleted.\n",
-    1,
-  ],
-])(
-  "lists %s at the end of a format-2 note's readable copy",
-  async (_case, mine, theirs, seen, note, listed, count) => {
-    const copy = await saved(conflict(mine, theirs, seen));
-    expect(copy.markdown).toBe(listed === "" ? note : `${note}\n${LISTED}${listed}`);
-    expect(copy.notInNote).toBe(count);
-  },
-);
+it("lists a tick on a deleted to-do at the end of a format-2 note's readable copy", async () => {
+  const copy = await saved(conflict(tick(true), (editor) => remove(editor, named("taskList"))));
+  const note = NOTE.replace("- [ ] tick me\n\n", "");
+  expect(copy.markdown).toBe(`${note}\n${LISTED}Ticked a to-do that was deleted.\n`);
+  expect(copy.notInNote).toBe(1);
+});

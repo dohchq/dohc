@@ -550,54 +550,47 @@ it("service replication refuses foreign workspaces and account administration", 
   });
 });
 
-it.each(["log"] as const)(
-  "a service token revoked during the %s body cannot mutate storage",
-  async (kind) => {
-    const f = await fixture(),
-      bearer = deriveServiceHostBearer(
-        f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
-        { key, namespace },
-      );
-    const handler = serviceReplication(f.storage);
-    const pending = deferredBody(
-      "POST",
-      `https://relay.test/sync/${scope.workspaceId}/hosted/${kind}`,
-      {
-        authorization: `Bearer ${bearer}`,
-        "content-type": "application/json",
-      },
+it("a service token revoked during the log body cannot mutate storage", async () => {
+  const f = await fixture(),
+    bearer = deriveServiceHostBearer(
+      f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
+      { key, namespace },
     );
-    const result = handler(pending.request);
-    await pending.started;
-    f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
-    f.release(binding.objectId);
-    pending.finish(
-      new TextEncoder().encode(
-        JSON.stringify({
-          replicationEpoch: "epoch",
-          streamIdentity: "stream",
-          originId: "service-host:native",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              recordedAtMs: 10,
-              payload: { operation: "write" },
-            },
-          ],
-        }),
-      ),
-    );
-    expect((await result).status).toBe(404);
-    expect(
-      f.storage.fetchLogCoordinate({
-        workspaceId: scope.workspaceId,
+  const handler = serviceReplication(f.storage);
+  const pending = deferredBody("POST", `https://relay.test/sync/${scope.workspaceId}/hosted/log`, {
+    authorization: `Bearer ${bearer}`,
+    "content-type": "application/json",
+  });
+  const result = handler(pending.request);
+  await pending.started;
+  f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
+  f.release(binding.objectId);
+  pending.finish(
+    new TextEncoder().encode(
+      JSON.stringify({
+        replicationEpoch: "epoch",
+        streamIdentity: "stream",
         originId: "service-host:native",
-        originSeq: 0,
+        ops: [
+          {
+            originSeq: 0,
+            opKind: "moment.append",
+            recordedAtMs: 10,
+            payload: { operation: "write" },
+          },
+        ],
       }),
-    ).toBeNull();
-  },
-);
+    ),
+  );
+  expect((await result).status).toBe(404);
+  expect(
+    f.storage.fetchLogCoordinate({
+      workspaceId: scope.workspaceId,
+      originId: "service-host:native",
+      originSeq: 0,
+    }),
+  ).toBeNull();
+});
 
 it("retires an owner document, lists it separately, and resumes its retained identity without a supplied share", async () => {
   const f = await fixture(),

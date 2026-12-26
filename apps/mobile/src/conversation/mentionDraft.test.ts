@@ -1,18 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { ClearRequest, FieldChange } from "../../modules/chat-composer";
-import { clearedBy, EMPTY_DRAFT, fieldChanged, type Draft } from "./conversationWrites";
+import type { FieldChange } from "../../modules/chat-composer";
 import {
   acceptsReport,
   activeMention,
   latestSnapshot,
   mentionMatches,
-  NO_REPLACING,
   phoneMentions,
-  replacementAnswered,
   replaceRequest,
-  snapshotOf,
   type FieldSnapshot,
-  type Replacing,
 } from "./mentionDraft";
 
 /** A report from the native field, with the caret at the text's end unless `fields` say more. */
@@ -35,44 +30,19 @@ const report = (
 const snap = (text: string, fields: Partial<FieldChange> = {}): FieldSnapshot =>
   latestSnapshot(null, report(text, 4, 9, fields));
 
-describe("a report that comes late", () => {
-  /** What the composer holds once it has taken `changes` in order, as its field handler takes them. */
-  function take(changes: readonly FieldChange[], request: ClearRequest, start: Replacing) {
-    let accepted = 0;
-    let field: FieldSnapshot | null = null;
-    let draft: Draft = EMPTY_DRAFT;
-    let replacing = start;
-    let refused = 0;
-    const texts: string[] = [];
-    let clears = 0;
-    for (const change of changes) {
-      if (change.replaced !== undefined) replacing = replacementAnswered(replacing, change);
-      if (!acceptsReport(accepted, change)) continue;
-      accepted = change.sequence;
-      field = snapshotOf(change);
-      if (change.refused !== 0) refused = change.refused;
-      draft = fieldChanged(draft, change, request, null);
-      texts.push(change.text);
-      if (clearedBy(change, request)) clears += 1;
-    }
-    return { accepted, field, draft, replacing, refused, texts, clears };
-  }
-
-  it("changes nothing when sequence 10 comes after 11, even a clear already answered", () => {
-    const request = { revision: 4, token: 1 };
-    const cleared = report("", 5, 10, { cleared: 1 });
-    const typed = report("AB", 6, 11, { selectionStart: 1, selectionEnd: 1 });
-    const taken = take(
-      [cleared, typed, report("A", 5, 10, { refused: 2 }), cleared],
-      request,
-      NO_REPLACING,
-    );
-    expect(taken.accepted).toBe(11);
-    expect(taken.field).toEqual(snapshotOf(typed));
-    expect(taken.draft).toMatchObject({ text: "AB", textRevision: 6 });
-    expect(taken.texts).toEqual(["", "AB"]);
-    expect(taken.refused).toBe(0);
-    expect(taken.clears).toBe(1);
+it("keeps the typed text and caret when a clear arrives late", () => {
+  const cleared = report("", 5, 10, { cleared: 1 });
+  const typed = report("AB", 6, 11, { selectionStart: 1, selectionEnd: 1 });
+  expect(acceptsReport(10, typed)).toBe(true);
+  expect(acceptsReport(11, typed)).toBe(false);
+  expect(acceptsReport(11, cleared)).toBe(false);
+  const current = latestSnapshot(latestSnapshot(null, cleared), typed);
+  expect(latestSnapshot(current, cleared)).toEqual({
+    text: "AB",
+    revision: 6,
+    sequence: 11,
+    selectionStart: 1,
+    selectionEnd: 1,
   });
 });
 

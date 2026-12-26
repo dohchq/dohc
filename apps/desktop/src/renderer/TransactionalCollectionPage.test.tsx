@@ -918,19 +918,6 @@ describe("a read in place the server refuses", () => {
     expect(reads()).toBe(2);
   });
 
-  it("clears the list when the read that waited finds access lost", async () => {
-    const { server, pass } = await shared();
-    await screen.findByText("Alice");
-    server.refuse = tooMany();
-    type("Name", "Alicia");
-    await pass(1_000);
-    expect(screen.queryByRole("grid")).not.toBeNull();
-    server.refuse = acrossIpc(new Error("Collection access or rules changed. Reconnect."));
-    await pass(5_000);
-    expect(screen.queryByRole("grid")).toBeNull();
-    screen.getByText(/could not load People/);
-  });
-
   it("leaves a read that waits in place when records change elsewhere, and still clears the list for lost access", async () => {
     const { server, reads, pass, rerender, props } = await shared();
     await screen.findByText("Alice");
@@ -1002,8 +989,13 @@ describe("a read in place the server refuses", () => {
     expect(cell("Name").textContent).toBe("Alicia");
   });
 
-  it("hides a deleted record while the read that shows it gone waits", async () => {
-    const { server, reads, pass } = await shared({ confirmDelete: async () => true });
+  it.each([
+    ["a read in place", false],
+    ["a full read", true],
+  ])("keeps a deleted record away through an offline copy that %s gets", async (_what, full) => {
+    const { server, reads, pass, rerender, props } = await shared({
+      confirmDelete: async () => true,
+    });
     await screen.findByText("Alice");
     server.refuse = tooMany();
     openPanel();
@@ -1013,18 +1005,6 @@ describe("a read in place the server refuses", () => {
     expect(reads()).toBe(2);
     expect(cell("Name").textContent).toBe("Bea");
     expect(screen.queryByText("Alice")).toBeNull();
-  });
-
-  it.each([
-    ["a read in place", false],
-    ["a full read", true],
-  ])("keeps a deleted record away through an offline copy that %s gets", async (_what, full) => {
-    const { server, pass, rerender, props } = await shared({ confirmDelete: async () => true });
-    await screen.findByText("Alice");
-    server.refuse = tooMany();
-    openPanel();
-    fireEvent.click(recordCommand("Delete record…"));
-    await pass(1_000);
     server.refuse = null;
     server.offline = true;
     if (full) rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);

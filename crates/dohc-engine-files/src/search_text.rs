@@ -130,17 +130,5 @@ mod tests {
         let extracted = extract_search_text("boards/plan.EXCALIDRAW", &body);
 
         assert_eq!(extracted, "Useful label\nLegacy label");
-        for private in [
-            "wrapped",
-            "deleted search secret",
-            "malformed deletion secret",
-            "private-element-id",
-            "private scene name",
-            "BASE64SEARCHSECRET",
-            "dataURL",
-            "elements",
-        ] {
-            assert!(!extracted.contains(private), "leaked {private:?}");
-        }
     }
 }

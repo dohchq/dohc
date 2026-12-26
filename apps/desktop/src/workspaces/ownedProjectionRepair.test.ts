@@ -138,10 +138,8 @@ describe("createOwnedProjectionRepairer", () => {
 
   it.each<{
     name: string;
-    repair: ShareViewReconcileOutcome | Error;
-    after?: ShareViewProjectionStatus | Error;
+    repair: ShareViewReconcileOutcome;
     writeLands?: boolean;
-    refusal?: RegExp;
   }>([
     {
       name: "lets a write queued behind a no-op repair land",
@@ -152,31 +150,21 @@ describe("createOwnedProjectionRepairer", () => {
       name: "refuses a write queued behind a repair that restored a path",
       repair: { ...validRepair, repairedPaths: 1 },
     },
-  ])(
-    "$name",
-    async ({ name, repair, after = { state: "current" }, writeLands = false, refusal }) => {
-      const rootPath = join(tmpdir(), `dohc-owned-projection-write-${name.replaceAll(" ", "-")}`);
-      const statuses: Array<ShareViewProjectionStatus | Error> = [{ state: "current" }, after];
-      let write: Promise<string> | undefined;
-      const repairing = createOwnedProjectionRepairer({
-        projectionStatus: vi.fn(async () => {
-          const status = statuses.shift() ?? { state: "current" as const };
-          if (status instanceof Error) throw status;
-          return status;
-        }),
-        reconcile: vi.fn(async () => {
-          // The write arrives while the repair holds the workspace, so it is
-          // admitted before the repair ends and runs after it.
-          write = withStaleSensitiveWorkspaceOperation(rootPath, async () => "written");
-          if (repair instanceof Error) throw repair;
-          return repair;
-        }),
-      })({ rootPath, target });
+  ])("$name", async ({ name, repair, writeLands = false }) => {
+    const rootPath = join(tmpdir(), `dohc-owned-projection-write-${name.replaceAll(" ", "-")}`);
+    let write: Promise<string> | undefined;
+    const repairing = createOwnedProjectionRepairer({
+      projectionStatus: vi.fn(async () => ({ state: "current" as const })),
+      reconcile: vi.fn(async () => {
+        // The write arrives while the repair holds the workspace, so it is
+        // admitted before the repair ends and runs after it.
+        write = withStaleSensitiveWorkspaceOperation(rootPath, async () => "written");
+        return repair;
+      }),
+    })({ rootPath, target });
 
-      if (refusal) await expect(repairing).rejects.toThrow(refusal);
-      else await repairing;
-      if (writeLands) await expect(write).resolves.toBe("written");
-      else await expect(write).rejects.toThrow(/changed before this write started/);
-    },
-  );
+    await repairing;
+    if (writeLands) await expect(write).resolves.toBe("written");
+    else await expect(write).rejects.toThrow(/changed before this write started/);
+  });
 });

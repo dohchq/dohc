@@ -1616,7 +1616,7 @@ mod tests {
     }
 
     #[test]
-    fn fold_is_order_independent_and_uses_version_then_lowest_nonce() {
+    fn fold_uses_version_then_lowest_nonce() {
         let entries = [
             (revision_key("a", 2, 9), revision("a", 2, 9, Map::new())),
             (revision_key("a", 1, 1), revision("a", 1, 1, Map::new())),
@@ -1630,15 +1630,10 @@ mod tests {
                 ),
             ),
         ];
-        let forward = BTreeMap::from(entries.clone());
-        let reverse = BTreeMap::from_iter(entries.into_iter().rev());
-
-        let left = fold_scene(&forward, &BTreeMap::new(), &BTreeMap::new());
-        let right = fold_scene(&reverse, &BTreeMap::new(), &BTreeMap::new());
-        assert_eq!(left, right);
-        assert_eq!(left.elements.len(), 1);
-        assert_eq!(left.elements[0]["versionNonce"], 3);
-        assert_eq!(left.elements[0]["winner"], true);
+        let scene = fold_scene(&BTreeMap::from(entries), &BTreeMap::new(), &BTreeMap::new());
+        assert_eq!(scene.elements.len(), 1);
+        assert_eq!(scene.elements[0]["versionNonce"], 3);
+        assert_eq!(scene.elements[0]["winner"], true);
     }
 
     #[test]

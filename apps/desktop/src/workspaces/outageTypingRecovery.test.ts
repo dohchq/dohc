@@ -31,42 +31,39 @@ const checkpoint: OutageTypingCheckpoint = {
   ],
 };
 const cutOff = (content: string) => content.slice(0, content.indexOf('"updateBase64"'));
-it.each([["a record cut off on disk", cutOff]])(
-  "keeps %s from the engine and still recovers the others",
-  async (_name, damage) => {
-    const directory = await createTestScratch("typing-invalid-");
-    await writeTypingCheckpoint(directory, checkpoint);
-    const { file } = (await readTypingCheckpoints(directory, "workspace"))[0]!;
-    const damaged = damage(await readFile(file, "utf8"));
-    await writeFile(file, damaged);
-    await writeTypingCheckpoint(directory, {
-      ...checkpoint,
-      checkpointId: "good",
-      objectId: "other",
-      path: "other.md",
-    });
-    const importer = vi.fn(async () => ({
-      committed: true as const,
-      outcome: "imported" as const,
-      momentId: "moment",
-    }));
-    const failure = vi.fn();
-    await importTypingCheckpoints(directory, "workspace", importer, failure, vi.fn());
-    expect(importer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: "other.md" }));
-    expect(failure).toHaveBeenCalledExactlyOnceWith({
-      kind: "import",
-      path: "note.md",
-      detail: "Invalid typing recovery record.",
-      checkpointId: basename(file, ".json"),
-    });
-    expect(await readFile(file, "utf8")).toBe(damaged);
+it("keeps a record cut off on disk from the engine and still recovers the others", async () => {
+  const directory = await createTestScratch("typing-invalid-");
+  await writeTypingCheckpoint(directory, checkpoint);
+  const { file } = (await readTypingCheckpoints(directory, "workspace"))[0]!;
+  const damaged = cutOff(await readFile(file, "utf8"));
+  await writeFile(file, damaged);
+  await writeTypingCheckpoint(directory, {
+    ...checkpoint,
+    checkpointId: "good",
+    objectId: "other",
+    path: "other.md",
+  });
+  const importer = vi.fn(async () => ({
+    committed: true as const,
+    outcome: "imported" as const,
+    momentId: "moment",
+  }));
+  const failure = vi.fn();
+  await importTypingCheckpoints(directory, "workspace", importer, failure, vi.fn());
+  expect(importer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: "other.md" }));
+  expect(failure).toHaveBeenCalledExactlyOnceWith({
+    kind: "import",
+    path: "note.md",
+    detail: "Invalid typing recovery record.",
+    checkpointId: basename(file, ".json"),
+  });
+  expect(await readFile(file, "utf8")).toBe(damaged);
 
-    // Another home's damaged record is not this home's to report.
-    failure.mockClear();
-    await importTypingCheckpoints(directory, "elsewhere", importer, failure, vi.fn());
-    expect(failure).not.toHaveBeenCalled();
-  },
-);
+  // Another home's damaged record is not this home's to report.
+  failure.mockClear();
+  await importTypingCheckpoints(directory, "elsewhere", importer, failure, vi.fn());
+  expect(failure).not.toHaveBeenCalled();
+});
 
 it("a later session never overwrites typing whose import was refused", async () => {
   const directory = await createTestScratch("typing-retained-");

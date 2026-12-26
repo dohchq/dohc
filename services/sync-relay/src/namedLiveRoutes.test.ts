@@ -63,37 +63,30 @@ afterEach(async () => {
   for (const cleanup of owned) await cleanup();
 });
 
-it.each([true])(
-  "mints through actual HTTP auth and redeems once before exposing only live frames; link=%s",
-  async (link) => {
-    const f = await fixture(limits, link),
-      minted = await f.mint();
-    expect(Object.keys(minted).sort()).toEqual(
-      link ? ["expiresAtMs", "publicPrincipalId", "token"] : ["expiresAtMs", "token"],
-    );
-    if (link) {
-      const publicId = minted.publicPrincipalId;
-      expect(publicId).toMatch(/^public_/);
-      expect(
-        f.raw.prepare("SELECT public_principal_id FROM sync_relay_app_public_principals").get(),
-      ).toEqual({ public_principal_id: publicId });
-      expect((await f.mint()) as Record<string, unknown>).toMatchObject({
-        publicPrincipalId: publicId,
-      });
-    }
-    const browser = f.connect(minted.token);
-    expect(await browser.status).toBe(101);
-    await browser.until(() => browser.received.some((frame) => frame.kind === "welcome"));
-    expect(browser.ws.protocol).toBe("dohc-live-v1");
-    expect(browser.received[0]).toMatchObject({ kind: "welcome", hostEpoch: host.hostEpoch });
-    expect(JSON.stringify(browser.received)).not.toContain("never-send-native-handle");
-    expect(JSON.stringify(browser.received)).not.toContain("registrationId");
-    expect(
-      f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get(),
-    ).toEqual({ redeemed_at_ms: 1000 });
-    expect(await f.connect(minted.token).status).toBe(404);
-  },
-);
+it("mints a link ticket through HTTP auth and redeems it once before exposing only live frames", async () => {
+  const f = await fixture(limits, true),
+    minted = await f.mint();
+  expect(Object.keys(minted).sort()).toEqual(["expiresAtMs", "publicPrincipalId", "token"]);
+  const publicId = minted.publicPrincipalId;
+  expect(publicId).toMatch(/^public_/);
+  expect(
+    f.raw.prepare("SELECT public_principal_id FROM sync_relay_app_public_principals").get(),
+  ).toEqual({ public_principal_id: publicId });
+  expect((await f.mint()) as Record<string, unknown>).toMatchObject({
+    publicPrincipalId: publicId,
+  });
+  const browser = f.connect(minted.token);
+  expect(await browser.status).toBe(101);
+  await browser.until(() => browser.received.some((frame) => frame.kind === "welcome"));
+  expect(browser.ws.protocol).toBe("dohc-live-v1");
+  expect(browser.received[0]).toMatchObject({ kind: "welcome", hostEpoch: host.hostEpoch });
+  expect(JSON.stringify(browser.received)).not.toContain("never-send-native-handle");
+  expect(JSON.stringify(browser.received)).not.toContain("registrationId");
+  expect(f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get()).toEqual(
+    { redeemed_at_ms: 1000 },
+  );
+  expect(await f.connect(minted.token).status).toBe(404);
+});
 
 it.each(["anonymous", "account=other"])(
   "refuses %s on HTTP and WebSocket without consuming the valid ticket",
@@ -441,24 +434,19 @@ describe("an owner's phone", () => {
   });
 
   describe("and browser", () => {
-    const mintBrowser = (f: Fixture, changed: Partial<typeof browserScope> = {}) =>
-      mintPhone(f, { ...browserScope, ...changed });
+    const mintBrowser = (f: Fixture) => mintPhone(f, browserScope);
 
-    it.each<[string, Partial<typeof browserScope>, Record<string, string>]>([
-      ["another account", {}, { ...browserHeaders, cookie: "account=browser:owner-2" }],
-      ["a member", {}, { ...browserHeaders, cookie: `account=browser:${scope.userId}` }],
-      ["another origin", {}, { ...browserHeaders, origin: "https://foreign.example" }],
-    ])(
-      "refuses %s as a missing workspace, and spends no ticket",
-      async (_name, changed, headers) => {
-        const f = await phoneFixture();
-        const { token } = await mintBrowser(f, changed);
-        expect(await f.connect(token, "", headers).status).toBe(404);
-        expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
-        if (Object.keys(changed).length === 0)
-          expect(await f.connect(token, "", browserHeaders).status).toBe(101);
-      },
-    );
+    it.each<[string, Record<string, string>]>([
+      ["another account", { ...browserHeaders, cookie: "account=browser:owner-2" }],
+      ["a member", { ...browserHeaders, cookie: `account=browser:${scope.userId}` }],
+      ["another origin", { ...browserHeaders, origin: "https://foreign.example" }],
+    ])("refuses %s as a missing workspace, and spends no ticket", async (_name, headers) => {
+      const f = await phoneFixture();
+      const { token } = await mintBrowser(f);
+      expect(await f.connect(token, "", headers).status).toBe(404);
+      expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
+      expect(await f.connect(token, "", browserHeaders).status).toBe(101);
+    });
 
     describe("have their sign-ins read again every minute", () => {
       const databaseSilent = new Error("Query read timeout");

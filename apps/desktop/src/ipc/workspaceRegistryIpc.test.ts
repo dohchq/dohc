@@ -120,7 +120,6 @@ async function registryHarness() {
   return {
     home,
     roots,
-    handlers,
     createFolder,
     register,
     refresh,
@@ -136,9 +135,9 @@ async function registryHarness() {
 }
 
 describe("registered workspace registry handlers", () => {
-  it("registers the registry channels and rejects untrusted senders before work", async () => {
+  it("rejects untrusted senders on every registry channel before work", async () => {
     const h = await registryHarness();
-    expect([...h.handlers.keys()]).toEqual([
+    for (const channel of [
       CHANNELS.pickWorkspaceRoot,
       CHANNELS.getWorkspaceRegistry,
       CHANNELS.getDefaultWorkspaceRoot,
@@ -150,8 +149,7 @@ describe("registered workspace registry handlers", () => {
       CHANNELS.openWorkspaceManager,
       CHANNELS.closeThisWindow,
       CHANNELS.revealWorkspaceFolder,
-    ]);
-    for (const channel of h.handlers.keys())
+    ])
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
     expect(h.pick).not.toHaveBeenCalled();
     expect(h.createFolder).not.toHaveBeenCalled();

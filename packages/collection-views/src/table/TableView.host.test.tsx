@@ -447,6 +447,11 @@ describe("what the host allows and has not confirmed", () => {
     set({});
     expect(landed()).toBe(0);
 
+    // A bulk save without any local tick.
+    set({ "rec-a:done": pending(true), "rec-b:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+
     fireEvent.click(box(0));
     set({ "rec-a:done": pending(true) });
     expect(landed()).toBe(0);
@@ -490,16 +495,5 @@ describe("what the host allows and has not confirmed", () => {
     set({ "rec-a:done": pending(true) });
     set({});
     expect(landed()).toBe(0);
-  });
-
-  it("does not land a box for each row a bulk edit saves", () => {
-    const { store, set } = statusStore();
-    const { grid } = setup({ cellStatuses: store });
-    set({
-      "rec-a:done": { state: "pending", value: true },
-      "rec-b:done": { state: "pending", value: true },
-    });
-    set({});
-    expect(grid.querySelectorAll(".dohc-landed")).toHaveLength(0);
   });
 });

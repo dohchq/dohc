@@ -223,9 +223,7 @@ async function harness(shared = false, hooks: { disposeState?: () => void } = {}
     openWorkspaceActivity: activity,
   });
   registrations.registerChatRunRecords();
-  const groupSizes = [handlers.size];
   registrations.registerAgentRuns();
-  groupSizes.push(handlers.size);
   const invoke = (
     channel: string,
     payload: unknown = {
@@ -265,7 +263,6 @@ async function harness(shared = false, hooks: { disposeState?: () => void } = {}
     config,
     detection,
     handlers,
-    groupSizes,
     invoke,
     durableRuns: async () =>
       JSON.parse(
@@ -298,10 +295,9 @@ const channels = [
 ];
 
 describe("agent run IPC registrations", () => {
-  it("registers each original group and rejects untrusted callers before parsing", async () => {
+  it("registers the run channels and rejects untrusted callers before parsing", async () => {
     const h = await harness();
-    expect(h.groupSizes).toEqual([1, 11]);
-    expect([...h.handlers.keys()]).toEqual(channels);
+    expect(new Set(h.handlers.keys())).toEqual(new Set(channels));
     for (const channel of channels)
       await expect(h.invoke(channel, null, new Sender(-1))).rejects.toThrow("untrusted");
     expect(h.requireWorkspace).not.toHaveBeenCalled();

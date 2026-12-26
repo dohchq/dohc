@@ -353,9 +353,9 @@ const LISTS = [
   { limit: 5, filters: [{ fieldId: DONE, value: true }] },
 ];
 
-it.each([1])("shows exactly the host's list after any changes, seed %i", async (seed) => {
+it("shows exactly the host's list after any changes, seed 1", async () => {
   const f = await fixture(),
-    dice = random(seed),
+    dice = random(1),
     { below, pick } = dice;
   const add = async () => {
     const fresh = rowId(dice);

@@ -238,8 +238,8 @@ function rowKey(row: ChangesetRow): string {
 }
 
 describe("changeset decoder", () => {
-  it.each([1])("reads what a SQLite session recorded, seed %i", (seed) => {
-    const next = random(seed);
+  it("reads what a SQLite session recorded, seed 1", () => {
+    const next = random(1);
     const db = new DatabaseSync(":memory:");
     try {
       const tables = fuzzTables(next);

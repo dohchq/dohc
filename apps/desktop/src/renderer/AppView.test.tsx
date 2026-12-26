@@ -154,7 +154,6 @@ const viewIdOf = () =>
   (appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0] as OpenRequest)
     .viewId;
 const opens = () => appView.mock.calls.filter(([request]) => request.action === "open").length;
-const toolbar = () => within(screen.getByTestId("app-view-host").querySelector("header")!);
 // Keys typed in the app reach dohc as shortcuts main forwards.
 function press(key: string, modifiers: { ctrlKey?: boolean } = {}) {
   emit({
@@ -197,14 +196,7 @@ function AppViewHost(props: HarnessProps) {
     notices,
     reportError: props.reportError,
   });
-  return (
-    <div data-testid="app-view-host">
-      <header>
-        <span>Preorders</span>
-      </header>
-      <AppViewBody view={view} onReview={() => undefined} />
-    </div>
-  );
+  return <AppViewBody view={view} onReview={() => undefined} />;
 }
 function Page(props: HarnessProps) {
   return (
@@ -418,6 +410,5 @@ describe("an owner app in its Widget", () => {
       }),
     );
     expect(webview().getAttribute("src")).toBe(fresh);
-    expect(toolbar().getByText("Preorders")).toBeTruthy();
   });
 });

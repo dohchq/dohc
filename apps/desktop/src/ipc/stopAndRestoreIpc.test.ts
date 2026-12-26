@@ -436,103 +436,98 @@ describe("stop and restore in main", () => {
     return { rootPath: root, store, target };
   }
 
-  it.each(["person"] as const)(
-    "keeps a reactivated %s grant after a crash immediately after revocation",
-    async (kind: "person" | "link") => {
-      const { store, target, rootPath } = await pendingFileUndo(kind);
-      const entry = (await store.pendingRestores())[0]!;
-      entry.session!.undoingFiles = true;
-      await store.savePendingRestore(entry);
-      const grantId = entry.session!.grants[0]!;
-      const rows = [grant({})];
-      const links = [[{ shareId: "share-link", grantId, status: "active", dependents: [] }]];
-      const f = fixture({
-        rootPath,
-        runStore: store,
-        granted: rows,
-        links,
-        afterRevoke: async () => {
-          throw Error("Crash after revocation");
-        },
-      });
-      await expect(f.call(CHANNELS.stopAndRestore, { target })).rejects.toThrow(
-        "Crash after revocation",
-      );
-      expect(kind === "person" ? rows[0]!.revokedAtMs : links[0]![0]!.status).toBe(
-        kind === "person" ? 3 : "revoked",
-      );
-      const reopened = createAutomationRunStore(preparedAutomationStoreFolder(rootPath));
-      expect((await reopened.pendingRestores())[0]!.session!.nextGrants).toEqual([grantId]);
-      const newMoment = {
-        ...schemaMoment,
-        id: "reactivated-write",
-        objectId: "reactivated-object",
-        path: "notes/reactivated.txt",
-      };
-      const retry = fixture({
-        rootPath,
-        runStore: reopened,
-        granted: rows,
-        links,
-        moment: newMoment,
-        undoRunsOf: async () => NOTHING,
-        ledger: {
-          [grantId]: [
-            {
-              writes: [
-                {
-                  committedAtMs: 4,
-                  files: [
-                    {
-                      path: newMoment.path,
-                      objectId: newMoment.objectId,
-                      momentId: newMoment.id,
-                      created: false,
-                    },
-                  ],
-                },
-              ],
-              nextAfterOriginSeq: null,
-            },
-          ],
-        },
-      });
-      retry.capture.tryRestoreFileToBeforeMoment
-        .mockImplementationOnce(async () => ({
+  it("keeps a reactivated person grant after a crash immediately after revocation", async () => {
+    const { store, target, rootPath } = await pendingFileUndo("person");
+    const entry = (await store.pendingRestores())[0]!;
+    entry.session!.undoingFiles = true;
+    await store.savePendingRestore(entry);
+    const grantId = entry.session!.grants[0]!;
+    const rows = [grant({})];
+    const links = [[{ shareId: "share-link", grantId, status: "active", dependents: [] }]];
+    const f = fixture({
+      rootPath,
+      runStore: store,
+      granted: rows,
+      links,
+      afterRevoke: async () => {
+        throw Error("Crash after revocation");
+      },
+    });
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).rejects.toThrow(
+      "Crash after revocation",
+    );
+    expect(rows[0]!.revokedAtMs).toBe(3);
+    const reopened = createAutomationRunStore(preparedAutomationStoreFolder(rootPath));
+    expect((await reopened.pendingRestores())[0]!.session!.nextGrants).toEqual([grantId]);
+    const newMoment = {
+      ...schemaMoment,
+      id: "reactivated-write",
+      objectId: "reactivated-object",
+      path: "notes/reactivated.txt",
+    };
+    const retry = fixture({
+      rootPath,
+      runStore: reopened,
+      granted: rows,
+      links,
+      moment: newMoment,
+      undoRunsOf: async () => NOTHING,
+      ledger: {
+        [grantId]: [
+          {
+            writes: [
+              {
+                committedAtMs: 4,
+                files: [
+                  {
+                    path: newMoment.path,
+                    objectId: newMoment.objectId,
+                    momentId: newMoment.id,
+                    created: false,
+                  },
+                ],
+              },
+            ],
+            nextAfterOriginSeq: null,
+          },
+        ],
+      },
+    });
+    retry.capture.tryRestoreFileToBeforeMoment
+      .mockImplementationOnce(async () => ({
+        kind: "restored",
+        restored: "text",
+        path: SCHEMA,
+        restoredMomentId: "undo-old",
+      }))
+      .mockImplementationOnce(async (momentId) => {
+        expect(momentId).toBe(newMoment.id);
+        return {
           kind: "restored",
           restored: "text",
-          path: SCHEMA,
-          restoredMomentId: "undo-old",
-        }))
-        .mockImplementationOnce(async (momentId) => {
-          expect(momentId).toBe(newMoment.id);
-          return {
-            kind: "restored",
-            restored: "text",
-            path: newMoment.path,
-            restoredMomentId: `back-${newMoment.id}`,
-          };
-        });
-      await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-        unfinished: { step: "files" },
+          path: newMoment.path,
+          restoredMomentId: `back-${newMoment.id}`,
+        };
       });
-      expect(
-        (await reopened.pendingRestores()).find((entry) => entry.session)?.session!.restoreGrants,
-      ).toEqual([grantId]);
-      await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-        unfinished: null,
-        restored: [{ path: newMoment.path, restoredMomentId: `back-${newMoment.id}` }],
-      });
-      expect(retry.calls.some((call) => call.path.includes(`/collection-writes/${grantId}?`))).toBe(
-        true,
-      );
-      // The finished Undo and the one for the reactivated grant release the
-      // server's holds in the background, then forget their entries. Wait for
-      // those writes before the folder is removed.
-      await expect.poll(() => reopened.pendingRestores()).toEqual([]);
-      expect([...retry.releases].sort()).toEqual(["pending-pass", "pending-pass:next"]);
-    },
-  );
+    await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      unfinished: { step: "files" },
+    });
+    expect(
+      (await reopened.pendingRestores()).find((entry) => entry.session)?.session!.restoreGrants,
+    ).toEqual([grantId]);
+    await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      unfinished: null,
+      restored: [{ path: newMoment.path, restoredMomentId: `back-${newMoment.id}` }],
+    });
+    expect(retry.calls.some((call) => call.path.includes(`/collection-writes/${grantId}?`))).toBe(
+      true,
+    );
+    // The finished Undo and the one for the reactivated grant release the
+    // server's holds in the background, then forget their entries. Wait for
+    // those writes before the folder is removed.
+    await expect.poll(() => reopened.pendingRestores()).toEqual([]);
+    expect([...retry.releases].sort()).toEqual(["pending-pass", "pending-pass:next"]);
+  });
 
   it("refuses a ledger path that leaves the workspace, and a person with no share here", async () => {
     const f = fixture({

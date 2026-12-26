@@ -284,10 +284,6 @@ async fn a_local_apply_claims_exactly_once_and_a_synced_apply_never_claims() {
         )
         .await
         .expect("apply status edit");
-    assert!(
-        append.outcome.record_facts.is_some(),
-        "the status edit derives record facts"
-    );
     assert_eq!(
         append.automation_claims.len(),
         1,

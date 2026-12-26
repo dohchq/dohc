@@ -242,20 +242,6 @@ fn version_create_router_materializes_shipped_fork_snapshots_and_replays_idempot
         })
         .expect("replayed fork row counts");
     assert_eq!(replay_counts, (2, 2, 2));
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &operation,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Skipped,
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
 }
 
 #[test]

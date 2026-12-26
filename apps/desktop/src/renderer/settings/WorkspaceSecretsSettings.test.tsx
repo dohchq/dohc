@@ -157,7 +157,6 @@ describe("WorkspaceSecretsSettings", () => {
     await user.click(screen.getByTestId("workspace-secrets-copy-local"));
     const dialog = screen.getByTestId("workspace-secrets-confirm-copy-local");
     expect(dialog.textContent).toContain("LOCAL_KEY to sync.example.com (owner@example.com).");
-    expect(dialog.textContent).toContain("owner@example.com");
     expect(dialog.textContent).toContain("server operator can unseal");
     expect(bridgeMock.copyLocalWorkspaceSecretsToServer).not.toHaveBeenCalled();
 

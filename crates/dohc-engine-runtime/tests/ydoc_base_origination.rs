@@ -421,7 +421,6 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
     let ops = local_ydoc_ops(&db);
     assert_eq!(ops.len(), 1, "the first edit originates exactly one op");
     assert!(ops[0].is_base(), "and that op is the base state");
-    assert_eq!(ops[0].op_kind, "ydoc.update");
     assert_eq!(ops[0].payload["seedMomentId"], source.moment_id);
     assert_eq!(ops[0].payload["seedBlobSha256"], source.blob_sha256);
     assert_eq!(

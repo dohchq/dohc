@@ -527,17 +527,14 @@ describe("direct writes through an Edit share link", () => {
     }
   }
 
-  it.each(["view"] as const)(
-    "refuses a %s link as a missing share, enrolling nobody",
-    async (access) => {
-      const r = await linkRelay({ access });
-      await expectOpaque(
-        await linkWrite(r, [linkCreate(`${PACKING}/automations.yaml`, automations(STAMP))]),
-      );
-      expect(await r.owner.directMoments()).toEqual([]);
-      expect(principals(r)).toBe(0);
-    },
-  );
+  it("refuses a view link as a missing share, enrolling nobody", async () => {
+    const r = await linkRelay({ access: "view" });
+    await expectOpaque(
+      await linkWrite(r, [linkCreate(`${PACKING}/automations.yaml`, automations(STAMP))]),
+    );
+    expect(await r.owner.directMoments()).toEqual([]);
+    expect(principals(r)).toBe(0);
+  });
 
   it.each([
     [

@@ -741,7 +741,7 @@ describe("Turn on dohc Drive", () => {
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
     expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
-    expect(settings.onError).toHaveBeenCalledWith(
+    expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
     expect(screen.queryByText(/paused or unavailable right now/)).toBeNull();
@@ -803,18 +803,6 @@ describe("Turn on dohc Drive", () => {
         );
       },
     );
-
-    it("says nothing about it when another server's sign-in took over", async () => {
-      const settings = cloud(SIGNED_OUT);
-      await startDrive(settings);
-      bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ message: "Server sign-in was cancelled." }),
-      );
-    });
   });
 
   it("offers the workspace's own server, not Drive, when it syncs with another one", () => {

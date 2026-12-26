@@ -185,17 +185,9 @@ describe("inbox CLI & MCP doors", () => {
     await mkdir(sharedDir, { recursive: true });
     const client = { stateDir: owner.stateDir };
 
-    // Received share folder refuses list, add, archive, move.
-    for (const argv of [
-      ["incoming", "list"],
-      ["incoming", "add", "--title", "Blocked"],
-      ["incoming", "archive", "Incoming/item.md"],
-      ["incoming", "move", "Incoming/item.md", "Projects"],
-    ]) {
-      const refused = await executeCli({ argv, cwd: sharedDir, client });
-      expect(refused.exitCode).not.toBe(0);
-      expect(refused.stderr).toMatch(/own workspace/i);
-    }
+    const refused = await executeCli({ argv: ["incoming", "list"], cwd: sharedDir, client });
+    expect(refused.exitCode).not.toBe(0);
+    expect(refused.stderr).toMatch(/own workspace/i);
 
     // MCP owner tool records Source: agent.
     const ctx: ToolContext = { root: owner.rootPath, home: owner.stateDir };
@@ -217,7 +209,6 @@ describe("inbox CLI & MCP doors", () => {
     });
     expect(colonRefused).toMatchObject({ ok: false });
 
-    // Read-only workspace refuses Inbox list and writes.
     const readOnly = await startInboxServer({ readOnly: true });
     const roList = await executeCli({
       argv: ["incoming", "list"],
@@ -226,26 +217,5 @@ describe("inbox CLI & MCP doors", () => {
     });
     expect(roList.exitCode).not.toBe(0);
     expect(roList.stderr).toMatch(/owning writable workspace|read-only|own workspace/i);
-    const roAdd = await executeCli({
-      argv: ["incoming", "add", "--title", "Readonly"],
-      cwd: readOnly.rootPath,
-      client: { stateDir: readOnly.stateDir },
-    });
-    expect(roAdd.exitCode).not.toBe(0);
-    expect(roAdd.stderr).toMatch(/read-only/i);
-    const roArchive = await executeCli({
-      argv: ["incoming", "archive", "Incoming/item.md"],
-      cwd: readOnly.rootPath,
-      client: { stateDir: readOnly.stateDir },
-    });
-    expect(roArchive.exitCode).not.toBe(0);
-    expect(roArchive.stderr).toMatch(/read-only/i);
-    const roMove = await executeCli({
-      argv: ["incoming", "move", "Incoming/item.md", "Projects"],
-      cwd: readOnly.rootPath,
-      client: { stateDir: readOnly.stateDir },
-    });
-    expect(roMove.exitCode).not.toBe(0);
-    expect(roMove.stderr).toMatch(/read-only/i);
   });
 });

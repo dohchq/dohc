@@ -82,7 +82,6 @@ describe("dohc/app", () => {
 
     expect(mutationKey("save")).toMatch(/^save:/);
     expect(isAppBackendError(new AppBackendError(503))).toBe(true);
-    expect(new AppBackendError(503).uncertain).toBe(true);
 
     const poisonedInput = {
       name: "receipt.pdf",

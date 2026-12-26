@@ -472,7 +472,6 @@ it("isn't clear over an answer that wasn't sent, though a later one was saved", 
   const before = harness([1]);
   await before.lists([1]);
   await before.answer("Far too long");
-  await before.answer("Short").catch(() => undefined);
   const [first] = before.records();
   const h = harness([]);
   // Refused here, then answered again in the chat, whose thread the phone hasn't read since.

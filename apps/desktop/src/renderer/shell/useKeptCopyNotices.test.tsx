@@ -2,7 +2,7 @@
 import { act, cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeptCopy, SaveKeptCopyResult } from "../../ipc/bridgeContract";
-import { keptCopyMessage, useKeptCopyNotices } from "./useKeptCopyNotices";
+import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useShellError } from "./useShellError";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -62,7 +62,6 @@ describe("useKeptCopyNotices", () => {
     expect(row.message).toBe(
       "Another program changed notes/a.md while dohc was saving it. dohc kept both copies.",
     );
-    expect(row.message).toBe(keptCopyMessage("notes/a.md"));
     expect(row.seen).toBe(false);
     expect(row.action?.label).toBe("Save copy");
 

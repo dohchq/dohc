@@ -46,24 +46,22 @@ function setup() {
 }
 
 describe("a request of sync setup", () => {
-  it.each([["a server restarting", refused(503)]])("goes again after %s", async (_what, error) => {
+  it("goes again after a server restart", async () => {
     const { run } = setup();
-    const { outcome, tries } = run([error, error]);
+    const { outcome, tries } = run([refused(503), refused(503)]);
     await vi.runAllTimersAsync();
     expect(await outcome).toEqual({ value: "done", at: 3_000 });
     expect(tries).toEqual([0, 1_000, 3_000]);
   });
 
-  it.each([["an ended sign-in", new RelayUnauthorizedError()]])(
-    "isn't sent again after %s",
-    async (_what, error) => {
-      const { run } = setup();
-      const { outcome, tries } = run([error]);
-      expect(await outcome).toEqual({ error, at: 0 });
-      expect(tries).toEqual([0]);
-      expect(setupStopped(error, { server: host })).toBeNull();
-    },
-  );
+  it("isn't sent again after an ended sign-in", async () => {
+    const error = new RelayUnauthorizedError();
+    const { run } = setup();
+    const { outcome, tries } = run([error]);
+    expect(await outcome).toEqual({ error, at: 0 });
+    expect(tries).toEqual([0]);
+    expect(setupStopped(error, { server: host })).toBeNull();
+  });
 
   it("stops within a second when the window or the sign-in changes during a wait", async () => {
     const { run, assertCurrent } = setup();

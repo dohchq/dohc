@@ -79,6 +79,17 @@ export function testPlan(packages) {
     });
 }
 
+// Keep the next free slot for a ready browser proof instead of continually refilling
+// it with smaller jobs. While one wide job runs, let small jobs use its spare capacity.
+export function nextRunnable(pending, canRun, activeCount, slotsInUse, limit) {
+  for (const [index, task] of pending.entries()) {
+    if (!canRun(task)) continue;
+    if (!activeCount || slotsInUse + (task.slots ?? 1) <= limit) return index;
+    if (activeCount === slotsInUse) break;
+  }
+  return -1;
+}
+
 // Stop admitting work after failure, then let already-running commands close.
 // Once `more` resolves, one more command can run.
 export async function runBounded(tasks, execute, concurrency = 2, more, availability) {
@@ -113,11 +124,14 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
   );
   while (pending.length || active.size) {
     while (!failure && slotsInUse < limit) {
-      const index = pending.findIndex(
+      const index = nextRunnable(
+        pending,
         (task) =>
           (!availability || availability.canRun(task)) &&
-          (!task.resource || !resources.has(task.resource)) &&
-          (!active.size || slotsInUse + (task.slots ?? 1) <= limit),
+          (!task.resource || !resources.has(task.resource)),
+        active.size,
+        slotsInUse,
+        limit,
       );
       if (index < 0) break;
       const [task] = pending.splice(index, 1);

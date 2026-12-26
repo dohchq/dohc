@@ -92,54 +92,40 @@ it("matches the stored spelling at or under the path, never a partial name or an
   await folder.wait;
 });
 
-it.each([{ answer: "an answer", end: (reply: Deferred<boolean>) => reply.resolve(true) }])(
-  "goes ahead at the deadline, aborts the attempt, and starts no pull for $answer that comes late",
-  async ({ end }) => {
-    const h = harness();
-    const moved = h.move("Notes/Page.md");
-    await h.at(MOVE_ACCEPTED_EDITS_WAIT_MS - 1);
-    expect(moved.done).toBe(false);
-    expect(h.owner[0]!.signal.aborted).toBe(false);
-    await h.at(1);
-    expect(moved.done).toBe(true);
-    expect(h.owner[0]!.signal.aborted).toBe(true);
-    end(h.owner[0]!.reply);
-    await h.settle();
-    expect(h.relay).toEqual([]);
-  },
-);
+it("goes ahead at the deadline, aborts the attempt, and starts no pull for a late answer", async () => {
+  const h = harness();
+  const moved = h.move("Notes/Page.md");
+  await h.at(MOVE_ACCEPTED_EDITS_WAIT_MS - 1);
+  expect(moved.done).toBe(false);
+  expect(h.owner[0]!.signal.aborted).toBe(false);
+  await h.at(1);
+  expect(moved.done).toBe(true);
+  expect(h.owner[0]!.signal.aborted).toBe(true);
+  h.owner[0]!.reply.resolve(true);
+  await h.settle();
+  expect(h.relay).toEqual([]);
+});
 
-it.each([
-  {
-    phase: "owner sync",
-    during: async (h: ReturnType<typeof harness>) => {
-      await h.settle();
-    },
-  },
-])(
-  "a move for another page that arrives during the $phase gets its own owner sync and pull",
-  async ({ during }) => {
-    const h = harness();
-    const first = h.move("Notes/Page.md");
-    await h.settle();
-    await during(h);
-    const second = h.move("Plans/Trip.md");
-    await h.settle();
-    expect(h.owner).toHaveLength(1);
-    h.owner[0]!.reply.resolve(true);
-    await h.settle();
-    h.relay[0]!.reply.resolve();
-    await h.settle();
-    expect(first.done).toBe(true);
-    expect(second.done).toBe(false);
-    expect(h.owner).toHaveLength(2);
-    expect(h.owner[1]!.objectIds).toEqual(["trip"]);
-    h.owner[1]!.reply.resolve(true);
-    await h.settle();
-    expect(second.done).toBe(false);
-    h.relay[1]!.reply.resolve();
-    await h.settle();
-    expect(second.done).toBe(true);
-    expect(h.owner).toHaveLength(2);
-  },
-);
+it("a move for another page that arrives during owner sync gets its own owner sync and pull", async () => {
+  const h = harness();
+  const first = h.move("Notes/Page.md");
+  await h.settle();
+  const second = h.move("Plans/Trip.md");
+  await h.settle();
+  expect(h.owner).toHaveLength(1);
+  h.owner[0]!.reply.resolve(true);
+  await h.settle();
+  h.relay[0]!.reply.resolve();
+  await h.settle();
+  expect(first.done).toBe(true);
+  expect(second.done).toBe(false);
+  expect(h.owner).toHaveLength(2);
+  expect(h.owner[1]!.objectIds).toEqual(["trip"]);
+  h.owner[1]!.reply.resolve(true);
+  await h.settle();
+  expect(second.done).toBe(false);
+  h.relay[1]!.reply.resolve();
+  await h.settle();
+  expect(second.done).toBe(true);
+  expect(h.owner).toHaveLength(2);
+});

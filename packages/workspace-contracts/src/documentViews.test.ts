@@ -11,7 +11,6 @@ import {
 } from "./documentViews";
 
 interface ViewCases {
-  version: number;
   schemaYaml: string;
   records: Array<DocumentViewRecord & { name: string }>;
   sorts: Array<{ name: string; sort: ViewSort[]; expectedPaths: string[] }>;
@@ -23,8 +22,6 @@ const { fields } = parseCollectionSchema(cases.schemaYaml).schema;
 const paths = (records: readonly DocumentViewRecord[]) => records.map((record) => record.path);
 
 describe("the shared View cases", () => {
-  it("reads its own version", () => expect(cases.version).toBe(1));
-
   for (const { name, sort, expectedPaths } of cases.sorts)
     it(`sorts: ${name}`, () => {
       // Path order hides nothing, so start from the reverse.

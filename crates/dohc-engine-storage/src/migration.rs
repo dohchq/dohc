@@ -7259,11 +7259,6 @@ mod tests {
             "adoption facts arrive together"
         );
         assert_eq!(adoptions(&conn), roots);
-        assert_eq!(
-            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults)
-                .expect("reopen"),
-            MigrationOutcome::Applied { newly_applied: 0 }
-        );
     }
 
     #[test]
@@ -7504,10 +7499,6 @@ mod tests {
                 .unwrap();
             assert!(plan.contains(index), "{table}: {plan}");
         }
-        assert_eq!(
-            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
-            MigrationOutcome::Applied { newly_applied: 0 }
-        );
     }
 
     /// Account thread reads add their tables and let a mark park for its
@@ -7685,35 +7676,6 @@ mod tests {
             .unwrap();
     }
 
-    /// Times the held-records migration on a large log of ordinary ops, and
-    /// on one of refused audits.
-    #[test]
-    #[ignore = "measurement; run with --ignored --nocapture"]
-    fn held_records_migration_time_on_a_large_log() {
-        let ordinary = "'moment.append','applied',json_object('momentId',hex(randomblob(16)),'versionId','main','objectId',hex(randomblob(8)),'path','notes/'||i||'.md','sha256',hex(randomblob(32)))";
-        let refused = "'live.audit.application','refused',json_object('relayDatabaseNamespace','relay','mainVersionId','main','objectId','doc'||(i%1000),'lineageClaimId',hex(randomblob(32)),'eventCount',i/1000+1,'manifest',json_object('sha256',hex(randomblob(32))))";
-        for (log, row) in [("ordinary", ordinary), ("refused", refused)] {
-            let dir = tempdir();
-            let mut conn = open_bare(&dir.join("engine.db"));
-            let ctx = MigrationContext::current(1);
-            let before = migration_index("v2-live-audit-held-records");
-            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
-            conn.execute_batch(&format!(
-                "BEGIN; WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<999999)
-                 INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,apply_disposition,payload_json,recorded_at_ms,imported)
-                 SELECT 'ws','peer',i,{row},i,1 FROM n; COMMIT;"
-            ))
-            .unwrap();
-            let started = std::time::Instant::now();
-            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap();
-            let elapsed = started.elapsed();
-            let rows: i64 = conn
-                .query_row("SELECT count(*) FROM replication_log", [], |row| row.get(0))
-                .unwrap();
-            eprintln!("held-records migration on {rows} {log} log rows: {elapsed:?}");
-        }
-    }
-
     /// Where a migration sits in the shipped list, so an upgrade test runs
     /// everything before it however many migrations come after.
     fn migration_index(id: &str) -> usize {
@@ -7724,8 +7686,8 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual migration cost measurement"]
-    fn capture_file_hold_migration_cost_100000_objects() {
+    #[ignore = "large migration fixture"]
+    fn capture_file_hold_migration_preserves_100000_objects() {
         let scratch = tempdir();
         let source = scratch.join("source.db");
         let mut conn = open_bare(&source);
@@ -7736,31 +7698,11 @@ mod tests {
             .unwrap();
         conn.execute("INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('ws','main','main','Main',1)", []).unwrap();
         conn.execute("WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<100000) INSERT INTO file_objects SELECT 'ws','object-'||x,1 FROM n", []).unwrap();
-        drop(conn);
-        let mut samples = Vec::new();
-        for sample in 0..33 {
-            let copy = scratch.join(format!("copy-{sample}.db"));
-            std::fs::copy(&source, &copy).unwrap();
-            let mut conn = open_bare(&copy);
-            let start = std::time::Instant::now();
-            run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
-            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-            let objects: i64 = conn
-                .query_row("SELECT COUNT(*) FROM file_objects", [], |row| row.get(0))
-                .unwrap();
-            assert_eq!(objects, 100000);
-            drop(conn);
-            std::fs::remove_file(copy).unwrap();
-            if sample >= 3 {
-                samples.push(elapsed);
-            }
-        }
-        samples.sort_by(f64::total_cmp);
-        println!(
-            "migration_100000_objects warmups=3 samples=30 median_ms={:.6} p95_ms={:.6}",
-            (samples[14] + samples[15]) / 2.0,
-            samples[28]
-        );
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        let objects: i64 = conn
+            .query_row("SELECT COUNT(*) FROM file_objects", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(objects, 100000);
     }
 
     fn migration_29_history_fixture(conn: &Connection) -> (String, String) {

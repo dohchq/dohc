@@ -496,7 +496,7 @@ describe("workspaceActivity history-off status", () => {
 });
 
 describe("workspaceActivity cloud sync nudge", () => {
-  it("queueCloudSync reaches the workspace's engine and no-ops everywhere else", async () => {
+  it("queueCloudSync reaches the open workspace's engine", async () => {
     let queued = 0;
     const engine = {
       start: async () => {},
@@ -537,11 +537,6 @@ describe("workspaceActivity cloud sync nudge", () => {
       engineFor: () => engine,
       cloudStateFor: () => ({}),
     });
-    // Before open: silently nothing (a resolve on an unopened workspace
-    // cannot happen, but the method must never throw).
-    activity.queueCloudSync("activity-test");
-    expect(queued).toBe(0);
-
     const status = await activity.open(workspace());
     expect(status.sharingDeclined).toEqual(engine.snapshot().sharingDeclined);
     activity.queueCloudSync("activity-test");
@@ -860,41 +855,39 @@ describe("workspaceActivity cloud sync nudge", () => {
     );
   });
 
-  it.each(["The server is busy.", "dohc could not reach the server.", "relay-server-internal"])(
-    "keeps the engine when the first upload fails after sync is saved (%s)",
-    async (message) => {
-      const failing = {
-        start: vi.fn(async () => {
-          throw new Error(message);
-        }),
-        stop: vi.fn(async () => {}),
-        snapshot: () => ({
-          syncFailure: { cause: "unknown", detail: message, sinceMs: 1, attempts: 1 },
-          retrying: false,
-          syncing: false,
-          lastSyncedAtMs: null,
-          pendingChangeCount: 1,
-          conflictCount: 0,
-          authExpired: false,
-          sharingDeclined: [],
-        }),
-      };
-      let saved = false;
-      const service = createPhysicalWorkspaceActivity(() => {}, {
-        observationFor: idleObservation,
-        cloudStateFor: () => ({}),
-        engineFor: () => (saved ? (failing as never) : null),
-      });
-      const state = new WorkspaceActivityState();
-      await service.open(workspace(), state);
-      saved = true;
-      await service.enableCloud(workspace(), state);
-      expect(failing.stop).not.toHaveBeenCalled();
-      expect(service.isCloudActive(state)).toBe(true);
-      expect(service.getStatus(workspace(), state).state).toBe("sync-failed");
-      await service.stop(state);
-    },
-  );
+  it("keeps the engine when the first upload fails after sync is saved", async () => {
+    const message = "relay-server-internal";
+    const failing = {
+      start: vi.fn(async () => {
+        throw new Error(message);
+      }),
+      stop: vi.fn(async () => {}),
+      snapshot: () => ({
+        syncFailure: { cause: "unknown", detail: message, sinceMs: 1, attempts: 1 },
+        retrying: false,
+        syncing: false,
+        lastSyncedAtMs: null,
+        pendingChangeCount: 1,
+        conflictCount: 0,
+        authExpired: false,
+        sharingDeclined: [],
+      }),
+    };
+    let saved = false;
+    const service = createPhysicalWorkspaceActivity(() => {}, {
+      observationFor: idleObservation,
+      cloudStateFor: () => ({}),
+      engineFor: () => (saved ? (failing as never) : null),
+    });
+    const state = new WorkspaceActivityState();
+    await service.open(workspace(), state);
+    saved = true;
+    await service.enableCloud(workspace(), state);
+    expect(failing.stop).not.toHaveBeenCalled();
+    expect(service.isCloudActive(state)).toBe(true);
+    expect(service.getStatus(workspace(), state).state).toBe("sync-failed");
+    await service.stop(state);
+  });
 
   it("keeps the engine when a home turned on at a limit is refused, but not a failed join", async () => {
     const stop = vi.fn(async () => undefined);

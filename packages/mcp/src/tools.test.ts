@@ -19,7 +19,6 @@ import {
   deleteWorkspacePath,
   importData,
   listWorkspaceFiles,
-  listChanges,
   moveWorkspacePath,
   queryDatabase,
   readWorkspaceFile,
@@ -36,7 +35,7 @@ function refusalReason(result: { ok: true } | { ok: false; reason: string }): st
   return result.reason;
 }
 
-const emptyDesktopHistoryRequest: NonNullable<ToolContext["request"]> = async (request) => {
+const fileRequest: NonNullable<ToolContext["request"]> = async (request) => {
   if (request.verb === "fileWrite") {
     const written: string[] = [];
     for (const file of request.args.files) {
@@ -84,18 +83,6 @@ const emptyDesktopHistoryRequest: NonNullable<ToolContext["request"]> = async (r
       trashed: true,
     };
   }
-  if (request.verb === "moments") {
-    return {
-      changes: [],
-      count: 0,
-      totalAvailable: 0,
-      hasMore: false,
-      cursorMs: request.args.sinceMs ?? 0,
-    };
-  }
-  if (request.verb === "moment") {
-    return { ok: false, reason: `change not found: ${request.args.id}` };
-  }
   throw new Error(`unexpected CLI verb in file-tools suite: ${request.verb}`);
 };
 
@@ -109,7 +96,7 @@ async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T
     return await fn({
       root,
       home,
-      request: emptyDesktopHistoryRequest,
+      request: fileRequest,
     });
   } finally {
     await rm(base, { recursive: true, force: true });
@@ -285,17 +272,17 @@ describe("mcp tool path containment", () => {
       });
       expect(secretDb).toMatchObject({ ok: false, reason: expect.stringContaining("protected") });
 
-      // The database file doesn't exist (open throws), but the failure must
-      // never be the reserved prefix — mounted databases are queryable.
-      const queried = await queryDatabase(ctx, {
-        databasePath: "shared-with-me/alex/data.sqlite",
-        sql: "SELECT 1",
-      }).catch((error: unknown) => ({
-        ok: false as const,
-        reason: error instanceof Error ? error.message : String(error),
-      }));
-      expect(queried.ok).toBe(false);
-      if (!queried.ok) expect(queried.reason).not.toContain("reserved");
+      await writeFile(join(ctx.root, "people.csv"), "id,name\n1,Ada\n");
+      await importData(ctx, {
+        sourcePath: "people.csv",
+        databasePath: "data.sqlite",
+        tableName: "people",
+      });
+      const databasePath = "shared-with-me/alex/data.sqlite";
+      await rename(join(ctx.root, "data.sqlite"), join(ctx.root, databasePath));
+      await expect(
+        queryDatabase(ctx, { databasePath, sql: "SELECT name FROM people" }),
+      ).resolves.toMatchObject({ ok: true, rows: [{ name: "Ada" }] });
 
       await expect(
         writeWorkspaceFile(ctx, { path: "shared-with-me/alex/brief.md", content: "hijack" }),
@@ -378,8 +365,6 @@ describe("mcp tools operate on allowed paths", () => {
           },
         ]);
       }
-
-      expect(written).not.toHaveProperty("recordedBy");
     });
   });
 
@@ -428,7 +413,7 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
-  it("dohc_create_app scaffolds an app that dohc_test_app passes (engine-recorded)", async () => {
+  it("dohc_create_app scaffolds an app that dohc_test_app passes", async () => {
     await withWorkspace(async (ctx) => {
       const result = await createApp(ctx, { appRoot: "finance/ledger", title: "Ledger" });
       expect(result).toMatchObject({
@@ -452,9 +437,6 @@ describe("mcp tools operate on allowed paths", () => {
             message: "Entry file exists.",
           },
         ]),
-      });
-      await expect(listChanges(ctx, { includeFiles: true })).resolves.toMatchObject({
-        count: 0,
       });
     });
   });
@@ -486,14 +468,6 @@ describe("mcp tools operate on allowed paths", () => {
 
   it("query_database refuses a non-visible-database target and bounds large results", async () => {
     await withWorkspace(async (ctx) => {
-      // A real SQLite file that is not a visible-db path (wrong extension): the
-      // visible-database guard refuses it even though the bytes are a database.
-      await writeFile(join(ctx.root, "people.csv"), "id,name\n1,Ada\n");
-      await importData(ctx, { sourcePath: "people.csv", databasePath: "p.sqlite", tableName: "p" });
-      await expect(
-        queryDatabase(ctx, { databasePath: "notes/data.txt", sql: "SELECT 1" }),
-      ).resolves.toMatchObject({ ok: false });
-
       // Result work is bounded: a self cross-join would yield 40*40=1600 rows,
       // but the wrapper LIMITs to the cap so SQLite never materializes them all.
       const rows = Array.from({ length: 40 }, (_, i) => `${i},n${i}`).join("\n");
@@ -509,6 +483,14 @@ describe("mcp tools operate on allowed paths", () => {
       });
       expect(queried.ok).toBe(true);
       if (queried.ok) expect(queried.rows.length).toBe(1000);
+
+      await rename(join(ctx.root, "big.sqlite"), join(ctx.root, "data.txt"));
+      await expect(
+        queryDatabase(ctx, { databasePath: "data.txt", sql: "SELECT 1" }),
+      ).resolves.toMatchObject({
+        ok: false,
+        reason: expect.stringContaining("not a visible database"),
+      });
     });
   });
 });

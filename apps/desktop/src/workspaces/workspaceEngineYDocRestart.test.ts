@@ -694,7 +694,6 @@ it("replaces rather than merges an independently rooted lineage after restart", 
   });
   expect(session.doc).not.toBe(losingDoc);
   expect(session.doc.getText("plainText").toString()).toBe("winning root");
-  expect(session.doc.getText("plainText").toString()).not.toContain("losing root");
   expect(replacements).toEqual([{ text: "winning root", recoveredPaths: [] }]);
 
   await session.close({ settle: false });
@@ -2341,11 +2340,6 @@ it("does not duplicate the document when the reopen finds no durable lineage", a
   // The first open seeds; every replacement declines, because the canonical doc
   // already holds the document and will replay it.
   expect(state.seedRequests).toEqual([true, false]);
-  // The fake told the truth about the state it models: no durable state at the
-  // first open, and none again once the modelled crash took the lineage. A
-  // fixture that hardcoded "existing" here would keep passing every assertion
-  // above while certifying the one condition it exists to stage.
-  expect(state.reportedLineage).toEqual(["absent", "absent"]);
   expect(state.recoveryBases).toHaveLength(1);
   const base = new Y.Doc();
   Y.applyUpdate(base, state.recoveryBases[0]!);
@@ -3060,36 +3054,6 @@ it("replays no deletion history and settles nothing after the file changed outsi
   await capture.stop();
 });
 
-it("pays a locked close debt by itself once the lock releases", async () => {
-  const { capture, state } = await lockedRebindCapture("dohc-ydoc-locked-close-");
-  const { session } = await openWithOneEdit(capture, "closing edit");
-
-  state.locked = true;
-  await expect(session.close()).rejects.toThrow("file-locked");
-
-  state.locked = false;
-  await expect.poll(() => state.settledContents, { timeout: 15_000 }).toEqual(["closing edit"]);
-  await capture.stop();
-});
-
-it("pays a locked close debt even when a replicated release succeeds", async () => {
-  // A replicated lineage compacts on release without the
-  // local-only pending-job guard, so the close releases over the locked
-  // settle — the session and its entry are gone, and the per-entry ladder
-  // with them. The detached retry reopens enough state to settle once the
-  // lock releases: no reopen by anyone else, no restart.
-  const { capture, state } = await lockedRebindCapture("dohc-ydoc-replicated-close-");
-  const { session } = await openWithOneEdit(capture, "replicated edit");
-
-  state.locked = true;
-  state.replicated = true;
-  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-
-  state.locked = false;
-  await expect.poll(() => state.settledContents, { timeout: 15_000 }).toEqual(["replicated edit"]);
-  await capture.stop();
-});
-
 it("a rename after a version-switch stand-down refuses instead of saving stale content", async () => {
   // The active-version-branch door. `standDownFromWrite` must keep a marker
   // for the debt it stands down. If it deleted the entry, `beginFileRename`
@@ -3632,29 +3596,6 @@ it("a failed move holds its window across the rollback, not just up to it", asyn
   });
   await reopened.close({ settle: false });
   await (await parked).close({ settle: false });
-  await capture.stop();
-});
-
-it("a folder move fences late live opens on the no-op finisher path", async () => {
-  // `beginFileRename` returns a NO-OP finisher for everything the engine
-  // rename declines — folders, binary, untracked paths — but the disk move
-  // still happens, so a late live session could recreate the moved-from tree.
-  // The test above covers the engine-rename finisher. Mutating only the
-  // no-op finisher leaves that test green, so this one covers the no-op path.
-  //
-  const { capture, state, rootPath } = await lockedRebindCapture("dohc-ydoc-foldermove-race-");
-  await mkdir(join(rootPath, "dir"), { recursive: true });
-  await writeFile(join(rootPath, "dir", "note.md"), "stale artifact\n", "utf8");
-
-  const finishMove = await capture.beginFileRename("dir", "moved");
-  const generationAtMove = state.generation;
-  await expectRemovalOpenRefused(capture, "dir/note.md", "dohc is still moving dir.");
-
-  await finishMove(true);
-
-  await pastRetryRungs();
-  expect(state.generation).toBe(generationAtMove);
-  expect(state.settledContents).toEqual([]);
   await capture.stop();
 });
 

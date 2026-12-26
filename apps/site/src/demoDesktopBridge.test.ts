@@ -57,18 +57,11 @@ describe("searchDemoDocuments", () => {
 });
 
 describe("answerDemoJoinedLane", () => {
-  it("answers exactly the wire ids the caller named", () => {
+  it("answers exactly the requested wire ids with no grant", () => {
     expect(answerDemoJoinedLane(["wire-general", "wire-projects"])).toEqual([
       { channelWireId: "wire-general", joined: null },
       { channelWireId: "wire-projects", joined: null },
     ]);
-  });
-
-  it("answers no grant, which is what makes an owned local channel writable", () => {
-    // null is "asked, and this workspace holds no grant". Absent would be
-    // "nobody asked", and that fails closed.
-    const [answer] = answerDemoJoinedLane(["wire-general"]);
-    expect(answer).toHaveProperty("joined", null);
   });
 });
 

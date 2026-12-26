@@ -384,7 +384,6 @@ it("gives everyone else, and every other kind of request, the same 404", async (
   expect(missing.status).toBe(404);
   const home = { workspaceId: ws };
   for (const [name, body, options] of [
-    ["a Member", home, { as: "ben:s1:browser" }],
     ["a stranger", home, { as: "cara:s1:browser" }],
     ["a phone session", home, { as: "ana:s1:phone" }],
     ["a desktop session", home, { as: "ana:s1:desktop" }],

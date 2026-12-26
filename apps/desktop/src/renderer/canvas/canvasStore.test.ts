@@ -189,13 +189,12 @@ it("lets a fresh Room creation finish before reporting a failed marker read", as
     1,
   );
 });
-it("refuses to overwrite a concurrent layout and never treats a missing reference as an executable path", async () => {
+it("refuses to overwrite a concurrent layout", async () => {
   const first = await createCanvas(home, newCanvas("Shop"));
   await saveCanvas(home, { ...first.layout, title: "New title" }, first.hash);
   await expect(saveCanvas(home, first.layout, first.hash)).rejects.toThrow();
   const restored = await openCanvas(home, first.layout.id, desk.channels);
   expect(restored.layout.title).toBe("New title");
-  expect((await resolveCards(home, ["x".repeat(43)])).size).toBe(0);
 });
 
 it("reads the layout again when an agent's write replaces it mid-read", async () => {

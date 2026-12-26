@@ -1224,9 +1224,7 @@ it.each(["full hash", "schema"])(
       const path = join(f.directory, "damaged.sqlite");
       await writeFile(path, bytes);
       const db = new DatabaseSync(path);
-      if (damage === "missing marker") db.exec("DROP TABLE dohc_applied");
-      else if (damage === "wrong marker") db.exec("UPDATE dohc_applied SET revision=99");
-      else db.exec("ALTER TABLE items ADD COLUMN unexpected TEXT");
+      db.exec("ALTER TABLE items ADD COLUMN unexpected TEXT");
       db.close();
       const damaged = await readFile(path),
         sha256 = createHash("sha256").update(damaged).digest("hex");

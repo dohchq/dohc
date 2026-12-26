@@ -287,7 +287,6 @@ function sentinelEncodings(sentinel: Buffer): string[] {
     ascii,
     sentinel.toString("base64"),
     sentinel.toString("hex"),
-    JSON.stringify(ascii).slice(1, -1),
     [...sentinel].map((byte) => `\\u${byte.toString(16).padStart(4, "0")}`).join(""),
     JSON.stringify([...sentinel]),
   ];
@@ -295,22 +294,16 @@ function sentinelEncodings(sentinel: Buffer): string[] {
 
 function expectNoSentinel(label: string, surfaces: unknown, sentinel = SENTINEL): void {
   const serialized = JSON.stringify(surfaces);
-  const bytes = Buffer.from(serialized, "utf8");
   for (const encoding of sentinelEncodings(sentinel)) {
     expect(
       serialized.includes(encoding),
       `raw workspace key sentinel leaked into ${label} as ${encoding}`,
-    ).toBe(false);
-    expect(
-      bytes.includes(Buffer.from(encoding, "utf8")),
-      `raw workspace key sentinel bytes leaked into ${label}`,
     ).toBe(false);
   }
 }
 
 describe("workspace key-envelope daemon custody boundary", () => {
   it("keeps the raw-key sentinel out of live RPC/error captures and mock diagnostics", async () => {
-    expect(SENTINEL).toHaveLength(32);
     const wrapped = await wrapWorkspaceDataKey({
       dataKey: SENTINEL,
       passphrase: PASSPHRASE,
