@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import {
   DATASET_METADATA_MAX_BYTES,
@@ -16,6 +17,51 @@ export { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-o
 export { generateDatasetSchema };
 
 const versionColumn = "_record_version";
+
+function descriptorText(definition: DatasetDefinition) {
+  const pretty = JSON.stringify(definition, null, 2) + "\n";
+  if (Buffer.byteLength(pretty) <= DATASET_METADATA_MAX_BYTES) return pretty;
+  const compact = JSON.stringify(definition);
+  return Buffer.byteLength(compact) < DATASET_METADATA_MAX_BYTES ? compact + "\n" : compact;
+}
+
+/** Assign fresh paths to a working copy before validating and generating its sources. */
+export function setDatasetRevisionPaths(
+  definition: DatasetDefinition,
+  currentRevision: number,
+  operationsPath = definition.operationsPath,
+) {
+  const directory = posix.join(
+    datasetBaseFolder(definition),
+    "revisions",
+    `${currentRevision + 1}-${randomUUID()}`,
+  );
+  definition.schemaPath = posix.join(directory, "schema.sql");
+  definition.operationsPath = posix.join(directory, `operations${posix.extname(operationsPath)}`);
+}
+
+export function datasetRevisionSources(source: {
+  definition: DatasetDefinition;
+  schemaSql: string;
+  operationSource: string;
+  migrationSql: string;
+}) {
+  const { definition } = source;
+  const directory = posix.dirname(definition.schemaPath);
+  const descriptorPath = posix.join(directory, "revision.json");
+  const migrationPath = posix.join(directory, "migration.sql");
+  return {
+    ...source,
+    descriptorPath,
+    migrationPath,
+    files: {
+      [descriptorPath]: descriptorText(definition),
+      [definition.schemaPath]: source.schemaSql,
+      [definition.operationsPath]: source.operationSource,
+      [migrationPath]: source.migrationSql,
+    },
+  };
+}
 
 /** Generates initial, editable sources. Callers must never replace existing sources with this output. */
 export function generateDatasetSources(value: DatasetDefinition): {
@@ -54,11 +100,7 @@ export function generateDatasetSources(value: DatasetDefinition): {
       "A create operation cannot fill a required field. Expose the field or define a default.",
     );
   const descriptor = posix.join(datasetBaseFolder(definition), "dataset.json");
-  const prettyDescriptor = JSON.stringify(definition, null, 2) + "\n";
-  const descriptorContent =
-    Buffer.byteLength(prettyDescriptor, "utf8") <= DATASET_METADATA_MAX_BYTES
-      ? prettyDescriptor
-      : JSON.stringify(definition) + "\n";
+  const descriptorContent = descriptorText(definition);
   const schemaSql = generateDatasetSchema(definition);
   const operationSource = generateDatasetOperations(definition);
   for (const [label, content] of [

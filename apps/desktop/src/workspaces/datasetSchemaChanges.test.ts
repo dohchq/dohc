@@ -1,11 +1,15 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { type DatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  type DatasetDefinition,
+  type DatasetRevision,
+} from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { DatasetResult, DesktopDatasetResult, type DatasetSchemaChange } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError, generateDatasetSchemaChange } from "./datasetSchemaChanges";
@@ -89,6 +93,47 @@ const definition: DatasetDefinition = {
     },
   ],
 };
+
+it("keeps a large Collection descriptor within the source limit after a rename", async () => {
+  const large = structuredClone(definition);
+  // Buttons add metadata without expanding the schema or the operation source.
+  for (let i = 0; i < 20; i++) {
+    const base = 1000 + 200 * i;
+    large.tables.push({
+      tableId: id(base),
+      name: `Team ${i}`,
+      sqlName: `team_${i}`,
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: id(base + 1),
+          name: "ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+        },
+        ...Array.from({ length: 110 }, (_, n) => ({
+          fieldId: id(base + n + 2),
+          name: `Button ${n}`,
+          type: "button" as const,
+        })),
+      ],
+    });
+  }
+  const f = await fixture(large);
+  const { revision } = await f.prepare({ kind: "renameCollection", name: "Guests" });
+  const descriptor = f.files.get(
+    posix.join(posix.dirname(revision.definition.schemaPath), "revision.json"),
+  )!;
+  expect(Buffer.byteLength(JSON.stringify(revision.definition, null, 2))).toBeGreaterThan(
+    DATASET_METADATA_MAX_BYTES,
+  );
+  expect(Buffer.byteLength(descriptor)).toBeLessThanOrEqual(DATASET_METADATA_MAX_BYTES);
+  expect(JSON.parse(descriptor)).toEqual(revision.definition);
+  expect(revision.definition.name).toBe("Guests");
+});
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const run of cleanup.splice(0).reverse()) await run();
