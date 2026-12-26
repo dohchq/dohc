@@ -1,3 +1,4 @@
+import { chatMessage, queued } from "./testMessages";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -9,7 +10,6 @@ import {
 } from "./account";
 import { derivedMessageId, type ChatWrite } from "./chatWrites";
 import { createServerClient } from "./client";
-import { type KeptStore } from "./keptStore";
 import { createOutbox, OutboxError, type Outbox } from "./outbox";
 import { pendingSignOuts } from "./pushRegistration";
 import { keptDisk, type KeptDisk as Disk } from "./testKeptDisk";
@@ -53,8 +53,6 @@ const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 const path = (operation: string) => `/sync/ws-1/ops/${operation}`;
 const requests = (server: Server, operation: string) =>
   server.calls.filter((call) => call.path === path(operation)).map((call) => call.body);
-const records = (disk: Disk) => disk.rows();
-const onDisk = (disk: Disk, sequence: number): unknown => disk.record(sequence);
 const ME = { origin: ORIGIN, userId: "u-1" };
 
 /** A record as an earlier run left it, for account u-1 in ws-1 unless `fields` says otherwise. */
@@ -65,13 +63,8 @@ function placeRecord(disk: Disk, sequence: number, fields: Record<string, unknow
     accountId: "u-1",
     workspaceId: "ws-1",
     messageId: null,
-    dependsOn: null,
+    ...queued,
     target: null,
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
     ...fields,
   };
   placeRow(disk, sequence, JSON.stringify(record), String(record.accountId));
@@ -171,20 +164,9 @@ function waits() {
 }
 
 /** One run of the app over `disk`, signed in to `server` when given. */
-function launch(
-  disk: Disk,
-  server?: Server,
-  options: {
-    store?: KeptStore;
-    now?: () => number;
-    stalledAfterMs?: number;
-    stalledRetryMs?: number;
-    retryMs?: (failures: number) => number;
-  } = {},
-) {
+function launch(disk: Disk, server?: Server) {
   const wait = waits();
-  const { store = disk.launch(), ...rest } = options;
-  const outbox = createOutbox({ store, sleep: wait.sleep, ...rest });
+  const outbox = createOutbox({ store: disk.launch(), sleep: wait.sleep });
   const account = fakeAccount((leave) => outbox.signOut(leave));
   const stop = outbox.follow(account);
   if (server) account.signIn(server);
@@ -228,24 +210,12 @@ function answerLater(server: Server, operation: string) {
   return calls;
 }
 
-const message = (id: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
-  id,
-  threadId: "thread-1",
-  authorKind: "human",
-  authorName: "Maya Chen",
-  body: "",
-  createdAtMs: 1,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-  ...extra,
-});
+const message = (id: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
+  chatMessage({
+    id,
+    threadId: "thread-1",
+    ...extra,
+  });
 
 describe("enqueue", () => {
   it("resolves once the record is on disk, with its derived message ID, and the record and the order survive a relaunch", async () => {
@@ -269,7 +239,7 @@ describe("enqueue", () => {
     expect(queued.messageId).toBe(
       await derivedMessageId("u-1", "ws-1", queued.operationId, post("Hello")),
     );
-    expect(records(disk)).toEqual([1]);
+    expect(disk.rows()).toEqual([1]);
     await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(1));
     first.stop();
 
@@ -309,7 +279,7 @@ describe("enqueue", () => {
         expect.objectContaining({ operationId, withheld: true, stage: "queued" }),
       ]);
       // The insert is withheld, so one that stood can't send; one that didn't leaves nothing.
-      expect(onDisk(disk, 1)).toEqual(lands ? expect.objectContaining({ withheld: true }) : null);
+      expect(disk.record(1)).toEqual(lands ? expect.objectContaining({ withheld: true }) : null);
       expect(first.outbox.signOutCounts()).toEqual({ unsent: 1, maySend: 0 });
       await settled();
       expect(requests(server, "post")).toHaveLength(0);
@@ -363,7 +333,7 @@ describe("enqueue", () => {
     await expect(outbox.enqueue({ workspaceId: "ws-1", write: react() })).rejects.toEqual(
       new OutboxError("invalid"),
     );
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
   });
 });
 
@@ -426,7 +396,7 @@ describe("dependencies", () => {
       threadId: "thread-running",
       body: "Noon works",
     });
-    expect(onDisk(disk, 2)).toMatchObject({
+    expect(disk.record(2)).toMatchObject({
       write: { args: { threadId: "thread-running" } },
       target: { kind: "thread", id: "thread-running" },
     });
@@ -551,7 +521,7 @@ describe("the handoff to reads", () => {
     outbox.handoff(ME, "ws-2", [message("message-p")]);
     await settled();
     expect(outbox.state().records).toHaveLength(3);
-    expect(records(disk)).toHaveLength(3);
+    expect(disk.rows()).toHaveLength(3);
 
     const reaction = {
       emoji: "👍",
@@ -571,7 +541,7 @@ describe("the handoff to reads", () => {
       message("message-a"),
     ]);
     await vi.waitFor(() => expect(outbox.state().records).toEqual([]));
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     stop();
   });
 
@@ -603,7 +573,7 @@ describe("the handoff to reads", () => {
       message("message-x", { reactions: [mine("👍")] }),
       message("message-y", { reactions: [mine("👍")] }),
     ]);
-    await vi.waitFor(() => expect(records(disk)).toEqual([5, 6]));
+    await vi.waitFor(() => expect(disk.rows()).toEqual([5, 6]));
     expect(outbox.state().records.map((entry) => entry.sequence)).toEqual([5, 6]);
     stop();
   });
@@ -630,7 +600,7 @@ describe("account isolation", () => {
         attempted: true,
       }),
     ]);
-    expect(records(disk)).toEqual([1]);
+    expect(disk.rows()).toEqual([1]);
     expect(outbox.signOutCounts()).toEqual({ unsent: 0, maySend: 1 });
 
     server.on("POST", path("post"), SAVED("thread-p", "message-p"));
@@ -712,7 +682,7 @@ describe("two accounts' rows", () => {
     );
 
     await account.signOut();
-    expect(records(disk)).toEqual([1, 3]);
+    expect(disk.rows()).toEqual([1, 3]);
     expect(outbox.state().records.map((entry) => entry.accountId)).toEqual(["u-1"]);
 
     account.signIn(server, "u-1");
@@ -807,7 +777,7 @@ describe("Sign out on disk", () => {
         .some((file) => readFileSync(file).includes(body));
     expect(onFile()).toBe(true);
     await account.signOut();
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     expect(onFile()).toBe(false);
     stop();
   });
@@ -831,7 +801,7 @@ describe("signing out", () => {
     expect(outbox.signOutCounts()).toBeNull();
     release();
     await signingOut;
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     expect(outbox.state()).toMatchObject({ status: "ready", records: [] });
   });
 
@@ -885,11 +855,11 @@ describe("discard", () => {
     release();
     await discarding;
     expect(first.outbox.state().records).toEqual([]);
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     first.outbox.wake();
     await settled();
     expect(first.outbox.state().records).toEqual([]);
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     expect(requests(server, "post")).toHaveLength(1);
     expect(first.outbox.signOutCounts()).toEqual({ unsent: 0, maySend: 0 });
     first.stop();
@@ -924,16 +894,16 @@ describe("signing out with the account's token store", () => {
     const store: SignInStore = {
       ...tokens.store,
       clear: async () => {
-        atClear = records(disk);
+        atClear = disk.rows();
         await tokens.store.clear();
       },
     };
     const first = await signedInWithRecord(disk, server, store);
-    expect(records(disk)).toEqual([1]);
+    expect(disk.rows()).toEqual([1]);
     await first.account.signOut();
     expect(atClear).toEqual([]);
     expect(tokens.current()).toBeNull();
-    expect(records(disk)).toEqual([]);
+    expect(disk.rows()).toEqual([]);
     first.stop();
 
     const next = launchReal(disk, server, tokens.store);

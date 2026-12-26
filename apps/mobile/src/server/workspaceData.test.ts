@@ -2,7 +2,7 @@ import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { keptDisk } from "./testKeptDisk";
 import { deferred, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 import {
@@ -75,20 +75,6 @@ const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 const count = (server: Server, path: string) =>
   server.calls.filter((call) => call.path === path).length;
 
-function signInTo(server: Server) {
-  return {
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    }),
-    isCurrent: () => true,
-    origin: server.origin,
-    userId: "u-1",
-  };
-}
-
 function open(
   server: Server,
   workspaceId = "ws-a",
@@ -96,7 +82,7 @@ function open(
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>,
 ) {
   const data = createWorkspaceData({
-    signIn: signInTo(server),
+    signIn: testSignIn(server),
     workspaceId,
     cache,
     ...(sleep ? { sleep } : {}),
@@ -152,7 +138,7 @@ describe("a workspace's reads", () => {
     ).toBe(true);
     expect(paintedA).not.toHaveBeenCalled();
     expect(a.state(views.files).value).toBeNull();
-    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "fileList")).toBeUndefined();
+    expect(cache.get(cacheScope(testSignIn(server), "ws-a"), "fileList")).toBeUndefined();
     expect(server.paths().some((path) => path.startsWith("GET /sync/ws-a/"))).toBe(false);
   });
 });
@@ -188,7 +174,7 @@ describe("what a read answers", () => {
     const b = open(server, "ws-b", cache).data;
     b.subscribe(views.page("a.md"), () => {});
     await vi.waitFor(() => expect(b.state(views.page("a.md")).value).toEqual({ kind: "missing" }));
-    expect(JSON.stringify(cache.entries(cacheScope(signInTo(server), "ws-b")))).not.toContain(
+    expect(JSON.stringify(cache.entries(cacheScope(testSignIn(server), "ws-b")))).not.toContain(
       "Text from A",
     );
   });
@@ -201,7 +187,7 @@ describe("what a read answers", () => {
     server.on("POST", "/sync/ws-a/ops/documentRead", NOT_FOUND);
     const onGone = vi.fn();
     const data = createWorkspaceData({
-      signIn: signInTo(server),
+      signIn: testSignIn(server),
       workspaceId: "ws-a",
       cache,
       onGone,
@@ -212,7 +198,7 @@ describe("what a read answers", () => {
     data.subscribe(views.page("a.md"), () => {});
     await vi.waitFor(() => expect(onGone).toHaveBeenCalledTimes(1));
     expect(data.state(views.files)).toMatchObject({ value: null, problem: "refused" });
-    expect(cache.entries(cacheScope(signInTo(server), "ws-a"))).toEqual([]);
+    expect(cache.entries(cacheScope(testSignIn(server), "ws-a"))).toEqual([]);
     expect(
       server.calls.find((call) => call.path === feedPath("ws-a", "0.5.2"))?.signal.aborted,
     ).toBe(true);
@@ -407,7 +393,7 @@ describe("the change feed", () => {
     answer.resolve(feed({ cursor: "1.0.0", replace: true }));
     await vi.waitFor(() => expect(count(server, "/sync/ws-a/ops/listFiles")).toBe(2));
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "1.0.0"))).toBe(1));
-    const scope = cacheScope(signInTo(server), "ws-a");
+    const scope = cacheScope(testSignIn(server), "ws-a");
     expect(cache.get(scope, "thread:thread-1")).toBeUndefined();
     expect(data.state(views.thread("thread-1")).value).toBeNull();
     expect(count(server, "/sync/ws-a/ops/chat")).toBe(1);

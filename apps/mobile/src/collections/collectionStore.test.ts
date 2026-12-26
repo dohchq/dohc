@@ -44,37 +44,32 @@ const table = (tableId: string, name: string) => ({
   canCreate: true,
   canDelete: true,
 });
-const describedAs = (revision: number): Answer => ({
+const description: Answer = {
   status: 200,
   body: {
     ok: true,
     result: {
       datasetId: D,
       name: "Registrations",
-      revision,
+      revision: 3,
       revisionSha256: SHA,
       history: HISTORY,
       tables: [table("t-people", "People"), table("t-notes", "Notes")],
     },
   },
-});
-const description = describedAs(3);
+};
 /** Every read names the list's one history. */
 const ok = (result: object): Answer => ({
   status: 200,
   body: { ok: true, result: { ...result, history: HISTORY } },
 });
-const records = (
-  names: string[],
-  next: string | null,
-  relations: Record<string, Record<string, string>> = {},
-): Answer =>
+const records = (names: string[], next: string | null): Answer =>
   ok({
     status: "ready",
     rows: names.map((name) => ({ id: name, version: 1, values: { "f-name": name } })),
     nextCursor: next === null ? null : { id: next, value: next },
     files: {},
-    relations,
+    relations: {},
   });
 const names = (rows: readonly { id: unknown }[] | undefined) => rows?.map((row) => row.id);
 /** Waits until the server has had `count` requests. */
@@ -82,11 +77,11 @@ async function sent(server: ReturnType<typeof testServer>, count: number) {
   while (server.calls.length < count) await new Promise((done) => setTimeout(done, 0));
 }
 
-function setup(isCurrent = () => true, stores = createScopedEnds()) {
+function setup() {
   const server = testServer();
-  const collections = createWorkspaceCollections(signedIn(server, isCurrent), "ws-1", stores);
+  const collections = createWorkspaceCollections(signedIn(server), "ws-1", createScopedEnds());
   server.on("POST", `${OPS}/collection`, description);
-  return { server, stores, collections };
+  return { server, collections };
 }
 
 /** A signed-in account whose Sign out runs `hook` after the teardown, and its workspace's store, open on `D`. */
@@ -386,11 +381,8 @@ describe("a record's change", () => {
     const edit = collections.edit(fieldId);
     if (edit) collections.change(edit, value);
   };
-  const page = (
-    rows: unknown[],
-    files: Record<string, string> = {},
-    relations: Record<string, Record<string, string>> = {},
-  ) => ok({ status: "ready", rows, nextCursor: null, files, relations });
+  const page = (rows: unknown[]) =>
+    ok({ status: "ready", rows, nextCursor: null, files: {}, relations: {} });
 
   it("rechecks membership after an edit when the only criterion is a filter", async () => {
     const { server, collections } = setup();
@@ -646,7 +638,7 @@ describe("a new record and a deletion", () => {
   const RECORDS = `${OPS}/collectionRecords`;
   const A0 = recordKey(D, "t-people", "a0");
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  const row = (id: string, version = 1, name = id) => ({ id, version, values: { "f-name": name } });
+  const row = (id: string) => ({ id, version: 1, values: { "f-name": id } });
   // The server's starting values, which the create's answer doesn't carry.
   const N1 = { id: "n1", version: 1, values: { "f-name": "", "f-paid": true } };
   const created = ok({ saved: { id: "n1", version: 1 } });
@@ -678,13 +670,10 @@ describe("a new record and a deletion", () => {
         relations: {},
       });
     };
-  /** Saves `record` on the server, then answers that it saved. */
-  const adds =
-    (stored: Map<string, unknown>, record: { id: string } = N1, answer: Answer = created) =>
-    () => {
-      stored.set(record.id, record);
-      return answer;
-    };
+  const adds = (stored: Map<string, unknown>) => () => {
+    stored.set(N1.id, N1);
+    return created;
+  };
   const deletes = (stored: Map<string, unknown>) => (call: Call) => {
     stored.delete((call.body as { recordId: string }).recordId);
     return ok({ saved: {} });

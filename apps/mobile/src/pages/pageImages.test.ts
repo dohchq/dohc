@@ -15,7 +15,6 @@ const GIF = new TextEncoder().encode("GIF89a\x01\x00\x01\x00");
 const WEBP = new Uint8Array([82, 73, 70, 70, 4, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56]);
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>');
-const HTML = new TextEncoder().encode("<!doctype html><script>alert(1)</script>");
 
 const files: readonly WorkspaceFile[] = [
   "docs/a.md",
@@ -74,41 +73,24 @@ describe("resolvePageImage", () => {
 
 function harness(
   options: {
-    list?: readonly WorkspaceFile[] | null;
     read?: (path: string) => Promise<string>;
   } = {},
 ) {
-  const bytes: Record<string, Uint8Array> = {
-    "docs/shot.png": PNG,
-    "docs/img/photo.JPG": JPEG,
-    "docs/fake.png": HTML,
-    "cover.webp": WEBP,
-    "other/anim.gif": GIF,
-  };
-  let list = options.list === undefined ? files : options.list;
-  let stale = false;
   let open = true;
   let current = true;
   const replies: Array<{ mount: number; message: PageImageReply }> = [];
   const pending: Array<{ path: string; finish(): void }> = [];
-  const refresh = vi.fn(async () => {
-    list = files;
-    stale = false;
-  });
   const loader = createPageImages({
     path: "docs/a.md",
     data: {
       isOpen: () => open,
-      state: <T>() => ({ value: list, stale }) as unknown as ViewState<T>,
-      refresh,
+      state: <T>() => ({ value: files, stale: false }) as unknown as ViewState<T>,
+      refresh: async () => {},
     },
     isCurrent: () => current,
     read:
       options.read ??
-      ((path) =>
-        new Promise((done) =>
-          pending.push({ path, finish: () => done(b64(bytes[path] ?? new Uint8Array())) }),
-        )),
+      ((path) => new Promise((done) => pending.push({ path, finish: () => done(b64(PNG)) }))),
     reply: (mount, message) => replies.push({ mount, message }),
   });
   const settle = async () => {
@@ -118,7 +100,6 @@ function harness(
     loader,
     replies,
     pending,
-    refresh,
     settle,
     close: () => (open = false),
     signOut: () => (current = false),
@@ -190,7 +171,6 @@ describe("createPageImages (app)", () => {
 
 describe("createPageImages (page)", () => {
   const posted: Array<Record<string, unknown>> = [];
-  const observed = new Set<Element>();
   let near: (entries: Array<{ target: Element; isIntersecting: boolean }>) => void = () => {};
   vi.stubGlobal("window", {
     ReactNativeWebView: { postMessage: (raw: string) => posted.push(JSON.parse(raw)) },
@@ -201,20 +181,13 @@ describe("createPageImages (page)", () => {
       constructor(callback: typeof near) {
         near = callback;
       }
-      observe(target: Element) {
-        observed.add(target);
-      }
-      unobserve(target: Element) {
-        observed.delete(target);
-      }
-      disconnect() {
-        observed.clear();
-      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
     },
   );
   afterEach(() => {
     posted.splice(0);
-    observed.clear();
   });
 
   const page = () => {

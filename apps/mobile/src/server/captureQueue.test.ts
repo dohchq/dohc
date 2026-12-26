@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createAccount, type Account, type AccountState } from "./account";
+import { createAccount, type Account } from "./account";
 import { CAPTURE_MAX_BODY_BYTES, capturePayloadBytes, createCaptureQueue } from "./captureQueue";
-import { StoreError } from "./keptStore";
 import { createOutbox } from "./outbox";
 import { keptDisk } from "./testKeptDisk";
-import { memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
+import { stubAccount, memoryStore, serveSessionEnd, testServer, type Answer } from "./testServer";
 
 const ORIGIN = "https://dohc.example.com";
 const CAPTURE_PATH = "/sync/ws-1/ops/captureInboxItem";
@@ -24,29 +23,7 @@ const okCapture = (): Answer => ({
   },
 });
 
-const waitFor = async (check: () => boolean, limit = 100) => {
-  for (let i = 0; i < limit; i += 1) {
-    if (check()) return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("Timed out waiting for capture queue condition.");
-};
-
-function stubAccount(initial: AccountState) {
-  let current = initial;
-  const listeners = new Set<() => void>();
-  return {
-    state: () => current,
-    subscribe(fn: () => void) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-    set(next: AccountState) {
-      current = next;
-      for (const fn of listeners) fn();
-    },
-  };
-}
+const waitFor = (check: () => boolean) => vi.waitUntil(check, { interval: 10, timeout: 1000 });
 
 async function signedInAccount(
   server: ReturnType<typeof testServer>,
@@ -176,7 +153,7 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       kind: "note",
     });
     await waitFor(() => server.calls.some((c) => c.path === CAPTURE_PATH));
-    fake.set({
+    fake.move({
       status: "signed-out",
       origin: ORIGIN,
       ended: true,
@@ -190,14 +167,14 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     const acc2 = await signedInAccount(server, { userId: "u-2" });
     server.on("POST", CAPTURE_PATH, () => okCapture());
     const callsBeforeU2 = server.calls.length;
-    fake.set(acc2.state());
+    fake.move(acc2.state());
     await new Promise<void>((r) => setTimeout(r, 30));
     expect(server.calls.length).toBe(callsBeforeU2);
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([{ request_id: item.requestId }]);
 
     // Same account u-1 re-signing in sends it with the exact same requestId and clears it.
     const acc1Again = await signedInAccount(server, { userId: "u-1" });
-    fake.set(acc1Again.state());
+    fake.move(acc1Again.state());
     await waitFor(() => queue.state().items.length === 0);
     stop();
     const last = server.calls.filter((c) => c.path === CAPTURE_PATH).at(-1)?.body as Record<
@@ -270,22 +247,8 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     const server = testServer();
     server.on("POST", CAPTURE_PATH, () => okCapture());
     const account = await signedInAccount(server);
-    const real = disk.launch();
-    let failFirstCommit = true;
-    const flakyStore: typeof real = {
-      read: (s, p) => real.read(s, p),
-      checkpoint: () => real.checkpoint(),
-      destroy: () => real.destroy(),
-      async transaction(body) {
-        const res = await real.transaction(body);
-        if (failFirstCommit) {
-          failFirstCommit = false;
-          throw new StoreError("uncertain", "Injected uncertain commit failure");
-        }
-        return res;
-      },
-    };
-    const q1 = createCaptureQueue({ store: flakyStore, retryMs: () => 5 });
+    disk.failCommits = { match: /INSERT INTO captures/, lands: true };
+    const q1 = createCaptureQueue({ store: disk.launch(), retryMs: () => 5 });
     const stop1 = q1.follow(account);
     await waitFor(() => q1.state().status === "ready");
 
@@ -298,7 +261,8 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
         kind: "note",
         requestId: draftRequestId,
       }),
-    ).rejects.toThrow("Injected uncertain commit failure");
+    ).rejects.toMatchObject({ kind: "uncertain" });
+    disk.failCommits = null;
     // Sign-out count and recovery UI see the withheld row, and pump never sends it.
     expect(q1.signOutCount()).toBe(1);
     expect(q1.state().items).toHaveLength(1);
@@ -379,25 +343,15 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     const disk = keptDisk();
     const server = testServer();
     server.on("POST", CAPTURE_PATH, () => okCapture());
-    const real = disk.launch();
-    let commits = 0;
-    const store: typeof real = {
-      read: (source, params) =>
-        source.startsWith("SELECT stage")
-          ? Promise.reject(new StoreError("failed", "unreadable"))
-          : real.read(source, params),
-      checkpoint: () => real.checkpoint(),
-      destroy: () => real.destroy(),
-      async transaction(body) {
-        const result = await real.transaction(body);
-        if (++commits === 2) throw new StoreError("uncertain", "Injected uncertain commit");
-        return result;
-      },
-    };
-    const queue = createCaptureQueue({ store });
+    disk.failReads = /^SELECT stage/;
+    disk.failCommits = { match: /stage = 'queued'/, lands: true };
+    const queue = createCaptureQueue({ store: disk.launch() });
     const stop = queue.follow(await signedInAccount(server));
     const draft = { workspaceId: "ws-1", kind: "note", requestId: "r-1" } as const;
-    await expect(queue.enqueue({ ...draft, body: "Wrong" })).rejects.toThrow("uncertain");
+    await expect(queue.enqueue({ ...draft, body: "Wrong" })).rejects.toMatchObject({
+      kind: "uncertain",
+    });
+    disk.failCommits = disk.failReads = null;
     expect(disk.sql("SELECT stage FROM captures")).toEqual([{ stage: "queued" }]);
     await queue.enqueue({ ...draft, body: "Right" });
     await waitFor(() => queue.state().lastEvent?.kind === "saved");
@@ -412,33 +366,19 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     server.on("POST", "/sync/ws-2/ops/captureInboxItem", () => okCapture());
     server.on("POST", CAPTURE_PATH, () => okCapture());
     const account = await signedInAccount(server);
-    const real = disk.launch();
-    // The first try's second commit stands but can't be confirmed, and the move's second commit fails.
-    let commits = 0;
-    const queue = createCaptureQueue({
-      store: {
-        read: (source, params) =>
-          source.startsWith("SELECT stage")
-            ? Promise.reject(new StoreError("failed", "unreadable"))
-            : real.read(source, params),
-        checkpoint: () => real.checkpoint(),
-        destroy: () => real.destroy(),
-        async transaction(body) {
-          commits += 1;
-          if (commits === 4) throw new StoreError("failed", "Injected failed commit");
-          const result = await real.transaction(body);
-          if (commits === 2) throw new StoreError("uncertain", "Injected uncertain commit");
-          return result;
-        },
-      },
-    });
+    const queue = createCaptureQueue({ store: disk.launch() });
+    disk.failReads = /^SELECT stage/;
+    disk.failCommits = { match: /stage = 'queued'/, lands: true };
     const stop = queue.follow(account);
     const note = { body: "Paper bags", kind: "note" } as const;
     const move = { ...note, workspaceId: "ws-2", requestId: "r-2", replaces: ["r-1"] };
-    await expect(queue.enqueue({ ...note, workspaceId: "ws-1", requestId: "r-1" })).rejects.toThrow(
-      "uncertain",
-    );
-    await expect(queue.enqueue(move)).rejects.toThrow("failed commit");
+    await expect(
+      queue.enqueue({ ...note, workspaceId: "ws-1", requestId: "r-1" }),
+    ).rejects.toMatchObject({ kind: "uncertain" });
+    disk.failCommits = disk.failReads = null;
+    disk.failWrites = /stage = 'queued'/;
+    await expect(queue.enqueue(move)).rejects.toMatchObject({ kind: "failed" });
+    disk.failWrites = null;
     // A relaunch here finds only the moved draft, which doesn't send on its own.
     expect(disk.sql("SELECT request_id, stage FROM captures")).toEqual([
       { request_id: "r-2", stage: "withheld" },
@@ -466,33 +406,21 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       const refusal = { status: 400, body: { ok: false, code: "bad_request" } };
       server.on("POST", CAPTURE_PATH, refusal, okCapture());
       const account = await signedInAccount(server);
-      const real = disk.launch();
-      let failing = false;
-      let commits = 0;
-      const queue = createCaptureQueue({
-        store: {
-          read: (source, params) =>
-            failing && source.startsWith("SELECT stage")
-              ? Promise.reject(new StoreError("failed", "unreadable"))
-              : real.read(source, params),
-          checkpoint: () => real.checkpoint(),
-          destroy: () => real.destroy(),
-          async transaction(body) {
-            const lost = failing && ++commits === at;
-            if (lost && !stands) throw new StoreError("uncertain", "Injected uncertain");
-            const result = await real.transaction(body);
-            if (lost) throw new StoreError("uncertain", "Injected uncertain");
-            return result;
-          },
-        },
-      });
+      const queue = createCaptureQueue({ store: disk.launch() });
       const stop = queue.follow(account);
       const note = { workspaceId: "ws-1", kind: "note" } as const;
       await queue.enqueue({ ...note, body: "Bags", requestId: "r-1" });
       await waitFor(() => queue.state().items[0]?.stage === "refused");
-      failing = true;
+      disk.failReads = /^SELECT stage/;
+      disk.failCommits = {
+        match: at === 1 ? /INSERT INTO captures/ : /stage = 'queued'/,
+        lands: stands,
+      };
       const edited = { ...note, body: "Paper bags", requestId: "r-2" };
-      await expect(queue.enqueue({ ...edited, replaces: ["r-1"] })).rejects.toThrow("uncertain");
+      await expect(queue.enqueue({ ...edited, replaces: ["r-1"] })).rejects.toMatchObject({
+        kind: "uncertain",
+      });
+      disk.failReads = disk.failCommits = null;
       expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
       // Opened again from All work, the draft no longer says what it replaced.
       await queue.enqueue(edited);
@@ -511,16 +439,8 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, 'u-2', 'ws-1', 'theirs', '{}', 'refused', NULL)",
       ORIGIN,
     );
-    let commits = 0;
-    const queue = createCaptureQueue({
-      store: {
-        ...real,
-        async transaction(body) {
-          if (++commits === 1) throw new StoreError("uncertain", "Injected uncertain");
-          return real.transaction(body);
-        },
-      },
-    });
+    disk.failCommits = { match: /INSERT INTO captures/, lands: false };
+    const queue = createCaptureQueue({ store: real });
     const stop = queue.follow(await signedInAccount(testServer()));
     await expect(
       queue.enqueue({
@@ -530,7 +450,8 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
         requestId: "mine",
         replaces: ["theirs"],
       }),
-    ).rejects.toThrow("uncertain");
+    ).rejects.toMatchObject({ kind: "uncertain" });
+    disk.failCommits = null;
     expect(
       queue
         .state()
@@ -709,7 +630,7 @@ describe("a capture's photo", () => {
     await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("m") });
     await waitFor(() => captures(disk).length === 0);
     disk.failWrites = /DELETE FROM captures/;
-    account.set({
+    account.move({
       status: "signed-out",
       origin: ORIGIN,
       ended: true,
@@ -719,7 +640,7 @@ describe("a capture's photo", () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     disk.failWrites = null;
     disk.failCommits = null;
-    account.set((await signedInAccount(server)).state());
+    account.move((await signedInAccount(server)).state());
     await waitFor(() => queue.state().items.length === 0);
     expect(queue.state().lastEvent).toMatchObject({ kind: "saved" });
     expect(server.calls.filter((call) => call.path === PHOTO_PATH)).toHaveLength(1);
@@ -960,7 +881,7 @@ describe("a capture's photo", () => {
     disk.failReads = /capture_photos/;
     await expect(queue.readPhoto("r-2")).rejects.toThrow();
     disk.failReads = null;
-    account.set((await signedInAccount(server, { userId: "u-2" })).state());
+    account.move((await signedInAccount(server, { userId: "u-2" })).state());
     expect(await queue.readPhoto("r-2")).toBeNull();
   });
 

@@ -69,6 +69,14 @@ describe("a table the app asks the phone to show", () => {
   const ask = (path: string, isTopFrame = true) =>
     collectionRequest({ url: HOST + path, isTopFrame }, BOOTSTRAP);
 
+  it("opens a requested record in the named dataset and table", () => {
+    expect(ask(`/open-collection?table=${TABLE}&dataset=ledger&record=7`)).toEqual({
+      table: TABLE,
+      dataset: "ledger",
+      record: 7,
+    });
+  });
+
   it("ignores a frame's own load, another host, and anything the broker wouldn't send", () => {
     const refused = [
       ask(`/open-collection?table=${TABLE}`, false),

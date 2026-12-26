@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { createServerClient, ServerError } from "./client";
-import { openReceivedCanvas, previewLimitMessage, receivedCanvases } from "./receivedCanvases";
+import { openReceivedCanvas, previewLimitMessage } from "./receivedCanvases";
 import { testServer } from "./testServer";
 
 const root = "/sync/account/received-canvases";
@@ -14,7 +14,6 @@ function fixture() {
   return {
     server,
     onSignedOut,
-    list: () => receivedCanvases(client, signal),
     open: () => openReceivedCanvas(client, canvas.shareId, signal),
   };
 }

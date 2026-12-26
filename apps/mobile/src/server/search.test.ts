@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { deriveSearchUiState, searchWorkspace } from "./search";
 import { testServer, type Answer } from "./testServer";
 
@@ -19,12 +19,7 @@ afterEach(() => void vi.useRealTimers());
 function search(...answers: Answer[]) {
   const server = testServer();
   server.on("POST", PATH, ...answers);
-  const client = createServerClient({
-    origin: server.origin,
-    token: "token",
-    fetch: server.fetch,
-    signal: new AbortController().signal,
-  });
+  const client = testSignIn(server).client;
   const wait = { answers: 0 };
   const stop = new AbortController();
   const waiting = vi.fn();

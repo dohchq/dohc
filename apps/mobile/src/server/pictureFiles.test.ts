@@ -79,7 +79,7 @@ vi.mock("expo-image-picker", () => ({}));
 import { createAccount, type SignIn } from "./account";
 import type { AccountWorkspace } from "./api";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { createOpenWorkspace } from "./openWorkspace";
 import { createPictureFiles, PICTURE_CACHE_DIR } from "./pictureFiles";
 import { keptDisk } from "./testKeptDisk";
@@ -131,17 +131,7 @@ function setup(options: Parameters<typeof createPictureFiles>[0] = {}) {
         ? { status: 304, headers: { etag: answer.headers.etag } }
         : answer;
     });
-  const signInAs = (userId: string) => ({
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    }),
-    isCurrent: () => true,
-    origin: server.origin,
-    userId,
-  });
+  const signInAs = (userId: string) => ({ ...testSignIn(server), userId });
   const signIn = signInAs("u-1");
   const launch = () => createPictureFiles(options);
   return { server, serve, signInAs, signIn, launch, files: launch() };
