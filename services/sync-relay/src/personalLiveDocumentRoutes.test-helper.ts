@@ -1,3 +1,4 @@
+import { seedHostWorkspace } from "./serviceHostReplication.test-helper";
 import { createHash } from "node:crypto";
 import { expect, vi } from "vitest";
 import type {
@@ -18,14 +19,11 @@ import {
   PERSONAL_LIVE_DOCUMENT_PATH,
 } from "./personalLiveDocumentRoutes";
 import type { PersonalRunningEntry } from "./personalAgents";
-import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
-import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment";
 import {
   LINK_KEY,
   RELAY_EXCHANGE_KEY,
-  request,
   resolveTestAccountSession,
   SHARE_WEB_ORIGIN,
   testHandler,
@@ -37,21 +35,14 @@ const hostId = "self-host-personal-live-route-test";
 const RESOURCE = `${SHARE_WEB_ORIGIN}/mcp/agent/w/${scope.workspaceId}`;
 
 class Fence implements CredentialFence {
-  down = false;
-  /** While set, each epoch read waits for it, as a slow Postgres does. */
-  slow: Promise<void> | undefined;
   listener: CredentialFenceListener | undefined;
   async readEpoch(): Promise<number> {
-    await this.slow;
-    this.assertUp();
     return 0;
   }
   async readConsentCredentials(): Promise<ConsentCredentials | null> {
-    this.assertUp();
     return null;
   }
   async changedSince(): Promise<CredentialFenceChange[]> {
-    this.assertUp();
     return [];
   }
   listen(listener: CredentialFenceListener): { close(): Promise<void> } {
@@ -61,9 +52,6 @@ class Fence implements CredentialFence {
         this.listener = undefined;
       },
     };
-  }
-  private assertUp(): void {
-    if (this.down) throw new Error("The database is unreachable.");
   }
 }
 
@@ -81,16 +69,11 @@ function probe(): PersonalRunningEntry {
 
 export type PersonalRouteFixtureOptions = {
   live?: false;
-  control?: "device";
-  limits?: { maxMs?: number; perAgent?: number; waiters?: number };
-  /** The route's clock. 2,000 when not given. */
-  nowMs?: () => number;
 };
 
 /**
  * The fixture's owner workspace with its rich document at docs/a.md, an
- * owner Edit share on docs, and a relay whose fence listener is up. Unless
- * `control` is "device", the relay runs the self-hosted live host.
+ * owner Edit share on docs, and a self-hosted relay whose fence listener is up.
  */
 export async function personalRouteFixture(
   defer: (close: () => Promise<void> | void) => void,
@@ -98,32 +81,17 @@ export async function personalRouteFixture(
 ) {
   const f = await ticketFixture();
   defer(f.close);
-  f.storage.claimWorkspaceIdentity({
-    workspaceId: scope.workspaceId,
-    replicationEpoch: "epoch",
-    streamIdentity: "stream",
+  seedHostWorkspace(f);
+  const control = f.storage.getLiveHostControl()!;
+  vi.spyOn(f.storage, "getLiveHostControl").mockReturnValue({
+    ...control,
+    configuredMode: "service",
+    configuredHostId: hostId,
   });
-  f.raw
-    .prepare(
-      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES (?,'owner',0,'moment.append','{}',1,1)",
-    )
-    .run(scope.workspaceId);
-  f.raw
-    .prepare("INSERT OR REPLACE INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
-    .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
-  if (options.control !== "device") {
-    const control = f.storage.getLiveHostControl()!;
-    vi.spyOn(f.storage, "getLiveHostControl").mockReturnValue({
-      ...control,
-      configuredMode: "service",
-      configuredHostId: hostId,
-    });
-  }
-  const blocked = new Map<string, ServiceActivationBlock>();
   const host = {
     ready: vi.fn(() => false),
     unavailable: false,
-    blocked: vi.fn((document: { objectId: string }) => blocked.get(document.objectId)),
+    blocked: () => undefined,
     holdReason: vi.fn(
       (_document: { objectId: string }): ServiceHostedHold["reason"] | undefined => undefined,
     ),
@@ -146,20 +114,16 @@ export async function personalRouteFixture(
     resolvePhoneCapableAccountSession: resolveTestAccountSession,
   });
   defer(() => h.dispose());
-  /** The fence listener is up and has caught up, so running work can register. */
-  async function registryUp() {
-    fence.listener!.onUp();
-    await vi.waitFor(() => h.personalAgents.register(probe())());
-  }
-  await registryUp();
+  // Wait for the fence listener to catch up before registering work.
+  fence.listener!.onUp();
+  await vi.waitFor(() => h.personalAgents.register(probe())());
   const route = createPersonalLiveDocumentRoute({
     storage: f.storage,
     linkAuthority: h.linkAuthority,
     personalAgents: h.personalAgents,
     limiter: h.personalLimiter,
-    nowMs: options.nowMs ?? (() => 2_000),
+    nowMs: () => 2_000,
     ...(options.live === false ? {} : { live: { host, history, hostId } }),
-    ...(options.limits ? { limits: options.limits } : {}),
   });
   // Opens still held when a test ends leave with their clients.
   const clients: AbortController[] = [];
@@ -203,13 +167,8 @@ export async function personalRouteFixture(
       )
       .run(agentId, scope.workspaceId, level);
     /** What share-web forwards for the agent's open. */
-    const open = (
-      input: { workspaceId: string; path: string } = {
-        workspaceId: scope.workspaceId,
-        path: binding.currentPath,
-      },
-      client = new AbortController(),
-    ) => {
+    const open = () => {
+      const client = new AbortController();
       clients.push(client);
       return route(
         new Request(`https://relay.test${PERSONAL_LIVE_DOCUMENT_PATH}`, {
@@ -221,55 +180,20 @@ export async function personalRouteFixture(
             "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
             "content-type": "application/json",
           },
-          body: JSON.stringify(input),
+          body: JSON.stringify({ workspaceId: scope.workspaceId, path: binding.currentPath }),
         }),
       );
     };
-    /** The scope a live ticket for this agent's connection carries. */
-    const ticketScope = {
-      kind: "personal" as const,
-      workspaceId: scope.workspaceId,
-      agentId,
-      connectionId,
-      accessTokenHash: check.accessTokenHash,
-      resourceHash: check.resourceHash,
-      fenceEpoch: 0,
-    };
-    return { agentId, open, ticketScope };
+    return { agentId, open };
   }
 
   return {
     ...f,
     host,
-    blocked,
     route,
     h,
-    fence,
     agent,
-    registryUp,
-    input: {
-      workspaceId: scope.workspaceId,
-      ownerUserId: "owner-1",
-      shareId: scope.shareId,
-      path: binding.currentPath,
-      nowMs: 10,
-      guard() {},
-    },
     read: () => f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath),
-    /** The owner sets the agent's reach in the workspace to `level`, as Settings › Agents does. */
-    async reach(agentId: string, level: "view" | "comment" | "edit") {
-      const { revision } = (await (
-        await h(request("owner-1", "/sync/personal-agents"))
-      ).json()) as { revision: number };
-      const response = await h(
-        request("owner-1", `/sync/personal-agents/${agentId}/reach`, {
-          method: "PUT",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ reach: [{ workspaceId: scope.workspaceId, level }], revision }),
-        }),
-      );
-      expect(response.status, await response.text()).toBe(200);
-    },
     /** The host completed the document's activation and holds it. */
     ready() {
       retainServiceActivation(f.raw, namespace, true);
@@ -287,12 +211,6 @@ export async function personalRouteFixture(
           revokedAtMs: 15,
         }).ok,
       ).toBe(true),
-    release: () =>
-      f.storage.releaseServiceHostEnrollment({
-        workspaceId: scope.workspaceId,
-        objectId: binding.objectId,
-        nowMs: 20,
-      }),
     /** Another current rich document in the workspace, with no live history. */
     seed(path: string, objectId: string) {
       f.raw
@@ -302,17 +220,6 @@ export async function personalRouteFixture(
         .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
         VALUES (?,?,1,?,'main',?,?,'text',1,1)`)
         .run(scope.workspaceId, objectId, `moment-${objectId}`, path, "b".repeat(64));
-    },
-    /** A hosted document only an agent's open keeps: no share covers it and its owner never asked. */
-    agentOnly(workspaceId: string, objectId: string, path: string) {
-      f.raw
-        .prepare(`INSERT OR IGNORE INTO sync_relay_workspaces(workspace_id,owner_user_id,created_at_ms,replication_epoch,stream_identity,epoch_log_floor)
-        VALUES (?,'owner-1',0,'epoch','stream',0)`)
-        .run(workspaceId);
-      f.raw
-        .prepare(`INSERT INTO ${SERVICE_HOST_ENROLLMENTS}(workspace_id,object_id,path,owner_user_id,share_id,replication_epoch,stream_identity,enabled,
-        created_at_ms,updated_at_ms,demand_at_ms,accounted_bytes,generation,state,since_ms,changed_by) VALUES (?,?,?,'owner-1',NULL,'epoch','stream',1,1,1,1,64,1,'live',1,'server')`)
-        .run(workspaceId, objectId, path);
     },
   };
 }
