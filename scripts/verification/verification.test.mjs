@@ -6,6 +6,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -23,7 +24,7 @@ import {
   packPostgresImage,
   receivePostgresImage,
 } from "./postgres-image.mjs";
-import { checkRun, IOS_UI_CLASSES, IOS_UI_EXCLUSIONS, xcodebuildArguments } from "./ios-ui.mjs";
+import { checkRun, IOS_UI_CLASSES, xcodebuildArguments } from "./ios-ui.mjs";
 import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
@@ -1294,21 +1295,27 @@ test("iOS classes run again when the simulator never started their test runner",
   assert.deepEqual(iosRun({ log: mixed }).lost, ["BetaTests"]);
 });
 
-test("an iOS run selects every class and leaves out the tests that need the Mac", () => {
-  const names = [...IOS_UI_CLASSES];
+test("an iOS run selects every sample class and leaves out the tests that need the Mac", () => {
+  const classes = readdirSync(join(repoRoot, "apps/mobile/uitests"))
+    .filter((file) => file.endsWith("Tests.swift"))
+    .map((file) => file.slice(0, -".swift".length))
+    .filter((name) => name !== "PageAccessibilityTests" && name !== "ServerRoundTests");
   const args = xcodebuildArguments({
-    names,
+    names: IOS_UI_CLASSES,
     udid: "U",
     xctestrun: "X",
     derivedData: "D",
     bundle: "B",
   });
-  for (const name of names) {
-    assert.ok(args.includes(`-only-testing:dohcUITests/${name}`), name);
-    assert.ok(existsSync(join(repoRoot, `apps/mobile/uitests/${name}.swift`)), name);
-  }
-  for (const excluded of Object.keys(IOS_UI_EXCLUSIONS))
-    assert.ok(args.includes(`-skip-testing:dohcUITests/${excluded}`), excluded);
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith("-only-testing:")).sort(),
+    classes.map((name) => `-only-testing:dohcUITests/${name}`).sort(),
+  );
+  assert.deepEqual(args.filter((arg) => arg.startsWith("-skip-testing:")).sort(), [
+    "-skip-testing:dohcUITests/NoticesAccessibilityTests/testVoiceOverSpeaksEachRowOnce",
+    "-skip-testing:dohcUITests/PageEditingTests/testSwitchingToTheEmojiKeyboardKeepsTheLineAboveIt",
+    "-skip-testing:dohcUITests/SharingBandTests/testAtTheLargestTextSizesTheBandStaysUnderTheBarAndALaneShows",
+  ]);
 });
 
 test("the iOS build step's flag command reads a build flag from the bundle", () => {
