@@ -1,18 +1,14 @@
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
-import { getDohcProseMirrorSchema } from "./import-export.js";
+import { boundary, page, schema, stopEveryone } from "./bodySequenceTestSupport.js";
+import { noteIn } from "./bodySequenceEditorPlaySupport.js";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { BLOCK_ELEMENT, BODY_CONTAINERS_FIELD, BODY_SEQUENCE_FIELD } from "./bodySequenceStore.js";
 
-const schema = getDohcProseMirrorSchema();
 const FIELD = BODY_SEQUENCE_FIELD;
 const CONTAINERS = BODY_CONTAINERS_FIELD;
-const REMOTE = Symbol("remote");
-const docs: Y.Doc[] = [];
-afterEach(() => {
-  for (const doc of docs.splice(0)) doc.destroy();
-});
+afterEach(stopEveryone);
 
 type Change = { insert: unknown; attributes?: Record<string, unknown> };
 const isBoundary = (value: unknown): value is Y.XmlElement =>
@@ -24,51 +20,15 @@ function shown(doc: Y.Doc) {
   return node.toJSON() as unknown;
 }
 
-function boundary(path: string[]) {
-  const element = new Y.XmlElement(BLOCK_ELEMENT);
-  element.setAttribute("type", "paragraph");
-  element.setAttribute("path", path as unknown as string);
-  return element;
-}
-
-type Line = { path: string[]; text: string };
-
-function note(records: Record<string, unknown>, ...lines: Line[]) {
-  const doc = new Y.Doc();
-  doc.clientID = 1;
-  const text = doc.getText(FIELD);
-  for (const [id, type] of Object.entries(records))
-    if (!id.includes("."))
-      for (const [key, value] of recordsOfContainer(schema, { id, type: String(type), attrs: {} }))
-        doc.getMap(CONTAINERS).set(key, value);
-  for (const [key, value] of Object.entries(records))
-    if (key.includes(".")) doc.getMap(CONTAINERS).set(key, value);
-  for (const line of lines) {
-    text.insertEmbed(text.length, boundary(line.path), {});
-    text.insert(text.length, line.text, {});
-  }
-  const baseline = Y.encodeStateAsUpdate(doc);
-  doc.destroy();
-  return baseline;
-}
-
 function person(baseline: Uint8Array, clientID: number) {
-  const doc = new Y.Doc();
-  docs.push(doc);
-  doc.clientID = clientID;
-  const text = doc.getText(FIELD);
-  const records = doc.getMap<unknown>(CONTAINERS);
-  Y.applyUpdate(doc, baseline, REMOTE);
-  const sent: Uint8Array[] = [];
-  doc.on("update", (update: Uint8Array, origin: unknown) => {
-    if (origin !== REMOTE) sent.push(update);
-  });
+  const { doc, sequence: text, containers: records, sent, receive } = page(baseline, clientID);
   const changes = () => text.toDelta() as Change[];
   return {
     doc,
     text,
     records,
     sent,
+    receive,
     change: (act: () => void) => doc.transact(act),
     create(id: string, type: string, attrs: Record<string, unknown> = {}) {
       for (const [key, value] of recordsOfContainer(schema, { id, type, attrs }))
@@ -95,7 +55,7 @@ function settle(...people: Person[]) {
   const all = people.map((each) => each.sent.splice(0));
   people.forEach((to, index) =>
     all.forEach((updates, from) => {
-      if (from !== index) for (const update of updates) Y.applyUpdate(to.doc, update, REMOTE);
+      if (from !== index) for (const update of updates) to.receive(update);
     }),
   );
   const first = shown(people[0]!.doc);
@@ -118,10 +78,16 @@ const todo = (checked: boolean, ...content: unknown[]) => ({
   content,
 });
 const twoTodos = () =>
-  note(
-    { L: "taskList", I1: "taskItem", "I1.checked": false, I2: "taskItem", "I2.checked": false },
-    { path: ["L", "I1"], text: "one" },
-    { path: ["L", "I2"], text: "two" },
+  noteIn(
+    [
+      ["L", "taskList"],
+      ["I1", "taskItem", { checked: false }],
+      ["I2", "taskItem", { checked: false }],
+    ],
+    [
+      [["L", "I1"], "one"],
+      [["L", "I2"], "two"],
+    ],
   );
 
 function indentSecondUnderFirst(indenter: Person) {
@@ -154,10 +120,16 @@ it("keeps a tick when someone indents the same to-do at the same moment", () => 
 });
 
 const twoBullets = () =>
-  note(
-    { L: "bulletList", a: "listItem", b: "listItem" },
-    { path: ["L", "a"], text: "a" },
-    { path: ["L", "b"], text: "b" },
+  noteIn(
+    [
+      ["L", "bulletList"],
+      ["a", "listItem"],
+      ["b", "listItem"],
+    ],
+    [
+      [["L", "a"], "a"],
+      [["L", "b"], "b"],
+    ],
   );
 const item = (type: string, text: string) => ({ type, content: [paragraph(text)] });
 const toTodos = (changer: Person) =>
@@ -176,7 +148,7 @@ it("keeps a list one list when it becomes to-dos and someone adds an item in the
   adder.change(() => {
     adder.create("c", "listItem");
     const at = adder.indexOf(1);
-    adder.text.insertEmbed(at, boundary(["L", "c"]), {});
+    adder.text.insertEmbed(at, boundary({ path: ["L", "c"] }), {});
     adder.text.insert(at + 1, "c", {});
   });
   expect(settle(changer, adder)).toMatchObject({

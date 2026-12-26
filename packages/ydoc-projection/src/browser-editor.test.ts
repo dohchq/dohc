@@ -130,7 +130,6 @@ function setup(
   // invokes handleTextInput and runs Markdown inputRules through the real browser path.
   const typeTrigger = async (prefix: string, triggerChar: string) => {
     editor.focus();
-    const paragraph = textbox.querySelector("p")!;
     if (prefix) {
       paste(prefix);
     }
@@ -146,7 +145,6 @@ function setup(
       else target.replaceChildren(created);
       setCaretAt(created, created.textContent!.length);
     }
-    void paragraph;
     await new Promise((resolve) => setTimeout(resolve, 10));
   };
 
@@ -658,13 +656,13 @@ describe("mountLiveBodyEditor", () => {
   });
 });
 
-describe("a tap on a link", () => {
-  const tap = (target: Element, type: "mousedown" | "click", mods: { metaKey?: boolean } = {}) => {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...mods });
-    target.dispatchEvent(event);
-    return event;
-  };
+const tap = (target: Element, type: "mousedown" | "click", mods: { metaKey?: boolean } = {}) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...mods });
+  target.dispatchEvent(event);
+  return event;
+};
 
+describe("a tap on a link", () => {
   it("opens a wikilink by its target, from a read-only body and while reading", () => {
     const taps: [string, string][] = [];
     const onLinkTap = (href: string, kind: string) => void taps.push([href, kind]);
@@ -714,11 +712,6 @@ describe("a tap on a link", () => {
 
 describe("an image the host loads", () => {
   const OBJECT = "blob:null/0b8f1d2e-4c5a-4f7b-9d3e-2a1c6b7e8f90";
-  const tap = (target: Element, type: "mousedown" | "click") => {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true });
-    target.dispatchEvent(event);
-    return event;
-  };
   const settle = () => new Promise((done) => setTimeout(done, 0));
   const host = (answers: Record<string, string | null | Error>) => {
     const holders: Array<{ src: string; holder: HTMLElement }> = [];
