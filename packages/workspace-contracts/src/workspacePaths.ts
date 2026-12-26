@@ -11,7 +11,7 @@ export function meetsEnginePathBounds(path: string): boolean {
 }
 
 // POSIX absolute, Windows drive-qualified (C:\ or C:/), or UNC (\\server).
-function isAbsolutePathLike(path: string): boolean {
+export function isAbsolutePathLike(path: string): boolean {
   return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
 }
 

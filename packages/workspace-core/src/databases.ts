@@ -1,4 +1,4 @@
-import { isDohcMetadataPath } from "./paths";
+import { isDohcMetadataPath } from "@dohc/workspace-contracts/workspace-paths";
 
 // Local-first database rules. The on-disk .sqlite IS the user's canonical
 // artifact — visible and inspectable. Its raw bytes never travel through CRDT
@@ -8,24 +8,14 @@ import { isDohcMetadataPath } from "./paths";
 const DB_EXT = /\.(?:db|sqlite|sqlite3)$/i;
 const SIDECAR = /^(.*\.(?:db|sqlite|sqlite3))-(?:wal|shm|journal)$/i;
 
-type DatabaseFileKind =
-  | "visible-user" // user data db (e.g. finance/wallet.sqlite) — syncs via op-log
-  | "hidden-internal" // .dohc/** db — a local cache/index, never synced
-  | "sidecar" // -wal/-shm/-journal — transient, never a standalone synced file
-  | "not-a-database";
+export type PathClassification = { kind: "database" } | { kind: "file" };
+
+export function classifyPath(path: string): PathClassification {
+  return DB_EXT.test(path) ? { kind: "database" } : { kind: "file" };
+}
 
 export function isDatabaseSidecar(path: string): boolean {
   return SIDECAR.test(path);
-}
-
-function inDohc(path: string): boolean {
-  return isDohcMetadataPath(path);
-}
-
-function classifyDatabaseFile(path: string): DatabaseFileKind {
-  if (SIDECAR.test(path)) return "sidecar";
-  if (!DB_EXT.test(path)) return "not-a-database";
-  return inDohc(path) ? "hidden-internal" : "visible-user";
 }
 
 // How the sync engine treats a path's bytes:
@@ -36,15 +26,9 @@ function classifyDatabaseFile(path: string): DatabaseFileKind {
 type DatabaseSyncStrategy = "operation-log" | "ignore" | "file-content";
 
 export function databaseSyncStrategy(path: string): DatabaseSyncStrategy {
-  switch (classifyDatabaseFile(path)) {
-    case "visible-user":
-      return "operation-log";
-    case "hidden-internal":
-    case "sidecar":
-      return "ignore";
-    case "not-a-database":
-      return "file-content";
-  }
+  if (isDatabaseSidecar(path)) return "ignore";
+  if (!DB_EXT.test(path)) return "file-content";
+  return isDohcMetadataPath(path) ? "ignore" : "operation-log";
 }
 
 // 32-bit FNV-1a over the exact path (pure JS — workspace-core must stay
