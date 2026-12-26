@@ -63,8 +63,10 @@ function memoryReleases(unwritten: UnwrittenRelease[], recoveries: Map<string, s
   return {
     list: async (id) => unwritten.filter((row) => row.workspaceId === id),
     put: async (release, recovery) => {
-      recoveries.set(release.objectId, recovery);
+      const created = !recoveries.has(release.objectId);
+      if (created) recoveries.set(release.objectId, recovery);
       keep([...unwritten.filter((row) => row.objectId !== release.objectId), release]);
+      return created;
     },
     recovery: async (_id, objectId) => recoveries.get(objectId) ?? null,
     endRetry: async (id, objectId) => {
@@ -985,6 +987,126 @@ describe("what a pass asks the server", () => {
       expect(await quietHour(answer)).toEqual(expected);
     } finally {
       vi.restoreAllMocks();
+    }
+  });
+
+  it("keeps refused edits across interrupted pauses and offers the saved copy after a lost reply", async () => {
+    const { queue } = recoveryQueue(keptBinding, "accepted", "kept on this computer");
+    const snapshot = recoverySnapshot(queue);
+    const bytes = queue.checkpoint;
+    const copy = { sha256: digest(bytes), byteLength: bytes.byteLength };
+    const livePauseCopyWritten = vi.fn(async () => {});
+    const f = await owner(() => [ready(pause.path, pause.objectId)], {
+      livePauses: async () => [{ ...pause, copy }],
+      livePauseCopy: async () => bytes,
+      livePauseCopyWritten,
+    });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = f.engine;
+    const paused = {
+      ...hold,
+      keptSnapshot: snapshot,
+      paused: { ...hold.paused!, copyWritten: false },
+      materialized: true,
+    };
+    let applied = false;
+    const refreshFailure = new Error("notice read interrupted");
+    let failRefresh = true;
+    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) => {
+      if (applied && failRefresh) {
+        failRefresh = false;
+        throw refreshFailure;
+      }
+      return applied
+        ? (options?.unwritten ?? []).map((record): OwnerLiveQuarantineRecord => ({
+            ...record,
+            outboxId: null,
+            recovery: "cannot-write",
+          }))
+        : [
+            {
+              objectId: pause.objectId,
+              path: pause.path,
+              reason: "old queue",
+              outboxId: "before-restore",
+              binding: { ...keptBinding, restoreFenceGeneration: 0 },
+              headDeliveryId: null,
+              recovery: "unreadable",
+            },
+            {
+              objectId: pause.objectId,
+              path: pause.path,
+              reason: "capacity-refused",
+              outboxId: queue.outboxId,
+              binding: keptBinding,
+              headDeliveryId: "delivery",
+              recovery: "paused",
+            },
+          ];
+    });
+    f.engine.readQueue.mockResolvedValue(queue);
+    client.ownerYDocPause.mockImplementation(async (_request, input) => {
+      if (!f.recoveries.has(pause.objectId) || input.keptSnapshot !== snapshot)
+        throw new Error("missing saved edits");
+      if (client.ownerYDocPause.mock.calls.length === 1)
+        throw new EngineRequestError(0, {
+          code: "INVALID_PARAMS",
+          message: "owner-outbox-accepted-state-incomplete",
+          retry: "no",
+        });
+      if (client.ownerYDocPause.mock.calls.length === 2) throw new Error("pause interrupted");
+      applied = true;
+      throw new Error("lost reply");
+    });
+    client.ownerYDocPausedCopy.mockImplementation(async () =>
+      applied ? { stop: paused, bytes: Buffer.from("copy") } : null,
+    );
+    client.ownerYDocPausedCopyWritten.mockResolvedValue({
+      ...paused,
+      paused: { ...paused.paused, copyWritten: true },
+    });
+    try {
+      await f.start();
+      await vi.waitFor(() =>
+        expect(report).toHaveBeenCalledWith(
+          expect.stringContaining("paused note"),
+          expect.any(EngineRequestError),
+        ),
+      );
+      expect(client.ownerYDocPause.mock.calls[0]![1].keptSnapshot).toBe(snapshot);
+      expect(f.unwritten).toEqual([]);
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(client.ownerYDocPause).toHaveBeenCalledTimes(2));
+      expect(f.unwritten).toMatchObject([{ snapshot, retry: false }]);
+      expect(livePauseCopyWritten).not.toHaveBeenCalled();
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() =>
+        expect(report).toHaveBeenCalledWith(expect.any(String), refreshFailure),
+      );
+      expect(livePauseCopyWritten).not.toHaveBeenCalled();
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(livePauseCopyWritten).toHaveBeenCalled(), { timeout: 5000 });
+      await vi.waitFor(
+        () =>
+          expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
+            { incident: expect.stringMatching(/^release:/), recovery: "cannot-write" },
+          ]),
+        { timeout: 5000 },
+      );
+      expect(client.ownerYDocPause).toHaveBeenCalledTimes(3);
+      const doc = new Y.Doc();
+      try {
+        for (const part of liveRecoveryUpdates(
+          parseLiveRecoveryPackage(f.recoveries.get(pause.objectId)!),
+        ))
+          Y.applyUpdate(doc, part);
+        expect(doc.getMap("frontmatter").get("note")).toBe("kept on this computer");
+      } finally {
+        doc.destroy();
+      }
+    } finally {
+      report.mockRestore();
+      await f.close();
     }
   });
 

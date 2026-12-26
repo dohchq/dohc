@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, readFile, rm } from "node:fs/promises";
+import { copyFile, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
@@ -11,10 +11,9 @@ import {
 import { atomicWriteFile } from "../atomicReplaceFile";
 
 /**
- * A Stop that took a document's refused edits out of their queue and into the
- * document, but has not written them to its file. Once the release commits,
- * the queue is gone, so only this record says the file still needs them, and
- * the recovery package saved before the release still holds them.
+ * A Stop that takes refused edits out of their queue before the original
+ * file holds them. A release can still write them. A pause writes only the
+ * accepted note, so its recovery package is always for Save recovery copy.
  *
  * `headDeliveryId` names the refused queue the package came from, and
  * `snapshot` the edits it holds: a queue rebuilt under the same binding, or
@@ -42,7 +41,8 @@ export interface UnwrittenReleases {
   /**
    * Writes the queue's recovery package, then the record. Refuses while the
    * document keeps a record of another release or other edits, so its package
-   * stays. A record of these same edits keeps the package it already has.
+   * stays. Returns true only when this call created the record. A record of
+   * these same edits keeps the package it already has.
    */
   put(
     release: UnwrittenRelease & {
@@ -51,7 +51,7 @@ export interface UnwrittenReleases {
       snapshot: string;
     },
     recovery: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
   /** The recovery package saved before the release. */
   recovery(workspaceId: string, objectId: string): Promise<string | null>;
   /** The engine no longer holds this release: keep the record and its package, without Try again. */
@@ -107,7 +107,7 @@ export function recoverySnapshot(queue: OwnerYDocOutboxRecovery): string {
  */
 export const keptEarlierRelease = (
   records: readonly UnwrittenRelease[],
-  release: Pick<UnwrittenRelease, "workspaceId" | "objectId"> &
+  release: Pick<UnwrittenRelease, "workspaceId" | "objectId" | "retry"> &
     QueueIdentity & { snapshot?: string },
 ) =>
   records.find(
@@ -115,7 +115,9 @@ export const keptEarlierRelease = (
       row.workspaceId === release.workspaceId &&
       row.objectId === release.objectId &&
       !(
-        row.retry &&
+        // A repeated pause can reuse its exact saved package. It must never
+        // turn a save-only record into a retryable release.
+        row.retry === release.retry &&
         sameQueue(row, release) &&
         (release.snapshot === undefined || row.snapshot === release.snapshot)
       ),
@@ -263,8 +265,9 @@ export function createUnwrittenReleases(filePath: () => string): UnwrittenReleas
       await queue;
       return (await load()).filter((row) => row.workspaceId === workspaceId);
     },
-    put: (release, recovery) =>
-      change(
+    async put(release, recovery) {
+      let created = false;
+      await change(
         (current) => [
           ...current.filter((row) => !isRecord(row, release.workspaceId, release.objectId)),
           release,
@@ -273,16 +276,22 @@ export function createUnwrittenReleases(filePath: () => string): UnwrittenReleas
           const earlier = keptEarlierRelease(current, release);
           if (earlier) throw keptEarlierError(earlier.path);
           // The package already saved for these edits stays: another read of them may carry an older checkpoint, or none.
-          if (
-            current.some(
-              (row) =>
-                isRecord(row, release.workspaceId, release.objectId) && sameRelease(row, release),
-            )
-          )
-            return;
-          await atomicWriteFile(recoveryPath(release.workspaceId, release.objectId), recovery);
+          const path = recoveryPath(release.workspaceId, release.objectId);
+          created = !current.some((row) => isRecord(row, release.workspaceId, release.objectId));
+          if (!created) {
+            // A restored record may be missing its package. Rebuild it from
+            // the matching queue before the engine is allowed to consume it.
+            const existing = await stat(path).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            });
+            if (existing?.isFile() && existing.size > 0) return;
+          }
+          await atomicWriteFile(path, recovery);
         },
-      ),
+      );
+      return created;
+    },
     async recovery(workspaceId, objectId) {
       await queue;
       return readFile(recoveryPath(workspaceId, objectId), "utf8").catch(
