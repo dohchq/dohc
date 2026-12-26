@@ -39,26 +39,21 @@ fn spawn(
     passive: bool,
 ) -> Result<WorkspaceActor, RuntimeError> {
     let identity = EngineDbIdentity::of_existing(db).unwrap();
-    if passive {
-        WorkspaceActor::spawn_passive(
-            db.to_path_buf(),
-            identity,
-            generation,
-            0,
-            None,
-            None,
-            Default::default(),
-        )
-    } else {
-        WorkspaceActor::spawn(
-            db.to_path_buf(),
-            identity,
-            generation,
-            0,
-            None,
-            Default::default(),
-        )
-    }
+    WorkspaceActor::spawn_with_mode(
+        db.to_path_buf(),
+        db.to_path_buf(),
+        identity,
+        generation,
+        0,
+        if passive {
+            ActorOpenMode::Passive
+        } else {
+            ActorOpenMode::ReadWrite
+        },
+        None,
+        None,
+        Default::default(),
+    )
 }
 
 #[test]

@@ -7,7 +7,7 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "relay_cache_tests.rs"]
-pub(super) mod cache_tests;
+mod cache_tests;
 
 #[path = "relay_push_retention_tests.rs"]
 mod retention_tests;
@@ -49,14 +49,10 @@ fn fixture_with_files(files: usize) -> (ScratchDir, std::path::PathBuf, EngineSt
 }
 
 fn append_file(store: &mut EngineStore, index: usize) {
-    append_file_as(store, index, &format!("moment-{index}"));
-}
-
-fn append_file_as(store: &mut EngineStore, index: usize, moment_id: &str) {
     append_file_bytes(
         store,
         index,
-        moment_id,
+        &format!("moment-{index}"),
         format!("binary content {index}").into_bytes(),
     );
 }
@@ -172,30 +168,15 @@ fn step(
     store: &mut EngineStore,
     cache: &mut WriterDocCache,
     transport: &DeferredRelayTransport,
-) -> Option<(usize, bool)> {
-    match execute_relay_operation(
-        store,
-        cache,
-        transport.clone(),
-        push_operation(),
-        &LeaseRegistry::default(),
-        &ClaimAnnouncer::default(),
-        &mut crate::actor::live_application::Registry::default(),
-    ) {
+) -> Option<SyncPassOutcome> {
+    match run_operation(store, cache, transport.clone(), push_operation()) {
         Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => None,
         Ok(mut outcome) => {
             transport.apply_progress(&mut outcome);
-            let RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
-                pushed,
-                has_more,
-                owner_admission_pending,
-                ..
-            }) = outcome
-            else {
-                panic!("unexpected push outcome: {outcome:?}");
+            let RelayOperationOutcome::Sync(outcome) = outcome else {
+                panic!("unexpected push outcome: {outcome:?}")
             };
-            assert!(owner_admission_pending.is_empty());
-            Some((pushed, has_more))
+            Some(outcome)
         }
         other => panic!("unexpected bridge result: {other:?}"),
     }
@@ -207,7 +188,17 @@ fn pump_pass(store: &mut EngineStore, relay: &mut Relay) -> (usize, bool) {
     for _ in 0..1_000 {
         if let Some(outcome) = step(store, &mut cache, &transport) {
             assert!(transport.take_pending().is_none());
-            return outcome;
+            let SyncPassOutcome::Complete {
+                pushed,
+                has_more,
+                owner_admission_pending,
+                ..
+            } = outcome
+            else {
+                panic!("unexpected push outcome: {outcome:?}")
+            };
+            assert!(owner_admission_pending.is_empty());
+            return (pushed, has_more);
         }
         let request = transport.take_pending().expect("deferred request");
         let response = relay.answer(&request);
@@ -264,24 +255,8 @@ fn push_over_a_way_that_takes(
     let mut cache = WriterDocCache::new();
     let mut taken: Vec<i64> = Vec::new();
     for _ in 0..100 {
-        match execute_relay_operation(
-            store,
-            &mut cache,
-            transport.clone(),
-            push_operation(),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        ) {
-            Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {}
-            Ok(mut outcome) => {
-                transport.apply_progress(&mut outcome);
-                let RelayOperationOutcome::Sync(outcome) = outcome else {
-                    panic!("unexpected push outcome: {outcome:?}");
-                };
-                return (outcome, taken);
-            }
-            other => panic!("unexpected bridge result: {other:?}"),
+        if let Some(outcome) = step(store, &mut cache, &transport) {
+            return (outcome, taken);
         }
         let request = transport.take_pending().expect("deferred request");
         let held = taken.last().copied().unwrap_or(-1);

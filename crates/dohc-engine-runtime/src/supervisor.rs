@@ -16,6 +16,7 @@
 use crate::actor::{ActorHandle, WorkspaceActor};
 use crate::error::RuntimeError;
 use crate::identity::EngineDbIdentity;
+use crate::lock;
 use dohc_engine_collab::live_update_application::HeldProofLimit;
 use dohc_engine_sync::HeldProofs;
 use std::collections::HashMap;
@@ -75,6 +76,7 @@ fn settle_draining(
 /// Owns every open workspace actor, keyed by canonical file identity. Dropping
 /// the supervisor drops every actor, each of which joins its worker and
 /// releases its connection.
+#[derive(Default)]
 pub struct WorkspaceSupervisor {
     registry: Mutex<Registry>,
     ready: Condvar,
@@ -143,22 +145,12 @@ impl Drop for WorkspaceClose<'_> {
     }
 }
 
-impl Default for WorkspaceSupervisor {
-    fn default() -> Self {
-        WorkspaceSupervisor::new()
-    }
-}
-
 impl WorkspaceSupervisor {
     /// A fresh, empty supervisor. Prefer [`WorkspaceSupervisor::global`] in
     /// production so per-file uniqueness holds process-wide; construct isolated
     /// instances in tests.
     pub fn new() -> Self {
-        WorkspaceSupervisor {
-            registry: Mutex::new(HashMap::new()),
-            ready: Condvar::new(),
-            held_proofs: HeldProofLimit::default(),
-        }
+        Self::default()
     }
 
     /// The process-global supervisor. The sidecar is one process with one
@@ -180,7 +172,7 @@ impl WorkspaceSupervisor {
     /// past the close bound: the store then drains, and this answers
     /// [`RuntimeError::StoreInUse`].
     pub fn open(&self, db_path: &Path, now_ms: i64) -> Result<SupervisorOpen, RuntimeError> {
-        self.open_with_mode(db_path, now_ms, ActorOpenMode::ReadWrite, None, None)
+        self.open_counting(db_path, now_ms, None)
     }
 
     /// Persist a fresh store's root binding with its initial schema.
@@ -210,7 +202,7 @@ impl WorkspaceSupervisor {
     /// Open an existing workspace through a read-only store connection. This
     /// path never creates the parent, the database, or migration state.
     pub fn open_read_only(&self, db_path: &Path) -> Result<SupervisorOpen, RuntimeError> {
-        self.open_with_mode(db_path, 0, ActorOpenMode::ReadOnly, None, None)
+        self.open_read_only_counting(db_path, None)
     }
 
     /// [`Self::open_read_only`], counting into `work` like
@@ -258,57 +250,33 @@ impl WorkspaceSupervisor {
                 ActorOpenMode::ReadOnly => EngineDbIdentity::of_existing(store_path)?,
             };
             loop {
-                let action = match guard.get(&identity) {
-                    Some(Slot::Active(actor)) => {
-                        if actor.lifecycle().needs_reopen() {
-                            Action::Evict
-                        } else {
-                            Action::Return
+                match guard.get(&identity) {
+                    Some(Slot::Active(actor)) if !actor.lifecycle().needs_reopen() => {
+                        if matches!(mode, ActorOpenMode::Passive)
+                            != matches!(actor.open_mode(), ActorOpenMode::Passive)
+                        {
+                            return Err(RuntimeError::Storage(
+                                dohc_engine_storage::StorageError::InvalidInput {
+                                    reason: "engine store role mismatch",
+                                },
+                            ));
                         }
+                        return Ok(SupervisorOpen {
+                            actor: actor.handle(),
+                            created_actor: false,
+                            store_freshly_created: actor.store_was_freshly_created(),
+                        });
                     }
-                    Some(Slot::Reserving | Slot::Closing) => Action::Wait,
-                    Some(Slot::Draining(_)) => Action::Settle,
-                    None => Action::Reserve,
-                };
-                match action {
-                    Action::Settle => {
-                        settle_draining(&mut guard, &identity)?;
-                        continue;
-                    }
-                    Action::Return => {
-                        if let Some(Slot::Active(actor)) = guard.get(&identity) {
-                            if matches!(mode, ActorOpenMode::Passive)
-                                != matches!(actor.open_mode(), ActorOpenMode::Passive)
-                            {
-                                return Err(RuntimeError::Storage(
-                                    dohc_engine_storage::StorageError::InvalidInput {
-                                        reason: "engine store role mismatch",
-                                    },
-                                ));
-                            }
-                            return Ok(SupervisorOpen {
-                                actor: actor.handle(),
-                                created_actor: false,
-                                store_freshly_created: actor.store_was_freshly_created(),
-                            });
-                        }
-                        continue; // slot changed under us; re-evaluate
-                    }
-                    Action::Evict => {
-                        if let Some(Slot::Active(actor)) = guard.remove(&identity) {
+                    Some(Slot::Active(_)) | None => {
+                        if let Some(Slot::Active(actor)) =
+                            guard.insert(identity.clone(), Slot::Reserving)
+                        {
                             dead = Some(*actor);
                         }
-                        guard.insert(identity.clone(), Slot::Reserving);
                         break;
                     }
-                    Action::Wait => {
-                        guard = wait(&self.ready, guard);
-                        continue;
-                    }
-                    Action::Reserve => {
-                        guard.insert(identity.clone(), Slot::Reserving);
-                        break;
-                    }
+                    Some(Slot::Reserving | Slot::Closing) => guard = wait(&self.ready, guard),
+                    Some(Slot::Draining(_)) => settle_draining(&mut guard, &identity)?,
                 }
             }
         }
@@ -563,17 +531,6 @@ impl WorkspaceSupervisor {
         self.ready.notify_all();
         result
     }
-}
-
-/// The next step the open loop should take (computed without holding a borrow
-/// into the map across a mutation).
-enum Action {
-    Return,
-    Evict,
-    Wait,
-    Reserve,
-    /// Remove a drained slot, or refuse while it drains.
-    Settle,
 }
 
 /// A store [`prepare_store`] made ready: the path SQLite opens it by and, on
@@ -851,12 +808,6 @@ fn chmod_private(folder: &std::os::fd::OwnedFd, name: &std::ffi::OsStr) -> std::
         Mode::RUSR | Mode::WUSR,
         flags,
     )?)
-}
-
-/// Recover the guard even if a prior holder panicked: a poisoned registry lock
-/// carries no invariant we cannot re-establish (the map is plain data).
-fn lock(mutex: &Mutex<Registry>) -> MutexGuard<'_, Registry> {
-    mutex.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 /// Wait on the condvar, recovering from a poisoned lock the same way.

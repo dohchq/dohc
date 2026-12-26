@@ -33,6 +33,13 @@ pub mod retrieval;
 pub mod search;
 pub mod supervisor;
 
+/// Recover plain state whose callers can restore its invariants after a panic.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub use actor::{
     ActiveVersionSwitch, ActorHandle, AutomationClaimListener, BinaryWriteExecutionResult,
     BlockedFile, CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CaptureReader, CheckpointCycle,

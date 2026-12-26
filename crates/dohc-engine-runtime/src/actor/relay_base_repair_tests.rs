@@ -35,22 +35,18 @@ fn fixture(coordinates: usize) -> (ScratchDir, std::path::PathBuf, EngineStore) 
     (scratch, path, store)
 }
 
-fn operation() -> RelayOperation {
-    RelayOperation::FetchPull {
-        workspace_id: "ws".into(),
-        settle_repairs: false,
-    }
-}
-
 fn prepared_step(
     store: &mut EngineStore,
     cache: &mut WriterDocCache,
     transport: DeferredRelayTransport,
-    operation: RelayOperation,
-    leases: &LeaseRegistry,
-    claims: &ClaimAnnouncer,
-    registrations: &mut crate::actor::live_application::Registry,
 ) -> Result<RelayOperationOutcome, RuntimeError> {
+    let leases = &LeaseRegistry::default();
+    let claims = &ClaimAnnouncer::default();
+    let registrations = &mut crate::actor::live_application::Registry::default();
+    let operation = RelayOperation::FetchPull {
+        workspace_id: "ws".into(),
+        settle_repairs: false,
+    };
     let fetched = execute_relay_operation(
         store,
         cache,
@@ -168,15 +164,7 @@ fn finish(store: &mut EngineStore, relay: &mut Relay) -> usize {
     let mut cache = WriterDocCache::new();
     let mut reruns = 0;
     loop {
-        match prepared_step(
-            store,
-            &mut cache,
-            transport.clone(),
-            operation(),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        ) {
+        match prepared_step(store, &mut cache, transport.clone()) {
             Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete { .. })) => {
                 if remaining(store) == 0 {
                     break;
@@ -215,15 +203,7 @@ fn base_repair_group_wider_than_a_batch_commits_whole_and_chooses_lowest_sequenc
     let mut cache = WriterDocCache::new();
     let mut answered = 0;
     loop {
-        match prepared_step(
-            &mut store,
-            &mut cache,
-            transport.clone(),
-            operation(),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
-        ) {
+        match prepared_step(&mut store, &mut cache, transport.clone()) {
             Ok(_) => break,
             Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
                 let request = transport.take_pending().unwrap();

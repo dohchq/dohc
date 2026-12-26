@@ -75,25 +75,9 @@ fn staged(job: &str) -> String {
 
 /// A retained original of job `job` for `target`, on an unchecked volume.
 fn add_source(actor: &WorkspaceActor, scratch: &ScratchDir, job: &str, target: &str) -> i64 {
-    add_source_at(
-        actor,
-        scratch,
-        job,
-        target,
-        &format!(".dohc/engine/displaced/{}", staged(job)),
-        b"known",
-    )
-}
-
-fn add_source_at(
-    actor: &WorkspaceActor,
-    scratch: &ScratchDir,
-    job: &str,
-    target: &str,
-    source: &str,
-    bytes: &[u8],
-) -> i64 {
-    let path = scratch.path().join(source);
+    let source = format!(".dohc/engine/displaced/{}", staged(job));
+    let bytes = b"known";
+    let path = scratch.path().join(&source);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
     let m = std::fs::metadata(&path).unwrap();
@@ -103,7 +87,7 @@ fn add_source_at(
         job_id: job.into(),
         workspace_id: "ws".into(),
         target_path: target.into(),
-        source_path: source.into(),
+        source_path: source,
         device: m.dev().to_string(),
         inode: m.ino().to_string(),
         digest: hex_sha256(bytes),
@@ -188,7 +172,7 @@ fn an_explicit_delete_removes_only_eligible_originals() {
     }
     let commit = Arc::new(std::sync::Barrier::new(2));
     let (ready, checked_sources) = std::sync::mpsc::sync_channel(1);
-    actor.retention_root.0.0.lock().unwrap().unlink_gate = Some((ready, commit.clone()));
+    actor.handle.retained_root.0.0.lock().unwrap().unlink_gate = Some((ready, commit.clone()));
     let (handle, root) = (actor.handle(), scratch.path().to_path_buf());
     let deleting = std::thread::spawn(move || {
         runtime().block_on(handle.delete_retained_copies(root, "ws".into(), requested))
