@@ -16,6 +16,7 @@ import {
   HTTP_HEADER_VALUE_PATTERN,
   MAX_HTTP_BODY_BYTES,
   MAX_HTTP_HEADER_VALUE_BYTES,
+  MAX_HTTP_STEPS_PER_AUTOMATION,
   MAX_HTTP_TOTAL_HEADER_BYTES,
   automationTextParts,
   automationTextProblem,
@@ -670,6 +671,7 @@ export function shapeProblem(
   const steps = orderSteps(automation.do);
   const bindings = bindingsOf(steps);
   let finds = 0;
+  let httpSteps = 0;
   let formulas =
     (automation.if === null ? 0 : 1) +
     (automation.when.kind === "field-changed" && automation.when.to?.kind === "formula" ? 1 : 0) +
@@ -734,6 +736,7 @@ export function shapeProblem(
       case "run-file":
         break;
       case "http": {
+        httpSteps += 1;
         const headerFormulas = step.headers.flatMap((header) =>
           isFormula(header.value) ? [header.value.expression] : [],
         );
@@ -753,6 +756,9 @@ export function shapeProblem(
     }
   }
   if (finds > MAX_FINDS) return `An automation can use at most ${MAX_FINDS} Find steps.`;
+  if (httpSteps > MAX_HTTP_STEPS_PER_AUTOMATION) {
+    return `An automation can use at most ${MAX_HTTP_STEPS_PER_AUTOMATION} webhook steps.`;
+  }
   if (bindings.has(BEFORE_BINDING)) return `A step result cannot be named ${BEFORE_BINDING}.`;
   if (formulas > AUTOMATION_LIMITS.formulasPerBatch) {
     return `An automation can use at most ${AUTOMATION_LIMITS.formulasPerBatch} formulas.`;
