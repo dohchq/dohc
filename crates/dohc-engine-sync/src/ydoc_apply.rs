@@ -7749,6 +7749,24 @@ pub(crate) fn record_ydoc_current_side_in_tx(
     Ok(())
 }
 
+/// The question `from` has the id `to` now.
+pub(crate) fn rename_ydoc_current_side_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<(), SyncError> {
+    tx.execute(
+        "UPDATE engine_requests SET request_id=?2,payload_hash=?3 WHERE request_id=?1",
+        [
+            &ydoc_current_side_request_id(from),
+            &ydoc_current_side_request_id(to),
+            to,
+        ],
+    )
+    .map(drop)
+    .map_err(SyncError::persist)
+}
+
 fn ydoc_holds_current_side_in_tx(
     conn: &rusqlite::Connection,
     conflict_id: &str,
@@ -8423,7 +8441,7 @@ pub fn project_and_write_in_tx(
             // Typing doesn't say which of two names it belongs to, so that
             // question shows saved versions only. An answer keeps the typing.
             if !matches_reviewed_side && !asks_about_two_names_in_tx(tx, key)? {
-                crate::moment_apply::coalesce_conflict_side(
+                crate::moment_apply::large_files::show_side_in_tx(
                     tx,
                     &key.workspace_id,
                     &conflict_id,
@@ -8615,7 +8633,7 @@ pub fn project_and_write_in_tx(
     };
     settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)?;
     if let Some(conflict_id) = ydoc_current_side.as_deref() {
-        crate::moment_apply::coalesce_conflict_side(
+        crate::moment_apply::large_files::show_side_in_tx(
             tx,
             &key.workspace_id,
             conflict_id,

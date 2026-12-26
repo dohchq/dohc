@@ -1858,6 +1858,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                     &payload.conflict_id,
                     envelope.recorded_at_ms,
                 )?;
+                show_answered_files_in_tx(tx, payload, &validated.shadows)?;
                 return Ok(ConflictApplyResult {
                     conflict_id: payload.conflict_id.clone(),
                     inserted: Some(false),
@@ -1903,6 +1904,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             });
         }
     }
+    show_answered_files_in_tx(tx, payload, &validated.shadows)?;
     if reviewed_names_apart(payload) {
         show_this_file_as_it_is_in_tx(tx, payload, true)?;
     }
@@ -1920,6 +1922,30 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         matched: true,
         record_facts,
     })
+}
+
+/// Show the files of an answer in the other open questions about them, as the
+/// whole answer leaves them.
+fn show_answered_files_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    steps: &[serde_json::Value],
+) -> Result<(), SyncError> {
+    let files: std::collections::BTreeSet<_> =
+        [&payload.current, &payload.incoming, &payload.result]
+            .into_iter()
+            .filter_map(|side| side.present().map(|file| file.object_id.as_str()))
+            .chain(steps.iter().filter_map(|step| step["objectId"].as_str()))
+            .collect();
+    for object_id in files {
+        crate::moment_apply::large_files::show_file_here_in_tx(
+            tx,
+            &payload.workspace_id,
+            &payload.target_version_id,
+            object_id,
+        )?;
+    }
+    Ok(())
 }
 
 fn preserve_unreviewed_local_text(
@@ -3418,6 +3444,7 @@ fn close_settled_questions(
             &payload.target_version_id,
             file,
             payload.effect_context.recorded_at_ms,
+            true,
             &covers,
         )?;
     }
@@ -4998,6 +5025,7 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
         &prepared.built,
         prepared.pre_effect_moment_order,
     )?;
+    show_answered_files_in_tx(tx, &local_expected, &prepared.built.validated.shadows)?;
     close_settled_questions(tx, &local_expected, None)?;
     Ok(record_facts)
 }
@@ -6031,7 +6059,7 @@ fn local_replicated_moment_origin(origin: &str) -> Result<&str, SyncError> {
     }
 }
 
-fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
+pub(crate) fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
     match error {
         dohc_engine_domain::DomainError::Storage(storage) => SyncError::Storage(storage),
         other => SyncError::Storage(StorageError::corrupt_public(other)),

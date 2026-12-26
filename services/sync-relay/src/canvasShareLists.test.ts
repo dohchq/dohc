@@ -534,6 +534,143 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, json)).toBe(200);
   });
 
+  const privateLayout = example("Private");
+  const revisions = [
+    { content: "a film", text: "a small film", shared: "a small film" },
+    { content: "a layout", text: privateLayout.raw, shared: privateLayout.clean },
+    {
+      content: "a layout with extra spaces",
+      text: privateLayout.raw.replaceAll('":', `"${" ".repeat(8)}:`),
+      shared: privateLayout.clean,
+    },
+  ];
+
+  it.each(
+    ["at once", "once the place is free"].flatMap((follows) =>
+      revisions.map((revision) => ({ follows, ...revision })),
+    ),
+  )(
+    "keeps $content after a refused move to the layout's place: $follows",
+    async ({ follows: how, text: content, shared }) => {
+      const storage = await testStorage({ largeFiles: true });
+      const { db } = storage as StorageContext;
+      const handler = testHandler(storage);
+      // Every computer here takes large files.
+      const h = (incoming: Request) => {
+        incoming.headers.set("x-dohc-file-parts", "1");
+        return handler(incoming);
+      };
+      await claimWorkspace(h, OWNER, WORKSPACE);
+      for (const text of [original, content]) await putBlob(h, OWNER, WORKSPACE, text);
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: ["films"],
+      });
+      const film = {
+        objectId: "object-film",
+        operation: "rename" as const,
+        beforeContent: content,
+      };
+      const follows = (momentId: string) => ({ payload: { beforeLatestMomentId: momentId } });
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(LAYOUT, original, { objectId: "object-layout" }),
+        moment("films/a.mov", content, { objectId: "object-film", momentId: "made" }),
+      ]);
+      db.prepare("INSERT INTO sync_relay_large_file_objects VALUES (?,?)").run(
+        WORKSPACE,
+        "object-film",
+      );
+      await appendLog(h, OWNER, WORKSPACE, [
+        moment(LAYOUT, content, {
+          ...film,
+          ...follows("made"),
+          momentId: "refused",
+          beforePath: "films/a.mov",
+        }),
+        ...(how === "once the place is free"
+          ? [
+              moment(LAYOUT, original, {
+                objectId: "object-layout",
+                operation: "delete",
+                beforePath: LAYOUT,
+                beforeContent: original,
+                afterPath: null,
+                afterContent: null,
+              }),
+              moment("films/a.mov", content, {
+                ...film,
+                ...follows("made"),
+                operation: "delete",
+                beforePath: "films/a.mov",
+                afterPath: null,
+                afterContent: null,
+              }),
+            ]
+          : []),
+        moment("films/b.mov", content, { ...film, ...follows("refused"), beforePath: LAYOUT }),
+      ]);
+      const { ops } = await readLog(h, id);
+      expect(
+        ops.findLast(({ payload }) => (payload as { operation?: string }).operation !== "delete")!
+          .payload,
+      ).toMatchObject({
+        path: "films/b.mov",
+        payloadAfterBlobSha256: sha256(shared),
+      });
+      expect(await blobStatus(h, id, content)).toBe(shared === content ? 200 : 404);
+    },
+  );
+
+  it.each(
+    [false, true].flatMap((onceLarge) =>
+      [false, true].flatMap((firstSeenOnRename) =>
+        revisions.map((revision) => ({ onceLarge, firstSeenOnRename, ...revision })),
+      ),
+    ),
+  )(
+    "keeps $content private and readable that was in the layout's place, once large: $onceLarge, first seen on rename: $firstSeenOnRename",
+    async ({ onceLarge, firstSeenOnRename, text }) => {
+      const storage = await testStorage({ largeFiles: true });
+      const { db } = storage as StorageContext;
+      const handler = testHandler(storage);
+      const h = (incoming: Request) => {
+        incoming.headers.set("x-dohc-file-parts", "1");
+        return handler(incoming);
+      };
+      await claimWorkspace(h, OWNER, WORKSPACE);
+      await putBlob(h, OWNER, WORKSPACE, text);
+      if (onceLarge)
+        db.prepare("INSERT INTO sync_relay_large_file_objects VALUES (?,?)").run(
+          WORKSPACE,
+          "object-film",
+        );
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: [CANVAS],
+        access: "edit",
+      });
+      const film = { objectId: "object-film" };
+      await appendLog(h, OWNER, WORKSPACE, [
+        ...(firstSeenOnRename ? [] : [moment(LAYOUT, text, { ...film, momentId: "made" })]),
+        moment(`${CANVAS}/old.json`, text, {
+          ...film,
+          operation: "rename",
+          beforePath: LAYOUT,
+          beforeContent: text,
+          payload: { beforeLatestMomentId: "made" },
+        }),
+      ]);
+      const log = await readLog(h, id);
+      expect(log.ops).toHaveLength(firstSeenOnRename ? 1 : 2);
+      expect(log.text).not.toContain(sha256(text));
+      expect(await blobStatus(h, id, text)).toBe(404);
+      for (const { payload } of log.ops) {
+        const named = (payload as { payloadAfterBlobSha256: string }).payloadAfterBlobSha256;
+        expect((await h(request(RECIPIENT, `/sync/shares/${id}/blobs/${named}`))).status).toBe(200);
+      }
+    },
+  );
+
   it("keeps a page a page that only refused changes put in the layout's place", async () => {
     const { h } = await seedCanvas();
     const recipient = { recipientUserId: RECIPIENT, paths: [CANVAS] };

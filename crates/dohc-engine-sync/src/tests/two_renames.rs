@@ -1,10 +1,10 @@
 //! Devices rename one file apart. Whoever answers, one answer settles every
 //! device on the same file. Changes travel through one relay log.
 
-use super::record_file_edit::{a_changes, a_journals, device, resolve_named};
+use super::record_file_edit::{a_changes, a_journals, device, resolve_named, resolve_reviewed};
 use super::*;
 use dohc_engine_collab::{DocKey, Ydoc};
-use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, KeepCurrent};
+use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, ApplyMerged, KeepCurrent};
 use dohc_engine_domain::{RenameTextFile, ResolveConflictKind, WriteBinaryFile, WriteText};
 
 pub(super) const FILE: &str = "shared-file";
@@ -140,6 +140,21 @@ impl Devices {
                     .expect("download");
             }
         }
+    }
+
+    /// The device's store gets the binary content `op` names from `elsewhere`.
+    fn downloads_from(&mut self, elsewhere: &Devices, who: usize, op: &ReplicationEnvelope) {
+        let sha = op.payload["payloadAfterBlobSha256"]
+            .as_str()
+            .expect("content");
+        let bytes = crate::relay::local_blob_bytes(
+            &elsewhere.stores[B],
+            sha,
+            crate::hydration::BlobKind::Binary,
+        )
+        .expect("content")
+        .expect("content somebody sent");
+        self.stores[who].put_binary_blob(&bytes).expect("download");
     }
 
     /// One pull pass on `who`, which retries what an earlier pass held.
@@ -853,6 +868,226 @@ fn a_rename_before_the_answer_about_two_edits() {
         let last = decisions(&d.stores[C]).pop();
         assert_eq!(last, Some(kept), "{kind:?}: C records it");
         assert_eq!(d.answered(C)[0], other, "{kind:?}: with the other version");
+    }
+}
+
+/// The third device is asked about B's edit and about a deletion from
+/// elsewhere. A knows of one of them, and its answer leaves the other question,
+/// also when only the third device knows that the file was once large.
+#[test]
+fn an_answer_leaves_the_question_about_something_else() {
+    for (kind, once_large) in [(Kind::Text, false), (Kind::Pdf, false), (Kind::Pdf, true)] {
+        for deletes in [false, true] {
+            let case = format!("{kind:?}, once large {once_large}, deletes {deletes}");
+            let mut d = devices(kind);
+            let mut elsewhere = d.copy();
+            elsewhere.deletes(B, "order", "gone", 100);
+            elsewhere.sends(B);
+            let mut deletion = elsewhere.relay.pop().expect("the deletion");
+            deletion.origin_id = "device-d".into();
+            deletion.origin_seq = 0;
+            d.renames(A, "order", "left", 100);
+            d.sends(A);
+            d.edits(B, "order", "Print 36.", "b-edit", 100);
+            d.pulls(C, &NoLiveLeases);
+            if deletes {
+                d.relay.push(deletion);
+                d.pulls(A, &NoLiveLeases);
+                d.sends(B);
+            } else {
+                d.sends(B);
+                d.pulls(A, &NoLiveLeases);
+                d.relay.push(deletion);
+            }
+            d.pulls(C, &NoLiveLeases);
+            assert_eq!(d.open()[C], 2, "{case}: C is asked about both");
+            if once_large {
+                d.stores[C].enable_large_files(150).expect("large files");
+                d.stores[C]
+                    .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::track_large_file(tx, "ws", FILE)
+                    })
+                    .expect("a file that was large here");
+            }
+            d.answers(A, ApplyIncoming, "answer");
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+            let [there, here] = [A, C].map(|who| files(&d.stores[who]));
+            assert_eq!(here.len(), usize::from(!deletes), "{case}");
+            assert_eq!(here, there, "{case}");
+            assert_eq!(d.open()[C], 1, "{case}: C is still asked the other");
+            if once_large {
+                let [shown, file] = [
+                    "SELECT CASE current_exists WHEN 1 THEN current_path||' '||\
+                       current_latest_moment_id END FROM conflicts WHERE status='open'",
+                    "SELECT max(path||' '||latest_moment_id) FROM snapshots \
+                       WHERE version_id='main'",
+                ]
+                .map(|side| {
+                    d.stores[C]
+                        .read_with(|conn| {
+                            conn.query_row(side, [], |row| row.get::<_, Option<String>>(0))
+                        })
+                        .expect("the side here")
+                });
+                assert_eq!(file.is_some(), !deletes, "{case}");
+                assert_eq!(shown, file, "{case}: it shows what the answer left");
+            }
+        }
+    }
+}
+
+/// The third device turned down a later name for A's file, because it has
+/// another file there. A's answer about B's change still reaches it.
+#[test]
+fn an_answer_after_a_later_name_was_turned_down() {
+    let kind = Kind::Pdf;
+    for once_large in [false, true] {
+        for deletes in [false, true] {
+            let case = format!("once large {once_large}, deletes {deletes}");
+            let mut d = devices(kind);
+            d.renames(A, "order", "left", 100);
+            d.sends(A);
+            let mut elsewhere = d.copy();
+            elsewhere.pulls(B, &NoLiveLeases);
+            elsewhere.renames(B, "left", "taken", 110);
+            elsewhere.sends(B);
+            let mut later = elsewhere.relay.pop().expect("the later name");
+            later.origin_id = "device-d".into();
+            later.origin_seq = 0;
+            if deletes {
+                d.deletes(B, "order", "gone", 100);
+            } else {
+                d.edits(B, "order", "Print 36.", "b-edit", 100);
+            }
+            d.sends(B);
+            d.pulls(A, &NoLiveLeases);
+            d.other_file(C, "taken", "Another file.", 105);
+            d.relay.push(later);
+            d.pulls(C, &NoLiveLeases);
+            let about_the_name: Vec<String> = d.stores[C]
+                .read_with(|conn| {
+                    conn.prepare(
+                        "SELECT conflict_id FROM conflicts \
+                           WHERE status='open' AND incoming_path=?1",
+                    )?
+                    .query_map([kind.path("taken")], |row| row.get(0))?
+                    .collect()
+                })
+                .expect("questions about the name");
+            assert!(!about_the_name.is_empty(), "{case}: C is asked about it");
+            for (nth, asked) in about_the_name.iter().enumerate() {
+                let answer = format!("c-answer-{nth}");
+                resolve_reviewed(&mut d.stores[C], asked, KeepCurrent, None, &answer, &answer)
+                    .expect("C keeps its files");
+            }
+            if once_large {
+                d.stores[C].enable_large_files(150).expect("large files");
+                d.stores[C]
+                    .write_with(&NoFaults, |tx| {
+                        dohc_engine_storage::track_large_file(tx, "ws", FILE)
+                    })
+                    .expect("a file that was large here");
+            }
+            assert_eq!(d.open()[C], 1, "{case}: C kept its files");
+            d.answers(A, ApplyIncoming, "answer");
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+            let there = files(&d.stores[A]);
+            let mut here = files(&d.stores[C]);
+            here.retain(|file| file.1 == FILE);
+            assert_eq!(here, there, "{case}");
+            assert_eq!(here.len(), usize::from(!deletes), "{case}");
+            assert_eq!(d.open()[C], 0, "{case}: A's answer settles it");
+        }
+    }
+}
+
+/// B and A edit the text while another device makes the file a PDF. The third
+/// device knows that the file was large, and is asked about both.
+fn asked_about_text_and_a_pdf() -> Devices {
+    let mut d = devices(Kind::Note);
+    let mut elsewhere = d.copy();
+    elsewhere.replaces(B, "order", PDF, "a-pdf", 100);
+    elsewhere.sends(B);
+    let mut pdf = elsewhere.relay.pop().expect("the PDF");
+    d.downloads_from(&elsewhere, C, &pdf);
+    pdf.origin_id = "device-d".into();
+    // The note's history came first.
+    pdf.origin_seq = 1;
+    d.edits(A, "order", "Print 30.", "a-edit", 100);
+    d.edits(B, "order", "Print 36.", "b-edit", 100);
+    d.sends(B);
+    d.pulls(C, &NoLiveLeases);
+    d.sends(A);
+    d.pulls(A, &NoLiveLeases);
+    d.relay.push(pdf);
+    d.pulls(C, &NoLiveLeases);
+    d.stores[C].enable_large_files(150).expect("large files");
+    d.stores[C]
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::track_large_file(tx, "ws", FILE)
+        })
+        .expect("a file that was large here");
+    assert_eq!(d.open()[C], 2, "C is asked about both");
+    d
+}
+
+/// The one question that is left shows the file as it is here.
+#[track_caller]
+fn shows_the_file_here(d: &Devices, who: usize, case: &str) {
+    assert_eq!(d.open()[who], 1, "{case}: still asked the other");
+    let [shown, file] = [
+        "SELECT current_blob_sha256||' '||current_latest_moment_id FROM conflicts \
+           WHERE status='open'",
+        "SELECT blob_sha256||' '||latest_moment_id FROM snapshots",
+    ]
+    .map(|side| {
+        d.stores[who]
+            .read_with(|conn| conn.query_row(side, [], |row| row.get::<_, String>(0)))
+            .expect("the side here")
+    });
+    assert_eq!(shown, file, "{case}: it shows what the answer left");
+}
+
+/// The third device takes the text that A answers with, and its question about
+/// the PDF then shows that text.
+#[test]
+fn an_answer_about_text_shows_in_a_question_about_a_large_file() {
+    for answer in [KeepCurrent, ApplyIncoming] {
+        let mut d = asked_about_text_and_a_pdf();
+        d.answers(A, answer.clone(), "answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        let [there, here] = [A, C].map(|who| files(&d.stores[who]));
+        assert_eq!(here, there, "{answer:?}");
+        shows_the_file_here(&d, C, &format!("{answer:?}"));
+    }
+}
+
+/// So does the device that answers. Its answer about text goes out before any
+/// large file does, and somebody can then choose the PDF over that text.
+#[test]
+fn an_answer_about_text_shows_in_the_other_question_here() {
+    let merged = ApplyMerged {
+        text: "Print 33.".into(),
+    };
+    for answer in [KeepCurrent, ApplyIncoming, merged] {
+        let mut d = asked_about_text_and_a_pdf();
+        let about_text: String = d.stores[C]
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT conflict_id FROM conflicts WHERE status='open' \
+                       AND incoming_latest_moment_id IS NOT 'a-pdf'",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .expect("the question about the text");
+        let case = format!("{answer:?}");
+        resolve_reviewed(&mut d.stores[C], &about_text, answer, None, "answer", FILE)
+            .expect("an answer");
+        shows_the_file_here(&d, C, &case);
     }
 }
 

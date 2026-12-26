@@ -681,7 +681,9 @@ fn map_relay_code(error: &RelayError) -> ErrorCode {
         RelayError::ApiVersionTooOld | RelayError::ApiVersionTooNew => {
             ErrorCode::ProtocolVersionUnsupported
         }
-        RelayError::MethodNotAllowed => ErrorCode::RelayMethodNotAllowed,
+        RelayError::MethodNotAllowed | RelayError::LargeFilesUnsupported => {
+            ErrorCode::RelayMethodNotAllowed
+        }
         RelayError::HttpsRequired => ErrorCode::RelayHttpsRequired,
         // A served share op the engine cannot replay is the relay's response
         // failing validation, which is the code that already says so. The

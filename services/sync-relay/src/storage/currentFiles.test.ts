@@ -174,7 +174,9 @@ it("discovers a retained document from its enrolled file artifact and admits it 
   }
 });
 
-function largeFileHome() {
+function largeFileHome(
+  replacesStoredFile = (_opKind: string, _payload: Record<string, unknown>) => false,
+) {
   const db = new DatabaseSync(":memory:");
   const storageDb = db as unknown as SqliteDb;
   initializeSyncRelaySchema(storageDb);
@@ -212,7 +214,9 @@ function largeFileHome() {
         made.byteLength,
         made.recordedAtMs,
       );
-    const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles);
+    const did = applyCurrentFileOp(statements, "ws", opKind, json, relaySeq, largeFiles, () =>
+      replacesStoredFile(opKind, payload),
+    );
     if (did?.large) recordLargeFileChangeInTransaction(storageDb, relaySeq, did.large);
     if (did?.refused) db.prepare(REFUSED_CHANGE_INSERT_SQL).run(relaySeq);
   };
@@ -272,6 +276,127 @@ it("replaces whichever side is current with the answer to a question about a lar
         home.db.close();
       }
     }
+  }
+});
+
+it("takes an edit of text by the rules for text, also where another version has the file large", () => {
+  const home = largeFileHome((_, payload) => payload.momentId === "m2");
+  try {
+    const text = { payloadAfterContentKind: "text" };
+    const start = home.change("m0", null, { path: "note.txt", sha: sha("a") }, text);
+    home.change("m1", start, { path: "note.txt", sha: sha("b") }, text);
+    // Two computers edited it at once. The server takes the edit that may replace a note.
+    const second = home.change("m2", start, { path: "note.txt", sha: sha("c") }, text);
+    expect(home.files()).toEqual(["note.txt=c"]);
+    home.change("m3", start, { path: "note.txt", sha: sha("d") }, text);
+    expect(home.files()).toEqual(["note.txt=c"]);
+    home.change("m4", second, { path: "note.txt", sha: sha("e") }, text);
+    expect(home.files()).toEqual(["note.txt=e"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("lists the text of a once large file as it lists any note", () => {
+  const start = { path: "old.md", sha: sha("a") };
+  const moved = { path: "new.md", sha: sha("a") };
+  const late = { path: "old.md", sha: sha("b") };
+  // One computer renames the note while another edits it, and then someone keeps
+  // the old name, the new one or neither and goes on from there.
+  const goesOn = [
+    [late, { path: "old.md", sha: sha("c") }, null],
+    [moved, { path: "new.md", sha: sha("c") }, { path: "last.md", sha: sha("c") }],
+    [late, { path: "last.md", sha: sha("b") }, { path: "last.md", sha: sha("d") }],
+    [moved, null],
+  ];
+  for (const versionId of ["main", "draft"]) {
+    for (const replaces of [true, false]) {
+      for (const first of [moved, late]) {
+        for (const [from, ...changes] of goesOn) {
+          const [once, never] = ["film", "note"].map((objectId) => {
+            const home = largeFileHome(() => replaces);
+            try {
+              const more = { payloadAfterContentKind: "text", versionId, objectId };
+              const begun = home.change("m0", null, start, more);
+              const sides = [first, first === moved ? late : moved].map((side, index) =>
+                home.change(`side${index}`, begun, side, more),
+              );
+              let last = sides.find((side) => side?.sha === from?.sha) ?? null;
+              const listed = [home.files(versionId)];
+              for (const [index, next] of changes.entries()) {
+                last = home.change(`next${index}`, last, next, more);
+                listed.push(home.files(versionId));
+              }
+              return listed;
+            } finally {
+              home.db.close();
+            }
+          });
+          expect(once).toEqual(never);
+        }
+      }
+    }
+  }
+});
+
+it("takes a note that was once large no further than any note after a refused move", () => {
+  const [once, never] = ["film", "note"].map((objectId) => {
+    const home = largeFileHome();
+    try {
+      const text = { payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+      const begun = { path: "private/a.md", sha: sha("a") };
+      const start = home.change("m0", null, begun, { ...text, objectId });
+      const other = { ...text, objectId: "other" };
+      home.change("m1", null, { path: "private/b.md", sha: sha("b") }, other);
+      const refused = { path: "private/b.md", sha: sha("a") };
+      const moved = home.change("m2", start, refused, { ...text, objectId });
+      home.change("m3", moved, { path: "shared/c.md", sha: sha("a") }, { ...text, objectId });
+      return home.files();
+    } finally {
+      home.db.close();
+    }
+  });
+  expect(once).toEqual(["private/a.md=a", "private/b.md=b"]);
+  expect(never).toEqual(once);
+});
+
+it("leaves a note alone when one that was once large was refused its name", () => {
+  for (const next of ["edited", "moved", "deleted"] as const) {
+    const home = largeFileHome();
+    try {
+      const text = { payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+      const start = home.change("m0", null, { path: "a.md", sha: sha("a") }, text);
+      const other = { ...text, objectId: "other" };
+      home.change("n0", null, { path: "b.md", sha: sha("a") }, other);
+      const refused = home.change("m1", start, { path: "b.md", sha: sha("a") }, text);
+      const edited = { path: "b.md", sha: sha("b") };
+      const moved = { path: "c.md", sha: sha("a") };
+      home.change("m2", refused, { edited, moved, deleted: null }[next], text);
+      expect(home.files()).toEqual(["a.md=a", "b.md=a"]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("deletes a note that was once large where a version began with it", () => {
+  const home = largeFileHome();
+  try {
+    const text = { ...copy, payloadBeforeContentKind: "text", payloadAfterContentKind: "text" };
+    const film = { ...forkRow("film", "a.md"), contentKind: "text" };
+    home.append("version.create", { ...copy, forkSnapshots: [film] });
+    const start = { id: "film-0", path: "a.md", sha: sha("a") };
+    const other = { ...text, objectId: "other" };
+    const taken = home.change("n0", null, { path: "b.md", sha: sha("b") }, other);
+    const refused = home.change("m1", start, { path: "b.md", sha: sha("a") }, text);
+    home.change("n1", taken, null, other);
+    const edited = home.change("m2", refused, { path: "b.md", sha: sha("c") }, text);
+    expect(home.files("copy")).toEqual(["a.md=a", "b.md=c"]);
+    home.change("m3", start, null, text);
+    home.change("m4", edited, null, text);
+    expect(home.files("copy")).toEqual([]);
+  } finally {
+    home.db.close();
   }
 });
 

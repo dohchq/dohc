@@ -921,6 +921,10 @@ impl VersionedTextStore<'_> {
                     &conflict.target_version_id,
                     object_id,
                 )?
+                // Beside a large file, one that waited for its name can be new
+                // here. Only a text file can be known without being stored.
+                && !(conflict.incoming.binary_object_id.is_some()
+                    && dohc_engine_storage::has_large_file_tables(tx)?)
             {
                 return Err(DomainError::SyncedDeletionRevivalRefused);
             }

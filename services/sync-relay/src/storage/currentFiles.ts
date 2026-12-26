@@ -235,6 +235,7 @@ interface CurrentFileStatements {
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
   ofObject: ReturnType<SqliteDb["prepare"]>;
+  isAt: ReturnType<SqliteDb["prepare"]>;
   begunWith: ReturnType<SqliteDb["prepare"]>;
   follows: ReturnType<SqliteDb["prepare"]>;
 }
@@ -335,7 +336,7 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     ),
     // Newest first, so a file that is here is found at once.
     ofObject: db.prepare(
-      `SELECT f.path, f.blob_sha256, m.moment_id, m.relay_seq
+      `SELECT f.path, f.blob_sha256, f.content_kind, m.moment_id, m.relay_seq
        FROM sync_relay_object_moments m
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
@@ -343,10 +344,19 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
        WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
        ORDER BY m.relay_seq DESC LIMIT 1`,
     ),
+    // Text can be listed under two names after a late edit.
+    isAt: db.prepare(
+      `SELECT 1
+       FROM sync_relay_current_files f
+       JOIN sync_relay_object_moments m
+         ON m.workspace_id = f.workspace_id AND m.version_id = f.version_id
+        AND m.path = f.path AND m.relay_seq = f.state_relay_seq
+       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ? AND m.object_id = ?`,
+    ),
     // What is where the version began with this file, and what put it there. The
     // file can come after changes to it, and every change follows it.
     begunWith: db.prepare(
-      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
+      `SELECT f.path, f.blob_sha256, f.content_kind, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
        FROM sync_relay_work_reference_snapshot_objects s
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
@@ -384,16 +394,14 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
-/** The file `objectId` as it is in a version now. */
-function currentFileOf(
+/** The file `objectId` as a version began with it, while that is still there. */
+function begunWithFile(
   statements: CurrentFileStatements,
   workspaceId: string,
   objectId: string,
   versionId: string,
   largeFiles: Pick<LargeFiles, "takenSnapshots">,
 ): Record<string, unknown> | undefined {
-  const changed = statements.ofObject.get(workspaceId, objectId, versionId);
-  if (changed) return changed;
   const row = statements.begunWith.get(workspaceId, objectId, versionId);
   if (!row) return undefined;
   const payload = asRecord(JSON.parse(String(row.payload_json)));
@@ -406,6 +414,20 @@ function currentFileOf(
   return begunWith?.objectId === objectId
     ? { ...row, moment_id: begunWith.latestMomentId }
     : undefined;
+}
+
+/** The file `objectId` as it is in a version now. */
+function currentFileOf(
+  statements: CurrentFileStatements,
+  workspaceId: string,
+  objectId: string,
+  versionId: string,
+  largeFiles: Pick<LargeFiles, "takenSnapshots">,
+): Record<string, unknown> | undefined {
+  return (
+    statements.ofObject.get(workspaceId, objectId, versionId) ??
+    begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)
+  );
 }
 
 /** How far back a change to a large file may start from the file that is here. */
@@ -570,10 +592,26 @@ export function applyCurrentFileOp(
     if (!objectMomentFromMomentValue(payload)) return REFUSED;
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
-    if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return REFUSED;
-    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
-      if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
-        return REFUSED;
+    const startsAtAnother =
+      before &&
+      before.path !== here?.path &&
+      statements.get.get(workspaceId, versionId, before.path) &&
+      !statements.isAt.get(workspaceId, versionId, before.path, objectId) &&
+      begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)?.path !== before.path;
+    if (!here && startsAtAnother) return REFUSED;
+    // Text is never large, also where another version has the file large, so it
+    // goes by the rules for any note.
+    const isText = here?.content_kind === "text" && payload.payloadAfterContentKind === "text";
+    const differs = here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256);
+    // A note never follows a change that was refused here, unless it is an answer.
+    const isNote =
+      isText && payload.payloadBeforeContentKind !== "binary" && !payload.answersMomentId;
+    const follows =
+      differs &&
+      !isNote &&
+      comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
+    if (differs && !follows && (!isText || startsAtAnother)) return REFUSED;
+    if (here && follows) {
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
       const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
       const blobSha256 = digest(payload.payloadAfterBlobSha256);

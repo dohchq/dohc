@@ -25,6 +25,7 @@ mod openhold_measurement;
 
 #[cfg(test)]
 mod held_claim_tests;
+pub(crate) mod large_files;
 pub(crate) mod open_artifacts;
 pub(crate) mod pending;
 
@@ -69,6 +70,9 @@ pub(crate) struct MomentAppendPayload {
     before_updated_at_ms: Option<i64>,
     before_latest_moment_id: Option<String>,
     before_metadata: Option<Metadata>,
+    /// The other side of the question about a large file this change answers.
+    #[serde(default)]
+    answers_moment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +84,8 @@ pub(crate) struct ConflictEffectOwner {
 /// How a moment applies. An ordinary one decides released-lineage
 /// protection on the tails it carries. A conflict parent's shadow never
 /// holds for a released lineage, so it carries none.
+/// It can also be one of several steps, such as a delete before a write, so
+/// open questions follow the file only once its parent has applied them all.
 #[derive(Clone, Copy)]
 enum MomentApplyMode<'a> {
     Ordinary(&'a ReleasedTails, NoteCheck<'a>),
@@ -757,7 +763,8 @@ fn apply_moment_append(
             &envelope.workspace_id,
             &creation,
             payload.before_blob_sha256.as_deref(),
-        )? {
+        )? || large_files::is_own_change_in_tx(tx, &envelope.workspace_id, payload)?
+        {
             return Ok(MomentApplyResult {
                 conflicts_opened: 0,
                 materialization_changes: Vec::new(),
@@ -802,9 +809,26 @@ fn apply_moment_append(
         path_occupant.filter(|snapshot| snapshot.object_id != payload.object_id);
 
     let origin_saw_absent = matches!(payload.before_present.as_str(), "absent" | "null");
-    let recorded_preimage = local.as_ref().map_or(Ok(false), |snapshot| {
-        recorded_preimage_matches(tx, &envelope.workspace_id, payload, snapshot)
-    })?;
+    let recorded_preimage = match local.as_ref() {
+        Some(snapshot) => {
+            recorded_preimage_matches(tx, &envelope.workspace_id, payload, snapshot)?
+                || large_files::starts_from_the_same_file(
+                    tx,
+                    &envelope.workspace_id,
+                    payload,
+                    snapshot,
+                )?
+        }
+        None => false,
+    };
+    let answers_question = conflicting_occupant.is_none()
+        && large_files::take_answer_in_tx(tx, &envelope.workspace_id, payload, local.as_ref())?;
+    if payload.answers_moment_id.is_some() {
+        // Each question about one of the two versions that someone chose
+        // between is out of date. If the file here is a third version, the
+        // change opens one question about what was chosen.
+        close_questions_about_an_earlier_save(tx, envelope, payload)?;
+    }
     let equivalent_preimage = !origin_saw_absent
         && local.as_ref().is_some_and(|snapshot| {
             Some(snapshot.latest_moment_id.as_str()) != payload.before_latest_moment_id.as_deref()
@@ -818,7 +842,11 @@ fn apply_moment_append(
                 || equivalent_preimage
                 || recorded_preimage
         }) && conflicting_occupant.is_none()
-    };
+            // An answer was checked against the file here as a whole.
+            && !(mode.ordinary()
+                && large_files::has_another_successor(tx, &envelope.workspace_id, payload)?)
+    } || answers_question
+        && (local.is_some() || payload.operation != "delete");
     let after_kind = ContentKind::from_wire(payload.payload_after_content_kind.as_deref());
     let after_text = if after_kind == ContentKind::Text {
         Some(require_blob_text(tx, &payload.payload_after_blob_sha256)?)
@@ -885,6 +913,7 @@ fn apply_moment_append(
 
     if mode.ordinary()
         && payload.operation == "write"
+        && !answers_question
         && conflicting_occupant.is_none()
         && !is_bound_owner(
             tx,
@@ -1240,7 +1269,10 @@ fn apply_moment_append(
 
     if head_fast_forward || content_fast_forward {
         let active = is_active_version(tx, &envelope.workspace_id, &payload.version_id)?;
-        let adopted_before = if recorded_preimage
+        let adopted_before = if answers_question && local.is_none() {
+            MomentBefore::Absent
+        } else if recorded_preimage
+            || answers_question
             || equivalent_preimage
             || (content_fast_forward && !head_fast_forward)
         {
@@ -1295,10 +1327,29 @@ fn apply_moment_append(
                 &payload.version_id,
                 &payload.object_id,
             )?;
+            if mode.ordinary() {
+                large_files::show_file_here_in_tx(
+                    tx,
+                    &envelope.workspace_id,
+                    &payload.version_id,
+                    &payload.object_id,
+                )?;
+                // Another deletion is what this one leaves, so nobody has to
+                // choose between them.
+                crate::conflict_review::close_settled_questions_in_tx(
+                    tx,
+                    &envelope.workspace_id,
+                    &payload.version_id,
+                    &payload.object_id,
+                    envelope.recorded_at_ms,
+                    true,
+                    &|_| Ok(false),
+                )?;
+            }
             let materialization_changes = active
                 .then(|| MomentMaterializationChange {
                     version_id: payload.version_id.clone(),
-                    path: payload.path.clone(),
+                    path: alias_path.to_owned(),
                     operation: "delete",
                     content_kind: after_kind.as_str(),
                 })
@@ -1314,7 +1365,7 @@ fn apply_moment_append(
             });
         }
 
-        if payload.operation == "rename" {
+        if payload.operation == "rename" || answers_question {
             let before_path = local.as_ref().map_or_else(
                 || payload.payload_before_path.as_deref(),
                 |snapshot| Some(snapshot.path.as_str()),
@@ -1357,6 +1408,12 @@ fn apply_moment_append(
         };
         upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
         if mode.ordinary() {
+            large_files::show_file_here_in_tx(
+                tx,
+                &envelope.workspace_id,
+                &payload.version_id,
+                &payload.object_id,
+            )?;
             show_this_name_in_tx(
                 tx,
                 &envelope.workspace_id,
@@ -1565,8 +1622,15 @@ fn apply_moment_append(
         )?;
         let mut materialization_changes = Vec::new();
         if active {
-            if payload.operation == "rename"
-                && let Some(before_path) = payload.payload_before_path.as_deref()
+            // An answer can start from the side that is not the file here.
+            let before_path = if answers_question {
+                local.as_ref().map(|snapshot| snapshot.path.as_str())
+            } else if payload.operation == "rename" {
+                payload.payload_before_path.as_deref()
+            } else {
+                None
+            };
+            if let Some(before_path) = before_path
                 && before_path != payload.payload_after_path
             {
                 materialization_changes.push(MomentMaterializationChange {
@@ -1727,6 +1791,14 @@ fn apply_moment_append(
             },
         )?;
     }
+    if mode.ordinary() {
+        large_files::show_file_here_in_tx(
+            tx,
+            &envelope.workspace_id,
+            &payload.version_id,
+            &payload.object_id,
+        )?;
+    }
     Ok(MomentApplyResult {
         conflicts_opened: opened,
         materialization_changes: Vec::new(),
@@ -1837,7 +1909,7 @@ fn show_this_name_in_tx(
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
     for conflict_id in asked {
-        coalesce_conflict_side(
+        large_files::show_side_in_tx(
             tx,
             workspace_id,
             &conflict_id,
@@ -3084,6 +3156,7 @@ fn validate_every_path_field(payload: &MomentAppendPayload) -> Result<(), SyncEr
         before_updated_at_ms: _,
         before_latest_moment_id: _,
         before_metadata: _,
+        answers_moment_id: _,
         conflict_id: _,
         conflict_effect_index: _,
     } = payload;
@@ -3885,6 +3958,9 @@ pub(crate) const SHOWS_AN_EARLIER_SAVE: &str = "EXISTS(SELECT 1 FROM replication
 /// The save that arrives leaves the other machine's file as this machine has
 /// it. A question that offers that machine's earlier version has nothing left to
 /// ask. Edits to a note merge, so its question asks about more than one save.
+/// An answer leaves nothing to ask about both versions that it names. Neither
+/// side of a deletion says which one it was, and one is like another: whoever
+/// deleted the file has this change to choose about too.
 fn close_questions_about_an_earlier_save(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
@@ -3896,24 +3972,38 @@ fn close_questions_about_an_earlier_save(
         &payload.object_id,
     )
     .map_err(|_| SyncError::CoordinateDiverged)?;
-    if dohc_engine_collab::read_marker_in(tx, &key)
+    // The saved text of an open note can be behind the note itself, so only an
+    // answer closes a question about one.
+    let is_open_note = dohc_engine_collab::read_marker_in(tx, &key)
         .map_err(SyncError::corrupt)?
-        .is_some()
-    {
+        .is_some();
+    if is_open_note && payload.answers_moment_id.is_none() {
         return Ok(());
     }
+    let about_a_deletion = match payload.answers_moment_id.as_deref() {
+        Some(other) => {
+            payload.before_present != "present"
+                || large_files::is_a_deletion(tx, &envelope.workspace_id, other)?
+        }
+        None => false,
+    };
     crate::conflict_review::close_settled_questions_in_tx(
         tx,
         &envelope.workspace_id,
         &payload.version_id,
         &payload.object_id,
         envelope.recorded_at_ms,
+        !is_open_note,
         &|question| {
+            if !question.incoming.is_present() {
+                return Ok(about_a_deletion);
+            }
             let [_, object, offered, _] = crate::conflict_review::version_of(&question.incoming);
             let Some(offered) = offered.filter(|_| object == Some(&payload.object_id)) else {
                 return Ok(false);
             };
             Ok(payload.before_latest_moment_id.as_deref() == Some(offered)
+                || payload.answers_moment_id.as_deref() == Some(offered)
                 || crate::conflict_resolve_v1::made_by_the_resolver(tx, envelope, offered)?)
         },
     )
@@ -3973,7 +4063,7 @@ pub(crate) fn open_or_coalesce(
             .map_err(SyncError::corrupt)?,
     };
     if let Some(conflict_id) = existing {
-        coalesce_conflict_side(
+        large_files::show_side_in_tx(
             tx,
             workspace_id,
             &conflict_id,

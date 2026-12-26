@@ -2130,7 +2130,8 @@ fn snapshot_text_view(snapshot: &SnapshotRecord) -> TextSnapshot {
     }
 }
 
-pub(crate) fn get_version(
+/// One version of a workspace.
+pub fn get_version(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,

@@ -9,11 +9,12 @@ use std::time::Duration;
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError, TxnOutcome, hex_sha256};
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadSpec, BlobHaveRequest, BlobUploadRequest, ClaimRequest,
-    EpochRequest, KeyEnvelopeDownloadRequest, KeyEnvelopeRequest, LogCoordinateRequest,
-    LogCoordinateResponse, NoLiveLeases, ObservedBytes, ProbeRequest, PullRequest, RelayError,
-    RelaySyncClient, RelayTransport, ReplicationEnvelope, ShareBlobRequest, ShareLogPushRequest,
-    ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, SharedChannelRequest,
-    SyncPassOutcome, journal_local_replication_op, read_pushed_seq, read_relay_cursor,
+    EpochRequest, FileParts, FileUploadRequest, KeyEnvelopeDownloadRequest, KeyEnvelopeRequest,
+    LogCoordinateRequest, LogCoordinateResponse, NoLiveLeases, ObservedBytes, ProbeRequest,
+    PullRequest, RelayError, RelaySyncClient, RelayTransport, ReplicationEnvelope,
+    ShareBlobRequest, ShareLogPushRequest, ShareReachSignatures, ShareReplicationEnvelope,
+    ShareViewRequest, SharedChannelRequest, SyncPassOutcome, journal_local_replication_op,
+    read_pushed_seq, read_relay_cursor,
 };
 use dohc_engine_sync_http::HttpRelayTransport;
 use dohc_engine_testkit::open_store;
@@ -1397,4 +1398,47 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
     let targets = targets.lock().unwrap();
     assert!(!targets[0].contains("part="));
     assert!(targets[1].contains("part=1"));
+}
+
+#[test]
+fn a_file_is_offered_by_its_parts_and_a_relay_without_them_says_so() {
+    let server = FakeServer::start(|request| {
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.header("authorization"), Some("Bearer test-token"));
+        assert_eq!(
+            request.json(),
+            json!({
+                "objectId": "film-id", "versionId": "main",
+                "byteLength": 11, "partSha256s": ["a", "b"],
+            })
+        );
+        let refusal = |status, code: &str| {
+            TestResponse::json(status, json!({"ok": false, "error": code, "code": code}))
+        };
+        match request.path().trim_start_matches("/sync/ws/files/") {
+            "film" => TestResponse::json(200, json!({"ok": true, "missing": ["b"]})),
+            "old-relay" => refusal(404, "not_found"),
+            "no-room" => refusal(413, "quota_exceeded"),
+            other => panic!("unexpected file {other}"),
+        }
+    });
+    let offer = |sha256: &str| {
+        transport(&server)
+            .upload_file(FileUploadRequest {
+                workspace_id: "ws".to_owned(),
+                replication_epoch: "epoch".to_owned(),
+                stream_identity: "stream".to_owned(),
+                version_id: "main".to_owned(),
+                object_id: "film-id".to_owned(),
+                sha256: sha256.to_owned(),
+                parts: FileParts {
+                    byte_length: 11,
+                    part_sha256s: vec!["a".to_owned(), "b".to_owned()],
+                },
+            })
+            .map(|response| response.missing)
+    };
+    assert_eq!(offer("film").unwrap(), ["b"]);
+    assert_eq!(offer("old-relay"), Err(RelayError::LargeFilesUnsupported));
+    assert_eq!(offer("no-room"), Err(RelayError::QuotaExceeded));
 }
