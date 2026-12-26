@@ -1,4 +1,4 @@
-import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import {
   AUTOMATION_COMPUTER_LABEL_MAX_CHARS,
   AUTOMATION_HOST_MAX_BODY_BYTES,
@@ -10,6 +10,7 @@ import {
   type RelayAutomationGroupHandoverResponse,
 } from "@dohc/workspace-contracts/relay";
 import { badRequest, notFound, relayError } from "./errors";
+import { readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import type { AutomationServer } from "./storage/automationHosts";
@@ -82,7 +83,7 @@ export function createAutomationHostRoutes(
     if (request.method !== "POST") throw relayError("method_not_allowed");
     if (!changeRateLimiter.allow(ownerUserId, nowMs()))
       throw relayError("automation_host_rate_limited");
-    const body = await readBody(
+    const body = await readJsonObject(
       request,
       route.action === "release"
         ? AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES
@@ -123,20 +124,6 @@ export function createAutomationHostRoutes(
     })();
     return jsonResponse({ ok: true, ...state }, 200);
   };
-}
-
-async function readBody(request: Request, maxBytes: number): Promise<Record<string, unknown>> {
-  let value: unknown;
-  try {
-    value = await readBoundedJson(request, maxBytes, request.signal);
-  } catch (error) {
-    if (error instanceof RangeError) throw relayError("payload_too_large");
-    throw badRequest("request body must be valid JSON");
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw badRequest("request body must be a JSON object");
-  }
-  return value as Record<string, unknown>;
 }
 
 // The Group handover a release carries, kept as the JSON text it arrived as.

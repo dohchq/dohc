@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@dohc/service-http";
 import { asRecord, RESERVED_WORKSPACE_IDS } from "@dohc/workspace-core";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
@@ -5,7 +6,7 @@ import {
   MAX_SHARE_ID_CHARS,
   MAX_DISCUSSION_ACTIVITY_HOLD_MS,
 } from "./wireLimits";
-import { badRequest, notFound } from "./errors";
+import { badRequest, notFound, relayError } from "./errors";
 
 // A request path's segments as the relay routes them: empty segments
 // dropped and each one decoded. Throws a URIError for a malformed escape.
@@ -13,13 +14,27 @@ export function relayPathSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean).map(decodeURIComponent);
 }
 
-export async function readJsonObject(request: Request): Promise<Record<string, unknown>> {
-  let value: unknown;
+export async function readRequestJson(
+  request: Request,
+  maxBytes: number | undefined,
+  invalid = "request body must be valid JSON",
+): Promise<unknown> {
   try {
-    value = await request.json();
-  } catch {
-    throw badRequest("request body must be valid JSON");
+    return maxBytes === undefined
+      ? await request.json()
+      : await readBoundedJson(request, maxBytes, request.signal);
+  } catch (error) {
+    if (maxBytes !== undefined && error instanceof RangeError)
+      throw relayError("payload_too_large");
+    throw badRequest(invalid);
   }
+}
+
+export async function readJsonObject(
+  request: Request,
+  maxBytes?: number,
+): Promise<Record<string, unknown>> {
+  const value = await readRequestJson(request, maxBytes);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw badRequest("request body must be a JSON object");
   }

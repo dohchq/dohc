@@ -19,10 +19,11 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import type { DatasetWebhookOutcome } from "./datasetWebhooks";
 import type { SyncRelayStorage } from "./storage";
-import type {
-  ClaimedIncomingWebhookDelivery,
-  IncomingWebhookAuthorityFailure,
-  IncomingWebhookLease,
+import {
+  SHARE_PAUSE_REASON,
+  type ClaimedIncomingWebhookDelivery,
+  type IncomingWebhookAuthorityFailure,
+  type IncomingWebhookLease,
 } from "./storage/incomingWebhooks";
 
 export interface IncomingWebhookDrainAdapter {
@@ -86,9 +87,6 @@ export interface IncomingWebhookDrainResult {
   readonly settled: number;
   readonly progressed: boolean;
 }
-
-const SHARE_PAUSE_REASON =
-  "Paused because this Collection or a parent folder was shared. Incoming webhooks deliver only to private Collections.";
 
 const OWN_INCOMING_FOLDER_NOTICE = `You already have a folder named ${INBOX_COLLECTION_PATH}, so dohc left it alone. What this webhook received was not saved. Rename the folder, resume the webhook in Settings > Automations, then send it again.`;
 
@@ -159,12 +157,7 @@ export async function drainIncomingWebhooksForWorkspace(
   let progressed = false;
 
   const handleAuthorityFailure = (
-    claimed: {
-      readonly webhookId: string;
-      readonly deliveryId: string;
-      readonly acceptedGeneration: number;
-      readonly acceptedLeaseId: string;
-    },
+    lease: IncomingWebhookLease,
     reason: IncomingWebhookAuthorityFailure,
   ): "stop" | "continue" => {
     if (reason === "fenced") return "stop";
@@ -172,12 +165,7 @@ export async function drainIncomingWebhooksForWorkspace(
     if (reason === "delivery-changed") return "continue";
     const pauseReason = reason === "shared" ? SHARE_PAUSE_REASON : "Webhook is paused.";
     context.storage.incomingWebhooks.settleDelivery({
-      workspaceId: context.workspaceId,
-      webhookId: claimed.webhookId,
-      deliveryId: claimed.deliveryId,
-      installId,
-      generation: claimed.acceptedGeneration,
-      leaseId: claimed.acceptedLeaseId,
+      ...lease,
       state: "paused",
       error: pauseReason,
       ...(reason === "shared" ? { pauseWebhookReason: pauseReason } : {}),
@@ -225,28 +213,29 @@ export async function drainIncomingWebhooksForWorkspace(
     });
     if (claimed === null) return { settled: settledCount, progressed };
 
+    const lease: IncomingWebhookLease = {
+      workspaceId: context.workspaceId,
+      webhookId: claimed.webhookId,
+      deliveryId: claimed.deliveryId,
+      installId,
+      generation: claimed.acceptedGeneration,
+      leaseId: claimed.acceptedLeaseId,
+    };
+    const verify = () =>
+      context.storage.incomingWebhooks.verifyPublicationAuthority({
+        ...lease,
+        ownerUserId: context.ownerUserId,
+      });
     const releaseHold = context.hold();
     if (releaseHold === null) {
       context.storage.incomingWebhooks.releaseAcceptedDelivery({
-        workspaceId: context.workspaceId,
-        deliveryId: claimed.deliveryId,
-        installId,
-        generation: claimed.acceptedGeneration,
-        leaseId: claimed.acceptedLeaseId,
+        ...lease,
         nowMs: context.nowMs(),
       });
       return { settled: settledCount, progressed };
     }
     try {
       if (claimed.dataset) {
-        const lease = {
-          workspaceId: context.workspaceId,
-          webhookId: claimed.webhookId,
-          deliveryId: claimed.deliveryId,
-          installId,
-          generation: claimed.acceptedGeneration,
-          leaseId: claimed.acceptedLeaseId,
-        };
         if (!context.deliverDataset) {
           context.storage.incomingWebhooks.releaseAcceptedDelivery({
             ...lease,
@@ -256,7 +245,7 @@ export async function drainIncomingWebhooksForWorkspace(
         }
         const outcome = await context.deliverDataset(claimed, lease);
         if ("stop" in outcome) {
-          if (handleAuthorityFailure(claimed, outcome.stop) === "stop")
+          if (handleAuthorityFailure(lease, outcome.stop) === "stop")
             return { settled: settledCount, progressed };
           continue;
         }
@@ -293,27 +282,15 @@ export async function drainIncomingWebhooksForWorkspace(
       });
       if (version === null) {
         context.storage.incomingWebhooks.releaseAcceptedDelivery({
-          workspaceId: context.workspaceId,
-          deliveryId: claimed.deliveryId,
-          installId,
-          generation: claimed.acceptedGeneration,
-          leaseId: claimed.acceptedLeaseId,
+          ...lease,
           nowMs: context.nowMs(),
         });
         return { settled: settledCount, progressed };
       }
 
-      const authBeforeSchema = context.storage.incomingWebhooks.verifyPublicationAuthority({
-        workspaceId: context.workspaceId,
-        ownerUserId: context.ownerUserId,
-        webhookId: claimed.webhookId,
-        deliveryId: claimed.deliveryId,
-        installId,
-        generation: claimed.acceptedGeneration,
-        leaseId: claimed.acceptedLeaseId,
-      });
+      const authBeforeSchema = verify();
       if (!authBeforeSchema.ok) {
-        if (handleAuthorityFailure(claimed, authBeforeSchema.reason) === "stop") {
+        if (handleAuthorityFailure(lease, authBeforeSchema.reason) === "stop") {
           return { settled: settledCount, progressed };
         }
         continue;
@@ -350,17 +327,9 @@ export async function drainIncomingWebhooksForWorkspace(
             })
           ).files.length > 0;
         if (createsIncoming && !ownFolder) {
-          const authBeforeInbox = context.storage.incomingWebhooks.verifyPublicationAuthority({
-            workspaceId: context.workspaceId,
-            ownerUserId: context.ownerUserId,
-            webhookId: claimed.webhookId,
-            deliveryId: claimed.deliveryId,
-            installId,
-            generation: claimed.acceptedGeneration,
-            leaseId: claimed.acceptedLeaseId,
-          });
+          const authBeforeInbox = verify();
           if (!authBeforeInbox.ok) {
-            if (handleAuthorityFailure(claimed, authBeforeInbox.reason) === "stop") {
+            if (handleAuthorityFailure(lease, authBeforeInbox.reason) === "stop") {
               return { settled: settledCount, progressed };
             }
             continue;
@@ -399,12 +368,7 @@ export async function drainIncomingWebhooksForWorkspace(
           progressed = true;
           const now = context.nowMs();
           const paused = context.storage.incomingWebhooks.settleDelivery({
-            workspaceId: context.workspaceId,
-            webhookId: claimed.webhookId,
-            deliveryId: claimed.deliveryId,
-            installId,
-            generation: claimed.acceptedGeneration,
-            leaseId: claimed.acceptedLeaseId,
+            ...lease,
             state: "paused",
             error: reason,
             pauseWebhookReason: reason,
@@ -431,12 +395,7 @@ export async function drainIncomingWebhooksForWorkspace(
         const now = context.nowMs();
         if (
           context.storage.incomingWebhooks.settleDelivery({
-            workspaceId: context.workspaceId,
-            webhookId: claimed.webhookId,
-            deliveryId: claimed.deliveryId,
-            installId,
-            generation: claimed.acceptedGeneration,
-            leaseId: claimed.acceptedLeaseId,
+            ...lease,
             state: "paused",
             error: reason,
             pauseWebhookReason: reason,
@@ -462,17 +421,9 @@ export async function drainIncomingWebhooksForWorkspace(
       if (existingRecord !== null) {
         recordPath = existingRecord.record.path;
       } else {
-        const authBeforeWrite = context.storage.incomingWebhooks.verifyPublicationAuthority({
-          workspaceId: context.workspaceId,
-          ownerUserId: context.ownerUserId,
-          webhookId: claimed.webhookId,
-          deliveryId: claimed.deliveryId,
-          installId,
-          generation: claimed.acceptedGeneration,
-          leaseId: claimed.acceptedLeaseId,
-        });
+        const authBeforeWrite = verify();
         if (!authBeforeWrite.ok) {
-          if (handleAuthorityFailure(claimed, authBeforeWrite.reason) === "stop") {
+          if (handleAuthorityFailure(lease, authBeforeWrite.reason) === "stop") {
             return { settled: settledCount, progressed };
           }
           continue;
@@ -527,17 +478,9 @@ export async function drainIncomingWebhooksForWorkspace(
       }
 
       // Recheck authority after the async engine write before syncing or settling.
-      const authAfterWrite = context.storage.incomingWebhooks.verifyPublicationAuthority({
-        workspaceId: context.workspaceId,
-        ownerUserId: context.ownerUserId,
-        webhookId: claimed.webhookId,
-        deliveryId: claimed.deliveryId,
-        installId,
-        generation: claimed.acceptedGeneration,
-        leaseId: claimed.acceptedLeaseId,
-      });
+      const authAfterWrite = verify();
       if (!authAfterWrite.ok) {
-        if (handleAuthorityFailure(claimed, authAfterWrite.reason) === "stop") {
+        if (handleAuthorityFailure(lease, authAfterWrite.reason) === "stop") {
           return { settled: settledCount, progressed };
         }
         continue;
@@ -548,17 +491,9 @@ export async function drainIncomingWebhooksForWorkspace(
       if (context.sync) {
         await context.sync();
         if (context.isRecordPublished && !context.isRecordPublished(recordPath)) {
-          const authAfterSync = context.storage.incomingWebhooks.verifyPublicationAuthority({
-            workspaceId: context.workspaceId,
-            ownerUserId: context.ownerUserId,
-            webhookId: claimed.webhookId,
-            deliveryId: claimed.deliveryId,
-            installId,
-            generation: claimed.acceptedGeneration,
-            leaseId: claimed.acceptedLeaseId,
-          });
+          const authAfterSync = verify();
           if (!authAfterSync.ok) {
-            if (handleAuthorityFailure(claimed, authAfterSync.reason) === "stop") {
+            if (handleAuthorityFailure(lease, authAfterSync.reason) === "stop") {
               return { settled: settledCount, progressed };
             }
             continue;
@@ -569,12 +504,7 @@ export async function drainIncomingWebhooksForWorkspace(
 
       if (
         context.storage.incomingWebhooks.settleDelivery({
-          workspaceId: context.workspaceId,
-          webhookId: claimed.webhookId,
-          deliveryId: claimed.deliveryId,
-          installId,
-          generation: claimed.acceptedGeneration,
-          leaseId: claimed.acceptedLeaseId,
+          ...lease,
           state: "settled",
           recordPath,
           boundCollectionId,
@@ -593,11 +523,7 @@ export async function drainIncomingWebhooksForWorkspace(
       const rawMessage = error instanceof Error ? error.message : String(error);
       const errorMessage = sanitizeNoticeText(rawMessage) || "Failed to deliver incoming webhook.";
       const attempt = context.storage.incomingWebhooks.recordFailedAttempt({
-        workspaceId: context.workspaceId,
-        deliveryId: claimed.deliveryId,
-        installId,
-        generation: claimed.acceptedGeneration,
-        leaseId: claimed.acceptedLeaseId,
+        ...lease,
         error: errorMessage,
         nowMs: now,
       });

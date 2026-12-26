@@ -1,3 +1,4 @@
+import { utf8Text } from "@dohc/workspace-contracts/file-text";
 import { MAX_WORKSPACE_HTTP_APPROVALS } from "@dohc/workspace-contracts/http-step-approvals";
 import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
@@ -41,7 +42,7 @@ export interface ActiveWorkspaceShareGrantRow {
 
 const MAX_DISPATCH_ERROR_REASON_BYTES = 500;
 
-function truncateUtf8Bytes(value: string, maxBytes: number): string {
+export function truncateUtf8Bytes(value: string, maxBytes: number): string {
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   let low = 0;
   let high = value.length;
@@ -404,11 +405,7 @@ export function readCommittedWorkspaceTextFile(
   if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > maxBytes) return null;
   const blob = storage.getBlob(workspaceId, String(row.blob_sha256));
   if (!blob || blob.byteLength !== byteLength) return null;
-  try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(blob);
-  } catch {
-    return null;
-  }
+  return utf8Text(blob);
 }
 
 export function committedWorkspaceFileExists(
