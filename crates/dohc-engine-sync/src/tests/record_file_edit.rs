@@ -351,19 +351,6 @@ fn assert_conflicts_opened(outcome: ApplyOutcome<RoutedApply>, opened: i64) {
     assert!(outcome.refusals.is_empty());
 }
 
-fn head_text(b: &EngineStore, object: &str) -> Option<String> {
-    b.read_with(|conn| {
-        conn.query_row(
-            "SELECT bl.text FROM snapshots s JOIN blobs bl ON bl.sha256=s.blob_sha256 \
-             WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id=?1",
-            [object],
-            |row| row.get(0),
-        )
-        .optional()
-    })
-    .expect("head text")
-}
-
 fn open_conflicts(b: &EngineStore) -> Vec<(String, String)> {
     b.read_with(|conn| {
         conn.prepare(
@@ -598,11 +585,30 @@ fn moments(b: &EngineStore, moment: &str) -> i64 {
     .expect("moments")
 }
 
-/// D, which has not seen A's save, edits Apollo while B holds Apollo's
-/// conflict open, then saves an unrelated file. D's Apollo save waits for
-/// the person to resolve; the unrelated file should not wait with it.
-#[test]
-fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
+struct ApolloConflict {
+    b: EngineStore,
+    b_path: std::path::PathBuf,
+    d: EngineStore,
+    splashed: String,
+    splashed_op: ReplicationEnvelope,
+    _b_scratch: ScratchDir,
+    _d_scratch: ScratchDir,
+}
+
+impl ApolloConflict {
+    fn save_packing(&mut self) -> ReplicationEnvelope {
+        a_saves(
+            &mut self.d,
+            PACKING,
+            PACKING_PATH,
+            PACKING_TEXT,
+            "packing-saved",
+            60,
+        )
+    }
+}
+
+fn apollo_conflict(prepare_b: impl FnOnce(&mut EngineStore)) -> ApolloConflict {
     let (planned, flown) = (md(PLANNED), md(FLOWN));
     let splashed = format!("{flown}\nSplashed down.\n");
     let (_a_scratch, mut a) = device("device-a");
@@ -613,6 +619,7 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
         deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
     }
     let (_b_scratch, b_path, mut b) = device_b(&created, &planned);
+    prepare_b(&mut b);
     b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
     let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
     pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
@@ -626,14 +633,31 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
         "apollo-splashed",
         50,
     );
-    let packing_op = a_saves(
-        &mut d,
-        PACKING,
-        PACKING_PATH,
-        PACKING_TEXT,
-        "packing-saved",
-        60,
-    );
+    ApolloConflict {
+        b,
+        b_path,
+        d,
+        splashed,
+        splashed_op,
+        _b_scratch,
+        _d_scratch,
+    }
+}
+
+/// D, which has not seen A's save, edits Apollo while B holds Apollo's
+/// conflict open, then saves an unrelated file. D's Apollo save waits for
+/// the person to resolve; the unrelated file should not wait with it.
+#[test]
+fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
+    let mut conflict = apollo_conflict(|_| {});
+    let packing_op = conflict.save_packing();
+    let ApolloConflict {
+        mut b,
+        b_path,
+        splashed,
+        splashed_op,
+        ..
+    } = conflict;
     assert_eq!(packing_op.origin_seq, splashed_op.origin_seq + 1);
     let ops = [splashed_op.clone(), packing_op.clone()];
     let texts = [splashed.as_str(), PACKING_TEXT];
@@ -709,7 +733,7 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
     );
     assert!(open_conflicts(&b).is_empty());
     assert_eq!(head_text(&b, RECORD), Some(splashed.clone()));
-    assert_eq!(head_text(&d, RECORD), Some(splashed));
+    assert_eq!(head_text(&conflict.d, RECORD), Some(splashed));
     assert_eq!(head_text(&b, PACKING), Some(edited.to_owned()));
 }
 
@@ -717,35 +741,15 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
 /// D's next file, loses nothing and applies nothing twice.
 #[test]
 fn a_crash_between_a_held_save_and_the_next_file_loses_nothing() {
-    let (planned, flown) = (md(PLANNED), md(FLOWN));
-    let splashed = format!("{flown}\nSplashed down.\n");
-    let (_a_scratch, mut a) = device("device-a");
-    let created = a_creates_apollo(&mut a, &planned);
-    let (_d_scratch, mut d) = device("device-d");
-    hydrate(&mut d, &[SCHEMA, &planned]);
-    for op in &created {
-        deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
-    }
-    let (_b_scratch, b_path, mut b) = device_b(&created, &planned);
-    b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
-    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-    pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
-    let splashed_op = a_saves(
-        &mut d,
-        RECORD,
-        RECORD_PATH,
-        &splashed,
-        "apollo-splashed",
-        50,
-    );
-    let packing_op = a_saves(
-        &mut d,
-        PACKING,
-        PACKING_PATH,
-        PACKING_TEXT,
-        "packing-saved",
-        60,
-    );
+    let mut conflict = apollo_conflict(|_| {});
+    let packing_op = conflict.save_packing();
+    let ApolloConflict {
+        mut b,
+        b_path,
+        splashed,
+        splashed_op,
+        ..
+    } = conflict;
     let ops = vec![splashed_op.clone(), packing_op.clone()];
 
     let mut relay = PagedRelay::new([(
@@ -821,22 +825,16 @@ struct Waiting {
 
 impl Waiting {
     fn new() -> Self {
-        let (planned, flown) = (md(PLANNED), md(FLOWN));
-        let saved = format!("{flown}\nSplashed down.\n");
-        let (_a_scratch, mut a) = device("device-a");
-        let created = a_creates_apollo(&mut a, &planned);
-        let (_d_scratch, mut d) = device("device-d");
-        hydrate(&mut d, &[SCHEMA, &planned]);
-        for op in &created {
-            deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
-        }
-        let (scratch, _path, mut b) = device_b(&created, &planned);
-        seed_owner_account(&mut b, "owner");
-        imported_chat_fixture(&mut b, "peer");
-        b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
-        let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-        pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
-        let save = a_saves(&mut d, RECORD, RECORD_PATH, &saved, "apollo-splashed", 50);
+        let ApolloConflict {
+            b,
+            splashed: saved,
+            splashed_op: save,
+            _b_scratch: scratch,
+            ..
+        } = apollo_conflict(|b| {
+            seed_owner_account(b, "owner");
+            imported_chat_fixture(b, "peer");
+        });
         Self {
             b,
             save,

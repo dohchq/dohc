@@ -29,6 +29,31 @@ fn envelope(origin: &str, seq: i64, kind: &str, payload: serde_json::Value) -> R
     }
 }
 
+fn head_text(b: &EngineStore, object: &str) -> Option<String> {
+    b.read_with(|conn| {
+        conn.query_row(
+            "SELECT bl.text FROM snapshots s JOIN blobs bl ON bl.sha256=s.blob_sha256 \
+             WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id=?1",
+            [object],
+            |row| row.get(0),
+        )
+        .optional()
+    })
+    .expect("head text")
+}
+
+#[track_caller]
+fn applied<T: std::fmt::Debug>(result: Result<ApplyOutcome<T>, SyncError>) -> T {
+    match result {
+        Ok(ApplyOutcome {
+            primary: ApplyDisposition::Applied(value),
+            refusals,
+            sharing_declined,
+        }) if refusals.is_empty() && sharing_declined.is_empty() => value,
+        other => panic!("expected clean application, got {other:?}"),
+    }
+}
+
 macro_rules! assert_invalid_refusal {
     ($result:expr) => {
         assert!(matches!(
