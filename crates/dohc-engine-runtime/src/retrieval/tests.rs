@@ -76,73 +76,74 @@ fn rebuild_search_index(store: &mut EngineStore, root: &Path) {
         .expect("ensure search index");
 }
 
-fn drain_links_sync(store: &mut EngineStore) {
-    // Seed and drain every pending link synchronously in test fixtures.
-    while crate::links::reseed_step(store).expect("reseed") {}
-    loop {
-        let seeded = store
-            .read_with(|c| {
-                c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM link_index_state WHERE seed_phase IN ('deferred','aliases'))",
-                    [],
-                    |r| r.get::<_, bool>(0),
-                )
-            })
-            .expect("check seed");
-        if !seeded {
-            break;
-        }
-        store
-            .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
-                let mut stmt = tx
-                    .prepare(
-                        "SELECT path, object_id FROM path_aliases WHERE workspace_id=?1 AND version_id=?2",
-                    )
-                    .map_err(StorageError::corrupt_public)?;
-                let aliases: Vec<(String, String)> = stmt
-                    .query_map(params![WS, VER], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(StorageError::corrupt_public)?
-                    .collect::<rusqlite::Result<_>>()
-                    .map_err(StorageError::corrupt_public)?;
-                for (path, object_id) in aliases {
-                    tx.execute(
-                        "INSERT INTO link_aliases(workspace_id,version_id,object_id,path) VALUES(?1,?2,?3,?4) \
-                         ON CONFLICT(workspace_id,version_id,path) DO UPDATE SET object_id=excluded.object_id",
-                        params![WS, VER, object_id, path],
-                    )
-                    .map_err(StorageError::corrupt_public)?;
-                    tx.execute(
-                        "INSERT INTO link_pending(workspace_id,version_id,object_id,queued_at_ms) VALUES(?1,?2,?3,1) \
-                         ON CONFLICT(workspace_id,version_id,object_id) DO UPDATE SET revision=revision+1,retry_after_ms=0",
-                        params![WS, VER, object_id],
-                    )
-                    .map_err(StorageError::corrupt_public)?;
-                }
-                tx.execute(
-                    "UPDATE link_index_state SET parser_generation=?3, seed_phase='draining', seed_after_path='' \
-                     WHERE workspace_id=?1 AND version_id=?2",
-                    params![WS, VER, PARSER_GENERATION],
-                )
-                .map_err(StorageError::corrupt_public)?;
-                Ok(())
-            })
-            .expect("seed aliases");
-    }
-    while let Some((work, head)) = crate::links::prepare(store).expect("prepare link") {
-        // Parse and commit via link_sources/links directly through the production Staged stepper.
-        let mut staged = crate::links::Staged::new(
-            // Use the production parser by keeping a small helper on crate::links.
-            parse_for_test(work, head),
-        );
-        while !staged.step(store, &NoFaults).expect("step link") {}
-    }
+fn seed_thread(
+    store: &mut EngineStore,
+    (channel_id, channel_name): (&str, &str),
+    (thread_id, message_id): (&str, &str),
+    title: &str,
+    (name, user_id): (&str, &str),
+    body: &str,
+    now_ms: i64,
+) {
+    let mut chat = LinkedChatStore::new(store);
+    chat.create_channel(
+        WS,
+        channel_id,
+        channel_name,
+        ChatChannelKind::Channel,
+        20,
+        &NoFaults,
+    )
+    .expect("create channel");
+    chat.start_channel_thread(
+        &StartChannelThread {
+            automation: None,
+            workspace_id: WS.into(),
+            channel_id: channel_id.into(),
+            thread_id: thread_id.into(),
+            message_id: message_id.into(),
+            title: Some(title.into()),
+            lane: ChatThreadLane::Posts,
+            own_thread: false,
+            author_kind: ChatActorKind::Human,
+            author_display_name: name.into(),
+            author_owner_display_name: None,
+            author_user_id: Some(user_id.into()),
+            origin: None,
+            body: body.into(),
+            needs_decision: false,
+            options: Vec::new(),
+            option_details: Vec::new(),
+            attachments: Vec::new(),
+            author_agent_id: None,
+            author_reported: None,
+            work: None,
+            wake_agent_ids: Vec::new(),
+            now_ms,
+            request_id: None,
+        },
+        &NoFaults,
+    )
+    .expect("start thread");
 }
 
-fn parse_for_test(
-    work: crate::links::Work,
-    head: Option<crate::links::Head>,
-) -> crate::links::parser::Parsed {
-    crate::links::parser::parse(work, head).expect("parse links")
+fn retrieve(
+    store: &EngineStore,
+    root: &std::path::Path,
+    request: &RetrievalRequest,
+) -> Result<RetrievalResponse, RuntimeError> {
+    store.read_with(|conn| {
+        retrieve_workspace_on_conn(
+            conn,
+            &read_engine_search_policy(root),
+            WS,
+            VER,
+            request,
+            None,
+            false,
+            &CancellationToken::new(),
+        )
+    })
 }
 
 fn default_req(query: &str) -> RetrievalRequest {
@@ -156,6 +157,67 @@ fn default_req(query: &str) -> RetrievalRequest {
         include_neighbors: true,
         limit: DEFAULT_RETRIEVAL_LIMIT,
     }
+}
+
+#[test]
+fn reciprocal_links_count_once_even_when_displayed_via_is_full() {
+    let (scratch, mut store) = setup_store();
+    let root = scratch.path();
+    for id in ["one", "two", "three", "four"] {
+        write_text(
+            &mut store,
+            id,
+            &format!("{id}.md"),
+            "orchard [[a]] [[z]]",
+            2,
+        );
+    }
+    write_text(&mut store, "a", "a.md", "# Alpha", 3);
+    write_text(
+        &mut store,
+        "z",
+        "z.md",
+        "# Zulu\n[[one]] [[two]] [[three]] [[four]]",
+        4,
+    );
+    crate::links::tests::drain(&mut store);
+    rebuild_search_index(&mut store, root);
+    let result = retrieve(&store, root, &default_req("orchard")).unwrap();
+    assert_eq!(result.results.len(), 4);
+    // Tied scores sort by id. A second contribution for Zulu would put it first.
+    let ranked: Vec<_> = result
+        .neighbors
+        .iter()
+        .map(|n| (n.id.as_str(), n.via.len()))
+        .collect();
+    assert_eq!(ranked, [("page:a", 3), ("page:z", 3)]);
+}
+
+#[test]
+fn note_titles_agree_before_and_after_link_indexing() {
+    let (scratch, mut store) = setup_store();
+    let policy = read_engine_search_policy(scratch.path());
+    write_text(
+        &mut store,
+        "guide",
+        "guide.md",
+        "---\n# Draft\n---\n~~~sh\n# install\n~~~\n# Guide",
+        2,
+    );
+    write_text(&mut store, "plain", "plain.md", "No heading", 3);
+    let title = |store: &EngineStore, path: &str| {
+        store
+            .read_with(|conn| {
+                let head = resolve_live_file_head_by_path(conn, &policy, WS, VER, path)?.unwrap();
+                resolve_live_file_title(conn, &policy, None, WS, VER, &head, None)
+            })
+            .unwrap()
+    };
+    let before = [title(&store, "guide.md"), title(&store, "plain.md")];
+    crate::links::tests::drain(&mut store);
+    let after = [title(&store, "guide.md"), title(&store, "plain.md")];
+    assert_eq!(before, ["Guide", "plain"]);
+    assert_eq!(before, after);
 }
 
 #[test]
@@ -269,66 +331,21 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         .expect("seed collections");
 
     // Chat channel + message mentioning Vitamin D3 file.
-    let mut chat = LinkedChatStore::new(&mut store);
-    chat.create_channel(
-        WS,
-        "ch-health",
-        "Health",
-        ChatChannelKind::Channel,
-        20,
-        &NoFaults,
-    )
-    .expect("create channel");
-    chat.start_channel_thread(
-        &StartChannelThread {
-            automation: None,
-            workspace_id: WS.into(),
-            channel_id: "ch-health".into(),
-            thread_id: "thr-health".into(),
-            message_id: "msg-1".into(),
-            title: Some("Winter supplements".into()),
-            lane: ChatThreadLane::Posts,
-            own_thread: false,
-            author_kind: ChatActorKind::Human,
-            author_display_name: "Alice".into(),
-            author_owner_display_name: None,
-            author_user_id: Some("u-alice".into()),
-            origin: None,
-            body: "Remember to refill Vitamin D3 before December.".into(),
-            needs_decision: false,
-            options: Vec::new(),
-            option_details: Vec::new(),
-            attachments: Vec::new(),
-            author_agent_id: None,
-            author_reported: None,
-            work: None,
-            wake_agent_ids: Vec::new(),
-            now_ms: 25,
-            request_id: None,
-        },
-        &NoFaults,
-    )
-    .expect("start thread");
+    seed_thread(
+        &mut store,
+        ("ch-health", "Health"),
+        ("thr-health", "msg-1"),
+        "Winter supplements",
+        ("Alice", "u-alice"),
+        "Remember to refill Vitamin D3 before December.",
+        25,
+    );
 
-    drain_links_sync(&mut store);
+    crate::links::tests::drain(&mut store);
     rebuild_search_index(&mut store, root);
 
     // Query 1: "vitamin dosage" -> hits Vitamin D3 record + chat thread + surfaces Dr. Chen & Annual Checkup via 1-hop graph!
-    let token = CancellationToken::new();
-    let res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("vitamin dosage"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve");
+    let res = retrieve(&store, root, &default_req("vitamin dosage")).expect("retrieve");
 
     assert!(res.complete, "expected complete response: {res:?}");
     assert!(!res.policy_degraded);
@@ -381,22 +398,8 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
     scoped.include_neighbors = false;
     scoped.limit = 1;
     scoped.excluded_roots = vec!["Health".into()];
-    let search = |request: &RetrievalRequest| {
-        store
-            .read_with(|conn| {
-                retrieve_workspace_on_conn(
-                    conn,
-                    &read_engine_search_policy(root),
-                    WS,
-                    VER,
-                    request,
-                    None,
-                    false,
-                    &token,
-                )
-            })
-            .expect("scoped search")
-    };
+    let search =
+        |request: &RetrievalRequest| retrieve(&store, root, request).expect("scoped search");
     let channel = search(&scoped);
     assert_eq!(channel.results[0].kind, RetrievalKind::Chat);
     scoped.channel_wire_ids = Some(Vec::new());
@@ -405,20 +408,8 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
     assert_eq!(search(&scoped).results[0].kind, RetrievalKind::Record);
 
     // Query 2: "pharmacy receipts" -> discovers transactional dataset.json collection!
-    let dataset_res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("pharmacy receipts"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve dataset");
+    let dataset_res =
+        retrieve(&store, root, &default_req("pharmacy receipts")).expect("retrieve dataset");
     assert!(
         dataset_res.results.iter().any(|hit| {
             hit.kind == RetrievalKind::Collection
@@ -430,20 +421,8 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
     );
 
     // Query 3: "medications" (plural) -> matches "Medications" collection schema cleanly.
-    let coll_res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("medications"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve collection");
+    let coll_res =
+        retrieve(&store, root, &default_req("medications")).expect("retrieve collection");
     assert!(
         coll_res.results.iter().any(|hit| {
             hit.kind == RetrievalKind::Collection
@@ -455,23 +434,15 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
     );
 
     // Query 4: includeNeighbors=false suppresses inline related and neighbors.
-    let no_neighbors = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &RetrievalRequest {
-                    include_neighbors: false,
-                    ..default_req("vitamin dosage")
-                },
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve no neighbors");
+    let no_neighbors = retrieve(
+        &store,
+        root,
+        &RetrievalRequest {
+            include_neighbors: false,
+            ..default_req("vitamin dosage")
+        },
+    )
+    .expect("retrieve no neighbors");
     assert!(no_neighbors.neighbors.is_empty());
     assert!(no_neighbors.results.iter().all(|h| h.related.is_empty()));
 }
@@ -576,48 +547,17 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
         .expect("seed nullable record");
 
     // Add a channel chat about alpha so we verify chat survives degraded policy.
-    let mut chat = LinkedChatStore::new(&mut store);
-    chat.create_channel(
-        WS,
-        "ch-general",
-        "General",
-        ChatChannelKind::Channel,
-        20,
-        &NoFaults,
-    )
-    .expect("channel");
-    chat.start_channel_thread(
-        &StartChannelThread {
-            automation: None,
-            workspace_id: WS.into(),
-            channel_id: "ch-general".into(),
-            thread_id: "thr-alpha".into(),
-            message_id: "msg-alpha".into(),
-            title: Some("Alpha discussion".into()),
-            lane: ChatThreadLane::Posts,
-            own_thread: false,
-            author_kind: ChatActorKind::Human,
-            author_display_name: "Bob".into(),
-            author_owner_display_name: None,
-            author_user_id: Some("u-bob".into()),
-            origin: None,
-            body: "Alpha launch timeline looks good.".into(),
-            needs_decision: false,
-            options: Vec::new(),
-            option_details: Vec::new(),
-            attachments: Vec::new(),
-            author_agent_id: None,
-            author_reported: None,
-            work: None,
-            wake_agent_ids: Vec::new(),
-            now_ms: 21,
-            request_id: None,
-        },
-        &NoFaults,
-    )
-    .expect("thread");
+    seed_thread(
+        &mut store,
+        ("ch-general", "General"),
+        ("thr-alpha", "msg-alpha"),
+        "Alpha discussion",
+        ("Bob", "u-bob"),
+        "Alpha launch timeline looks good.",
+        21,
+    );
 
-    drain_links_sync(&mut store);
+    crate::links::tests::drain(&mut store);
     rebuild_search_index(&mut store, root);
 
     // Overwrite was-text.md with binary AFTER FTS index was built (leaving stale FTS text).
@@ -637,21 +577,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
     )
     .expect("write policy");
 
-    let token = CancellationToken::new();
-    let res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("alpha"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve under policy");
+    let res = retrieve(&store, root, &default_req("alpha")).expect("retrieve under policy");
 
     let all_paths: Vec<&str> = res
         .results
@@ -690,19 +616,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
     );
 
     // Excalidraw deleted text must NEVER match.
-    let deleted_res = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("PURGED_CANVAS_TOKEN"),
-                None,
-                false,
-                &token,
-            )
-        })
+    let deleted_res = retrieve(&store, root, &default_req("PURGED_CANVAS_TOKEN"))
         .expect("retrieve excalidraw deleted");
     assert!(
         deleted_res.results.is_empty(),
@@ -712,20 +626,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
 
     // Now break .dohc/files.toml -> degraded policy must fail ALL files & file edges closed, keeping chat alive!
     fs::write(root.join(".dohc/files.toml"), "not valid [[[ toml").expect("corrupt policy");
-    let degraded = store
-        .read_with(|conn| {
-            retrieve_workspace_on_conn(
-                conn,
-                &read_engine_search_policy(root),
-                WS,
-                VER,
-                &default_req("alpha"),
-                None,
-                false,
-                &token,
-            )
-        })
-        .expect("retrieve degraded");
+    let degraded = retrieve(&store, root, &default_req("alpha")).expect("retrieve degraded");
     assert!(degraded.policy_degraded);
     assert!(!degraded.complete);
     assert!(
@@ -800,7 +701,7 @@ fn records_only_search_skips_files_only_when_no_file_record_can_match() {
         "obj-pending",
         None::<&str>,
     );
-    drain_links_sync(&mut store);
+    crate::links::tests::drain(&mut store);
     rebuild_search_index(&mut store, root);
 
     let search = |store: &EngineStore, query: &str, collection: Option<&str>| {
@@ -809,20 +710,7 @@ fn records_only_search_skips_files_only_when_no_file_record_can_match() {
             collection_path: collection.map(str::to_owned),
             ..default_req(query)
         };
-        let response = store
-            .read_with(|conn| {
-                retrieve_workspace_on_conn(
-                    conn,
-                    &read_engine_search_policy(root),
-                    WS,
-                    VER,
-                    &request,
-                    None,
-                    false,
-                    &CancellationToken::new(),
-                )
-            })
-            .expect("search");
+        let response = retrieve(store, root, &request).expect("search");
         let ids: Vec<String> = response.results.into_iter().map(|hit| hit.id).collect();
         (ids, response.complete)
     };

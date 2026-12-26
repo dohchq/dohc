@@ -34,9 +34,9 @@ use self::graph::expand_graph_neighborhood;
 use self::rank::{RRF_K, ScoreDocument, rrf_fuse, score_document_bm25f};
 use self::text::{
     MAX_SNIPPET_CHARS, MAX_TITLE_CHARS, ParsedQuery, collapse_whitespace, escape_like_pattern,
-    extract_best_snippet, extract_markdown_heading, fallback_title_from_path, fts_match_and,
-    fts_match_or, normalize_filter_prefix, parse_query, path_matches_prefix,
-    redact_file_references, render_field_value_json, strip_markdown_frontmatter, truncate_chars,
+    extract_best_snippet, fallback_title_from_path, fts_match_and, fts_match_or,
+    normalize_filter_prefix, parse_query, path_matches_prefix, redact_file_references,
+    render_field_value_json, strip_markdown_frontmatter, truncate_chars,
 };
 
 pub const DEFAULT_RETRIEVAL_LIMIT: usize = 15;
@@ -502,18 +502,6 @@ pub(crate) fn redact_text_for_policy(
     )
 }
 
-fn extract_full_heading(body: &str) -> Option<String> {
-    if let Some(heading) = extract_markdown_heading(body) {
-        return Some(heading);
-    }
-    strip_markdown_frontmatter(body)
-        .lines()
-        .find_map(|line| line.strip_prefix("# "))
-        .map(|heading| heading.trim().trim_end_matches('#').trim())
-        .filter(|heading| !heading.is_empty())
-        .map(|heading| truncate_chars(heading, 4096))
-}
-
 pub(crate) fn resolve_live_file_title(
     conn: &Connection,
     policy: &SearchPolicySnapshot,
@@ -528,14 +516,20 @@ pub(crate) fn resolve_live_file_title(
             .prepare_cached(
                 "SELECT s.title FROM link_sources s \
                  WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3 \
-                   AND s.status = 'indexed' AND s.source_hash = ?4 \
+                   AND s.status = 'indexed' AND s.source_hash = ?4 AND s.parser_generation = ?5 \
                    AND NOT EXISTS(SELECT 1 FROM link_pending p \
                                   WHERE p.workspace_id = s.workspace_id \
                                     AND p.version_id = s.version_id \
                                     AND p.object_id = s.object_id)",
             )?
             .query_row(
-                params![workspace_id, version_id, head.object_id, source_hash],
+                params![
+                    workspace_id,
+                    version_id,
+                    head.object_id,
+                    source_hash,
+                    crate::links::PARSER_GENERATION
+                ],
                 |row| row.get(0),
             )
             .optional()?,
@@ -547,14 +541,14 @@ pub(crate) fn resolve_live_file_title(
     {
         title
     } else if let Some(body) = preloaded_body {
-        extract_full_heading(body).unwrap_or_else(|| fallback_title_from_path(&head.path))
+        crate::links::first_heading(body).unwrap_or_else(|| fallback_title_from_path(&head.path))
     } else {
         let fetched = load_file_body_capped(conn, head.blob_sha256.as_deref(), 16 * 1024)?;
         fetched
             .as_deref()
             .map(|text| extract_search_text(&head.path, text))
             .as_deref()
-            .and_then(extract_full_heading)
+            .and_then(crate::links::first_heading)
             .unwrap_or_else(|| fallback_title_from_path(&head.path))
     };
 

@@ -53,25 +53,25 @@ fn incoming_read_model_isolates_populated_workspaces_with_colliding_ids() {
     assert_eq!(main.resolve("notes/source.md", "target"), Some("target.md"));
     assert_eq!(other.resolve("notes/source.md", "target"), None);
     assert_eq!(
-        incoming::candidates(&c, "ws", "main", "target.md", &["wikilink"])
+        incoming::candidates(&c, "ws", "main", "target.md")
             .unwrap()
             .sources,
         vec![("a".into(), "source.md".into())]
     );
     assert!(
-        incoming::candidates(&c, "other", "main", "target.md", &["wikilink"])
+        incoming::candidates(&c, "other", "main", "target.md")
             .unwrap()
             .sources
             .is_empty()
     );
     assert_eq!(
-        incoming::candidates(&c, "other", "main", "foreign.md", &["wikilink"])
+        incoming::candidates(&c, "other", "main", "foreign.md")
             .unwrap()
             .sources,
         vec![("a".into(), "source.md".into())]
     );
     assert!(
-        incoming::candidates(&c, "ws", "main", "foreign.md", &["wikilink"])
+        incoming::candidates(&c, "ws", "main", "foreign.md")
             .unwrap()
             .sources
             .is_empty()
@@ -82,13 +82,13 @@ fn incoming_read_model_isolates_populated_workspaces_with_colliding_ids() {
     )
     .unwrap();
     assert_eq!(
-        incoming::candidates(&c, "ws", "main", "target.md", &["wikilink"])
+        incoming::candidates(&c, "ws", "main", "target.md")
             .unwrap()
             .sources
             .len(),
         1
     );
-    let other = incoming::candidates(&c, "other", "main", "target.md", &["wikilink"]).unwrap();
+    let other = incoming::candidates(&c, "other", "main", "target.md").unwrap();
     assert!(other.sources.is_empty());
     assert_eq!(other.unchecked, vec!["source.md"]);
 }

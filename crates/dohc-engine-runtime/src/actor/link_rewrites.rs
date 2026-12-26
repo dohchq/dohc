@@ -514,8 +514,7 @@ impl ActorHandle {
                         unchecked: Vec::new(),
                     }
                 } else {
-                    let mut found =
-                        incoming::candidates(conn, &ws, &version, old, &["wikilink", "markdown"])?;
+                    let mut found = incoming::candidates(conn, &ws, &version, old)?;
                     // An open page can hold a link typed since its last save. The pass
                     // saves it first when its live text links to the renamed page.
                     let known: HashSet<_> = found

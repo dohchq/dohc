@@ -164,12 +164,10 @@ pub(crate) fn forward(
         if before.resolve(source, &target.literal) != Some(old) {
             continue;
         }
-        let (_, fragment) = target
+        let fragment = target
             .literal
-            .split_once('#')
-            .map_or((target.literal.as_str(), ""), |(name, _)| {
-                (name, &target.literal[name.len()..])
-            });
+            .find('#')
+            .map_or("", |i| &target.literal[i..]);
         let name = resolver::target(&target.literal)?;
         let new_name = if resolver::without_extension(&name) == name {
             resolver::without_extension(new)
@@ -386,11 +384,6 @@ fn unchanged_ranges(
     }
     Some(joined)
 }
-#[cfg(test)]
-pub(crate) fn inverse(before: &str, after: &str, head: &str) -> Option<String> {
-    inverse_budgeted(before, after, head).ok().flatten()
-}
-
 pub(crate) fn map_ranges(
     before: &str,
     after: &str,
@@ -418,16 +411,7 @@ pub(crate) fn inverse_budgeted(
     head: &str,
 ) -> Result<Option<String>, ()> {
     let mut remaining = DIFF_STEPS;
-    inverse_with_steps(before, after, head, &mut remaining)
-}
-
-fn inverse_with_steps(
-    before: &str,
-    after: &str,
-    head: &str,
-    remaining: &mut usize,
-) -> Result<Option<String>, ()> {
-    let unchanged = unchanged_ranges(after, head, remaining).ok_or(())?;
+    let unchanged = unchanged_ranges(after, head, &mut remaining).ok_or(())?;
     Ok(inverse_in_ranges(before, after, head, unchanged))
 }
 
@@ -437,10 +421,6 @@ fn inverse_in_ranges(
     head: &str,
     unchanged: Vec<(Range<usize>, usize)>,
 ) -> Option<String> {
-    #[cfg(test)]
-    if let Some(mutant) = tests::mutant(before, after, head) {
-        return Some(mutant);
-    }
     let originals = targets(before)?;
     let rewritten = targets(after)?;
     if originals.len() != rewritten.len() {
@@ -471,15 +451,6 @@ fn inverse_in_ranges(
 #[cfg(test)]
 mod tests {
     use super::*;
-    std::thread_local! { static MUTATION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-    pub(super) fn mutant(before: &str, after: &str, head: &str) -> Option<String> {
-        match MUTATION.get() {
-            1 => Some(head.replace(&targets(after)?[0].literal, &targets(before)?[0].literal)),
-            2 => Some(before.into()),
-            _ => None,
-        }
-    }
-
     fn renamed(paths: &[&str], old: &str, new: &str) -> (Resolver, Resolver) {
         let before = Resolver::new(paths.iter().map(|p| (*p).to_owned()));
         let after = Resolver::new(
@@ -489,6 +460,22 @@ mod tests {
                 .map(str::to_owned),
         );
         (before, after)
+    }
+
+    #[test]
+    fn rename_keeps_table_labels_and_nested_link_text() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
+        let (renamed, count) =
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
+        assert_eq!(count, 3);
+        assert_eq!(renamed, body.replace("plan", "next"));
+        assert_eq!(
+            inverse_budgeted(body, &renamed, &renamed)
+                .unwrap()
+                .as_deref(),
+            Some(body)
+        );
     }
 
     #[test]
@@ -549,7 +536,7 @@ mod tests {
         let after = "[a](My%20Roadmap.md) tail";
         let head = "typed [a](My%20Roadmap.md) tail [b](My%20Roadmap.md)";
         assert_eq!(
-            inverse(before, after, head).unwrap(),
+            inverse_budgeted(before, after, head).unwrap().unwrap(),
             "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
         );
     }
