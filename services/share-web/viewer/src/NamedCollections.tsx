@@ -1094,10 +1094,17 @@ export function CollectionTable(props: {
     (editing && (editing.copy !== undefined || (state !== "ready" && changed(editing)))
       ? copyText(editing)
       : undefined);
-  const hasCopy = copyValue !== undefined;
+  // A restored row can turn a copy back into an editor while the account check is pending.
+  // Keep the same protection and recovery control for the lifetime of that draft.
+  const [copiedEdit, setCopiedEdit] = useState<object | null>(null);
+  const editCopy = copyValue !== undefined ? editing?.id : undefined;
   useLayoutEffect(() => {
-    if (hasCopy) return lists?.protectCopy();
-  }, [lists, hasCopy]);
+    if (editCopy) setCopiedEdit(editCopy);
+  }, [editCopy]);
+  const protectDraft = copyValue !== undefined || copiedEdit === editing?.id;
+  useLayoutEffect(() => {
+    if (protectDraft) return lists?.protectCopy();
+  }, [lists, protectDraft]);
 
   useEffect(() => {
     props.onDirty(dirty);
@@ -1938,7 +1945,7 @@ export function CollectionTable(props: {
     </select>
   );
   const copy =
-    hidden && hasCopy && snapshot?.checkFailed && lists && !lists.count ? (
+    hidden && protectDraft && snapshot?.checkFailed && lists && !lists.count ? (
       <div className="named-kept">
         <p role="alert">dohc could not check your account. Try again.</p>
         <button className="named-link" type="button" onClick={() => void lists.check()}>
@@ -2230,6 +2237,7 @@ export function CollectionTable(props: {
   // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
   const editor = (field: Field, row: Row, edit: Editing) => {
+    if (hidden && protectDraft) return null;
     const set = (draft: DraftValue, picked?: RelationOption) =>
       setEditing((current) => {
         if (!current || current.id !== edit.id || current.saving || current.copy !== undefined)

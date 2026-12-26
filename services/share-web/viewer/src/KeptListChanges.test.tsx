@@ -1721,6 +1721,37 @@ describe("record actions across a refresh", () => {
     letGo = null;
     return finish;
   }
+  it.each(["held", "failed"])(
+    "keeps a restored editor hidden through a %s account check",
+    async (outcome) => {
+      const finish = await delayedAdd();
+      await press("Edit Amount: 960");
+      const input = () => host.querySelector<HTMLInputElement>(".named-cell-editor input");
+      setControlValue(input()!, "001.60");
+      history_ = RESTORED;
+      heldPath = "collectionRecords";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      const records = letGo!;
+      letGo = null;
+      await shows("001.60");
+      if (outcome === "held") heldPath = "/api/account/session";
+      else sessionFails = true;
+      await focus();
+      expect(text()).not.toContain("001.60");
+      await act(async () => records());
+      expect(input()).toBeNull();
+      expect(button("Save")).toBeUndefined();
+      if (outcome === "held") await act(async () => letGo!());
+      else {
+        sessionFails = false;
+        await press("Try again");
+      }
+      await settle(() => input()?.value === "001.60");
+      expect(writes).toHaveLength(1);
+    },
+  );
+
   function replace() {
     replaced = true;
     rows = [{ id: "hotel", version: 4, values: { item: "Another", amount: 88 } }];
