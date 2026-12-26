@@ -24,9 +24,10 @@
     &::after {content:"";position:absolute;inset:0}
     & .cv-ink-tools {z-index:1}
   }
-  &[data-cv-panning],
-  &[data-cv-panning] * {
-    cursor: grabbing !important;
+  /* The stage captures the pointer. Setting the cursor on every descendant
+     restyles the contents of every note when a pan starts and ends. */
+  &[data-cv-panning] {
+    cursor: grabbing;
   }
   &[data-cv-dragging] {
     user-select: none;
