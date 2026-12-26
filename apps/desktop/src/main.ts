@@ -2409,11 +2409,7 @@ const relayShareResponses = createRelayShareResponses({
     namedDatasetFetch(send, signal, isCollectionFilePath(path) ? null : undefined),
   unauthorized: relayShareUnauthorized,
 });
-const relayShareJsonTransport = createRelayShareJson({
-  fetch: relayShareFetch,
-  sessionEnded: () => sessionEndedByServer,
-  unauthorized: relayShareUnauthorized,
-});
+const relayShareJsonTransport = createRelayShareJson(relayShareResponses);
 async function relayShareJsonWithCredentials<T>(
   credentials: CloudSessionCredentials,
   path: string,

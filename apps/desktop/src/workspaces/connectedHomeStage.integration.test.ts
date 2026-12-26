@@ -6,6 +6,7 @@ import { fixture, limits } from "../../../../services/sync-relay/src/datasetTest
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { createRemoteDatasetData } from "./remoteDataset";
 import { createRelayShareJson } from "./relayShareJson";
+import { createRelayShareResponses } from "./relayShareResponses";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -40,11 +41,13 @@ it("stages an app whose Collections are new in a connected home", async () => {
         return { workspaceId, userId: "owner" };
       },
     });
-    const relayJson = createRelayShareJson({
-      fetch: async (input, init) => relay(new Request(input, init)),
-      unauthorized: async () => true,
-      sessionEnded: () => false,
-    });
+    const relayJson = createRelayShareJson(
+      createRelayShareResponses({
+        fetch: async (input, init) => relay(new Request(input, init)),
+        unauthorized: async () => true,
+        sessionEnded: () => false,
+      }),
+    );
     const data = createRemoteDatasetData({
       workspaceId: "w",
       credentials: {

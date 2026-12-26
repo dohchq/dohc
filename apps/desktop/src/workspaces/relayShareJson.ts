@@ -6,7 +6,7 @@ import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetRe
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { abortable } from "../window/browserSessionControl";
 import {
-  createRelayShareResponses,
+  type RelayShareResponses,
   SERVER_SESSION_ENDED,
   type RelayShareCredentials,
 } from "./relayShareResponses";
@@ -126,14 +126,7 @@ function takesTurns(path: string, method = "GET"): boolean {
 // the person reads, unless `options` asks to keep that refusal as a result.
 // It sends through the relay-share responses, so a refused session follows
 // their one rule for whether the server ended it.
-export function createRelayShareJson(dependencies: {
-  fetch: typeof fetch;
-  // Ends the session when it is still the one that asked; true when it did.
-  unauthorized(credentials: RelayShareCredentials): Promise<boolean>;
-  // The server ended the last session and nobody has signed in since.
-  sessionEnded(): boolean;
-}) {
-  const responses = createRelayShareResponses(dependencies);
+export function createRelayShareJson(responses: RelayShareResponses) {
   const inTurn = createBoundedTaskQueue(COLLECTION_READS_AT_ONCE);
   return async function relayShareJson(
     credentials: RelayShareCredentials,
