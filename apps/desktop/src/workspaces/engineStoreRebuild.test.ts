@@ -1,15 +1,30 @@
 import { ENGINE_STORE_BACKUP_DIR } from "../ipc/bridgeConstants";
-import { mkdir, readFile, readdir, rename, stat, utimes, writeFile } from "node:fs/promises";
+import { ipcWireError, readError } from "../ipc/errorWords";
+import {
+  access,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   completePendingEngineStoreMove,
+  EngineStoreRecoveryFailedError,
   moveEngineStoreAside,
   rebuildEngineStoreRequest,
-  withEngineStoreRecoveredUnderEngineStoreLock,
 } from "./engineStoreRebuild";
 import { createTestScratch } from "./testTemp";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, access: vi.fn(fs.access) };
+});
 
 let root: string;
 let engineDir: string;
@@ -60,10 +75,6 @@ async function expectCompleteStore(): Promise<void> {
   expect(await readFile(join(backupDir, "engine.db-journal"), "utf8")).toBe("journal");
   expect(await readFile(join(backupDir, "engine.db-wal"), "utf8")).toBe("wal");
   expect(await readFile(join(backupDir, "engine.db-shm"), "utf8")).toBe("shm");
-}
-
-function mockRebuildGate() {
-  return { begin: vi.fn(), end: vi.fn() };
 }
 
 describe("moveEngineStoreAside", () => {
@@ -127,6 +138,22 @@ describe("moveEngineStoreAside", () => {
     await expectCompleteStore();
   });
 
+  it("releases the unused backup reservation if the manifest cannot be published", async () => {
+    await seedStore({ "engine.db": "refused-store" });
+    const failed = new Error("manifest rename failed");
+    await expect(
+      moveEngineStoreAside(root, {
+        rename: async (_, destination) => {
+          expect(destination).toBe(join(backupDir, "MOVE_IN_PROGRESS"));
+          throw failed;
+        },
+      }),
+    ).rejects.toBe(failed);
+    expect(await readdir(engineDir)).toEqual(["engine.db"]);
+    expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("refused-store");
+    await expect(moveEngineStoreAside(root)).resolves.toBe("moved");
+  });
+
   it("preserves a good source duplicate when the backup copy drifted", async () => {
     await seedStore({ "engine.db": "refused-store" });
     const capturedTime = new Date("2025-01-02T03:04:05.000Z");
@@ -155,7 +182,7 @@ describe("moveEngineStoreAside", () => {
     expect((await readdir(backupDir)).sort()).toEqual(["MOVE_IN_PROGRESS", "engine.db"]);
   });
 
-  it("recovers a pending move before a dispatch-scoped capture can open a new store", async () => {
+  it("finishes a pending move before the workspace creates a new store", async () => {
     await seedStore({
       "engine.db": "refused-store",
       "engine.db-journal": "journal",
@@ -165,25 +192,17 @@ describe("moveEngineStoreAside", () => {
     await mkdir(backupDir);
     await writeMoveManifest(["engine.db-shm", "engine.db-wal", "engine.db-journal", "engine.db"]);
     await rename(join(engineDir, "engine.db-shm"), join(backupDir, "engine.db-shm"));
-    const workspace = { workspaceId: "workspace", rootPath: root };
-    const openScopedCapture = vi.fn(async () => {
-      expect((await readdir(backupDir)).sort()).toEqual([
-        "MOVE_COMPLETE",
-        "engine.db",
-        "engine.db-journal",
-        "engine.db-shm",
-        "engine.db-wal",
-      ]);
-      expect((await readdir(engineDir)).sort()).toEqual(["pre-v2-backup"]);
-      await writeFile(join(engineDir, "engine.db"), "rebuilt-store");
-      return true;
-    });
+    await completePendingEngineStoreMove(root);
+    expect((await readdir(backupDir)).sort()).toEqual([
+      "MOVE_COMPLETE",
+      "engine.db",
+      "engine.db-journal",
+      "engine.db-shm",
+      "engine.db-wal",
+    ]);
+    expect((await readdir(engineDir)).sort()).toEqual(["pre-v2-backup"]);
+    await writeFile(join(engineDir, "engine.db"), "rebuilt-store");
 
-    await expect(
-      withEngineStoreRecoveredUnderEngineStoreLock(workspace, openScopedCapture),
-    ).resolves.toBe(true);
-
-    expect(openScopedCapture).toHaveBeenCalledOnce();
     expect(await readFile(join(engineDir, "engine.db"), "utf8")).toBe("rebuilt-store");
     expect(await readFile(join(backupDir, "engine.db"), "utf8")).toBe("refused-store");
   });
@@ -200,7 +219,7 @@ describe("rebuildEngineStoreRequest", () => {
       closeActivity: vi.fn(async () => undefined),
       reopenActivity: vi.fn(async () => undefined),
       moveStoreAside: vi.fn(async () => "moved" as const),
-      rebuildGate: mockRebuildGate(),
+      rebuildGate: { begin: vi.fn(), end: vi.fn() },
       ...overrides,
     };
   }
@@ -222,29 +241,119 @@ describe("rebuildEngineStoreRequest", () => {
     expect(d.rebuildGate.end).toHaveBeenCalledOnce();
   });
 
-  it("refuses an active agent run before closing or moving the store", async () => {
-    const closeActivity = vi.fn(async () => undefined);
-    const moveStoreAside = vi.fn(async () => "moved" as const);
-    const reopenActivity = vi.fn(async () => undefined);
+  it.each(["missing", "unreadable"])(
+    "keeps the move failure and recovery instructions when the completion marker is %s",
+    async (marker) => {
+      const lookup = Object.assign(new Error("Cannot read completion marker"), { code: "EIO" });
+      if (marker === "unreadable") vi.mocked(access).mockRejectedValueOnce(lookup);
+      const move = Object.assign(new Error("EBUSY: resource busy or locked, rename 'engine.db'"), {
+        code: "EBUSY",
+      });
+      const recovery = new EngineStoreRecoveryFailedError(new Error("Still busy"));
+      const d = deps({
+        moveStoreAside: vi.fn().mockRejectedValue(move),
+        reopenActivity: vi.fn().mockRejectedValue(recovery),
+      });
+      const failure = await rebuildEngineStoreRequest(root, d).catch((error: unknown) => error);
+      expect(failure).toMatchObject({
+        cause: move,
+        errors: marker === "unreadable" ? [move, recovery, lookup] : [move, recovery],
+        message: expect.stringContaining(recovery.message),
+      });
+      const wire = new Error(
+        `Error invoking remote method 'rebuildEngineStore': ${ipcWireError(failure)}`,
+      );
+      const { words } = readError(wire);
+      expect(words).toContain(recovery.message);
+      expect(words).toContain("Another program is using this file or folder.");
+      expect(words).not.toContain("engine.db");
+      expect(d.rebuildGate.begin).toHaveBeenCalledOnce();
+      expect(d.rebuildGate.end).not.toHaveBeenCalled();
+      expect(d.rememberResult).not.toHaveBeenCalled();
+    },
+  );
 
-    await expect(
-      rebuildEngineStoreRequest(root, {
-        isStoreRefused: () => true,
-        hasActiveAgentRun: () => true,
-        previousResult: () => undefined,
-        rememberResult: vi.fn(),
-        closeActivity,
-        probeStoreRefusal: vi.fn(async () => "foreign-database" as const),
-        moveStoreAside,
-        reopenActivity,
-        rebuildGate: mockRebuildGate(),
-      }),
-    ).rejects.toThrow(
+  it("keeps recovery instructions on a retry blocked by the rebuild gate", async () => {
+    const probe = Object.assign(new Error("Still rebuilding"), {
+      name: "EngineWorkspaceRebuildingError",
+    });
+    const recovery = new EngineStoreRecoveryFailedError(new Error("Still busy"));
+    const d = deps({
+      probeStoreRefusal: vi.fn().mockRejectedValue(probe),
+      reopenActivity: vi.fn().mockRejectedValue(recovery),
+    });
+    const failure = await rebuildEngineStoreRequest(root, d).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ cause: probe, errors: [probe, recovery] });
+    expect(readError(String(ipcWireError(failure))).words).toBe(recovery.message);
+    expect(d.moveStoreAside).not.toHaveBeenCalled();
+    expect(d.rebuildGate.end).not.toHaveBeenCalled();
+    expect(d.rememberResult).not.toHaveBeenCalled();
+  });
+
+  it("only returns a previous result after a healthy probe if activity reopens", async () => {
+    const previous = { outcome: "moved" } as const;
+    const recovery = new EngineStoreRecoveryFailedError(new Error("Cannot finish the move"));
+    const d = deps({
+      previousResult: () => previous,
+      probeStoreRefusal: async () => null,
+      reopenActivity: vi.fn().mockRejectedValueOnce(recovery).mockResolvedValue(undefined),
+    });
+    await expect(rebuildEngineStoreRequest(root, d)).rejects.toMatchObject({
+      cause: { reason: "not-refused" },
+      errors: [expect.objectContaining({ reason: "not-refused" }), recovery],
+    });
+    await expect(rebuildEngineStoreRequest(root, d)).resolves.toBe(previous);
+    expect(d.moveStoreAside).not.toHaveBeenCalled();
+    expect(d.rememberResult).not.toHaveBeenCalled();
+  });
+
+  it("records the move if reopening finishes it after an interrupted rename", async () => {
+    await mkdir(backupDir);
+    const move = new Error("Interrupted rename");
+    const d = deps({
+      moveStoreAside: vi.fn().mockRejectedValue(move),
+      reopenActivity: () => writeFile(join(backupDir, "MOVE_COMPLETE"), ""),
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(rebuildEngineStoreRequest(root, d)).resolves.toEqual({ outcome: "moved" });
+      expect(log).toHaveBeenCalledWith(expect.any(String), move);
+      expect(d.rememberResult).toHaveBeenCalledWith({ outcome: "moved" });
+      expect(d.rebuildGate.end).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("releases the gate when the move fails and ordinary activity cannot reopen", async () => {
+    const move = new Error("The store could not move.");
+    const reopen = new Error("Activity failed");
+    const d = deps({
+      moveStoreAside: vi.fn().mockRejectedValue(move),
+      reopenActivity: vi.fn().mockRejectedValue(reopen),
+    });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(rebuildEngineStoreRequest(root, d)).rejects.toMatchObject({
+        cause: move,
+        errors: [move, reopen],
+      });
+      expect(log).toHaveBeenCalledWith(expect.any(String), reopen);
+      expect(d.rebuildGate.end).toHaveBeenCalledOnce();
+      expect(d.rememberResult).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("refuses an active agent run before closing or moving the store", async () => {
+    const d = deps({ hasActiveAgentRun: () => true });
+    await expect(rebuildEngineStoreRequest(root, d)).rejects.toThrow(
       "An agent is working in this workspace. Wait for it to finish, then try again.",
     );
 
-    expect(closeActivity).not.toHaveBeenCalled();
-    expect(moveStoreAside).not.toHaveBeenCalled();
-    expect(reopenActivity).not.toHaveBeenCalled();
+    expect(d.closeActivity).not.toHaveBeenCalled();
+    expect(d.moveStoreAside).not.toHaveBeenCalled();
+    expect(d.reopenActivity).not.toHaveBeenCalled();
   });
 });

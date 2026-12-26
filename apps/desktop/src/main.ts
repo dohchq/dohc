@@ -631,7 +631,6 @@ import {
   completePendingEngineStoreMove,
   EngineStoreRecoveryFailedError,
   moveEngineStoreAside,
-  withEngineStoreRecoveredUnderEngineStoreLock,
 } from "./workspaces/engineStoreRebuild";
 import {
   completeWorkspaceJoinBootstrap,
@@ -5000,19 +4999,17 @@ function withEngineStoreRecoveredForAuthority<Result>(
   const workspace = canonicalWorkspaceFor(lease);
   // Recovery writes in the workspace's .dohc, so a refused folder stops here.
   assertNotStateFolder(workspace.rootPath, stateDir());
-  return runInWorkspaceAuthorityLane(lease, "engine-store", () =>
-    withEngineStoreRecoveredUnderEngineStoreLock(workspace, body, (rootPath) =>
-      completePendingEngineStoreMoveForWorkspace(workspace, rootPath),
-    ),
-  );
+  return runInWorkspaceAuthorityLane(lease, "engine-store", async () => {
+    await completePendingEngineStoreMoveForWorkspace(workspace);
+    return body();
+  });
 }
 
 function completePendingEngineStoreMoveForWorkspace(
   workspace: AttachedEngineWorkspace,
-  rootPath: string,
 ): Promise<void> {
   const sessions = requireEngineSessions();
-  return completePendingEngineStoreMove(rootPath, {
+  return completePendingEngineStoreMove(workspace.rootPath, {
     rebuildGate: {
       begin: () => sessions.beginRebuild(workspace),
       end: () => sessions.endRebuild(workspace),
@@ -5175,18 +5172,13 @@ async function ensureWorkspaceActivityOpenUnderEngineStoreLock(
   workspace: CreatedWorkspace,
   options: WorkspaceActivityOpenOptions = {},
 ): Promise<SyncStatusResult> {
-  return workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) => {
+  return workspaceAuthorities.withAuthority(workspace.workspaceId, async (lease) => {
     const canonicalWorkspace = canonicalWorkspaceFor(lease);
     assertNotStateFolder(canonicalWorkspace.rootPath, stateDir());
-    return withEngineStoreRecoveredUnderEngineStoreLock(
-      canonicalWorkspace,
-      () => ensureWorkspaceActivityOpenBody(lease, options),
-      async (rootPath) => {
-        await completePendingEngineStoreMoveForWorkspace(canonicalWorkspace, rootPath);
-        lease.assertCurrent();
-        options.afterReopenRecoverySettled?.();
-      },
-    );
+    await completePendingEngineStoreMoveForWorkspace(canonicalWorkspace);
+    lease.assertCurrent();
+    options.afterReopenRecoverySettled?.();
+    return ensureWorkspaceActivityOpenBody(lease, options);
   });
 }
 
