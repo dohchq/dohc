@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 
@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** A home with no canvas, such as one last used before dohc had canvases. */
-async function openHome({ files = [] as string[], threadCount = 0 }) {
+async function openHome({ files = [] as string[], threadCount = 0, agents = false }) {
   const team = {
     id: "ch_team",
     name: "Fair team",
@@ -77,6 +77,8 @@ async function openHome({ files = [] as string[], threadCount = 0 }) {
   render(
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <CanvasShell
+        onSwitchWorkspace={vi.fn()}
+        {...(agents && { activation: { id: 1, target: { to: "agents-settings" as const } } })}
         workspace={HOME}
         workspaces={[HOME]}
         settings={null}
@@ -111,6 +113,14 @@ it("says a home's work is still here, and opens its earlier chats, before the fi
   fireEvent.click(await screen.findByRole("button", { name: "Earlier chats" }));
   const earlier = await screen.findByRole("combobox", { name: "Earlier conversations" });
   await waitFor(() => expect(earlier.textContent).toContain("Fair team"));
+});
+
+it("opens an Agents notice even before the home has a canvas", async () => {
+  await openHome({ agents: true });
+  const dialog = await screen.findByRole("dialog", { name: "Agents" });
+  expect(await screen.findByText("Loading agent settings…")).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Agents" })).toBeNull());
 });
 
 it("offers no earlier work in a home that has none, until its first chat arrives", async () => {

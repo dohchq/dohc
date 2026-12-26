@@ -130,7 +130,7 @@ export interface WorkspaceNoticesHandle {
 export interface WorkspaceNoticesProps {
   // An owned home: a local workspace or a connected one, never a received share.
   workspace: WorkspaceSummary;
-  workspaces?: readonly WorkspaceSummary[] | undefined;
+  workspaces: readonly WorkspaceSummary[];
   workspaceStopped?: boolean | undefined;
   userSettings: DesktopUserSettingsResult | null;
   // The workspace's newest sync status. Null until the first one arrives.
@@ -144,7 +144,7 @@ export interface WorkspaceNoticesProps {
   // The notices sent to this person, from DesktopRoot's useSentNotices.
   sentNotices?: SentNotices | undefined;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
-  onSwitchWorkspace?: ((workspace: WorkspaceSummary, target?: NoticeTarget) => void) | undefined;
+  onSwitchWorkspace: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
   // Reads the file listing again, after a share's content changed.
   refreshFiles?: (() => Promise<unknown>) | undefined;
   onOpenShare?: ((share: NoticeShare) => void) | undefined;
@@ -1083,20 +1083,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     [openTarget],
   );
   const switchWorkspace = useCallback((next: WorkspaceSummary, target?: NoticeTarget) => {
-    if (latest.current.onSwitchWorkspace) {
-      latest.current.onSwitchWorkspace(next, target);
-      return;
-    }
-    void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
+    latest.current.onSwitchWorkspace(next, target);
   }, []);
-  const allWorkspaces = useMemo(
-    () => props.workspaces ?? [workspace],
-    [props.workspaces, workspace],
-  );
   const { retryDialog: sentNoticeRetryDialog, ...sentNoticeProps } = useSentNoticeProps({
     sentNotices: props.sentNotices,
     workspaceId,
-    workspaces: allWorkspaces,
+    workspaces: props.workspaces,
     openTarget: openTargetPromise,
     onSwitchWorkspace: switchWorkspace,
     onOpenShare: openShare,

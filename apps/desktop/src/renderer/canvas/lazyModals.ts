@@ -58,8 +58,9 @@ export const LazyConflictReviewDialog = preloadableDialog(() =>
 export const LazyProposalReviewDialog = preloadableDialog(() =>
   import("../workbench/ProposalReviewDialog").then((mod) => mod.ProposalReviewDialog),
 );
-export const LazyPrivateCopyReviewDialog = preloadableDialog(() =>
-  import("../workbench/PrivateCopyReviewDialog").then((mod) => mod.PrivateCopyReviewDialog),
+export const LazyPrivateCopyReviewDialog = preloadableDialog(
+  () => import("../workbench/PrivateCopyReviewDialog").then((mod) => mod.PrivateCopyReviewDialog),
+  "Opening review…",
 );
 export const LazyActionRequestDialog = preloadableDialog(() =>
   import("../workbench/ActionRequestDialog").then((mod) => mod.ActionRequestDialog),
@@ -73,6 +74,7 @@ export const LazyCanvasHomeFilesModal = preloadableDialog(() =>
 export const LazyCanvasHomeHistoryModal = preloadableDialog(() =>
   import("./CanvasHomeHistoryModal").then((mod) => mod.CanvasHomeHistoryModal),
 );
-export const LazyAgentRunUndoDialog = preloadableDialog(() =>
-  import("../workbench/AgentRunUndoDialog").then((mod) => mod.AgentRunUndoDialog),
+export const LazyAgentRunUndoDialog = preloadableDialog(
+  () => import("../workbench/AgentRunUndoDialog").then((mod) => mod.AgentRunUndoDialog),
+  "Opening undo…",
 );
