@@ -454,9 +454,11 @@ describeWithPostgres("sign-up analytics", () => {
           },
         });
       } else {
-        await auth.api.verifyEmail({
-          query: { token: lastLinkTo(email).searchParams.get("token")! },
-        });
+        const token = lastLinkTo(email).searchParams.get("token")!;
+        await Promise.all([
+          auth.api.verifyEmail({ query: { token } }),
+          auth.api.verifyEmail({ query: { token } }),
+        ]);
       }
       expect(events.filter((event) => event === "signup_completed")).toHaveLength(1);
     },

@@ -70,6 +70,9 @@ export function withConnectRetry(
           } catch (cause) {
             if (!signal?.aborted) throw cause;
           }
+        } else {
+          // A synchronous failure must still yield to a queued cancellation.
+          await Promise.resolve();
         }
         if (signal?.aborted) throw error;
       }
