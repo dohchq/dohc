@@ -8,24 +8,14 @@ use dohc_engine_collab::{
 use dohc_engine_domain::{ChangeActorKind, ChangeAttribution};
 use dohc_engine_storage::{NoFaults, TxnOutcome};
 
-fn author(scope: &str) -> ChangeAttribution {
+fn author(actor_kind: ChangeActorKind, scope: &str) -> ChangeAttribution {
     ChangeAttribution {
-        actor_kind: ChangeActorKind::Agent,
+        actor_kind,
         on_behalf_of: Some(scope.into()),
         depth: 0,
         run: None,
         agent_run_id: None,
     }
-}
-
-fn covered_count(
-    store: &dohc_engine_storage::EngineStore,
-    key: &dohc_engine_collab::DocKey,
-) -> usize {
-    store
-        .read_with(|conn| author_coverage::reserved_in(conn, key))
-        .expect("covered identities")
-        .len()
 }
 
 #[test]
@@ -98,7 +88,8 @@ fn record(
     key: &dohc_engine_collab::DocKey,
     update: &[u8],
     id: &str,
-    scope: &str,
+    attribution: ChangeAttribution,
+    now_ms: i64,
 ) -> Result<TxnOutcome<dohc_engine_collab::AppendOutcome>, CollabError> {
     record_local_update(
         store,
@@ -112,11 +103,11 @@ fn record(
                 regime: Regime::LocalOnly,
             }),
             actor_origin_id: Some(id),
-            attribution: Some(&author(scope)),
+            attribution: Some(&attribution),
             ..LocalAppend::default()
         },
         &NoFaults,
-        1,
+        now_ms,
         |_, _, _| Ok(()),
     )
 }
@@ -128,31 +119,14 @@ fn record_human(
     update: &[u8],
     person: &str,
 ) -> Result<TxnOutcome<dohc_engine_collab::AppendOutcome>, CollabError> {
-    let attribution = ChangeAttribution {
-        actor_kind: ChangeActorKind::Human,
-        on_behalf_of: Some(person.into()),
-        depth: 0,
-        run: None,
-        agent_run_id: None,
-    };
-    record_local_update(
+    record(
         store,
         cache,
         key,
         update,
-        LocalAppend {
-            marker: Some(MarkerCreation {
-                path: Some("authors.txt"),
-                content_kind: ContentKind::Plaintext,
-                regime: Regime::LocalOnly,
-            }),
-            actor_origin_id: Some(person),
-            attribution: Some(&attribution),
-            ..LocalAppend::default()
-        },
-        &NoFaults,
+        person,
+        author(ChangeActorKind::Human, person),
         2,
-        |_, _, _| Ok(()),
     )
 }
 
@@ -227,7 +201,10 @@ fn compacted_human_coverage_enforces_capacity_without_refusing_known_authors_or_
     .expect("known person still enters");
     maybe_compact(&mut ts.store, &key, 0, &NoFaults, 3).expect("fold at capacity");
     assert_eq!(
-        covered_count(&ts.store, &key),
+        ts.store
+            .read_with(|conn| author_coverage::reserved_in(conn, &key))
+            .expect("covered identities")
+            .len(),
         author_coverage::MAX_INTERVAL_AUTHORS
     );
 }
@@ -250,7 +227,8 @@ fn control_character_author_fields_are_refused_before_admission() {
                 &key,
                 &doc.plaintext_insert(0, "x"),
                 id,
-                scope
+                author(ChangeActorKind::Agent, scope),
+                1,
             ),
             Err(CollabError::InvalidIdentifier { .. })
         ));

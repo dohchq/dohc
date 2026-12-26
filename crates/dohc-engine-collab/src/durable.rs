@@ -762,7 +762,7 @@ where
                     crate::author_coverage::forget_seed_in(tx, key, &update_sha, outcome.seq)?;
                 }
                 if seed_source_sha256.is_some() && outcome.seq == 1 {
-                    crate::author_coverage::advance_in(tx, key, false)?;
+                    crate::author_coverage::advance(tx, key, false, false)?;
                 }
                 post_append(tx, &mut outcome, &update_sha)?;
             }
