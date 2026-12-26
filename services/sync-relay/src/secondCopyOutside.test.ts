@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { filesystemSpace } from "./relaySnapshot";
 import { RelayCommitReader } from "./secondCopyCommits";
-import { SecondCopyLog } from "./secondCopyLog";
+import { LOG_LIMITS, SecondCopyLog } from "./secondCopyLog";
 import { SecondCopyNotes } from "./secondCopyStart";
 import {
   addNotes,
@@ -70,6 +70,146 @@ const writeAndClear = (db: DatabaseSync) => {
 };
 
 describe("another program that writes while the relay starts", () => {
+  it.each(["schema", "purge"])(
+    "a checkpoint between opening commits can't hide an unnumbered %s change",
+    async (when) => {
+      const { relay, s3 } = await startedBefore();
+      const before = await start(relay, s3);
+      if (when === "schema") {
+        // An unnumbered schema change, then a numbered migration.
+        write(
+          before,
+          "DELETE FROM sync_relay_migrations WHERE migration_id='workspace-membership-removed-v1'",
+        );
+      } else {
+        // Opening recreates the index. The purge then advances sqlite_sequence without changing a row.
+        claim(before, "w");
+        write(
+          before,
+          `
+          INSERT INTO sync_relay_shares(share_id,workspace_id,granter_user_id,selector_json,created_at_ms)
+            VALUES ('s','w','owner','{}',1);
+          INSERT INTO sync_relay_share_removals(undo_id,share_id,owner_user_id,expires_at_ms,grants_json,credentials_json,proposals_json)
+            VALUES ('u','s','owner',1,'[]','[]','[]');
+          CREATE TABLE audit(i INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT UNIQUE);
+          INSERT INTO audit(v) VALUES('s');
+          CREATE TRIGGER audit_removal BEFORE DELETE ON sync_relay_share_removals BEGIN
+            INSERT OR IGNORE INTO audit(v) VALUES(OLD.share_id);
+            SELECT RAISE(IGNORE);
+          END;
+          DROP INDEX idx_sync_relay_link_handoff_codes_result_grant;
+        `,
+        );
+      }
+      await before.saved();
+      await expectComplete(relay, s3);
+      await before.close();
+      const other = another(relay);
+      if (when === "schema") {
+        const original = RelayWriteOwner.prototype.write;
+        vi.spyOn(RelayWriteOwner.prototype, "write").mockImplementationOnce(function (
+          this: RelayWriteOwner,
+          operation,
+        ) {
+          return original.call(this, () => {
+            const result = operation();
+            this.db.exec("PRAGMA user_version = 1234567");
+            return result;
+          });
+        });
+      }
+      const started = await start(relay, s3, (step) => {
+        if (step === "schema") {
+          const checkpoint = other.prepare("PRAGMA wal_checkpoint(PASSIVE)").get()!;
+          expect(checkpoint.log).toBeGreaterThan(0);
+          expect(checkpoint.checkpointed).toBe(checkpoint.log);
+        }
+      });
+      const atStart = moment(relay, s3);
+      await started.saved();
+      const objects = await expectComplete(relay, s3);
+      expect(fullCopies(objects)).toBe(2);
+      await expectComplete(atStart.relay, await copyOf(atStart.objects));
+      expect(notes(relay, "outside")).toEqual([]);
+    },
+  );
+
+  it("waits for a change after an opening commit before it accepts work", async () => {
+    const { relay, s3 } = await startedBefore();
+    const before = await start(relay, s3);
+    write(before, "DROP INDEX idx_sync_relay_link_handoff_codes_result_grant");
+    await before.saved();
+    await before.close();
+    const other = another(relay);
+    let cut: ReturnType<typeof cutLog> | undefined;
+    let ready = false;
+    const starting = start(relay, s3, (part) => {
+      if (part === "purge") {
+        writeAndClear(other);
+        cut = cutLog(s3);
+      }
+    }).then((started) => {
+      ready = true;
+      return started;
+    });
+    await vi.waitFor(() => expect(cut?.refused).toBeGreaterThan(1), 10_000);
+    expect(ready).toBe(false);
+    cut!.restore();
+    const started = await starting;
+    expect(kinds(await expectComplete(relay, s3))).toEqual(["full", "commits", "full"]);
+    expect(notes(relay, "outside")).toHaveLength(1);
+    await started.saved();
+    await expectComplete(relay, s3);
+  });
+
+  it("shares one byte limit across opening commits and drops the whole batch on overflow", async () => {
+    const { relay, s3 } = await startedBefore();
+    const before = await start(relay, s3);
+    write(
+      before,
+      `DROP INDEX idx_sync_relay_link_handoff_codes_result_grant;
+      DELETE FROM sync_relay_migrations WHERE migration_id='workspace-membership-removed-v1'`,
+    );
+    await before.saved();
+    await before.close();
+    const disk = clone(relay);
+    const storage = await copyOf(s3.objects);
+    const [batch] = await startAgain(relay, s3);
+    if (batch?.kind !== "commits") throw new Error("Expected opening commits.");
+    expect(batch.commits).toHaveLength(2);
+    // Either commit fits, but the two together don't.
+    const limit = LOG_LIMITS.commitsBytes;
+    const add = vi.spyOn(SecondCopyLog.prototype, "add");
+    try {
+      LOG_LIMITS.commitsBytes = Math.max(...batch.commits.map(({ pages }) => pages.size * PAGE));
+      expect(kinds(await startAgain(disk, storage))).toEqual(["full"]);
+      // Only the full copy's own new number may have reached the sender.
+      expect(add.mock.calls.every(([commits]) => commits.length === 1)).toBe(true);
+      expect(notes(disk, "outside")).toEqual([]);
+    } finally {
+      LOG_LIMITS.commitsBytes = limit;
+    }
+  });
+
+  it("sends no opening commit if opening fails later and recovers at the next start", async () => {
+    const { relay, s3 } = await startedBefore();
+    const before = await start(relay, s3);
+    write(before, "DROP INDEX idx_sync_relay_link_handoff_codes_result_grant");
+    await before.saved();
+    await before.close();
+    const names = logNames(s3);
+    const add = vi.spyOn(SecondCopyLog.prototype, "add");
+    await expect(
+      start(relay, s3, (part) => {
+        if (part === "purge") throw new Error("opening failed");
+      }),
+    ).rejects.toThrow("opening failed");
+    expect(add).not.toHaveBeenCalled();
+    expect(logNames(s3)).toEqual(names);
+    expect(kinds(await startAgain(relay, s3))).toEqual(["full"]);
+    expect(await startAgain(relay, s3)).toEqual([]);
+  });
+
   it.each([
     ["before the lock", outside],
     ["before the lock", writeAndClear],
@@ -561,12 +701,16 @@ describe("another program that keeps writing", () => {
     addNotes(relay, "outside", nine());
     const started = await start(relay, s3);
     const other = another(relay);
+    const removed = vi.spyOn(SecondCopyNotes.prototype, "remove");
     loseTheCopy(relay);
     outside(other);
     const saving = expect(started.saved()).rejects.toThrow("The limit is 10");
     time.pass(61 * SECOND);
-    await vi.waitFor(() => expect(notes(relay, "outside")).toHaveLength(10), 10_000);
-    await new Promise((resolve) => setTimeout(resolve, 5 * RETRY_MS));
+    await vi.waitFor(
+      () => expect(removed).toHaveBeenCalledWith("copying", expect.any(String)),
+      10_000,
+    );
+    expect(notes(relay, "outside")).toHaveLength(10);
     other.exec("PRAGMA wal_checkpoint(PASSIVE)");
     for (let n = 0; n < 2; n += 1) claim(started);
     time.pass(61 * SECOND);
@@ -619,12 +763,15 @@ describe("another program that keeps writing", () => {
     const started = await start(relay, s3);
     const other = another(relay);
     const raise = vi.spyOn(RelayWriteOwner.prototype, "raise");
+    const removed = vi.spyOn(SecondCopyNotes.prototype, "remove");
     loseTheCopy(relay);
     outside(other);
     const saving = expect(started.saved()).rejects.toThrow("The limit is 10");
     time.pass(61 * SECOND);
-    await vi.waitFor(() => expect(raise).toHaveBeenCalledTimes(1), 10_000);
-    await new Promise((resolve) => setTimeout(resolve, 5 * RETRY_MS));
+    await vi.waitFor(
+      () => expect(removed).toHaveBeenCalledWith("copying", expect.any(String)),
+      10_000,
+    );
     await whileLookingForRoom(() => {
       outside(other);
       claim(started);

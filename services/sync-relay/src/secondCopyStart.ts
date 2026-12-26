@@ -243,9 +243,6 @@ export class RelaySecondCopy {
   #owner: RelayWriteOwner | undefined;
   /** The relay's state after its newest commit. */
   #state: RelayState;
-  /** Whether the database was equal to the end of the copy, and its commit number at that moment. */
-  readonly #equal: boolean;
-  readonly #comparedStamp: number;
   /**
    * SQLite raises this number when another connection commits. As long as it is the same, everything that was read is
    * the relay's own. Only the comparison and each try of a full copy set it, because only they take in the rest.
@@ -257,8 +254,8 @@ export class RelaySecondCopy {
   #outside = false;
   /** The change that needs this full copy was noted for the limit already. */
   #counted = false;
-  /** Opening the database writes several times without a pause. Those commits are read together afterwards. */
-  #opening = true;
+  /** Nothing is sent until opening succeeds. Null commits mean only a full copy can follow. */
+  #opening: { commits: RelayCommit[] | null; left: number } | undefined;
   /** A start is refused where a running relay tries again. */
   #starting = true;
   /** A try of a full copy has begun, and the database is not read yet. */
@@ -308,8 +305,8 @@ export class RelaySecondCopy {
       throw error;
     }
     db.exec("ROLLBACK");
-    this.#comparedStamp = this.#state.stamp;
-    this.#equal = fingerprint !== null && fingerprint.value === end?.place.fingerprint;
+    const equal = fingerprint !== null && fingerprint.value === end?.place.fingerprint;
+    this.#opening = { commits: equal ? [] : null, left: equal ? LOG_LIMITS.commitsBytes : 0 };
     this.#log = new SecondCopyLog({
       bucket: source.bucket,
       key: source.key,
@@ -317,7 +314,7 @@ export class RelaySecondCopy {
       generation: source.generation,
       sent: source.notes,
       end,
-      fingerprint: this.#equal ? fingerprint : null,
+      fingerprint: equal ? fingerprint : null,
       fullCopy: () => this.#fullCopy(),
     });
   }
@@ -343,16 +340,32 @@ export class RelaySecondCopy {
    */
   committed(state: RelayState | null): void {
     if (state) this.#state = state;
-    if (!this.#opening) this.#look(state ? 1 : 0);
+    const made = state ? 1 : 0;
+    if (!this.#opening) return void this.#look(made);
+    // A checkpoint between two commits can leave the right total but the wrong commits.
+    const opening = this.#opening;
+    const commits = this.#news(made);
+    if (!commits) {
+      opening.commits = null;
+      opening.left = 0;
+    } else if (opening.commits && commits[0]) {
+      opening.commits.push(commits[0]);
+      for (const page of commits[0].pages.values()) opening.left -= page.length;
+    }
   }
 
   /** The database is open. Resolves once the second copy has exactly what is in it. */
   async opened(): Promise<void> {
-    this.#opening = false;
-    if (this.#equal) this.#look(this.#state.stamp - this.#comparedStamp);
-    else
+    // Check the gap after the last commit before handing anything to the sender.
+    const commits = this.#news(0) && this.#opening?.commits;
+    this.#opening = undefined;
+    if (commits) {
+      if (commits.length) this.#log.add(commits, this.#state);
+    } else
       this.#needFullCopy(
-        "The relay's database isn't equal to the end of its second copy. A full copy follows before the relay starts.",
+        this.#outside
+          ? this.#outsideWords()
+          : "The relay's database isn't equal to the end of its second copy. A full copy follows before the relay starts.",
       );
     this.#tellUntilStored();
     // Another program may have written while this was on its way.
@@ -437,12 +450,11 @@ export class RelaySecondCopy {
   /** Reads SQLite's log to its end. Null if that can't be all: something else cleared it, or it is too much at once. */
   #readLog(): RelayCommit[] | null {
     try {
-      return this.#reader.rest(LOG_LIMITS.commitsBytes);
+      return this.#reader.rest(this.#opening?.left ?? LOG_LIMITS.commitsBytes);
     } catch (error) {
       if (!(error instanceof RelayCommitsMissedError)) throw error;
-      // Another program did this, because the relay itself can only clear the log before the first look, when nothing
-      // was read yet. It doesn't always change `data_version`.
-      this.#outside = true;
+      // Opening can clear the log itself. A different data_version still counts as an outside write.
+      if (!this.#opening) this.#outside = true;
       this.#reader.close();
       this.#reader = new RelayCommitReader(this.#source.relayPath);
       this.#reader.hold(this.#db);
@@ -652,14 +664,15 @@ export class RelaySecondCopy {
     if (this.#telling) return;
     this.#telling = setInterval(() => tell(this.#status()), TELL_EVERY_MS);
     const untilStored = async () => {
-      do await this.#log.saved();
-      while (this.#log.waits);
+      try {
+        do await this.#log.saved();
+        while (this.#log.waits);
+      } finally {
+        clearInterval(this.#telling);
+        this.#telling = this.#told = undefined;
+      }
     };
-    const done = () => {
-      clearInterval(this.#telling);
-      this.#telling = this.#told = undefined;
-    };
-    untilStored().then(done, done);
+    void untilStored().catch(() => {});
   }
 
   #status(): string {

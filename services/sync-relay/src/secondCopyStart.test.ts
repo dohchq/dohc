@@ -570,6 +570,36 @@ describe("a relay with a second copy", () => {
     await started.saved();
   });
 
+  it("keeps a timer when a change arrives just as the queue empties", async () => {
+    const { relay, s3 } = await startedBefore();
+    const started = await start(relay, s3);
+    const timers = vi.spyOn(globalThis, "setInterval"),
+      ended = vi.spyOn(globalThis, "clearInterval");
+    let cut: ReturnType<typeof cutLog> | undefined;
+    after(SecondCopyNotes.prototype, "stored", () => {
+      // Run immediately after the waiter sees an empty queue.
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          cut = cutLog(s3);
+          claim(started);
+        }),
+      );
+    });
+    claim(started);
+    await started.saved();
+    await vi.waitFor(() => expect(cut?.refused).toBeGreaterThan(1), 10_000);
+    const active = () =>
+      timers.mock.calls.filter(
+        ([, every], i) =>
+          every === 30_000 &&
+          !ended.mock.calls.some(([timer]) => timer === timers.mock.results[i]!.value),
+      );
+    expect(active()).toHaveLength(1);
+    cut!.restore();
+    await started.saved();
+    expect(active()).toHaveLength(0);
+  });
+
   it("goes on saying it when a later change still waits", async () => {
     const { relay, s3 } = await startedBefore();
     const started = await start(relay, s3);
