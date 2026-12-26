@@ -6418,50 +6418,33 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             };
             awaited = false;
-            match held {
-                Some(held) => {
-                    let rest = (index + 1 < batch.len()).then_some(UnansweredBatch {
-                        after: *local_seq,
-                        through: held.unanswered.through,
-                        dense: sent.dense_seq,
-                    });
-                    recorded = rest;
-                    write_shared_push_record(
-                        store,
-                        workspace_id,
-                        share_id,
-                        held.scanned_seq,
-                        if rest.is_some() {
-                            held.dense_seq
-                        } else {
-                            sent.dense_seq
-                        },
-                        rest,
-                        refused.then_some((op.origin_id.as_str(), *local_seq, op.op_kind.as_str())),
-                        faults,
-                    )?;
-                }
-                None => {
-                    if refused {
-                        set_shared_op_aside(
-                            store,
-                            workspace_id,
-                            &op.origin_id,
-                            *local_seq,
-                            &op.op_kind,
-                            faults,
-                        )?;
-                    }
-                    write_shared_push_state(
-                        store,
-                        workspace_id,
-                        share_id,
-                        *local_seq,
-                        sent.dense_seq,
-                        faults,
-                    )?;
-                }
-            }
+            let (scanned, dense) = if let Some(held) = held {
+                recorded = (index + 1 < batch.len()).then_some(UnansweredBatch {
+                    after: *local_seq,
+                    through: held.unanswered.through,
+                    dense: sent.dense_seq,
+                });
+                (
+                    held.scanned_seq,
+                    if recorded.is_some() {
+                        held.dense_seq
+                    } else {
+                        sent.dense_seq
+                    },
+                )
+            } else {
+                (*local_seq, sent.dense_seq)
+            };
+            write_shared_push_record(
+                store,
+                workspace_id,
+                share_id,
+                scanned,
+                dense,
+                recorded,
+                refused.then_some((op.origin_id.as_str(), *local_seq, op.op_kind.as_str())),
+                faults,
+            )?;
             settled = *local_seq;
         }
         Ok(sent)
@@ -9786,41 +9769,6 @@ fn shared_post_states(
         .collect())
 }
 
-/// Keeps a chat op the relay refused as a pending refusal on its local
-/// coordinate. Notices shows it, and its chat message reads as refused.
-fn set_shared_op_aside(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    origin_id: &str,
-    origin_seq: i64,
-    op_kind: &str,
-    faults: &dyn FaultInjector,
-) -> Result<(), RelayError> {
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "INSERT INTO replication_pending_refusals \
-                 (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
-                 VALUES (?1,?2,?3,?4,'invalid-input',?5) \
-                 ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                params![
-                    workspace_id,
-                    origin_id,
-                    origin_seq,
-                    op_kind,
-                    SHARE_CHAT_REFUSED
-                ],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
-}
-
 fn write_shared_push_state(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -9829,28 +9777,16 @@ fn write_shared_push_state(
     dense_seq: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
-    if !(-1..=crate::MAX_WIRE_INTEGER).contains(&scanned_seq)
-        || !(-1..=crate::MAX_WIRE_INTEGER).contains(&dense_seq)
-    {
-        return Err(RelayError::InvalidResponse);
-    }
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "INSERT INTO shared_channel_push_state \
-                 (workspace_id,share_id,pushed_seq,dense_seq) VALUES (?1,?2,?3,?4) \
-                 ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
-                 pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq",
-                params![workspace_id, share_id, scanned_seq, dense_seq],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
+    write_shared_push_record(
+        store,
+        workspace_id,
+        share_id,
+        scanned_seq,
+        dense_seq,
+        None,
+        None,
+        faults,
+    )
 }
 
 /// Where the last submit stopped reading this replica's own journal for this

@@ -1637,6 +1637,40 @@ fn states(outcome: &SharedChannelPushOutcome) -> Vec<(&str, SharedPostState)> {
         .collect()
 }
 
+#[test]
+fn a_membership_refusal_commits_with_its_cursor() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["t-refused"]);
+    let mut relay = PagedShareRelay::new([], []);
+    relay.refused_threads.insert("t-refused".to_owned());
+    let client = RelaySyncClient::new(relay);
+    let grant = ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Workspace,
+        version_id: None,
+        access: ShareAccess::Comment,
+    };
+    // Initialize the cursor before the first post so the next commit is its refusal.
+    client
+        .push_share_view_groups(&mut engine, "ws", "share", &grant, &NoFaults)
+        .unwrap();
+    room_post(&mut engine, "t-refused", "m-refused", 1_001);
+    let faults = dohc_engine_testkit::ScriptedFaults::crash_at(
+        dohc_engine_storage::FaultPoint::StorageAfterCommitBeforeAck,
+    );
+    assert!(matches!(
+        client.push_share_view_groups(&mut engine, "ws", "share", &grant, faults.as_ref()),
+        Err(RelayError::Local(code)) if code == "injected-crash"
+    ));
+    assert_eq!(set_aside_messages(&engine), ["m-refused"]);
+    // The relay would now accept the post. Its refusal is final.
+    let retry = RelaySyncClient::new(PagedShareRelay::new([], []));
+    let sent = retry
+        .push_share_view_groups(&mut engine, "ws", "share", &grant, &NoFaults)
+        .unwrap();
+    assert_eq!((sent.pushed, sent.set_aside), (0, 0));
+}
+
 /// A Room post sent without an answer that the relay refuses when it goes
 /// again is named as refused.
 #[test]
