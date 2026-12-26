@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { AppBackendLimitError, appBackendLimit } from "@dohc/security-contract/app-backend";
 import { decodeChangeset } from "./dataset-change-facts.js";
 import { AppBackendRuntimeError, SQLITE_HARD_HEAP_LIMIT_BYTES } from "./protocol.js";
-import { databaseBytes, HEARTBEAT_ROWS } from "./persistent-protocol.js";
+import { quote, databaseBytes, HEARTBEAT_ROWS } from "./persistent-protocol.js";
 import type { DatasetCursor } from "./persistent-protocol.js";
 
 // Disposable search indexes of a worker's records, for ctx.search.
@@ -32,10 +32,9 @@ const RRF_K = 60;
 const QUEUE_BYTES = 8 * 1024 * 1024;
 const QUEUE_COMMITS = 4096;
 
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-const refuse = (message: string): never => {
+function refuse(message: string): never {
   throw new AppBackendRuntimeError({ code: "invalid_input", message });
-};
+}
 // A caller-chosen name, short enough for a refusal message.
 const named = (value: unknown) => JSON.stringify(String(value).slice(0, 64));
 const same = (a: unknown, b: string) =>
@@ -140,14 +139,14 @@ function options(value: unknown, allowed: string[], call: string): Record<string
   return result as Record<string, unknown>;
 }
 
-function limitOf(value: unknown): number {
+function checkLimit(value: unknown): asserts value is number {
   if (
+    typeof value !== "number" ||
     !Number.isSafeInteger(value) ||
-    (value as number) < 1 ||
-    (value as number) > SEARCH_RESULT_LIMIT
+    value < 1 ||
+    value > SEARCH_RESULT_LIMIT
   )
     refuse(`Choose a search limit from 1 to ${SEARCH_RESULT_LIMIT}.`);
-  return value as number;
 }
 
 /** Ranks by score, best first, then by record ID. */
@@ -409,16 +408,16 @@ export function createSearchSidecar(input: {
       limit = 20,
       prefix = false,
     } = options(value, ["columns", "limit", "prefix"], "ctx.search.fts");
-    if ((query as string).length > QUERY_CHARS || (query as string).includes("\0"))
+    if (query.length > QUERY_CHARS || query.includes("\0"))
       refuse(`A search is text of up to ${QUERY_CHARS} characters.`);
-    if ((query as string).split(/\s+/).filter(Boolean).length > QUERY_TERMS)
+    if (query.split(/\s+/).filter(Boolean).length > QUERY_TERMS)
       refuse(`A search has at most ${QUERY_TERMS} words.`);
-    limitOf(limit);
+    checkLimit(limit);
     if (typeof prefix !== "boolean") refuse("prefix is true or false.");
     if (columns !== undefined && (!Array.isArray(columns) || !columns.length))
       refuse("columns lists at least one text column.");
     const spec = input.spec[entry]!;
-    const indexes = (columns as unknown[] | undefined)?.map((name) => {
+    const indexes = columns?.map((name) => {
       const found = spec.columns.findIndex((column) => same(name, column));
       return found < 0
         ? refuse(
@@ -426,7 +425,7 @@ export function createSearchSidecar(input: {
           )
         : found;
     });
-    if (!(query as string).trim()) return [];
+    if (!query.trim()) return [];
     if (unavailable) throw unavailable;
     timed(paused, () => {
       try {
@@ -445,10 +444,7 @@ export function createSearchSidecar(input: {
         .prepare(
           `SELECT m.record_id AS id, -bm25(fts_${entry}) AS score FROM fts_${entry} f JOIN fts_map_${entry} m ON m.rowid=f.rowid WHERE fts_${entry} MATCH ? ORDER BY bm25(fts_${entry}), m.record_id LIMIT ?`,
         )
-        .all(
-          ftsQuery(query as string, indexes && [...new Set(indexes)], prefix as boolean),
-          limit as number,
-        ) as unknown as Hit[];
+        .all(ftsQuery(query, indexes && [...new Set(indexes)], prefix), limit) as unknown as Hit[];
     } catch (error) {
       return fail(error);
     }
@@ -476,7 +472,7 @@ export function createSearchSidecar(input: {
         `${named(column)} isn't a vector column ctx.search.vector can search in ${named(table)}.`,
       );
     const { limit = 20 } = options(value, ["limit"], "ctx.search.vector");
-    limitOf(limit);
+    checkLimit(limit);
     const length = Array.isArray(query)
       ? query.length
       : refuse("A search vector is an array of numbers.");
@@ -493,7 +489,7 @@ export function createSearchSidecar(input: {
         (app) => {
           const slab: Slab = {
             table: entry,
-            column: name!,
+            column: name,
             dimensions: undefined,
             rows: [],
             ids: [],
@@ -511,22 +507,22 @@ export function createSearchSidecar(input: {
     );
     const slab = slabs.get(key)!;
     if (slab.dimensions === undefined) return [];
-    if (unit!.length !== slab.dimensions)
+    if (unit.length !== slab.dimensions)
       refuse(
-        `${named(name)} holds vectors of ${slab.dimensions} numbers. This one has ${unit!.length}.`,
+        `${named(name)} holds vectors of ${slab.dimensions} numbers. This one has ${unit.length}.`,
       );
     // Scoring is the operation's own work, so it counts against its time and CPU.
     const best: Hit[] = [];
     for (let row = 0; row < slab.rows.length; row++) {
       const stored = slab.rows[row]!;
       let score = 0;
-      for (let i = 0; i < stored.length; i++) score += stored[i]! * unit![i]!;
+      for (let i = 0; i < stored.length; i++) score += stored[i]! * unit[i]!;
       const hit = { id: slab.ids[row]!, score };
       if (best.length === limit && byScore(hit, best[best.length - 1]!) >= 0) continue;
       let at = best.length;
       while (at > 0 && byScore(hit, best[at - 1]!) < 0) at--;
       best.splice(at, 0, hit);
-      if (best.length > (limit as number)) best.pop();
+      if (best.length > limit) best.pop();
     }
     return best;
   }
@@ -560,7 +556,7 @@ export function createSearchSidecar(input: {
         ["query", "column", "vector", "limit", "columns", "prefix"],
         "ctx.search.hybrid",
       );
-      limitOf(limit);
+      checkLimit(limit);
       if (column === undefined || near === undefined)
         refuse("ctx.search.hybrid takes query, column, and vector.");
       // Each list ranks its best 100; a record's score adds 1 / (RRF_K + rank) from each list it is in.
@@ -593,7 +589,7 @@ export function createSearchSidecar(input: {
       return [...scores]
         .map(([id, score]) => ({ id, score }))
         .sort(byScore)
-        .slice(0, limit as number);
+        .slice(0, limit);
     },
     /** Called after each canonical commit. It never throws into the commit. */
     record(changeset: Uint8Array): void {
@@ -607,9 +603,6 @@ export function createSearchSidecar(input: {
     },
     close(): void {
       index?.close();
-      index = undefined;
-      textTables.clear();
-      slabs.clear();
     },
   };
 }

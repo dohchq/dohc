@@ -359,3 +359,5 @@ export function openRequest(input: PersistentOpenInput): OpenRequest {
     limits,
   };
 }
+
+export const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;

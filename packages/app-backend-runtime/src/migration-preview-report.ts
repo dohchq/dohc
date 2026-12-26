@@ -2,7 +2,7 @@ import { closeSync, fstatSync, openSync, readSync, unlinkSync, writeSync } from 
 import type { DatabaseSync, SQLInputValue, SQLOutputValue, StatementSync } from "node:sqlite";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { decodeChangeset } from "./dataset-change-facts.js";
-import { HEARTBEAT_ROWS, reject } from "./persistent-protocol.js";
+import { quote, HEARTBEAT_ROWS, reject } from "./persistent-protocol.js";
 
 export type MigrationPreviewValue =
   | null
@@ -44,7 +44,6 @@ const reportBytes = 512 * 1024 * 1024;
 // Keep the largest value SQLite materializes for a report row below this bound.
 // JSON encoding (in particular base64 blobs) is checked separately below.
 const rawRowBytes = 128 * 1024;
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 type Row = Record<string, SQLOutputValue>;
 interface Table {
   columns: string[];

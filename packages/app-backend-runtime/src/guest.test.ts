@@ -38,6 +38,15 @@ async function withDatabase(run: (db: DatabaseSync) => Promise<void>): Promise<v
   }
 }
 
+it("reports the exception that escaped after a handled limit", async () => {
+  await withDatabase(async (db) => {
+    const limits = { ...DEFAULT_LIMITS, statements: 1 };
+    const body =
+      'ctx.db.query("SELECT 1");try { ctx.db.query("SELECT 2"); } catch {} throw new Error("later");';
+    await expect(evaluate(db, request(body, { limits }))).rejects.toThrow("App operation failed.");
+  });
+});
+
 describe("ctx.sha256", () => {
   const hex = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   const bytes = (...parts: (string | number[])[]) =>

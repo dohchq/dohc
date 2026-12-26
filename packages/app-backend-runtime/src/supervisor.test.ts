@@ -1,3 +1,4 @@
+import * as ownership from "./worker-ownership.ts";
 import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
@@ -198,6 +199,31 @@ function migration(
     ...overrides,
   };
 }
+
+it("removes each preview directory once when two retirements overlap", async () => {
+  const acquire = ownership.acquireSupervisorOwnership;
+  const removed: string[] = [];
+  const spy = vi.spyOn(ownership, "acquireSupervisorOwnership").mockImplementation(async (root) => {
+    const owner = await acquire(root);
+    return {
+      ...owner,
+      removeDirectory: async (path) => {
+        removed.push(path);
+        return owner.removeDirectory(path);
+      },
+    };
+  });
+  try {
+    const f = await fixture();
+    await f.supervisor.prepareMigration({ ...migration(f), authorityKey: "owner-v1" });
+    removed.length = 0;
+    await Promise.all([f.supervisor.retire(f.scope), f.supervisor.retire(f.scope)]);
+    expect(removed.length).toBeGreaterThan(0);
+    expect(new Set(removed).size).toBe(removed.length);
+  } finally {
+    spy.mockRestore();
+  }
+});
 
 it("rejects changed owner and stale data and replaces a discarded candidate without leaks", async () => {
   let balance = 0;
@@ -417,6 +443,51 @@ it("saves a batch as one event and receipt per row, and skips only the row that 
     revision: 1,
   });
   expect((await f.invoke({ id: "c", value: "3" }, { idempotencyKey: "c" })).revision).toBe(3);
+});
+
+it("keeps an earlier row error when another writer saves a later key", async () => {
+  let competing = false;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts, authorize) {
+        if (competing) journal.commitDrafts(drafts.slice(0, 1), authorize);
+        return journal.commitDrafts(drafts, authorize);
+      },
+    }),
+  });
+  await f.invokeMany([{ id: "a", value: "1" }]);
+  competing = true;
+  const result = await f.invokeMany([
+    { id: "a", value: "different" },
+    { id: "b", value: "2" },
+  ]);
+  expect(result.rows).toMatchObject([{ kind: "failed" }, { kind: "not_run" }]);
+  expect(result.error).toMatchObject({ message: expect.stringContaining("different") });
+
+  const rolledBack = await f.invokeMany([
+    { id: "c", value: "3" },
+    { id: "a", value: "different" },
+  ]);
+  expect(rolledBack.rows).toEqual([{ kind: "not_run" }, { kind: "not_run" }]);
+  expect(rolledBack).not.toHaveProperty("error");
+
+  competing = false;
+  const stopped = await f.invokeMany([
+    { id: "a", value: "different" },
+    {
+      id: "d",
+      value: "4",
+      accountAndAttach() {
+        throw Error("quota full");
+      },
+    },
+  ]);
+  expect(stopped.rows).toMatchObject([
+    { kind: "failed" },
+    { kind: "failed", message: "quota full" },
+  ]);
+  expect(stopped.error).toMatchObject({ message: "quota full" });
 });
 
 it("answers rows that are already saved, and fails only a key reused for other values", async () => {

@@ -124,11 +124,7 @@ async function answer(request: AutomationWorkerRequest): Promise<void> {
     }
   }
   if (active.session === undefined && active.quickjs === undefined) {
-    try {
-      active.quickjs = await newQuickJS();
-    } catch {
-      return reply({ kind: "restart" });
-    }
+    active.quickjs = await newQuickJS();
   }
   answerItems(
     items,

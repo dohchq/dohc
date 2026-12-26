@@ -1,13 +1,12 @@
 // The CPU and memory budgets of a dataset worker's steps, shared between its main thread
 // and its budget watch thread as a BigInt64Array of BUDGET_STATE_SLOTS:
 // 0. the section: odd while a budgeted step runs, even between steps, and
-//    CONDEMNED once the watch has decided to end the worker;
+//    -1 once the watch has decided to end the worker;
 // 1. the step's budget kind: 1 for the app's code, 2 for a dataset check;
 // 2. the process CPU time at which the step's charge is zero;
 // 3. the step's CPU budget. Times are in microseconds;
 // 4. the worker peak RSS ceiling in bytes, or 0 when SQLite enforces hard_heap_limit.
 export const BUDGET_STATE_SLOTS = 5;
-export const CONDEMNED = -1n;
 
 // File creation publishes the budget in its name, without waiting for a payload write.
 export const CPU_BUDGET_MARKER_PREFIX = "cpu-budget-exceeded-";
@@ -122,11 +121,7 @@ export function watchBudget(
   state: BigInt64Array,
   cpuMicros: () => bigint,
   memoryBytes: () => bigint,
-  writeMarker: (
-    exceeded:
-      | { resource: "cpu"; kind: CpuBudgetKind; budgetMs: number }
-      | { resource: "memory"; limitBytes: number; usedBytes: number },
-  ) => Promise<unknown>,
+  writeMarker: (exceeded: Required<BudgetMarker>) => Promise<unknown>,
   kill: () => void,
   pollMs: number,
   graceMs: number,
@@ -137,10 +132,7 @@ export function watchBudget(
     const kind = Atomics.load(state, 1),
       budget = Atomics.load(state, 3),
       memoryLimit = Atomics.load(state, 4);
-    let exceeded:
-      | { resource: "cpu"; kind: CpuBudgetKind; budgetMs: number }
-      | { resource: "memory"; limitBytes: number; usedBytes: number }
-      | undefined;
+    let exceeded: Required<BudgetMarker> | undefined;
     if (cpuMicros() - Atomics.load(state, 2) > budget) {
       exceeded = {
         resource: "cpu",

@@ -1,18 +1,17 @@
-import { createHash, randomFillSync } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import {
+  compiledQuickJS,
+  locateRandomState,
+  reseedRandomState,
+  type Allocator,
+} from "./quickjs.js";
+import { createHash } from "node:crypto";
 import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
 import {
   newQuickJSWASMModuleFromVariant,
   newVariant,
   StaticLifetime,
 } from "quickjs-emscripten-core";
-import type {
-  JSValue,
-  JSValuePointer,
-  QuickJSContext,
-  QuickJSHandle,
-} from "quickjs-emscripten-core";
+import type { JSValue, JSValuePointer, QuickJSHandle } from "quickjs-emscripten-core";
 import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import {
   AppBackendRuntimeError,
@@ -41,11 +40,10 @@ export interface GuestOptions {
 
 interface AuthorizationOptions extends GuestOptions {
   initializing?: boolean;
-  sessionIntrospection?: boolean;
 }
 
 const connectionCounters = new Set(["changes", "total_changes", "last_insert_rowid"]);
-const unsafeFunctions = new Set([
+export const unsafeFunctions: ReadonlySet<string> = new Set([
   "load_extension",
   "readfile",
   "writefile",
@@ -92,8 +90,9 @@ export function sqlTokens(
   const tokens: Array<{ value: string; quoted: boolean; literal: boolean }> = [];
   // Like SQLite, a -- comment ends only at a line feed. A Tcl-style $name(...) parameter is not modelled;
   // schema text cannot hold one, since CREATE TABLE refuses parameters.
+  // SQLite accepts non-ASCII characters in identifiers, but skips a BOM at a token boundary.
   const pattern =
-    /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[A-Za-z_][A-Za-z0-9_$]*|[^\s]/g;
+    /--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|'(?:[^']|'')*'|"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|(?!\uFEFF)[A-Za-z_\u0080-\uFFFF][A-Za-z0-9_$\u0080-\uFFFF]*|[^\s]/g;
   for (const match of sql.matchAll(pattern)) {
     const raw = match[0];
     if (raw.startsWith("--") || raw.startsWith("/*")) continue;
@@ -155,16 +154,30 @@ export function insertsImplicitRowid(sql: string, capturedTables: ReadonlySet<st
   return false;
 }
 
+export function isRowidAlias(
+  db: DatabaseSync,
+  table: string,
+  primary: ReadonlyArray<Record<string, unknown>>,
+) {
+  return (
+    primary.length === 1 &&
+    String(primary[0]!.type).toUpperCase() === "INTEGER" &&
+    !db
+      .prepare(`PRAGMA index_list("${table}")`)
+      .all()
+      .some((index) => index.origin === "pk")
+  );
+}
+
 interface AuthorizerState {
   writable: boolean;
   sessionIntrospection: boolean;
 }
-function installAuthorizer(
+export function authorize(
   db: DatabaseSync,
   request: { tables: string[]; readOnly?: boolean },
   {
     initializing = false,
-    sessionIntrospection = false,
     persistentConnection = false,
     schemaTables: inventory = request.tables,
   }: AuthorizationOptions = {},
@@ -176,7 +189,7 @@ function installAuthorizer(
   const admittedIndexes = new Set<string>();
   const state: AuthorizerState = {
     writable: initializing || request.readOnly === false,
-    sessionIntrospection,
+    sessionIntrospection: false,
   };
   const deny = (reason: string) => {
     denials.set(db, reason);
@@ -255,14 +268,6 @@ function installAuthorizer(
   return state;
 }
 
-export function authorize(
-  db: DatabaseSync,
-  request: { tables: string[]; readOnly?: boolean },
-  options: AuthorizationOptions = {},
-): void {
-  installAuthorizer(db, request, options);
-}
-
 function calendarDate(ms: number, timeZone: string): string | undefined {
   try {
     const format = new Intl.DateTimeFormat("en-US", {
@@ -286,16 +291,6 @@ const MiB = 1024 * 1024,
   MAX_SQL_PARAMETERS = 128,
   SQLITE_NOMEM = 7,
   SQLITE_CONSTRAINT_DATATYPE = 3091;
-let quickjsCode: Promise<WebAssembly.Module> | undefined;
-const compiledQuickJS = () =>
-  (quickjsCode ??= readFile(
-    createRequire(import.meta.url).resolve("@jitl/quickjs-wasmfile-release-sync/wasm"),
-  ).then((bytes) => WebAssembly.compile(bytes)));
-
-interface Allocator {
-  _malloc(bytes: number): number;
-  _free(pointer: number): void;
-}
 type CallbackResult = QuickJSHandle | { error: QuickJSHandle };
 type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate" | "sha256" | "search";
 type CallDispatch = Record<HostFnName, (...args: QuickJSHandle[]) => CallbackResult> & {
@@ -326,7 +321,6 @@ const MIN_COMPACT_GAP_BYTES = 64 * 1024;
 const COMPACT_BLOCK_WORDS = 1024; // 4 KiB
 const EMPTY_SNAPSHOT_BYTES = new Uint8Array(0);
 const WASM_INITIAL_PAGES = 256; // QuickJS Wasm module minimum (16 MiB)
-const seedBuf = new BigUint64Array(1);
 
 interface CompactSnapshot {
   readonly before: Uint8Array;
@@ -370,42 +364,6 @@ const BOOTSTRAP = `(() => {
   ];
 })();`;
 
-// Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() without a JS wrapper.
-function locateRandomState(
-  vm: QuickJSContext,
-  raw: Uint8Array,
-): { offset: number; view: DataView } {
-  const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
-  if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
-    throw new Error("QuickJS context pointer missing.");
-  const rand = vm.evalCode("(() => Math.random())");
-  if (rand.error) throw new Error("QuickJS random probe failed.");
-  const sample = (seed?: bigint, view?: DataView) => {
-    if (view && seed !== undefined) view.setBigUint64(0, seed, true);
-    const res = vm.callFunction(rand.value, vm.undefined);
-    if (res.error) throw new Error("QuickJS random probe failed.");
-    return res.value.consume(vm.getNumber);
-  };
-  try {
-    sample();
-    const before = raw.slice(ctxPtr, ctxPtr + 512);
-    sample();
-    for (let slot = 0; slot < 512; slot += 8) {
-      if (raw.subarray(ctxPtr + slot, ctxPtr + slot + 8).every((b, i) => b === before[slot + i]))
-        continue;
-      const offset = ctxPtr + slot,
-        view = new DataView(raw.buffer, offset, 8),
-        saved = view.getBigUint64(0, true),
-        a = sample(0x123456789abcdef1n, view);
-      if (a === sample(0x123456789abcdef1n, view) && a !== sample(0xfedcba9876543211n, view))
-        return { offset, view };
-      view.setBigUint64(0, saved, true);
-    }
-    throw new Error("QuickJS's random state layout changed.");
-  } finally {
-    rand.value.dispose();
-  }
-}
 function captureSnapshot(raw: Uint8Array, maxBytes = raw.byteLength): CompactSnapshot | undefined {
   const words = new Uint32Array(raw.buffer, raw.byteOffset, raw.byteLength >>> 2);
   let endWord = words.length;
@@ -469,12 +427,6 @@ function restoreSnapshot(instance: QuickJSInstance, snap: CompactSnapshot): void
   if (snap.after.length) raw.set(snap.after, snap.afterOffset);
   raw.fill(0, snap.end);
   instance.state.exhausted = false;
-}
-function reseed(instance: QuickJSInstance): void {
-  if (instance.randomState) {
-    randomFillSync(seedBuf);
-    instance.randomState.setBigUint64(0, seedBuf[0] || 1n, true);
-  }
 }
 
 /**
@@ -690,19 +642,11 @@ export async function evaluate(
         .prepare(`PRAGMA table_info("${table}")`)
         .all()
         .filter((column) => Number(column.pk) > 0);
-      if (
-        primary.length === 1 &&
-        String(primary[0].type).toUpperCase() === "INTEGER" &&
-        !db
-          .prepare(`PRAGMA index_list("${table}")`)
-          .all()
-          .some((index) => index.origin === "pk")
-      )
-        tables.add(table.toLowerCase());
+      if (isRowidAlias(db, table, primary)) tables.add(table.toLowerCase());
     }
     persistentRowidTables.set(db, tables);
   }
-  const authState = installAuthorizer(db, request, options),
+  const authState = authorize(db, request, options),
     persistent = Boolean(options.persistentConnection);
   let instance = await acquireQuickJS(request.limits.memoryBytes, persistent);
   // An instance that dropped its boot snapshot can only start from its source's snapshot.
@@ -729,7 +673,7 @@ function run(
     clean = instance.cleanFor === snap;
   instance.cleanFor = undefined;
   if (snap && !clean) restoreSnapshot(instance, snap);
-  reseed(instance);
+  if (instance.randomState) reseedRandomState(instance.randomState);
   runtime.setMaxStackSize(request.limits.stackBytes);
   let deadline = performance.now() + request.limits.evaluationMs;
   let interrupted = false;
@@ -764,7 +708,6 @@ function run(
   let statements = 0;
   let rowsRead = 0;
   let typeRefused = false;
-  let resourceLimit: AppBackendLimitError | undefined;
   let refusal: AppOperationRefusal | undefined;
   const attachedFileIds = new Set<string>();
   // A copy that does not fit, or that QuickJS could not finish, answers with the limit error instead.
@@ -790,10 +733,10 @@ function run(
     text.dispose();
     return { error };
   };
-  const thrown: { error: QuickJSHandle; refusal: AppOperationRefusal }[] = [];
-  const refuseUnlessCaught = (refusal: AppOperationRefusal) => {
-    const failed = fail(refusal.message);
-    if (failed.error !== limitError) thrown.push({ error: failed.error.dup(), refusal });
+  const thrown: { error: QuickJSHandle; cause: AppOperationRefusal | AppBackendLimitError }[] = [];
+  const refuseUnlessCaught = (cause: AppOperationRefusal | AppBackendLimitError) => {
+    const failed = fail(cause.message);
+    if (failed.error !== limitError) thrown.push({ error: failed.error.dup(), cause });
     return failed;
   };
   // QuickJS checks for an interrupt too rarely to stop a loop of slow host calls, so each one checks the deadline.
@@ -919,12 +862,13 @@ function run(
       (error as { code?: unknown }).code === "ERR_SQLITE_ERROR";
     if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_CONSTRAINT_DATATYPE)
       typeRefused = true;
-    if (error instanceof AppBackendLimitError) resourceLimit = error;
-    else if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
-      resourceLimit = new AppBackendLimitError(
-        `SQL statement exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / MiB} MiB SQLite memory limit.`,
+    if (error instanceof AppBackendLimitError) return refuseUnlessCaught(error);
+    if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
+      return refuseUnlessCaught(
+        new AppBackendLimitError(
+          `SQL statement exceeded its ${SQLITE_HARD_HEAP_LIMIT_BYTES / MiB} MiB SQLite memory limit.`,
+        ),
       );
-      return fail(resourceLimit.message);
     } else if (sqlite && denials.has(db))
       return refuseUnlessCaught({ code: "sql_not_allowed", message: denials.get(db)! });
     return fail(
@@ -947,6 +891,7 @@ function run(
       const args = JSON.parse(
         boundedText(vm.getString(argsValue), request.limits.inputBytes, "Search arguments"),
       ) as unknown[];
+      denials.delete(db);
       const hits = options.search(
         args,
         request.tables,
@@ -1077,13 +1022,9 @@ function run(
     if (refusal) throw new AppBackendRuntimeError(refusal);
     if (result.error) {
       // No guest getters or coercion run while formatting an exception.
-      const failed = !interrupted && !state.exhausted;
-      const escaped =
-        failed && !resourceLimit
-          ? thrown.find(({ error }) => vm.sameValue(result.error!, error))?.refusal
-          : undefined;
-      if (failed) {
-        if (resourceLimit) throw resourceLimit;
+      if (!interrupted && !state.exhausted) {
+        const escaped = thrown.find(({ error }) => vm.sameValue(result.error!, error))?.cause;
+        if (escaped instanceof AppBackendLimitError) throw escaped;
         if (escaped) throw new AppBackendRuntimeError(escaped);
       }
       throw failThrown(result.error, "App operation failed.");
