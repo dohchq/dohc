@@ -1,7 +1,6 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
@@ -20,6 +19,7 @@ import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { fileSha256 } from "./fileSha256";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
 import { promotedAppFiles } from "../ipc/appSourceFiles";
 import {
@@ -153,10 +153,8 @@ export function personalAppSource(
       return Promise.all(
         (await walk(folder, under)).map(async (path) => {
           const { real, size } = await resolveInside(folder, path);
-          const hash = createHash("sha256");
-          for await (const chunk of createReadStream(real)) hash.update(chunk as Buffer);
           return {
-            ...metadata(path, hash.digest("hex"), size),
+            ...metadata(path, await fileSha256(real), size),
             binarySha256: null,
             updatedAtMs: 0,
             metadataOrigin: "personal",

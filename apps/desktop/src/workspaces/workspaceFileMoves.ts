@@ -1142,26 +1142,19 @@ async function prepareMoveWorkspacePath(
     return async () => {
       const { withoutHistory, replacedWithoutHistory, ...done } = changed.done;
       const staged = changed.trash;
-      const replaced =
-        staged === undefined
-          ? undefined
-          : {
-              path: done.toPath,
-              trashed: await toSystemTrash(options, staged),
-              withoutHistory: replacedWithoutHistory,
-            };
+      const trashed = staged !== undefined && (await toSystemTrash(options, staged));
       return {
         ok: true,
         ...done,
         ...(withoutHistory.length ? { withoutHistory } : {}),
-        ...(replaced === undefined
+        ...(staged === undefined
           ? {}
           : {
               replaced: {
-                ...replaced,
-                ...(replaced.trashed || staged === undefined
-                  ? {}
-                  : { trashPath: workspaceTrashPath(staged) }),
+                path: done.toPath,
+                trashed,
+                withoutHistory: replacedWithoutHistory,
+                ...(trashed ? {} : { trashPath: workspaceTrashPath(staged) }),
               },
             }),
       };

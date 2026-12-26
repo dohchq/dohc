@@ -17,6 +17,7 @@ import { z } from "zod";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { fileSha256 as digest } from "./fileSha256";
 import { identityOf } from "./folderIdentity";
 import {
   currentLocalStateOpen,
@@ -135,12 +136,6 @@ export class OutsideWriteCopyError extends Error {
 
 // These copies are ordinary files. The native keptCopies API can list and
 // move native displacements, but cannot register a desktop preimage.
-async function digest(path: string): Promise<string> {
-  const sha = createHash("sha256");
-  for await (const chunk of createReadStream(path)) sha.update(chunk);
-  return sha.digest("hex");
-}
-
 export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   let pending = Promise.resolve();
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
