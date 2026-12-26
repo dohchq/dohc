@@ -2,9 +2,6 @@
 //! These records prove local containment, not configured-host authority.
 use super::draft::{bounded, collab, key, read_observed_in, ObservedOwnerBinding};
 use super::*;
-const SAFE: i64 = 9_007_199_254_740_991;
-const SCOPE: &str =
-    "workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4";
 
 #[derive(Debug, Clone)]
 pub struct OwnerAcceptedFrameInput {
@@ -267,13 +264,7 @@ fn apply_ordered_in_tx(
     if let Some(before) = indexed_before {
         // Equal checkpoint fields can still replace a pending map entry.
         // With no active drafts, replay returns without reading any entries.
-        match draft::apply_pending_in(
-            tx,
-            b,
-            &visible,
-            observed.limits.max_pending_bytes,
-            draft::PendingReplay::Checkpoint,
-        ) {
+        match draft::apply_pending_in(tx, b, &visible, observed.limits.max_pending_bytes) {
             Ok(()) => {
                 index_frontmatter_from_in_tx(tx, b, &before, &visible, None, None, None, now_ms)?;
             }
@@ -355,11 +346,7 @@ pub fn is_receipt_applied_in(
         return Err(OwnerOutboxError::Corrupt);
     }
     let before = bounded(&accepted)?;
-    accepted.apply(&update).map_err(collab)?;
-    if accepted.has_pending_dependencies() {
-        return Ok(false);
-    }
-    Ok(bounded(&accepted)? == before)
+    draft::holds(&accepted, &before, &update)
 }
 
 /// Returns true only for an exact, entirely acknowledged retry.

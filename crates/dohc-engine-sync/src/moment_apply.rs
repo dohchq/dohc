@@ -1517,8 +1517,18 @@ fn apply_moment_append(
                         &payload.object_id,
                     )
                     .map_err(crate::ydoc_apply::map_domain_hard_error)?;
-                    if let Some(indexed_fields) =
-                        indexed.as_ref().filter(|_| owner.pending_bytes > 0)
+                    if let Some(indexed_fields) = indexed.as_ref()
+                        && (owner.pending_bytes > 0
+                            || dohc_engine_collab::owner_outbox::draft::has_taken_edits_in(
+                                tx,
+                                &owner.binding,
+                            )
+                            .map_err(|error| match error {
+                                dohc_engine_collab::OwnerOutboxError::Storage(error) => {
+                                    SyncError::Storage(error)
+                                }
+                                other => SyncError::corrupt(other),
+                            })?)
                     {
                         let key = DocKey::new(
                             &envelope.workspace_id,

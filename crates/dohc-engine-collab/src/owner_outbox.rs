@@ -16,6 +16,11 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+use crate::live_object_binding::JAVASCRIPT_MAX_SAFE_INTEGER as SAFE;
+
+const SCOPE: &str =
+    "workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4";
+
 pub mod accepted;
 mod delivery_group;
 pub mod draft;
@@ -505,7 +510,7 @@ pub fn refuse_entry_in_tx(
     if input.reason.len() > MAX_TERMINAL_REASON_BYTES {
         return Err(OwnerOutboxError::InvalidInput("invalid refusal reason"));
     }
-    if !(0..=9_007_199_254_740_991).contains(&now_ms) {
+    if !(0..=SAFE).contains(&now_ms) {
         return Err(OwnerOutboxError::InvalidInput("invalid refusal time"));
     }
     validate_digest(&input.update_digest)?;
@@ -543,15 +548,20 @@ pub fn refuse_entry_in_tx(
             Err(OwnerOutboxError::ReceiptMismatch)
         };
     };
-    let checkpoint_digest = match &observed {
-        Some(observed) => observed.checkpoint_digest.clone(),
+    let checkpoint = match &observed {
+        Some(observed) => draft::bounded_blob(tx, &observed.checkpoint_digest)?,
         None => native_refusal_checkpoint_in_tx(tx, &parent.binding, input)?,
     };
     // A group's later rows depend on its earlier ones, so it is refused whole.
     tx.execute("UPDATE owner_ydoc_outbox_entries SET pending=0,terminal_blob_digest=update_blob_digest,update_blob_digest=NULL,terminal_reason=?4 WHERE outbox_id=?1 AND pending=1 AND sequence BETWEEN ?2 AND ?3", params![input.outbox_id,delivery.first_sequence,delivery.last_sequence,input.reason]).map_err(write_sql)?;
     // Retiring the granted head ends its Try again.
     tx.execute("UPDATE owner_ydoc_outboxes SET retry_delivery_id=NULL WHERE outbox_id=?1 AND retry_delivery_id=?2", params![input.outbox_id,input.delivery_id]).map_err(write_sql)?;
-    let visible = draft::refuse_dependent_entries_in_tx(tx, &input.outbox_id, &checkpoint_digest)?;
+    let visible = draft::refuse_dependent_entries_in_tx(
+        tx,
+        &input.outbox_id,
+        checkpoint,
+        observed.as_ref().map(|owner| &owner.binding),
+    )?;
     refresh_pending_in_tx(tx, &input.outbox_id)?;
     if observed.is_some() && parent.state != OwnerOutboxState::Quarantined {
         index_frontmatter_in_tx(
@@ -571,7 +581,7 @@ fn native_refusal_checkpoint_in_tx(
     tx: &rusqlite::Transaction<'_>,
     binding: &LiveObjectBinding,
     input: &OwnerOutboxRefuseInput,
-) -> Result<String, OwnerOutboxError> {
+) -> Result<Vec<u8>, OwnerOutboxError> {
     let (append_key, source): (String, String) = tx.query_row(
         "SELECT append_key,native_source_json FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND delivery_id=?2 AND native_source_json IS NOT NULL",
         params![input.outbox_id,input.delivery_id], |r| Ok((r.get(0)?,r.get(1)?)),
@@ -610,10 +620,10 @@ fn native_refusal_checkpoint_in_tx(
     if applied {
         return Err(OwnerOutboxError::ReceiptMismatch);
     }
-    let bytes = accepted
+    accepted
         .encode_full_state_bounded(crate::limits::MAX_YDOC_UPDATE_BYTES)
-        .ok_or(OwnerOutboxError::Corrupt)?;
-    dohc_engine_storage::put_binary_blob(tx, &bytes).map_err(OwnerOutboxError::Storage)
+        .filter(|bytes| !bytes.is_empty())
+        .ok_or(OwnerOutboxError::Corrupt)
 }
 
 fn refresh_pending_in_tx(
@@ -654,12 +664,8 @@ pub fn append_in_tx(
     input: OwnerOutboxAppendInput,
 ) -> Result<OwnerOutboxAppendResult, OwnerOutboxError> {
     require_workspace(workspace_id, &input.binding.workspace_id)?;
-    let key = crate::DocKey::new(
-        &input.binding.workspace_id,
-        &input.binding.main_version_id,
-        &input.binding.object_id,
-    )
-    .map_err(|_| OwnerOutboxError::InvalidInput("invalid document identity"))?;
+    let key = draft::key(&input.binding)
+        .map_err(|_| OwnerOutboxError::InvalidInput("invalid document identity"))?;
     draft::require_ordinary_write(tx, &key).map_err(map_restore_error)?;
     crate::live_update_application::require_restore_open(tx, &key).map_err(map_restore_error)?;
     append_with_retained_base(tx, workspace_id, input, None, None, None, None, None, false)
@@ -701,12 +707,7 @@ fn append_with_retained_base(
         if let Some((saved_binding, bytes, age)) = adopted {
             let saved: LiveObjectBinding =
                 serde_json::from_str(&saved_binding).map_err(|_| OwnerOutboxError::Corrupt)?;
-            let key = crate::DocKey::new(
-                &binding.workspace_id,
-                &binding.main_version_id,
-                &binding.object_id,
-            )
-            .map_err(|_| OwnerOutboxError::Corrupt)?;
+            let key = draft::key(&binding).map_err(|_| OwnerOutboxError::Corrupt)?;
             crate::live_update_application::require_restore_open(tx, &key)
                 .map_err(map_restore_error)?;
             if saved != binding {
@@ -1092,7 +1093,7 @@ pub fn queue_imported_device_update_in_tx(
     attribution: Option<&dohc_engine_domain::ChangeAttribution>,
     preparations: &crate::live_update_application::RetirementPreparations,
     now_ms: i64,
-) -> Result<Option<QueuedDeviceUpdate>, crate::CollabError> {
+) -> Result<Option<OwnerOutboxAppendResult>, crate::CollabError> {
     let map = |error: OwnerOutboxError| match error {
         OwnerOutboxError::Storage(error) => crate::CollabError::Storage(error),
         error => crate::CollabError::Corrupt {
@@ -1139,15 +1140,7 @@ pub fn queue_imported_device_update_in_tx(
             .ok_or_else(|| crate::CollabError::Corrupt {
                 reason: "imported device update joined no owner queue".into(),
             })?;
-    Ok(Some(QueuedDeviceUpdate {
-        delivery_id: entry.delivery_id,
-    }))
-}
-
-/// The owner outbox entry an imported device edit joined.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct QueuedDeviceUpdate {
-    pub delivery_id: String,
+    Ok(Some(entry))
 }
 
 /// Called only by the ordinary local append transaction. Remote applications
@@ -1478,14 +1471,7 @@ fn read_page(
         ));
     }
     if let Some(cursor) = &cursor {
-        if cursor.snapshot.len() != 64
-            || !cursor
-                .snapshot
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            || cursor.offset < 0
-            || cursor.sequence < 0
-        {
+        if validate_digest(&cursor.snapshot).is_err() || cursor.offset < 0 || cursor.sequence < 0 {
             return Err(OwnerOutboxError::InvalidInput("invalid read cursor"));
         }
     }
@@ -1705,6 +1691,22 @@ fn slice_header(
     ))
 }
 
+fn retained_blob_length(
+    conn: &Connection,
+    digest: String,
+) -> Result<(String, i64), OwnerOutboxError> {
+    let length: i64 = conn
+        .query_row(
+            "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
+            [&digest],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(read_sql)?
+        .ok_or(OwnerOutboxError::Corrupt)?;
+    Ok((digest, length))
+}
+
 /// The digest and length of the accepted state this queue's pending entries
 /// build on: the lineage's checkpoint while it is still of the queue's restore
 /// generation, which a rename does not change, or else the one the queue kept
@@ -1749,16 +1751,7 @@ fn accepted_checkpoint_in(
             digest
         }
     };
-    let length: i64 = conn
-        .query_row(
-            "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
-            [&digest],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(read_sql)?
-        .ok_or(OwnerOutboxError::Corrupt)?;
-    Ok(Some((digest, length)))
+    Ok(Some(retained_blob_length(conn, digest)?))
 }
 
 /// Where a queue stands with its owner's adoption seed.
@@ -1848,16 +1841,7 @@ fn checkpoint_in(
             return accepted_checkpoint_in(conn, &parent.outbox_id, &parent.binding);
         }
     };
-    let length: i64 = conn
-        .query_row(
-            "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
-            [&digest],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(read_sql)?
-        .ok_or(OwnerOutboxError::Corrupt)?;
-    Ok(Some((digest, length)))
+    Ok(Some(retained_blob_length(conn, digest)?))
 }
 
 /// Whether an update was applied on `binding`'s lineage and restore
@@ -2056,8 +2040,8 @@ pub fn acknowledge(
         let parent = read_parent(tx, outbox_id)?.ok_or(OwnerOutboxError::NotFound)?;
         require_workspace(workspace_id, &parent.binding.workspace_id)?;
         require_unfrozen(&parent, receipts)?;
-        let observed = draft::read_observed_in(tx, &parent.binding)?.is_some();
-        if observed && accepted::check_release_in(tx, &parent, receipts)? {
+        let observed = draft::read_observed_in(tx, &parent.binding)?;
+        if observed.is_some() && accepted::check_release_in(tx, &parent, receipts)? {
             return Ok(OwnerOutboxAcknowledgeResult {
                 acknowledged: receipts.len() as i64,
                 pending_bytes: parent.pending_bytes,
@@ -2065,7 +2049,8 @@ pub fn acknowledge(
             });
         }
         let result = acknowledge_prefix_in(tx, &parent, receipts)?;
-        if observed {
+        if let Some(observed) = observed {
+            reindex_resumed_draft(tx, &parent, &observed)?;
             accepted::prune_in(tx, &parent.binding)?;
         }
         Ok(result)
@@ -2125,6 +2110,7 @@ pub fn acknowledge_taken(
             Some((parent.binding.clone(), bytes))
         };
         let result = acknowledge_prefix_in(tx, &parent, receipts)?;
+        reindex_resumed_draft(tx, &parent, &observed)?;
         accepted::prune_in(tx, &parent.binding)?;
         Ok((result, taken))
     })?;
@@ -2155,12 +2141,12 @@ fn validate_receipt(receipt: &OwnerDeliveryReceipt) -> Result<(), OwnerOutboxErr
         "delivery id must be non-empty and bounded",
     )?;
     validate_digest(&receipt.update_digest)?;
-    if !(1..=9_007_199_254_740_991).contains(&receipt.accepting_host_epoch) {
+    if !(1..=SAFE).contains(&receipt.accepting_host_epoch) {
         return Err(OwnerOutboxError::InvalidInput(
             "accepting host epoch must be a positive safe integer",
         ));
     }
-    if !(1..=9_007_199_254_740_991).contains(&receipt.journal_cursor) {
+    if !(1..=SAFE).contains(&receipt.journal_cursor) {
         return Err(OwnerOutboxError::InvalidInput(
             "journal cursor must be a positive safe integer",
         ));
@@ -2293,6 +2279,53 @@ pub(crate) fn keep_refused_in_tx(
     refresh_pending_in_tx(tx, outbox_id)
 }
 
+fn reindex_resumed_draft(
+    tx: &rusqlite::Transaction<'_>,
+    parent: &ParentRow,
+    observed: &draft::ObservedOwnerBinding,
+) -> Result<(), OwnerOutboxError> {
+    if parent.state != OwnerOutboxState::Quarantined {
+        return Ok(());
+    }
+    let binding = &parent.binding;
+    let Some(before) =
+        dohc_engine_domain::collections::indexed_collection_record_frontmatter_in_tx(
+            tx,
+            &binding.workspace_id,
+            &binding.main_version_id,
+            &binding.object_id,
+        )
+        .map_err(index_error)?
+    else {
+        return Ok(());
+    };
+    let visible = crate::load_doc_in(tx, &draft::key(binding)?).map_err(draft::collab)?;
+    // As for an accepted frame, unresolved dependencies wait for their frame.
+    match draft::apply_pending_in(tx, binding, &visible, observed.limits.max_pending_bytes) {
+        Ok(()) => {
+            let now_ms = tx
+                .query_row(
+                    "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(read_sql)?;
+            index_frontmatter_from_in_tx(
+                tx,
+                binding,
+                &before,
+                &visible,
+                Some("owner-draft-retry"),
+                None,
+                None,
+                now_ms,
+            )
+        }
+        Err(OwnerOutboxError::Storage(error)) => Err(error.into()),
+        Err(_) => Ok(()),
+    }
+}
+
 fn acknowledge_prefix_in(
     tx: &rusqlite::Transaction<'_>,
     parent: &ParentRow,
@@ -2397,7 +2430,7 @@ pub(crate) fn quarantine_in_tx(
     input: &OwnerOutboxQuarantineInput,
     now_ms: i64,
 ) -> Result<(), OwnerOutboxError> {
-    if !(0..=9_007_199_254_740_991).contains(&now_ms) {
+    if !(0..=SAFE).contains(&now_ms) {
         return Err(OwnerOutboxError::InvalidInput("invalid quarantine time"));
     }
     validate_identifier(&input.outbox_id, "outbox id must be non-empty and bounded")?;
@@ -2426,6 +2459,7 @@ pub(crate) fn quarantine_in_tx(
             // A host can advance native state without updating its retained observation.
             let native =
                 crate::load_doc_in(tx, &draft::key(&parent.binding)?).map_err(draft::collab)?;
+            draft::apply_taken_in(tx, &parent.binding, &native)?;
             index_frontmatter_in_tx(
                 tx,
                 &parent.binding,

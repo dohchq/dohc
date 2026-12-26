@@ -2,10 +2,6 @@
 use super::*;
 use crate::{CollabError, DocKey, Ydoc};
 
-const SAFE: i64 = 9_007_199_254_740_991;
-const SCOPE: &str =
-    "workspace_id=?1 AND main_version_id=?2 AND object_id=?3 AND lineage_claim_id=?4";
-
 #[derive(Debug, Clone)]
 pub struct ObservedOwnerBinding {
     pub binding: LiveObjectBinding,
@@ -186,25 +182,23 @@ pub fn write_states_in(
             }
             Ok(Some(parent))
         }).transpose()?.flatten();
-        if parent.is_none() { return Ok("absent".to_owned()); }
-        if let Some(ref parent) = parent {
-            let entry: Option<(bool, bool)> = conn.query_row(
-                "SELECT pending=0,accepted_receipt_json IS NOT NULL FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND append_key=?2",
-                params![parent.outbox_id,write.append_key], |row| Ok((row.get(0)?,row.get(1)?)),
-            ).optional().map_err(read_sql)?;
-            match entry {
-                Some((true, true)) => return Ok("settled".to_owned()),
-                Some((true, false)) => return Ok("not-accepted".to_owned()),
-                None => return Ok("absent".to_owned()),
-                Some((false, _)) => {}
-            }
+        let Some(parent) = parent else { return Ok("absent".to_owned()); };
+        let entry: Option<(bool, bool)> = conn.query_row(
+            "SELECT pending=0,accepted_receipt_json IS NOT NULL FROM owner_ydoc_outbox_entries WHERE outbox_id=?1 AND append_key=?2",
+            params![parent.outbox_id,write.append_key], |row| Ok((row.get(0)?,row.get(1)?)),
+        ).optional().map_err(read_sql)?;
+        match entry {
+            Some((true, true)) => return Ok("settled".to_owned()),
+            Some((true, false)) => return Ok("not-accepted".to_owned()),
+            None => return Ok("absent".to_owned()),
+            Some((false, _)) => {}
         }
         let raw: Option<ObservedBindingRow> = conn.query_row(
             &format!("SELECT binding_json,relay_database_namespace,binding_revision,accepted_cursor,native_head_sequence,checkpoint_digest,max_pending_bytes,max_pending_age_ms FROM ydoc_owner_bindings WHERE {SCOPE}"),
             params![b.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id], read_observed_row,
         ).optional().map_err(read_sql)?;
         let observed = raw.map(decode_observed).transpose()?;
-        if parent.as_ref().is_some_and(|p| p.state == OwnerOutboxState::Quarantined) ||
+        if parent.state == OwnerOutboxState::Quarantined ||
             observed.as_ref().is_some_and(|o| o.binding.restore_fence_generation != b.restore_fence_generation) {
             return Ok("not-accepted".to_owned());
         }
@@ -523,6 +517,13 @@ pub(super) fn key(binding: &LiveObjectBinding) -> Result<DocKey, OwnerOutboxErro
     )
     .map_err(collab)
 }
+/// Apply an edit to a scratch document and compare against its prior full
+/// state, including deletes. Discard the document when the edit changes it.
+pub(super) fn holds(doc: &Ydoc, before: &[u8], update: &[u8]) -> Result<bool, OwnerOutboxError> {
+    doc.apply(update).map_err(collab)?;
+    Ok(!doc.has_pending_dependencies() && bounded(doc)? == before)
+}
+
 pub(super) fn bounded(doc: &Ydoc) -> Result<Vec<u8>, OwnerOutboxError> {
     doc.encode_full_state_bounded(crate::limits::MAX_YDOC_UPDATE_BYTES)
         .ok_or(OwnerOutboxError::InvalidInput(
@@ -708,7 +709,8 @@ pub(super) fn read_observed_in(
 pub(super) fn refuse_dependent_entries_in_tx(
     tx: &rusqlite::Transaction<'_>,
     outbox_id: &str,
-    checkpoint_digest: &str,
+    mut accepted_bytes: Vec<u8>,
+    observed_binding: Option<&LiveObjectBinding>,
 ) -> Result<Ydoc, OwnerOutboxError> {
     use yrs::updates::decoder::Decode;
     let insertions = |bytes: &[u8]| -> Result<yrs::IdSet, OwnerOutboxError> {
@@ -750,9 +752,16 @@ pub(super) fn refuse_dependent_entries_in_tx(
             .map_err(read_sql)?;
         entries.collect::<Result<Vec<_>, _>>().map_err(read_sql)?
     };
-    let mut accepted_bytes = bounded_blob(tx, checkpoint_digest)?;
     let mut accepted = Ydoc::wire();
     accepted.apply(&accepted_bytes).map_err(collab)?;
+    if let Some(binding) = observed_binding {
+        // A surviving write can need clocks the relay took but has yet
+        // to save. Only integrated clocks belong in the replay base.
+        // A taken row still waiting for a room edit must not make an
+        // independent candidate look dependent.
+        apply_taken_in(tx, binding, &accepted)?;
+        accepted_bytes = bounded(&accepted)?;
+    }
     for (sequence, digest, length, receipt) in entries {
         let update = bounded_blob(tx, &digest)?;
         if update.len() as i64 != length {
@@ -798,7 +807,13 @@ pub(super) fn open_layered_draft_in(
     expected_revision: i64,
     layer: Option<&OwnerLayer>,
 ) -> Result<OwnerDraft, OwnerOutboxError> {
-    let parts = layered_parts_in(conn, binding, expected_revision, layer)?;
+    let parts = layered_parts_in(
+        conn,
+        binding,
+        expected_revision,
+        layer,
+        PendingReplay::Draft,
+    )?;
     let doc = Ydoc::wire();
     doc.apply(&parts.checkpoint).map_err(collab)?;
     for row in &parts.rows {
@@ -828,31 +843,16 @@ pub(super) fn layered_parts_in(
     binding: &LiveObjectBinding,
     expected_revision: i64,
     layer: Option<&OwnerLayer>,
+    replay: PendingReplay,
 ) -> Result<LayeredParts, OwnerOutboxError> {
-    let observed = read_observed_in(conn, binding)?.ok_or(OwnerOutboxError::NotFound)?;
+    let observed = super::accepted::current(conn, binding)?;
     if observed.revision != expected_revision {
-        return Err(OwnerOutboxError::ParentMismatch);
-    }
-    let marker = crate::read_marker_in(conn, &key(binding)?)
-        .map_err(collab)?
-        .ok_or(OwnerOutboxError::NotFound)?;
-    if marker.content_kind != crate::ContentKind::Richdoc
-        || marker.regime != crate::Regime::Replicated
-        || marker.head_update_seq != observed.native_head_sequence
-        || marker.lineage_claim_id.as_deref() != Some(&binding.lineage_claim_id)
-        || marker.path.as_deref() != Some(&binding.current_path)
-    {
         return Err(OwnerOutboxError::ParentMismatch);
     }
     let checkpoint = bounded_blob(conn, &observed.checkpoint_digest)?;
     let mut rows = super::taken::read_in(conn, binding)?;
     rows.extend(layer.map_or_else(Vec::new, |layer| layer.unsaved(binding)));
-    let pending = pending_updates_in(
-        conn,
-        binding,
-        observed.limits.max_pending_bytes,
-        PendingReplay::Draft,
-    )?;
+    let pending = pending_updates_in(conn, binding, observed.limits.max_pending_bytes, replay)?;
     Ok(LayeredParts {
         observed,
         checkpoint,
@@ -867,7 +867,20 @@ pub(super) enum PendingReplay {
     Checkpoint,
 }
 
-/// Merge active drafts into an accepted checkpoint for Collection indexing.
+/// Whether a settlement has owner edits to replay even after a delivery
+/// leaves the pending queue. Only this generation's saved local rows count.
+pub fn has_taken_edits_in(
+    conn: &Connection,
+    binding: &LiveObjectBinding,
+) -> Result<bool, OwnerOutboxError> {
+    conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM ydoc_owner_taken_rows WHERE {SCOPE} AND restore_fence_generation=?5)"),
+        params![binding.workspace_id, binding.main_version_id, binding.object_id, binding.lineage_claim_id, binding.restore_fence_generation],
+        |row| row.get(0),
+    ).map_err(read_sql)
+}
+
+/// Merge the owner's taken and pending edits into a checkpoint for Collection indexing.
 /// Quarantined work stays frozen and cannot block accepted state advancing.
 pub fn apply_pending_to_checkpoint_in(
     conn: &Connection,
@@ -875,13 +888,20 @@ pub fn apply_pending_to_checkpoint_in(
     doc: &Ydoc,
 ) -> Result<(), OwnerOutboxError> {
     let observed = read_observed_in(conn, binding)?.ok_or(OwnerOutboxError::NotFound)?;
-    apply_pending_in(
-        conn,
-        binding,
-        doc,
-        observed.limits.max_pending_bytes,
-        PendingReplay::Checkpoint,
-    )
+    apply_pending_in(conn, binding, doc, observed.limits.max_pending_bytes)
+}
+
+pub(super) fn apply_taken_in(
+    conn: &Connection,
+    binding: &LiveObjectBinding,
+    doc: &Ydoc,
+) -> Result<(), OwnerOutboxError> {
+    // Saved owner rows remain visible between the relay taking the edit
+    // and a save covering it. Other editors' room rows stay out of the index.
+    for bytes in super::taken::read_in(conn, binding)? {
+        doc.apply(&bytes).map_err(collab)?;
+    }
+    Ok(())
 }
 
 pub(super) fn apply_pending_in(
@@ -889,19 +909,12 @@ pub(super) fn apply_pending_in(
     binding: &LiveObjectBinding,
     doc: &Ydoc,
     max_pending_bytes: i64,
-    replay: PendingReplay,
 ) -> Result<(), OwnerOutboxError> {
-    for bytes in pending_updates_in(conn, binding, max_pending_bytes, replay)? {
+    apply_taken_in(conn, binding, doc)?;
+    for bytes in pending_updates_in(conn, binding, max_pending_bytes, PendingReplay::Checkpoint)? {
         doc.apply(&bytes).map_err(collab)?;
-        if replay == PendingReplay::Draft {
-            bounded(doc)?;
-        }
     }
-    // An owner entry typed into a collaborator's text the relay has not
-    // applied waits for that text. A draft opened without those rows, as after
-    // a restart, still opens; the entry shows when the rows or the applied
-    // frame arrive.
-    if replay == PendingReplay::Checkpoint && doc.has_pending_dependencies() {
+    if doc.has_pending_dependencies() {
         return Err(OwnerOutboxError::ParentMismatch);
     }
     // Indexing reads fields only; it does not persist the merged document.
@@ -1059,20 +1072,13 @@ fn append_prepared_draft_in_tx(
     let actor = automation_declaration
         .map(|declaration| declaration.automation_id.as_str())
         .or_else(|| agent_declaration.map(|declaration| declaration.agent_id.as_str()));
-    // The Collection index reads accepted state and the owner's entries,
-    // never the rows. An entry still waiting on rows is indexed when the
-    // applied frame settles it.
+    // Include the owner's durable edits. An entry still waiting on a remote
+    // row reaches the index when the applied frame supplies it.
     let unlayered = if draft.layered {
         let doc = Ydoc::wire();
         doc.apply(&bounded_blob(tx, &draft.observed.checkpoint_digest)?)
             .map_err(collab)?;
-        match apply_pending_in(
-            tx,
-            binding,
-            &doc,
-            draft.observed.limits.max_pending_bytes,
-            PendingReplay::Checkpoint,
-        ) {
+        match apply_pending_in(tx, binding, &doc, draft.observed.limits.max_pending_bytes) {
             Ok(()) => Some(doc),
             Err(OwnerOutboxError::Storage(error)) => return Err(OwnerOutboxError::Storage(error)),
             Err(_) => None,
@@ -1103,8 +1109,7 @@ fn append_prepared_draft_in_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_domain::{VersionedTextStore, WriteText};
-    use dohc_test_scratch::ScratchDir;
+    use crate::owner_outbox::enrollment::tests::fixture;
 
     #[test]
     fn terminal_refusal_retires_dependent_provider_writes_and_allows_fresh_drafts() {
@@ -1305,86 +1310,6 @@ mod tests {
         ));
     }
 
-    fn fixture() -> (ScratchDir, EngineStore, ObservedOwnerBinding, Vec<u8>) {
-        let dir = ScratchDir::new_named("observed-owner-draft").unwrap();
-        let mut store = EngineStore::open(&dir.join("engine.db"), 0).unwrap();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("workspace", "main", 0, &NoFaults)
-            .unwrap();
-        let fixture: serde_json::Value = serde_json::from_str(include_str!(
-            "../../tests/owner-source/owner-source-seed.json"
-        ))
-        .unwrap();
-        let original: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "workspace".into(),
-                    version_id: "main".into(),
-                    object_id: "object".into(),
-                    path: "owner.md".into(),
-                    text: fixture["markdown"].as_str().unwrap().into(),
-                    moment_id: "original".into(),
-                    metadata_origin: "user".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 1,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let key = DocKey::new("workspace", "main", "object").unwrap();
-        crate::claim_base(
-            &mut store,
-            &key,
-            crate::ContentKind::Richdoc,
-            &original,
-            &NoFaults,
-            2,
-        )
-        .unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute("UPDATE ydoc_docs SET path='owner.md'", [])
-                    .unwrap();
-                Ok::<_, OwnerOutboxError>(())
-            })
-            .unwrap();
-        let (head, checkpoint) = store
-            .read_with(|conn| {
-                Ok::<_, OwnerOutboxError>((
-                    crate::read_marker_in(conn, &key)
-                        .map_err(collab)?
-                        .unwrap()
-                        .head_update_seq,
-                    bounded(&crate::load_doc_in(conn, &key).map_err(collab)?)?,
-                ))
-            })
-            .unwrap();
-        let observed = ObservedOwnerBinding {
-            binding: LiveObjectBinding {
-                workspace_id: "workspace".into(),
-                main_version_id: "main".into(),
-                object_id: "object".into(),
-                lineage_claim_id: hex_sha256(&original),
-                current_path: "owner.md".into(),
-                selector_paths: vec!["owner.md".into()],
-                restore_fence_generation: 0,
-            },
-            relay_database_namespace: "relay".into(),
-            revision: 1,
-            accepted_cursor: 0,
-            native_head_sequence: head,
-            checkpoint_digest: hex_sha256(&checkpoint),
-            limits: OwnerOutboxLimits {
-                max_pending_bytes: 1_000_000,
-                max_pending_age_ms: 60_000,
-            },
-        };
-        (dir, store, observed, checkpoint)
-    }
     fn install(store: &mut EngineStore, observed: &ObservedOwnerBinding, checkpoint: &[u8]) {
         store
             .write_with(&NoFaults, |tx| {
@@ -1692,6 +1617,72 @@ mod tests {
             .read_with(|conn| super::super::release::paused_copy_in(conn, &key))
             .unwrap()
             .map(|(_, bytes)| String::from_utf8(bytes).unwrap())
+    }
+
+    #[test]
+    fn a_kept_copy_cannot_release_a_restore_fenced_outbox() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        held_note(&mut store, &mut cache, &observed, &checkpoint);
+        let parent = store
+            .read_with(|conn| find_parent_for_binding(conn, &observed.binding))
+            .unwrap()
+            .unwrap();
+        quarantine(
+            &mut store,
+            "workspace",
+            OwnerOutboxQuarantineInput {
+                outbox_id: parent.outbox_id,
+                reason: "restore-fenced".into(),
+                observed_binding: None,
+            },
+            15,
+        )
+        .unwrap();
+        let mut input = pause_input(&observed);
+        input.kept_snapshot = Some("kept".into());
+        assert!(matches!(
+            release::pause_cached(&mut store, &mut cache, &input, &NoFaults),
+            Err(OwnerOutboxError::RestorePending)
+        ));
+        assert!(entry_count(&store) > 0);
+        assert!(copy_text(&store).is_none());
+    }
+
+    #[test]
+    fn pause_requires_a_kept_copy_for_quarantined_edits() {
+        let (_dir, mut store, observed, checkpoint) = fixture();
+        install(&mut store, &observed, &checkpoint);
+        let mut cache = crate::WriterDocCache::default();
+        held_note(&mut store, &mut cache, &observed, &checkpoint);
+        let parent = store
+            .read_with(|conn| find_parent_for_binding(conn, &observed.binding))
+            .unwrap()
+            .unwrap();
+        quarantine(
+            &mut store,
+            "workspace",
+            OwnerOutboxQuarantineInput {
+                outbox_id: parent.outbox_id,
+                reason: "invalid-update".into(),
+                observed_binding: None,
+            },
+            15,
+        )
+        .unwrap();
+        let mut input = pause_input(&observed);
+        assert!(matches!(
+            release::pause_cached(&mut store, &mut cache, &input, &NoFaults),
+            Err(OwnerOutboxError::StopConflict)
+        ));
+        assert!(entry_count(&store) > 0);
+        input.kept_snapshot = Some("kept".into());
+        let stop = release::pause_cached(&mut store, &mut cache, &input, &NoFaults).unwrap();
+        assert_eq!(stop.kept_snapshot, input.kept_snapshot);
+        assert!(copy_text(&store)
+            .unwrap()
+            .contains("Committed by a collaborator"));
     }
 
     #[test]
@@ -2070,28 +2061,16 @@ mod tests {
         assert!(!stored_text(&store).contains("Held"));
     }
 
-    fn accepted_digest(store: &EngineStore, observed: &ObservedOwnerBinding) -> String {
-        store
-            .read_with(|conn| read_observed_in(conn, &observed.binding))
-            .unwrap()
-            .unwrap()
-            .checkpoint_digest
-    }
-
     #[test]
     fn a_redelivered_frame_update_saves_the_unchanged_note() {
         let (_dir, mut store, observed, checkpoint) = fixture();
         install(&mut store, &observed, &checkpoint);
         let update = author_at(&checkpoint).richdoc_append_paragraph("Once");
         feed(&mut store, &observed, 4, update.clone());
-        let (digest, head) = (
-            accepted_digest(&store, &observed),
-            store
-                .read_with(|conn| read_observed_in(conn, &observed.binding))
-                .unwrap()
-                .unwrap()
-                .native_head_sequence,
-        );
+        let before = store
+            .read_with(|conn| read_observed_in(conn, &observed.binding))
+            .unwrap()
+            .unwrap();
         // The same bytes at a later cursor append no row to the note.
         let frame = feed(&mut store, &observed, 5, update);
         let after = store
@@ -2099,8 +2078,8 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(after.accepted_cursor, frame.journal_cursor);
-        assert_eq!(after.native_head_sequence, head);
-        assert_eq!(after.checkpoint_digest, digest);
+        assert_eq!(after.native_head_sequence, before.native_head_sequence);
+        assert_eq!(after.checkpoint_digest, before.checkpoint_digest);
         assert_eq!(after.checkpoint_digest, hex_sha256(&accepted_state(&store)));
         assert_eq!(stored_text(&store).matches("Once").count(), 1);
     }
