@@ -794,9 +794,10 @@ jobs:
       # Gradle installs the SDK platform, build tools, and NDK that React Native's version catalog names; the runner's
       # SDK licenses are already accepted. Every project's Java and Kotlin compiles: the app, its own modules, and each
       # autolinked library, so a new native dependency compiles here before it merges. The JS bundle isn't built.
+      # What main compiled from the same inputs comes from its build cache (warm-ci-caches.yml); nothing here saves one.
       - name: Compile the app and its native modules
         working-directory: apps/mobile/android
-        run: ./gradlew compileDebugSources --no-daemon --console=plain --stacktrace
+        run: ./gradlew compileDebugSources --build-cache --no-daemon --console=plain --stacktrace
 
   # Headless browsers against a dohc server of its own on the runner. The share page's end-to-end
   # tests run while shared preparation builds the engine, then people edit one shared note together,
