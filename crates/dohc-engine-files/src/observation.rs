@@ -3,6 +3,8 @@
 mod folder;
 
 use crate::floor;
+use crate::folder_names::folders_above;
+use crate::reconcile::is_valid_scoped_hint;
 use crate::scan::FailedPath;
 use folder::{Child, Folder, Kind, RelativeProbe};
 use serde::{Deserialize, Serialize};
@@ -27,18 +29,10 @@ pub struct ObservedEntry {
 }
 
 impl ObservedEntry {
-    /// Folded keys group spellings of one name. A macOS volume can hold
-    /// several, such as names that differ only in a zero-width character, and
-    /// each keeps its own entry. Windows keeps one per key.
+    /// Group by folded key but keep distinct disk spellings. Even on Windows
+    /// a verbatim path can distinguish folders such as `notes` and `notes.`.
     fn order(&self, other: &Self) -> std::cmp::Ordering {
-        #[cfg(windows)]
-        {
-            self.key().cmp(other.key())
-        }
-        #[cfg(not(windows))]
-        {
-            (self.key(), &self.path).cmp(&(other.key(), &other.path))
-        }
+        (self.key(), &self.path).cmp(&(other.key(), &other.path))
     }
 
     fn key(&self) -> &str {
@@ -137,11 +131,7 @@ impl ObservationWalker {
     ) -> Result<bool, crate::FilesError> {
         let started_ms = crate::reconcile::now_ms();
         let (previous_len, previous_racy) = {
-            let state = self
-                .feed
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.feed.state();
             (
                 state.listing.len(),
                 state.racy.keys().cloned().collect::<BTreeSet<_>>(),
@@ -196,7 +186,7 @@ impl ObservationWalker {
             };
             #[cfg(any(windows, target_vendor = "apple"))]
             let relative_key = if folds {
-                floor::fold_segment(&relative)
+                entry_key(&relative, true)
             } else {
                 String::new()
             };
@@ -269,7 +259,7 @@ impl ObservationWalker {
                     #[cfg(any(windows, target_vendor = "apple"))]
                     key: if !folds {
                         path.clone()
-                    } else if relative_key.is_empty() {
+                    } else if relative.is_empty() {
                         normalized
                     } else {
                         format!("{relative_key}/{normalized}")
@@ -332,11 +322,7 @@ impl ObservationWalker {
         let folds = self.folds_names(root);
         let started_ms = crate::reconcile::now_ms();
         let (tracked_checks, ignored_or_noise_checks, previous_racy) = {
-            let state = self
-                .feed
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.feed.state();
             if !state.listing_valid
                 || state.has_hard_linked_files
                 || state.has_failed_paths
@@ -353,7 +339,7 @@ impl ObservationWalker {
             let mut tracked_checks: BTreeSet<String> = BTreeSet::new();
             let mut ignored_or_noise_checks: BTreeSet<String> = BTreeSet::new();
             for hint in hints {
-                if !is_valid_relative_hint(hint) || crate::watch::is_dohc_full_rescan_path(hint) {
+                if !is_valid_scoped_hint(hint) || crate::watch::is_dohc_full_rescan_path(hint) {
                     drop(state);
                     return self.observe(root, token);
                 }
@@ -384,7 +370,7 @@ impl ObservationWalker {
                 tracked_checks.insert(hint.clone());
             }
             for racy_path in state.racy.keys() {
-                if !is_valid_relative_hint(racy_path)
+                if !is_valid_scoped_hint(racy_path)
                     || crate::watch::is_dohc_full_rescan_path(racy_path)
                 {
                     drop(state);
@@ -421,7 +407,7 @@ impl ObservationWalker {
             }
             if !matches!(
                 root_folder.probe_relative(path),
-                RelativeProbe::File { facts, .. } if !facts.hard_linked
+                Some(RelativeProbe { facts, .. }) if !facts.hard_linked
             ) {
                 return self.observe(root, token);
             }
@@ -438,15 +424,18 @@ impl ObservationWalker {
             if token.is_cancelled() {
                 return Ok(false);
             }
-            let (parent, child, facts) = match root_folder.probe_relative(&path) {
-                RelativeProbe::File {
-                    parent,
-                    child,
-                    facts,
-                } if !facts.hard_linked && !facts.dataless => (parent, child, facts),
-                _ => return self.observe(root, token),
+            let Some(RelativeProbe {
+                parent,
+                child,
+                facts,
+            }) = root_folder.probe_relative(&path)
+            else {
+                return self.observe(root, token);
             };
-            if !exact_disk_spelling_matches(root, canonical_root.as_deref(), &path) {
+            if facts.hard_linked
+                || facts.dataless
+                || !exact_disk_spelling_matches(root, canonical_root.as_deref(), &path)
+            {
                 return self.observe(root, token);
             }
             let mut entry = ObservedEntry {
@@ -674,6 +663,35 @@ pub struct ObservationChanges {
     pub folders_changed: bool,
 }
 
+#[derive(Default)]
+struct Changes {
+    paths: BTreeMap<String, FileChangeKind>,
+    bytes: usize,
+}
+
+impl Changes {
+    /// False asks readers to resync instead of publishing a partial batch.
+    fn add(&mut self, path: &str, kind: FileChangeKind) -> bool {
+        let base = sidecar_base(path);
+        let key = base.unwrap_or(path);
+        if !self.paths.contains_key(key) {
+            self.bytes += fact_bytes(key);
+            if self.paths.len() == MAX_RING_FACTS || self.bytes > MAX_RING_BYTES {
+                return false;
+            }
+        }
+        // A database's own disappearance takes precedence over sidecars.
+        if base.is_some() {
+            self.paths
+                .entry(key.to_owned())
+                .or_insert(FileChangeKind::Changed);
+        } else {
+            self.paths.insert(key.to_owned(), kind);
+        }
+        true
+    }
+}
+
 struct Batch {
     revision: u64,
     facts: Vec<FileChange>,
@@ -681,6 +699,7 @@ struct Batch {
     bytes: usize,
 }
 
+#[derive(Default)]
 struct State {
     listing: Vec<ObservedEntry>,
     /// The listing's folder paths, sorted.
@@ -701,6 +720,33 @@ struct State {
     bytes: usize,
     scoped_observations: u64,
     full_observations: u64,
+}
+
+impl State {
+    fn rewritten<'a>(&self, checks: &'a BTreeMap<String, ContentCheck>) -> BTreeSet<&'a str> {
+        checks
+            .iter()
+            .filter_map(|(path, check)| {
+                (check.digest? != *self.racy.get(path)?).then_some(path.as_str())
+            })
+            .collect()
+    }
+
+    fn remember_digests(&mut self, checks: BTreeMap<String, ContentCheck>) {
+        // A failed reread cannot settle a same-time rewrite, even after the
+        // timestamp window closes. Retry until a comparison succeeds.
+        self.racy = checks
+            .into_iter()
+            .filter_map(|(path, check)| {
+                let digest = match check.digest {
+                    Some(digest) if check.recent => digest,
+                    Some(_) => return None,
+                    None => *self.racy.get(&path)?,
+                };
+                Some((path, digest))
+            })
+            .collect();
+    }
 }
 
 /// One bounded ring and coalescing wake per workspace binding. A slow reader
@@ -736,25 +782,15 @@ impl ObservationFeed {
         });
         Self {
             generation,
-            state: Arc::new(Mutex::new(State {
-                listing: Vec::new(),
-                folders: Vec::new(),
-                folded_folders: BTreeSet::new(),
-                racy: BTreeMap::new(),
-                listing_valid: false,
-                has_hard_linked_files: false,
-                has_failed_paths: false,
-                ready: false,
-                revision: 0,
-                floor: 0,
-                ring: VecDeque::new(),
-                facts: 0,
-                bytes: 0,
-                scoped_observations: 0,
-                full_observations: 0,
-            })),
+            state: Arc::new(Mutex::new(State::default())),
             wake,
         }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<ObservationCursor> {
@@ -763,25 +799,16 @@ impl ObservationFeed {
 
     /// Number of path-scoped incremental observations published by this feed.
     pub fn scoped_observation_count(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .scoped_observations
+        self.state().scoped_observations
     }
 
     /// Number of full workspace observations published by this feed.
     pub fn full_observation_count(&self) -> u64 {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .full_observations
+        self.state().full_observations
     }
 
     pub fn changes_since(&self, cursor: Option<&ObservationCursor>) -> ObservationChanges {
-        let state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = self.state();
         let resync = cursor.is_none_or(|c| {
             c.generation != self.generation
                 || c.revision < state.floor
@@ -810,10 +837,7 @@ impl ObservationFeed {
     }
 
     pub fn resync(&self) {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state();
         state.listing.clear();
         state.folders.clear();
         state.folded_folders.clear();
@@ -835,8 +859,8 @@ impl ObservationFeed {
 
     /// `folds` says whether `listing`'s keys fold names, so a failed path
     /// reads the same way.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn publish(
+    #[cfg(test)]
+    fn publish(
         &self,
         listing: Vec<ObservedEntry>,
         folders: Vec<String>,
@@ -853,16 +877,13 @@ impl ObservationFeed {
         &self,
         mut listing: Vec<ObservedEntry>,
         mut folders: Vec<String>,
-        digests: BTreeMap<String, ContentCheck>,
+        mut digests: BTreeMap<String, ContentCheck>,
         failed: &[FailedPath],
         cap: usize,
         folds: bool,
         has_hard_linked_files: bool,
     ) -> Result<(), crate::FilesError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state();
         // An unreadable directory or leaf cannot prove disappearance.
         if listing.len() > cap {
             drop(state);
@@ -872,29 +893,18 @@ impl ObservationFeed {
         listing.sort_unstable_by(ObservedEntry::order);
         if !failed.is_empty() {
             let observed_len = listing.len();
-            let fold = |path: &str| -> String {
-                if !folds {
-                    return path.to_owned();
-                }
-                path.split('/')
-                    .map(floor::normalize_segment)
-                    .collect::<Vec<_>>()
-                    .join("/")
-            };
-            let failures: BTreeSet<String> = failed.iter().map(|f| fold(f.path.as_str())).collect();
+            let failures: BTreeSet<_> = failed.iter().map(|f| entry_key(&f.path, folds)).collect();
             let beneath_failure = |key: &str| {
                 failures.contains("")
                     || failures.contains(key)
-                    || key
-                        .match_indices('/')
-                        .any(|(index, _)| failures.contains(&key[..index]))
+                    || folders_above(key).any(|folder| failures.contains(folder))
             };
             // Folders beneath an unreadable path keep their last-known place too.
             folders.extend(
                 state
                     .folders
                     .iter()
-                    .filter(|folder| beneath_failure(&fold(folder.as_str())))
+                    .filter(|folder| beneath_failure(&entry_key(folder, folds)))
                     .cloned(),
             );
             for entry in &state.listing {
@@ -908,28 +918,22 @@ impl ObservationFeed {
                         self.resync();
                         return Ok(());
                     }
+                    // Retain the comparison point along with the listing when
+                    // the walk cannot reach a previously checked file.
+                    if state.racy.contains_key(&entry.path) {
+                        digests.entry(entry.path.clone()).or_insert(ContentCheck {
+                            recent: false,
+                            digest: None,
+                        });
+                    }
                     listing.push(entry.clone());
                 }
             }
-        }
-        if !failed.is_empty() {
             listing.sort_unstable_by(ObservedEntry::order);
         }
         listing.dedup_by(|a, b| a.order(b).is_eq());
-        let rewritten: BTreeSet<&str> = digests
-            .iter()
-            .filter(|(path, check)| {
-                check.digest.is_some_and(|digest| {
-                    state
-                        .racy
-                        .get(*path)
-                        .is_some_and(|before| *before != digest)
-                })
-            })
-            .map(|(path, _)| path.as_str())
-            .collect();
-        let mut changes = BTreeMap::new();
-        let mut bytes = 0;
+        let rewritten = state.rewritten(&digests);
+        let mut changes = Changes::default();
         let mut overflow = false;
         let (mut old, mut new) = (0, 0);
         'diff: while state.listing_valid && (old < state.listing.len() || new < listing.len()) {
@@ -946,21 +950,9 @@ impl ObservationFeed {
                 break 'diff;
             };
             for (entry, kind) in group {
-                let path = sidecar_base(&entry.path).unwrap_or(&entry.path);
-                if !changes.contains_key(path) {
-                    bytes += fact_bytes(path);
-                    if changes.len() == MAX_RING_FACTS || bytes > MAX_RING_BYTES {
-                        overflow = true;
-                        break 'diff;
-                    }
-                }
-                if let Some(base) = sidecar_base(&entry.path) {
-                    changes
-                        .entry(base.to_owned())
-                        .or_insert(FileChangeKind::Changed);
-                } else {
-                    // A database's own disappearance takes precedence over sidecars.
-                    changes.insert(entry.path.clone(), kind);
+                if !changes.add(&entry.path, kind) {
+                    overflow = true;
+                    break 'diff;
                 }
             }
         }
@@ -979,22 +971,34 @@ impl ObservationFeed {
         state.folders = folders;
         state.has_hard_linked_files = has_hard_linked_files;
         state.has_failed_paths = !failed.is_empty();
-        state.racy = digests
-            .into_iter()
-            .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
-            .collect();
+        state.remember_digests(digests);
         let baseline = !state.listing_valid;
         state.listing_valid = true;
         state.ready = true;
         state.full_observations = state.full_observations.saturating_add(1);
-        if baseline || overflow || folders_changed || !changes.is_empty() {
+        self.record_changes(&mut state, changes, folders_changed, baseline || overflow);
+        Ok(())
+    }
+
+    fn record_changes(
+        &self,
+        state: &mut State,
+        changes: Changes,
+        folders_changed: bool,
+        reset: bool,
+    ) {
+        let Changes {
+            paths: changes,
+            bytes,
+        } = changes;
+        if reset || folders_changed || !changes.is_empty() {
             state.revision += 1;
-            if baseline || overflow {
+            if reset {
                 state.ring.clear();
                 state.facts = 0;
                 state.bytes = 0;
                 state.floor = state.revision;
-            } else if !baseline {
+            } else {
                 let facts: Vec<_> = changes
                     .into_iter()
                     .map(|(path, kind)| FileChange { path, kind })
@@ -1003,9 +1007,9 @@ impl ObservationFeed {
                 let bytes = bytes + if folders_changed { fact_bytes("") } else { 0 };
                 state.facts += facts.len();
                 state.bytes += bytes;
-                let revision = state.revision;
+
                 state.ring.push_back(Batch {
-                    revision,
+                    revision: state.revision,
                     facts,
                     folders_changed,
                     bytes,
@@ -1022,7 +1026,6 @@ impl ObservationFeed {
                 revision: state.revision,
             });
         }
-        Ok(())
     }
 
     /// Apply in-place updates for a bounded set of existing single-entry
@@ -1035,10 +1038,7 @@ impl ObservationFeed {
         updates: Vec<ObservedEntry>,
         digests: BTreeMap<String, ContentCheck>,
     ) -> Result<bool, crate::FilesError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.state();
         if !state.listing_valid || state.has_hard_linked_files || state.has_failed_paths {
             return Ok(false);
         }
@@ -1052,82 +1052,24 @@ impl ObservationFeed {
             }
             indices.push(start);
         }
-        let rewritten: BTreeSet<&str> = digests
-            .iter()
-            .filter(|(path, check)| {
-                check.digest.is_some_and(|digest| {
-                    state
-                        .racy
-                        .get(*path)
-                        .is_some_and(|before| *before != digest)
-                })
-            })
-            .map(|(path, _)| path.as_str())
-            .collect();
-        let mut changes = BTreeMap::new();
-        let mut bytes = 0;
+        let rewritten = state.rewritten(&digests);
+        let mut changes = Changes::default();
         let mut overflow = false;
         for (&index, entry) in indices.iter().zip(&updates) {
             let before = &state.listing[index];
-            if before != entry || rewritten.contains(entry.path.as_str()) {
-                let path = sidecar_base(&entry.path).unwrap_or(&entry.path);
-                if !changes.contains_key(path) {
-                    bytes += fact_bytes(path);
-                    if changes.len() == MAX_RING_FACTS || bytes > MAX_RING_BYTES {
-                        overflow = true;
-                        break;
-                    }
-                }
-                if let Some(base) = sidecar_base(&entry.path) {
-                    changes
-                        .entry(base.to_owned())
-                        .or_insert(FileChangeKind::Changed);
-                } else {
-                    changes.insert(entry.path.clone(), FileChangeKind::Changed);
-                }
+            if (before != entry || rewritten.contains(entry.path.as_str()))
+                && !changes.add(&entry.path, FileChangeKind::Changed)
+            {
+                overflow = true;
+                break;
             }
         }
         for (index, entry) in indices.into_iter().zip(updates) {
             state.listing[index] = entry;
         }
-        state.racy = digests
-            .into_iter()
-            .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
-            .collect();
+        state.remember_digests(digests);
         state.scoped_observations = state.scoped_observations.saturating_add(1);
-        if overflow || !changes.is_empty() {
-            state.revision += 1;
-            if overflow {
-                state.ring.clear();
-                state.facts = 0;
-                state.bytes = 0;
-                state.floor = state.revision;
-            } else {
-                let facts: Vec<_> = changes
-                    .into_iter()
-                    .map(|(path, kind)| FileChange { path, kind })
-                    .collect();
-                state.facts += facts.len();
-                state.bytes += bytes;
-                let revision = state.revision;
-                state.ring.push_back(Batch {
-                    revision,
-                    facts,
-                    folders_changed: false,
-                    bytes,
-                });
-                while state.facts > MAX_RING_FACTS || state.bytes > MAX_RING_BYTES {
-                    let removed = state.ring.pop_front().expect("over budget ring");
-                    state.facts -= removed.facts.len();
-                    state.bytes -= removed.bytes;
-                    state.floor = removed.revision;
-                }
-            }
-            self.wake.send_replace(ObservationCursor {
-                generation: self.generation.clone(),
-                revision: state.revision,
-            });
-        }
+        self.record_changes(&mut state, changes, false, overflow);
         Ok(true)
     }
 }
@@ -1142,16 +1084,7 @@ pub(crate) fn root_supports_scoped_spelling(root: &std::path::Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        const MNT_LOCAL: u32 = 0x1000;
-        rustix::fs::statfs(root).is_ok_and(|stat| {
-            let name: Vec<u8> = stat
-                .f_fstypename
-                .iter()
-                .take_while(|&&byte| byte != 0)
-                .map(|&byte| byte as u8)
-                .collect();
-            stat.f_flags & MNT_LOCAL != 0 && matches!(name.as_slice(), b"apfs" | b"hfs")
-        })
+        dohc_macos_files::is_local_apfs_or_hfs(root)
     }
     #[cfg(target_os = "linux")]
     {
@@ -1205,22 +1138,6 @@ pub(crate) fn exact_disk_spelling_matches(
     }
 }
 
-fn is_valid_relative_hint(hint: &str) -> bool {
-    if hint.is_empty() {
-        return false;
-    }
-    for segment in hint.split('/') {
-        if segment.is_empty() || matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
-            return false;
-        }
-        #[cfg(windows)]
-        if segment.contains('~') {
-            return false;
-        }
-    }
-    true
-}
-
 fn entry_key(path: &str, folds: bool) -> String {
     if !folds {
         return path.to_owned();
@@ -1232,16 +1149,11 @@ fn entry_key(path: &str, folds: bool) -> String {
 }
 
 fn all_ancestors_in_folders(folders: &[String], path: &str) -> bool {
-    for (index, _) in path.match_indices('/') {
-        let ancestor = &path[..index];
-        if folders
+    folders_above(path).all(|ancestor| {
+        folders
             .binary_search_by(|folder| folder.as_str().cmp(ancestor))
-            .is_err()
-        {
-            return false;
-        }
-    }
-    true
+            .is_ok()
+    })
 }
 
 fn matches_known_folder(
@@ -1251,34 +1163,10 @@ fn matches_known_folder(
     folded: &str,
     folds: bool,
 ) -> bool {
-    if folders
+    folders
         .binary_search_by(|folder| folder.as_str().cmp(hint))
         .is_ok()
-    {
-        return true;
-    }
-    let prefix = format!("{hint}/");
-    let pos = folders.partition_point(|folder| folder.as_str() < prefix.as_str());
-    if folders
-        .get(pos)
-        .is_some_and(|folder| folder.starts_with(&prefix))
-    {
-        return true;
-    }
-    if folds {
-        if folded_folders.contains(folded) {
-            return true;
-        }
-        let folded_prefix = format!("{folded}/");
-        if folded_folders
-            .range(folded_prefix.clone()..)
-            .next()
-            .is_some_and(|folder| folder.starts_with(&folded_prefix))
-        {
-            return true;
-        }
-    }
-    false
+        || (folds && folded_folders.contains(folded))
 }
 
 /// Inclusive-exclusive slice bounds `[start, end)` of entries in sorted
@@ -1576,6 +1464,95 @@ mod tests {
         );
         assert_eq!(f.scan(&cursor), vec![]);
         assert!(BEFORE_OPEN.with_borrow(Option::is_none), "the swap ran");
+    }
+
+    #[test]
+    fn failed_content_recheck_preserves_the_last_digest() {
+        for scoped in [false, true] {
+            let feed = ObservationFeed::new();
+            let entry = ObservedEntry {
+                path: "dir/a".to_owned(),
+                symlink: false,
+                size: 1,
+                modified: None,
+                #[cfg(unix)]
+                changed: (0, 0),
+                #[cfg(any(windows, target_vendor = "apple"))]
+                key: "dir/a".to_owned(),
+            };
+            let checks = |recent, digest| {
+                BTreeMap::from([(entry.path.clone(), ContentCheck { recent, digest })])
+            };
+            feed.publish(
+                vec![entry.clone()],
+                vec![],
+                checks(true, Some([1; 32])),
+                &[],
+                10,
+                FOLDS,
+            )
+            .unwrap();
+            let cursor = feed.changes_since(None).cursor;
+            let recheck = |digest| {
+                let listing = vec![entry.clone()];
+                let digests = checks(false, digest);
+                if scoped {
+                    assert!(feed.publish_scoped(listing, digests).unwrap());
+                } else {
+                    feed.publish(listing, vec![], digests, &[], 10, FOLDS)
+                        .unwrap();
+                }
+            };
+            if !scoped {
+                feed.publish(
+                    vec![],
+                    vec![],
+                    BTreeMap::new(),
+                    &[FailedPath {
+                        path: "dir".to_owned(),
+                        kind: std::io::ErrorKind::PermissionDenied,
+                    }],
+                    10,
+                    FOLDS,
+                )
+                .unwrap();
+            }
+            recheck(None);
+            assert!(feed.changes_since(Some(&cursor)).facts.is_empty());
+            recheck(Some([2; 32]));
+            assert_eq!(
+                feed.changes_since(Some(&cursor)).facts,
+                vec![fact("dir/a", FileChangeKind::Changed)]
+            );
+            assert!(feed.state().racy.is_empty());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn listing_keys_match_hints_under_windows_folder_aliases() {
+        let f = Fixture::new();
+        let root = std::fs::canonicalize(f.root.path()).unwrap();
+        let folders = ["notes", "notes."];
+        for folder in folders {
+            std::fs::create_dir(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join("a"), b"x").unwrap();
+        }
+        f.scanner.observe(&root, &CancellationToken::new()).unwrap();
+        {
+            let state = f.feed.state();
+            assert_eq!(state.listing.len(), 2);
+            assert!(state.listing.iter().all(|entry| entry.key() == "notes/a"));
+        }
+        for folder in folders {
+            let cursor = f.cursor();
+            std::fs::write(root.join(folder).join("a"), b"xx").unwrap();
+            f.scanner.observe(&root, &CancellationToken::new()).unwrap();
+            assert_eq!(
+                f.feed.changes_since(Some(&cursor)).facts,
+                vec![fact(&format!("{folder}/a"), FileChangeKind::Changed)]
+            );
+        }
     }
 
     #[test]

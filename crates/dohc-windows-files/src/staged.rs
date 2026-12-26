@@ -9,8 +9,7 @@ use std::path::Path;
 
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSecurityDescriptorToStringSecurityDescriptorW,
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
+    ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
     SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
@@ -77,13 +76,15 @@ pub enum Restricted {
 /// Open the regular file at `path` without following a link. `None` when
 /// nothing is there, or when it is a link or a folder. Neither right dohc
 /// asks for here is subject to another handle's sharing.
-fn open_file(path: &Path, access: u32) -> io::Result<Option<File>> {
+pub(crate) fn open_regular_file(
+    path: &Path,
+    access: u32,
+    extra_flags: u32,
+) -> io::Result<Option<File>> {
     let file = match std::fs::OpenOptions::new()
         .access_mode(access)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(
-            FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED,
-        )
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | extra_flags)
         .open(path)
     {
         Ok(file) => file,
@@ -105,7 +106,12 @@ pub fn read_staged(path: &Path) -> io::Result<Option<StagedFile>> {
 }
 
 fn read_staged_in(path: &Path, system: &System) -> io::Result<Option<StagedFile>> {
-    let Some(file) = open_file(path, READ_CONTROL | FILE_READ_ATTRIBUTES)? else {
+    let Some(file) = open_regular_file(
+        path,
+        READ_CONTROL | FILE_READ_ATTRIBUTES,
+        FILE_FLAG_OVERLAPPED,
+    )?
+    else {
         return Ok(None);
     };
     if !keeps_dacl(&file)? {
@@ -194,39 +200,15 @@ pub fn restore_dacl(path: &Path, identity: &str, dacl: &str) -> io::Result<bool>
 /// `identity` names.
 fn open_identified(path: &Path, identity: &str) -> io::Result<Option<File>> {
     let access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
-    let Some(file) = open_file(path, access)? else {
+    let Some(file) = open_regular_file(path, access, FILE_FLAG_OVERLAPPED)? else {
         return Ok(None);
     };
     Ok((file_id(&file)? == identity).then_some(file))
 }
 
 fn set_dacl(file: &File, dacl: &str) -> io::Result<()> {
-    if dacl.contains('\0') {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "a DACL contains a null character",
-        ));
-    }
-    let sddl: Vec<u16> = dacl.encode_utf16().chain([0]).collect();
-    let mut descriptor = std::ptr::null_mut();
-    // SAFETY: The string ends with one null and outlives this synchronous
-    // call. The descriptor it returns is freed once, by `Local`.
-    #[allow(unsafe_code)]
-    let converted = unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            SDDL_REVISION_1,
-            &mut descriptor,
-            std::ptr::null_mut(),
-        )
-    };
-    if converted == 0 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            io::Error::last_os_error(),
-        ));
-    }
-    let descriptor = Local(descriptor);
+    let descriptor = crate::private_dir::descriptor_from_sddl(dacl)
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     let (mut control, mut revision) = (0, 0);
     // SAFETY: The descriptor is valid while `descriptor` is alive.
     #[allow(unsafe_code)]

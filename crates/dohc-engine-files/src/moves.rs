@@ -252,7 +252,7 @@ fn folded_spellings(
 fn ruled_folders<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
     paths
         .filter(|path| is_access_marker(path))
-        .map(|path| folded_folder(path.rsplit_once('/').map_or("", |(folder, _)| folder)))
+        .map(|path| path_collision_key(path.rsplit_once('/').map_or("", |(folder, _)| folder)))
         .collect()
 }
 
@@ -262,16 +262,8 @@ fn ruled_folders<'a>(paths: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
 fn rules_above<'a>(path: &'a str, ruled: &BTreeSet<String>) -> Vec<&'a str> {
     std::iter::once("")
         .chain(path.match_indices('/').map(|(at, _)| &path[..at]))
-        .filter(|folder| ruled.contains(&folded_folder(folder)))
+        .filter(|folder| ruled.contains(&path_collision_key(folder)))
         .collect()
-}
-
-fn folded_folder(folder: &str) -> String {
-    if folder.is_empty() {
-        String::new()
-    } else {
-        path_collision_key(folder)
-    }
 }
 
 #[cfg(test)]

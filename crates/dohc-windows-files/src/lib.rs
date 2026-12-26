@@ -27,21 +27,9 @@ pub use staged::{
 #[cfg(windows)]
 /// Move a file without replacing the destination or copying across volumes.
 pub fn move_file_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
-    use std::io::ErrorKind;
-    use std::os::windows::ffi::OsStrExt;
+    use private_dir::wide;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
-    let wide = |path: &std::path::Path| -> std::io::Result<Vec<u16>> {
-        let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if value.contains(&0) {
-            return Err(std::io::Error::new(
-                ErrorKind::InvalidInput,
-                "a file path contains a null character",
-            ));
-        }
-        value.push(0);
-        Ok(value)
-    };
     let from = wide(from)?;
     let to = wide(to)?;
     // SAFETY: Both buffers remain alive and end with one null. The API
@@ -80,14 +68,7 @@ pub fn stored_leaf_name(path: &std::path::Path) -> std::io::Result<std::ffi::OsS
     {
         return Err(Error::new(ErrorKind::InvalidInput, "expected an exact file path"));
     }
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(Error::new(
-            ErrorKind::InvalidInput,
-            "a file path contains a null character",
-        ));
-    }
-    wide.push(0);
+    let wide = private_dir::wide(path)?;
     let mut data = WIN32_FIND_DATAW::default();
     // SAFETY: The null-terminated input and writable output live through this
     // synchronous call. Neither pointer is retained by Windows.
