@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import {
   mkdir,
   mkdtemp,
@@ -10,8 +11,19 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { DATASET_RECOVERY_EXTENSION, writeDatasetRecoveryExport } from "./datasetRecoveryExport";
+
+const open = vi.hoisted(() => vi.fn<typeof import("node:fs/promises").open>());
+const link = vi.hoisted(() => vi.fn<typeof import("node:fs/promises").link>());
+const unsupported = Object.assign(new Error("No hard links"), {
+  code: process.platform === "win32" ? "EISDIR" : "ENOTSUP",
+  syscall: "link",
+});
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, link: link.mockImplementation(fs.link), open: open.mockImplementation(fs.open) };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -25,6 +37,66 @@ async function fixture() {
 async function* chunks(...values: string[]) {
   for (const value of values) yield Buffer.from(value);
 }
+
+const saveNewArchive = (path: string, authorize = () => {}) =>
+  writeDatasetRecoveryExport({
+    workspaceRoots: [],
+    path,
+    overwrite: true,
+    stream: chunks("DOHCDR01", "payload"),
+    maxBytes: 1024,
+    signal: new AbortController().signal,
+    authorize,
+  });
+
+it("releases the reserved name when closing the reservation fails", async () => {
+  const root = await fixture();
+  const path = join(root, "close.dohc-recovery");
+  const failure = new Error("Could not close the reservation");
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  link.mockImplementationOnce(async () => {
+    open.mockImplementationOnce(async (...args) => {
+      const claim = await fs.open(...args);
+      const close = claim.close.bind(claim);
+      claim.close = async () => {
+        await close();
+        throw failure;
+      };
+      return claim;
+    });
+    throw unsupported;
+  });
+  await expect(saveNewArchive(path)).rejects.toBe(failure);
+  expect(await readdir(root)).toEqual([]);
+});
+
+it("saves the complete archive on a drive without hard links and preserves a competing file", async () => {
+  const root = await fixture();
+  const path = join(root, "archive.dohc-recovery");
+  const other = join(root, "other.dohc-recovery");
+  link.mockRejectedValueOnce(unsupported);
+  expect((await saveNewArchive(path)).byteLength).toBe(15);
+  expect(await readFile(path, "utf8")).toBe("DOHCDR01payload");
+  link.mockImplementationOnce(async () => {
+    await writeFile(other, "another file");
+    throw unsupported;
+  });
+  await expect(saveNewArchive(other)).rejects.toMatchObject({ code: "EEXIST" });
+  expect(await readFile(other, "utf8")).toBe("another file");
+  expect((await readdir(root)).sort()).toEqual(["archive.dohc-recovery", "other.dohc-recovery"]);
+});
+
+it("releases the reserved name if the export is cancelled before the rename", async () => {
+  const root = await fixture();
+  const path = join(root, "cancelled.dohc-recovery");
+  link.mockRejectedValueOnce(unsupported);
+  await expect(
+    saveNewArchive(path, () => {
+      if (existsSync(path)) throw new Error("retired");
+    }),
+  ).rejects.toThrow("retired");
+  expect(await readdir(root)).toEqual([]);
+});
 
 it("streams a private recovery archive through a synced temp file and publishes atomically", async () => {
   const root = await fixture(),

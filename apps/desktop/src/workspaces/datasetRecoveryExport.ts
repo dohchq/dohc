@@ -1,10 +1,43 @@
 import { randomUUID } from "node:crypto";
 import { link, lstat, open, realpath, rename, rm } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-
+import { sameFsEntry } from "@dohc/workspace-core";
 import { isInsideOrUnknown } from "../security/pathContainment";
+import { hardLinksUnsupported } from "./hardLinksUnsupported";
 
 export const DATASET_RECOVERY_EXTENSION = ".dohc-recovery";
+
+async function publishNewArchive(temporary: string, destination: string, current: () => void) {
+  try {
+    return await link(temporary, destination);
+  } catch (error) {
+    if (!hardLinksUnsupported(error)) throw error;
+  }
+
+  // FAT and exFAT have no hard links. Reserve the name exclusively and
+  // rename the flushed archive over our empty file so no partial bytes appear.
+  current();
+  const claim = await open(destination, "wx", 0o600);
+  const identity = await claim.stat({ bigint: true }).catch(async (error) => {
+    // Without the file identity we cannot safely remove the reservation.
+    await claim.close().catch(() => undefined);
+    throw error;
+  });
+  const stillOurs = async () => {
+    const entry = await lstat(destination, { bigint: true }).catch(() => null);
+    return entry?.isFile() && entry.size === 0n && sameFsEntry(identity, entry) === "same";
+  };
+  try {
+    await claim.close();
+    if (!(await stillOurs()))
+      throw new Error("The destination changed during export. Choose another location.");
+    current();
+    await rename(temporary, destination);
+  } catch (error) {
+    if (await stillOurs()) await rm(destination, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
 
 /** The owner chooses the destination; app source never receives this filesystem capability. */
 export async function writeDatasetRecoveryExport(input: {
@@ -66,19 +99,7 @@ export async function writeDatasetRecoveryExport(input: {
       ) {
         throw new Error("The recovery export exceeds its size limit.");
       }
-      let offset = 0;
-      while (offset < chunk.byteLength) {
-        current();
-        const result = await handle.write(
-          chunk,
-          offset,
-          chunk.byteLength - offset,
-          byteLength + offset,
-        );
-        if (!result.bytesWritten)
-          throw new Error("dohc could not finish writing the recovery export.");
-        offset += result.bytesWritten;
-      }
+      await handle.writeFile(chunk);
       byteLength += chunk.byteLength;
     }
     if (!byteLength) throw new Error("The recovery export is empty.");
@@ -104,7 +125,7 @@ export async function writeDatasetRecoveryExport(input: {
       throw new Error("The destination changed during export. Choose another location.");
     }
     if (original && input.overwrite) await rename(temporary, destination);
-    else await link(temporary, destination);
+    else await publishNewArchive(temporary, destination, current);
     return { savedPath: destination, byteLength };
   } finally {
     if (!closed) await handle.close();
