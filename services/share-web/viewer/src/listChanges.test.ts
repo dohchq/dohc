@@ -135,6 +135,8 @@ it("asks before it sends a change that names no history, and sends only after a 
 });
 
 it.each([
+  { name: {} },
+  { fields: [{ fieldId: "amount", type: "number", editable: true, name: {} }] },
   { canRead: "false" },
   { canDelete: 1 },
   { canCreate: null },

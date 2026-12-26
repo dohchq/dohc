@@ -36,6 +36,8 @@ export type NewListChange = Request & {
   list: string;
   field?: string;
   text: string;
+  /** Display names for the selected IDs when a kept relation edit is reopened. */
+  relationLabels?: Readonly<Record<string, string>>;
   /** What the form or editor held, to open it again as it was. */
   drafts: unknown;
 };

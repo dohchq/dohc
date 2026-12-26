@@ -79,6 +79,7 @@ let host: HTMLDivElement,
   denyCreates: boolean,
   labelField: "relation" | "attachment" | null,
   manyRelations: boolean,
+  refreshedLabel: string | undefined,
   twoTables: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
@@ -320,7 +321,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           ok: true,
           result: {
             options: [
-              { value: "person-id", label: "Maya" },
+              { value: "person-id", label: refreshedLabel ?? "Maya" },
               { value: "other-id", label: "Ana" },
             ],
             nextCursor: null,
@@ -337,6 +338,9 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             rows: args.recordId ? rows.filter((row) => row.id === args.recordId) : rows,
             nextCursor: args.after ? null : nextCursor,
             files: {},
+            ...(refreshedLabel
+              ? { relations: { detail: { [JSON.stringify("person-id")]: refreshedLabel } } }
+              : {}),
           },
         });
       const write = { operation, ...args } as Write;
@@ -393,6 +397,7 @@ beforeEach(() => {
   denyRows = denyCreates = false;
   labelField = null;
   manyRelations = false;
+  refreshedLabel = undefined;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -1726,26 +1731,68 @@ describe("record actions across a refresh", () => {
     expect(button("Save")).toBeUndefined();
   });
 
-  it("keeps both relation labels when a compatible refresh separates the selections", async () => {
-    labelField = "relation";
-    manyRelations = true;
-    const finish = await delayedAdd();
-    heldPath = "collection";
-    await act(async () => finish());
-    await settle(() => !!letGo);
-    await press("Edit Detail: empty");
-    await shows("Maya");
-    const options = () =>
-      host.querySelectorAll<HTMLInputElement>('.named-cell-editor input[type="checkbox"]');
-    await act(async () => options()[0]!.click());
-    await act(async () => letGo!());
-    await act(async () => options()[1]!.click());
-    fates = ["lost-answer"];
-    await press("Save");
-    await shows(LOST);
-    expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
-    expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
-  });
+  it.each([false, true])(
+    "keeps the selected name through reopening until deselected (reselect %s)",
+    async (reselect) => {
+      labelField = "relation";
+      manyRelations = true;
+      await openTrip();
+      await press("Edit Detail: empty");
+      await shows("Maya");
+      const choose = async (index: number) =>
+        act(async () =>
+          host
+            .querySelectorAll<HTMLInputElement>('.named-cell-editor input[type="checkbox"]')
+            [index]!.click(),
+        );
+      await choose(0);
+      fates = [{ refused: { code: "invalid", message: "Try another." } }];
+      await press("Save");
+      await shows("Try another.");
+      if (button("Cancel", cards())) await press("Cancel", cards());
+      refreshedLabel = "Mia";
+      await press("Edit", cards());
+      await shows("Mia");
+      if (reselect) {
+        await choose(0);
+        await choose(0);
+      }
+      await choose(1);
+      fates = ["lost-request"];
+      await press("Save");
+      await shows("dohc could not confirm this change.");
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe(
+        reselect ? "Mia, Ana" : "Maya, Ana",
+      );
+      expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
+      expect(writes[1]).not.toHaveProperty("relationLabels");
+    },
+  );
+
+  it.each([undefined, "Mia"])(
+    "keeps both selected names when a refresh supplies %s",
+    async (label) => {
+      labelField = "relation";
+      manyRelations = true;
+      const finish = await delayedAdd();
+      heldPath = "collection";
+      await act(async () => finish());
+      await settle(() => !!letGo);
+      await press("Edit Detail: empty");
+      await shows("Maya");
+      const options = () =>
+        host.querySelectorAll<HTMLInputElement>('.named-cell-editor input[type="checkbox"]');
+      await act(async () => options()[0]!.click());
+      refreshedLabel = label;
+      await act(async () => letGo!());
+      await act(async () => options()[1]!.click());
+      fates = ["lost-answer"];
+      await press("Save");
+      await shows(LOST);
+      expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+      expect(writes[1]?.value).toEqual(["person-id", "other-id"]);
+    },
+  );
 
   it.each([
     ["relation", "replacement"],

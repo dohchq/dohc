@@ -2,6 +2,7 @@
 export type Rules = { revision: number; revisionSha256: string; history?: string };
 type Column = {
   fieldId: string;
+  name?: string;
   type: string;
   editable: boolean;
   reversible?: boolean;
@@ -10,6 +11,7 @@ type Column = {
 };
 type Table = {
   tableId: string;
+  name?: string;
   canRead?: boolean;
   canCreate?: boolean;
   canDelete?: boolean;
@@ -81,12 +83,14 @@ export function canEdit(
 }
 
 const optionalFlag = (value: unknown) => value === undefined || typeof value === "boolean";
+const optionalName = (value: unknown) => value === undefined || typeof value === "string";
 
 function validTable(table: Table) {
   const fields = new Set<string>();
   return (
     typeof table?.tableId === "string" &&
     !!table.tableId &&
+    optionalName(table.name) &&
     optionalFlag(table.canRead) &&
     optionalFlag(table.canCreate) &&
     optionalFlag(table.canDelete) &&
@@ -96,6 +100,7 @@ function validTable(table: Table) {
         return false;
       fields.add(field.fieldId);
       return (
+        optionalName(field.name) &&
         typeof field.type === "string" &&
         !!field.type &&
         typeof field.editable === "boolean" &&
@@ -113,6 +118,7 @@ function validTable(table: Table) {
 export function validDescription(value: Record<string, unknown>, datasetId: string) {
   return (
     value.datasetId === datasetId &&
+    optionalName(value.name) &&
     Number.isSafeInteger(value.revision) &&
     typeof value.revisionSha256 === "string" &&
     /^[0-9a-f]{64}$/.test(value.revisionSha256) &&

@@ -95,6 +95,7 @@ type Editing = {
   id: object;
   /** Keep labels from the moment of selection, even if a later page omits them. */
   draftText?: string;
+  relationLabels?: Readonly<Record<string, string>>;
   context: Context;
   field: Field;
   undo?: boolean;
@@ -317,6 +318,23 @@ function shown(
   }
   if (typeof value === "boolean") return value ? "Yes" : "No";
   return Array.isArray(value) ? value.join(", ") : String(value);
+}
+
+/** A refreshed row may use a different name. Keep each selected name until deselection. */
+function selectedNames(
+  field: Field,
+  draft: DraftValue,
+  relations: Record<string, Record<string, string>>,
+  previous?: Editing["relationLabels"],
+) {
+  if (field.type !== "relation" || !Array.isArray(draft)) return undefined;
+  const names: Record<string, string> = {};
+  for (const id of draft) {
+    const key = JSON.stringify(id);
+    const name = previous?.[key] ?? relations[field.fieldId]?.[key];
+    if (name !== undefined) names[key] = name;
+  }
+  return names;
 }
 
 function toDraft(field: Pick<Field, "type" | "relation">, value: unknown): DraftValue {
@@ -706,7 +724,12 @@ export function CollectionTable(props: {
     return (
       edit.copy ??
       edit.draftText ??
-      shown(edit.draft, edit.field, latestFiles.current, latestRelations.current)
+      shown(
+        edit.draft,
+        edit.field,
+        latestFiles.current,
+        edit.relationLabels ? { [edit.fieldId]: edit.relationLabels } : latestRelations.current,
+      )
     );
   }
 
@@ -946,15 +969,7 @@ export function CollectionTable(props: {
       const incomingRelations =
         (page.relations as Record<string, Record<string, string>> | undefined) ?? {};
       setRelations((current) => {
-        if (!after) {
-          // Other selections in a multi-relation draft may be off this page.
-          if (!matches || edit?.field.type !== "relation" || !edit.field.relation?.many)
-            return incomingRelations;
-          return {
-            ...incomingRelations,
-            [edit.fieldId]: { ...current[edit.fieldId], ...incomingRelations[edit.fieldId] },
-          };
-        }
+        if (!after) return incomingRelations;
         const merged: Record<string, Record<string, string>> = { ...current };
         for (const [fid, map] of Object.entries(incomingRelations)) {
           merged[fid] = { ...merged[fid], ...map };
@@ -1094,6 +1109,7 @@ export function CollectionTable(props: {
       version: expectedVersion,
       draft: change.drafts as DraftValue,
       draftText: change.text,
+      relationLabels: change.relationLabels,
       history,
       from: change,
       checkFirst: change.state === "check",
@@ -1227,6 +1243,7 @@ export function CollectionTable(props: {
             ? copyText(edit)
             : shown(value, field, files, relations),
         drafts: edit.draft,
+        relationLabels: edit.relationLabels,
         request: editRequest(edit, field, value),
       },
       edit.from,
@@ -2075,17 +2092,29 @@ export function CollectionTable(props: {
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
   const editor = (field: Field, row: Row, edit: Editing) => {
     const set = (draft: DraftValue) =>
-      setEditing((current) =>
-        current && current.id === edit.id && !current.saving && current.copy === undefined
-          ? {
-              ...current,
-              draft,
-              undo: false,
-              draftText: shown(draft, field, latestFiles.current, latestRelations.current),
-              notice: undefined,
-            }
-          : current,
-      );
+      setEditing((current) => {
+        if (!current || current.id !== edit.id || current.saving || current.copy !== undefined)
+          return current;
+        const relationLabels = selectedNames(
+          field,
+          draft,
+          latestRelations.current,
+          current.relationLabels,
+        );
+        return {
+          ...current,
+          draft,
+          undo: false,
+          relationLabels,
+          draftText: shown(
+            draft,
+            field,
+            latestFiles.current,
+            relationLabels ? { [field.fieldId]: relationLabels } : latestRelations.current,
+          ),
+          notice: undefined,
+        };
+      });
     const keys = (event: KeyboardEvent<HTMLFormElement>) => {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -2333,6 +2362,7 @@ export function CollectionTable(props: {
                   return;
                 }
                 setSaved(null);
+                const draft = toDraft(field, undo!.value);
                 void save(
                   {
                     id: {},
@@ -2343,7 +2373,8 @@ export function CollectionTable(props: {
                     rowId,
                     fieldId: field.fieldId,
                     version,
-                    draft: toDraft(field, undo!.value),
+                    draft,
+                    relationLabels: selectedNames(field, draft, latestRelations.current),
                     history: saved.context.rules.history,
                   },
                   field,
@@ -2445,6 +2476,7 @@ export function CollectionTable(props: {
                                 onClick={() => {
                                   if (!current(context)) return;
                                   clearTable();
+                                  const draft = toDraft(field, rawValue);
                                   setEditing({
                                     id: {},
                                     context,
@@ -2454,7 +2486,12 @@ export function CollectionTable(props: {
                                     rowId: row.id,
                                     fieldId: field.fieldId,
                                     version: row.version,
-                                    draft: toDraft(field, rawValue),
+                                    draft,
+                                    relationLabels: selectedNames(
+                                      field,
+                                      draft,
+                                      latestRelations.current,
+                                    ),
                                   });
                                 }}
                               >
