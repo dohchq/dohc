@@ -313,9 +313,8 @@ export function newAutomation(all: readonly FieldDefinition[], table: string | n
 }
 
 /**
- * For each top-level step, the places of its reach verdicts among all of an
- * automation's verdicts, in the order the executor walks the steps: a
- * step, then the steps an If runs, then its otherwise steps.
+ * Fallback for older summaries without a step index. Document checks follow
+ * step order, with the two branches of an If immediately after it.
  */
 export function reachPlaces(steps: readonly AutomationStep[], first = 0): number[][] {
   let next = first;

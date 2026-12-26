@@ -600,10 +600,21 @@ export function datasetReachSteps(
   );
   const reads = definition.operations.filter((operation) => operation.kind === "read");
   const operations = invokedOperations(definition, resolved, code);
+  // Index within this destination only. Trigger reads and formula fields
+  // have no step of their own, but a Set may also need the trigger's read.
+  const ordinals = new Map<string, number[]>();
+  const recordUse = (operation: DatasetOperation, ordinal: number) => {
+    const uses = ordinals.get(operation.operationId) ?? [];
+    uses.push(ordinal);
+    ordinals.set(operation.operationId, uses);
+  };
+  for (const [ordinal, { operation }] of steps) recordUse(operation, ordinal);
+  for (const [ordinal, read] of resolved.rereads) recordUse(read, ordinal);
   const invokedReads = operations.filter((operation) => operation.kind === "read");
   return [
     ...operations.map((operation): ReachStep => ({
       kind: "dataset-operation",
+      sourceOrdinals: ordinals.get(operation.operationId) ?? [],
       collection,
       datasetId: definition.datasetId,
       operations: definition.operations,

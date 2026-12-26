@@ -844,17 +844,25 @@ function chatReachOf(
 ): ReachStep[] {
   switch (step.kind) {
     case "post":
-      return [{ kind: "post", group: reachGroup(step.group, chat) }];
+      return [{ kind: "post", group: reachGroup(step.group, chat), sourceOrdinals: [ordinal] }];
     case "wake-agent":
       // A personal step: it acts as its person, so it reaches only what they do alone.
       return [
         {
           kind: "personal",
+          sourceOrdinals: [ordinal],
           person: { userId: step.person, name: chat?.person(step.person) ?? "that person" },
         },
       ];
     case "http":
-      return [{ kind: "http", target: httpStepTargetLabel(step), stepOrdinal: ordinal }];
+      return [
+        {
+          kind: "http",
+          target: httpStepTargetLabel(step),
+          stepOrdinal: ordinal,
+          sourceOrdinals: [ordinal],
+        },
+      ];
     case "notify":
       return step.to.flatMap((person): ReachStep[] =>
         isFormula(person) || typeof person.value !== "string"
@@ -862,6 +870,7 @@ function chatReachOf(
           : [
               {
                 kind: "notify",
+                sourceOrdinals: [ordinal],
                 person: { userId: person.value, name: chat?.person(person.value) ?? "that person" },
               },
             ],
@@ -889,21 +898,42 @@ export function reachStepsOf(
   for (const { ordinal, step } of everyStep(steps)) {
     if (step.kind === "set") {
       const bound = step.records === null ? null : bindings.get(step.records);
-      reach.push({ kind: "change-records", collection: target(bound ? bound.collection : null) });
+      reach.push({
+        kind: "change-records",
+        collection: target(bound ? bound.collection : null),
+        sourceOrdinals: [ordinal],
+      });
     } else if (step.kind === "add-record") {
-      reach.push({ kind: "change-records", collection: target(step.collection) });
+      reach.push({
+        kind: "change-records",
+        collection: target(step.collection),
+        sourceOrdinals: [ordinal],
+      });
     } else if (step.kind === "find") {
-      reach.push({ kind: "find-records", collection: target(step.collection) });
+      reach.push({
+        kind: "find-records",
+        collection: target(step.collection),
+        sourceOrdinals: [ordinal],
+      });
     } else if (step.kind === "run" || step.kind === "run-file") {
       // Code reads the trigger record, so everyone who can edit the code must
       // be able to view this Collection. What it changes is checked once it
       // has run.
-      reach.push({ kind: "find-records", collection });
+      reach.push({ kind: "find-records", collection, sourceOrdinals: [ordinal] });
     } else {
       reach.push(...chatReachOf(step, ordinal, chat));
     }
   }
   return reach;
+}
+
+/** Index the final inventory for display, after grouping and deduplicating checks. */
+export function reachByStep(automation: Automation, reach: readonly ReachStep[]): number[][] {
+  const byStep = stepsInOrder(automation).map((): number[] => []);
+  reach.forEach((check, index) => {
+    for (const ordinal of check.sourceOrdinals ?? []) byStep[ordinal]!.push(index);
+  });
+  return byStep;
 }
 
 /**

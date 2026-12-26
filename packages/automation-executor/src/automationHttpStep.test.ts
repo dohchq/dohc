@@ -317,6 +317,7 @@ describe("automation http steps", () => {
       expect(listed3.automations[0].reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+        byStep: [[0], [1]],
       });
 
       const listedReach = async () => {
@@ -339,6 +340,7 @@ describe("automation http steps", () => {
       expect((await listedReach()).reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+        byStep: [[0], [1]],
       });
       // Deleting and recreating a secret (new createdAtMs) holds the step again.
       replaceSecret("SLACK_HOOK", { createdAtMs: 999, generation: 1 });
@@ -380,6 +382,7 @@ describe("automation http steps", () => {
       expect((await listedReach()).reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+        byStep: [[0], [1]],
       });
 
       // Tweaking a helper script preserves the approved HTTP step while solo,
@@ -393,6 +396,7 @@ describe("automation http steps", () => {
       expect(listed4.automations[0].reach).toEqual({
         kind: "checked",
         steps: [{ verdict: "allowed" }, { verdict: "allowed" }],
+        byStep: [[0], [1]],
       });
       roster = {
         kind: "owner",

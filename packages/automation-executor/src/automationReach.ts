@@ -185,6 +185,8 @@ export type ReachStep = (
   | { kind: "http"; target: string; stepOrdinal: number }
 ) & {
   /** Retains a static step's existing hold identity when storage-specific checks expand. */ identity?: string;
+  /** Steps to label in the builder. Several can share an operation, and some checks are global. */
+  sourceOrdinals?: readonly number[];
 };
 
 /** A dataset operation a step invokes. */

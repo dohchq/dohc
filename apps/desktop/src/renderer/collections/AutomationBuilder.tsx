@@ -984,33 +984,25 @@ function entryOf(
   };
 }
 
-/**
- * Entries for `steps`, each with its saved verdict. `first` is the place of
- * the list's first verdict among the automation's, which counts an If's
- * steps after the If and before the steps that follow it.
- */
-function entriesOf(
-  steps: readonly AutomationStep[],
-  reach: Reach | null,
-  first: number,
-  findKind: FindKind,
-): StepEntry[] {
-  let next = first;
-  return reachPlaces(steps, first).map((places, index) => {
-    const step = steps[index]!;
-    const start = next;
-    next += places.length;
-    if (step.kind !== "if") return entryOf(step, verdictOf(places, reach), findKind);
-    return entryOf(step, null, findKind, {
-      do: entriesOf(step.do, reach, start, findKind),
-      otherwise: entriesOf(
-        step.otherwise,
-        reach,
-        start + reachPlaces(step.do).flat().length,
-        findKind,
-      ),
+/** Consume the same depth-first ordinals as the executor, including each If itself. */
+function entriesOf(automation: Automation, reach: Reach | null, findKind: FindKind): StepEntry[] {
+  const byStep = reach?.kind === "checked" ? reach.byStep : undefined;
+  let next = 0;
+  let legacyPlace = automation.when.kind === "group-message" ? 1 : 0;
+  const visit = (steps: readonly AutomationStep[]): StepEntry[] =>
+    steps.map((step) => {
+      const ordinal = next++;
+      if (step.kind === "if")
+        return entryOf(step, null, findKind, {
+          do: visit(step.do),
+          otherwise: visit(step.otherwise),
+        });
+      const places =
+        byStep === undefined ? reachPlaces([step], legacyPlace)[0]! : (byStep[ordinal] ?? []);
+      legacyPlace += places.length;
+      return entryOf(step, verdictOf(places, reach), findKind);
     });
-  });
+  return visit(automation.do);
 }
 
 /**
@@ -1380,12 +1372,7 @@ function draftOf(automation: Automation, reach: Reach | null, findKind: FindKind
     matching: conditionDraftOf(
       automation.when.kind === "starts-matching" ? automation.when.condition : null,
     ),
-    steps: entriesOf(
-      automation.do,
-      reach,
-      automation.when.kind === "group-message" ? 1 : 0,
-      findKind,
-    ),
+    steps: entriesOf(automation, reach, findKind),
   };
 }
 
@@ -1457,6 +1444,7 @@ export function AutomationBuilder(props: {
   );
   // The other Collections whose fields or tables this builder asked for, while it still waits or once they came.
   const requested = useRef(new Set<string>());
+  const [fieldAttempt, setFieldAttempt] = useState(0);
   // The Groups a Group trigger or a Post in a Group step can name: null until main answers, "failed" when it
   // could not, and "unavailable" in a shared view, whose automations run on the owner's computer.
   const [groupList, setGroupList] = useState<readonly Group[] | null | "failed" | "unavailable">(
@@ -2032,11 +2020,16 @@ export function AutomationBuilder(props: {
             );
         })
         .catch((error: unknown) => {
-          if (scope.isCurrent(epoch))
-            onError(`dohc could not read the fields of ${collectionName(path)}.`, error);
+          if (!scope.isCurrent(epoch)) return;
+          requested.current.delete(path);
+          onError(`dohc could not read the fields of ${collectionName(path)}.`, error, () => {
+            // Recheck the current draft. The step may have moved to another Collection.
+            if (scope.isCurrent(epoch) && !requested.current.has(path))
+              setFieldAttempt((attempt) => attempt + 1);
+          });
         });
     }
-  }, [targetPaths.join("\n"), targets]);
+  }, [targetPaths.join("\n"), targets, fieldAttempt]);
 
   /** Main's check of this exact automation: what the file contract refuses, each formula's syntax, and each Find its Collection cannot query. */
   const check = async (target: Automation, key: string) => {

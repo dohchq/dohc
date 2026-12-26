@@ -93,6 +93,7 @@ import {
   parseCollectionAutomationId,
   scheduleHash,
   stepsInOrder,
+  reachByStep,
   subscriptionFor,
 } from "./automationPlan";
 import { noticeListOf } from "./automationNoticeList";
@@ -685,9 +686,9 @@ export type CollectionAutomationSummary =
        * run yet, or a field its Collection does not have.
        */
       cannotRun: string | null;
-      /** Each step's reach in step order, or why dohc cannot check who can edit yet. */
+      /** Verdicts in inventory order. byStep lists their indexes for each depth-first step. */
       reach:
-        | { kind: "checked"; steps: CollectionAutomationStepReach[] }
+        | { kind: "checked"; steps: CollectionAutomationStepReach[]; byStep?: number[][] }
         | { kind: "waiting"; reason: string };
       /** Its newest run on this computer, or null when it has not run here. */
       lastRun: { state: AutomationClaimSummary["state"]; atMs: number } | null;
@@ -2446,7 +2447,10 @@ export class CollectionAutomations {
             }
           : { verdict: "allowed" };
       });
-      return { ...summary, reach: { kind: "checked", steps } };
+      return {
+        ...summary,
+        reach: { kind: "checked", steps, byStep: reachByStep(automation, reachSteps) },
+      };
     });
     const dataset =
       unapproved || roster.kind === "unknown" ? undefined : this.datasets.get(collectionPath);
@@ -4633,7 +4637,10 @@ export class CollectionAutomations {
       }).map((step): CollectionAutomationStepReach =>
         step.allowed ? { verdict: "allowed" } : { verdict: "stopped", reason: step.reason },
       );
-      return { ...summary, reach: { kind: "checked", steps: reach } };
+      return {
+        ...summary,
+        reach: { kind: "checked", steps: reach, byStep: reachByStep(automation, steps) },
+      };
     });
     const addsStay = tablesWithoutUndo(dataset, roster, collection, indexed.file.entries);
     return {
