@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 // Copy the actual preparer; replace only its external command and staging boundaries.
-export function createPrepareFixture(root, buildSource, { commit = true } = {}) {
+export function createPrepareFixture(root) {
   const put = (path, contents) => {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), contents);
@@ -15,18 +15,16 @@ export function createPrepareFixture(root, buildSource, { commit = true } = {}) 
   );
   put("pnpm-lock.yaml", "new-lock");
   put("node_modules/installed.txt", "old-lock");
-  put("scripts/verification/build.mjs", readFileSync(buildSource));
-  put(
-    "scripts/verification/cancellation.mjs",
-    readFileSync(new URL("./cancellation.mjs", import.meta.url)),
-  );
+  for (const file of ["build.mjs", "cancellation.mjs"])
+    put(`scripts/verification/${file}`, readFileSync(new URL(file, import.meta.url)));
   put(
     "tools/rust-engine-program/build-slot.mjs",
-    "export const acquireExclusiveSlot=()=>null; export const capBuildParallelism=source=>({...source}); export const resolveBuildBudget=()=>null; export const freeDiskGb=()=>100; export const acquireBuildSlot=()=>{throw Error('not expected')};  export const acquireVerificationSlot=()=>null;",
-  );
-  put(
-    "scripts/verification/admission.mjs",
-    "export const admissionPreflight=()=>{};export const installedDependenciesMatch=()=>false;",
+    `
+    export const capBuildParallelism = source => ({ ...source });
+    export const resolveBuildBudget = () => null;
+    export const freeDiskGb = () => 100;
+    export const acquireBuildSlot = () => { throw Error("not expected"); };
+    `,
   );
   put("apps/desktop/scripts/require-e2e-engine.mjs", "export const requireE2eEngine=()=>{};");
   put(
@@ -84,29 +82,21 @@ export function createPrepareFixture(root, buildSource, { commit = true } = {}) 
   );
   const git = (args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
   git(["init"]);
-  if (commit) {
-    git(["add", "."]);
-    git([
-      "-c",
-      `core.hooksPath=${join(root, "no-hooks")}`,
-      "-c",
-      "commit.gpgsign=false",
-      "-c",
-      "user.name=Fixture",
-      "-c",
-      "user.email=fixture@example.invalid",
-      "commit",
-      "-m",
-      "Fixture",
-    ]);
-  }
-  return ({
-    failInstall = false,
-    statusOnly = false,
-    platform = process.platform,
-    arch = process.arch,
-    install = true,
-  } = {}) =>
+  git(["add", "."]);
+  git([
+    "-c",
+    `core.hooksPath=${join(root, "no-hooks")}`,
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.invalid",
+    "commit",
+    "-m",
+    "Fixture",
+  ]);
+  return ({ failInstall = false, install = true } = {}) =>
     spawnSync(
       process.execPath,
       [
@@ -118,10 +108,8 @@ export function createPrepareFixture(root, buildSource, { commit = true } = {}) 
     const exec=cp.execFileSync;
     cp.execFileSync=(command,...args)=>command==='rustc'?Buffer.from('fixture rustc'):exec(command,...args);
     syncBuiltinESMExports();
-    Object.defineProperty(process,'platform',{value:${JSON.stringify(platform)}});
-    Object.defineProperty(process,'arch',{value:${JSON.stringify(arch)}});
     const {prepare,preparedStatus}=await import('./scripts/verification/build.mjs');
-    if(!${statusOnly}) await prepare({install:${install}});
+    await prepare({install:${install}});
     console.log(JSON.stringify({desktopPrepared:preparedStatus('desktop'),enginePrepared:preparedStatus('engine')}));
   `,
       ],
