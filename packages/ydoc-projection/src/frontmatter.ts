@@ -764,12 +764,17 @@ function rootKeyEntries(text: string): RootKeyEntry[] | undefined {
     }
     const last = entries.at(-1);
     if (!isKey && last !== undefined) {
-      // A keep-chomped block scalar owns the blank lines after it.
-      last.keptBlankLines =
+      last.keptBlankLines = 0;
+      if (
         event.type === EVENT_SCALAR &&
         (event.style === SCALAR_STYLE_LITERAL_BLOCK || event.style === SCALAR_STYLE_FOLDED_BLOCK)
-          ? Math.max(0, (/\n*$/u.exec(getScalarValue(text, event))?.[0].length ?? 0) - 1)
-          : 0;
+      ) {
+        // Only a nonempty content line needs its own terminator.
+        const value = getScalarValue(text, event);
+        let end = value.length;
+        while (end > 0 && value[end - 1] === "\n") end--;
+        last.keptBlankLines = end === 0 ? value.length : Math.max(0, value.length - end - 1);
+      }
     }
     if (!isRootKey) continue;
     const position =

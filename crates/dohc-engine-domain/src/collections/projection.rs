@@ -186,10 +186,7 @@ pub fn project_collections_in_tx(
             &record_id,
             &parsed.schema,
             &frontmatter.value,
-            FieldProvenance::Parsed {
-                non_finite_fields: &frontmatter.non_finite_fields,
-                unsupported_tag_fields: &frontmatter.unsupported_tag_fields,
-            },
+            Some(&frontmatter.provenance),
         )?;
     }
     next.heads = heads;
