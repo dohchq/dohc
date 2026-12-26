@@ -177,7 +177,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
     // What B's window hears from here on, so a board that stays stale says
     // whether the pull's activity reached it.
     await page.evaluate(() => {
-      const win = window as Window & { boardActivity: unknown[] };
+      const win = window as typeof window & { boardActivity: unknown[] };
       win.boardActivity = [];
       win.dohcDesktop!.onWorkspaceActivity((event) => {
         win.boardActivity.push({ at: Date.now(), ...event });
@@ -265,7 +265,7 @@ test("@two-computer-drag a drag's field write on one device moves the card on th
         // Names the layer: no activity after the pull is a delivery gap; a
         // board query that answers Doing is a view refresh gap.
         const heard = await page.evaluate(async (id) => {
-          const win = window as Window & { boardActivity: unknown[] };
+          const win = window as typeof window & { boardActivity: unknown[] };
           const board = await win.dohcDesktop!.queryCollectionRecords({
             workspaceId: id,
             collectionPath: "tasks",
