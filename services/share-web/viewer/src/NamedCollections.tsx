@@ -472,8 +472,10 @@ function RelationPicker(props: {
   }, [scopeKey, search]);
 
   const encoded = new Set(selected.map((item) => JSON.stringify(item)));
-  const toggle = (value: string | number) => {
+  const toggle = ({ value, label }: RelationOption) => {
     const key = JSON.stringify(value);
+    // The open picker can outlive a refresh of the table's display labels.
+    onOptionLabels?.({ [key]: label });
     if (many) {
       onChange(
         encoded.has(key)
@@ -532,7 +534,7 @@ function RelationPicker(props: {
                   name={many ? undefined : `rel-${field.fieldId}`}
                   checked={encoded.has(key)}
                   disabled={disabled}
-                  onChange={() => toggle(option.value)}
+                  onChange={() => toggle(option)}
                 />
                 <span>{option.label}</span>
               </label>
@@ -789,9 +791,14 @@ export function CollectionTable(props: {
       publish({ rejected: rules, reason: "rules", unreadableTable: tableId }, source);
       return "no-read";
     }
-    if (page.status === "ready" && page.history !== rules.history) {
-      rejected(rules, "history", source);
-      return "history";
+    if (page.status === "ready") {
+      // A sibling can have a third history. Rejecting just this read's
+      // description would leave that sibling's actions armed.
+      publish({ recordsHistory: page.history }, source);
+      if (page.history !== rules.history) {
+        rejected(rules, "history", source);
+        return "history";
+      }
     }
   }
 
@@ -939,7 +946,15 @@ export function CollectionTable(props: {
       const incomingRelations =
         (page.relations as Record<string, Record<string, string>> | undefined) ?? {};
       setRelations((current) => {
-        if (!after) return incomingRelations;
+        if (!after) {
+          // Other selections in a multi-relation draft may be off this page.
+          if (!matches || edit?.field.type !== "relation" || !edit.field.relation?.many)
+            return incomingRelations;
+          return {
+            ...incomingRelations,
+            [edit.fieldId]: { ...current[edit.fieldId], ...incomingRelations[edit.fieldId] },
+          };
+        }
         const merged: Record<string, Record<string, string>> = { ...current };
         for (const [fid, map] of Object.entries(incomingRelations)) {
           merged[fid] = { ...merged[fid], ...map };
@@ -1041,7 +1056,8 @@ export function CollectionTable(props: {
   };
   const here = changes.filter(inline);
   const token = useRef({}),
-    shownIds = onScreen && state === "ready" ? here.map((change) => change.id) : [];
+    shownIds =
+      onScreen && (state === "ready" || state === "no-read") ? here.map((change) => change.id) : [];
   useEffect(() => lists?.show(token.current, shownIds), [lists, shownIds.join()]);
   useEffect(() => {
     mounted.current = true;
@@ -1053,12 +1069,10 @@ export function CollectionTable(props: {
 
   /** Opens the form or editor an unsent change came from, with what it held. The change stays kept. */
   const reopen = (change: ListChange, loadRow = false) => {
-    if (!current(context) || lists?.get(change.id)?.request !== change.request || !inline(change))
-      return;
-    const row = rows?.find((row) => change.kind === "edit" && row.id === change.request.recordId);
-    if (change.kind === "edit" && !row) return;
-    clearTable();
+    if (lists?.get(change.id)?.request !== change.request || !inline(change)) return;
     if (change.kind === "create") {
+      if (!table?.canCreate) return;
+      clearTable();
       return setCreating({
         drafts: change.drafts as Creating["drafts"],
         history: change.request.history,
@@ -1066,12 +1080,15 @@ export function CollectionTable(props: {
       });
     }
     const { recordId, fieldId, expectedVersion, history } = change.request;
+    const row = rows?.find((row) => row.id === recordId);
+    if (!current(context) || !row) return;
+    clearTable();
     const code = change.why?.kind === "refused" ? change.why.code : "";
     const edit: Editing = {
       id: {},
       context,
       field: table!.fields.find((f) => f.fieldId === fieldId)!,
-      row: row!,
+      row,
       rowId: recordId,
       fieldId,
       version: expectedVersion,
@@ -1101,6 +1118,9 @@ export function CollectionTable(props: {
     if (at !== null && at !== request.tableId) return;
     const quiet = () => void load(undefined, at, true),
       busy = editing !== null || creating !== null || deleting !== null;
+    // A returning widget's first page can predate this save. Read it again
+    // without applying the answer to a table that hasn't loaded yet.
+    if (answer.saved && reading.current) return quiet();
     if (
       change.kind === "edit" &&
       (!current(context) ||
@@ -1117,8 +1137,7 @@ export function CollectionTable(props: {
     if (!answer.saved || change.kind === "create") return quiet();
     const { fieldId, recordId, value } = change.request,
       { version, priorValue } = answer.saved;
-    // A read on its way may have started before this saved.
-    if (!current(context) || reading.current || typeof version !== "number") return quiet();
+    if (!current(context) || typeof version !== "number") return quiet();
     const field = table?.fields.find((field) => field.fieldId === fieldId);
     // The kept change goes next, so its row already shows the value then.
     flushSync(() => {

@@ -1,16 +1,31 @@
 /** What a read can tell other views of this list before the rows arrive. */
 export type Rules = { revision: number; revisionSha256: string; history?: string };
-type Column = { fieldId: string; type: string; editable: boolean };
-type Table = { tableId: string; canRead?: boolean; canDelete?: boolean; fields: Column[] };
+type Column = {
+  fieldId: string;
+  type: string;
+  editable: boolean;
+  reversible?: boolean;
+  relation?: { many: boolean };
+  options?: string[];
+};
+type Table = {
+  tableId: string;
+  canRead?: boolean;
+  canCreate?: boolean;
+  canDelete?: boolean;
+  fields: Column[];
+};
 export type Description = Rules & { tables: Table[] };
 export type Observation =
   | { description: Description }
+  | { recordsHistory: unknown }
   | { rejected: Rules; reason: "rules" | "history"; unreadableTable?: string };
 
 export const sameRules = (a: Rules, b: Rules) =>
   a.revision === b.revision && a.revisionSha256 === b.revisionSha256;
 
 export function difference(stamp: Rules, tableId: string, event: Observation) {
+  if ("recordsHistory" in event) return stamp.history === event.recordsHistory ? null : "history";
   if ("rejected" in event)
     return (!event.unreadableTable || event.unreadableTable === tableId) &&
       sameRules(stamp, event.rejected) &&
@@ -26,7 +41,7 @@ const tableOf = (description: Description, tableId: string) =>
 
 export function compatible(description: Description, tableId: string, event: Observation) {
   if (difference(description, tableId, event)) return false;
-  if ("rejected" in event) return true;
+  if (!("description" in event)) return true;
   const before = tableOf(description, tableId);
   const after = tableOf(event.description, tableId);
   return (
@@ -65,6 +80,35 @@ export function canEdit(
   );
 }
 
+const optionalFlag = (value: unknown) => value === undefined || typeof value === "boolean";
+
+function validTable(table: Table) {
+  const fields = new Set<string>();
+  return (
+    typeof table?.tableId === "string" &&
+    !!table.tableId &&
+    optionalFlag(table.canRead) &&
+    optionalFlag(table.canCreate) &&
+    optionalFlag(table.canDelete) &&
+    Array.isArray(table.fields) &&
+    table.fields.every((field) => {
+      if (typeof field?.fieldId !== "string" || !field.fieldId || fields.has(field.fieldId))
+        return false;
+      fields.add(field.fieldId);
+      return (
+        typeof field.type === "string" &&
+        !!field.type &&
+        typeof field.editable === "boolean" &&
+        optionalFlag(field.reversible) &&
+        (field.relation === undefined || typeof field.relation?.many === "boolean") &&
+        (field.options === undefined ||
+          (Array.isArray(field.options) &&
+            field.options.every((option) => typeof option === "string")))
+      );
+    })
+  );
+}
+
 /** A failed description can never authorize a retry, even on servers without histories. */
 export function validDescription(value: Record<string, unknown>, datasetId: string) {
   return (
@@ -75,8 +119,7 @@ export function validDescription(value: Record<string, unknown>, datasetId: stri
     (value.history === undefined ||
       (typeof value.history === "string" && /^[0-9a-f]{64}$/.test(value.history))) &&
     Array.isArray(value.tables) &&
-    value.tables.every(
-      (table: Table) => typeof table?.tableId === "string" && Array.isArray(table.fields),
-    )
+    value.tables.every(validTable) &&
+    new Set(value.tables.map((table: Table) => table.tableId)).size === value.tables.length
   );
 }

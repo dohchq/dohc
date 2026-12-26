@@ -9,6 +9,7 @@ let user: string | null,
   history: string | undefined,
   answers: (ListAnswer | number | "none" | Promise<ListAnswer>)[],
   operations: string[],
+  tableMetadata: Record<string, unknown>,
   keys: string[],
   lists: ListChanges;
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   history = "1".repeat(64);
   answers = [];
   operations = [];
+  tableMetadata = {};
   keys = [];
   lists = new ListChanges();
   lists.setAccount("ana");
@@ -61,7 +63,11 @@ beforeEach(() => {
             revisionSha256: "a".repeat(64),
             history,
             tables: [
-              { tableId: "costs", fields: [{ fieldId: "amount", type: "number", editable: true }] },
+              {
+                tableId: "costs",
+                fields: [{ fieldId: "amount", type: "number", editable: true }],
+                ...tableMetadata,
+              },
             ],
           },
         });
@@ -123,6 +129,36 @@ it("asks before it sends a change that names no history, and sends only after a 
   expect(await lists.tryAgain("a")).toBe("ask");
   expect(state("a")).toBe("unconfirmed");
   expect(keys).toEqual(["a"]);
+  await lists.tryAgain("a", true);
+  await vi.waitFor(() => expect(lists.count).toBe(0));
+  expect(keys).toEqual(["a", "a"]);
+});
+
+it.each([
+  { canRead: "false" },
+  { canDelete: 1 },
+  { canCreate: null },
+  { fields: [{ fieldId: "amount", type: "number", editable: "true" }] },
+  { fields: [{ fieldId: "amount", type: "number", editable: true, reversible: "false" }] },
+  {
+    fields: [
+      { fieldId: "amount", type: "number", editable: true },
+      { fieldId: "amount", type: "text", editable: false },
+    ],
+  },
+])("keeps a legacy draft unconfirmed on malformed preflight %j", async (metadata) => {
+  history = undefined;
+  answers = ["none", { saved: { version: 5 } }];
+  const old = change("a");
+  delete old.request.history;
+  await lists.submit(old);
+  await left("a", "saving");
+  tableMetadata = metadata;
+  await lists.tryAgain("a", true);
+  expect(keys).toEqual(["a"]);
+  expect(lists.get("a")).toMatchObject({ state: "unconfirmed", text: "1010" });
+  expect(lists.get("a")?.request).toBe(old.request);
+  tableMetadata = {};
   await lists.tryAgain("a", true);
   await vi.waitFor(() => expect(lists.count).toBe(0));
   expect(keys).toEqual(["a", "a"]);
@@ -285,6 +321,20 @@ it.each([
   await left("a", "saving");
   expect(state("a")).toBe("unconfirmed");
   expect(keys).toEqual(["a", "new"]);
+});
+
+it("keeps an edit for review when records show another history, even if the first returns", async () => {
+  const edit = change("a");
+  await lists.submit(edit);
+  await left("a", "saving");
+  lists.observe("home", "budget", { recordsHistory: history });
+  expect(state("a")).toBe("unconfirmed");
+  lists.observe("home", "budget", { recordsHistory: "3".repeat(64) });
+  lists.observe("home", "budget", { recordsHistory: history });
+  await lists.tryAgain("a", true);
+  expect(state("a")).toBe("check");
+  expect(lists.get("a")?.request).toBe(edit.request);
+  expect(keys).toEqual(["a"]);
 });
 
 it("ignores a different home or list but catches an observation just before sending", async () => {
