@@ -5,12 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
+import { sizeListTable, resetListPages } from "../testing/listPage";
 import { requestTransactionalRecordFocus } from "./collections/transactionalRecordFocus";
 import type { CollectionTableView } from "./collectionTableViews";
 import { LastRows, LastRowsProvider } from "./lastRows";
 import {
-  resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
@@ -94,15 +93,8 @@ const say = (what: keyof typeof heard, event: Heard) =>
     for (const listener of heard[what]) listener(event);
   });
 
-// The table's virtualizer reads offsetWidth and offsetHeight, which jsdom reports as 0, so every element
-// gets a nonzero box and the rows render.
-const boxes = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
 beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
+  sizeListTable(900);
   const listen = (to: keyof typeof heard) => (listener: (event: Heard) => void) => {
     heard[to].add(listener);
     return () => heard[to].delete(listener);
@@ -119,12 +111,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
-  await Promise.resolve();
-  resetKeptCollectionEditsForTests();
-  resetCollectionFieldWritesForTests();
+  await resetListPages();
   Reflect.deleteProperty(window, "dohcDesktop");
-  for (const [key, descriptor] of Object.entries(boxes))
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
 });
 
 type PageProps = ComponentProps<typeof TransactionalCollectionPage>;

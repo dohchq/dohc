@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import * as fileHost from "../fileViewHost";
+import {
+  consumeTransactionalRecordFocus,
+  clearTransactionalRecordFocus,
+} from "../collections/transactionalRecordFocus";
+import { afterEach, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { collectionsRefusalError } from "../../ipc/errorWords";
 import { deferred } from "../../testing/deferred";
@@ -636,6 +641,14 @@ it("adds a doctype to the inspected file, checks again and undoes only that edit
 });
 
 it("keeps an unapproved app stopped, then runs its own view without editor actions", async () => {
+  const openTable = vi.fn(() => true);
+  const host = vi
+    .spyOn(fileHost, "useFileViewHost")
+    .mockReturnValue({ openTable } as unknown as fileHost.FileViewHost);
+  onTestFinished(() => {
+    host.mockRestore();
+    clearTransactionalRecordFocus("home");
+  });
   const open = vi.fn();
   const ctx = {
     workspaceId: "home",
@@ -750,6 +763,33 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     [{ kind: "file", path: "orders/info.md" }],
     [{ kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" }],
   ]);
+  const scope = {
+    workspaceId: "home",
+    datasetPath: "orders/dataset.json",
+    datasetId: "stock",
+    tableId: "item",
+    groupId: "file-table",
+  };
+  const target = {
+    viewId,
+    kind: "app-open-collection" as const,
+    datasetPath: scope.datasetPath,
+    datasetId: scope.datasetId,
+    tableId: scope.tableId,
+  };
+  emit({ ...target, history: false, recordKey: "5" });
+  expect(openTable).toHaveBeenCalledWith(scope.datasetPath, scope.tableId);
+  expect(consumeTransactionalRecordFocus(scope)).toMatchObject({
+    lookup: { kind: "key", recordKey: "5" },
+    edit: true,
+    expectedDatasetId: "stock",
+  });
+  emit({ ...target, history: true });
+  expect(consumeTransactionalRecordFocus(scope)).toMatchObject({
+    lookup: { kind: "history" },
+    expectedDatasetId: "stock",
+  });
+  expect(open).toHaveBeenCalledTimes(2);
   act(() => emit({ viewId, kind: "download-blocked", filename: "report.csv" }));
   expect(reportFailure).toHaveBeenCalledWith(
     expect.objectContaining({

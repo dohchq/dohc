@@ -1,15 +1,21 @@
 // @vitest-environment jsdom
+import { sizeListTable, resetListPages } from "../testing/listPage";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import * as fileHost from "./fileViewHost";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import {
+  requestTransactionalRecordFocus,
+  consumeTransactionalRecordFocus,
+  clearTransactionalRecordFocus,
+} from "./collections/transactionalRecordFocus";
 import { deferred, type Deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { DATASET_RATE_LIMITED, ipcWireError } from "../ipc/errorWords";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
-  resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
@@ -152,7 +158,13 @@ function setup(overrides: Partial<React.ComponentProps<typeof TransactionalColle
     onError,
     onNotice,
     props,
-    ...render(<TransactionalCollectionPage {...props} />),
+    ...render(<TransactionalCollectionPage {...props} />, {
+      wrapper: ({ children }) => (
+        <WorkspaceSessionProvider workspaceId={props.workspaceId}>
+          {children}
+        </WorkspaceSessionProvider>
+      ),
+    }),
   };
 }
 function command(name: string | RegExp): HTMLElement {
@@ -166,27 +178,11 @@ const sent = (invoke: Invoke, operationId: string) =>
     .map(([request]) => request)
     .filter((request) => request.operationId === operationId);
 
-// The table's virtualizer reads offsetWidth and offsetHeight, which jsdom reports as 0, so every element
-// gets a nonzero box and the rows render (CollectionPage.test.tsx precedent).
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
+beforeEach(() => sizeListTable(900));
 afterEach(async () => {
   cleanup();
-  // A table that closes hands a new row it still holds to its queue, a moment after it closes. That is taken before the queues are cleared.
-  await Promise.resolve();
-  resetKeptCollectionEditsForTests();
-  // The list of unsaved Collection changes outlives a page, and a test.
-  resetCollectionFieldWritesForTests();
-  for (const [key, descriptor] of Object.entries(offsetDescriptors))
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+  await resetListPages();
 });
-
 const grid = () => screen.getByRole("grid");
 function cell(field: string, row = 0): HTMLElement {
   const column = within(grid())
@@ -831,6 +827,351 @@ describe("Undo pressed while an edit still saves", () => {
   });
 });
 
+it.each([true, false])(
+  "keeps page history when a failed read is retried (placement: %s)",
+  async (placement) => {
+    let refuse = placement;
+    const invoke = vi.fn(async ({ input, operationId }: TransactionalInvoke) => {
+      if (operationId === edit) return { result: receipt(3, 2) };
+      if (!(input as { after?: unknown }).after) return { result: page("Alice", true) };
+      if (refuse) throw Error("Did not read page two");
+      return {
+        result: {
+          rows: [{ id: 2, version: 2, values: { [name]: "Bea", [amount]: 7, [status]: "New" } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    });
+    const view = setup({
+      invoke,
+      placementView: placement
+        ? {
+            value: {
+              viewId: id(27),
+              name: "Fair",
+              kind: "table",
+              filters: [],
+              sort: null,
+              search: "",
+            },
+            change: vi.fn(),
+          }
+        : undefined,
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    if (!placement) {
+      await screen.findByText("Bea");
+      refuse = true;
+      type("Name", "Beatrice");
+    }
+    await waitFor(() => expect(view.onError).toHaveBeenCalled());
+    refuse = false;
+    if (placement)
+      view.rerender(<TransactionalCollectionPage {...view.props} recordsVersion={1} />);
+    else act(() => view.onError.mock.calls.at(-1)![2]());
+    await screen.findByText("Bea");
+    expect(screen.getByText("Page 2")).toBeTruthy();
+    expect(screen.getByText("Rows 2–2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByText("Alice");
+  },
+);
+it.each([
+  "failed refresh",
+  "different rows",
+  "older page first",
+  "older page last",
+  "older page after app edit",
+  "older page started during app edit",
+  "newer page before app edit",
+  "newer page before failed lookup",
+  "newer page before failed app edit",
+  "newer page after lookup",
+  "another record selected",
+])("keeps an open record lookup independent of a background refresh (%s)", async (scenario) => {
+  const lookupFirst =
+    scenario === "failed refresh" ||
+    scenario.startsWith("newer page before") ||
+    scenario === "older page started during app edit";
+  const newerPage = scenario.startsWith("newer page");
+  const answer = deferred<{ result: AppBackendJson }>(),
+    refresh = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = amount;
+  Object.assign(data.tables[0]!.fields[1]!, { required: true, unique: true });
+  const path = "people/dataset.json";
+  let initial = true;
+  const invoke = vi.fn(async ({ input, operationId }: TransactionalInvoke) => {
+    if (operationId === edit) return { result: receipt(4, 2) };
+    if (initial) {
+      initial = false;
+      return {
+        result: {
+          rows: [{ id: 1, version: 2, values: { [name]: "Alice", [amount]: 1 } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    }
+    if ((input as { limit?: number }).limit === 1) return answer.promise;
+    return refresh.promise;
+  });
+  const view = setup({ dataset: data, datasetPath: path, invoke });
+  await screen.findByText("Alice");
+  const open = (recordKey = "2") =>
+    act(() =>
+      requestTransactionalRecordFocus({
+        workspaceId: view.props.workspaceId,
+        datasetPath: path,
+        tableId: id(2),
+        lookup: { kind: "key", recordKey },
+        edit: scenario.endsWith("app edit"),
+      }),
+    );
+  const reload = () =>
+    view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={1} />);
+  if (lookupFirst) {
+    open();
+    reload();
+  } else {
+    reload();
+    open();
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  if (scenario === "another record selected") open("1");
+  const completePage = () =>
+    act(async () => {
+      if (scenario === "failed refresh") refresh.reject(Error("Offline"));
+      else
+        refresh.resolve({
+          result: {
+            rows: [
+              { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
+              ...(scenario === "different rows"
+                ? []
+                : [
+                    {
+                      id: 2,
+                      version: newerPage ? 4 : 2,
+                      values: { [name]: newerPage ? "Beatrice" : "Older", [amount]: 2 },
+                    },
+                  ]),
+            ],
+            nextCursor: null,
+          },
+        });
+    });
+  const pageFirst =
+    scenario === "older page first" ||
+    scenario.startsWith("newer page before") ||
+    scenario === "failed refresh";
+  if (pageFirst) await completePage();
+  await act(async () => {
+    if (scenario.includes("before failed")) return answer.reject(Error("Offline"));
+    answer.resolve({
+      result: {
+        rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
+        nextCursor: null,
+      },
+    });
+  });
+  if (!pageFirst) await completePage();
+  if (scenario === "another record selected") {
+    await screen.findByRole("complementary", { name: "Alicia" });
+    return;
+  }
+  if (scenario !== "failed refresh") await screen.findByText("Alicia");
+  await screen.findByRole("complementary", { name: newerPage ? "Beatrice" : "Bea" });
+  if (scenario.startsWith("older page") || newerPage) {
+    fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    const updated = newerPage ? "Bea" : "Older";
+    fireEvent.change(input, { target: { value: updated } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(
+      () =>
+        expect(sent(invoke, edit)[0]?.input).toEqual({
+          id: 2,
+          expectedVersion: newerPage ? 4 : 3,
+          values: { [name]: updated },
+        }),
+      { timeout: 1200 },
+    );
+  }
+});
+function linkedTable(
+  resolveRelation: NonNullable<
+    React.ComponentProps<typeof TransactionalCollectionPage>["resolveRelation"]
+  >,
+) {
+  const data = dataset(),
+    company = id(30),
+    key = id(31),
+    title = id(32),
+    employer = id(33);
+  data.tables[0]!.fields.push({
+    fieldId: employer,
+    name: "Employer",
+    type: "relation",
+    required: false,
+    unique: false,
+    relation: { datasetId: data.datasetId, tableId: company, fieldId: key, many: false },
+  });
+  data.tables.push({
+    tableId: company,
+    name: "Companies",
+    primaryKeyFieldId: key,
+    fields: [
+      { fieldId: key, name: "Number", type: "number", required: true, unique: true },
+      { fieldId: title, name: "Company", type: "text", required: true, unique: false },
+    ],
+  });
+  data.operations[0]!.fieldIds.push(employer);
+  data.operations.push({
+    ...data.operations[0]!,
+    operationId: id(34),
+    name: "companies",
+    tableId: company,
+    fieldIds: [key, title],
+  });
+  const invoke = vi.fn(async ({ operationId }: TransactionalInvoke) => {
+    if (operationId === id(34))
+      return {
+        result: {
+          rows: [{ id: 105, version: 1, values: { [key]: 105, [title]: "Oak" } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    return {
+      result: {
+        rows: [{ id: 1, version: 1, values: { [name]: "Alice", [employer]: 105 } }],
+        nextCursor: null,
+      } as AppBackendJson,
+    };
+  });
+  return {
+    ...setup({
+      invoke,
+      dataset: data,
+      datasetPath: "work/dataset.json",
+      owner: true,
+      resolveRelation,
+    }),
+    invoke,
+    key,
+    company,
+  };
+}
+it("reserves cross-table focus for the owner's file dialog when a widget shows the same table", async () => {
+  const openTable = vi.fn(() => true);
+  const host = vi
+    .spyOn(fileHost, "useFileViewHost")
+    .mockReturnValue({ openTable } as unknown as fileHost.FileViewHost);
+  onTestFinished(() => {
+    host.mockRestore();
+    clearTransactionalRecordFocus("workspace-A");
+  });
+  const { company } = linkedTable(async () => ({
+    options: [{ value: 105, label: "Oak" }],
+    hasMore: false,
+  }));
+  fireEvent.click(await screen.findByRole("link", { name: "Open Oak" }));
+  expect(openTable).toHaveBeenCalledWith("work/dataset.json", company);
+  const scope = {
+    workspaceId: "workspace-A",
+    datasetPath: "work/dataset.json",
+    tableId: company,
+    datasetId: id(1),
+  };
+  expect(consumeTransactionalRecordFocus(scope)).toBeNull();
+  expect(consumeTransactionalRecordFocus({ ...scope, groupId: "file-table" })?.lookup).toEqual({
+    kind: "key",
+    recordKey: "105",
+  });
+});
+it("retries a transient peek failure without closing the related record preview", async () => {
+  const { invoke } = linkedTable(async () => ({
+    options: [{ value: 105, label: "Oak" }],
+    hasMore: false,
+  }));
+  const chip = await screen.findByText("Oak");
+  invoke.mockRejectedValueOnce(Object.assign(new Error("Busy"), { code: "EBUSY" }));
+  fireEvent.focus(chip);
+  // jsdom treats the popover as hidden even after showPopover.
+  const error = await screen.findByTestId("peek-read-error");
+  fireEvent.click(within(error).getByText("Try again"));
+  await waitFor(() =>
+    expect(screen.getByTestId("relation-peek-card").textContent).toContain("Oak"),
+  );
+  expect(sent(invoke, id(34))).toHaveLength(2);
+});
+it("resolves a linked name beyond the initial page of choices by its exact key", async () => {
+  const { invoke, key } = linkedTable(async () => ({
+    options: [{ value: 1, label: "One" }],
+    hasMore: true,
+  }));
+  await screen.findByText("Oak");
+  expect(sent(invoke, id(34)).map((call) => call.input)).toEqual([
+    { limit: 1, filters: [{ fieldId: key, value: 105 }] },
+  ]);
+});
+it("opens an app edit waiting for the first page when the primary field is hidden", async () => {
+  const path = "people/dataset.json";
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => clock.mockRestore());
+  const first = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = secret;
+  Object.assign(data.tables[0]!.fields[3]!, { type: "number", required: true, unique: true });
+  const { container, props } = setup({
+    owner: true,
+    dataset: data,
+    datasetPath: path,
+    invoke: () => first.promise,
+  });
+  container.dataset.editorGroupId = "file-table";
+  act(() =>
+    requestTransactionalRecordFocus({
+      workspaceId: props.workspaceId,
+      datasetPath: path,
+      tableId: id(2),
+      expectedDatasetId: id(1),
+      targetGroupId: "file-table",
+      lookup: { kind: "key", recordKey: "1" },
+      edit: true,
+    }),
+  );
+  clock.mockReturnValue(now + 15_000);
+  await act(async () =>
+    first.resolve({
+      result: { rows: [{ id: 1, version: 1, values: { [name]: "Alice" } }], nextCursor: null },
+    }),
+  );
+  expect(screen.getByRole("complementary", { name: "Alice" })).toBeTruthy();
+});
+it("opens History for the requested table in the file dialog", async () => {
+  const onOpen = vi.fn();
+  const path = "people/dataset.json";
+  const { props, container } = setup({
+    owner: true,
+    datasetPath: path,
+    invoke: () => new Promise(() => {}),
+    history: { open: false, onOpen, close: vi.fn() },
+  });
+  container.dataset.editorGroupId = "file-table";
+  act(() =>
+    requestTransactionalRecordFocus({
+      workspaceId: props.workspaceId,
+      datasetPath: path,
+      tableId: id(2),
+      expectedDatasetId: id(1),
+      targetGroupId: "file-table",
+      lookup: { kind: "history" },
+    }),
+  );
+  expect(onOpen).toHaveBeenCalledOnce();
+});
 describe("a read in place the server refuses", () => {
   const acrossIpc = (error: Error) =>
     new Error(`Error invoking remote method 'desktop:dataset': ${String(ipcWireError(error))}`);
@@ -1231,15 +1572,14 @@ describe("a value that arrives behind an open editor", () => {
     expect(sent(invoke, edit)).toHaveLength(0);
   });
 
-  it("takes a refused change back once a read shows the very value it held", async () => {
-    const stale = Object.assign(new Error("This record changed."), {
+  const stale = () =>
+    Object.assign(new Error("This record changed."), {
       code: "operation_refused",
       refusal: { code: "stale_record", message: "This record changed." },
     });
+  it("takes a refused change back once a read shows the very value it held", async () => {
     const { invoke, arrive, view, onSettled } = await opened();
-    invoke.mockImplementationOnce(async () => {
-      throw stale;
-    });
+    invoke.mockRejectedValueOnce(stale());
     type("Name", "Ana");
     await waitFor(() => expect(view.onError).toHaveBeenCalledOnce());
     const identity = view.onError.mock.calls[0]![3];
@@ -1250,11 +1590,6 @@ describe("a value that arrives behind an open editor", () => {
     expect(onSettled).toHaveBeenCalledWith(identity);
   });
 
-  const stale = () =>
-    Object.assign(new Error("This record changed."), {
-      code: "operation_refused",
-      refusal: { code: "stale_record", message: "This record changed." },
-    });
   // The first edit stays in flight until the test answers it.
   function holdFirstEdit(invoke: Awaited<ReturnType<typeof opened>>["invoke"]) {
     const first = deferred<{ result: AppBackendJson }>();
@@ -1479,26 +1814,6 @@ describe("a Data Collection's reads", () => {
 });
 
 describe("when the Collection's fields change", () => {
-  const revised = (
-    revision: number,
-    change: (next: TransactionalDatasetDescription) => void = () => undefined,
-  ) => {
-    const next = dataset();
-    next.revision = revision;
-    next.revisionSha256 = String(revision % 10).repeat(64);
-    change(next);
-    return next;
-  };
-  const field = (description: TransactionalDatasetDescription, fieldId: string) =>
-    description.tables[0]!.fields.find((entry) => entry.fieldId === fieldId)!;
-  const operation = (description: TransactionalDatasetDescription, operationId: string) =>
-    description.operations.find((entry) => entry.operationId === operationId)!;
-  const retype =
-    (fieldId: string, type: "text" | "number") => (next: TransactionalDatasetDescription) => {
-      field(next, fieldId).type = type;
-    };
-  const reads = (invoke: Invoke) => sent(invoke, read);
-
   it("drops a request sent under the old rules, never sends a value typed under a field's old type, and saves the next change under the new rules", async () => {
     const old = deferred<{ result: AppBackendJson }>();
     const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
@@ -1524,12 +1839,11 @@ describe("when the Collection's fields change", () => {
     type("Name", "Beatrice", 1);
     type("Name", "Alicia");
     expect(sent(invoke, edit)).toHaveLength(1);
-    result.rerender(
-      <TransactionalCollectionPage
-        {...result.props}
-        dataset={revised(2, retype(name, "number"))}
-      />,
-    );
+    const next = dataset();
+    next.revision = 2;
+    next.revisionSha256 = "2".repeat(64);
+    next.tables[0]!.fields[0]!.type = "number";
+    result.rerender(<TransactionalCollectionPage {...result.props} dataset={next} />);
     expect(result.onError.mock.calls.at(-1)![0]).toContain("Check the records");
     expect(result.onError.mock.calls.at(-1)![2]).toBeNull();
     expect(mark("Name", 1)).toBe("refused");
@@ -1544,7 +1858,7 @@ describe("when the Collection's fields change", () => {
       expect.stringContaining("Alicia"),
       expect.stringContaining("Beatrice"),
     ]);
-    await waitFor(() => expect(reads(invoke).at(-1)!.revision).toBe(2));
+    await waitFor(() => expect(sent(invoke, read).at(-1)!.revision).toBe(2));
     await act(async () => old.resolve({ result: receipt(5, 2) }));
     expect(sent(invoke, edit)).toHaveLength(1);
     expect(result.onNotice).not.toHaveBeenCalled();
@@ -1575,7 +1889,7 @@ describe("when the Collection's fields change", () => {
     type("Name", "Beatrice", 1);
     type("Name", "Alicia");
     const readOnly = dataset();
-    operation(readOnly, edit).fieldIds = [amount];
+    readOnly.operations.find((entry) => entry.operationId === edit)!.fieldIds = [amount];
     result.rerender(<TransactionalCollectionPage {...result.props} dataset={readOnly} />);
     await act(async () => first.resolve({ result: receipt(5, 2) }));
     await waitFor(() => expect(mark("Name")).toBe("refused"));

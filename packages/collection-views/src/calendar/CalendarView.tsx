@@ -119,6 +119,9 @@ const drillToWeek = (_date: Date, currentView: string) =>
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
+// A leading or trailing week can include days outside the stored four-digit years.
+const storableDay = (day: Date) => day.getFullYear() >= 1 && day.getFullYear() <= 9999;
+
 function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   return (
     <span
@@ -173,7 +176,7 @@ export function CalendarView({
       event: CalendarEventPill,
       month: {
         dateHeader: ({ date: day, label }: DateHeaderProps) =>
-          offersNew ? (
+          offersNew && storableDay(day) ? (
             <span className="flex items-center justify-between gap-1">
               <button
                 type="button"
@@ -228,6 +231,7 @@ export function CalendarView({
   const shown = date ?? ownDate;
   const navigate = useCallback(
     (next: Date) => {
+      if (!storableDay(next)) return;
       placed.current = true;
       if (date === undefined) setOwnDate(next);
       onNavigate?.(next);
@@ -324,7 +328,7 @@ export function CalendarView({
     (args: EventInteractionArgs<CalendarRecordEvent>) => {
       if (!onCellChange) return;
       const day = args.start instanceof Date ? args.start : new Date(args.start);
-      if (!isValid(day)) return;
+      if (!isValid(day) || !storableDay(day)) return;
       const value = format(day, DATE_VALUE_FORMAT);
       const { record, start, seen } = args.event;
       if (value === format(start, DATE_VALUE_FORMAT)) return;

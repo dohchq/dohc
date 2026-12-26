@@ -357,7 +357,11 @@ describe("CanvasFileModal", () => {
     });
     vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", dataset });
     const focus = { automationId: "restock", run: "run-1", controls: false, seq: 1 };
-    const modal = (path: string, tableId: string | null) => (
+    const modal = (
+      path: string,
+      tableId: string | null,
+      tableFocus?: { tableId: string; seq: number },
+    ) => (
       <WorkspaceSessionProvider workspaceId="ws-focus">
         <CanvasFileModal
           workspaceId="ws-focus"
@@ -369,7 +373,8 @@ describe("CanvasFileModal", () => {
           report={vi.fn()}
           notice={vi.fn()}
           onOpenPath={vi.fn()}
-          automationFocus={{ ...focus, path, tableId }}
+          tableFocus={tableFocus ?? null}
+          automationFocus={tableFocus ? null : { ...focus, path, tableId }}
           onAutomationFocused={vi.fn()}
           onClose={vi.fn()}
         />
@@ -389,6 +394,11 @@ describe("CanvasFileModal", () => {
     await waitFor(() => expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2"));
     expect(screen.getByTestId("mock-list").dataset.view).toBe("table");
 
+    fireEvent.click(screen.getByRole("button", { name: "Open source" }));
+    await screen.findByRole("button", { name: "Back to list" });
+    view.rerender(modal("Stock/dataset.json", null, { tableId: "table-1", seq: 1 }));
+    expect(screen.getByTestId("mock-list").dataset.table).toBe("table-1");
+    expect(screen.queryByRole("button", { name: "Back to list" })).toBeNull();
     view.unmount();
     const page = render(modal("tasks/collection.yaml", null));
     expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");

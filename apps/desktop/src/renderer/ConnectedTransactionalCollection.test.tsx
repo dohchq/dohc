@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { AccountGate } from "./AccountGate";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { hearListAccount, resetListAccountForTests } from "./listAccount";
+import { resetListPages } from "../testing/listPage";
+import { hearListAccount } from "./listAccount";
 import {
   act,
   cleanup,
@@ -107,10 +108,9 @@ vi.mock("./CreateDatasetFormDialog", () => ({
     return <p>New form dialog</p>;
   },
 }));
-const { TransactionalCollectionPage: RealPage, resetKeptCollectionEditsForTests } =
-  await vi.importActual<typeof import("./TransactionalCollectionPage")>(
-    "./TransactionalCollectionPage",
-  );
+const { TransactionalCollectionPage: RealPage } = await vi.importActual<
+  typeof import("./TransactionalCollectionPage")
+>("./TransactionalCollectionPage");
 vi.mock("./TransactionalCollectionPage", () => ({
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
@@ -255,14 +255,13 @@ const dataset: DatasetDescription = {
     },
   ],
 };
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  resetListAccountForTests();
+  await resetListPages();
   resetAutomationButtonsForTests();
   vi.clearAllMocks();
   formDialog.create = null;
   page.real = false;
-  resetKeptCollectionEditsForTests();
 });
 
 it.each([

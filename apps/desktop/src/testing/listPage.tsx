@@ -478,11 +478,12 @@ export const listReady = (place: HTMLElement = document.body) =>
 const box = ["offsetHeight", "offsetWidth"] as const;
 const real = box.map((side) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, side));
 /** jsdom has no layout, so a table would show no rows. */
-export const sizeListPages = () =>
+export const sizeListPages = () => sizeListTable(1600);
+export const sizeListTable = (width: number) =>
   box.forEach((side, at) =>
     Object.defineProperty(HTMLElement.prototype, side, {
       configurable: true,
-      value: [600, 1600][at],
+      value: [600, width][at],
     }),
   );
 export async function resetListPages() {

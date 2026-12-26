@@ -1,9 +1,10 @@
 import { useAbandonedPick } from "@dohc/collection-views/table";
 import { HOVER_INTENT_MS } from "./reducedMotion";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Link2, Paperclip, Pencil } from "lucide-react";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
-import { isTransientPeekReadError } from "../ipc/errorWords";
+import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "./workspace/workspaceSession";
 import {
   CollectionAttachmentCell,
   CollectionAttachmentInput,
@@ -28,7 +29,7 @@ import {
   PeekRecordContent,
   PeekUnavailable,
   summarizeTransactionalRecord,
-  type PeekFieldRow,
+  useTransientPeekError,
 } from "./workbench/peekSummary";
 import { useReopenKey } from "./documentVersionKey";
 
@@ -46,7 +47,7 @@ export interface TransactionalRelationPeekTarget {
 const RELATION_CHIP_CLASS =
   "inline-flex h-5 max-w-full min-w-0 shrink-0 items-center gap-1 rounded border border-line bg-panel-2 px-1.5 text-[12px] text-ink";
 
-function relationValues(
+export function relationValues(
   value: AppBackendJson | undefined,
   isPrimaryKey = false,
 ): Array<string | number> {
@@ -60,75 +61,35 @@ function relationValues(
   );
 }
 
-type TransactionalPeekState =
-  | { status: "loading" | "unavailable" | "error" }
-  | { status: "record"; name: string; fields: PeekFieldRow[] };
-
-function TransactionalRelationPeekBody({
-  target,
-  value,
-}: {
-  target: TransactionalRelationPeekTarget;
-  value: string | number;
-}) {
+type PeekProps = { target: TransactionalRelationPeekTarget; value: string | number };
+function TransactionalRelationPeekBody({ target, value }: PeekProps) {
   const loaded = target.findLoaded?.(value);
+  return loaded ? (
+    <PeekRecordContent
+      {...summarizeTransactionalRecord(target.visibleFields, loaded)}
+      collectionName={target.tableName}
+    />
+  ) : (
+    <ReadRelation target={target} value={value} />
+  );
+}
+function ReadRelation({ target, value }: PeekProps) {
   const reopenKey = useReopenKey(target.workspaceId);
-  const [retryTick, setRetryTick] = useState(0);
-  const [state, setState] = useState<TransactionalPeekState>({ status: "loading" });
-  const [retrying, setRetrying] = useState(false);
-  const targetRef = useRef(target);
-  targetRef.current = target;
-  const encoded = JSON.stringify(value);
-  const scopeKey = JSON.stringify([target.workspaceId, target.readOperationId, encoded, reopenKey]);
-  const lastScopeRef = useRef(scopeKey);
-
-  useEffect(() => {
-    if (loaded) return;
-    const scopeChanged = lastScopeRef.current !== scopeKey;
-    lastScopeRef.current = scopeKey;
-    const abort = new AbortController();
-    setRetrying(true);
-    setState((current) =>
-      !scopeChanged && current.status === "error" ? current : { status: "loading" },
-    );
-    void targetRef.current
-      .loadRow(value, abort.signal)
-      .then((row) => {
-        if (abort.signal.aborted) return;
-        setState(
-          row
-            ? {
-                status: "record",
-                ...summarizeTransactionalRecord(targetRef.current.visibleFields, row),
-              }
-            : { status: "unavailable" },
-        );
-      })
-      .catch((error: unknown) => {
-        if (!abort.signal.aborted)
-          setState({ status: isTransientPeekReadError(error) ? "error" : "unavailable" });
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setRetrying(false);
-      });
-    return () => abort.abort();
-  }, [loaded, scopeKey, retryTick, value]);
-
-  if (loaded) {
-    return (
-      <PeekRecordContent
-        {...summarizeTransactionalRecord(target.visibleFields, loaded)}
-        collectionName={target.tableName}
-      />
-    );
-  }
-  if (state.status === "loading") return <PeekLoading />;
-  if (state.status === "error")
-    return <PeekReadError retrying={retrying} onRetry={() => setRetryTick((n) => n + 1)} />;
-  if (state.status !== "record")
+  const key = JSON.stringify([target.workspaceId, target.readOperationId, value, reopenKey]);
+  const query = useWorkspaceQuery(useWorkspaceSession(), {
+    key,
+    load: (signal) => target.loadRow(value, signal),
+  });
+  if (useTransientPeekError(key, query))
+    return <PeekReadError retrying={query.pending} onRetry={() => void query.retry()} />;
+  if (query.value === undefined && query.error === null) return <PeekLoading />;
+  if (!query.value)
     return <PeekUnavailable message="This record is not available in this workspace." />;
   return (
-    <PeekRecordContent name={state.name} collectionName={target.tableName} fields={state.fields} />
+    <PeekRecordContent
+      {...summarizeTransactionalRecord(target.visibleFields, query.value)}
+      collectionName={target.tableName}
+    />
   );
 }
 
