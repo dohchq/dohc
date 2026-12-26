@@ -76,7 +76,7 @@ It needs the Public Edit release, not the document host. The relay names the lin
 An MCP request that carries a write may be up to 9 MiB, room for 4 MiB of text that JSON escapes in two bytes. A file can go as base64 instead of text, as the viewer sends it in a request of up to 7 MiB.
 A write goes in an MCP request of its own, never in a batch.
 share-web holds one such body per link, for its browsers and agents together, and four in all. Other MCP requests stay at 32 KiB.
-Settled file reads can lag live documents. File reads are limited to 256 KiB; other tool results are limited to 1 MiB.
+Settled file reads can lag live documents. File reads are limited to 256 KiB; other tool results are limited to 1 MiB. On a share link, pass the `nextOffset` from `dohc_list_files` as `offset` to read another page. Start over if the log cursor changes between pages. The relay’s full inventory must still fit within the 2 MiB proxy limit before share-web splits it into pages.
 
 share-web keeps no agent token. Browser cookies cannot authenticate MCP requests, and share-web refuses a token in the query string.
 A token never contains the relay workload key or a browser account credential.
@@ -457,8 +457,8 @@ It retains its existing envelope, channel filtering, and cursor contract.
 ### Browser and Android alerts on the relay
 
 The relay no longer serves the browser push routes, and every path under `/sync/push/` except the phone's below returns 404.
-Browser subscriptions stored before then still get alerts until their sign-in or subscription expires, the account is deleted, or the push service refuses the endpoint.
-No browser can subscribe again, so rotating the VAPID pair ends browser alerts for good. Android phones register again.
+The default relay stores old browser subscriptions but drops deliveries because it has no browser alert link resolver.
+Forks that supply a resolver can still send alerts to existing subscriptions. Browsers cannot subscribe again, so rotating the VAPID pair ends those alerts. Android phones register again.
 
 The relay signs those alerts with three values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
 The keys are a matching P-256 pair in base64url. The subject is a contact URI, such as `mailto:admin@example.com`.
@@ -626,7 +626,7 @@ The connector waits for child stdio to close before reporting shutdown.
 
 The delivery configuration accepts an optional `settlement` field:
 `{maxApplicationsPerSettlement}`. Supply a positive integer for this limit.
-When settlement is configured, `ingress.applicationWorkingReserveBytes` must be positive.
+`ingress.applicationWorkingReserveBytes` must be positive even without settlement.
 
 Document transport advertises the configured receive limits in its startup messages.
 The bridge reduces each advertisement to its own limits. Senders retain bounded queues
@@ -662,8 +662,7 @@ The relay refuses to start a service host without it.
 Each root must be an existing canonical directory with the intended workspace
 identity and main version initialized through the engine. Use dedicated service
 roots. Do not point this integration at an active desktop workspace.
-Workspace IDs and roots must be unique. Supply positive safe integers for limits;
-the application working reserve may be zero only when settlement is absent. Client budgets must also
+Workspace IDs and roots must be unique. Supply positive safe integers for limits. Client budgets must also
 meet the existing protocol's minimum upload allocation.
 
 Startup verifies the daemon's namespace, host, and workspace handles before
@@ -711,9 +710,6 @@ Unknown launches refuse access, even when the hostname has that shape.
 Do not share cookies or cached responses across app hosts. The proxy must preserve
 `Set-Cookie`, `Cache-Control`, `Content-Security-Policy`, and origin isolation headers.
 Restarting share-web ends app sessions; recipients reopen the share link to launch again.
-
-Phase 4 must define and test reverse-proxy WebSocket timeouts before browser
-live editing ships.
 
 ## Development
 

@@ -404,18 +404,22 @@ async function call(path, payload, method, extraHeaders) {
   return data || {};
 }
 
+async function busy(button, working, run) {
+  button.disabled = true;
+  if (working) setStatus("working", working);
+  try {
+    await run();
+  } catch (error) {
+    setStatus("error", error.message);
+    button.disabled = false;
+  }
+}
+
 function onSubmit(form, working, run) {
   const button = form.querySelector("button[type=submit]");
-  form.addEventListener("submit", async (event) => {
+  form.addEventListener("submit", (event) => {
     event.preventDefault();
-    button.disabled = true;
-    setStatus("working", working);
-    try {
-      await run();
-    } catch (error) {
-      setStatus("error", error.message);
-      button.disabled = false;
-    }
+    return busy(button, working, run);
   });
 }
 
@@ -426,10 +430,8 @@ function samePath(value) {
 // Google or GitHub: the server answers with the provider's address, which
 // returns to the server's callback and then to the page this one continues.
 for (const button of document.querySelectorAll("button[data-provider]")) {
-  button.addEventListener("click", async () => {
-    button.disabled = true;
-    setStatus("working", "Opening sign-in\u2026");
-    try {
+  button.addEventListener("click", () =>
+    busy(button, "Opening sign-in\u2026", async () => {
       const next = samePath(document.body.dataset.next);
       const data = await call("/api/auth/sign-in/social", {
         provider: button.dataset.provider,
@@ -438,11 +440,8 @@ for (const button of document.querySelectorAll("button[data-provider]")) {
       });
       if (typeof data.url !== "string" || !data.url.startsWith("https://")) throw new Error("The server could not start this sign-in. Try again.");
       location.assign(data.url);
-    } catch (error) {
-      setStatus("error", error.message);
-      button.disabled = false;
-    }
-  });
+    }),
+  );
 }
 
 // Opening the password form puts the cursor in its first field. The browser reports the opening a moment later, so
@@ -568,10 +567,8 @@ if (page === "device") {
     try {
       await call(path, { userCode });
       byId("actions").hidden = true;
-      const main = document.querySelector("main");
-      if (main) main.classList.add("device-done");
-      const h1 = document.querySelector("h1");
-      if (h1 && heading) h1.textContent = heading;
+      document.querySelector("main").classList.add("device-done");
+      document.querySelector("h1").textContent = heading;
       setStatus("done", done);
     } catch (error) {
       setStatus("error", error.message);
@@ -614,43 +611,27 @@ if (page === "device-prompt") {
   });
 }
 
-if (page === "device-phone") {
-  byId("sign-out-sign-in").addEventListener("click", async (event) => {
-    event.target.disabled = true;
-    try {
+function signOut(button, next) {
+  button.addEventListener("click", () =>
+    busy(button, null, async () => {
       await call("/api/auth/sign-out", {});
-      location.assign(document.body.dataset.next);
-    } catch (error) {
-      setStatus("error", error.message);
-      event.target.disabled = false;
-    }
-  });
+      location.assign(next);
+    }),
+  );
 }
 
+if (page === "device-phone") signOut(byId("sign-out-sign-in"), document.body.dataset.next);
+
 if (page === "account") {
-  byId("sign-out").addEventListener("click", async (event) => {
-    event.target.disabled = true;
-    try {
-      await call("/api/auth/sign-out", {});
-      location.assign("/account/sign-in");
-    } catch (error) {
-      setStatus("error", error.message);
-      event.target.disabled = false;
-    }
-  });
+  signOut(byId("sign-out"), "/account/sign-in");
   const resend = byId("resend");
   if (resend) {
-    resend.addEventListener("click", async (event) => {
-      event.target.disabled = true;
-      setStatus("working", "Sending the link\\u2026");
-      try {
+    resend.addEventListener("click", () =>
+      busy(resend, "Sending the link\\u2026", async () => {
         await call("/api/auth/send-verification-email", { email: document.body.dataset.email });
         setStatus("done", closed ? "dohc sent a link to your email. Open it to choose a new password." : "dohc sent a verification link to your email.");
-      } catch (error) {
-        setStatus("error", error.message);
-        event.target.disabled = false;
-      }
-    });
+      }),
+    );
   }
 }
 `;

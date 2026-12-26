@@ -1,3 +1,4 @@
+import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
   checkApiVersion,
   SHARE_WEB_API_VERSION,
@@ -38,7 +39,12 @@ const METHODS: Readonly<Record<string, readonly string[]>> = {
   "/api/named/collection-attachment/upload": ["POST"],
   "/api/named/collection-attachment/read": ["POST"],
   "/api/named/canvases": ["POST"],
+  "/api/workspaces": ["GET"],
   "/api/workspaces/search": ["POST"],
+  "/api/named-chat/channels": ["GET"],
+  "/api/named-chat/messages": ["GET", "POST"],
+  "/api/named-chat/messages/delete": ["POST"],
+  "/api/named-chat/wakes": ["POST"],
   "/api/apps": ["GET"],
   "/api/apps/launch": ["POST"],
   "/api/apps/sign-in": ["POST"],
@@ -60,7 +66,16 @@ export function shareWebApiVersionRefusal(
 ): Response | null {
   const path = new URL(request.url).pathname;
   const mcp = path.startsWith("/mcp/s/");
-  const methods = mcp ? MCP_METHODS : Object.hasOwn(METHODS, path) ? METHODS[path]! : null;
+  const blob =
+    path.startsWith("/api/view/blob/") &&
+    SHA256_HEX_PATTERN.test(path.slice("/api/view/blob/".length));
+  const methods = mcp
+    ? MCP_METHODS
+    : blob
+      ? ["GET"]
+      : Object.hasOwn(METHODS, path)
+        ? METHODS[path]!
+        : null;
   if (!methods?.includes(request.method)) return null;
   const range = mcp ? mcpApiVersions(versions) : versions;
   const check = checkApiVersion(request.headers.get(SHARE_WEB_API_VERSION_HEADER), range);

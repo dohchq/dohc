@@ -1,3 +1,12 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+  refuse,
+  liveUnavailable as unavailable,
+} from "./namedRelayCalls";
+import { isRecord } from "@dohc/workspace-core/records";
 import { readBoundedJson } from "@dohc/service-http";
 import { parseLiveTicketToken } from "@dohc/live-session-contract/live-ticket";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
@@ -10,33 +19,15 @@ import {
   parseLinkRefusal,
 } from "@dohc/security-contract/link-refusal";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 import { isSessionDiscriminator } from "./sessionDiscriminator";
 
-export function createNamedLiveTicketClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
+export function createNamedLiveTicketClient(options: NamedClientOptions) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named live ticket transport.");
-  const refusal = () => Response.json({ ok: false, error: "not found" }, { status: 404 });
-  const unavailable = () =>
-    Response.json(
-      { ok: false, error: "unavailable" },
-      { status: 503, headers: { "cache-control": "private, no-store" } },
-    );
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: true,
-    refuse: refusal,
+    refuse,
     unavailable,
     fetchRelay: (input) => options.fetchRelay(input),
   });
@@ -45,35 +36,28 @@ export function createNamedLiveTicketClient(options: {
     if (
       url.pathname !== "/api/live/named-ticket" ||
       request.method !== "POST" ||
-      !door.admits(request) ||
-      calls.full
+      !door.admits(request)
     )
-      return refusal();
+      return refuse();
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
-    if (!cookie) return refusal();
+    if (!cookie) return refuse();
+    if (calls.full) return unavailable();
     return calls.run(request, async (signal, relay) => {
       const input = await readBoundedJson(request, limits.maxRequestBytes, signal);
-      if (
-        !input ||
-        typeof input !== "object" ||
-        Array.isArray(input) ||
-        Object.keys(input).sort().join() !== "discriminator,objectId"
-      )
-        return refusal();
-      const value = input as Record<string, unknown>;
-      if (typeof value.discriminator !== "string" || !isSessionDiscriminator(value.discriminator))
-        return refusal();
+      if (!isRecord(input) || Object.keys(input).sort().join() !== "discriminator,objectId")
+        return refuse();
+      if (typeof input.discriminator !== "string" || !isSessionDiscriminator(input.discriminator))
+        return refuse();
       const body = JSON.stringify({
-        discriminator: value.discriminator,
-        objectId: parseLiveUpdateIdentifier(value.objectId, "object ID"),
+        discriminator: input.discriminator,
+        objectId: parseLiveUpdateIdentifier(input.objectId, "object ID"),
       });
-      if (Buffer.byteLength(body) > limits.maxRequestBytes) return refusal();
       const response = await relay(
         door.relayRequest("/sync/live/named-tickets", { method: "POST", signal, cookie, body }),
       );
-      if (response.redirected || response.headers.has("location")) return refusal();
+      if (response.redirected || response.headers.has("location")) return refuse();
       const refused = () =>
-        response.status >= 500 || response.status === 429 ? unavailable() : refusal();
+        response.status >= 500 || response.status === 429 ? unavailable() : refuse();
       if (
         ![200, NAMED_LIVE_STOPPED_STATUS, LINK_REFUSALS.link_live_starting.status].includes(
           response.status,
@@ -94,24 +78,18 @@ export function createNamedLiveTicketClient(options: {
           : refused();
       }
       const parsed = await readBoundedJson(response, limits.maxResponseBytes, signal);
+      if (!isRecord(parsed) || Object.keys(parsed).sort().join() !== "expiresAtMs,token")
+        return refuse();
+      parseLiveTicketToken(parsed.token);
+      const token = parsed.token as string;
       if (
-        !parsed ||
-        typeof parsed !== "object" ||
-        Array.isArray(parsed) ||
-        Object.keys(parsed).sort().join() !== "expiresAtMs,token"
+        typeof parsed.expiresAtMs !== "number" ||
+        !Number.isSafeInteger(parsed.expiresAtMs) ||
+        parsed.expiresAtMs <= Date.now()
       )
-        return refusal();
-      const result = parsed as Record<string, unknown>;
-      parseLiveTicketToken(result.token);
-      const token = result.token as string;
-      if (
-        typeof result.expiresAtMs !== "number" ||
-        !Number.isSafeInteger(result.expiresAtMs) ||
-        result.expiresAtMs <= Date.now()
-      )
-        return refusal();
+        return refuse();
       return Response.json(
-        { token, expiresAtMs: result.expiresAtMs },
+        { token, expiresAtMs: parsed.expiresAtMs },
         { headers: { "cache-control": "private, no-store" } },
       );
     });

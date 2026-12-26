@@ -673,9 +673,7 @@ it("preserves and delivers owner drafts across two real native replicas and auth
             error.wireError?.code === "OVERLOADED" &&
             error.wireError.message === "live-settlement-capacity"
           ) {
-            ((results.providerCapacityRefusals ??= []) as unknown[]).push(
-              error instanceof EngineRequestError ? error.wireError : String(error),
-            );
+            ((results.providerCapacityRefusals ??= []) as unknown[]).push(error.wireError);
           } else results.providerError = String(error);
         },
         onSettleError(error) {

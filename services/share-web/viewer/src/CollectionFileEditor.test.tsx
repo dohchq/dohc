@@ -155,3 +155,25 @@ it("says why a write was refused, and stops editing when the link can no longer 
   await click("Discard draft and continue");
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+it("retries the current file after a failed reload of a stale edit", async () => {
+  const current = "b".repeat(64);
+  const blobs = { [BASE]: SCHEMA, [current]: "name: Updated" };
+  relay(
+    [
+      () =>
+        jsonResponse({ ok: false, outcome: "stale", path: PATH, currentBlobSha256: current }, 409),
+    ],
+    blobs,
+  );
+  setControlValue(await render(), "name: Local");
+  await click("Save");
+  await settle(() => Boolean(button("Open current file")));
+  vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+  await click("Open current file");
+  await click("Discard draft and continue");
+  await settle(() => Boolean(button("Try again")));
+  await click("Try again");
+  await settle(() => container.querySelector("textarea") !== null);
+  expect(container.querySelector("textarea")!.value).toBe("name: Updated");
+});

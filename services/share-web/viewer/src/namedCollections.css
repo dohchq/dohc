@@ -18,7 +18,6 @@
 }
 :is(.named-recipient, .workspace-page) .named-file .icon { display: block; flex: none; }
 :is(.named-recipient, .workspace-page) .named-file[aria-current="page"] { background: var(--viewer-selected); color: var(--viewer-ink); }
-:is(.named-recipient, .workspace-page) .named-file[aria-disabled="true"] { opacity: .55; cursor: default; }
 :is(.named-recipient, .workspace-page) .named-link { margin-left: 6px; border: 0; padding: 0; background: none; color: var(--viewer-link); font: inherit; text-decoration: underline; cursor: pointer; }
 :is(.named-recipient, .workspace-page) .named-collection { min-width: 0; padding: 32px clamp(24px, 4vw, 48px) 48px; }
 :is(.named-recipient, .workspace-page) .named-collection .named-cell:disabled { opacity: 1; cursor: default; }

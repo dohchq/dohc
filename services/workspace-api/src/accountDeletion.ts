@@ -1,5 +1,5 @@
 import { APIError } from "better-auth/api";
-import type { Pool } from "pg";
+import type { Pool, PoolClient } from "pg";
 import {
   ACCOUNT_DELETION_KEY_HEADER,
   ACCOUNT_DELETION_PATH,
@@ -72,6 +72,40 @@ export function createAccountDeletion(options: {
       storedBytes: scope.storedBytes,
     };
   }
+  async function transaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    let discard = true;
+    try {
+      await client.query("BEGIN");
+      let result: T;
+      try {
+        result = await work(client);
+      } catch (error) {
+        try {
+          await client.query("ROLLBACK");
+          discard = false;
+        } catch {
+          // Discard the connection and report the original failure.
+        }
+        throw error;
+      }
+      try {
+        await client.query("COMMIT");
+      } catch {
+        // A lost reply does not mean the deletion was rolled back.
+        throw new APIError("SERVICE_UNAVAILABLE", {
+          code: "DELETION_UNCONFIRMED",
+          message:
+            "The server could not confirm the deletion. Your account may still be deleted. Sign in again later to check.",
+        });
+      }
+      discard = false;
+      return result;
+    } finally {
+      client.release(discard);
+    }
+  }
+
   async function finish(user: { id: string; email: string }): Promise<void> {
     const result = await call("purge", user);
     if (
@@ -81,9 +115,7 @@ export function createAccountDeletion(options: {
       result.finished !== true
     )
       throw new Error("Relay account deletion is unfinished.");
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
+    const deleted = await transaction(async (client) => {
       // An emailed sign-in link keeps the address as the start of a JSON
       // value, under the token's hash.
       await client.query(
@@ -100,21 +132,16 @@ export function createAccountDeletion(options: {
         'SELECT o.id AS "organizationId" FROM "organization" o WHERE o.id IN (SELECT "organizationId" FROM "member" WHERE "userId"=$1) ORDER BY o.id FOR UPDATE',
         [user.id],
       );
-      await client.query('DELETE FROM "user" WHERE id=$1', [user.id]);
+      const removed = await client.query('DELETE FROM "user" WHERE id=$1', [user.id]);
       for (const row of organizations.rows)
         await client.query(
           'DELETE FROM "organization" WHERE id=$1 AND NOT EXISTS (SELECT 1 FROM "member" WHERE "organizationId"=$1)',
           [row.organizationId],
         );
       await client.query("DELETE FROM account_deletion_jobs WHERE user_id=$1", [user.id]);
-      await client.query("COMMIT");
-      options.onDeleted?.();
-    } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
-    } finally {
-      client.release();
-    }
+      return removed.rowCount === 1;
+    });
+    if (deleted) options.onDeleted?.();
   }
   return {
     async preview(user: { id: string; email: string }): Promise<Record<string, unknown>> {
@@ -139,10 +166,7 @@ export function createAccountDeletion(options: {
       const preview = await previewFor(user);
       if (!matchesDeletionPreviewToken(previewKey, token, user.id, preview)) throw changed();
       await confirmPassword();
-      const client = await pool.connect();
-      let committing = false;
-      try {
-        await client.query("BEGIN");
+      await transaction(async (client) => {
         const account = await client.query('SELECT email FROM "user" WHERE id=$1 FOR UPDATE', [
           user.id,
         ]);
@@ -155,23 +179,7 @@ export function createAccountDeletion(options: {
         ]);
         await client.query('DELETE FROM "session" WHERE "userId"=$1', [user.id]);
         await client.query('DELETE FROM "deviceCode" WHERE "userId"=$1', [user.id]);
-        committing = true;
-        await client.query("COMMIT");
-        committing = false;
-      } catch (error) {
-        // A commit that fails, times out or loses its connection may still have recorded the
-        // deletion, which then runs.
-        if (committing)
-          throw new APIError("SERVICE_UNAVAILABLE", {
-            code: "DELETION_UNCONFIRMED",
-            message:
-              "The server could not confirm the deletion. Your account may still be deleted. Sign in again later to check.",
-          });
-        await client.query("ROLLBACK");
-        throw error;
-      } finally {
-        client.release(committing);
-      }
+      });
       try {
         await finish(user);
         return { finished: true };

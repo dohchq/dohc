@@ -1,16 +1,13 @@
+import { useNamedAccount } from "./useNamedAccount";
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
 import { normalizeShareLabel, shareAccessLabel } from "@dohc/security-contract/share-labels";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { accountUser, namedRequest, SESSION_ENDED } from "./namedRecipient";
 import { NamedSignIn, signInErrorMessage } from "./NamedSignIn";
 import { AppLaunchError, LaunchFailure, launchSharedApp } from "./OpenSharedApp";
 import type { NamedAppTarget } from "./namedAppRoute";
-import "./namedRecipient.css";
 
-type Account = { id: string; name: string };
-type Pending = "account" | "sign-in" | "sign-out" | "open" | null;
 const CHECK_FAILED = "dohc could not check your account. Try again.";
-const SIGN_OUT_FAILED = "dohc could not sign you out. Retry sign-out.";
 const LAUNCH_REFUSED =
   "dohc could not open this app with this account. Ask the owner to share it with you.";
 const LAUNCH_UNAVAILABLE = "dohc could not reach the app. Check your connection, then try again.";
@@ -22,23 +19,10 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
     access: string;
     member: boolean;
   } | null>(null);
-  const [account, setAccount] = useState<Account | null>(null);
-  const [pending, setPending] = useState<Pending>(target ? "account" : null),
-    [error, setError] = useState<string | null>(null);
-  const request = useRef<AbortController | null>(null);
-  const start = (work: Exclude<Pending, null>) => {
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    setPending(work);
-    setError(null);
-    return controller;
-  };
-  const finish = (controller: AbortController, message: string | null) => {
-    if (controller.signal.aborted || request.current !== controller) return;
-    setPending(null);
-    if (message) setError(message);
-  };
+  const { account, setAccount, pending, error, request, start, finish, actions } = useNamedAccount(
+    !!target,
+    () => setSummary(null),
+  );
   const load = async (controller: AbortController) => {
     const user = accountUser(await namedRequest("/api/account/session", controller.signal));
     if (controller.signal.aborted || request.current !== controller) return;
@@ -115,19 +99,6 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
       (reason: unknown) => finish(controller, signInErrorMessage(reason)),
     );
   };
-  const signOut = () => {
-    const controller = start("sign-out");
-    void namedRequest("/api/account/sign-out", controller.signal, {}).then(
-      () => {
-        if (!controller.signal.aborted && request.current === controller) {
-          setAccount(null);
-          setSummary(null);
-        }
-        finish(controller, null);
-      },
-      () => finish(controller, SIGN_OUT_FAILED),
-    );
-  };
   const busy = pending !== null;
   return (
     <div className="viewer named-recipient">
@@ -145,18 +116,7 @@ export default function NamedApp({ target }: { target: NamedAppTarget | null }) 
               </p>
             ))}
         </div>
-        {account && (
-          <div className="header-actions">
-            <span>{account.name}</span>
-            <button
-              disabled={pending === "sign-out"}
-              className="handoff-button secondary"
-              onClick={signOut}
-            >
-              Sign out
-            </button>
-          </div>
-        )}
+        {actions}
       </header>
       {!target ? (
         <main className="download-card">

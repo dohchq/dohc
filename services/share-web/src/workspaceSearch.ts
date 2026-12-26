@@ -1,13 +1,14 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+} from "./namedRelayCalls";
 import { readBoundedJson } from "@dohc/service-http";
 import { BrowserSearch } from "@dohc/workspace-contracts/browser-search";
 import { WORKSPACE_SEARCH_API } from "../viewer/src/workspacesWire";
 import { workspaceId as validWorkspaceId } from "../viewer/src/workspaceTarget";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const REQUEST_BYTES = 4096;
 // 20 pages, each with a path, a title and a short passage.
@@ -17,13 +18,7 @@ const TIMEOUT_MS = 15_000;
 const headers = { "cache-control": "private, no-store" };
 
 /** Searches a workspace the signed-in browser's account owns. The relay decides what the account may find. */
-export function createWorkspaceSearchClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
+export function createWorkspaceSearchClient(options: NamedClientOptions) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid workspace search configuration.");
   const refusal = (status: number, code: string) =>
@@ -33,7 +28,6 @@ export function createWorkspaceSearchClient(options: {
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: Math.max(limits.timeoutMs, TIMEOUT_MS),
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: options.fetchRelay,

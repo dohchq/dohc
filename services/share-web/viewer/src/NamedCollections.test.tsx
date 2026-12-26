@@ -48,7 +48,7 @@ function described(reversible: boolean) {
   };
 }
 
-async function open(reversible = false) {
+async function open(reversible = false, search?: string) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
@@ -69,13 +69,18 @@ async function open(reversible = false) {
   act(() =>
     root.render(
       <CollectionTable
+        {...(search
+          ? { widget: { tableId: "records", view: { kind: "table" as const, search } } }
+          : {})}
         target={{ grantId: "grant" }}
         collection={{ datasetId: "trip", name: "Trip budget" }}
         onDirty={() => {}}
       />,
     ),
   );
-  await settle(() => host.querySelector("table") !== null);
+  await settle(
+    () => host.querySelector("table") !== null || /No (matching )?records/u.test(host.textContent!),
+  );
 }
 
 const button = (name: string) =>
@@ -520,6 +525,16 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
                 ],
                 createFields: [{ fieldId: ITEM, name: "Item", type: "text", required: true }],
               },
+              {
+                tableId: "receipts",
+                name: "Receipts",
+                primaryFieldId: ITEM,
+                canCreate: false,
+                canDelete: false,
+                fields: [
+                  { fieldId: ITEM, name: "Item", type: "text", editable: false, reversible: false },
+                ],
+              },
             ],
           },
         });
@@ -581,6 +596,13 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
   expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
   expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);
   expect(creates[0]!.revisionSha256).toBe(creates[2]!.revisionSha256);
+  const table = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+  act(() => {
+    table.value = "receipts";
+    table.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await settle(() => table.value === "receipts");
+  expect(host.textContent).not.toContain("while retrying an unconfirmed save");
 });
 
 it("preserves typing during attachment upload, aborts upload on Cancel without resurrecting forms, and isolates downloads from edits", async () => {
@@ -760,4 +782,29 @@ it("preserves typing during attachment upload, aborts upload on Cancel without r
     URL.createObjectURL = origCreateUrl;
     URL.revokeObjectURL = origRevokeUrl;
   }
+});
+
+it("keeps Undo available if a refresh leaves the saved record off the page", async () => {
+  await open(true);
+  answers.push(saved(5, 960), saved(6, 1010));
+  await change("1010");
+  await settle(() => button("Undo") !== undefined);
+  rows = [];
+  act(() => button("Refresh")!.click());
+  await settle(() => host.textContent!.includes("No records yet"));
+  act(() => button("Undo")!.click());
+  expect(host.textContent).toContain("Load the record");
+  expect(edits).toHaveLength(1);
+  rows = [hotel(5, 1010)];
+  act(() => button("Refresh")!.click());
+  await settle(() => button("Edit Amount: 1010") !== undefined);
+  act(() => button("Undo")!.click());
+  await settle(() => edits.length === 2);
+  expect(edits[1]).toMatchObject({ value: 960, expectedVersion: 5 });
+});
+
+it("distinguishes an empty search result from an empty table", async () => {
+  rows = [];
+  await open(false, "train");
+  expect(host.textContent).toContain("No matching records.");
 });

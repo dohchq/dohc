@@ -27,7 +27,7 @@ import {
   type NamedChatAccess,
   type NamedChatMessage,
 } from "./namedChat";
-import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
+import { RETRY_INITIAL_MS, RETRY_MAX_MS, wait } from "./retry";
 import {
   MESSAGE_DELETE_FAILED,
   MESSAGE_DELETE_OFFLINE,
@@ -150,18 +150,6 @@ export function ended(error: unknown): Ended | null {
   if (error.status === 404)
     return error.code === "share_access_removed" ? "removed" : "unavailable";
   return null;
-}
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
 }
 
 const timeOfDay = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
@@ -470,6 +458,8 @@ function DeleteMessage({
 }
 
 type Lane = "posts" | "chat";
+const retryKey = (composer: string) => `post\n${composer}`;
+
 const LANES = [
   ["posts", "Posts"],
   ["chat", "Chat"],
@@ -638,7 +628,7 @@ export function ChannelView({
     [olderCursor, setOlderCursor] = useState<number | null>(null);
   const [older, setOlder] = useState<"idle" | "loading" | "failed">("idle");
   const [following, setFollowing] = useState<"live" | "delayed" | "stopped">("live"),
-    [unseen, setUnseen] = useState(0);
+    [unseenSeqs, setUnseenSeqs] = useState<Set<number> | null>(null);
   const [access, setAccess] = useState(client.access),
     [accessFrom, setAccessFrom] = useState(client.access),
     [draft, setDraftText] = useState(() => (composerKey === null ? "" : readDraft(composerKey)));
@@ -659,12 +649,20 @@ export function ChannelView({
   }
   const setDraft = (text: string) => {
     setDraftText(text);
-    if (composerKey !== null) writeDraft(composerKey, text);
+    if (composerKey !== null) {
+      // A stored ID belongs only to the current draft. An edit or discard starts a new post.
+      if (readDraft(retryKey(composerKey)) && client.normalize(text) !== client.normalize(draft))
+        writeDraft(retryKey(composerKey), "");
+      writeDraft(composerKey, text);
+    }
   };
   const [removing, setRemoving] = useState<Removing | null>(null),
     remove = client.remove;
   const [posting, setPosting] = useState(false),
-    [postError, setPostError] = useState<{ text: string; retry: boolean } | null>(null);
+    [failure, setPostError] = useState<{ key: string | null; text: string; retry: boolean } | null>(
+      null,
+    );
+  const postError = failure?.key === composerKey ? failure : null;
   const postWakes = usePostWakes(client.wakes, draftKey, (messageId) =>
     messagesRef.current.some(
       (message) => message.messageId === messageId && message.deletedAtMs !== undefined,
@@ -676,7 +674,7 @@ export function ChannelView({
     cursorRef = useRef<number | null>(null);
   // Every delete this conversation has heard. A page read before a delete can arrive after it, with the message's text.
   const deletesRef = useRef<DeletedChatMessage[]>([]);
-  const intent = useRef<(ChatPost & { key: string | null }) | null>(null),
+  const intent = useRef<{ id: string; body: string } | null>(null),
     postingRef = useRef(false),
     olderRef = useRef(false);
   const scroller = useRef<HTMLDivElement | null>(null),
@@ -705,12 +703,19 @@ export function ChannelView({
     deleted: readonly DeletedChatMessage[] = [],
   ) => {
     if (deleted.length) deletesRef.current = [...deletesRef.current, ...deleted];
-    const merged = mergeChatMessages(messagesRef.current, incoming, deletesRef.current),
-      added = merged.length - messagesRef.current.length;
+    const previous = messagesRef.current;
+    const merged = mergeChatMessages(previous, incoming, deletesRef.current);
     messagesRef.current = merged;
     setMessages(merged);
     if (own || pinned.current) stick.current = true;
-    else if (added > 0) setUnseen((count) => count + added);
+    else if (merged.length > previous.length) {
+      const known = new Set(previous.map((message) => message.relaySeq));
+      setUnseenSeqs((unseen) => {
+        const next = new Set(unseen);
+        for (const { relaySeq } of incoming) if (!known.has(relaySeq)) next.add(relaySeq);
+        return next;
+      });
+    }
   };
 
   // Each follower owns its controller; a replaced or aborted one never repaints the channel.
@@ -819,21 +824,21 @@ export function ChannelView({
       node.scrollTop = node.scrollHeight;
       stick.current = false;
       pinned.current = true;
-      setUnseen(0);
+      setUnseenSeqs(null);
     }
-  }, [messages]);
+  }, [messages, lane, open]);
 
   const scrolled = () => {
     const node = scroller.current;
     if (!node) return;
     pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < PINNED_PX;
-    if (pinned.current) setUnseen(0);
+    if (pinned.current) setUnseenSeqs(null);
   };
   const jump = () => {
     const node = scroller.current;
     if (node) node.scrollTop = node.scrollHeight;
     pinned.current = true;
-    setUnseen(0);
+    setUnseenSeqs(null);
   };
   // Keep the first visible message in place, whatever else the same commit adds above or below it.
   const holdPlace = () => {
@@ -879,17 +884,13 @@ export function ChannelView({
 
   const body = client.normalize(draft),
     tooLong = client.tooLong(draft);
-  const placeholder = !threads
-    ? channelPlaceholder
-    : open
-      ? "Reply…"
-      : lane === "posts"
-        ? name
-          ? `What's happening in #${name}?`
-          : "What's happening?"
-        : name
-          ? `Message #${name}`
-          : "Write a message…";
+  const placeholder = open
+    ? "Reply…"
+    : threads && lane === "posts"
+      ? name
+        ? `What's happening in #${name}?`
+        : "What's happening?"
+      : channelPlaceholder;
   const target: Omit<ChatPost, "id" | "body"> = !threads
     ? {}
     : open
@@ -911,11 +912,12 @@ export function ChannelView({
         )
       : null;
   const shown = view?.shown ?? messages;
+  const unseen =
+    unseenSeqs && shown ? shown.filter(({ relaySeq }) => unseenSeqs.has(relaySeq)).length : 0;
   const showLane = (next: Lane) => {
+    if (next === lane && !open) return;
     setLane(next);
     setOpen(null);
-    intent.current = null;
-    setPostError(null);
     stick.current = true;
   };
   // The arrow keys, Home and End move between the lanes, as between the workspace's tabs.
@@ -943,20 +945,27 @@ export function ChannelView({
     if (!controller || body === null || holdSend || postingRef.current || access !== "read-write")
       return;
     // The same text keeps its client ID, so a retry after an unknown outcome cannot post twice.
-    const post =
-      intent.current?.body === body && intent.current.key === composerKey
-        ? intent.current
-        : { id: crypto.randomUUID(), body, key: composerKey, ...target };
-    intent.current = post;
+    const key = composerKey;
+    const previous =
+      key === null
+        ? intent.current?.body === body
+          ? intent.current.id
+          : null
+        : readDraft(retryKey(key));
+    const id = previous || crypto.randomUUID();
+    const remember = (pending: boolean) => {
+      if (key === null) intent.current = pending ? { id, body } : null;
+      else writeDraft(retryKey(key), pending ? id : "");
+    };
+    remember(true);
     postingRef.current = true;
     setPosting(true);
     setPostError(null);
     try {
-      const { key, ...sent } = post;
-      const message = await client.post(sent, controller.signal);
+      const message = await client.post({ id, body, ...target }, controller.signal);
       if (controller.signal.aborted) return;
       // A confirmed send clears its own composer's draft, wherever the person is now.
-      intent.current = null;
+      remember(false);
       if (key !== null) writeDraft(key, "");
       if (currentKey.current === key) setDraftText("");
       receive([message], true);
@@ -974,11 +983,11 @@ export function ChannelView({
         error instanceof NamedChatError &&
         (error.code === "share_read_only" || error.code === "link_view_access")
       ) {
-        intent.current = null;
+        remember(false);
         setAccess("read-only");
         return;
       }
-      if (status === 409) intent.current = null;
+      if (status === 409) remember(false);
       const refusal =
           error instanceof NamedChatError
             ? error.code === "too_many_wakes"
@@ -994,6 +1003,7 @@ export function ChannelView({
         refusal === null ||
         code === "link_discussion_paused";
       setPostError({
+        key: composerKey,
         text:
           status === 0 || status >= 500
             ? POST_UNKNOWN
@@ -1062,25 +1072,11 @@ export function ChannelView({
         title={lane === "posts" ? "Back to posts" : "Back to the conversation"}
         onClick={() => {
           setOpen(null);
-          intent.current = null;
-          setPostError(null);
           stick.current = true;
           focusNext.current = opener.current;
         }}
       >
-        <svg
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.9}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m15 18-6-6 6-6" />
-        </svg>
+        <Icon name="chevron-left" size={16} />
       </button>
       <h3>Thread</h3>
     </div>

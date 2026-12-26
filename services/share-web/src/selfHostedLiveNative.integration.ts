@@ -1,3 +1,4 @@
+import type { NamedLiveBrowserContext } from "../../sync-relay/src/namedLiveBrowserAuth";
 import { request as httpRequest } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { chromium, expect as browserExpect } from "@playwright/test";
@@ -493,7 +494,6 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     });
     const relayRead = new DatabaseSync(join(root, "relay/relay.sqlite"), { readOnly: true });
     closes.push(async () => relayRead.close());
-    const profile = selfHostLiveProfile();
     const validation = createLiveValidationExecutor();
     closes.push(() => validation.close());
     const { storage, history } = deployment,
@@ -517,7 +517,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
       storage,
       shareWebOrigin: audience,
       relayExchangeKey: exchangeKey,
-      resolveActor: createSessionActorResolver(relayAuth),
+      resolveActor,
       namedBrowserSessionLimits: profile.browserSessions,
     });
     const relayHttp = serveFetchHandler({
@@ -1207,13 +1207,13 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     // Declared work: one isolated interval per case, each settled and
     // published by the service under its own derived credential.
     const human = { kind: "human", humanId: namedUser.id, humanName: "Unnamed" };
-    const agent = {
-      kind: "agent",
+    const declaredAgent = {
       agentId: "proof-agent",
       agentName: "Proof agent",
       onBehalfOf: namedUser.id,
       depth: 2,
     };
+    const agent = { kind: "agent", ...declaredAgent };
     const automation = {
       kind: "automation",
       automationId: "proof-automation",
@@ -1268,12 +1268,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     const agentProvider = browserTransport(() => ({
       kind: "account",
       accountId: namedUser.id,
-      agent: {
-        agentId: agent.agentId,
-        agentName: agent.agentName,
-        onBehalfOf: agent.onBehalfOf,
-        depth: agent.depth,
-      },
+      agent: declaredAgent,
     })).select({ accountId: namedUser.id, workspaceId: "named:grant", grantId: "grant", objectId });
     providers.push(agentProvider);
     await agentProvider.reconnect();
@@ -1291,16 +1286,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
           (state.lastApplied?.journalCursor ?? 0) > beforeAgentCursor && state.pendingUpdates === 0,
       )
     ).lastApplied!;
-    expect(admittedSnapshot(agentAck.deliveryId)).toEqual([
-      human,
-      {
-        kind: "agent",
-        agentId: agent.agentId,
-        agentName: agent.agentName,
-        onBehalfOf: agent.onBehalfOf,
-        depth: agent.depth,
-      },
-    ]);
+    expect(admittedSnapshot(agentAck.deliveryId)).toEqual([human, agent]);
     // As for the save above, the read always reports a replay.
     expect(
       await capture.client.readLiveApplicationAck(
@@ -1459,12 +1445,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
             authorContext: {
               kind: "account",
               accountId: namedUser.id,
-              agent: {
-                agentId: agent.agentId,
-                agentName: agent.agentName,
-                onBehalfOf: agent.onBehalfOf,
-                depth: agent.depth,
-              },
+              agent: declaredAgent,
             },
           },
           AbortSignal.timeout(30_000),
@@ -2333,14 +2314,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         validate,
       });
     };
-    type NamedViewer = {
-      kind: "named";
-      workspaceId: string;
-      shareId: string;
-      grantId: string;
-      userId: string;
-    };
-    const ticketFor = async (viewer: NamedViewer, object = objectId) => {
+    const ticketFor = async (viewer: NamedLiveBrowserContext, object = objectId) => {
       const captureNative = (...args: Parameters<ReturnType<typeof live>["captureNative"]>) =>
         live().captureNative(...args);
       const tickets = createLiveTickets({
@@ -2798,6 +2772,8 @@ async function openSelfHostProof(name: string, useBrowser = false) {
         harness.calls.filter((call) => call.method === method && call.status === "started").length,
       /**
        * Resolves after a new reconciliation and two idle passes, or once the workspace is detached.
+       * A recovery probe can shorten the pause. Quiet workspaces pull only on relay changes,
+       * so neither elapsed time nor the pull count tells us how many passes ran.
        */
       async settled() {
         // The first reconciliation to end, and then the first pass, may have begun before.
@@ -2874,10 +2850,6 @@ async function openSelfHostProof(name: string, useBrowser = false) {
   }
 }
 type SelfHostProof = Awaited<ReturnType<typeof openSelfHostProof>>["proof"];
-// Resolves once the supervisor reconciled and the service host then found nothing to do for two passes in a row.
-// It waits on the reconciliation itself, since a recovery probe can cut an idle host's pause to 250 ms.
-// A quiet workspace pulls only for a relay change, so a count of its pulls says nothing of how many passes ran.
-const settledPasses = (proof: SelfHostProof) => proof.settled();
 
 async function withoutSeedNames(request: Request): Promise<Request> {
   const body = (await request.json()) as { ops?: { payload?: Record<string, unknown> }[] };
@@ -3043,16 +3015,21 @@ const journaled = (
 // host accepted settles and publishes, its replica parks the document, and
 // the host releases its enrollment, keeping the store. `stopped` runs once
 // Stop has answered, which resolves to Stop's answer.
-async function stopLiveEditing(proof: SelfHostProof, stopped: () => unknown = () => {}) {
-  const answer = (await proof.route("DELETE", { path: "docs/a.md", retire: true })).body;
+async function stopLiveEditing(
+  proof: SelfHostProof,
+  stopped: () => unknown = () => {},
+  path = "docs/a.md",
+  objectId = proof.objectId,
+) {
+  const answer = (await proof.route("DELETE", { path, retire: true })).body;
   expect(answer).toMatchObject({ status: "retired" });
   await stopped();
   await vi.waitFor(
     () => {
-      expect(proof.hosted()?.state).toBe("parked");
-      expect(
-        proof.storage.readServiceHostEnrollment("workspace", "docs/a.md")?.hostDrainedAtMs,
-      ).not.toBeNull();
+      expect(proof.hosted(objectId)?.state).toBe("parked");
+      expect(proof.storage.readServiceHostEnrollment("workspace", path)?.hostDrainedAtMs).toEqual(
+        expect.any(Number),
+      );
     },
     { timeout: 30000 },
   );
@@ -3084,31 +3061,12 @@ it(
         harness.unreachable.delete("sync.push");
         harness.unreachable.delete("liveApplication.settle");
       });
-      // Stop settled what the host accepted into the file before it parked.
-      expect(proof.settlement()).toEqual({
-        applied: accepted.journalCursor,
-        settled: accepted.journalCursor,
-      });
-      expect(
-        proof.serviceRead((engine) =>
-          engine
-            .prepare(
-              "SELECT blob_sha256 FROM hosted_parked_snapshots WHERE workspace_id='workspace' AND object_id=?",
-            )
-            .all(saved.source.objectId),
-        ),
-      ).toEqual([{ blob_sha256: hash(Buffer.from(before.markdown)) }]);
+      expectParkedWith(proof, accepted.journalCursor, before.markdown);
       // Its retirement published that work as it was written before the document parked.
       expect(proof.relayed(waiting)).toEqual(["ydoc.update", "live.audit.application"]);
       // The relay's live journal still holds the edit, through the cursor Stop answered with.
       expect(stop.acceptedCursor).toBe(accepted.journalCursor);
-      expect(
-        proof.relayRead
-          .prepare(
-            "SELECT delivery_id,update_digest FROM sync_relay_live_update_journal WHERE workspace_id='workspace' AND object_id=? AND journal_cursor=?",
-          )
-          .get(saved.source.objectId, accepted.journalCursor),
-      ).toEqual({ delivery_id: accepted.deliveryId, update_digest: accepted.updateDigest });
+      expect(proof.journal()).toEqual([...journal, journaled(accepted)]);
       const captures = harness.captures.length;
       expect((await proof.route("POST", { path: "docs/a.md" })).status).toBe(202);
       await vi.waitFor(
@@ -3170,18 +3128,14 @@ function expectParkedWith(proof: SelfHostProof, cursor: number, markdown: string
 
 // The engine applies a live edit, and its reply carrying the ACK has not
 // reached the relay when the owner stops. Stop delivers before it fences, so
-// it waits for that reply, which arrives once Stop reaches the daemon. A reply
-// that arrives after the fence, too late to be recorded, is no longer covered.
+// it waits for that reply, which arrives once Stop reaches the daemon.
 it(
   "settles a live edit whose application reply was held when Stop reached the host, then parks (no reply after the fence)",
   () =>
     withSelfHostProof("self-host-stop-held", async (proof) => {
       const markdown = await proof.markdownWith("heldAtStop", "live");
       const held = proof.holdApplication();
-      const edit = proof.liveEdit("heldAtStop", "live").then(
-        () => "accepted",
-        () => "refused",
-      );
+      const edit = proof.liveEdit("heldAtStop", "live").catch(() => undefined);
       await held.applied;
       const cursor = proof.settlement().applied;
       expect(proof.ownerTip()).toBeLessThan(cursor);
@@ -4016,7 +3970,7 @@ it(
         [".recovery", basename(proof.store)].sort(),
       );
       // Later passes capture nothing more.
-      await settledPasses(proof);
+      await proof.settled();
       expect(attempts()).toBe(before + 1);
       // The operator is told of nothing they need to do.
       expect(
@@ -4081,7 +4035,7 @@ it(
       const attempts = () => proof.started("captureOwnerActivation"),
         before = attempts();
       // Until asked, passes capture nothing while docs/b.md keeps its workspace attached.
-      await settledPasses(proof);
+      await proof.settled();
       expect(attempts()).toBe(before);
       expect(await proof.documents()).toEqual([proof.ready("docs/b.md")]);
       expect(proof.hosted()?.state).toBe("parked");
@@ -4471,7 +4425,7 @@ it(
       );
       expect(attempts()).toBe(captured + 1);
       // Later passes capture nothing more, and the operator is told of nothing they need to do.
-      await settledPasses(proof);
+      await proof.settled();
       expect(attempts()).toBe(captured + 1);
       expect(
         proof.reports.filter((report) =>
@@ -4717,7 +4671,7 @@ it(
       expect(ordinaryHead(proof, note.objectId)).toEqual(original);
       expect(readFileSync(join(proof.store, path), "utf8")).toBe(source);
       const attempts = proof.started("ydoc.recordUpdate");
-      await settledPasses(proof);
+      await proof.settled();
       expect(proof.started("ydoc.recordUpdate")).toBe(attempts);
       await proof.restartRelay(Date.now() + LIVE_NOTE_START_MAX_MS + 1);
       await expectRefused();
@@ -5268,8 +5222,7 @@ for (const ending of ["its owner stops live editing", "its last link ends"] as c
         );
         // Its replica parked the note and removed its file, with no conflict file left beside it.
         expect(proof.hosted(note.objectId)).toEqual({ state: "parked", reason: null });
-        const folder = join(proof.store, "docs");
-        expect(existsSync(folder) ? readdirSync(folder) : []).toEqual(
+        expect(hostFolder(proof, "docs")).toEqual(
           ending === "its owner stops live editing" ? ["a.md"] : [],
         );
         expectProjectionWritesEnded(proof, path, 5);
@@ -5279,14 +5232,14 @@ for (const ending of ["its owner stops live editing", "its last link ends"] as c
         // Later passes do nothing more for it: no pull for unfinished work, no departure left waiting, no capture.
         // The host first finds nothing to do after a reconciliation. Another reconciliation and the passes after it
         // then add none of the three.
-        await settledPasses(proof);
+        await proof.settled();
         const work = () => ({
           pulls: proof.live().hostedPulls("workspace").reasons.pending ?? 0,
           waiting: proof.live().passCounts().lifecycleRetries,
           captures: proof.started("captureOwnerActivation"),
         });
         const settled = work();
-        await settledPasses(proof);
+        await proof.settled();
         expect(work()).toEqual(settled);
         return { refusals: refusals(), ...settled };
       }),
@@ -5730,18 +5683,7 @@ it(
       );
       expect(proof.reports).toEqual([]);
 
-      expect(
-        (await proof.route("DELETE", { path: "notes/third.md", retire: true })).body,
-      ).toMatchObject({ status: "retired" });
-      await vi.waitFor(
-        () => {
-          expect(proof.hosted(note.objectId)?.state).toBe("parked");
-          expect(
-            proof.storage.readServiceHostEnrollment("workspace", "notes/third.md")?.hostDrainedAtMs,
-          ).toEqual(expect.any(Number));
-        },
-        { timeout: 30000 },
-      );
+      await stopLiveEditing(proof, undefined, "notes/third.md", note.objectId);
 
       await proof.ownerRename("notes/third.md", "notes/second.md");
       await vi.waitFor(

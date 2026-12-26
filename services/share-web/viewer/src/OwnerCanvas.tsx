@@ -30,12 +30,13 @@ import { lastCanvas, rememberCanvas } from "./lastCanvas";
 import type { LiveNote } from "./liveNote";
 import { filesFromAccumulator } from "./model";
 import { navigate } from "./navigate";
-import { LaunchFailure } from "./OpenSharedApp";
+import { SwitchAccount } from "./OpenSharedApp";
 import { WORKSPACES_PATH } from "./pages";
 import { RETRY_BUDGET_MS, RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import {
   loadCurrentState,
   StatePage,
+  VersionMismatchPage,
   TooManyFilesError,
   useBlobPreviewCache,
   useNarrow,
@@ -360,20 +361,7 @@ export default function OwnerCanvas({
             : `Sign in as ${account.name} to keep working here.`}
         </p>
         {kept}
-        <button
-          className="handoff-button secondary"
-          type="button"
-          disabled={signingOut}
-          onClick={() => onSignOut()}
-        >
-          {signingOut ? "Signing out…" : "Switch account"}
-        </button>
-        {signOutError && (
-          <LaunchFailure
-            role="alert"
-            message="dohc could not sign you out. Choose Switch account to try again."
-          />
-        )}
+        <SwitchAccount pending={signingOut} failed={!!signOutError} signOut={onSignOut} />
       </StatePage>
     );
   }
@@ -397,20 +385,7 @@ export default function OwnerCanvas({
         {kept}
       </StatePage>
     );
-  if (view.status === "version-mismatch")
-    return (
-      <StatePage icon="refresh" title="This page does not match its server.">
-        <p>Reload it to get the version the server expects.</p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          onClick={() => location.reload()}
-        >
-          Reload
-        </button>
-        {kept}
-      </StatePage>
-    );
+  if (view.status === "version-mismatch") return <VersionMismatchPage>{kept}</VersionMismatchPage>;
 
   const picked = canvasId ?? last.current?.layout.id ?? null;
   return (

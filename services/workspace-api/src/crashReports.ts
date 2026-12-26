@@ -1,3 +1,4 @@
+import type { Pool } from "pg";
 import { randomUUID } from "node:crypto";
 import { readBodyAtMost } from "./readBody";
 
@@ -39,22 +40,12 @@ export interface StoredCrashReport {
 export interface CrashReportStore {
   // False when storage already holds CRASH_REPORTS_STORED_MAX reports.
   insert(report: StoredCrashReport): Promise<boolean>;
-  deleteExpired(): Promise<number>;
-}
-
-interface CrashReportQuery {
-  query(sql: string, values: unknown[]): Promise<{ rowCount: number | null }>;
-}
-
-/** The slice of `pg.Pool` the store uses. */
-export interface CrashReportPool extends CrashReportQuery {
-  connect(): Promise<CrashReportQuery & { release(): void }>;
+  deleteExpired(): Promise<void>;
 }
 
 export function createPostgresCrashReportStore(
-  pool: CrashReportPool,
+  pool: Pool,
   storedMax = CRASH_REPORTS_STORED_MAX,
-  deleteBatch = CRASH_REPORT_DELETE_BATCH,
 ): CrashReportStore {
   return {
     // One insert at a time holds the lock from before the count until its
@@ -86,18 +77,15 @@ export function createPostgresCrashReportStore(
     // In batches, so each statement stays within the pool's statement
     // timeout even after a long outage, and every batch that ends is kept.
     async deleteExpired() {
-      let total = 0;
       for (;;) {
         const result = await pool.query(
           `delete from crash_reports where id in (
              select id from crash_reports
              where received_at < now() - make_interval(days => $1)
              limit $2)`,
-          [CRASH_REPORT_RETENTION_DAYS, deleteBatch],
+          [CRASH_REPORT_RETENTION_DAYS, CRASH_REPORT_DELETE_BATCH],
         );
-        const deleted = result.rowCount ?? 0;
-        if (deleted === 0) return total;
-        total += deleted;
+        if (!result.rowCount) return;
       }
     },
   };
@@ -118,13 +106,7 @@ export type CrashReportIntake = (request: Request) => Promise<CrashReportAnswer>
  * overall hourly limits hold only accepted reports, so memory stays within
  * CRASH_REPORTS_PER_HOUR entries.
  */
-export function createCrashReportIntake(deps: {
-  store: CrashReportStore;
-  nowMs?: () => number;
-  drainMaxMs?: number;
-}): CrashReportIntake {
-  const nowMs = deps.nowMs ?? Date.now;
-  const drainMaxMs = deps.drainMaxMs ?? CRASH_REPORT_DRAIN_MAX_MS;
+export function createCrashReportIntake(deps: { store: CrashReportStore }): CrashReportIntake {
   // Accepted reports in the last hour, oldest first, and a count per client.
   const accepted: { atMs: number; client: string }[] = [];
   const perClient = new Map<string, number>();
@@ -137,7 +119,7 @@ export function createCrashReportIntake(deps: {
     if (draining >= CRASH_REPORT_DRAINS_MAX) return;
     draining += 1;
     try {
-      await drain(reader, total, drainMaxMs);
+      await drain(reader, total);
     } finally {
       draining -= 1;
     }
@@ -159,7 +141,7 @@ export function createCrashReportIntake(deps: {
   }
 
   function limited(client: string): CrashReportAnswer | null {
-    const now = nowMs();
+    const now = Date.now();
     prune(now);
     if ((perClient.get(client) ?? 0) >= CRASH_REPORTS_PER_CLIENT_PER_HOUR) {
       return refuse(429, "too many crash reports from this address", {
@@ -213,7 +195,7 @@ export function createCrashReportIntake(deps: {
     // be counted while this body is read.
     const late = limited(client);
     if (late) return late;
-    accepted.push({ atMs: nowMs(), client });
+    accepted.push({ atMs: Date.now(), client });
     perClient.set(client, (perClient.get(client) ?? 0) + 1);
 
     const id = randomUUID();
@@ -265,11 +247,10 @@ async function readAtMost(
 async function drain(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   total: number,
-  maxMs: number,
 ): Promise<void> {
   // Releasing the lock rejects the read in progress. A race against one
   // promise that lasts the whole drain would keep every chunk until it ended.
-  const timer = setTimeout(() => reader.releaseLock(), maxMs);
+  const timer = setTimeout(() => reader.releaseLock(), CRASH_REPORT_DRAIN_MAX_MS);
   try {
     for (
       let reads = 0;

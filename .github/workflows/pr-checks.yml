@@ -870,6 +870,18 @@ jobs:
     env:
       DOHC_CONFINEMENT_SUITES: exclude
       CARGO_INCREMENTAL: '0'
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dohc
+          POSTGRES_PASSWORD: dohc
+          POSTGRES_DB: dohc
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U dohc -d dohc"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -898,6 +910,8 @@ jobs:
       # this job would spend waiting. A hung suite ends here, so people still edit together below.
       - name: Open and use share links
         timeout-minutes: 10
+        env:
+          POSTGRES_URL: postgres://dohc:dohc@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dohc
         run: pnpm --filter @dohc/share-web test:e2e
       # From here on, each step runs when the step it needs passed, also after the share page's tests failed.
       - id: wait-prepared

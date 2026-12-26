@@ -244,8 +244,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
       }),
     );
     const ownerDoc = markdownToYDoc("Hello"),
-      sharedChanges = createNamedFrameChanges(16);
-    const frameChanges = sharedChanges;
+      frameChanges = createNamedFrameChanges(16);
     let active: Awaited<ReturnType<typeof startServiceLiveHost>> | undefined;
     const closes: (() => Promise<void>)[] = [],
       upgrades: Promise<void>[] = [];
@@ -408,7 +407,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
         publicOrigin: audience,
         hosts,
         tickets,
-        changes: sharedChanges,
+        changes: frameChanges,
         hostsMemberDocuments: () => true,
         diverged: () => false,
         readinessLimits: { maxPendingRequests: 8, maxPendingPerUser: 4, timeoutMs: 30000 },
@@ -479,7 +478,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
       async function desktop(
         index: number,
         suffix: string,
-        overrides: { token?: string; shareId?: string; current?: boolean } = {},
+        overrides: { token?: string; current?: boolean } = {},
       ) {
         const localWorkspaceId = `local-${index}-${suffix}`,
           localRoot = join(root, localWorkspaceId);
@@ -493,14 +492,14 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
             events.emit(channel, payload);
           },
         });
-        let current = overrides.current ?? true,
-          sequence = 0;
+        const current = overrides.current ?? true;
+        let sequence = 0;
         const assertCurrent = () => {
           if (!current) throw new Error("Workspace selection changed.");
         };
         const credentials = new AbortController();
         const capture = createNamedDesktopLiveCapture({
-          shareId: overrides.shareId ?? `share-${index}`,
+          shareId: `share-${index}`,
           selector: { access: "edit", versionId: null, paths: ["docs"] },
           accessEnded: () => false,
           credentials: {
@@ -586,11 +585,7 @@ it("edits and pauses through the desktop capture, IPC, renderer mirror and a rea
           mirror,
           sender,
           states,
-          ipc,
           localRoot,
-          retire: () => {
-            current = false;
-          },
           close: async () => {
             await mirror.destroy();
             await ipc.shutdown();

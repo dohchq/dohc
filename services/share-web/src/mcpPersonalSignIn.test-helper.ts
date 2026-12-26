@@ -47,7 +47,7 @@ export class TestAccounts implements CredentialFence {
     this.sessionCookie = getCookies({ baseURL: origin }).sessionToken.name;
   }
 
-  /** The account server's session, sign-in and sign-out, as share-web's account route calls them. */
+  /** The account server's session and sign-in, as share-web's account route calls them. */
   readonly fetchAuth = async (request: Request): Promise<Response> => {
     const path = new URL(request.url).pathname;
     const token = this.sessionToken(request);
@@ -75,17 +75,6 @@ export class TestAccounts implements CredentialFence {
         {
           headers: {
             "set-cookie": `${this.sessionCookie}=${session}; Path=/; HttpOnly; Secure; SameSite=Lax`,
-          },
-        },
-      );
-    }
-    if (path === "/api/auth/sign-out") {
-      if (token !== null) this.sessions.delete(token);
-      return Response.json(
-        { success: true },
-        {
-          headers: {
-            "set-cookie": `${this.sessionCookie}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax`,
           },
         },
       );
@@ -196,15 +185,6 @@ export class CookieJar {
     return response;
   }
 
-  has(name: string): boolean {
-    return this.values.has(name);
-  }
-
-  forget(prefix: string): void {
-    for (const name of [...this.values.keys()])
-      if (name.startsWith(prefix)) this.values.delete(name);
-  }
-
   header(): string {
     return [...this.values].map(([name, value]) => `${name}=${value}`).join("; ");
   }
@@ -264,7 +244,7 @@ export async function signInBrowser(
 /**
  * Signs an agent in as `account`'s own at the address naming `workspaceId`.
  * By default it is a new agent, named after its client, at Comment in that
- * workspace; `choices` replaces any field the consent form posts.
+ * workspace.
  */
 export async function signInPersonalAgent(input: {
   send: ShareWebSend;
@@ -272,11 +252,9 @@ export async function signInPersonalAgent(input: {
   workspaceId: string;
   account: TestAccount;
   clientName?: string;
-  jar?: CookieJar;
-  choices?: Record<string, string>;
 }): Promise<SignedInAgent> {
   const { send, origin, workspaceId, account } = input;
-  const as = browser(send, input.jar ?? new CookieJar());
+  const as = browser(send, new CookieJar());
   const resource = personalResource(origin, workspaceId);
   const clientName = input.clientName ?? "Test agent";
   const clientId = await registeredClient(send, clientName);
@@ -301,7 +279,6 @@ export async function signInPersonalAgent(input: {
       as: "new",
       name: clientName,
       [`w:${workspaceId}`]: "comment",
-      ...input.choices,
       decision: "allow",
     }),
   );

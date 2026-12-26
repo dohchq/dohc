@@ -1,3 +1,6 @@
+import { isRecord as record } from "@dohc/workspace-core/records";
+import { fetchShareWeb } from "./apiVersion";
+import type { ChatChannelClient } from "./ChatChannel";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
 import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 
@@ -88,18 +91,17 @@ export class NamedChatError extends Error {
   }
 }
 
-const record = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-const invalid = () => new NamedChatError(0);
+export const invalidChat = () => new NamedChatError(0);
 
 export async function chatRequest(
   path: string,
   signal: AbortSignal,
   body?: unknown,
+  session?: string,
 ): Promise<Record<string, unknown>> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetchShareWeb(path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
       cache: "no-store",
@@ -107,13 +109,14 @@ export async function chatRequest(
       signal,
       headers: {
         accept: "application/json",
+        ...(session === undefined ? {} : { "x-dohc-link-session": session }),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
   } catch {
     signal.throwIfAborted();
-    throw invalid();
+    throw invalidChat();
   }
   const json =
     response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
@@ -126,11 +129,17 @@ export async function chatRequest(
   throw new NamedChatError(
     response.status === 200 ? 0 : response.status,
     record(value) && typeof value.code === "string" ? value.code : null,
+    session !== undefined &&
+      record(value) &&
+      typeof value.code === "string" &&
+      typeof value.error === "string"
+      ? value.error
+      : null,
   );
 }
 
-function cursor(value: unknown): number {
-  if (!Number.isSafeInteger(value) || Number(value) < 0) throw invalid();
+export function cursor(value: unknown): number {
+  if (!Number.isSafeInteger(value) || Number(value) < 0) throw invalidChat();
   return Number(value);
 }
 
@@ -171,7 +180,7 @@ export function chatMessage(value: unknown): NamedChatMessage {
       (typeof value.parentMessageId !== "string" || value.lane !== "chat")) ||
     (value.lane !== undefined && typeof value.startsPost !== "boolean")
   )
-    throw invalid();
+    throw invalidChat();
   return {
     relaySeq: Number(value.relaySeq),
     messageId: String(value.messageId),
@@ -201,7 +210,7 @@ export function deletedMessage(value: unknown): DeletedChatMessage {
     typeof value.threadId !== "string" ||
     !Number.isSafeInteger(value.deletedAtMs)
   )
-    throw invalid();
+    throw invalidChat();
   return {
     messageId: value.messageId,
     threadId: value.threadId,
@@ -220,7 +229,7 @@ function answers(value: Record<string, unknown>, place: NamedChatPlace): boolean
 }
 
 function page(value: Record<string, unknown>, place: NamedChatPlace): NamedChatMessage[] {
-  if (!answers(value, place) || !Array.isArray(value.messages)) throw invalid();
+  if (!answers(value, place) || !Array.isArray(value.messages)) throw invalidChat();
   return value.messages.map(chatMessage);
 }
 
@@ -245,7 +254,7 @@ export async function openNamedChannel(
     typeof channel.channelWireId !== "string" ||
     (channel.access !== "read-only" && channel.access !== "read-write")
   )
-    throw invalid();
+    throw invalidChat();
   return {
     shareId: value.shareId,
     userId: value.userId,
@@ -279,19 +288,19 @@ async function readHistoryPage(
  * History in reading order, oldest first. A page whose scanned rows hold none of this channel's messages is skipped,
  * up to `CHAT_EMPTY_PAGE_LIMIT` pages. `nextCursor` is the first page's and starts following; `olderCursor` reads further back.
  */
-export async function readNamedChatHistory(
-  channel: NamedChatPlace,
+export async function chatHistory(
+  readPage: (before: number | null, signal: AbortSignal) => ReturnType<typeof readHistoryPage>,
   before: number | null,
   signal: AbortSignal,
 ) {
-  const first = await readHistoryPage(channel, before, signal);
+  const first = await readPage(before, signal);
   let { messages, olderCursor } = first;
   for (
     let read = 1;
     !messages.length && olderCursor !== null && read < CHAT_EMPTY_PAGE_LIMIT;
     read += 1
   )
-    ({ messages, olderCursor } = await readHistoryPage(channel, olderCursor, signal));
+    ({ messages, olderCursor } = await readPage(olderCursor, signal));
   return { messages, nextCursor: first.nextCursor, olderCursor };
 }
 
@@ -308,7 +317,7 @@ export async function followNamedChat(
     limit: String(CHAT_PAGE_LIMIT),
   });
   const value = await chatRequest(`/api/named-chat/messages?${query}`, signal);
-  if (typeof value.hasMore !== "boolean" || !Array.isArray(value.deleted)) throw invalid();
+  if (typeof value.hasMore !== "boolean" || !Array.isArray(value.deleted)) throw invalidChat();
   return {
     messages: page(value, channel),
     deleted: value.deleted.map(deletedMessage),
@@ -337,7 +346,7 @@ export async function deleteNamedChatMessage(
     deleted.messageId !== message.messageId ||
     deleted.threadId !== message.threadId
   )
-    throw invalid();
+    throw invalidChat();
   return deleted;
 }
 
@@ -357,7 +366,7 @@ export async function postNamedChatMessage(
     ...post,
     authorKind: "human",
   });
-  if (!answers(value, channel)) throw invalid();
+  if (!answers(value, channel)) throw invalidChat();
   return chatMessage(value.message);
 }
 
@@ -380,7 +389,7 @@ export async function readNamedChatWakes(
     value.messageId !== message.messageId ||
     !Array.isArray(value.wakes)
   )
-    throw invalid();
+    throw invalidChat();
   return value.wakes.map((wake: unknown): ChatWake => {
     if (
       !record(wake) ||
@@ -388,7 +397,7 @@ export async function readNamedChatWakes(
       typeof wake.state !== "string" ||
       (wake.agentName !== null && typeof wake.agentName !== "string")
     )
-      throw invalid();
+      throw invalidChat();
     return {
       wakeId: wake.wakeId,
       state: wake.state as ChatWake["state"],
@@ -442,4 +451,17 @@ export function mergeChatMessages(
       return at === undefined || item.deletedAtMs !== undefined ? item : deletedLine(item, at);
     })
     .sort((left, right) => left.relaySeq - right.relaySeq);
+}
+
+export function namedClient(place: NamedChatPlace): ChatChannelClient {
+  return {
+    access: place.access,
+    readerUserId: place.userId,
+    readHistory: (before, signal) =>
+      chatHistory((cursor, cancel) => readHistoryPage(place, cursor, cancel), before, signal),
+    follow: (since, holdMs, signal) => followNamedChat(place, since, holdMs, signal),
+    post: (post, signal) => postNamedChatMessage(place, post, signal),
+    normalize: (text) => normalizeChatBody(text, place),
+    tooLong: (text) => chatBodyTooLong(text, place),
+  };
 }

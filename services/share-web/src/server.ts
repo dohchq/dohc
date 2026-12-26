@@ -8,7 +8,12 @@ import {
   APP_LAUNCH_PURGE_PATH,
   appLaunchPurgeKey,
 } from "@dohc/security-contract/account-deletion";
-import { APP_HANDOFF_MS, APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
+import {
+  VIEWER_APP_ROUTES,
+  APP_HANDOFF_MS,
+  APP_SESSION_MS,
+  createAppLaunchHandler,
+} from "./appLaunch";
 import { createNamedAppMaterialResolver, createPhoneAppMaterialResolver } from "./namedAppMaterial";
 import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
@@ -71,7 +76,8 @@ import { linkRefusalBody, parseLinkRefusal } from "@dohc/security-contract/link-
 import { linkChatRefusalBody, opaqueLinkRefusal as refused } from "./linkRefusal";
 import { SHARE_WEB_CSP, SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 export { SHARE_WEB_CSP, SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
-import { serveRemoteMcp, type McpAnalyticsEvent } from "./remoteMcp";
+import { MAX_RELAY_RESPONSE_BYTES } from "./relayLimits";
+import { boundedBytes, serveRemoteMcp, type McpAnalyticsEvent } from "./remoteMcp";
 import { createAgentChatClient, createDirectLinkChatClient } from "./agentChatClient";
 import {
   MCP_CORS_HEADERS,
@@ -116,13 +122,6 @@ const HASHED_VIEWER_FILE = /^assets\/[^/]+-[A-Za-z0-9_-]{8}\.[A-Za-z0-9]+$/;
 const REFUSAL_VALUE = { ok: false, error: "not found" };
 const REFUSAL_BODY = JSON.stringify(REFUSAL_VALUE);
 const MAX_EXCHANGE_BODY_BYTES = 8 * 1024;
-const VIEWER_APP_ROUTES = [
-  "/api/apps/launch",
-  "/api/apps/summary",
-  "/api/apps/source",
-  "/api/apps/phone-launch",
-  "/api/apps/sign-in",
-] as const;
 const MAX_DISCUSSION_ENVELOPE_BYTES = 16 * 1024;
 // The relay's own bound on a link post: an 8,000-byte body, escaped, and its fields.
 const MAX_LINK_CHAT_POST_BYTES = 64 * 1024;
@@ -133,7 +132,7 @@ const LINK_CHAT_POST_FIELDS = new Set([
   "claimedName",
   "idempotencyKey",
 ]);
-const MAX_RELAY_RESPONSE_BYTES = 2 * 1024 * 1024;
+
 export const EXCHANGE_BUCKET_CAPACITY = 12;
 const EXCHANGE_REFILL_PER_SECOND = 0.2;
 const EXCHANGE_MAX_IPS = 10_000;
@@ -217,12 +216,8 @@ interface AgentCaller {
 interface DirectLinkCaller {
   kind: "direct";
   directSession: DirectMcpSession;
-  profileSecret: string;
-  discriminator: string;
-  grantId: string;
   key: string;
   addressKey: string;
-  sessionId: string;
   invalid: boolean;
 }
 
@@ -253,7 +248,7 @@ function linkKeyOf(caller: LinkCaller): string {
     : "account" in caller
       ? `${caller.account}:${caller.id}`
       : "kind" in caller
-        ? caller.grantId
+        ? caller.directSession.grantId
         : (caller.grantId ?? caller.addressKey);
 }
 
@@ -759,10 +754,6 @@ function relayJson(relayResponse: Response): Response {
   });
 }
 
-function relayRequest(relayUrl: string, path: string, init: RequestInit = {}): Request {
-  return new Request(new URL(path, `${relayUrl.replace(/\/+$/u, "")}/`), init);
-}
-
 function boundedRelayRequest(
   clientSignal: AbortSignal | undefined,
   relayUrl: string,
@@ -773,7 +764,7 @@ function boundedRelayRequest(
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), timeoutMs);
   return {
-    request: relayRequest(relayUrl, path, {
+    request: new Request(new URL(path, `${relayUrl.replace(/\/+$/u, "")}/`), {
       ...init,
       signal: clientSignal ? AbortSignal.any([clientSignal, deadline.signal]) : deadline.signal,
     }),
@@ -783,7 +774,10 @@ function boundedRelayRequest(
   };
 }
 
-async function completeRelayResponse(relayResponse: Response): Promise<Response> {
+async function completeRelayResponse(
+  relayResponse: Response,
+  signal: AbortSignal,
+): Promise<Response> {
   const encoded = relayResponse.headers.has("content-encoding");
   const declaredLength = encoded ? null : relayResponse.headers.get("content-length");
   if (
@@ -795,37 +789,10 @@ async function completeRelayResponse(relayResponse: Response): Promise<Response>
     throw new Error("relay response exceeds the public proxy limit");
   }
 
-  const reader = relayResponse.body?.getReader();
-  const chunks: Uint8Array[] = [];
-  let bufferedBytes = 0;
-  if (reader) {
-    while (true) {
-      const read = await reader.read();
-      if (read.done) break;
-      if (read.value.byteLength === 0) continue;
-      if (read.value.byteLength > MAX_RELAY_RESPONSE_BYTES - bufferedBytes) {
-        await reader.cancel().catch(() => undefined);
-        throw new Error("relay response exceeds the public proxy limit");
-      }
-      chunks.push(read.value);
-      bufferedBytes += read.value.byteLength;
-    }
-  }
-
-  let chunkIndex = 0;
-  const body =
-    bufferedBytes === 0
-      ? null
-      : new ReadableStream<Uint8Array>({
-          pull(controller) {
-            const chunk = chunks[chunkIndex++];
-            if (chunk) controller.enqueue(chunk);
-            if (chunkIndex === chunks.length) controller.close();
-          },
-          cancel() {
-            chunks.length = 0;
-          },
-        });
+  const bytes = relayResponse.body
+    ? await boundedBytes(relayResponse, MAX_RELAY_RESPONSE_BYTES, signal)
+    : null;
+  const body = bytes?.length ? bytes : null;
   const headers = new Headers(relayResponse.headers);
   if (encoded) headers.delete("content-encoding");
   if (encoded) headers.delete("content-length");
@@ -1064,9 +1031,6 @@ export function createShareWebApplication({
   appLaunch: appLaunchConfig,
 }: CreateShareWebApplicationOptions): ShareWebApplication {
   const apiVersions = SHARE_WEB_API_VERSIONS;
-  if (SHARE_WEB_API_VERSION < apiVersions.min || SHARE_WEB_API_VERSION > apiVersions.max) {
-    throw new TypeError("Share-web API version range must include the compiled version.");
-  }
   // Every relay request names the relay API version this build speaks.
   const fetchRelay: RelayFetch = (request) => {
     const headers = new Headers(request.headers);
@@ -1084,111 +1048,44 @@ export function createShareWebApplication({
       "Named browser sessions require configured account auth and relay exchange.",
     );
   }
-  const namedBrowser = namedBrowserSessionLimits
-    ? createNamedLiveBrowserClient({
+  const namedOptions = namedBrowserSessionLimits
+    ? {
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
         limits: namedBrowserSessionLimits,
         fetchRelay,
+      }
+    : undefined;
+  const namedBrowser = namedOptions
+    ? createNamedLiveBrowserClient({
+        ...namedOptions,
         checkIntervalMs: namedSessionCheckIntervalMs,
       })
     : undefined;
-  if (namedLiveTickets && !namedBrowser)
+  if (namedLiveTickets && !namedOptions)
     throw new TypeError("Named live tickets require named browser sessions.");
-  const namedTickets = namedLiveTickets
-    ? createNamedLiveTicketClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits!,
-        fetchRelay,
-      })
-    : undefined;
+  const namedTickets =
+    namedLiveTickets && namedOptions ? createNamedLiveTicketClient(namedOptions) : undefined;
   if (namedRecipientBrowserLimits && !namedTickets)
     throw new TypeError("Named recipient editing requires named live tickets.");
-  const namedDocuments = namedRecipientBrowserLimits
-    ? createNamedRecipientDocumentsClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits!,
-        browserLimits: namedRecipientBrowserLimits,
-        fetchRelay,
-      })
+  const namedDocuments =
+    namedRecipientBrowserLimits && namedOptions
+      ? createNamedRecipientDocumentsClient({
+          ...namedOptions,
+          browserLimits: namedRecipientBrowserLimits,
+        })
+      : undefined;
+  const namedChat = namedOptions ? createNamedRecipientChatClient(namedOptions) : undefined;
+  const namedCollections = namedOptions ? createNamedCollectionsClient(namedOptions) : undefined;
+  const namedCollectionAttachments = namedOptions
+    ? createNamedCollectionAttachmentsClient(namedOptions)
     : undefined;
-  const namedChat = namedBrowserSessionLimits
-    ? createNamedRecipientChatClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const namedCollections = namedBrowserSessionLimits
-    ? createNamedCollectionsClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const namedCollectionAttachments = namedBrowserSessionLimits
-    ? createNamedCollectionAttachmentsClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const namedCanvases = namedBrowserSessionLimits
-    ? createNamedCanvasesClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const ownerLive = namedBrowserSessionLimits
-    ? createOwnerLiveClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const workspaceList = namedBrowserSessionLimits
-    ? createWorkspaceListClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const workspaceSearch = namedBrowserSessionLimits
-    ? createWorkspaceSearchClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
-  const accountDevices = namedBrowserSessionLimits
-    ? createAccountDevicesClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
+  const namedCanvases = namedOptions ? createNamedCanvasesClient(namedOptions) : undefined;
+  const ownerLive = namedOptions ? createOwnerLiveClient(namedOptions) : undefined;
+  const workspaceList = namedOptions ? createWorkspaceListClient(namedOptions) : undefined;
+  const workspaceSearch = namedOptions ? createWorkspaceSearchClient(namedOptions) : undefined;
+  const accountDevices = namedOptions ? createAccountDevicesClient(namedOptions) : undefined;
   const accountHandler = accountAuth
     ? createAccountAuthHandler({
         ...accountAuth,
@@ -1366,7 +1263,6 @@ export function createShareWebApplication({
       grantId: carried.grantId,
       capabilityToken: carried.capabilityToken,
       expiresAtMs: carried.expiresAtMs,
-      createdAtMs: nowMs(),
       sealed,
     };
     sessions.set(token, session, nowMs());
@@ -1466,6 +1362,44 @@ export function createShareWebApplication({
     }
   }
 
+  async function relaySession(
+    input: { secret: string; clientIp: string; signal: AbortSignal } | { capability: string },
+  ) {
+    const exchange = "secret" in input;
+    const bounded = boundedRelayRequest(
+      exchange ? input.signal : undefined,
+      relayUrl,
+      exchange ? "/sync/link-exchange" : "/sync/link-refresh",
+      {
+        method: "POST",
+        headers: {
+          ...(exchange
+            ? { "content-type": "application/json", "x-dohc-relay-client-ip": input.clientIp }
+            : { authorization: `LinkCapability ${input.capability}` }),
+          ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
+        },
+        ...(exchange ? { body: JSON.stringify({ secret: input.secret }) } : {}),
+      },
+      relayTimeoutMs,
+    );
+    let relay: Response | undefined;
+    try {
+      relay = await fetchRelay(bounded.request);
+      const session =
+        relay.status === 200
+          ? parsedRelaySession(
+              await readBoundedJson(relay, MAX_RELAY_RESPONSE_BYTES, bounded.request.signal),
+              nowMs(),
+              publicEditRelease,
+            )
+          : null;
+      return { status: relay.status, session };
+    } finally {
+      await relay?.body?.cancel().catch(() => undefined);
+      bounded.dispose();
+    }
+  }
+
   async function refreshSession(
     authenticated: BrowserSession,
   ): Promise<{ ok: true; headers: Record<string, string> } | { ok: false; status: 404 | 503 }> {
@@ -1480,33 +1414,11 @@ export function createShareWebApplication({
     if (!refresh) {
       const expectedCapabilityToken = capabilityBeforeRefresh;
       const pending = (async (): Promise<RefreshAttempt> => {
-        const boundedRelay = boundedRelayRequest(
-          undefined,
-          relayUrl,
-          "/sync/link-refresh",
-          {
-            method: "POST",
-            headers: {
-              authorization: `LinkCapability ${expectedCapabilityToken}`,
-              ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
-            },
-          },
-          relayTimeoutMs,
-        );
-        let relayResponse: Response | undefined;
         try {
-          relayResponse = await fetchRelay(boundedRelay.request);
-          if (relayResponse.status === 404) return { status: "invalid" };
-          if (relayResponse.status !== 200) return { status: "unavailable" };
-          const refreshed = parsedRelaySession(
-            await readBoundedJson(
-              relayResponse,
-              MAX_RELAY_RESPONSE_BYTES,
-              boundedRelay.request.signal,
-            ),
-            nowMs(),
-            publicEditRelease,
-          );
+          const { status, session: refreshed } = await relaySession({
+            capability: expectedCapabilityToken,
+          });
+          if (status === 404) return { status: "invalid" };
           if (!refreshed || refreshed.grantId !== authenticated.session.grantId) {
             return { status: "unavailable" };
           }
@@ -1521,9 +1433,6 @@ export function createShareWebApplication({
           return session ? { status: "refreshed", session } : { status: "unavailable" };
         } catch {
           return { status: "unavailable" };
-        } finally {
-          await relayResponse?.body?.cancel().catch(() => undefined);
-          boundedRelay.dispose();
         }
       })();
       const tracked = pending.finally(() => {
@@ -1641,33 +1550,11 @@ export function createShareWebApplication({
         ) {
           return "invalid";
         }
-        const boundedRelay = boundedRelayRequest(
-          undefined,
-          relayUrl,
-          "/sync/link-refresh",
-          {
-            method: "POST",
-            headers: {
-              authorization: `LinkCapability ${capabilityBeforeRefresh}`,
-              ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
-            },
-          },
-          relayTimeoutMs,
-        );
-        let relayResponse: Response | undefined;
         try {
-          relayResponse = await fetchRelay(boundedRelay.request);
-          if (relayResponse.status === 404) return "invalid";
-          if (relayResponse.status !== 200) return "unavailable";
-          const refreshed = parsedRelaySession(
-            await readBoundedJson(
-              relayResponse,
-              MAX_RELAY_RESPONSE_BYTES,
-              boundedRelay.request.signal,
-            ),
-            nowMs(),
-            publicEditRelease,
-          );
+          const { status, session: refreshed } = await relaySession({
+            capability: capabilityBeforeRefresh,
+          });
+          if (status === 404) return "invalid";
           if (!refreshed || refreshed.grantId !== session.grantId) return "unavailable";
           // If the session was deleted or evicted while refreshing, treat it as invalid.
           return directMcpSessions.replaceCapability(
@@ -1680,9 +1567,6 @@ export function createShareWebApplication({
             : "invalid";
         } catch {
           return "unavailable";
-        } finally {
-          await relayResponse?.body?.cancel().catch(() => undefined);
-          boundedRelay.dispose();
         }
       })();
       const tracked = pending.finally(() => {
@@ -1727,40 +1611,9 @@ export function createShareWebApplication({
     exchangeAddressInFlight.set(clientIp, addressPending + 1);
     exchangesInFlight++;
     try {
-      const bounded = boundedRelayRequest(
-        signal,
-        relayUrl,
-        "/sync/link-exchange",
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-dohc-relay-client-ip": clientIp,
-            ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
-          },
-          body: JSON.stringify({ secret }),
-        },
-        relayTimeoutMs,
-      );
-      let exchanged: ReturnType<typeof parsedRelaySession>;
-      let relayResponse: Response | undefined;
-      try {
-        relayResponse = await fetchRelay(bounded.request);
-        if (relayResponse.status !== 200) {
-          return { ok: false, status: relayResponse.status === 429 ? 429 : 404 };
-        }
-        exchanged = parsedRelaySession(
-          await readBoundedJson(relayResponse, MAX_RELAY_RESPONSE_BYTES, bounded.request.signal),
-          nowMs(),
-          publicEditRelease,
-        );
-      } catch {
-        return { ok: false, status: 404 };
-      } finally {
-        await relayResponse?.body?.cancel().catch(() => undefined);
-        bounded.dispose();
-      }
-      if (!exchanged) return { ok: false, status: 404 };
+      const reply = await relaySession({ secret, clientIp, signal }).catch(() => null);
+      const exchanged = reply?.session;
+      if (!exchanged) return { ok: false, status: reply?.status === 429 ? 429 : 404 };
       const id = newSessionToken();
       const profileSecret = newProfileSecret();
       if (!SESSION_TOKEN_PATTERN.test(id) || !LINK_SECRET_PATTERN.test(profileSecret)) {
@@ -1852,7 +1705,7 @@ export function createShareWebApplication({
         ? sessions.isCurrent(browser.discriminator, browser.token, capabilityToken, nowMs())
         : direct
           ? directMcpSessions.isCurrent(
-              direct.sessionId,
+              direct.directSession.id,
               direct.directSession.secretHash,
               capabilityToken,
               nowMs(),
@@ -1886,9 +1739,9 @@ export function createShareWebApplication({
           ? sessions.get(browser.discriminator, browser.token, nowMs())?.grantId ===
             browser.session.grantId
           : directMcpSessions.hasGrant(
-              direct!.sessionId,
+              direct!.directSession.id,
               direct!.directSession.secretHash,
-              direct!.grantId,
+              direct!.directSession.grantId,
               nowMs(),
             ));
       return renewed
@@ -1944,7 +1797,7 @@ export function createShareWebApplication({
           if (agent) agent.invalid = true;
           if (direct && current()) {
             direct.invalid = true;
-            directMcpSessions.deleteIfCapability(direct.sessionId, capabilityToken);
+            directMcpSessions.deleteIfCapability(direct.directSession.id, capabilityToken);
           }
         }
         const stale = superseded(true);
@@ -1958,7 +1811,8 @@ export function createShareWebApplication({
           answer(jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 }))
         );
       }
-      if (call.buffered) relayResponse = await completeRelayResponse(relayResponse);
+      if (call.buffered)
+        relayResponse = await completeRelayResponse(relayResponse, bounded.request.signal);
       const stale = superseded();
       if (stale) {
         await relayResponse.body?.cancel().catch(() => undefined);
@@ -2034,17 +1888,8 @@ export function createShareWebApplication({
                 signal,
               }),
             );
-            const body: unknown = await response.json();
-            return response.ok &&
-              body &&
-              typeof body === "object" &&
-              "user" in body &&
-              body.user &&
-              typeof body.user === "object" &&
-              "id" in body.user &&
-              typeof body.user.id === "string"
-              ? body.user.id
-              : null;
+            const id = asRecord(asRecord(await response.json())?.user)?.id;
+            return response.ok && typeof id === "string" ? id : null;
           },
         })
       : undefined;
@@ -2097,33 +1942,39 @@ export function createShareWebApplication({
     resolveMaterial: resolveLinkBrowserMaterial,
   });
   const viewerHost = appLaunchConfig ? new URL(appLaunchConfig.viewerOrigin).host : undefined;
+  const viewerRoutes = {
+    "/api/live/link-document": linkLive?.handle,
+    "/api/live/link-document-state": linkLive?.handle,
+    "/api/live/link-ticket": linkLive?.handle,
+    "/api/live/named-session": namedBrowser?.bootstrap,
+    "/api/live/named-ticket": namedTickets,
+    "/api/live/named-documents": namedDocuments,
+    [NAMED_COLLECTIONS_API]: namedCollections,
+    [NAMED_COLLECTION_ATTACHMENT_UPLOAD_API]: namedCollectionAttachments?.upload,
+    [NAMED_CANVASES_API]: namedCanvases,
+    [WORKSPACES_API]: workspaceList,
+    [WORKSPACE_SEARCH_API]: workspaceSearch,
+    [ACCOUNT_DEVICES_API]: accountDevices,
+    [ACCOUNT_DEVICE_REMOVE_API]: accountDevices,
+  };
+  const isViewerRoute = (path: string): path is keyof typeof viewerRoutes =>
+    Object.hasOwn(viewerRoutes, path);
   const route = async (request: Request): Promise<Response> => {
     const mark = (pattern: Parameters<typeof SHARE_WEB_REQUEST_LOG.mark>[1]) =>
       SHARE_WEB_REQUEST_LOG.mark(request, pattern);
+    const internalPost = (header: string, key: (exchangeKey: string) => string) =>
+      internalHosts?.has((request.headers.get("host") ?? "").toLowerCase()) &&
+      request.method === "POST" &&
+      relayExchangeKey &&
+      relayExchangeKey.length >= 32 &&
+      presentsAccountDeletionKey(request.headers.get(header), key(relayExchangeKey));
     if (new URL(request.url).pathname === ACCOUNT_DELETION_PATH) {
       mark(ACCOUNT_DELETION_PATH);
-      if (
-        !internalHosts?.has((request.headers.get("host") ?? "").toLowerCase()) ||
-        request.method !== "POST" ||
-        !relayExchangeKey ||
-        relayExchangeKey.length < 32 ||
-        !presentsAccountDeletionKey(
-          request.headers.get(ACCOUNT_DELETION_KEY_HEADER),
-          accountDeletionKey(relayExchangeKey),
-        )
-      )
-        return refused();
-      const body: unknown = await request.json().catch(() => null);
-      if (
-        !body ||
-        typeof body !== "object" ||
-        !("userId" in body) ||
-        typeof body.userId !== "string" ||
-        body.userId.length > 1024
-      )
-        return refused();
+      if (!internalPost(ACCOUNT_DELETION_KEY_HEADER, accountDeletionKey)) return refused();
+      const body = asRecord(await request.json().catch(() => null));
+      if (!body || typeof body.userId !== "string" || body.userId.length > 1024) return refused();
       const list = (name: string): string[] | null => {
-        const value = (body as Record<string, unknown>)[name];
+        const value = body[name];
         return Array.isArray(value) &&
           value.length <= 8 &&
           value.every((id) => typeof id === "string" && id.length <= 1024)
@@ -2142,22 +1993,10 @@ export function createShareWebApplication({
     }
     if (new URL(request.url).pathname === APP_LAUNCH_PURGE_PATH) {
       mark(APP_LAUNCH_PURGE_PATH);
-      if (
-        !internalHosts?.has((request.headers.get("host") ?? "").toLowerCase()) ||
-        request.method !== "POST" ||
-        !relayExchangeKey ||
-        relayExchangeKey.length < 32 ||
-        !presentsAccountDeletionKey(
-          request.headers.get(APP_LAUNCH_PURGE_KEY_HEADER),
-          appLaunchPurgeKey(relayExchangeKey),
-        )
-      )
-        return refused();
-      const body: unknown = await request.json().catch(() => null);
+      if (!internalPost(APP_LAUNCH_PURGE_KEY_HEADER, appLaunchPurgeKey)) return refused();
+      const body = asRecord(await request.json().catch(() => null));
       const launchHashes =
-        body && typeof body === "object" && Object.keys(body).join() === "launchHashes"
-          ? (body as { launchHashes: unknown }).launchHashes
-          : null;
+        body && Object.keys(body).join() === "launchHashes" ? body.launchHashes : null;
       if (
         !Array.isArray(launchHashes) ||
         launchHashes.length > APP_LAUNCH_PURGE_BATCH ||
@@ -2237,6 +2076,26 @@ export function createShareWebApplication({
       const clientIp = request.headers.get("x-dohc-share-web-client-ip") ?? "unknown";
       const authorization = request.headers.get("authorization");
       const digest = (value: string) => createHash("sha256").update(value).digest("base64url");
+      const busy = () =>
+        personal
+          ? response(null, { status: 503 })
+          : jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 });
+      const linkRequest =
+        (caller: McpLinkCaller, signal: AbortSignal, admitted: () => boolean) =>
+        (path: string, init: RequestInit = {}) => {
+          const internal = new Request(new URL(path, agentOrigin), {
+            ...init,
+            signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
+            headers: {
+              host: new URL(agentOrigin).host,
+              "content-type": "application/json",
+              [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
+            },
+          });
+          agentCallers.set(internal, caller);
+          if (admitted()) writesInsideAdmittedRequests.add(internal);
+          return route(internal);
+        };
       // Direct bearer-secret auth on /mcp/s/<secret>: no OAuth ceremony required.
       // Any request carrying Authorization continues through the OAuth bearer path.
       if (!personal && authorization === null) {
@@ -2248,8 +2107,7 @@ export function createShareWebApplication({
           }
           return response(null, { status: 204 });
         }
-        const directBusy = () => jsonResponse(linkRefusalBody("link_unavailable"), { status: 503 });
-        if (mcpRequests >= 64) return directBusy();
+        if (mcpRequests >= 64) return busy();
         let directSession: DirectMcpSession | null = null;
         let exchangedNew = false;
         if (requestedSessionId !== null) {
@@ -2261,7 +2119,7 @@ export function createShareWebApplication({
           if (!directSession) return refused();
           const refreshed = await refreshDirectMcpSession(directSession);
           if (!refreshed.ok) {
-            return refreshed.status === 503 ? directBusy() : refused();
+            return refreshed.status === 503 ? busy() : refused();
           }
         } else {
           const exchanged = await exchangeDirectMcpSession(
@@ -2284,23 +2142,19 @@ export function createShareWebApplication({
         };
         if (mcpRequests >= 64) {
           dropOrphan();
-          return directBusy();
+          return busy();
         }
         const caller: DirectLinkCaller = {
           kind: "direct",
           directSession,
-          profileSecret: directSession.profileSecret,
-          discriminator: directSession.discriminator,
-          grantId: directSession.grantId,
           key: `direct-mcp:${digest(directSession.profileSecret)}`,
           addressKey: `agent-link:${digest(resource)}`,
-          sessionId: directSession.id,
           invalid: false,
         };
         const release = mcpLimiter.acquire(caller.key, caller.addressKey);
         if (!release) {
           dropOrphan();
-          return directBusy();
+          return busy();
         }
         mcpRequests++;
         directSession.inFlight++;
@@ -2320,37 +2174,24 @@ export function createShareWebApplication({
               ? {
                   live: linkLive.direct({
                     capabilityToken: () => directSession.capabilityToken,
-                    profileSecret: caller.profileSecret,
-                    discriminator: caller.discriminator,
+                    profileSecret: directSession.profileSecret,
+                    discriminator: directSession.discriminator,
                   }),
                 }
               : {}),
             agentChat: createDirectLinkChatClient({
               relayUrl,
               capabilityToken: () => directSession.capabilityToken,
-              profileSecret: caller.profileSecret,
+              profileSecret: directSession.profileSecret,
               fetchRelay,
             }),
             admitLargeBody: () => {
-              if (!collectionWriteRateLimiter.allow(caller.grantId, nowMs())) return null;
-              const lease = admitLargeBody(caller.grantId);
+              if (!collectionWriteRateLimiter.allow(directSession.grantId, nowMs())) return null;
+              const lease = admitLargeBody(directSession.grantId);
               holdsLargeBody = lease !== null;
               return lease;
             },
-            request: (path, init = {}) => {
-              const internal = new Request(new URL(path, agentOrigin), {
-                ...init,
-                signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
-                headers: {
-                  host: new URL(agentOrigin).host,
-                  "content-type": "application/json",
-                  [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
-                },
-              });
-              agentCallers.set(internal, caller);
-              if (holdsLargeBody) writesInsideAdmittedRequests.add(internal);
-              return route(internal);
-            },
+            request: linkRequest(caller, signal, () => holdsLargeBody),
           });
           if (caller.invalid) return refused();
           const headers = new Headers(result.headers);
@@ -2375,7 +2216,7 @@ export function createShareWebApplication({
         if (authorization !== null) mcpFailedSignIns.allow(clientIp, nowMs());
         return challenge(authorization !== null);
       }
-      if (mcpRequests >= 64) return refused();
+      if (mcpRequests >= 64) return busy();
       const caller: AgentCaller = {
         accessToken: bearer,
         resource,
@@ -2385,7 +2226,7 @@ export function createShareWebApplication({
         invalid: false,
       };
       const release = mcpLimiter.acquire(caller.key, caller.addressKey);
-      if (!release) return refused();
+      if (!release) return busy();
       mcpRequests++;
       const deadlineAtMs = Date.now() + MCP_REQUEST_TIMEOUT_MS;
       const signal = AbortSignal.any([request.signal, AbortSignal.timeout(MCP_REQUEST_TIMEOUT_MS)]);
@@ -2447,20 +2288,7 @@ export function createShareWebApplication({
             holdsLargeBody = lease !== null;
             return lease;
           },
-          request: (path, init = {}) => {
-            const internal = new Request(new URL(path, agentOrigin), {
-              ...init,
-              signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal,
-              headers: {
-                host: new URL(agentOrigin).host,
-                "content-type": "application/json",
-                [SHARE_WEB_API_VERSION_HEADER]: String(SHARE_WEB_API_VERSION),
-              },
-            });
-            agentCallers.set(internal, caller);
-            if (holdsLargeBody) writesInsideAdmittedRequests.add(internal);
-            return route(internal);
-          },
+          request: linkRequest(caller, signal, () => holdsLargeBody),
         });
         // The token expired or was revoked, or names another address: the client refreshes or signs in again.
         if (caller.invalid) {
@@ -2480,35 +2308,11 @@ export function createShareWebApplication({
       return discoverApps(request);
     }
 
-    if (
-      pathname === "/api/live/link-document" ||
-      pathname === "/api/live/link-document-state" ||
-      pathname === "/api/live/link-ticket"
-    ) {
+    if (isViewerRoute(pathname)) {
       mark(pathname);
-      if (!linkLive) return refused();
-      const result = await linkLive.handle(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === "/api/live/named-session") {
-      mark(pathname);
-      if (!namedBrowser) return refused();
-      const result = await namedBrowser.bootstrap(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === "/api/live/named-ticket") {
-      mark(pathname);
-      if (!namedTickets) return refused();
-      const result = await namedTickets(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === "/api/live/named-documents") {
-      mark(pathname);
-      if (!namedDocuments) return refused();
-      const result = await namedDocuments(request);
+      const client = viewerRoutes[pathname];
+      if (!client) return refused();
+      const result = await client(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
@@ -2517,20 +2321,6 @@ export function createShareWebApplication({
       if (!ownerLive || !namedLiveTickets)
         return jsonResponse({ ok: false, code: "live_hosting_unsupported" }, { status: 409 });
       const result = await ownerLive(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === NAMED_COLLECTIONS_API) {
-      mark(pathname);
-      if (!namedCollections) return refused();
-      const result = await namedCollections(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === NAMED_COLLECTION_ATTACHMENT_UPLOAD_API) {
-      mark(pathname);
-      if (!namedCollectionAttachments) return refused();
-      const result = await namedCollectionAttachments.upload(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
@@ -2547,38 +2337,10 @@ export function createShareWebApplication({
       });
     }
 
-    if (pathname === NAMED_CANVASES_API) {
-      mark(pathname);
-      if (!namedCanvases) return refused();
-      const result = await namedCanvases(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
     if (pathname.startsWith("/api/named-chat/")) {
       mark("/api/named-chat/*");
       if (!namedChat) return refused();
       const result = await namedChat(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === WORKSPACES_API) {
-      mark(pathname);
-      if (!workspaceList) return refused();
-      const result = await workspaceList(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === WORKSPACE_SEARCH_API) {
-      mark(pathname);
-      if (!workspaceSearch) return refused();
-      const result = await workspaceSearch(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
-    if (pathname === ACCOUNT_DEVICES_API || pathname === ACCOUNT_DEVICE_REMOVE_API) {
-      mark(pathname);
-      if (!accountDevices) return refused();
-      const result = await accountDevices(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
@@ -2650,44 +2412,13 @@ export function createShareWebApplication({
         const secret = await exchangeInput(request);
         if (!secret) return malformed();
         try {
-          const bounded = boundedRelayRequest(
-            request.signal,
-            relayUrl,
-            "/sync/link-exchange",
-            {
-              method: "POST",
-              headers: {
-                "content-type": "application/json",
-                "x-dohc-relay-client-ip": clientIp,
-                ...(relayExchangeKey ? { "x-dohc-relay-exchange-key": relayExchangeKey } : {}),
-              },
-              body: JSON.stringify({ secret }),
-            },
-            relayTimeoutMs,
-          );
-          let exchanged: ReturnType<typeof parsedRelaySession>;
-          let relayResponse: Response | undefined;
-          try {
-            relayResponse = await fetchRelay(bounded.request);
-            if (relayResponse.status !== 200) {
-              return relayResponse.status === 429
-                ? jsonResponse(REFUSAL_VALUE, { status: 429 })
-                : refused();
-            }
-            exchanged = parsedRelaySession(
-              await readBoundedJson(
-                relayResponse,
-                MAX_RELAY_RESPONSE_BYTES,
-                bounded.request.signal,
-              ),
-              nowMs(),
-              publicEditRelease,
-            );
-          } finally {
-            await relayResponse?.body?.cancel().catch(() => undefined);
-            bounded.dispose();
-          }
-          if (!exchanged) return refused();
+          const { status, session: exchanged } = await relaySession({
+            secret,
+            clientIp,
+            signal: request.signal,
+          });
+          if (!exchanged)
+            return status === 429 ? jsonResponse(REFUSAL_VALUE, { status: 429 }) : refused();
           const discriminator = linkDiscriminator(exchanged.grantId);
           const token = newSessionToken();
           if (!SESSION_TOKEN_PATTERN.test(token)) return refused();
@@ -2703,7 +2434,6 @@ export function createShareWebApplication({
             grantId: exchanged.grantId,
             capabilityToken: exchanged.capabilityToken,
             expiresAtMs: exchanged.expiresAtMs,
-            createdAtMs: nowMs(),
           };
           seal(token, session);
           sessions.set(token, session, nowMs());
@@ -2783,7 +2513,7 @@ export function createShareWebApplication({
       if (!caller) return refused();
       // A browser or direct MCP session writes with its profile; an OAuth agent's token names its own principal.
       const profileSecret = direct
-        ? direct.profileSecret
+        ? direct.directSession.profileSecret
         : browser
           ? parseCookies(request.headers.get("cookie")).get(
               profileCookieName(browser.discriminator),
@@ -2975,7 +2705,7 @@ export function createShareWebApplication({
       // A browser or direct MCP session reads and posts with its profile; an OAuth agent's token names its own principal.
       const direct = agent && "kind" in agent ? agent : null;
       const profileSecret = direct
-        ? direct.profileSecret
+        ? direct.directSession.profileSecret
         : browser
           ? parseCookies(request.headers.get("cookie")).get(
               profileCookieName(browser.discriminator),

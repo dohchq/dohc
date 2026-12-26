@@ -306,6 +306,21 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.storage.getLiveHostControl()).toBeNull();
   });
 
+  it("asks the page to retry when the local request pool is busy", async () => {
+    const client = createNamedLiveBrowserClient({
+      relayUrl: "http://relay.invalid",
+      publicOrigin: origin,
+      exchangeKey,
+      limits: { ...transport, maxPendingRequests: 1 },
+      fetchRelay: async () => new Response(null, { status: 404 }),
+    });
+    const first = client.bootstrap(request());
+    const busy = await client.bootstrap(request());
+    await first;
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toEqual({ ok: false, error: "unavailable" });
+  });
+
   it("asks the page to try again when the relay is busy", async () => {
     const client = createNamedLiveBrowserClient({
       relayUrl: "http://relay.invalid",

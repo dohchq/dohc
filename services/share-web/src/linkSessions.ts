@@ -14,7 +14,6 @@ interface LinkSession {
 
 export interface ShareWebSession extends LinkSession {
   discriminator: string;
-  createdAtMs: number;
   /** The session as the browser's cookie should hold it, for a share-web that starts without this one's memory. */
   sealed?: string;
 }
@@ -339,7 +338,7 @@ export class ShareWebSessionStore {
   }
 }
 
-function hashesMatch(left: string, right: string): boolean {
+export function sameSecret(left: string, right: string): boolean {
   const a = Buffer.from(left, "utf8");
   const b = Buffer.from(right, "utf8");
   return a.byteLength === b.byteLength && timingSafeEqual(a, b);
@@ -360,7 +359,7 @@ export class DirectMcpSessionStore {
   /** Counts as a use: the session becomes the newest and its idle time starts again. */
   get(id: string, secretHash: string, nowMs: number): DirectMcpSession | null {
     const session = this.held.read(id, nowMs);
-    if (!session || !hashesMatch(session.secretHash, secretHash)) return null;
+    if (!session || !sameSecret(session.secretHash, secretHash)) return null;
     session.lastUsedAtMs = nowMs;
     this.held.touch(id);
     return session;
@@ -370,14 +369,14 @@ export class DirectMcpSessionStore {
     const session = this.held.peek(id, nowMs);
     return (
       !!session &&
-      hashesMatch(session.secretHash, secretHash) &&
+      sameSecret(session.secretHash, secretHash) &&
       session.capabilityToken === capabilityToken
     );
   }
 
   hasGrant(id: string, secretHash: string, grantId: string, nowMs: number): boolean {
     const session = this.held.peek(id, nowMs);
-    return !!session && hashesMatch(session.secretHash, secretHash) && session.grantId === grantId;
+    return !!session && sameSecret(session.secretHash, secretHash) && session.grantId === grantId;
   }
 
   replaceCapability(
@@ -394,7 +393,7 @@ export class DirectMcpSessionStore {
   }
 
   deleteForSecret(id: string, secretHash: string): void {
-    this.held.deleteIf(id, (session) => hashesMatch(session.secretHash, secretHash));
+    this.held.deleteIf(id, (session) => sameSecret(session.secretHash, secretHash));
   }
 
   deleteGrants(grantIds: readonly string[]): void {

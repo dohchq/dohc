@@ -38,6 +38,7 @@ import {
   RetryExhaustedError,
   SESSION_HEADER,
   StatePage,
+  VersionMismatchPage,
   VIEW_LOG_HOLD_MS,
   VersionMismatchError,
   ViewResponseError,
@@ -52,6 +53,7 @@ import {
   loadMeta,
   untilVisible,
   useBlobPreviewCache,
+  useFileHeading,
   useNarrow,
   versionMismatch,
   waitForRetry,
@@ -427,6 +429,7 @@ export function App() {
       ? JSON.stringify([state.session, state.meta.access, state.epochLogFloor])
       : null;
   const blobCache = useBlobPreviewCache(previewScope);
+  const heading = useFileHeading(previewScope);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingExchange = useRef<{ secret: string | null }>({ secret: null });
   const agentLink = useRef<{ secret: string | null }>({ secret: null });
@@ -884,16 +887,7 @@ export function App() {
     if (state.status === "version-mismatch") {
       return (
         // The server serves this page, so a reload brings the version it expects, whichever side is older.
-        <StatePage icon="refresh" title="This page does not match its server.">
-          <p>Reload it to get the version the server expects.</p>
-          <button
-            className="handoff-button secondary"
-            type="button"
-            onClick={() => location.reload()}
-          >
-            Reload
-          </button>
-        </StatePage>
+        <VersionMismatchPage />
       );
     }
     if (state.status === "loading") return <Opening />;
@@ -902,7 +896,8 @@ export function App() {
   const tree = withoutCanvasFolder(fullTree);
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
-  const selectFile = (path: string) => {
+  const selectFile = (path: string, hash?: string) => {
+    heading.select(path, hash);
     if (path !== selected?.path) history.pushState({ file: path }, "", location.href);
     setSelectedPath(path);
     if (narrow) setFilesToggled(false);
@@ -986,6 +981,25 @@ export function App() {
   // A link that holds only apps leads with them, unless a direct ?app= link already leads with its launch card.
   const appsLead = appToOpen === null && files.length === 0 && apps === "some" && !editing;
   const discussion = meta?.channel ? "Channel" : "Comments";
+  const discussionButton = (
+    <button
+      className={surface === "comments" ? "icon-button on" : "icon-button"}
+      type="button"
+      aria-label={discussion}
+      title={discussion}
+      aria-expanded={surface === "comments"}
+      aria-controls="link-discussion"
+      onClick={toggle("comments")}
+    >
+      <Icon name="message" />
+      {!meta?.channel && comments.count > 0 ? (
+        <span>
+          {comments.count}
+          {comments.more ? "+" : ""}
+        </span>
+      ) : null}
+    </button>
+  );
   return (
     <div className={editing ? "viewer link-page editing" : "viewer link-page"}>
       {several && !editing && !appLanding ? (
@@ -1052,25 +1066,7 @@ export function App() {
           </div>
           {editing ? (
             <div className="header-actions">
-              {ready ? (
-                <button
-                  className={surface === "comments" ? "icon-button on" : "icon-button"}
-                  type="button"
-                  aria-label={discussion}
-                  title={discussion}
-                  aria-expanded={surface === "comments"}
-                  aria-controls="link-discussion"
-                  onClick={toggle("comments")}
-                >
-                  <Icon name="message" />
-                  {!meta?.channel && comments.count > 0 ? (
-                    <span>
-                      {comments.count}
-                      {comments.more ? "+" : ""}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
+              {ready ? discussionButton : null}
               <div className="editor-bar-slot" ref={setBarSlot}>
                 {editing.linkEditor === "loading" && (
                   <button type="button" className="handoff-button secondary" onClick={stopEditing}>
@@ -1082,23 +1078,7 @@ export function App() {
           ) : (
             <div className="header-actions">
               <span className="freshness">{updated}</span>
-              <button
-                className={surface === "comments" ? "icon-button on" : "icon-button"}
-                type="button"
-                aria-label={discussion}
-                title={discussion}
-                aria-expanded={surface === "comments"}
-                aria-controls="link-discussion"
-                onClick={toggle("comments")}
-              >
-                <Icon name="message" />
-                {!meta?.channel && comments.count > 0 ? (
-                  <span>
-                    {comments.count}
-                    {comments.more ? "+" : ""}
-                  </span>
-                ) : null}
-              </button>
+              {discussionButton}
               {apps === "some" ? (
                 <button
                   className={surface === "apps" ? "icon-button on" : "icon-button"}
@@ -1267,6 +1247,7 @@ export function App() {
                       files={files}
                       cache={blobCache}
                       onSelect={selectFile}
+                      takeHeading={() => heading.take(selected.path)}
                       onStaleBlob={refreshStaleBlob}
                     />
                   ) : !editing && apps === "none" ? (
@@ -1336,6 +1317,7 @@ export function App() {
               hidden={surface !== "apps" && !appsLead}
             >
               <PublishedApps
+                key={ready.session}
                 session={ready.session}
                 onState={setApps}
                 onPublications={reportPublications}

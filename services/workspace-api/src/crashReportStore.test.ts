@@ -1,3 +1,4 @@
+import { postgresReachable } from "./postgres.test-helper";
 import { readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -12,19 +13,7 @@ const MIGRATION = new URL(
   import.meta.url,
 );
 
-async function postgresReachable(): Promise<boolean> {
-  const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 2000 });
-  try {
-    await probe.connect();
-    await probe.end();
-    return true;
-  } catch (error) {
-    if (process.env.DOHC_REQUIRE_POSTGRES === "1") throw error;
-    return false;
-  }
-}
-
-describe.skipIf(!(await postgresReachable()))("crash report store", () => {
+describe.skipIf(!(await postgresReachable(POSTGRES_URL)))("crash report store", () => {
   const schema = `crash_reports_test_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   let client: pg.Client;
   let pool: pg.Pool;

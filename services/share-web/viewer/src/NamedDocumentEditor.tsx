@@ -1,3 +1,4 @@
+import type { IconName } from "./icons";
 import { liveConnectionLimitMessage } from "@dohc/live-session-contract/live-connection";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -19,7 +20,6 @@ import { frontmatterAsWritten } from "@dohc/ydoc-projection/frontmatter-map";
 import { quoteRemovedText } from "@dohc/ydoc-projection/removed-text";
 import { Icon } from "./icons";
 import { PropertiesAsWritten } from "./PropertiesAsWritten";
-import "./namedRecipient.css";
 
 export type NamedDocumentSession = ReturnType<
   ReturnType<typeof createNamedLiveBrowserTransport>["select"]
@@ -115,13 +115,29 @@ function statusText(state: NamedLiveBrowserState, link: boolean, band: boolean):
 }
 type Removed = { id: string; text: string };
 
+function CopyText({ text }: { text: string }) {
+  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const copyText = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopy("copied");
+    } catch {
+      setCopy("failed");
+    }
+  };
+  return (
+    <button className="handoff-button secondary" onClick={() => void copyText()}>
+      {copy === "copied" ? "Copied" : copy === "failed" ? "Could not copy" : "Copy text"}
+    </button>
+  );
+}
+
 /**
  * Text someone else's change removed from this page without having seen it. The lasting copy
  * is the one the file's owner keeps in History.
  */
 function RemovedTextNotice({ session }: { session: NamedDocumentSession }) {
   const [removed, setRemoved] = useState<Removed[]>([]);
-  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(
     () =>
       session.onRemovedText(({ text }) =>
@@ -130,18 +146,9 @@ function RemovedTextNotice({ session }: { session: NamedDocumentSession }) {
     [session],
   );
   const latest = removed[removed.length - 1];
-  useEffect(() => setCopy("idle"), [latest?.id]);
   if (!latest) return null;
   const { quoted, more } = quoteRemovedText(latest.text);
   const dismiss = () => setRemoved((list) => list.filter((entry) => entry.id !== latest.id));
-  const copyText = async () => {
-    try {
-      await navigator.clipboard.writeText(latest.text);
-      setCopy("copied");
-    } catch {
-      setCopy("failed");
-    }
-  };
   return (
     <div className="edit-notice removed-text" role="alert" data-testid="removed-text-notice">
       <span className="tile">
@@ -155,9 +162,7 @@ function RemovedTextNotice({ session }: { session: NamedDocumentSession }) {
         )}
         <p>The file's owner keeps a copy in History.</p>
         <div className="edit-notice-actions">
-          <button className="handoff-button secondary" onClick={() => void copyText()}>
-            {copy === "copied" ? "Copied" : copy === "failed" ? "Could not copy" : "Copy text"}
-          </button>
+          <CopyText key={latest.id} text={latest.text} />
           <button className="handoff-button secondary" onClick={dismiss}>
             Dismiss
           </button>
@@ -165,13 +170,6 @@ function RemovedTextNotice({ session }: { session: NamedDocumentSession }) {
       </div>
     </div>
   );
-}
-
-export function editingOf(session: NamedDocumentSession, doc: NamedDocumentSession["doc"]) {
-  return {
-    canEdit: () => session.doc === doc && namedLiveEditable(session.state()),
-    edit: (change: () => void) => session.doc === doc && session.edit(change),
-  };
 }
 
 /** The page's unsaved words, read again as the note or the session changes. */
@@ -206,18 +204,8 @@ export function DraftReview({
   children?: ReactNode;
 }) {
   const unsent = useUnsentText(session);
-  const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const text = unsent?.text ?? "";
-  useEffect(() => setCopy("idle"), [text]);
   const { quoted, more } = quoteRemovedText(text);
-  const copyText = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopy("copied");
-    } catch {
-      setCopy("failed");
-    }
-  };
   return (
     <aside className={className} aria-label="Draft recovery">
       <h2>Review your draft</h2>
@@ -247,11 +235,7 @@ export function DraftReview({
         </>
       )}
       <div className="edit-notice-actions">
-        {text !== "" && (
-          <button className="handoff-button secondary" onClick={() => void copyText()}>
-            {copy === "copied" ? "Copied" : copy === "failed" ? "Could not copy" : "Copy text"}
-          </button>
-        )}
+        {text !== "" && <CopyText key={text} text={text} />}
         {children}
       </div>
     </aside>
@@ -270,7 +254,6 @@ export function DraftReview({
 export function NamedDocumentEditor({
   session,
   path,
-  onState,
   link = false,
   statusSlot,
   bandSlot,
@@ -288,7 +271,6 @@ export function NamedDocumentEditor({
   quietWhenSaved?: boolean;
   resolveImage?: (src: string) => string | null;
   onReopen?(): void;
-  onState?(state: NamedLiveBrowserState): void;
 }) {
   const element = useRef<HTMLDivElement>(null),
     editorRef = useRef<LiveBodyEditorHandle | null>(null),
@@ -308,7 +290,6 @@ export function NamedDocumentEditor({
       setState(value);
       read();
       editorRef.current?.refresh();
-      onState?.(value);
     };
     receive(session.state());
     const unsubscribe = session.subscribe(receive);
@@ -317,14 +298,15 @@ export function NamedDocumentEditor({
       doc.off("update", read);
       unsubscribe();
     };
-  }, [session, doc, onState]);
+  }, [session, doc]);
   useEffect(() => {
     if (!element.current || format !== "current") return;
     autoFocusedRef.current = false;
     const editor = mountLiveBodyEditor(element.current, {
       doc,
       label: "Shared file editor",
-      ...editingOf(session, doc),
+      canEdit: () => session.doc === doc && namedLiveEditable(session.state()),
+      edit: (change) => session.doc === doc && session.edit(change),
       unwritten: (why) => why !== "guarded" && setUnwritten(why),
       resolveImage: (src) => resolveImageRef.current?.(src) ?? null,
     });
@@ -376,7 +358,27 @@ export function NamedDocumentEditor({
       (() => void session.reconnect()));
   const inBand = bandSlot !== undefined && !working;
   const showToolbar = editable && !bodyHidden && toolbar !== null;
-  const keepSelection = (event: { preventDefault(): void }) => event.preventDefault();
+  const tool = (
+    label: string,
+    icon: IconName,
+    pressed: boolean | undefined,
+    run: () => void,
+    shortcut?: string,
+    disabled?: boolean,
+  ) => (
+    <button
+      type="button"
+      className="toolbar-button"
+      aria-label={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={run}
+    >
+      <Icon name={icon} size={15} />
+    </button>
+  );
   return (
     <section
       className={link ? "named-document" : "content named-document"}
@@ -423,163 +425,87 @@ export function NamedDocumentEditor({
       )}
       {showToolbar && (
         <div className="editor-toolbar" role="toolbar" aria-label="Formatting">
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Bold"
-            title={`Bold (${MOD_KEY}B)`}
-            aria-pressed={toolbar.bold}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleMark("bold")}
-          >
-            <Icon name="bold" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Italic"
-            title={`Italic (${MOD_KEY}I)`}
-            aria-pressed={toolbar.italic}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleMark("italic")}
-          >
-            <Icon name="italic" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Strikethrough"
-            title={`Strikethrough (${MOD_SHIFT_KEY}X)`}
-            aria-pressed={toolbar.strike}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleMark("strike")}
-          >
-            <Icon name="strikethrough" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Inline code"
-            title={`Inline code (${MOD_KEY}E)`}
-            aria-pressed={toolbar.code}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleMark("code")}
-          >
-            <Icon name="code" size={15} />
-          </button>
+          {tool(
+            "Bold",
+            "bold",
+            toolbar.bold,
+            () => editorRef.current?.toggleMark("bold"),
+            `${MOD_KEY}B`,
+          )}
+          {tool(
+            "Italic",
+            "italic",
+            toolbar.italic,
+            () => editorRef.current?.toggleMark("italic"),
+            `${MOD_KEY}I`,
+          )}
+          {tool(
+            "Strikethrough",
+            "strikethrough",
+            toolbar.strike,
+            () => editorRef.current?.toggleMark("strike"),
+            `${MOD_SHIFT_KEY}X`,
+          )}
+          {tool(
+            "Inline code",
+            "code",
+            toolbar.code,
+            () => editorRef.current?.toggleMark("code"),
+            `${MOD_KEY}E`,
+          )}
           <span className="toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Heading 1"
-            title={`Heading 1 (${MOD_ALT_KEY}1)`}
-            aria-pressed={toolbar.heading === 1}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.setHeading(1)}
-          >
-            <Icon name="heading-1" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Heading 2"
-            title={`Heading 2 (${MOD_ALT_KEY}2)`}
-            aria-pressed={toolbar.heading === 2}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.setHeading(2)}
-          >
-            <Icon name="heading-2" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Heading 3"
-            title={`Heading 3 (${MOD_ALT_KEY}3)`}
-            aria-pressed={toolbar.heading === 3}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.setHeading(3)}
-          >
-            <Icon name="heading-3" size={15} />
-          </button>
+          {tool(
+            "Heading 1",
+            "heading-1",
+            toolbar.heading === 1,
+            () => editorRef.current?.setHeading(1),
+            `${MOD_ALT_KEY}1`,
+          )}
+          {tool(
+            "Heading 2",
+            "heading-2",
+            toolbar.heading === 2,
+            () => editorRef.current?.setHeading(2),
+            `${MOD_ALT_KEY}2`,
+          )}
+          {tool(
+            "Heading 3",
+            "heading-3",
+            toolbar.heading === 3,
+            () => editorRef.current?.setHeading(3),
+            `${MOD_ALT_KEY}3`,
+          )}
           <span className="toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Bullet list"
-            title="Bullet list"
-            aria-pressed={toolbar.bulletList}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleBulletList()}
-          >
-            <Icon name="list" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Numbered list"
-            title="Numbered list"
-            aria-pressed={toolbar.orderedList}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleOrderedList()}
-          >
-            <Icon name="list-ordered" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="To-do list"
-            title="To-do list"
-            aria-pressed={toolbar.taskList}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleTaskList()}
-          >
-            <Icon name="list-todo" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Quote"
-            title="Quote"
-            aria-pressed={toolbar.blockquote}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleBlockquote()}
-          >
-            <Icon name="quote" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Code block"
-            title="Code block"
-            aria-pressed={toolbar.codeBlock}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.toggleCodeBlock()}
-          >
-            <Icon name="square-code" size={15} />
-          </button>
+          {tool("Bullet list", "list", toolbar.bulletList, () =>
+            editorRef.current?.toggleBulletList(),
+          )}
+          {tool("Numbered list", "list-ordered", toolbar.orderedList, () =>
+            editorRef.current?.toggleOrderedList(),
+          )}
+          {tool("To-do list", "list-todo", toolbar.taskList, () =>
+            editorRef.current?.toggleTaskList(),
+          )}
+          {tool("Quote", "quote", toolbar.blockquote, () => editorRef.current?.toggleBlockquote())}
+          {tool("Code block", "square-code", toolbar.codeBlock, () =>
+            editorRef.current?.toggleCodeBlock(),
+          )}
           <span className="toolbar-sep" aria-hidden="true" />
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Undo"
-            title={`Undo (${MOD_KEY}Z)`}
-            disabled={!toolbar.canUndo}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.undo()}
-          >
-            <Icon name="undo" size={15} />
-          </button>
-          <button
-            type="button"
-            className="toolbar-button"
-            aria-label="Redo"
-            title={`Redo (${MOD_SHIFT_KEY}Z)`}
-            disabled={!toolbar.canRedo}
-            onMouseDown={keepSelection}
-            onClick={() => editorRef.current?.redo()}
-          >
-            <Icon name="redo" size={15} />
-          </button>
+          {tool(
+            "Undo",
+            "undo",
+            undefined,
+            () => editorRef.current?.undo(),
+            `${MOD_KEY}Z`,
+            !toolbar.canUndo,
+          )}
+          {tool(
+            "Redo",
+            "redo",
+            undefined,
+            () => editorRef.current?.redo(),
+            `${MOD_SHIFT_KEY}Z`,
+            !toolbar.canRedo,
+          )}
         </div>
       )}
       {!bodyHidden && <PropertiesAsWritten block={frontmatter} collapsed />}
@@ -592,13 +518,13 @@ export default function NamedRecipientDocument(props: {
   session: NamedDocumentSession;
   path: string;
   bodyHidden: boolean;
+  state: NamedLiveBrowserState | null;
   onReopen(): void;
 }) {
-  const { onReopen, ...editor } = props;
-  const [state, setState] = useState<NamedLiveBrowserState | null>(null);
+  const { onReopen, state, ...editor } = props;
   return (
     <>
-      <NamedDocumentEditor {...editor} onState={setState} />
+      <NamedDocumentEditor {...editor} />
       {state && draftNeedsReview(state) && (
         <DraftReview session={editor.session} className="comments-panel named-draft-recovery">
           <button className="handoff-button secondary" onClick={onReopen}>

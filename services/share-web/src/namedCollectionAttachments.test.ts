@@ -28,6 +28,23 @@ function makeClient(fetchRelay: (request: Request) => Promise<Response>, maxPend
   });
 }
 
+it("refuses a malformed read body without reporting a relay outage", async () => {
+  const client = makeClient(async () => new Response(null, { status: 503 }));
+  const response = await client.read(
+    new Request(`${origin}${NAMED_COLLECTION_ATTACHMENT_READ_API}`, {
+      method: "POST",
+      headers: {
+        host: "share.example.test",
+        origin,
+        cookie: `${cookieName}=session`,
+        "content-type": "application/json",
+      },
+      body: "{",
+    }),
+  );
+  expect(response.status).toBe(404);
+});
+
 it("streams large uploads directly to the relay and validates headers before reading body", async () => {
   expect(
     streamsRequestBody(new URL(`${origin}${NAMED_COLLECTION_ATTACHMENT_UPLOAD_API}`), "POST"),

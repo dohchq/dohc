@@ -374,7 +374,8 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
     const visit = async (opened?: Page) => {
       const page = opened ?? (await (await browser!.newContext()).newPage());
       await page.goto(`${viewerOrigin}/s/?app=${f.publicationId}#${f.secret}`);
-      await page.getByRole("button", { name: "Open app" }).click();
+      // The first visit acknowledges this app. A return in the same tab launches it automatically.
+      if (!opened) await page.getByRole("button", { name: "Open app" }).click();
       await expect(page).toHaveURL(/^https:\/\/[a-f0-9]{48}\.example\.net\/bootstrap$/);
       return page;
     };
@@ -390,13 +391,14 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
       const message = f.sent.at(-1)!;
       expect(message.to).toBe(email);
       expect(message.text).toContain("to sign in to an app. It works for");
-      await page.getByLabel("Code").fill("000000");
+      const code = /^\d{6}$/m.exec(message.text)![0];
+      await page.getByLabel("Code").fill(code === "000000" ? "000001" : "000000");
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page.getByRole("alert")).toHaveText(
         "That code is wrong or has expired. Ask for a new code.",
       );
       if (shot) await page.screenshot({ path: join(shot, "sign-in-form.png") });
-      await page.getByLabel("Code").fill(/^\d{6}$/m.exec(message.text)![0]);
+      await page.getByLabel("Code").fill(code);
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page).toHaveURL(/^https:\/\/[a-f0-9]{48}\.example\.net\/bootstrap$/);
       await expect(app(page).locator("#who")).toHaveText(`Signed in as ${email}`);

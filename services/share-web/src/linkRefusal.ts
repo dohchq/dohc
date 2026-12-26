@@ -5,7 +5,7 @@ import { SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 
 // A link post's refusals that the viewer and agents act on, in this server's
 // words. Only the relay's code passes, never its own words.
-const LINK_CHAT_REFUSALS: Readonly<Record<string, { status: number; error: string }>> = {
+export const LINK_CHAT_REFUSALS: Readonly<Record<string, { status: number; error: string }>> = {
   bad_request: {
     status: 400,
     error: "dohc could not post this message. Check its thread and text, then try again.",

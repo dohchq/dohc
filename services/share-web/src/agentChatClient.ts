@@ -97,7 +97,6 @@ export function createDirectLinkChatClient(options: {
         await readBoundedJson(response, MAX_CHAT_POST_RESPONSE_BYTES, signal).catch(() => null),
       );
       if (!payload || !("message" in payload)) {
-        await response.body?.cancel().catch(() => undefined);
         return new Response(null, { status: 503 });
       }
       return Response.json({ ok: true, message: payload.message });

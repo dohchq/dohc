@@ -1,4 +1,30 @@
+import type { NamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
 import { fromThisSite } from "./fetchSite";
+
+export interface NamedClientOptions {
+  relayUrl: string;
+  publicOrigin: string;
+  exchangeKey: string;
+  limits: NamedLiveBrowserClientLimits;
+  fetchRelay(request: Request): Promise<Response>;
+}
+
+export const cacheHeaders = { "cache-control": "private, no-store" };
+export const refuse = () =>
+  Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
+export const unavailable = () => new Response(null, { status: 503, headers: cacheHeaders });
+export const liveUnavailable = () =>
+  Response.json({ ok: false, error: "unavailable" }, { status: 503, headers: cacheHeaders });
+export const signedOut = () =>
+  Response.json(
+    { ok: false, error: "signed out", code: "signed_out" },
+    { status: 401, headers: cacheHeaders },
+  );
+export const rateLimited = () =>
+  Response.json(
+    { ok: false, error: "too many requests", code: "share_access_rate_limited" },
+    { status: 429, headers: cacheHeaders },
+  );
 
 /**
  * The door every account-cookie route shares. It decides whether a signed-in page on this server sent a request,
@@ -17,8 +43,8 @@ export function createAccountDoor(
   )
     throw new TypeError(invalid);
   return {
-    /** Not cancelled, for this host, not from another site, and anything but a read is this origin's JSON with no query. */
-    admits(request: Request): boolean {
+    /** Not cancelled, for this host, not from another site, and writes are from this origin with no query. Only uploads accept raw bytes. */
+    admits(request: Request, body: "json" | "upload" = "json"): boolean {
       if (
         request.signal.aborted ||
         request.headers.get("host") !== origin.host ||
@@ -29,8 +55,9 @@ export function createAccountDoor(
         request.method === "GET" ||
         (!new URL(request.url).search &&
           request.headers.get("origin") === options.publicOrigin &&
-          request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
-            "application/json")
+          (body === "upload" ||
+            request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() ===
+              "application/json"))
       );
     },
     /** A relay request that never follows a redirect. A body is JSON. An owner's page also names its workspace. */
@@ -65,12 +92,11 @@ export function createAccountDoor(
  * Bounds one client's relay calls. Browser cancellation refuses; deadlines and connection failures use `unavailable()`.
  * The slot and relay body stay owned until the work ends.
  */
-export function createNamedRelayCalls(options: {
+export function createNamedRelayCalls<T = Response>(options: {
   maxPending: number;
   timeoutMs: number;
-  unrefDeadline: boolean;
-  refuse(): Response;
-  unavailable?(): Response;
+  refuse(): T;
+  unavailable(): T;
   fetchRelay(request: Request): Promise<Response>;
 }) {
   let pending = 0;
@@ -80,26 +106,25 @@ export function createNamedRelayCalls(options: {
     },
     run(
       request: Request,
-      work: (
-        signal: AbortSignal,
-        relay: (input: Request) => Promise<Response>,
-      ) => Promise<Response>,
+      work: (signal: AbortSignal, relay: (input: Request) => Promise<Response>) => Promise<T>,
       timeoutMs = options.timeoutMs,
-    ): Promise<Response> {
+    ): Promise<T> {
       pending++;
       const controller = new AbortController(),
-        abort = () => controller.abort();
-      const unavailable = options.unavailable ?? options.refuse;
+        abort = () => {
+          clearTimeout(timer);
+          controller.abort();
+        };
+      const { unavailable } = options;
       const cancelledResponse = () => (request.signal.aborted ? options.refuse() : unavailable());
-      const cancelled = new Promise<Response>((resolve) =>
+      const cancelled = new Promise<T>((resolve) =>
         controller.signal.addEventListener("abort", () => resolve(cancelledResponse()), {
           once: true,
         }),
       );
+      const timer = setTimeout(abort, timeoutMs);
       request.signal.addEventListener("abort", abort, { once: true });
       if (request.signal.aborted) abort();
-      const timer = setTimeout(abort, timeoutMs);
-      if (options.unrefDeadline) timer.unref();
       let upstream: Response | undefined,
         relayFailed = false;
       const relay = async (input: Request) => {

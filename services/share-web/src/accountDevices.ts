@@ -1,3 +1,9 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+} from "./namedRelayCalls";
 import { readBoundedJson } from "@dohc/service-http";
 import {
   BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE,
@@ -10,11 +16,6 @@ import { isRecord } from "@dohc/workspace-core/records";
 import { ACCOUNT_DEVICE_REMOVE_API, ACCOUNT_DEVICES_API } from "../viewer/src/workspacesWire";
 import { fromThisOrigin } from "./fetchSite";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const MAX_REQUEST_BYTES = 1024;
 // A row is about 300 bytes with a common browser's user agent, so this holds more than 1,500 sign-ins.
@@ -33,19 +34,12 @@ const contentType = (response: Response) =>
  * pages reach it, never a sibling host's. The relay derives the account and the asking device from the forwarded
  * session cookie, never from anything the browser names.
  */
-export function createAccountDevicesClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
+export function createAccountDevicesClient(options: NamedClientOptions) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits);
   const door = createAccountDoor(options, "Invalid account devices configuration.");
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: (input) => options.fetchRelay(input),

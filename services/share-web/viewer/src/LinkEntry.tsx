@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCopy } from "./CopyWork";
 import { Icon } from "./icons";
 import type { ViewMeta } from "./model";
 import "./LinkEntry.css";
@@ -16,12 +16,10 @@ export function LinkAbout({
   meta,
   fileCount,
   updated,
-  children,
 }: {
   meta: ViewMeta;
   fileCount: number;
   updated: string;
-  children?: ReactNode;
 }) {
   const { paths, versionId } = meta.effectiveSelector;
   const files =
@@ -60,7 +58,6 @@ export function LinkAbout({
           </div>
         </li>
       </ul>
-      {children}
     </section>
   );
 }
@@ -100,12 +97,6 @@ const COPY_LABEL: Record<CopyState, string> = {
   copied: "Copied",
   failed: "Could not copy",
 };
-const COPY_WORD: Record<CopyState, string> = {
-  idle: "Copy",
-  copied: "Copied",
-  failed: "Could not copy",
-};
-
 /** One-click copy for the shareable `#<secret>` URL while held in memory (address bar stays scrubbed). */
 export function CopyShareLink({ secret, menu = false }: { secret: string; menu?: boolean }) {
   return (
@@ -122,7 +113,7 @@ export function CopyShareLink({ secret, menu = false }: { secret: string; menu?:
 function CopyAddress({
   text,
   idleLabel = COPY_LABEL.idle,
-  idleWord = COPY_WORD.idle,
+  idleWord = "Copy",
   className = "handoff-button primary link-agent-copy",
 }: {
   text: string;
@@ -130,22 +121,9 @@ function CopyAddress({
   idleWord?: string;
   className?: string;
 }) {
-  const [state, setState] = useState<CopyState>("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    let next: CopyState = "copied";
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      next = "failed";
-    }
-    setState(next);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setState("idle"), 2000);
-  };
+  const { state, copy } = useCopy(text);
   const label = state === "idle" ? idleLabel : COPY_LABEL[state];
-  const word = state === "idle" ? idleWord : COPY_WORD[state];
+  const word = state === "idle" ? idleWord : COPY_LABEL[state];
   return (
     <>
       <button

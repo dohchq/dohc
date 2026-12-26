@@ -10,6 +10,7 @@ function fixture(exchangeKey?: string) {
   let now = 1000000,
     revision = 1,
     active = true,
+    offline: boolean | "body" = false,
     capability = "server-capability";
   const requests: Request[] = [];
   const bytes = Buffer.from("document.getElementById('root').textContent='App loaded';");
@@ -36,6 +37,15 @@ function fixture(exchangeKey?: string) {
         : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
+      if (offline === "body")
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("connection lost"));
+            },
+          }),
+        );
+      if (offline) throw Error("connection lost");
       if (r.headers.get("authorization") !== `LinkCapability ${capability}`)
         return new Response(null, { status: 401 });
       expect(r.headers.get("x-dohc-link-profile-secret")).toBe("server-profile");
@@ -96,6 +106,9 @@ function fixture(exchangeKey?: string) {
     redeem,
     refresh() {
       capability = "fresh-capability";
+    },
+    offline(value: boolean | "body") {
+      offline = value;
     },
     revoke() {
       active = false;
@@ -811,4 +824,19 @@ it("signs a signed-in visitor into a link app in one click and refuses missing o
     { cookie: `viewer=session; ${acctCookie}` },
   );
   expect(coerced.status).toBe(404);
+});
+
+it("keeps a link launch open when the relay misses a status check", async () => {
+  const f = fixture();
+  const app = await launch(f);
+  f.offline(true);
+  expect((await app.read("/status")).status).toBe(503);
+  expect((await app.read("/document")).status).toBe(503);
+  f.offline("body");
+  expect((await app.read("/status")).status).toBe(503);
+  f.offline(false);
+  expect((await app.read("/document")).status).toBe(200);
+  expect((await app.read("/status")).status).toBe(204);
+  f.revoke();
+  expect((await app.read("/status")).status).toBe(404);
 });

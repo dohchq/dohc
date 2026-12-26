@@ -19,13 +19,10 @@
 .invitation-account { display: grid; justify-items: start; gap: 10px; margin-top: 20px; border-top: 1px solid var(--viewer-line); padding-top: 16px; }
 .invitation-account p { margin: 0; font-size: 13px; line-height: 1.5; }
 .named-recipient button:disabled { opacity: .55; cursor: default; }
-.named-recipient :is(button, input, a):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
+.named-recipient :is(button, input, a, select):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
 .named-recipient .named-document { padding: 32px clamp(24px, 5vw, 72px) 48px; }
 .named-document > h1, .named-document-status, .named-body-editor, .named-document .editor-toolbar, .named-recipient .properties { width: 100%; max-width: 820px; margin-inline: auto; }
 .named-recipient .properties { margin-bottom: 12px; font-size: 12px; }
-.named-recipient .properties summary { width: fit-content; margin-left: -4px; border-radius: 6px; padding: 2px 8px 2px 4px; color: var(--viewer-subtle); cursor: pointer; }
-.named-recipient .properties summary:hover { background: var(--viewer-hover); color: var(--viewer-muted); }
-.named-recipient .properties pre { margin: 8px 0 0; padding: 12px; font-size: 12px; }
 .named-document > h1 { font-size: 16px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .named-document-status { min-height: 20px; margin-block: 8px 24px; color: var(--viewer-muted); font-size: 12px; }
 .named-body-editor { border-top: 1px solid var(--viewer-line); }
@@ -55,7 +52,6 @@
 .named-recipient .download-card { width: calc(100% - 32px); }
 .named-recipient dialog.download-card { max-height: calc(100dvh - 48px); overflow-y: auto; }
 .named-recipient dialog .handoff-button { margin: 8px 8px 0 0; }
-.named-recipient :is(select):focus-visible { outline: 2px solid var(--viewer-accent); outline-offset: 3px; }
 
 @media (min-width: 1200px) {
   .named-recipient .named-recipient-layout:has(.named-draft-recovery) { grid-template-columns: 220px minmax(0, 1fr) 280px; }
@@ -75,7 +71,6 @@
   .named-recipient .named-refresh { margin-top: 12px; }
   .named-recipient .named-document { padding: 14px max(16px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
   .named-recipient .named-document-status { margin-block: 4px 12px; }
-  .named-recipient .properties summary { padding: 10px 10px 10px 4px; }
   .named-recipient .named-draft-recovery { grid-column: 1; }
   .named-recipient .named-body-editor .ProseMirror { min-height: 360px; padding: 16px 2px; }
 }

@@ -24,9 +24,7 @@ function memoryStore() {
       rows.push(report);
       return true;
     },
-    async deleteExpired() {
-      return 0;
-    },
+    async deleteExpired() {},
   };
   return { rows, store };
 }

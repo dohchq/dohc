@@ -1,4 +1,5 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { sameSecret } from "./linkSessions";
+import { createHash, randomBytes } from "node:crypto";
 import { readBoundedJson } from "@dohc/service-http";
 import {
   normalizeShareDiscussionDisplayName,
@@ -429,12 +430,6 @@ function cookieValue(header: string | null, name: string): string | null {
   return null;
 }
 
-function sameSecret(left: string, right: string): boolean {
-  const a = Buffer.from(left),
-    b = Buffer.from(right);
-  return a.byteLength === b.byteLength && timingSafeEqual(a, b);
-}
-
 function redirectTo(
   redirectUri: string,
   iss: string,
@@ -768,7 +763,7 @@ function consentContent(
       .map((workspace, index) => {
         const id = `w-${String(index)}`;
         const level = view.reach.get(workspace.workspaceId);
-        const levels = offeredIn(consent, workspace.workspaceId);
+        const levels = consent.levels;
         const current = level !== undefined && levels.includes(level) ? level : "none";
         const radios = [
           { value: "none", label: "None" },
@@ -924,14 +919,11 @@ export function createMcpSignIn(options: {
   timeoutMs: number;
   /** Admits one sign-in request from an address; false when it is over its budget. */
   admit(clientIp: string): boolean;
-  newConsentSecret?: () => string;
   /** The browser's account, which signs a personal agent in. Without it only share links sign in. */
   account?: PersonalSignInAccount;
   liveDocuments?: boolean;
 }) {
   const liveDocuments = options.liveDocuments === true;
-  const newConsentSecret =
-    options.newConsentSecret ?? (() => randomBytes(32).toString("base64url"));
   const clientIp = (request: Request) =>
     request.headers.get("x-dohc-share-web-client-ip") ?? "unknown";
 
@@ -1177,9 +1169,7 @@ export function createMcpSignIn(options: {
         state,
       });
     }
-    const secret = newConsentSecret();
-    if (!CONSENT_SECRET.test(secret))
-      return redirectTo(redirectUri, origin, { error: "server_error", state });
+    const secret = randomBytes(32).toString("base64url");
     const maxAge = Math.max(1, Math.ceil((value.expiresAtMs - options.nowMs()) / 1_000));
     const agentName =
       typeof value.reportedClientName === "string" ? value.reportedClientName : null;
@@ -1318,9 +1308,7 @@ export function createMcpSignIn(options: {
     const { consent } = read;
     if (consent.redirectUri !== auth.redirectUri)
       return errorPage(origin, ACCOUNT_UNAVAILABLE, 503);
-    const secret = newConsentSecret();
-    if (!CONSENT_SECRET.test(secret))
-      return redirectTo(auth.redirectUri, origin, { error: "server_error", state: auth.state });
+    const secret = randomBytes(32).toString("base64url");
     const maxAge = Math.max(1, Math.ceil((consent.expiresAtMs - options.nowMs()) / 1_000));
     return consentPage(
       origin,
@@ -1632,8 +1620,7 @@ export function createMcpSignIn(options: {
       if (!isLevel(value) || !consent.levels.includes(value))
         return errorPage(origin, `dohc could not read this choice. ${START_AGAIN}`);
       if (!listed.has(workspaceId)) listChanged = true;
-      else if (offeredIn(consent, workspaceId).includes(value)) reach.set(workspaceId, value);
-      else return errorPage(origin, `dohc could not read this choice. ${START_AGAIN}`);
+      else reach.set(workspaceId, value);
     }
     const typedName = agent ? agent.name : (form.get("name") ?? "");
     const named = agent ? null : nameChoice(typedName);

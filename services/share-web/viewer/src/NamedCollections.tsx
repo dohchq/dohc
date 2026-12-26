@@ -7,10 +7,15 @@ import { fetchShareWeb } from "./apiVersion";
 import { call, type CollectionTarget, type OnRefused } from "./collectionCall";
 import { Icon } from "./icons";
 import { ACCOUNT_UNCHECKED, KeptChange, useKeptLists, useListChanges } from "./KeptListChanges";
-import { sameRecord, type ListAnswer, type ListChange, type Settled } from "./listChanges";
+import {
+  sameRecord,
+  type CreateRequest,
+  type ListAnswer,
+  type ListChange,
+  type Settled,
+} from "./listChanges";
 import "./namedCollections.css";
 
-export type { CollectionTarget } from "./collectionCall";
 export type Collection = { datasetId: string; name: string };
 /** One table of a Collection and the search, filters and sort a widget saved with it. */
 export type CollectionWidget = {
@@ -98,18 +103,6 @@ type Deleting = {
   notice?: string;
   attempt?: DeleteAttempt;
 };
-type CreateAttempt = {
-  serialized: string;
-  args: {
-    datasetId: string;
-    tableId: string;
-    values: Record<string, unknown>;
-    revision: number;
-    revisionSha256: string;
-    history?: string;
-    idempotencyKey: string;
-  };
-};
 type Creating = {
   drafts: Record<string, DraftValue>;
   /** The history of the list the form opened under, or last asked about. */
@@ -123,7 +116,7 @@ type Creating = {
   saving?: boolean;
   uncertain?: boolean;
   notice?: string;
-  attempt?: CreateAttempt;
+  attempt?: CreateRequest;
 };
 
 const EDITORS = new Set([
@@ -752,20 +745,21 @@ export function CollectionTable(props: {
     setUploadError({});
   };
 
-  useEffect(() => {
-    writes.current?.abort();
-    uploads.current?.abort();
-    uploads.current = null;
-    downloads.current?.abort();
-    downloads.current = null;
+  const clearTable = () => {
+    cancelUploads();
     setEditing(null);
     setCreating(null);
     setDeleting(null);
     setTableNotice(null);
-    setUploadingField(null);
-    setUploadError({});
-    setDownloadingCell(null);
     setSaved(null);
+  };
+
+  useEffect(() => {
+    writes.current?.abort();
+    downloads.current?.abort();
+    downloads.current = null;
+    clearTable();
+    setDownloadingCell(null);
     historyNow.current = undefined;
     void load();
     return () => {
@@ -833,12 +827,8 @@ export function CollectionTable(props: {
   const reopen = (change: ListChange, loadRow = false) => {
     const row = rows?.find((row) => change.kind === "edit" && row.id === change.request.recordId);
     if (change.kind === "edit" && !row) return;
-    cancelUploads();
-    setSaved(null);
-    setTableNotice(null);
-    setDeleting(null);
+    clearTable();
     if (change.kind === "create") {
-      setEditing(null);
       return setCreating({
         drafts: change.drafts as Creating["drafts"],
         history: change.request.history,
@@ -858,7 +848,6 @@ export function CollectionTable(props: {
       checkFirst: change.state === "check",
       notice: change.state === "refused" ? REFUSALS[code] : undefined,
     };
-    setCreating(null);
     setEditing(edit);
     if (loadRow) void reloadRow(edit);
   };
@@ -1226,7 +1215,7 @@ export function CollectionTable(props: {
     if (kept) return addKept();
     if (!described || !table || !creating || creating.saving) return;
     const wasUncertain = creating.uncertain === true;
-    let attempt: CreateAttempt;
+    let attempt: CreateRequest;
     if (wasUncertain && creating.attempt) {
       attempt = creating.attempt;
     } else {
@@ -1239,11 +1228,7 @@ export function CollectionTable(props: {
           attempt: undefined,
           notice: collectionWords.addRestoredBody,
         });
-      const serialized = JSON.stringify(values);
-      attempt =
-        creating.attempt && creating.attempt.serialized === serialized
-          ? creating.attempt
-          : { serialized, args: createRequest(values) };
+      attempt = createRequest(values);
     }
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
@@ -1260,7 +1245,7 @@ export function CollectionTable(props: {
       answer = (await call(
         target,
         "collectionCreate",
-        attempt.args,
+        attempt,
         controller.signal,
         props.onRefused,
       )) as ListAnswer;
@@ -1739,13 +1724,9 @@ export function CollectionTable(props: {
             value={tableId ?? ""}
             disabled={dirty}
             onChange={(event) => {
-              cancelUploads();
               // The row an editor was loading is in the table being left.
               writes.current?.abort();
-              setSaved(null);
-              setEditing(null);
-              setCreating(null);
-              setDeleting(null);
+              clearTable();
               void load(undefined, event.target.value);
             }}
           >
@@ -1762,11 +1743,7 @@ export function CollectionTable(props: {
             className="handoff-button primary"
             disabled={dirty || hasUnsupportedRequiredCreate}
             onClick={() => {
-              cancelUploads();
-              setSaved(null);
-              setTableNotice(null);
-              setEditing(null);
-              setDeleting(null);
+              clearTable();
               setCreating({
                 drafts: initialCreateDrafts(supportedCreateFields),
                 history: described?.history,
@@ -1886,8 +1863,13 @@ export function CollectionTable(props: {
               onClick={() => {
                 const { rowId, field, version, undo } = saved,
                   row = rows?.find((row) => row.id === rowId);
+                if (!row) {
+                  setTableNotice(
+                    "Load the record to undo this change. It may have moved or been deleted.",
+                  );
+                  return;
+                }
                 setSaved(null);
-                if (!row) return;
                 void save(
                   {
                     row,
@@ -1910,7 +1892,11 @@ export function CollectionTable(props: {
       {state === "no-read" || !table ? (
         <p>The owner has not shared this table's records with you.</p>
       ) : !rows?.length ? (
-        <p>No records yet</p>
+        <p>
+          {!unfiltered && (widget?.view?.search || widget?.view?.filters?.length)
+            ? "No matching records."
+            : "No records yet"}
+        </p>
       ) : (
         <div className="named-collection-scroll">
           <table>
@@ -1989,11 +1975,7 @@ export function CollectionTable(props: {
                                 aria-label={`Edit ${field.name}: ${text || "empty"}`}
                                 disabled={dirty || change !== undefined}
                                 onClick={() => {
-                                  cancelUploads();
-                                  setSaved(null);
-                                  setTableNotice(null);
-                                  setDeleting(null);
-                                  setCreating(null);
+                                  clearTable();
                                   setEditing({
                                     row,
                                     history: described?.history,
@@ -2064,10 +2046,7 @@ export function CollectionTable(props: {
                             className="named-link"
                             disabled={dirty || change !== undefined}
                             onClick={() => {
-                              setSaved(null);
-                              setTableNotice(null);
-                              setCreating(null);
-                              setEditing(null);
+                              clearTable();
                               setDeleting({ rowId: row.id, version: row.version });
                             }}
                           >

@@ -484,16 +484,6 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
         contexts.push(context);
         await context.tracing.start({ screenshots: true, snapshots: true, sources: true });
         const page = await context.newPage();
-        let resolveDiscriminator!: (value: string) => void;
-        const discriminator = new Promise<string>((resolve) => {
-          resolveDiscriminator = resolve;
-        });
-        // The socket's URL names the session. Chromium does not keep every response body for a later read.
-        page.on("websocket", (socket) => {
-          const url = new URL(socket.url()),
-            session = url.searchParams.get("session");
-          if (url.pathname === "/api/live" && session) resolveDiscriminator(session);
-        });
         page.on("pageerror", (error) => browserErrors.push(String(error)));
         page.on("response", (response) => {
           const url = new URL(response.url());
@@ -517,7 +507,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
           domain: "127.0.0.1",
         });
         const editor = page.getByRole("textbox", { name: "Shared file editor" });
-        return { context, page, editor, discriminator };
+        return { page, editor };
       }
       const first = await openInvitation(users[0]!, "grant-0"),
         peer = await openInvitation(users[1]!, "grant-1");

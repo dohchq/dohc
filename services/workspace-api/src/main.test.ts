@@ -1,3 +1,4 @@
+import { postgresReachable } from "./postgres.test-helper";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -38,19 +39,7 @@ test("refuses to start in production without a database address", () => {
 // schema, so signing out unverified accounts cannot touch another suite's.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 
-async function postgresReachable(): Promise<boolean> {
-  const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 2000 });
-  try {
-    await probe.connect();
-    await probe.end();
-    return true;
-  } catch (error) {
-    if (process.env.DOHC_REQUIRE_POSTGRES === "1") throw error;
-    return false;
-  }
-}
-
-describe.skipIf(!(await postgresReachable()))("startup", () => {
+describe.skipIf(!(await postgresReachable(POSTGRES_URL)))("startup", () => {
   const schema = `workspace_api_startup_${Date.now()}_${Math.floor(Math.random() * 1e6)}`;
   const schemaUrl = `${POSTGRES_URL}${POSTGRES_URL.includes("?") ? "&" : "?"}options=${encodeURIComponent(`-c search_path=${schema}`)}`;
   let client: pg.Client;

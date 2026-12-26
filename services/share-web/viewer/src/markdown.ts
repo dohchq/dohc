@@ -152,7 +152,15 @@ export function headingSlug(text: string): string {
     .trim()
     .replace(/[\s-]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
-  return cleaned || "section";
+  if (cleaned) return cleaned;
+  // Match workspace heading anchors for emoji- and punctuation-only headings.
+  const visible = text.trim().normalize("NFC").toLowerCase();
+  let hash = 0x811c9dc5;
+  for (const character of visible) {
+    hash ^= character.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return visible ? `section-${(hash >>> 0).toString(36)}` : "section";
 }
 
 function stripTags(html: string): string {
@@ -230,6 +238,14 @@ export function renderSafeMarkdown(
   resolveLink: (href: string) => string | null = () => null,
 ): string {
   const usedIds = new Set<string>();
+  const sharedHref = (href: string, wiki = false) => {
+    const [path = ""] = href.split("#", 1);
+    if (!path) return null;
+    const file =
+      resolveLink(path) ??
+      (wiki && !/\.[a-z0-9]+$/iu.test(path) ? resolveLink(`${path}.md`) : null);
+    return file ? encodeSharedPath(file) + href.slice(path.length) : null;
+  };
 
   const parser = new Marked({
     async: false,
@@ -343,11 +359,9 @@ export function renderSafeMarkdown(
           const target = typeof token.target === "string" ? token.target : "";
           const label = typeof token.label === "string" ? token.label : null;
           const display = label || target;
-          const sharedPath =
-            resolveLink(target) ??
-            (!/\.[a-z0-9]+$/iu.test(target) ? resolveLink(`${target}.md`) : null);
-          if (sharedPath) {
-            return `<a href="${escapeHtml(encodeSharedPath(sharedPath))}">${escapeHtml(display)}</a>`;
+          const link = sharedHref(target, true);
+          if (link) {
+            return `<a href="${escapeHtml(link)}">${escapeHtml(display)}</a>`;
           }
           return `<span class="dohc-wikilink-pill">${escapeHtml(display)}</span>`;
         },
@@ -372,7 +386,7 @@ export function renderSafeMarkdown(
       heading({ tokens, depth }) {
         const inlineHtml = this.parser.parseInline(tokens);
         const base = headingSlug(stripTags(inlineHtml));
-        let suffix = 1;
+        let suffix = 0;
         let id = `h-${base}`;
         while (usedIds.has(id)) {
           suffix += 1;
@@ -434,10 +448,10 @@ export function renderSafeMarkdown(
         if (MAILTO_LINK.test(href) || href.startsWith("#")) return false;
         const text = this.parser.parseInline(tokens);
         if (NON_FILE_LINK.test(href)) return text;
-        const sharedPath = resolveLink(href);
-        if (!sharedPath) return text;
+        const link = sharedHref(href);
+        if (!link) return text;
         return (
-          `<a href="${escapeHtml(encodeSharedPath(sharedPath))}"` +
+          `<a href="${escapeHtml(link)}"` +
           (title ? ` title="${escapeHtml(title)}"` : "") +
           `>${text}</a>`
         );

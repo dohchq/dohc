@@ -752,6 +752,22 @@ export function FileTree(props: {
   );
 }
 
+// The selected page can remount when a member switches between live notes.
+// Keep the destination with the selection, and consume it only on that page.
+export function useFileHeading(scope: string | null) {
+  const [destination, setDestination] = useState<{ scope: string; path: string; hash: string }>();
+  return {
+    select(path: string, hash?: string) {
+      setDestination(scope && hash ? { scope, path, hash } : undefined);
+    },
+    take(path: string) {
+      if (!destination || scope !== destination.scope || destination.path !== path) return;
+      setDestination(undefined);
+      return destination.hash;
+    },
+  };
+}
+
 interface FileViewProps {
   /** Null while a reset has invalidated the file list and the next one hasn't arrived. */
   scope: string | null;
@@ -759,7 +775,8 @@ interface FileViewProps {
   file: SharedFile;
   files: SharedFile[];
   cache?: BlobPreviewCache;
-  onSelect: (path: string) => void;
+  onSelect: (path: string, hash?: string) => void;
+  takeHeading?: () => string | undefined;
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
   /** The page names a file that `files` lacks, as when only this file has been read. */
   onMissingFile?: () => void;
@@ -888,6 +905,7 @@ function FilePreview(props: FileViewProps) {
           found(href, resolveSharedFile(href, props.file.path, fileMap)?.path ?? null)
         }
         onNavigate={props.onSelect}
+        takeHeading={props.takeHeading}
         collapseProperties
       />
     );
@@ -1005,6 +1023,18 @@ export function DownloadCard(props: { file: SharedFile; session: string }) {
 }
 
 /** A page that stands alone: the mark, what happened, and the next step when there is one. */
+export function VersionMismatchPage({ children }: { children?: ReactNode }) {
+  return (
+    <StatePage icon="refresh" title="This page does not match its server.">
+      <p>Reload it to get the version the server expects.</p>
+      <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
+        Reload
+      </button>
+      {children}
+    </StatePage>
+  );
+}
+
 export function StatePage(props: {
   icon: "unlink" | "alert" | "refresh" | "users" | "info";
   failed?: boolean;
@@ -1040,7 +1070,7 @@ function FileLoading() {
   );
 }
 
-export function Opening() {
+export function Opening({ label = "Opening shared files" }: { label?: string }) {
   return (
     <div className="state-page">
       <span className="bar-mark">
@@ -1049,7 +1079,7 @@ export function Opening() {
       <main className="state opening" aria-busy="true">
         <div className="pending-state">
           <span className="pending-ring" aria-hidden="true" />
-          <span>Opening shared files</span>
+          <span>{label}</span>
         </div>
       </main>
     </div>

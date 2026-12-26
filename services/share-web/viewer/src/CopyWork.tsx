@@ -1,17 +1,22 @@
 import { useEffect, useRef, useState } from "react";
 
-// Read by a screen reader and hidden from sight, wherever the button sits.
-const HEARD = {
-  position: "absolute",
-  width: 1,
-  height: 1,
-  margin: -1,
-  padding: 0,
-  overflow: "hidden",
-  clipPath: "inset(50%)",
-  whiteSpace: "nowrap",
-  border: 0,
-} as const;
+export function useCopy(text: string, keepFailure = false) {
+  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const copy = async () => {
+    let next: "copied" | "failed" = "copied";
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      next = "failed";
+    }
+    clearTimeout(timer.current);
+    setState(next);
+    if (!keepFailure || next === "copied") timer.current = setTimeout(() => setState("idle"), 2000);
+  };
+  return { state, copy };
+}
 
 /**
  * Copies the person's own text. The button says Copied for 2 s. When the
@@ -27,21 +32,7 @@ export function CopyWork({
   label: string;
   failure: string;
 }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    clearTimeout(timer.current);
-    try {
-      if (!navigator.clipboard) throw new Error("No clipboard");
-      await navigator.clipboard.writeText(text);
-    } catch {
-      setState("failed");
-      return;
-    }
-    setState("copied");
-    timer.current = setTimeout(() => setState("idle"), 2000);
-  };
+  const { state, copy } = useCopy(text, true);
   return (
     <>
       <button
@@ -53,7 +44,7 @@ export function CopyWork({
         {state === "copied" ? "Copied" : "Copy"}
       </button>
       {state === "failed" && <p className="copy-failed">{failure}</p>}
-      <span className="copy-status" role="status" style={HEARD}>
+      <span className="copy-status sr-only" role="status">
         {state === "copied" ? "Copied" : state === "failed" ? failure : ""}
       </span>
     </>

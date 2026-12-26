@@ -8,7 +8,12 @@ import {
   APP_PUBLICATION_MAX_FILES,
   APP_PUBLICATION_MAX_METADATA_BYTES,
 } from "@dohc/security-contract/app-publication";
-import { holdSource, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import {
+  holdSource,
+  readBoundedBytes,
+  readBoundedJson,
+  TokenBucketLimiter,
+} from "@dohc/service-http";
 import {
   APP_BUNDLE_CONTENT_TYPES,
   createAppDocument,
@@ -54,14 +59,17 @@ const SIGN_IN_KEYS = new Map([
   ["account", "discriminator,expectedUserId,publicationId,step"],
   ["sign-out", "discriminator,publicationId,step"],
 ]);
-/** The visitor's session for the link's apps, from this browser's own cookie. */
-function userSession(request: Request, discriminator: string): string | null {
-  const name = `${USER_COOKIE}${discriminator}=`;
+function uniqueCookie(request: Request, name: string): string {
+  const prefix = name + "=";
   const found = (request.headers.get("cookie") ?? "")
     .split(";")
     .map((value) => value.trim())
-    .filter((value) => value.startsWith(name));
-  const value = found.length === 1 ? found[0]!.slice(name.length) : "";
+    .filter((value) => value.startsWith(prefix));
+  return found.length === 1 ? found[0]!.slice(prefix.length) : "";
+}
+/** The visitor's session for the link's apps, from this browser's own cookie. */
+function userSession(request: Request, discriminator: string): string | null {
+  const value = uniqueCookie(request, USER_COOKIE + discriminator);
   return TOKEN.test(value) ? value : null;
 }
 function parsedUser(value: unknown): { appUserId: string; email: string } | null {
@@ -80,6 +88,13 @@ export const APP_SESSION_MS = 30 * 60_000;
 /** Hard upper bound on a sliding phone app session so abandoned screens cannot hold launch slots indefinitely. */
 export const PHONE_APP_MAX_SESSION_MS = 12 * 60 * 60_000;
 /** How long a launch waits for its page to start the app session. */
+export const VIEWER_APP_ROUTES = [
+  "/api/apps/launch",
+  "/api/apps/summary",
+  "/api/apps/source",
+  "/api/apps/phone-launch",
+  "/api/apps/sign-in",
+] as const;
 export const APP_HANDOFF_MS = 30_000;
 const MAX_LAUNCHES = 512,
   MAX_PENDING = 64,
@@ -243,34 +258,8 @@ const acceptsGzip = (value: string | null) =>
     return name === "gzip" && !params.some((param) => /^q=0(?:\.0*)?$/.test(param));
   });
 
-async function boundedBytes(
-  response: Request | Response,
-  max: number,
-  signal: AbortSignal,
-): Promise<Uint8Array> {
-  const reader = response.body?.getReader();
-  if (!reader) return new Uint8Array();
-  const parts: Uint8Array[] = [];
-  let length = 0;
-  const cancel = () => {
-    void reader.cancel().catch(() => {});
-  };
-  signal.addEventListener("abort", cancel, { once: true });
-  try {
-    while (true) {
-      signal.throwIfAborted();
-      const next = await reader.read();
-      signal.throwIfAborted();
-      if (next.done) break;
-      length += next.value.byteLength;
-      if (length > max) throw new Error("Byte limit exceeded.");
-      parts.push(next.value);
-    }
-    return Buffer.concat(parts, length);
-  } finally {
-    signal.removeEventListener("abort", cancel);
-    await reader.cancel().catch(() => {});
-  }
+function boundedBytes(message: Request | Response, max: number, signal: AbortSignal) {
+  return message.body ? readBoundedBytes(message, max, signal) : new Uint8Array();
 }
 
 /** Server-only launch bindings. Restart drops sessions; the viewer must issue a fresh handoff. */
@@ -298,7 +287,6 @@ export function createAppLaunchHandler(options: {
     signal: AbortSignal,
   ): Promise<AppNamedBrowserMaterial>;
   onLaunched?: (callerKind: "link" | "named") => void;
-  maxBlobCacheBytes?: number;
   /** The relay exchange key. With it, share-link visitors can sign in to the link's apps. */
   exchangeKey?: string;
 }) {
@@ -306,8 +294,7 @@ export function createAppLaunchHandler(options: {
     viewerHost = new URL(config.viewerOrigin).host;
   const now = options.nowMs ?? Date.now,
     launches = new Map<string, Launch>(),
-    blobCache = new Map<string, Uint8Array>(),
-    maxBlobCacheBytes = options.maxBlobCacheBytes ?? MAX_BLOB_CACHE_BYTES;
+    blobCache = new Map<string, Uint8Array>();
   let blobCacheBytes = 0;
   const dropBlob = (key: string) => {
     blobCacheBytes -= blobCache.get(key)?.byteLength ?? 0;
@@ -317,20 +304,21 @@ export function createAppLaunchHandler(options: {
     for (const key of blobCache.keys()) if (key.startsWith(`${id}:`)) dropBlob(key);
   };
   const cacheBlob = (key: string, bytes: Uint8Array) => {
-    if (maxBlobCacheBytes <= 0 || bytes.byteLength > maxBlobCacheBytes) return;
+    if (bytes.byteLength > MAX_BLOB_CACHE_BYTES) return;
     dropBlob(key);
-    while (blobCacheBytes + bytes.byteLength > maxBlobCacheBytes)
+    while (blobCacheBytes + bytes.byteLength > MAX_BLOB_CACHE_BYTES)
       dropBlob(blobCache.keys().next().value!);
     blobCache.set(key, bytes);
     blobCacheBytes += bytes.byteLength;
   };
-  const requests = new Set<{
+  type LaunchRequest = {
     publicationId: string;
     material?: LaunchMaterial;
     abort: AbortController;
     /** Its app or account was deleted. A deadline can end the request first, so its signal can't say this. */
     removed?: boolean;
-  }>();
+  };
+  const requests = new Set<LaunchRequest>();
   /** Every document held in memory for a page, oldest first, with those a launch gave up while they were being read. */
   const documents = new Map<StagedDocument, Launch>();
   const unstage = (launch: Launch) => {
@@ -479,7 +467,13 @@ export function createAppLaunchHandler(options: {
       if (response.status >= 500) throw new RelayUnavailable();
       if (response.status !== 200 || response.redirected || response.headers.has("location"))
         throw new Error("Unavailable publication.");
-      const value = await readBoundedJson(response, 4096, signal);
+      // A connection can drop after the success headers. Keep an incomplete
+      // transfer retryable without accepting an oversized or malformed descriptor.
+      const bytes = await readBoundedBytes(response, 4096, signal).catch((error) => {
+        if (error instanceof RangeError || !response.body) throw error;
+        throw new RelayUnavailable();
+      });
+      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
       if (
         !(
           exact(value, "authorityRevision,files,publicationId") ||
@@ -605,6 +599,21 @@ export function createAppLaunchHandler(options: {
     const next = Math.min(cap, nowMs + APP_SESSION_MS);
     if (next > launch.expires) launch.expires = next;
   };
+  const appCookie = (cookie: string, expires: number, at: number) =>
+    `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((expires - at) / 1000))}`;
+  const renewPhone = (launch: Launch, host: string, cookie: string, answer: Response) => {
+    if (!phoneLaunch(launch) || !answer.ok || launches.get(host) !== launch) return answer;
+    const at = now();
+    extendPhoneLaunch(launch, at);
+    if (launch.expires <= at) return answer;
+    const refreshed = new Headers(answer.headers);
+    refreshed.append("set-cookie", appCookie(cookie, launch.expires, at));
+    return new Response(answer.body, {
+      status: answer.status,
+      statusText: answer.statusText,
+      headers: refreshed,
+    });
+  };
   // Signing in or out is a trip to the link's share page, where only dohc's own page takes the address and code.
   const hostActions = (launch: Launch) => {
     if (phoneLaunch(launch)) return PHONE_HOST_ACTIONS;
@@ -643,15 +652,10 @@ export function createAppLaunchHandler(options: {
       );
     },
     matches(request: Request) {
+      const { pathname } = new URL(request.url);
       return (
         appHost(request.headers.get("host") ?? "") ||
-        [
-          "/api/apps/launch",
-          "/api/apps/summary",
-          "/api/apps/source",
-          "/api/apps/phone-launch",
-          "/api/apps/sign-in",
-        ].includes(new URL(request.url).pathname)
+        VIEWER_APP_ROUTES.some((route) => route === pathname)
       );
     },
     async handle(request: Request): Promise<Response> {
@@ -737,14 +741,7 @@ export function createAppLaunchHandler(options: {
           cancel: end,
         } as Transformer<Uint8Array, Uint8Array>);
       const signal = AbortSignal.any([request.signal, abort.signal]);
-      let scope:
-        | {
-            publicationId: string;
-            material?: LaunchMaterial;
-            abort: AbortController;
-            removed?: boolean;
-          }
-        | undefined;
+      let scope: LaunchRequest | undefined;
       // A failed sign-in can work on another try, unless its app was deleted or the visitor left.
       const signInUnavailable = () =>
         scope?.removed || request.signal.aborted ? refusal() : unavailable();
@@ -856,7 +853,6 @@ export function createAppLaunchHandler(options: {
             ) &&
             typeof issueBody.workspaceId === "string" &&
             /^[A-Za-z0-9_-]{1,128}$/.test(issueBody.workspaceId) &&
-            !issueBody.workspaceId.includes("\n") &&
             options.resolveNamedMaterial
           ) {
             namedIssue = true;
@@ -1124,11 +1120,7 @@ export function createAppLaunchHandler(options: {
           let cookie: string;
           if (request.method === "GET") {
             const origin = request.headers.get("origin");
-            const supplied = (request.headers.get("cookie") ?? "")
-              .split(";")
-              .map((value) => value.trim())
-              .filter((value) => value.startsWith(`${COOKIE}=`));
-            cookie = supplied.length === 1 ? supplied[0]!.slice(COOKIE.length + 1) : "";
+            cookie = uniqueCookie(request, COOKIE);
             if (
               (origin !== null && origin !== launch.origin) ||
               ["cross-site", "same-site"].includes(request.headers.get("sec-fetch-site") ?? "") ||
@@ -1258,16 +1250,12 @@ export function createAppLaunchHandler(options: {
                 "cross-origin-opener-policy": "same-origin",
                 "permissions-policy":
                   "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
-                "set-cookie": `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((launch.expires - now()) / 1000))}`,
+                "set-cookie": appCookie(cookie, launch.expires, now()),
               },
             },
           );
         }
-        const cookies = (request.headers.get("cookie") ?? "")
-          .split(";")
-          .map((v) => v.trim())
-          .filter((v) => v.startsWith(`${COOKIE}=`));
-        const cookie = cookies.length === 1 ? cookies[0]!.slice(COOKIE.length + 1) : "",
+        const cookie = uniqueCookie(request, COOKIE),
           proof = request.headers.get("x-dohc-app-proof") ?? "";
         if (
           !launch.cookieHash ||
@@ -1309,8 +1297,6 @@ export function createAppLaunchHandler(options: {
             relayUrl: options.relayUrl,
             publicationId: launch.publicationId,
             authorityRevision: launch.revision,
-            capability: launch.material.capabilityToken,
-            profileSecret: launch.material.profileSecret,
             signal,
             fetchRelay: (request) => fetchForLaunch(launch, request),
           });
@@ -1327,32 +1313,11 @@ export function createAppLaunchHandler(options: {
             relayUrl: options.relayUrl,
             publicationId: launch.publicationId,
             authorityRevision: launch.revision,
-            ...(namedMaterial(launch.material)
-              ? {}
-              : {
-                  capability: launch.material.capabilityToken,
-                  profileSecret: launch.material.profileSecret,
-                }),
+            link: !namedMaterial(launch.material),
             signal,
             fetchRelay: (request) => fetchForLaunch(launch, request, true),
           });
-          let response = answer;
-          if (phoneLaunch(launch) && answer.ok && launches.get(host) === launch) {
-            const t = now();
-            extendPhoneLaunch(launch, t);
-            if (launch.expires > t) {
-              const refreshed = new Headers(answer.headers);
-              refreshed.append(
-                "set-cookie",
-                `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((launch.expires - t) / 1000))}`,
-              );
-              response = new Response(answer.body, {
-                status: answer.status,
-                statusText: answer.statusText,
-                headers: refreshed,
-              });
-            }
-          }
+          const response = renewPhone(launch, host, cookie, answer);
           if (url.pathname !== "/file" || response.status !== 200 || !response.body)
             return response;
           held = true;
@@ -1360,20 +1325,7 @@ export function createAppLaunchHandler(options: {
         }
         if (url.pathname === "/status") {
           await descriptor(launch, signal);
-          if (phoneLaunch(launch) && launches.get(host) === launch) {
-            const t = now();
-            extendPhoneLaunch(launch, t);
-            if (launch.expires > t) {
-              return new Response(null, {
-                status: 204,
-                headers: {
-                  ...headers,
-                  "set-cookie": `${COOKIE}=${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${Math.max(1, Math.ceil((launch.expires - t) / 1000))}`,
-                },
-              });
-            }
-          }
-          return new Response(null, { status: 204, headers });
+          return renewPhone(launch, host, cookie, new Response(null, { status: 204, headers }));
         }
         if (url.pathname !== "/document") return refusal();
         // Compress before the relay check, so a revocation can't land between that check and the response.
@@ -1389,7 +1341,7 @@ export function createAppLaunchHandler(options: {
         signal.throwIfAborted();
         // A reload while this was checked has its own page, which collects its own document.
         if (!staged || launch.staged !== staged) return refusal();
-        launch.staged = undefined;
+        unstage(launch);
         if (launch.expires <= now()) return refusal();
         if (launches.get(host) !== launch) return refusal();
         return new Response(compressed ? new Uint8Array(compressed) : staged.html, {
@@ -1416,8 +1368,10 @@ export function createAppLaunchHandler(options: {
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
         // Before there is a scope, the visitor's own request was unreadable.
         if (signInRequest && scope) return signInUnavailable();
-        return (namedIssue || (launch && namedMaterial(launch.material))) &&
-          error instanceof RelayUnavailable
+        return error instanceof RelayUnavailable &&
+          (namedIssue ||
+            (launch &&
+              (namedMaterial(launch.material) || statusRequest || url.pathname === "/document")))
           ? unavailable()
           : refusal();
       } finally {
