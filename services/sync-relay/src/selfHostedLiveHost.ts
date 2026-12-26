@@ -200,7 +200,6 @@ export async function startSelfHostedLiveHost(options: {
   const changes = Effect.runSync(Queue.sliding<void>(1));
   let retryNeeded = true,
     retryTimer: NodeJS.Timeout | undefined;
-  const covered = (row: ServiceHostEnrollment) => storage.serviceHostEnrollmentCovered(row);
   const documentKey = (row: Pick<ServiceHostEnrollment, "workspaceId" | "objectId">) =>
     JSON.stringify([row.workspaceId, row.objectId]);
   // Moved documents whose replica let them go. Nothing releases one: its
@@ -226,14 +225,13 @@ export async function startSelfHostedLiveHost(options: {
     );
   // A store keeps its parked documents' activations, so only account deletion removes one.
   const storeName = (row: WorkspaceIdentity) => hostedStoreName(history.namespace, row);
-  // The stores, by name, whose hosted replica diverged from the relay. Each
-  // stays detached, untouched, and releases nothing. A marker beside the store
-  // keeps it so after a restart, before any pull could find the divergence again.
-  const marker = (name: string) => divergedMarker(root, name);
   // The operator's lines name a store by its folder under the root and a document by its object id, since a path
   // can name the owner's files.
   const recovery =
     "Recovery is not automatic yet. The store and every edit in it are kept. Keep the store's .diverged marker beside it. Without it the next relay start attaches the store again and checks it against the relay before anyone can edit.";
+  // The stores, by name, whose hosted replica diverged from the relay. Each
+  // stays detached, untouched, and releases nothing. A marker beside the store
+  // keeps it so after a restart, before any pull could find the divergence again.
   const diverged = new Set(
     (await readdir(root)).flatMap((name) => /^([0-9a-f]{64})\.diverged$/.exec(name)?.[1] ?? []),
   );
@@ -254,7 +252,7 @@ export async function startSelfHostedLiveHost(options: {
         };
       if (row.ownerStop === "pause")
         return { code: "host-paused", sessionHost: "running without this document (paused)" };
-      if (!covered(row))
+      if (!storage.serviceHostEnrollmentCovered(row))
         return {
           code: "host-no-edit-grant",
           sessionHost: "running without this document (no Edit grant)",
@@ -286,7 +284,7 @@ export async function startSelfHostedLiveHost(options: {
   // Each reconciliation tries again; until one succeeds, a restart attaches the store again.
   const unmarked = new Map<string, { workspaceId: string; reported: boolean }>();
   async function writeMarker(name: string, workspaceId: string) {
-    const handle = await open(marker(name), "w", 0o600);
+    const handle = await open(divergedMarker(root, name), "w", 0o600);
     try {
       await handle.writeFile(JSON.stringify({ workspaceId }));
       await handle.sync();
