@@ -159,6 +159,22 @@ export function verifyStage(volume: PrivateVolume, s: State) {
   requireProof(c.stage.digest === digest.digest("hex"), "stage contents");
   return path;
 }
+
+// The ready transition grants permission to remove the backup. Prove it
+// still exists with the sealed contents before absence becomes acceptable.
+function markReady(store: RecordStore) {
+  const { state, volume, key } = store;
+  const c = state.capture;
+  requireProof(
+    c?.manifest && c.stage?.identity && c.stage.digest && !c.stage.remove,
+    "sealed stage",
+  );
+  verifyStage(volume, state);
+  verifyFiles(volume, key, state);
+  c.stage.remove = true;
+  store.save("ready");
+}
+
 export function retireStage(store: RecordStore) {
   const c = store.state.capture;
   if (!c?.stage) return;
@@ -167,6 +183,7 @@ export function retireStage(store: RecordStore) {
   if (path) {
     store.check();
     unlinkSync(path);
+    store.cut("stage-unlinked");
   }
   store.volume.syncDirectory(store.volume.directory);
   delete c.stage;
@@ -195,9 +212,7 @@ export function recoverStaging(store: RecordStore) {
     c.chunks = [];
     store.save("discard-incomplete");
   } else if (c?.manifest && c.stage && !c.stage.remove) {
-    verifyStage(store.volume, s);
-    c.stage.remove = true;
-    store.save("ready");
+    markReady(store);
   }
   retireStage(store);
   store.retire();
@@ -274,8 +289,7 @@ export async function protect(
     await verifyCapture(volume, key, s, signal);
     signal.throwIfAborted();
     recheck();
-    c.stage.remove = true;
-    store.save("ready");
+    markReady(store);
   } catch (error) {
     failure = error;
     throw error;

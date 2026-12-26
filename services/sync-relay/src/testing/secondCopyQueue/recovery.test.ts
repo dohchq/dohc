@@ -165,6 +165,86 @@ function record(pair: ReturnType<typeof setup>["pair"]) {
   }
 }
 
+it.each(["missing", "changed"])(
+  "never authorizes a %s backup before ready, even on restart",
+  async (fault) => {
+    const { pair, root, remote } = setup();
+    const phases: string[] = [];
+    let active: TestSender | undefined;
+    pair.cut = (at) => {
+      if (!active) return;
+      phases.push(at);
+      if (at !== "manifest") return;
+      const stage = active.source.store.state.capture!.stage!;
+      expect(stage.remove).toBe(false);
+      const path = join(pair.volume.directory, stage.id);
+      if (fault === "missing") unlinkSync(path);
+      else {
+        const data = readFileSync(path);
+        data[0] = data[0]! ^ 1;
+        fs.writeFileSync(path, data);
+      }
+    };
+    const sender = await TestSender.open(pair, remote, { addition: 32768 });
+    active = sender;
+    try {
+      sender.append(Buffer.alloc(65536, 3));
+      await expect(sender.saved()).rejects.toThrow(/missing stage|stage contents/);
+    } finally {
+      await sender.close().catch(() => {});
+    }
+    expect(phases).toContain("manifest");
+    expect(phases).not.toContain("ready");
+    const before = record(pair);
+    expect(before.capture?.stage?.remove).toBe(false);
+    const files = () => readdirSync(pair.volume.directory).sort();
+    const original = files();
+    phases.length = 0;
+    await expect(TestSender.open(pair, remote).then((s) => s.close())).rejects.toThrow(
+      /missing private evidence|stage contents/,
+    );
+    expect(
+      phases.filter((at) =>
+        ["recovered", "ready", "stage-retired", "close-main", "close-side"].includes(at),
+      ),
+    ).toEqual([]);
+    expect(record(pair)).toEqual(before);
+    expect(files()).toEqual(original);
+    expect((await remote.rebuild(root)).map((c) => c.stamp)).toEqual([1]);
+  },
+  45000,
+);
+
+it("finishes an authorized backup removal after exit before directory sync", async () => {
+  const { pair, root, remote } = crash("stage-unlinked", "protected");
+  const stage = record(pair).capture!.stage!;
+  expect(stage.remove).toBe(true);
+  expect(existsSync(join(pair.volume.directory, stage.id))).toBe(false);
+  const events: string[] = [];
+  pair.cut = (at) => {
+    events.push(at);
+  };
+  pair.volume.syncDirectory = (path) => {
+    if (path === pair.volume.directory) events.push("directory");
+  };
+  const sender = await TestSender.open(pair, remote);
+  try {
+    await sender.saved();
+    expect(sender.source.store.state.head!.place.stamp).toBe(3);
+  } finally {
+    await sender.close();
+  }
+  expect(events).not.toContain("ready");
+  expect(events).not.toContain("stage-unlinked");
+  expect(events.slice(events.indexOf("checkpoint") + 1, events.indexOf("stage-retired"))).toContain(
+    "directory",
+  );
+  expect(events.indexOf("stage-retired")).toBeGreaterThan(events.indexOf("checkpoint"));
+  const copies = await remote.rebuild(root);
+  expect(copies.map((c) => c.stamp)).toEqual([1, 3]);
+  expect(copies[1]!.values[0]!.equals(Buffer.alloc(65536, 3))).toBe(true);
+}, 45000);
+
 const unfinished = [
   "pinned",
   "stage-reserved",
