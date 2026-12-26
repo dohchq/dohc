@@ -1,3 +1,4 @@
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import { reshapedSeedClientId, seedClientId } from "@dohc/live-session-contract/seed-client";
 import * as Y from "yjs";
@@ -138,8 +139,8 @@ export function baseSeedClientId(
   const found = seeded(named.seedMomentId, named.seedBlobSha256);
   if (found !== null) return found;
   const claimed = db
-    .prepare(`SELECT seed_client_id FROM ${ORDINARY_SEED_CLAIMS} WHERE ${NOTE_WHERE}`)
-    .get(...noteKey(document))?.seed_client_id;
+    .prepare(`SELECT seed_client_id FROM ${ORDINARY_SEED_CLAIMS} WHERE ${WHERE_DOCUMENT}`)
+    .get(...documentParams(document))?.seed_client_id;
   if (typeof claimed === "number" && baseClientIds.includes(claimed)) return claimed;
   for (const row of db
     .prepare(
@@ -159,27 +160,20 @@ export function ordinarySeedRow(document: LiveDocumentKey, seedClientId: number)
   return { values, charge: Buffer.byteLength(JSON.stringify(values)) };
 }
 export const ORDINARY_SEED_INSERT = `INSERT INTO ${ORDINARY_ACTIVATION_SEEDS} (workspace_id,main_version_id,object_id,lineage_claim_id,seed_client_id) VALUES (?,?,?,?,?)`;
-const NOTE_WHERE = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
-const noteKey = (document: LiveDocumentKey) => [
-  document.workspaceId,
-  document.mainVersionId,
-  document.objectId,
-  document.lineageClaimId,
-];
 const baseClientIdsOf = (db: SqliteDb, document: LiveDocumentKey) =>
   db
     .prepare(
-      `SELECT DISTINCT client_id FROM sync_relay_live_document_baseline_ranges WHERE ${NOTE_WHERE}`,
+      `SELECT DISTINCT client_id FROM sync_relay_live_document_baseline_ranges WHERE ${WHERE_DOCUMENT}`,
     )
-    .all(...noteKey(document))
+    .all(...documentParams(document))
     .map((row) => Number(row.client_id));
 /** Keeps `seed` for a live note that has none, charged as registration charges it. */
 function keepOrdinarySeed(db: SqliteDb, document: LiveDocumentKey, seed: number) {
   const { values, charge } = ordinarySeedRow(document, seed);
   db.prepare(ORDINARY_SEED_INSERT).run(...values);
   db.prepare(
-    `UPDATE ${ORDINARY_ACTIVATION_BASES} SET accounted_bytes=accounted_bytes+? WHERE ${NOTE_WHERE}`,
-  ).run(charge, ...noteKey(document));
+    `UPDATE ${ORDINARY_ACTIVATION_BASES} SET accounted_bytes=accounted_bytes+? WHERE ${WHERE_DOCUMENT}`,
+  ).run(charge, ...documentParams(document));
   db.prepare(
     "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?",
   ).run(charge, document.workspaceId);
@@ -239,7 +233,7 @@ export function claimOrdinarySeed(
        FROM ${ORDINARY_ACTIVATION_BASES} b LEFT JOIN sync_relay_log l ON l.workspace_id=b.workspace_id AND l.relay_seq=b.base_relay_seq
        WHERE b.workspace_id=? AND b.main_version_id=? AND b.object_id=? AND b.lineage_claim_id=?`,
     )
-    .get(...noteKey(document));
+    .get(...documentParams(document));
   if (live) {
     const seed = live.opKind === "conflict.resolve" ? null : seeded(baseClientIdsOf(db, document));
     if (seed === null) return "unverified";
@@ -267,28 +261,20 @@ export function claimOrdinarySeed(
   if (seed === null) return "unverified";
   db.prepare(
     `INSERT OR IGNORE INTO ${ORDINARY_SEED_CLAIMS} (workspace_id,main_version_id,object_id,lineage_claim_id,seed_client_id) VALUES (?,?,?,?,?)`,
-  ).run(...noteKey(document), seed);
+  ).run(...documentParams(document), seed);
   return "kept";
 }
 /** Forgets the owner's claim for a note its activation has now read. */
 export function forgetOrdinarySeedClaim(db: SqliteDb, document: LiveDocumentKey) {
-  db.prepare(`DELETE FROM ${ORDINARY_SEED_CLAIMS} WHERE ${NOTE_WHERE}`).run(...noteKey(document));
+  db.prepare(`DELETE FROM ${ORDINARY_SEED_CLAIMS} WHERE ${WHERE_DOCUMENT}`).run(
+    ...documentParams(document),
+  );
 }
 
-export function readOrdinaryActivationBasis(
-  db: SqliteDb,
-  document: {
-    workspaceId: string;
-    mainVersionId: string;
-    objectId: string;
-    lineageClaimId: string;
-  },
-) {
+export function readOrdinaryActivationBasis(db: SqliteDb, document: LiveDocumentKey) {
   return db
-    .prepare(
-      `SELECT * FROM ${ORDINARY_ACTIVATION_BASES} WHERE workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?`,
-    )
-    .get(document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId);
+    .prepare(`SELECT * FROM ${ORDINARY_ACTIVATION_BASES} WHERE ${WHERE_DOCUMENT}`)
+    .get(...documentParams(document));
 }
 
 interface AnchorPayload {

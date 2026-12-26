@@ -120,17 +120,16 @@ const liveDocumentRows = (note: TypedRelayNote) =>
     .all();
 
 function retire(note: Awaited<ReturnType<typeof typedRelayNote>>) {
-  note.raw
-    .prepare(
-      `UPDATE ${SERVICE_ACTIVATIONS} SET retire_requested_at_ms=3,retire_restore_generation=1,retire_accepted_cursor=0,
+  const storage = note.deployment.storage as StorageContext;
+  storage.tx(() => {
+    storage.db
+      .prepare(
+        `UPDATE ${SERVICE_ACTIVATIONS} SET retire_requested_at_ms=3,retire_restore_generation=1,retire_accepted_cursor=0,
         retired_at_ms=3,retired_boundary_json='null',state_bytes=NULL`,
-    )
-    .run();
-  releaseRetiredLiveDelivery(
-    note.deployment.storage as unknown as StorageContext,
-    note.document,
-    note.host.hostId,
-  );
+      )
+      .run();
+    releaseRetiredLiveDelivery(storage, note.document, note.host.hostId);
+  });
 }
 
 it("a note whose text was replaced while it was off goes live on its new lineage", async () => {

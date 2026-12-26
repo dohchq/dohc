@@ -83,6 +83,7 @@ import { LIVE_JOURNAL_TABLE, LIVE_JOURNAL_PROVENANCE } from "./schema";
 import { snapshotHostCoordinate } from "../liveTicketInputs";
 import { readLiveHostControl } from "./hostControl";
 import { assertContentQuota } from "./accountPlans";
+import { WHERE_DOCUMENT as JOURNAL_DOCUMENT_WHERE, documentParams } from "./liveDocumentSql";
 import { registerLiveDeliveryEvent } from "./liveDeliveryReservations";
 import { recordAgentConnectionActionInTransaction } from "./agentConnections";
 import {
@@ -100,6 +101,8 @@ import {
   decodeLiveDocumentAuthorityStructure,
   authorizeLiveDocument,
 } from "./liveDocumentAuthority";
+
+export { documentParams };
 
 function journalAuthorityHistory(
   storage: StorageContext,
@@ -221,11 +224,6 @@ function journalBinding(value: unknown, previous?: LiveObjectBinding): LiveObjec
   }
   return parseLiveObjectBinding({ ...record, selectorPaths: paths });
 }
-export function documentParams(document: LiveDocumentKey): [string, string, string, string] {
-  return [document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId];
-}
-const JOURNAL_DOCUMENT_WHERE =
-  "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
 /** 1 when every journal row with content under `clientId` came in under `access`, 0 when one didn't, null with none. */
 export function journalContentAccess(
   storage: StorageContext,

@@ -7,7 +7,8 @@ import {
 import type { StorageContext } from "./context";
 import { LIVE_AUTHOR_CLIENTS } from "./liveAuthorshipSchema";
 import * as Y from "yjs";
-import { documentParams, journalContentAccess, parseLiveRoomAuthority } from "./liveUpdateJournal";
+import { WHERE_DOCUMENT as DOCUMENT, documentParams } from "./liveDocumentSql";
+import { journalContentAccess, parseLiveRoomAuthority } from "./liveUpdateJournal";
 import type { LiveRoomAuthority, SqliteDb } from "./types";
 import type { LiveDocumentKey } from "@dohc/live-session-contract/live-update-admission";
 import { assertContentQuota } from "./accountPlans";
@@ -16,7 +17,6 @@ import { assertContentQuota } from "./accountPlans";
 // own journal transaction, so this table only ever holds a few seconds of a note's edits.
 export const LIVE_ROOM_EDITS = "sync_relay_live_room_edits";
 const MIGRATION = "live-room-edits-v1";
-const DOCUMENT = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
 const objects = {
   [LIVE_ROOM_EDITS]: `CREATE TABLE ${LIVE_ROOM_EDITS} (
   position INTEGER PRIMARY KEY AUTOINCREMENT,

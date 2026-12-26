@@ -17,6 +17,7 @@ import {
 } from "./ordinaryActivationSource";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
 import { currentIdentity, openServiceActivationRetirement } from "./serviceActivationRetirement";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { LIVE_ROOM_EDITS } from "./liveRoomEdits";
 import { LIVE_ROOM_PAUSES } from "./liveRoomPauses";
 import { beginsLineage, readOrdinaryActivationBasis } from "./ordinaryActivationBasis";
@@ -471,13 +472,8 @@ export function liveNoteFormatOld(storage: StorageContext, document: LiveDocumen
   if (held === undefined) {
     const row = storage.db
       .prepare(`SELECT baseline_bytes FROM sync_relay_live_documents
-      WHERE workspace_id = ? AND main_version_id = ? AND object_id = ? AND lineage_claim_id = ?`)
-      .get(
-        document.workspaceId,
-        document.mainVersionId,
-        document.objectId,
-        document.lineageClaimId,
-      ) as { baseline_bytes: Uint8Array } | undefined;
+      WHERE ${WHERE_DOCUMENT}`)
+      .get(...documentParams(document)) as { baseline_bytes: Uint8Array } | undefined;
     if (!row) return false;
     held = baselineHoldsBodySequence(row.baseline_bytes);
     formats.set(document.lineageClaimId, held);
@@ -494,7 +490,7 @@ function readLiveDocumentAuthority(
     WHERE workspace_id = ? AND main_version_id = ? AND object_id = ?
       AND (lineage_state = 'current' OR lineage_claim_id = ?)
     ORDER BY lineage_state = 'current' DESC LIMIT 1`)
-    .get(document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId);
+    .get(...documentParams(document));
   if (!row) return null;
   return decodeLiveDocumentAuthority(db, document, row);
 }
@@ -514,7 +510,7 @@ function readLiveDocumentBinding(
     WHERE workspace_id = ? AND main_version_id = ? AND object_id = ?
       AND (lineage_state = 'current' OR lineage_claim_id = ?)
     ORDER BY lineage_state = 'current' DESC LIMIT 1`)
-    .get(document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId);
+    .get(...documentParams(document));
   if (!row) return null;
   const binding = parseLiveObjectBinding({
     workspaceId: row.workspace_id,
@@ -655,7 +651,7 @@ export function decodeLiveDocumentAuthorityStructure(
   }
   const ranges = db
     .prepare(`SELECT * FROM sync_relay_live_document_baseline_ranges
-    WHERE workspace_id = ? AND main_version_id = ? AND object_id = ? AND lineage_claim_id = ?
+    WHERE ${WHERE_DOCUMENT}
     ORDER BY client_id, start_clock`)
     .all(
       document.workspaceId,
@@ -1540,7 +1536,7 @@ function registerValidatedBaseline(
         throw new ServiceActivationLineageEnding();
       storage.db
         .prepare(`UPDATE sync_relay_live_documents SET lineage_state='retired',admission_state='closed',retired_at_ms=?
-          WHERE workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=? AND lineage_state='current'`)
+          WHERE ${WHERE_DOCUMENT} AND lineage_state='current'`)
         .run(
           Math.max(registeredAtMs, current!.registeredAtMs),
           document.workspaceId,
@@ -1581,11 +1577,9 @@ function registerValidatedBaseline(
       };
     }
     prepareLiveDeliveryWorkspace(storage, document.workspaceId, coordinate.hostId);
+    const rangePrefix = documentParams(document);
     const metadata = [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
+      ...rangePrefix,
       replaces,
       currentPath,
       latest.relay_seq as number,
@@ -1597,12 +1591,6 @@ function registerValidatedBaseline(
       1,
       registeredAtMs,
       null,
-    ];
-    const rangePrefix = [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
     ];
     const rangeBytes = checkpoint.ranges.reduce(
       (sum, range) =>
@@ -1741,13 +1729,8 @@ export function closeResolvedLineage(
   predecessor: LiveDocumentKey,
   nowMs: number,
 ): void {
-  const where = `workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=? AND lineage_state='current'`;
-  const key = [
-    predecessor.workspaceId,
-    predecessor.mainVersionId,
-    predecessor.objectId,
-    predecessor.lineageClaimId,
-  ];
+  const where = `${WHERE_DOCUMENT} AND lineage_state='current'`;
+  const key = documentParams(predecessor);
   if (!storage.db.prepare(`SELECT 1 FROM sync_relay_live_documents WHERE ${where}`).get(...key))
     return;
   openServiceActivationRetirement(storage, predecessor, nowMs);
@@ -1820,10 +1803,7 @@ export function authorizeLiveDocument(
   storage: StorageContext,
   { document, actor }: CurrentLiveBindingRequest,
   host: HostControlSnapshot,
-  stored: Pick<
-    StoredLiveDocumentAuthority,
-    "binding" | "current" | "open" | "baselineSequence"
-  > | null,
+  stored: StoredLiveBinding | null,
   activation?: ServiceActivationAccess,
   access: "read" | "edit" = "edit",
 ): CurrentLiveBindingResult {
@@ -2000,16 +1980,10 @@ function adoptedOwnerOrigin(
     host = readLiveHostControl(storage.db);
   if (namespace === undefined || host === null) return undefined;
   const row = storage.db
-    .prepare(`SELECT origin_json FROM ${LIVE_DELIVERY_OWNERS} WHERE relay_database_namespace=? AND workspace_id=? AND main_version_id=?
-    AND object_id=? AND lineage_claim_id=? AND host_id=?`)
-    .get(
-      namespace,
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
-      host.configuredHostId,
-    );
+    .prepare(
+      `SELECT origin_json FROM ${LIVE_DELIVERY_OWNERS} WHERE relay_database_namespace=? AND ${WHERE_DOCUMENT} AND host_id=?`,
+    )
+    .get(namespace, ...documentParams(document), host.configuredHostId);
   return row === undefined ? undefined : String(row.origin_json);
 }
 
