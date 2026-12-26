@@ -493,31 +493,40 @@ describe("automation run history", () => {
     expect(screen.queryByRole("button", { name: "Older runs" })).toBeNull();
   });
 
-  it("rechecks the opened run beyond the first page when the server comes back", async () => {
-    const { bridge } = makeBridge(read([summary(stamp)]));
-    const onError = vi.fn();
-    bridge.listServerAutomationRuns
-      .mockResolvedValueOnce({ runs: null, next: null, offline: true })
-      .mockResolvedValue({ runs: [top], next: "cursor" });
-    bridge.getCollectionAutomationRun
-      .mockResolvedValueOnce({ status: "missing" })
-      .mockResolvedValue({ status: "found", run: older });
-    render(history(1, onError, "older"));
-    await screen.findByText("This automation has not run on this computer yet.");
-    expect(onError).not.toHaveBeenCalled();
-    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
-    try {
-      HTMLElement.prototype.scrollIntoView = vi.fn();
-      await act(async () => {
-        window.dispatchEvent(new Event("online"));
-      });
-      await screen.findByTestId("automation-run-server-older");
+  it.each(["before", "after"])(
+    "rechecks an older opened run when reconnecting %s the offline reply",
+    async (order) => {
+      const { bridge } = makeBridge(read([summary(stamp)]));
+      const onError = vi.fn();
+      const first = deferred<ListServerAutomationRunsResult>();
+      const offline = () =>
+        act(async () => first.resolve({ runs: null, next: null, offline: true }));
+      bridge.listServerAutomationRuns
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValue({ runs: [top], next: "cursor" });
+      bridge.getCollectionAutomationRun
+        .mockResolvedValueOnce({ status: "missing" })
+        .mockResolvedValue({ status: "found", run: older });
+      render(history(1, onError, "older"));
+      await screen.findByText("This automation has not run on this computer yet.");
+      if (order === "after") await offline();
       expect(onError).not.toHaveBeenCalled();
-    } finally {
-      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
-      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
-    }
-  });
+      const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+      try {
+        HTMLElement.prototype.scrollIntoView = vi.fn();
+        await act(async () => {
+          window.dispatchEvent(new Event("online"));
+        });
+        if (order === "before") await offline();
+        expect(bridge.listServerAutomationRuns).toHaveBeenCalledTimes(2);
+        await screen.findByTestId("automation-run-server-older");
+        expect(onError).not.toHaveBeenCalled();
+      } finally {
+        if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+        else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    },
+  );
 
   it("reports a missing local run when the workspace has no server copy", async () => {
     makeBridge(read([summary(stamp)]));

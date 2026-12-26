@@ -549,7 +549,6 @@ export function AutomationRuns(props: {
   serverListRef.current = serverList;
   const serverTouched = useRef(new Set<string>());
   const serverRequest = useRequestSequence([workspaceId, automationId, opened]);
-  const serverOffline = useRef(false);
   const serverOpenedChecked = useRef(false);
   const serverOpenedGone = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -565,9 +564,10 @@ export function AutomationRuns(props: {
   const reportError = useRef(onError);
   reportError.current = onError;
   // An Undo waiting for the person to read what it will do, and their choice of delete per table.
-  const [shownPreview, setPreviewing] = useState<{
+  const [previewing, setPreviewing] = useState<{
     claimId: string;
     onServer: boolean;
+    epoch: number;
     preview: Preview;
     chosen: Record<string, string>;
   } | null>(null);
@@ -625,7 +625,6 @@ export function AutomationRuns(props: {
       const head = await bridge().listServerAutomationRuns({ workspaceId, automationId });
       if (!serverRequest.isCurrent(token)) return;
       // A disconnected relay says nothing about whether the opened run still exists.
-      serverOffline.current = head.offline === true;
       if (head.offline) return;
       const going =
         serverListRef.current?.runs.filter((run) => activeRun(run) || settlementPending(run)) ?? [];
@@ -692,9 +691,8 @@ export function AutomationRuns(props: {
     [workspaceId, load, loadServer],
   );
   useEffect(() => {
-    const online = () => {
-      if (serverOffline.current) void loadServer();
-    };
+    // The offline reply may still be in flight. A fresh request supersedes it.
+    const online = () => void loadServer();
     window.addEventListener("online", online);
     return () => window.removeEventListener("online", online);
   }, [loadServer]);
@@ -793,7 +791,7 @@ export function AutomationRuns(props: {
         if (result.status === "refused") {
           onError(result.reason, new Error(result.reason));
         } else if (result.status === "confirm") {
-          setPreviewing({ claimId, onServer, preview: result.preview, chosen: {} });
+          setPreviewing({ claimId, onServer, epoch, preview: result.preview, chosen: {} });
         } else {
           onNotice(undoSentence(result, onServer));
           if (onServer) props.onRecordsChanged?.();
@@ -839,6 +837,7 @@ export function AutomationRuns(props: {
       });
   };
 
+  const shownPreview = previewing !== null && scope.isCurrent(previewing.epoch) ? previewing : null;
   const dialog =
     shownPreview === null ? null : (
       <ConfirmDialog
