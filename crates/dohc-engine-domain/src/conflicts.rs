@@ -5,17 +5,17 @@ use crate::records::{
     DeleteResult, DeleteTextFile, RenameResult, TextSnapshot, WriteResult, WriteText,
 };
 use crate::store::{
-    VersionedTextStore, delete_text_in_tx, get_moment, get_version, hash_author_fields,
-    hash_fields, hash_optional_text_fields, is_large_content, lookup_request, moment_exists,
-    next_moment_order, record_request, refuse_large_content_at_text_path,
+    VersionedTextStore, committed_with_context, delete_text_in_tx, get_moment, get_version,
+    hash_author_fields, hash_fields, hash_optional_text_fields, is_large_content, lookup_request,
+    moment_exists, next_moment_order, record_request, refuse_large_content_at_text_path,
     refuse_tracking_recorded_file, require_unarchived_version, validate_delete_input,
     validate_identifier, validate_moment_id, validate_moment_metadata, validate_path,
     validate_write_input, version_is_active, write_revived_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    FaultInjector, MaterializationJobSpec, Preimage, StorageError, TxnOutcome, enqueue_delete_job,
-    enqueue_job, has_binary_blob, is_large_file, put_binary_blob_verified, track_large_file,
+    FaultInjector, MaterializationJobSpec, Preimage, enqueue_delete_job, enqueue_job,
+    has_binary_blob, is_large_file, put_binary_blob_verified, track_large_file,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -1187,7 +1187,10 @@ impl VersionedTextStore<'_> {
             after(tx, &result, prepared)?;
             Ok::<_, DomainError>(result)
         })?;
-        committed(outcome)
+        committed_with_context(
+            outcome,
+            "conflict transaction crashed before acknowledgement",
+        )
     }
 }
 
@@ -1819,15 +1822,6 @@ fn validate_path_like_id(value: &str, reason: &'static str) -> Result<(), Domain
         Err(DomainError::InvalidInput { reason })
     } else {
         Ok(())
-    }
-}
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("conflict transaction crashed before acknowledgement"),
-        ))),
     }
 }
 

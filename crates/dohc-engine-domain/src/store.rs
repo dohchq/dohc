@@ -118,8 +118,7 @@ pub use rollback::{
 pub(crate) use delete_rename::delete_result_from_moment;
 
 pub(crate) use request_ledger::{
-    hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request,
-    record_merge_request, record_request,
+    hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request, record_request,
 };
 
 use crate::error::DomainError;
@@ -860,7 +859,7 @@ impl<'a> VersionedTextStore<'a> {
                 .prepare_cached(
                     "SELECT s.object_id, s.path, \
                      CASE COALESCE(s.content_kind, 'text') \
-                       WHEN 'binary' THEN bb.sha256 ELSE s.blob_sha256 END, \
+                       WHEN 'binary' THEN bb.sha256 WHEN 'text' THEN s.blob_sha256 END, \
                      CASE COALESCE(s.content_kind, 'text') \
                        WHEN 'binary' THEN bb.byte_length \
                        ELSE b.byte_length END, \
@@ -889,6 +888,7 @@ impl<'a> VersionedTextStore<'a> {
                         Ok(SnapshotMetadata {
                             object_id: row.get(0)?,
                             path: row.get(1)?,
+                            // Required values reject unknown kinds and missing joined blobs.
                             sha256: row.get(2)?,
                             byte_length: row.get(3)?,
                             updated_at_ms: row.get(4)?,
@@ -902,25 +902,9 @@ impl<'a> VersionedTextStore<'a> {
                         })
                     },
                 )
-                .map_err(DomainError::sql_corrupt)?
-                .collect::<Result<Vec<_>, _>>()
                 .map_err(DomainError::sql_corrupt)?;
-            // The LEFT JOINs exist to classify kind — never to launder a
-            // broken FK into nulls: a text head must have sized text, a
-            // binary head its sha (get_snapshot raises the same invariant).
-            for row in &rows {
-                let sound = match row.content_kind.as_str() {
-                    "text" => true,
-                    "binary" => row.binary_sha256.is_some(),
-                    _ => false,
-                };
-                if !sound {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "snapshot references a missing blob row",
-                    });
-                }
-            }
-            Ok(rows)
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(DomainError::sql_corrupt)
         })
     }
 
@@ -1049,6 +1033,15 @@ impl<'a> VersionedTextStore<'a> {
         &self,
         input: &CreateNamedVersion,
     ) -> Result<Option<VersionRecord>, DomainError> {
+        match self.prepare_fork(input)? {
+            ForkPrep::Replay(version) => version.map(Some).ok_or(DomainError::StateCorrupt {
+                reason: "version request ledger resolves to no version",
+            }),
+            ForkPrep::Create { .. } => Ok(None),
+        }
+    }
+
+    fn prepare_fork(&self, input: &CreateNamedVersion) -> Result<ForkPrep, DomainError> {
         validate_identifier(&input.workspace_id, "workspace_id")?;
         validate_identifier(&input.new_version_id, "version_id")?;
         validate_identifier(&input.from_version_id, "version_id")?;
@@ -1070,11 +1063,7 @@ impl<'a> VersionedTextStore<'a> {
                 if recorded.payload_hash != payload_hash {
                     return Err(DomainError::IdempotencyKeyReuseMismatch);
                 }
-                return get_version(conn, ws, &input.new_version_id)?
-                    .map(Some)
-                    .ok_or(DomainError::StateCorrupt {
-                        reason: "version request ledger resolves to no version",
-                    });
+                return get_version(conn, ws, &input.new_version_id).map(ForkPrep::Replay);
             }
             if name_taken(conn, ws, &input.name)? {
                 return Err(DomainError::VersionNameConflict);
@@ -1082,7 +1071,7 @@ impl<'a> VersionedTextStore<'a> {
             if version_exists(conn, ws, &input.new_version_id)? {
                 return Err(DomainError::DuplicateId);
             }
-            Ok(None)
+            Ok(ForkPrep::Create { payload_hash })
         })
     }
 
@@ -1109,46 +1098,14 @@ impl<'a> VersionedTextStore<'a> {
     where
         F: FnOnce(&Transaction<'_>, &VersionRecord) -> Result<(), DomainError>,
     {
-        validate_identifier(&input.workspace_id, "workspace_id")?;
-        validate_identifier(&input.new_version_id, "version_id")?;
-        validate_identifier(&input.from_version_id, "version_id")?;
-        if input.name.is_empty() || input.name.trim() != input.name {
-            return Err(DomainError::InvalidVersionName);
-        }
-
-        let payload_hash = hash_fields(&[
-            input.new_version_id.as_bytes(),
-            input.name.as_bytes(),
-            input.from_version_id.as_bytes(),
-        ]);
-
-        let ws = &input.workspace_id;
-        let prep = self.store.read_with(|conn| {
-            require_unarchived_version(conn, ws, &input.from_version_id)?;
-            if let Some(request_id) = &input.request_id
-                && let Some(recorded) = lookup_request(conn, request_id)?
-            {
-                if recorded.payload_hash != payload_hash {
-                    return Err(DomainError::IdempotencyKeyReuseMismatch);
-                }
-                return Ok(ForkPrep::Deduped);
-            }
-            if name_taken(conn, ws, &input.name)? {
-                return Err(DomainError::VersionNameConflict);
-            }
-            if version_exists(conn, ws, &input.new_version_id)? {
-                return Err(DomainError::DuplicateId);
-            }
-            let fork_moment_id = latest_materialized_moment_id(conn, ws, &input.from_version_id)?;
-            Ok(ForkPrep::Apply { fork_moment_id })
-        })?;
-
-        let fork_moment_id = match prep {
-            ForkPrep::Deduped => {
-                return self.require_version(ws, &input.new_version_id);
-            }
-            ForkPrep::Apply { fork_moment_id } => fork_moment_id,
+        let payload_hash = match self.prepare_fork(input)? {
+            ForkPrep::Replay(version) => return version.ok_or(DomainError::VersionNotFound),
+            ForkPrep::Create { payload_hash } => payload_hash,
         };
+        let ws = &input.workspace_id;
+        let fork_moment_id = self
+            .store
+            .read_with(|conn| latest_materialized_moment_id(conn, ws, &input.from_version_id))?;
 
         let record = VersionRecord {
             workspace_id: ws.clone(),
@@ -1157,7 +1114,7 @@ impl<'a> VersionedTextStore<'a> {
             name: input.name.clone(),
             created_at_ms: input.now_ms,
             fork_version_id: Some(input.from_version_id.clone()),
-            fork_moment_id: fork_moment_id.clone(),
+            fork_moment_id,
             archived_at_ms: None,
         };
 
@@ -1172,7 +1129,7 @@ impl<'a> VersionedTextStore<'a> {
                     input.name,
                     input.now_ms,
                     input.from_version_id,
-                    fork_moment_id,
+                    record.fork_moment_id,
                 ],
             )
             .map_err(DomainError::sql_persist)?;
@@ -1226,7 +1183,7 @@ impl<'a> VersionedTextStore<'a> {
             )?;
             record_request(tx, input.request_id.as_deref(), &payload_hash, 0, input.now_ms, "versioned")?;
             after(tx, &record)?;
-            Ok::<_, DomainError>(record.clone())
+            Ok::<_, DomainError>(record)
         })?;
         committed(outcome)
     }
@@ -1423,8 +1380,9 @@ impl MomentBeforeState {
 
 /// Pre-transaction decision for a fork.
 enum ForkPrep {
-    Deduped,
-    Apply { fork_moment_id: Option<String> },
+    // Preflight and creation report a missing replay target differently.
+    Replay(Option<VersionRecord>),
+    Create { payload_hash: String },
 }
 
 /// The shared reservation check for the capture-owned metadata origin.
@@ -1552,14 +1510,21 @@ pub(crate) fn write_result_with_text(
     })
 }
 
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
+pub(crate) fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
+    committed_with_context(outcome, "crash fault fired before ack")
+}
+
+pub(crate) fn committed_with_context<T>(
+    outcome: TxnOutcome<T>,
+    message: &'static str,
+) -> Result<T, DomainError> {
     match outcome {
         TxnOutcome::Committed(value) => Ok(value),
         // A crash fault fired: surface it as persist-failed so a caller that did
         // not opt into fault handling still fails closed. The crash traces use
         // the storage seam directly (via the store) to assert the durable truth.
         TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
+            std::io::Error::other(message),
         ))),
     }
 }

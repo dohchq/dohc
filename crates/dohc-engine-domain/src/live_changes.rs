@@ -19,9 +19,10 @@
 //! `owner_live_stops`'s business.
 
 use crate::DomainError;
+use crate::store::committed;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dohc_engine_storage::{EngineStore, MAX_IDENTIFIER_BYTES, TxnOutcome};
+use dohc_engine_storage::{EngineStore, MAX_IDENTIFIER_BYTES};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -390,17 +391,6 @@ fn random_change_id() -> Result<String, DomainError> {
         reason: "the system random source is unavailable",
     })?;
     Ok(URL_SAFE_NO_PAD.encode(random))
-}
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(
-            dohc_engine_storage::StorageError::persist_public(std::io::Error::other(
-                "crash fault fired before ack",
-            )),
-        )),
-    }
 }
 
 fn identifier(value: &str) -> Result<(), DomainError> {

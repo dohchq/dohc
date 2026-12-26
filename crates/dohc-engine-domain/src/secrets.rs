@@ -39,12 +39,13 @@ use crate::error::DomainError;
 use crate::merge::{MERGED_INTO_NAMED, MERGED_INTO_PARENT, VersionFileChangeStatus, merge_pair};
 use crate::records::{ApplySecretFileFromVersion, InbandSecret};
 use crate::store::{
-    require_unarchived_version, require_writable_version, validate_identifier, validate_path,
+    committed, require_unarchived_version, require_writable_version, validate_identifier,
+    validate_path,
 };
 use dohc_engine_crypto::{SealedSecret, SecretDataKey, SecretPlaintext, aead, seal};
 use dohc_engine_storage::{
     EngineStore, FaultInjector, MaterializationJobSpec, MaterializationOperation, Preimage,
-    StorageError, TxnOutcome, enqueue_delete_job, enqueue_job, put_binary_blob,
+    enqueue_delete_job, enqueue_job, put_binary_blob,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use zeroize::Zeroize;
@@ -2165,15 +2166,6 @@ fn record_secret_merge_base(
     )
     .map_err(DomainError::sql_persist)?;
     Ok(())
-}
-
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
-        ))),
-    }
 }
 
 /// Fail-closed secret-store routing gate, mirroring TS `normalizeSecretPath`.

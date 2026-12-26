@@ -13,12 +13,12 @@
 use crate::DomainError;
 use crate::chats::chat_thread_display_title;
 use crate::collections::is_record_id;
-use crate::store::{get_active_version_in, validate_addressable_plaintext_path, version_exists};
+use crate::store::{
+    committed, get_active_version_in, validate_addressable_plaintext_path, version_exists,
+};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dohc_engine_storage::{
-    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome,
-};
+use dohc_engine_storage::{EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -423,12 +423,7 @@ pub fn make_work_reference(
     faults: &dyn FaultInjector,
 ) -> Result<MadeWorkReference, DomainError> {
     identifier(workspace_id)?;
-    match store.write_with(faults, |tx| make_in(tx, workspace_id, input, now_ms))? {
-        TxnOutcome::Committed(made) => Ok(made),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
-        ))),
-    }
+    committed(store.write_with(faults, |tx| make_in(tx, workspace_id, input, now_ms))?)
 }
 
 /// Resolve `reference` to the target it names in `workspace_id`, or

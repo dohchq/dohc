@@ -11,8 +11,7 @@ use dohc_engine_storage::StorageError;
 /// host. The one input refusal whose reason the RPC surface shows.
 pub const HOSTED_REPLICA_WRITE_REFUSED: &str = "a hosted replica writes only its hosted documents";
 
-/// A typed versioning-domain failure. `#[non_exhaustive]`: later shards add
-/// variants (merge/conflict/secret) without a breaking change.
+/// A failure in a workspace domain operation.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum DomainError {
