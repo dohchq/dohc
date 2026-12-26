@@ -16,6 +16,15 @@ import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 const WORKSPACE = "workspace";
 const SENTINEL = new Error("captured");
 
+function loopbackAdapter() {
+  const loopback = new VersionedLoopbackEngine();
+  return new VersionedLiveAdapter(
+    { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
+    WORKSPACE,
+    { workspaceId: WORKSPACE },
+  );
+}
+
 const snapshot = {
   workspaceId: WORKSPACE,
   versionId: "main",
@@ -331,15 +340,7 @@ describe("VersionedLiveAdapter", () => {
   });
 
   it("replays only the exact authored create request", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = {
       workspaceId: WORKSPACE,
@@ -370,15 +371,7 @@ describe("VersionedLiveAdapter", () => {
   });
 
   it("replays a retried binary restore that brought its object back", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const bytes = Buffer.from("%PDF-1.7 flyer");
     const created = await adapter.writeBinaryFile({
@@ -842,16 +835,82 @@ describe("VersionedLiveAdapter", () => {
     },
   );
 
+  it("distinguishes stale writes from reserved operation IDs", async () => {
+    const adapter = loopbackAdapter();
+    const input = {
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "a.txt",
+      metadata: { origin: "api" },
+    } as const;
+    await adapter.ensureMainVersion(input);
+    await adapter.writeTextFile({ ...input, text: "kept" });
+    await expect
+      .soft(
+        adapter.writeTextFile({
+          ...input,
+          text: "lost",
+          publish: true,
+          expectedSha256: "0".repeat(64),
+        }),
+      )
+      .rejects.toMatchObject({ wireCode: "CONFLICT", message: "write-precondition-failed" });
+    await expect(
+      adapter.deleteTextFile({
+        ...input,
+        metadata: { origin: "api", correlationId: "dohc-operation:1" },
+      }),
+    ).rejects.toThrow("reserved-operation-id");
+    expect((await adapter.readTextFile(input))?.text).toBe("kept");
+  });
+
+  it("uses the same path order for secret pages and their cursors", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    const paths = ["Z/.env", "a/.env", "\uE000/.env", "😀/.env"];
+    for (const path of paths.toReversed()) {
+      await adapter.writeSecretFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path,
+        text: "test",
+        metadata: { origin: "api" },
+      });
+    }
+    let afterPath: string | undefined;
+    for (const path of paths) {
+      const page = await adapter.request(VERSIONED_METHOD.secretsList, {
+        versionId,
+        limit: 1,
+        ...(afterPath ? { afterPath } : {}),
+      });
+      expect(page.secrets.map((row) => row.path)).toEqual([path]);
+      afterPath = page.nextAfterPath ?? undefined;
+    }
+    expect(afterPath).toBeUndefined();
+  });
+
+  it("records the local author on the moment", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    for (const author of [
+      { kind: "agent", agentId: "a", onBehalfOf: "p", agentName: "Codex", depth: 1 },
+      { kind: "automation", automationId: "a", depth: 0 },
+    ] as const) {
+      const { moment } = await adapter.writeTextFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path: "a.txt",
+        text: author.kind,
+        metadata: { origin: "api" },
+        author,
+      });
+      expect(moment.authors).toEqual([author]);
+    }
+  });
+
   it("refuses local author controls and byte budgets before rename, delete, or rollback", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     const main = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = { workspaceId: WORKSPACE, versionId: main.id, path: "a.txt" };
     const seed = await adapter.writeTextFile({
@@ -866,8 +925,9 @@ describe("VersionedLiveAdapter", () => {
       { ...valid, agentRunId: "x".repeat(513) },
       { ...valid, agentId: "agent\n" },
       { ...valid, onBehalfOf: "person\u0085" },
-      { ...valid, name: "agent\u009f" },
-      { ...valid, name: "x".repeat(128 * 1024) },
+      { ...valid, principalId: "unknown" },
+      { ...valid, agentName: "  " },
+      { ...valid, agentName: "x".repeat(513) },
     ];
     for (const author of invalid) {
       await expect(

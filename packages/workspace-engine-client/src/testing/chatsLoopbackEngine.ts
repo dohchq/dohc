@@ -1,4 +1,4 @@
-import { nameSlug as slug } from "@dohc/workspace-contracts/names";
+import { EMOJI_GRAPHEME_PATTERN, nameSlug as slug } from "@dohc/workspace-contracts/names";
 import {
   chatMentionTokens,
   scanMentionTokens,
@@ -10,6 +10,7 @@ import { hasIgnoredSegment, validateUserWritePath } from "@dohc/workspace-core";
 import type { Event, JsonValue, Request, Response } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import { asObject, optionalString } from "./json";
+import { fileResolveTarget } from "./versionedLoopbackEngine";
 import type { ChatReportedAgent } from "@dohc/workspace-contracts/engine";
 import { OPEN_QUESTIONS_MAX } from "@dohc/workspace-contracts/open-questions";
 import {
@@ -61,7 +62,6 @@ interface WorkspaceState {
   mentions: ChatMention[];
   // Each reader's place in each thread, by agentReadKey.
   agentReads: Map<string, ChatAgentReadState>;
-  humanReads: Map<string, number>;
   humanReadStates: Map<string, ChatThreadReadState>;
   followRecords: Map<string, ChatFollow>;
   feedReads: Map<string, ChatFeedReadState>;
@@ -79,8 +79,17 @@ interface WorkspaceState {
 
 type LedgerEntry = { fingerprint: string; result: JsonValue };
 
+function messageAuthorKind(params: ChatsJsonObject) {
+  const authorKind = requiredString(params, "authorKind", "invalid-sender");
+  // The engine's `parse_actor_kind`: only the relay writes a link message.
+  if (authorKind === "link") throw new Error("only the relay writes a link message");
+  if (authorKind !== "human" && authorKind !== "agent" && authorKind !== "automation")
+    throw new Error("unknown chat actor kind");
+  return authorKind;
+}
+
 /** The engine's rule: an automation message names its Collection automation, and only it does. */
-function messageAutomation(authorKind: string, value: unknown): ChatMessage["automation"] {
+function messageAutomation(authorKind: string, value: unknown) {
   if (value === undefined || value === null) {
     if (authorKind === "automation") throw new Error("invalid-input");
     return undefined;
@@ -101,7 +110,38 @@ function messageAutomation(authorKind: string, value: unknown): ChatMessage["aut
   ) {
     throw new Error("invalid-input");
   }
-  return { automationId: automationId as string };
+  return { automationId: automationId as string, chainDepth };
+}
+
+// Rust str::trim uses Unicode White_Space for choices and explanations.
+function pollText(value: JsonValue): string {
+  if (typeof value !== "string") throw new Error("invalid parameters");
+  return value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+}
+
+function messagePoll(params: ChatsJsonObject): Pick<ChatDecision, "options" | "optionDetails"> {
+  const { options: rawOptions = [], optionDetails: rawDetails = [] } = params;
+  if (!Array.isArray(rawOptions) || !Array.isArray(rawDetails))
+    throw new Error("invalid parameters");
+  // The wire decoder checks both arrays before the domain validates any choice.
+  const options = rawOptions.map(pollText);
+  const optionDetails = rawDetails.map((raw) => (raw === null ? null : pollText(raw) || null));
+  if (options.length > 12) throw new Error("A poll has at most twelve choices.");
+  for (const [index, option] of options.entries()) {
+    if (!option || option.length > 200 || /[\r\n]/u.test(option))
+      throw new Error("Each choice is one line of at most 200 characters.");
+    if (options.indexOf(option) !== index) throw new Error("Each choice appears once.");
+  }
+  if (optionDetails.length && optionDetails.length !== options.length)
+    throw new Error("Give one explanation per choice, or none.");
+  for (const detail of optionDetails) {
+    if (detail && (detail.length > 300 || /[\r\n]/u.test(detail)))
+      throw new Error("Each explanation is one line of at most 300 characters.");
+  }
+  return {
+    ...(options.length ? { options } : {}),
+    ...(optionDetails.some(Boolean) ? { optionDetails } : {}),
+  };
 }
 
 function strictObject(
@@ -400,10 +440,14 @@ function requiredSafeInteger(object: ChatsJsonObject, key: string, code = "inval
   return value as number;
 }
 
-function optionalInteger(object: ChatsJsonObject, key: string): number | undefined {
+function optionalInteger(
+  object: ChatsJsonObject,
+  key: string,
+  code = "invalid-parameters",
+): number | undefined {
   const value = object[key];
   if (value === undefined) return undefined;
-  if (!Number.isSafeInteger(value)) throw new Error("invalid-parameters");
+  if (!Number.isSafeInteger(value)) throw new Error(code);
   return value as number;
 }
 
@@ -441,6 +485,16 @@ function normalizeTrimmed(value: string, code: string): string {
   const normalized = value.trim();
   if (normalized.length === 0) throw new Error(code);
   return normalized;
+}
+
+function attachmentObjectId(params: ChatsJsonObject): string {
+  const objectId = normalizeTrimmed(
+    requiredString(params, "objectId", "invalid-path"),
+    "invalid-path",
+  );
+  if (objectId.length > 200 || /[\u0000-\u001f\u007f]/u.test(objectId))
+    throw new Error("invalid-path");
+  return objectId;
 }
 
 const MAX_MESSAGE_BODY_BYTES = 64 * 1024;
@@ -821,10 +875,6 @@ function mentionHandles(body: string): string[] {
   return [...new Set(chatMentionTokens(body).map((token) => normalizeHandle(token.handle)))];
 }
 
-const EMOJI_ATOM =
-  "(?:[#*0-9]\\uFE0F?\\u20E3|\\u{1F3F4}\\u{E0067}\\u{E0062}(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})\\u{E007F}|\\p{Regional_Indicator}\\p{Regional_Indicator}|\\p{Extended_Pictographic}[\\p{Emoji_Modifier}\\uFE0F\\u20E3]*)";
-const EMOJI_GRAPHEME_PATTERN = new RegExp(`^${EMOJI_ATOM}(?:\\u200D${EMOJI_ATOM})*$`, "u");
-
 function validateEmoji(value: string): string {
   const emoji = value.normalize("NFC").trim();
   if (emoji.length === 0 || emoji.length > 32) throw new Error("invalid-message-body");
@@ -903,6 +953,7 @@ function decodeCursor(params: ChatsJsonObject, binding: string): number {
 }
 
 const DEFAULT_AGENT_ID = "default";
+const MAX_DISPATCH_ATTEMPTS = 2;
 // The settings file's agent id rule.
 const AGENT_ID_PATTERN = /^(?=.{1,64}$)[a-z](?:-?[a-z0-9])*$/u;
 
@@ -967,6 +1018,29 @@ function page<T>(
   };
 }
 
+const messageKeys = [
+  "threadId",
+  "messageId",
+  "authorKind",
+  "authorDisplayName",
+  "authorOwnerDisplayName",
+  "authorUserId",
+  "authorActorKey",
+  "origin",
+  "body",
+  "needsDecision",
+  "options",
+  "optionDetails",
+  "attachments",
+  "automation",
+  "authorAgentId",
+  "authorReported",
+  "work",
+  "wakeAgentIds",
+  "nowMs",
+  "stageReceipt",
+];
+
 function allowedKeys(method: string): readonly string[] {
   switch (method) {
     case CHATS_METHOD.channelCreate:
@@ -985,31 +1059,7 @@ function allowedKeys(method: string): readonly string[] {
     case CHATS_METHOD.channelGetWireId:
       return ["channelId"];
     case CHATS_METHOD.threadStart:
-      return [
-        "channelId",
-        "threadId",
-        "messageId",
-        "title",
-        "lane",
-        "ownThread",
-        "authorKind",
-        "authorDisplayName",
-        "authorOwnerDisplayName",
-        "authorUserId",
-        "authorActorKey",
-        "origin",
-        "body",
-        "needsDecision",
-        "options",
-        "attachments",
-        "automation",
-        "authorAgentId",
-        "authorReported",
-        "work",
-        "wakeAgentIds",
-        "nowMs",
-        "stageReceipt",
-      ];
+      return [...messageKeys, "channelId", "title", "lane", "ownThread"];
     case CHATS_METHOD.threadCreate:
       return ["threadId", "title", "linkedFile", "nowMs"];
     case CHATS_METHOD.threadsListForFile:
@@ -1029,28 +1079,7 @@ function allowedKeys(method: string): readonly string[] {
     case CHATS_METHOD.threadGetProjection:
       return ["threadId", "linkedFileAccess"];
     case CHATS_METHOD.messageSend:
-      return [
-        "threadId",
-        "messageId",
-        "authorKind",
-        "authorDisplayName",
-        "authorOwnerDisplayName",
-        "authorUserId",
-        "parentMessageId",
-        "authorActorKey",
-        "origin",
-        "body",
-        "needsDecision",
-        "options",
-        "attachments",
-        "automation",
-        "authorAgentId",
-        "authorReported",
-        "work",
-        "wakeAgentIds",
-        "nowMs",
-        "stageReceipt",
-      ];
+      return [...messageKeys, "parentMessageId"];
     case CHATS_METHOD.messagesList:
       return ["threadId", "limit", "afterMessageOrder"];
     case CHATS_METHOD.messageGet:
@@ -1090,7 +1119,7 @@ function allowedKeys(method: string): readonly string[] {
     case CHATS_METHOD.attachmentsListForThread:
       return ["threadId", "pageLimit", "cursor"];
     case CHATS_METHOD.attachmentsListFileMentions:
-      return ["objectId", "pathHint", "pageLimit", "cursor"];
+      return ["subject", "scope", "sharedChannelRowsUncovered", "cursor"];
     case CHATS_METHOD.mentionsListForHandle:
       return ["handle", "pageLimit", "cursor"];
     case CHATS_METHOD.agentReadListUnreadRequests:
@@ -1176,7 +1205,6 @@ function allowedKeys(method: string): readonly string[] {
 
 export class ChatsLoopbackEngine implements EngineTransport {
   readonly requests: Request[] = [];
-  readonly responses: Response[] = [];
 
   private readonly workspaces = new Map<string, WorkspaceState>();
   private readonly ledger = new Map<string, LedgerEntry>();
@@ -1222,8 +1250,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
         run.exitCode = -1;
         run.failureReason = "reclaimed-crashed";
       }
-      if (dispatch.runId !== undefined) this.requeueRunRequests(state, dispatch.runId, 2, atMs);
-      if (dispatch.attemptCount < 2) {
+      if (dispatch.runId !== undefined) this.requeueRunRequests(state, dispatch.runId, atMs);
+      if (dispatch.attemptCount < MAX_DISPATCH_ATTEMPTS) {
         dispatch.state = "pending";
         delete dispatch.runId;
         delete dispatch.failureReason;
@@ -1239,10 +1267,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
 
   async sendRequest(request: Request): Promise<Response> {
     this.requests.push(jsonClone(request));
-    const result = this.handleRequest(request);
-    const response = { id: request.id, result };
-    this.responses.push(jsonClone(response));
-    return response;
+    return { id: request.id, result: this.handleRequest(request) };
   }
 
   private handleRequest(request: Request): JsonValue {
@@ -1347,7 +1372,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       case CHATS_METHOD.attachmentsListForThread:
         return this.attachmentsList(state, workspace, params);
       case CHATS_METHOD.attachmentsListFileMentions:
-        return this.fileMentions(state, workspace, params);
+        return this.fileMentions(params);
       case CHATS_METHOD.mentionsListForHandle:
         return this.mentionsList(state, workspace, params);
       case CHATS_METHOD.agentReadListUnreadRequests:
@@ -1477,24 +1502,37 @@ export class ChatsLoopbackEngine implements EngineTransport {
   private writeFingerprint(method: string, workspace: string, params: ChatsJsonObject): string {
     switch (method) {
       case CHATS_METHOD.threadStart:
+      case CHATS_METHOD.messageSend: {
         optionalSafeInteger(params, "nowMs");
+        const threadId = requiredString(params, "threadId");
+        const authorKind = messageAuthorKind(params);
         return JSON.stringify([
-          normalizeTrimmed(requiredString(params, "threadId"), "invalid-input"),
+          method === CHATS_METHOD.threadStart
+            ? [
+                normalizeTrimmed(threadId, "invalid-input"),
+                requiredString(params, "channelId"),
+                optionalString(params, "title")?.trim() ?? "",
+              ]
+            : [threadId, optionalString(params, "parentMessageId") ?? ""],
           requiredString(params, "messageId", "invalid-message-body"),
-          requiredString(params, "channelId"),
-          optionalString(params, "title")?.trim() ?? "",
           normalizeMessageBody(requiredString(params, "body", "invalid-message-body")),
-          requiredString(params, "authorKind", "invalid-sender"),
+          authorKind,
           normalizeTrimmed(
             requiredString(params, "authorDisplayName", "invalid-sender"),
             "invalid-sender",
           ),
+          this.optionalNormalizedString(params, "authorOwnerDisplayName", "invalid-sender"),
           this.optionalNormalizedString(params, "authorUserId", "invalid-sender"),
           this.normalizedOrigin(params),
           optionalBoolean(params, "needsDecision") ?? false,
-          this.attachmentFingerprint(params),
-          ...this.agentsFingerprint(params),
+          messagePoll(params),
+          this.messageAttachments(params),
+          messageAutomation(authorKind, params.automation),
+          messageAgents(params),
+          messageReported(params),
+          messageWork(params),
         ]);
+      }
       case CHATS_METHOD.threadCreate: {
         optionalSafeInteger(params, "nowMs");
         const linked = strictObject(params.linkedFile ?? null, "linkedFile", [
@@ -1506,28 +1544,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
           workspace,
           normalizeTrimmed(requiredString(params, "threadId"), "invalid-input"),
           optionalString(params, "title")?.trim() ?? "",
-          normalizeTrimmed(requiredString(linked, "objectId", "invalid-path"), "invalid-path"),
+          attachmentObjectId(linked),
           pathHint === undefined ? "" : normalizePath(pathHint),
         ]);
       }
-      case CHATS_METHOD.messageSend:
-        optionalSafeInteger(params, "nowMs");
-        return JSON.stringify([
-          requiredString(params, "threadId"),
-          requiredString(params, "messageId", "invalid-message-body"),
-          normalizeMessageBody(requiredString(params, "body", "invalid-message-body")),
-          requiredString(params, "authorKind", "invalid-sender"),
-          normalizeTrimmed(
-            requiredString(params, "authorDisplayName", "invalid-sender"),
-            "invalid-sender",
-          ),
-          this.optionalNormalizedString(params, "authorUserId", "invalid-sender"),
-          optionalString(params, "parentMessageId") ?? "",
-          this.normalizedOrigin(params),
-          optionalBoolean(params, "needsDecision") ?? false,
-          this.attachmentFingerprint(params),
-          ...this.agentsFingerprint(params),
-        ]);
       case CHATS_METHOD.decisionResolve:
         optionalSafeInteger(params, "nowMs");
         return JSON.stringify([
@@ -1595,20 +1615,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return value === undefined ? "" : normalizeTrimmed(value, code);
   }
 
-  // Mirrors the daemon's message hash, which it takes after checking the
-  // agents: the author's agent, then each agent it wakes once, in first-listed order.
-  private agentsFingerprint(params: ChatsJsonObject): [string, string, string] {
-    const { authorAgentId, wakeAgentIds } = messageAgents(params);
-    const reported = messageReported(params);
-    const work = messageWork(params);
-    return [
-      authorAgentId ?? "",
-      wakeAgentIds.join(","),
-      (reported === undefined ? "" : JSON.stringify(reported)) +
-        (work === undefined ? "" : JSON.stringify(work)),
-    ];
-  }
-
   private normalizedOrigin(params: ChatsJsonObject): string {
     const origin = optionalString(params, "origin");
     if (origin !== undefined && origin !== "cli" && origin !== "app")
@@ -1616,14 +1622,12 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return origin ?? "";
   }
 
-  private attachmentFingerprint(
-    params: ChatsJsonObject,
-  ): Array<[string, string, string, string, number | null]> {
+  private messageAttachments(params: ChatsJsonObject): ChatLocalAttachmentParams[] {
     const values = params.attachments;
     if (values === undefined) return [];
     if (!Array.isArray(values)) throw new Error("invalid-parameters");
     const seen = new Set<string>();
-    const normalized: Array<[string, string, string, string, number | null]> = [];
+    const normalized: ChatLocalAttachmentParams[] = [];
     for (const [index, value] of values.entries()) {
       const input = strictObject(value, `attachments[${index}]`, [
         "objectId",
@@ -1632,29 +1636,26 @@ export class ChatsLoopbackEngine implements EngineTransport {
         "headingAnchor",
         "headingOccurrence",
       ]);
-      const objectId = normalizeTrimmed(
-        requiredString(input, "objectId", "invalid-path"),
-        "invalid-path",
-      );
-      const pathHintInput = optionalString(input, "pathHint");
-      const pathHint = pathHintInput === undefined ? "" : normalizePath(pathHintInput);
-      const headingTextInput = optionalString(input, "headingText");
-      const headingAnchorInput = optionalString(input, "headingAnchor");
+      const objectId = attachmentObjectId(input);
+      const pathHint = optionalString(input, "pathHint");
+      const headingText = optionalString(input, "headingText");
+      const headingAnchor = optionalString(input, "headingAnchor");
       const headingOccurrence = optionalSafeInteger(input, "headingOccurrence");
-      const headingCount = [headingTextInput, headingAnchorInput, headingOccurrence].filter(
+      const headingCount = [headingText, headingAnchor, headingOccurrence].filter(
         (entry) => entry !== undefined,
       ).length;
       if (headingCount !== 0 && headingCount !== 3) throw new Error("invalid-path");
-      const headingText =
-        headingTextInput === undefined ? "" : normalizeNonempty(headingTextInput, "invalid-path");
-      const headingAnchor =
-        headingAnchorInput === undefined
-          ? ""
-          : normalizeNonempty(headingAnchorInput, "invalid-path");
-      const dedup = `${objectId}\0${headingAnchor}\0${headingOccurrence ?? ""}`;
+      const attachment: ChatLocalAttachmentParams = { objectId };
+      if (pathHint !== undefined) attachment.pathHint = normalizePath(pathHint);
+      if (headingText !== undefined)
+        attachment.headingText = normalizeNonempty(headingText, "invalid-path");
+      if (headingAnchor !== undefined)
+        attachment.headingAnchor = normalizeNonempty(headingAnchor, "invalid-path");
+      if (headingOccurrence !== undefined) attachment.headingOccurrence = headingOccurrence;
+      const dedup = `${objectId}\0${attachment.headingAnchor ?? ""}\0${headingOccurrence ?? ""}`;
       if (seen.has(dedup)) continue;
       seen.add(dedup);
-      normalized.push([objectId, pathHint, headingText, headingAnchor, headingOccurrence ?? null]);
+      normalized.push(attachment);
     }
     return normalized;
   }
@@ -1819,7 +1820,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
           threadCount: threads.length,
           unreadCount: threads.reduce((count, thread) => {
             const total = threadMessages(state, thread.id).length;
-            return count + Math.max(0, total - (state.humanReads.get(thread.id) ?? 0));
+            return (
+              count +
+              Math.max(0, total - (state.humanReadStates.get(thread.id)?.lastReadSequence ?? 0))
+            );
           }, 0),
           wireId: channel.wireId,
         };
@@ -1871,9 +1875,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       lane === "chat"
         ? [...state.threads.values()]
             .filter((thread) => thread.channelId === channelId && thread.lane === "chat")
-            .sort(
-              (a, b) => a.createdAtMs - b.createdAtMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-            )[0]
+            .sort((a, b) => a.createdAtMs - b.createdAtMs || compareText(a.id, b.id))[0]
         : undefined;
     if (existingLane) {
       const message = this.insertMessage(state, workspace, params, existingLane.id, atMs);
@@ -1890,8 +1892,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
       lane,
       channelId,
     };
-    state.threads.set(threadId, thread);
     const message = this.insertMessage(state, workspace, params, threadId, atMs);
+    state.threads.set(threadId, thread);
     this.bumpThreadRevision(state, threadId);
     return jsonResult({ thread, message });
   }
@@ -1904,10 +1906,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const threadId = requiredString(params, "threadId");
     if (state.threads.has(threadId)) throw new Error("target-exists");
     const linked = strictObject(params.linkedFile ?? null, "linkedFile", ["objectId", "pathHint"]);
-    const objectId = normalizeNonempty(
-      requiredString(linked, "objectId", "invalid-path"),
-      "invalid-path",
-    );
+    const objectId = attachmentObjectId(linked);
     const pathHint = optionalString(linked, "pathHint");
     const atMs = this.tick(optionalSafeInteger(params, "nowMs"));
     const typed = optionalString(params, "title")?.trim();
@@ -2025,16 +2024,33 @@ export class ChatsLoopbackEngine implements EngineTransport {
     if (previous && upTo <= previous.lastReadSequence) {
       return jsonResult(previous);
     }
-    const result: ChatThreadReadState = {
-      workspaceId: workspace,
+    return jsonResult(
+      this.advanceReadCursor(
+        state,
+        workspace,
+        threadId,
+        upTo,
+        this.tick(optionalSafeInteger(params, "nowMs")),
+      ),
+    );
+  }
+
+  private advanceReadCursor(
+    state: WorkspaceState,
+    workspaceId: string,
+    threadId: string,
+    lastReadSequence: number,
+    updatedAtMs: number,
+  ): ChatThreadReadState {
+    const result = {
+      workspaceId,
       threadId,
-      lastReadSequence: upTo,
-      revision: (previous?.revision ?? 0) + 1,
-      updatedAtMs: this.tick(optionalSafeInteger(params, "nowMs")),
+      lastReadSequence,
+      revision: (state.humanReadStates.get(threadId)?.revision ?? 0) + 1,
+      updatedAtMs,
     };
-    state.humanReads.set(threadId, upTo);
     state.humanReadStates.set(threadId, result);
-    return jsonResult(result);
+    return result;
   }
 
   private listUnreadFileThreads(state: WorkspaceState, params: ChatsJsonObject): JsonValue {
@@ -2051,9 +2067,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
             ? [{ threadId: thread.id, messageCount, lastReadSequence }]
             : [];
         })
-        .sort((left, right) =>
-          left.threadId < right.threadId ? -1 : left.threadId > right.threadId ? 1 : 0,
-        )
+        .sort((left, right) => compareText(left.threadId, right.threadId))
         .slice(0, limit),
     );
   }
@@ -2065,29 +2079,11 @@ export class ChatsLoopbackEngine implements EngineTransport {
     threadId: string,
     atMs: number,
   ): ChatMessage {
-    const options = params.options;
-    // The daemon refuses options of the wrong type while it parses the request.
-    if (options !== undefined && !Array.isArray(options)) throw new Error("invalid parameters");
-    const pollOptions: string[] = [];
-    if (Array.isArray(options)) {
-      if (options.length > 12) throw new Error("A poll has at most twelve choices.");
-      for (const raw of options) {
-        if (typeof raw !== "string") throw new Error("invalid parameters");
-        const option = raw.trim();
-        if (!option || option.length > 200 || /[\r\n]/u.test(option)) {
-          throw new Error("Each choice is one line of at most 200 characters.");
-        }
-        if (pollOptions.includes(option)) throw new Error("Each choice appears once.");
-        pollOptions.push(option);
-      }
-    }
+    const poll = messagePoll(params);
+    const needsDecision = optionalBoolean(params, "needsDecision") || poll.options !== undefined;
     const messageId = requiredString(params, "messageId", "invalid-message-body");
     if (state.messages.has(messageId)) throw new Error("target-exists");
-    const authorKind = requiredString(params, "authorKind", "invalid-sender");
-    // The engine's `parse_actor_kind`: only the relay writes a link message.
-    if (authorKind === "link") throw new Error("only the relay writes a link message");
-    if (authorKind !== "human" && authorKind !== "agent" && authorKind !== "automation")
-      throw new Error("unknown chat actor kind");
+    const authorKind = messageAuthorKind(params);
     const automation = messageAutomation(authorKind, params.automation);
     const { authorAgentId, wakeAgentIds } = messageAgents(params);
     const authorReported = messageReported(params);
@@ -2110,7 +2106,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
       author,
       body,
       createdAtMs: atMs,
-      ...(automation ? { automation } : {}),
+      ...(automation ? { automation: { automationId: automation.automationId } } : {}),
       ...(authorAgentId !== undefined ? { authorAgentId } : {}),
       ...(authorReported !== undefined ? { authorReported } : {}),
       ...(work !== undefined ? { work } : {}),
@@ -2134,19 +2130,23 @@ export class ChatsLoopbackEngine implements EngineTransport {
     }
     if (parentMessageId !== undefined) message.parentMessageId = parentMessageId;
     if (origin === "cli" || origin === "app") message.origin = origin;
-    const attachmentValues = params.attachments;
-    if (attachmentValues !== undefined) {
-      if (!Array.isArray(attachmentValues)) throw new Error("invalid-parameters");
-      const seen = new Set<string>();
-      for (const [index, value] of attachmentValues.entries()) {
-        const attachment = this.localAttachment(value, threadId, messageId, atMs, index);
-        const dedup = `${attachment.objectId}\0${attachment.headingAnchor ?? ""}\0${attachment.headingOccurrence ?? ""}`;
-        if (seen.has(dedup)) continue;
-        seen.add(dedup);
-        message.attachments.push(attachment);
-        state.attachments.set(attachment.attachmentId, attachment);
-        this.bumpThreadRevision(state, threadId);
-      }
+    for (const input of this.messageAttachments(params)) {
+      const attachment: ChatAttachment = {
+        ...input,
+        attachmentId: attachmentId(
+          messageId,
+          input.objectId,
+          input.headingAnchor,
+          input.headingOccurrence,
+        ),
+        threadId,
+        messageId,
+        targetKind: "file",
+        createdAtMs: atMs,
+      };
+      message.attachments.push(attachment);
+      state.attachments.set(attachment.attachmentId, attachment);
+      this.bumpThreadRevision(state, threadId);
     }
     state.messages.set(messageId, message);
     // The engine's rule: a person's message requests each agent its sender
@@ -2167,11 +2167,12 @@ export class ChatsLoopbackEngine implements EngineTransport {
         });
       }
     }
-    if (automation)
-      state.chainDepths.set(messageId, (params.automation as { chainDepth: number }).chainDepth);
+    if (automation) state.chainDepths.set(messageId, automation.chainDepth);
     const ids = state.threadMessages.get(threadId) ?? [];
     ids.push(messageId);
     state.threadMessages.set(threadId, ids);
+    if (authorKind === "human")
+      this.advanceReadCursor(state, workspace, threadId, ids.length, atMs);
     const thread = state.threads.get(threadId);
     if (thread && ids.length === 1 && state.untitled.has(threadId))
       thread.title = body.split("\n")[0]?.slice(0, 80) || "New chat";
@@ -2184,61 +2185,17 @@ export class ChatsLoopbackEngine implements EngineTransport {
         createdAtMs: atMs,
       });
     }
-    if (optionalBoolean(params, "needsDecision") === true || pollOptions.length > 0) {
+    if (needsDecision) {
       state.decisions.set(messageId, {
         threadId,
         messageId,
         state: "open",
         atMs,
-        ...(pollOptions.length > 0 ? { options: pollOptions } : {}),
+        ...poll,
       });
       this.bumpThreadRevision(state, threadId);
     }
     return message;
-  }
-
-  private localAttachment(
-    value: JsonValue,
-    threadId: string,
-    messageId: string,
-    atMs: number,
-    index: number,
-  ): ChatAttachment {
-    const label = `attachments[${index}]`;
-    const input = strictObject(value, label, [
-      "objectId",
-      "pathHint",
-      "headingText",
-      "headingAnchor",
-      "headingOccurrence",
-    ]) as ChatLocalAttachmentParams;
-    const objectId = normalizeNonempty(
-      requiredString(input, "objectId", "invalid-path"),
-      "invalid-path",
-    );
-    const pathHint = optionalString(input, "pathHint");
-    const headingText = optionalString(input, "headingText");
-    const headingAnchor = optionalString(input, "headingAnchor");
-    const headingOccurrence = optionalSafeInteger(input, "headingOccurrence");
-    const headingCount = [headingText, headingAnchor, headingOccurrence].filter(
-      (entry) => entry !== undefined,
-    ).length;
-    if (headingCount !== 0 && headingCount !== 3) throw new Error("invalid-path");
-    const attachment: ChatAttachment = {
-      attachmentId: attachmentId(messageId, objectId, headingAnchor, headingOccurrence),
-      threadId,
-      messageId,
-      targetKind: "file",
-      objectId,
-      createdAtMs: atMs,
-    };
-    if (pathHint !== undefined) attachment.pathHint = normalizePath(pathHint);
-    if (headingText !== undefined)
-      attachment.headingText = normalizeNonempty(headingText, "invalid-path");
-    if (headingAnchor !== undefined)
-      attachment.headingAnchor = normalizeNonempty(headingAnchor, "invalid-path");
-    if (headingOccurrence !== undefined) attachment.headingOccurrence = headingOccurrence;
-    return attachment;
   }
 
   private threadsListForFile(
@@ -2246,10 +2203,11 @@ export class ChatsLoopbackEngine implements EngineTransport {
     workspace: string,
     params: ChatsJsonObject,
   ): JsonValue {
-    const objectId = normalizeNonempty(
+    const objectId = normalizeTrimmed(
       requiredString(params, "objectId", "invalid-path"),
       "invalid-path",
     );
+    if (objectId.length > 200) throw new Error("invalid-path");
     const rows = [...state.threads.values()]
       .filter(
         (thread) => thread.workspaceId === workspace && thread.linkedFile?.objectId === objectId,
@@ -2276,7 +2234,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
       .sort((left, right) => right.updatedAtMs - left.updatedAtMs || compareText(right.id, left.id))
       .map((thread) => {
         const messages = threadMessages(state, thread.id);
-        const lastReadSequence = Math.min(state.humanReads.get(thread.id) ?? 0, messages.length);
+        const lastReadSequence = Math.min(
+          state.humanReadStates.get(thread.id)?.lastReadSequence ?? 0,
+          messages.length,
+        );
         const opening = messages[0];
         const work = threadWork(state, thread.id);
         return {
@@ -2329,8 +2290,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     if (limit > 100) throw new Error("invalid-cursor");
     let before: ChatStreamPosition | undefined;
     if (params.before !== undefined) {
-      strictObject(params.before, "before", ["createdAtMs", "lane", "id"]);
-      const object = asObject(params.before, "before");
+      const object = strictObject(params.before, "before", ["createdAtMs", "lane", "id"]);
       const lane = requiredString(object, "lane");
       if (lane !== "posts" && lane !== "chat") throw new Error("invalid-parameters");
       before = {
@@ -2355,7 +2315,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
     });
     const read = all
       .filter((item) => {
-        const cursor = state.humanReads.get(item.message.threadId) ?? 0;
+        const cursor = state.humanReadStates.get(item.message.threadId)?.lastReadSequence ?? 0;
         return item.position.lane === "posts" ? cursor >= 1 : item.order < cursor;
       })
       .at(-1);
@@ -2610,53 +2570,35 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return jsonResult({ attachments: result.values, nextCursor: result.nextCursor });
   }
 
-  private fileMentions(
-    state: WorkspaceState,
-    workspace: string,
-    params: ChatsJsonObject,
-  ): JsonValue {
-    const objectId = optionalString(params, "objectId")?.trim();
-    const pathHintInput = optionalString(params, "pathHint");
-    const pathHint = pathHintInput === undefined ? undefined : normalizePath(pathHintInput);
-    if (!objectId && !pathHint) throw new Error("invalid-path");
-    const rows = [...state.attachments.values()]
-      .filter((attachment) =>
-        objectId ? attachment.objectId === objectId : attachment.pathHint === pathHint,
-      )
-      .filter((attachment) => state.messages.has(attachment.messageId))
-      .sort(
-        (left, right) =>
-          right.createdAtMs - left.createdAtMs ||
-          compareText(right.attachmentId, left.attachmentId),
-      )
-      .slice(0, 2_000)
-      .map((attachment) => {
-        const message = state.messages.get(attachment.messageId)!;
-        const thread = state.threads.get(attachment.threadId);
-        if (!thread) throw new Error("state-corrupt");
-        const channel = thread.channelId ? state.channels.get(thread.channelId) : undefined;
-        return {
-          attachment,
-          message,
-          thread,
-          ...(channel
-            ? {
-                channel: {
-                  workspaceId: channel.workspaceId,
-                  channelId: channel.channelId,
-                  name: channel.name,
-                  slug: channel.slug,
-                  kind: channel.kind,
-                  createdAtMs: channel.createdAtMs,
-                  updatedAtMs: channel.updatedAtMs,
-                },
-              }
-            : {}),
-        };
-      });
-    const selector = objectId ? `object:${objectId}` : `path:${pathHint}`;
-    const result = page(rows, params, `${workspace}\0fileMentions\0${selector}`);
-    return jsonResult({ mentions: result.values, nextCursor: result.nextCursor });
+  private fileMentions(params: ChatsJsonObject): JsonValue {
+    const { scope, sharedChannelRowsUncovered, subject, cursor } = params;
+    if (
+      typeof scope !== "string" ||
+      typeof sharedChannelRowsUncovered !== "number" ||
+      !Number.isInteger(sharedChannelRowsUncovered) ||
+      (cursor !== undefined && typeof cursor !== "string")
+    )
+      throw new Error("invalid parameters");
+    if (!scope || Buffer.byteLength(scope) > 256 || sharedChannelRowsUncovered < 0)
+      throw new Error("invalid mention scope");
+    // The chat-only loopback has no file catalog. An attachment's path hint
+    // cannot resolve a file, so a requested subject is missing.
+    if (subject !== undefined) {
+      if (!fileResolveTarget(subject)) throw new Error("workspace operation failed");
+      return null;
+    }
+    if (cursor !== undefined) throw new Error("invalid-input");
+    return {
+      versionId: "main",
+      subject: null,
+      entries: [],
+      unchecked: [],
+      complete: sharedChannelRowsUncovered === 0,
+      indexBuilding: false,
+      mountsCovered: true,
+      sharedChannelRowsUncovered,
+      nextCursor: null,
+    };
   }
 
   private mentionsList(
@@ -3671,6 +3613,10 @@ export class ChatsLoopbackEngine implements EngineTransport {
     workspace: string,
     params: ChatsJsonObject,
   ): JsonValue {
+    const exitCode =
+      params.exitCode === null
+        ? undefined
+        : optionalInteger(params, "exitCode", "invalid parameters");
     const runId = requiredString(params, "runId");
     const run = state.runs.get(runId);
     if (!run || run.workspaceId !== workspace) throw new Error("run-not-found");
@@ -3682,7 +3628,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const atMs = this.tick(optionalSafeInteger(params, "nowMs"));
     run.endedAtMs = atMs;
     run.failureReason = reason;
-    const exitCode = optionalInteger(params, "exitCode");
     if (exitCode !== undefined) run.exitCode = exitCode;
     dispatch.state = "failed";
     dispatch.failureReason = reason;
@@ -3749,24 +3694,19 @@ export class ChatsLoopbackEngine implements EngineTransport {
       !this.stoppedDispatch(state, workspace, run)
     )
       return jsonResult(false);
-    return jsonResult(this.requeueRunRequests(state, runId, 2, this.tick()));
+    return jsonResult(this.requeueRunRequests(state, runId, this.tick()));
   }
 
   // The engine's rule: an interrupted run's covered triggers go back to the
   // queue unless they have used their attempts, whether or not its first
   // trigger goes back.
-  private requeueRunRequests(
-    state: WorkspaceState,
-    runId: string,
-    maxAttempts: number,
-    atMs: number,
-  ): boolean {
+  private requeueRunRequests(state: WorkspaceState, runId: string, atMs: number): boolean {
     let changed = false;
     for (const covered of state.dispatches.values()) {
       if (
         covered.runId !== runId ||
         (covered.state !== "done" && covered.state !== "failed") ||
-        covered.attemptCount >= maxAttempts
+        covered.attemptCount >= MAX_DISPATCH_ATTEMPTS
       )
         continue;
       covered.state = "pending";
@@ -3810,13 +3750,13 @@ export class ChatsLoopbackEngine implements EngineTransport {
         const dispatch = this.stoppedDispatch(state, workspace, run);
         if (!dispatch) return [];
         const covered =
-          dispatch.attemptCount >= 2
+          dispatch.attemptCount >= MAX_DISPATCH_ATTEMPTS
             ? [...state.dispatches.values()]
                 .filter(
                   (request) =>
                     request.runId === run.runId &&
                     request.state === "done" &&
-                    request.attemptCount < 2,
+                    request.attemptCount < MAX_DISPATCH_ATTEMPTS,
                 )
                 .sort(compareDispatches)[0]
             : undefined;
@@ -3834,15 +3774,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
       );
     const result = page(rows, params, `${workspace}\0failedRunRecoveries\0${threadId ?? ""}`);
     return jsonResult({ recoveries: result.values, nextCursor: result.nextCursor });
-  }
-
-  private readSequence(messages: ChatMessage[], read: ChatAgentReadState): number {
-    return messages.filter(
-      (message) =>
-        message.createdAtMs < read.lastReadCreatedAtMs ||
-        (message.createdAtMs === read.lastReadCreatedAtMs &&
-          compareText(message.id, read.lastReadMessageId) <= 0),
-    ).length;
   }
 
   private requireThread(state: WorkspaceState, threadId: string): ChatThread {
@@ -3874,7 +3805,6 @@ export class ChatsLoopbackEngine implements EngineTransport {
         contentRevisions: new Map(),
         mentions: [],
         agentReads: new Map(),
-        humanReads: new Map(),
         humanReadStates: new Map(),
         followRecords: new Map(),
         feedReads: new Map(),
