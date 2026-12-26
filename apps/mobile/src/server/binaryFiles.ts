@@ -73,13 +73,7 @@ export function classifyFilePreview(
   return { kind: "other" };
 }
 
-/** Bytes in hand as base64. A picked file reads as base64 natively instead; see `pickDocument`. */
-export function encodeBase64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.byteLength; i += 0x8000)
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  return btoa(chunks.join(""));
-}
+export { toBase64 as encodeBase64 } from "../base64";
 
 export function safeUploadContentType(mimeType: string | undefined, bytes: Uint8Array): string {
   const raw = mimeType?.split(";", 1)[0]?.trim().toLowerCase() ?? "";

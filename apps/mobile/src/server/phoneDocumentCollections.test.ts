@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { createServerClient } from "./client";
 import {
   coerceDocumentFieldValue,
+  documentCollectionWrites,
+  readDocumentRecordLinks,
   readDocumentCollectionRecords,
   readDocumentCollections,
   validateCollectionFolderName,
@@ -21,6 +23,49 @@ const clientOf = (server: ReturnType<typeof testServer>) =>
   });
 
 describe("phoneDocumentCollections client & validation", () => {
+  it("follows SQLite's path order across supplementary characters", async () => {
+    const server = testServer();
+    const paths = ["Ａ/collection.yaml", "🏝/collection.yaml", null];
+    server.on("POST", "/sync/ws-1/ops/documentCollections", () =>
+      ops({ ok: true, collections: [], nextPath: paths.shift() }),
+    );
+    await readDocumentCollections(clientOf(server), "ws-1", new AbortController().signal);
+    expect(paths).toEqual([]);
+  });
+
+  it("keeps the refusal when the explanation includes a long path", async () => {
+    const server = testServer();
+    const path = "long/".repeat(105) + "page.md";
+    const refusal = { ok: false, refusal: "edit-refused", reason: "Could not edit " + path };
+    server.on("POST", "/sync/ws-1/ops/editDocumentRecordFields", () => ops(refusal));
+    const writes = documentCollectionWrites(clientOf(server), "ws-1");
+    await expect(
+      writes.editRecordFields({ path, expectedObjectId: "a", fields: {}, requestId: "b" }),
+    ).resolves.toEqual(refusal);
+  });
+
+  it("looks up relations past the first hundred in bounded requests", async () => {
+    const server = testServer();
+    const batches: number[] = [];
+    const ids = Array.from({ length: 201 }, (_, i) => String(i));
+    server.on("POST", "/sync/ws-1/ops/documentRecordLinks", (req) => {
+      const batch = (req.body as { ids: string[] }).ids;
+      batches.push(batch.length);
+      return ops({
+        ok: true,
+        links: Object.fromEntries(batch.map((id) => [id, { path: id + ".md", title: id }])),
+      });
+    });
+    const links = await readDocumentRecordLinks(
+      clientOf(server),
+      "ws-1",
+      ids,
+      new AbortController().signal,
+    );
+    expect(Object.keys(links)).toEqual(ids);
+    expect(batches).toEqual([100, 100, 1]);
+  });
+
   it("reads paginated documentCollections and documentCollectionRecords pages", async () => {
     const server = testServer();
     server.on("POST", "/sync/ws-1/ops/documentCollections", (req) => {

@@ -1,3 +1,4 @@
+import { useMounted } from "../useMounted";
 import { chatWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
@@ -51,19 +52,12 @@ export function DecisionCard({
   const [otherText, setOtherText] = useState(() => initialDraft?.otherText ?? "");
   const [otherError, setOtherError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const mountedRef = useRef(true);
+  const mountedRef = useMounted();
   const draftKeyRef = useRef(key);
   draftKeyRef.current = key;
   const shouldFocusOther = useRef(false);
   const reveal = useContext(RevealAboveComposer);
   const actionsRef = useRef<ViewInstance>(null);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   useEffect(() => {
     shouldFocusOther.current = false;

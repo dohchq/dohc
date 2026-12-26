@@ -181,15 +181,13 @@ export function createPageLive(options: {
   }
 
   async function begin() {
-    const confirming =
-      Boolean(state.confirming) || (Boolean(open?.connected) && !isSettled(state.facts));
     void close();
     const held = { controller: new AbortController() };
     open = held;
     // The last connection's reports say nothing of this one.
     retired = stream ?? retired;
     stream = null;
-    set({ phase: "opening", reason: null, facts: null, confirming });
+    set({ phase: "opening", reason: null, facts: null });
     const current = () => open === held;
     let delay = FIRST_RETRY_MS;
     try {

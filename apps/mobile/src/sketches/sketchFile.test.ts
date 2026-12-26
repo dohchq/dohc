@@ -75,7 +75,11 @@ vi.mock("expo-file-system", () => {
     get exists() {
       return disk.paths.has(this.uri);
     }
+    delete() {
+      disk.paths.delete(this.uri);
+    }
     async copy(destination: File) {
+      expect(disk.paths.has("cache/sketch-testver/.ready")).toBe(false);
       if (!disk.paths.has(this.uri)) throw new Error(`Missing source ${this.uri}`);
       await Promise.resolve();
       disk.paths.add(destination.uri);

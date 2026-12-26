@@ -256,7 +256,6 @@ function FileViewer() {
     if (!workspaceId || !filePath || !canShareLink || !pinnedObjectId) return;
     void offerFileShareLink({
       signIn,
-      client: signIn.client,
       workspaceId,
       path: filePath,
       subjectName: title,

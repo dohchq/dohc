@@ -93,6 +93,13 @@ describe("a wikilink", () => {
 
 describe("headingAnchor", () => {
   it("matches desktop heading anchors with underscores, combining marks, NFC, duplicates, and literal percent signs", () => {
+    expect(matchHeadingIndex(["<tag>", "Section", "Section"], "section")).toBe(1);
+    expect(matchHeadingIndex(["___", "Section", "Section"], "section-1")).toBe(2);
+    expect(matchHeadingIndex(["API_v2", "APIv2"], "#APIv2")).toBe(1);
+    expect(matchHeadingIndex(["API_v2", "APIv2"], "#apiv2")).toBe(0);
+    expect(matchHeadingIndex(["my_var notes", "myvar notes"], "myvar-notes")).toBe(0);
+    expect(matchHeadingIndex(["my_var notes", "myvar notes"], "myvar-notes-1")).toBe(1);
+    expect(matchHeadingIndex(["Map<K> notes"], "map-notes")).toBe(0);
     expect(headingSlug("my_var notes!")).toBe("my_var-notes");
     expect(headingSlug("Cafe\u0301")).toBe("caf\u00e9");
     expect(headingSlug("हिंदी शीर्षक")).toBe("हिंदी-शीर्षक");

@@ -1,6 +1,6 @@
 import type { ElementSnapshot, JsonObject } from "@dohc/excalidraw-scene";
 import { z } from "zod";
-import { each, isFields, okAnswer, segment, text } from "./api";
+import { each, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
 import { isCursor } from "./workspaceReads";
 
@@ -8,55 +8,51 @@ const SKETCH_TIMEOUT_MS = 45_000;
 const isCount = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 
-export interface SketchFileAsset {
-  readonly id: string;
-  readonly mimeType: string;
-  readonly dataURL: string;
-  readonly created: number;
-  readonly lastRetrieved?: number;
-  readonly version?: number;
-}
-export interface SketchScene {
-  readonly path: string;
-  readonly objectId: string;
+const count = z.int().nonnegative();
+const optionalCount = count.optional().catch(undefined);
+
+/** Keep every Excalidraw element and app state field, checking only what the phone uses. */
+const SketchScene = z.object({
+  path: z.string().min(1).max(4096),
+  objectId: z.string().min(1).max(256),
+  elements: z.array(
+    z.custom<ElementSnapshot>(
+      (item) =>
+        isFields(item) &&
+        text(item.id, 256) &&
+        text(item.type, 64) &&
+        (item.version === undefined || isCount(item.version)) &&
+        (item.versionNonce === undefined || isCount(item.versionNonce)),
+    ),
+  ),
+  appState: z.custom<JsonObject>(isFields),
+  files: z.record(
+    z.string(),
+    z.object({
+      id: z.string().min(1).max(256),
+      mimeType: z.string().min(1).max(128),
+      dataURL: z.string().startsWith("data:"),
+      created: count,
+      lastRetrieved: optionalCount,
+      version: optionalCount,
+    }),
+  ),
+  missingAssets: count,
+  readOnly: z.literal(true).optional().catch(undefined),
+});
+export type SketchScene = Readonly<Omit<z.output<typeof SketchScene>, "elements">> & {
   readonly elements: readonly ElementSnapshot[];
-  readonly appState: JsonObject;
-  readonly files: Readonly<Record<string, SketchFileAsset>>;
-  readonly missingAssets: number;
-  readonly readOnly?: boolean;
-}
+};
+
+export const SketchReadResult = z.union([
+  // Stored sketches have already been normalized by the wire reader. Reject a damaged flag.
+  SketchScene.extend({ kind: z.literal("sketch"), readOnly: z.literal(true).optional() }),
+  z.object({ kind: z.enum(["missing", "too-large", "invalid"]) }),
+]);
 export type SketchReadResult =
   | ({ readonly kind: "sketch" } & SketchScene)
   | { readonly kind: "missing" | "too-large" | "invalid" };
 
-/** An element and the scene's app state keep every field Excalidraw gave them: only what the phone reads is checked. */
-export const SketchReadResult: z.ZodType<SketchReadResult> = z.union([
-  z.object({
-    kind: z.literal("sketch"),
-    path: z.string(),
-    objectId: z.string(),
-    elements: z.array(
-      z.custom<ElementSnapshot>(
-        (item) => isFields(item) && typeof item.id === "string" && typeof item.type === "string",
-      ),
-    ),
-    appState: z.custom<JsonObject>(isFields),
-    files: z.record(
-      z.string(),
-      z.object({
-        id: z.string(),
-        mimeType: z.string(),
-        dataURL: z.string(),
-        created: z.number(),
-        lastRetrieved: z.optional(z.number()),
-        version: z.optional(z.number()),
-      }),
-    ),
-    missingAssets: z.number(),
-    readOnly: z.optional(z.literal(true)),
-  }),
-  z.object({ kind: z.enum(["missing", "too-large", "invalid"]) }),
-]);
 export type SketchCreateResult =
   | { readonly kind: "created"; readonly path: string; readonly objectId: string }
   | { readonly kind: "exists" };
@@ -102,58 +98,6 @@ export function preserveLostElements(
     });
 }
 
-function readScene(result: Record<string, unknown>): SketchScene | null {
-  const elements = each(result.elements, (item) =>
-    isFields(item) &&
-    text(item.id, 256) &&
-    text(item.type, 64) &&
-    (item.version === undefined || isCount(item.version)) &&
-    (item.versionNonce === undefined || isCount(item.versionNonce))
-      ? (item as unknown as ElementSnapshot)
-      : null,
-  );
-  if (
-    !text(result.path, 4096) ||
-    !text(result.objectId, 256) ||
-    !elements ||
-    !isFields(result.appState) ||
-    !isFields(result.files) ||
-    !isCount(result.missingAssets)
-  ) {
-    return null;
-  }
-  const files: Record<string, SketchFileAsset> = {};
-  for (const [key, item] of Object.entries(result.files)) {
-    if (
-      !isFields(item) ||
-      !text(item.id, 256) ||
-      !text(item.mimeType, 128) ||
-      typeof item.dataURL !== "string" ||
-      !item.dataURL.startsWith("data:") ||
-      !isCount(item.created)
-    ) {
-      return null;
-    }
-    files[key] = {
-      id: item.id,
-      mimeType: item.mimeType,
-      dataURL: item.dataURL,
-      created: item.created,
-      ...(isCount(item.lastRetrieved) ? { lastRetrieved: item.lastRetrieved } : {}),
-      ...(isCount(item.version) ? { version: item.version } : {}),
-    };
-  }
-  return {
-    path: result.path,
-    objectId: result.objectId,
-    elements,
-    appState: result.appState as JsonObject,
-    files,
-    missingAssets: result.missingAssets,
-    ...(result.readOnly === true ? { readOnly: true } : {}),
-  };
-}
-
 const postSketch = <T>(
   client: ServerClient,
   workspaceId: string,
@@ -187,15 +131,18 @@ export const readSketch = (
       const answer = okAnswer(raw);
       const result = answer?.result;
       if (!isFields(result)) return null;
-      const value: SketchReadResult | null =
-        result.ok === true
-          ? ((scene) => (scene ? { kind: "sketch", ...scene } : null))(readScene(result))
-          : result.refusal === "missing" ||
-              result.refusal === "too-large" ||
-              result.refusal === "invalid"
-            ? { kind: result.refusal }
-            : null;
-      if (!value) return null;
+      let value: SketchReadResult;
+      if (result.ok === true) {
+        const scene = parse(SketchScene, result);
+        if (!scene) return null;
+        value = { kind: "sketch", ...scene };
+      } else if (
+        result.refusal === "missing" ||
+        result.refusal === "too-large" ||
+        result.refusal === "invalid"
+      ) {
+        value = { kind: result.refusal };
+      } else return null;
       const cursor = isCursor(answer?.cursor) ? answer.cursor : null;
       return { value, cursor };
     },
@@ -243,7 +190,7 @@ export const saveSketch = (
     input,
     (r) => {
       if (r.ok === true) {
-        const scene = readScene(r);
+        const scene = parse(SketchScene, r);
         const lostElementIds = each(r.lostElementIds, (id) => (text(id, 256) ? id : null));
         if (!scene || !lostElementIds) return null;
         let lostVersions: Record<string, number> | undefined;

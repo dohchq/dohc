@@ -1,3 +1,4 @@
+import { useLatest } from "../useLatest";
 import { useWatchAgents } from "../agents/useAgentStates";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
@@ -417,13 +418,6 @@ function useKept<T>(value: T, same: (kept: T, next: T) => boolean): T {
   const kept = useRef(value);
   if (kept.current !== value && !same(kept.current, value)) kept.current = value;
   return kept.current;
-}
-
-/** The latest value, for a callback that reads it when called rather than being made again for it. */
-function useLatest<T>(value: T): { readonly current: T } {
-  const latest = useRef(value);
-  latest.current = value;
-  return latest;
 }
 
 const sameTitles = (

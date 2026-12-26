@@ -1,3 +1,4 @@
+import { useMounted } from "../useMounted";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
@@ -106,17 +107,6 @@ const ROW_LINKS = 3;
 const SCREEN_ROWS = 64;
 /** At most this many tries to scroll a calendar to today while its rows are still being measured. */
 const TODAY_RETRIES = 10;
-
-function useMounted() {
-  const ref = useRef(true);
-  useEffect(() => {
-    ref.current = true;
-    return () => {
-      ref.current = false;
-    };
-  }, []);
-  return ref;
-}
 
 export function DocumentCollectionScreen() {
   const {

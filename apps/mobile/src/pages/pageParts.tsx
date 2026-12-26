@@ -11,6 +11,7 @@ import type { PagePeople } from "./pagePeople";
 // The page screen's parts: the state mark, the loading cover, and a strip over the text. A sketch draws the last two.
 
 export type MarkKey = keyof typeof documentWords.mark | "opening";
+
 type MarkShape = "held" | "attention" | "working" | "calm";
 
 export function labelOf(key: MarkKey): string {
@@ -24,7 +25,7 @@ function shapeOf(key: MarkKey): MarkShape {
     ? "working"
     : key === "saved" || key === "saving"
       ? "calm"
-      : key === "deleted" || key === "couldntSave"
+      : key === "deleted"
         ? "attention"
         : "held";
 }
@@ -87,7 +88,7 @@ export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme
 
 export function PageLoading({ theme }: { theme: Theme }) {
   return (
-    <View style={[pageStyles.loading, { backgroundColor: theme.bg }]}>
+    <View style={[StyleSheet.absoluteFill, { backgroundColor: theme.bg }]}>
       <HoldScreen />
     </View>
   );
@@ -135,13 +136,6 @@ export function Strip({
 export const pageStyles = StyleSheet.create({
   screen: { flex: 1 },
   web: { flex: 1 },
-  loading: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-  },
   headerTitle: {
     alignItems: Platform.OS === "android" ? "flex-start" : "center",
     maxWidth: 220,
