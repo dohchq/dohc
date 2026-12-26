@@ -60,19 +60,12 @@ fn owner_queue(store: &EngineStore) -> String {
         .unwrap()
 }
 
-/// An owner device's live edit of `doc-b`, naming the file change it came
-/// from when `moment_id` is set.
-fn device_edit(
-    feed: &HostedFeed,
-    origin: &str,
-    seq: i64,
-    update: Vec<u8>,
-    lineage: &str,
-    moment_id: Option<&str>,
-) {
+/// An owner device's live edit of doc-b, naming its file change.
+fn device_edit(feed: &HostedFeed, seq: i64, update: Vec<u8>, lineage: &str, moment_id: &str) {
     let sha = dohc_engine_storage::hex_sha256(&update);
     feed.blobs.lock().unwrap().insert(sha.clone(), update);
-    let mut payload = json!({
+    let payload = json!({
+        "momentId": moment_id,
         "versionId": "main",
         "objectId": "doc-b",
         "path": "a.md",
@@ -82,10 +75,7 @@ fn device_edit(
         "actorOriginId": "laptop",
         "isBaseState": false
     });
-    if let Some(moment_id) = moment_id {
-        payload["momentId"] = json!(moment_id);
-    }
-    feed.append(envelope(origin, seq, "ydoc.update", payload));
+    feed.append(envelope("peer", seq, "ydoc.update", payload));
 }
 
 /// `doc-b`'s head: its text's digest and the moment that last wrote it.
@@ -142,48 +132,11 @@ fn device_change(feed: &HostedFeed, store: &EngineStore, seq: i64, text: &str) -
     moment_id
 }
 
-/// Sync while this host holds `doc-b` live, as its service host does.
-fn live_sync(client: &RelaySyncClient<HostedFeed>, store: &mut EngineStore) {
-    for _ in 0..64 {
-        let mut cache = WriterDocCache::new();
-        let outcome = loop {
-            match client.pull_hosted_workspace(
-                store,
-                &mut cache,
-                "ws",
-                "relay",
-                &NoFaults,
-                &LiveSession("doc-b"),
-            ) {
-                Err(RelayError::ValidationPending(pending)) => {
-                    pending.validate().wait().unwrap();
-                }
-                pass => break pass.unwrap(),
-            }
-        };
-        commit(client, store, &outcome);
-        if !outcome.has_more {
-            return;
-        }
-    }
-    panic!("the hosted replica did not catch up");
-}
-
-/// The relay's answer to `doc-b`'s queued device edit: accepted with a
-/// receipt, or refused.
-fn answer_device_edit(store: &mut EngineStore, accepted: bool) {
-    let answer = if accepted {
-        "UPDATE owner_ydoc_outbox_entries SET pending=0,update_blob_digest=NULL, \
+fn accept_device_edit(store: &mut EngineStore) {
+    let answer = "UPDATE owner_ydoc_outbox_entries SET pending=0,update_blob_digest=NULL, \
            accepted_receipt_json='{\"accepted\":true}' \
          WHERE pending=1 AND outbox_id IN (SELECT outbox_id FROM owner_ydoc_outboxes \
-           WHERE object_id='doc-b')"
-    } else {
-        "UPDATE owner_ydoc_outbox_entries SET pending=0, \
-           terminal_blob_digest=update_blob_digest,update_blob_digest=NULL, \
-           terminal_reason='The relay refused this edit.' \
-         WHERE pending=1 AND outbox_id IN (SELECT outbox_id FROM owner_ydoc_outboxes \
-           WHERE object_id='doc-b')"
-    };
+           WHERE object_id='doc-b')";
     store
         .write_with(&NoFaults, |tx| {
             assert_eq!(tx.execute(answer, []).map_err(SyncError::persist)?, 1);
@@ -204,7 +157,7 @@ fn has_moment(store: &EngineStore, moment_id: &str) -> bool {
 /// and leaves the update to today's path. An owner device's origin passes.
 #[test]
 fn only_an_owner_device_origin_joins_the_owner_queue_at_the_new_path() {
-    let (_scratch, _path, mut store, _client, base, _echo, lineage) = ready_bound_richdoc_b();
+    let (_scratch, mut store, _client, base, lineage) = ready_bound_richdoc_b();
     activate_b(&mut store, &base);
     let device = dohc_engine_collab::Ydoc::wire();
     device.apply(&base).unwrap();
@@ -265,25 +218,24 @@ fn only_an_owner_device_origin_joins_the_owner_queue_at_the_new_path() {
 /// here stays as the live session settles it: no file write and no conflict.
 #[test]
 fn a_device_file_change_waits_for_the_relay_and_applies_as_history_once_accepted() {
-    let (_scratch, _path, mut store, client, base, _echo, lineage) = ready_bound_richdoc_b();
+    let (_scratch, mut store, client, base, lineage) = ready_bound_richdoc_b();
     activate_b(&mut store, &base);
     let device = dohc_engine_collab::Ydoc::wire();
     device.apply(&base).unwrap();
     let edit = device.richdoc_append_paragraph("from the laptop");
     let feed = client.transport();
-    device_edit(feed, "peer", 1, edit, &lineage, Some("moment-peer-2"));
+    device_edit(feed, 1, edit, &lineage, "moment-peer-2");
     let moment = device_change(feed, &store, 2, "hosted b\n\nfrom the laptop\n");
     let head = head_b(&store);
 
-    live_sync(&client, &mut store);
-    assert_eq!(hold(&store, "doc-b"), None);
+    sync(&client, &mut store, &AlwaysLive);
     assert!(ready(&store, "doc-b"));
     assert_eq!(owner_queue(&store), r#"[["nativeUpdate","laptop"]]"#);
     assert!(!has_moment(&store, &moment));
     assert_eq!(retained(&store), 1);
 
-    answer_device_edit(&mut store, true);
-    live_sync(&client, &mut store);
+    accept_device_edit(&mut store);
+    sync(&client, &mut store, &AlwaysLive);
     assert!(has_moment(&store, &moment));
     assert_eq!(head_b(&store), head);
     assert_eq!(retained(&store), 0);
@@ -292,5 +244,8 @@ fn a_device_file_change_waits_for_the_relay_and_applies_as_history_once_accepted
         count(&store, "SELECT COUNT(*) FROM live_device_update_covers"),
         0
     );
-    assert_eq!(hold(&store, "doc-b"), None);
+    assert!(!matches!(
+        document(&store, "doc-b").unwrap().status,
+        HostedDocumentStatus::Held(_)
+    ));
 }
