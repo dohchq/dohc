@@ -46,12 +46,19 @@ pub(crate) fn targets(text: &str) -> Option<Vec<Target>> {
         .collect()
 }
 
-pub(crate) fn replace(text: &str, replacements: &[(Range<usize>, String)]) -> String {
-    let mut result = text.to_owned();
-    for (range, value) in replacements.iter().rev() {
-        result.replace_range(range.clone(), value);
+fn replace(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+    // In [see [[plan]]](plan.md), the outer link starts first but its
+    // destination comes last. Keep every range relative to the original text.
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let mut result = String::new();
+    let mut start = 0;
+    for (range, value) in edits {
+        result.push_str(text.get(start..range.start)?);
+        result.push_str(&value);
+        start = range.end;
     }
-    result
+    result.push_str(text.get(start..)?);
+    Some(result)
 }
 
 fn relative_path(source: &str, target: &str) -> String {
@@ -195,7 +202,7 @@ pub(crate) fn forward(
         edits.push((target.range, format!("{candidate}{fragment}")));
     }
     let count = edits.len();
-    Some((replace(text, &edits), count))
+    Some((replace(text, edits)?, count))
 }
 
 // Charge frontier steps and matching comparisons across both diff levels.
@@ -445,7 +452,7 @@ fn inverse_in_ranges(
         }
         edits.push((mapped_range, old.literal.clone()));
     }
-    Some(replace(head, &edits))
+    replace(head, edits)
 }
 
 #[cfg(test)]
@@ -463,9 +470,33 @@ mod tests {
     }
 
     #[test]
+    fn nested_destinations_are_renamed_and_undone_in_byte_order() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "roadmap.md");
+        let body = "[see [[plan]]](plan.md)";
+        let (result, count) =
+            forward(body, "home.md", "plan.md", "roadmap.md", &before, &after).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(result, "[see [[roadmap]]](roadmap.md)");
+        assert_eq!(
+            inverse_budgeted(body, &result, &result).unwrap().as_deref(),
+            Some(body)
+        );
+    }
+
+    #[test]
+    fn a_literal_pipe_in_prose_is_not_a_table_label() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let prose = "See [[plan\\|notes]] for details.";
+        assert_eq!(
+            forward(prose, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (prose.to_owned(), 0)
+        );
+    }
+
+    #[test]
     fn rename_keeps_table_labels_and_nested_link_text() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
-        let body = "| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
+        let body = "| Title |\n| --- |\n| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
         let (renamed, count) =
             forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
         assert_eq!(count, 3);

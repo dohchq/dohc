@@ -134,6 +134,9 @@ fn blocks(text: &str) -> impl Iterator<Item = (&str, bool)> {
         if indent - base >= 4 {
             return (line, true);
         }
+        if thematic_break(rest) {
+            return (line, true);
+        }
         if let Some(prefix) = list_content(rest) {
             indent += prefix;
             levels.push(indent);
@@ -241,9 +244,114 @@ fn local(literal: &str) -> bool {
     }
     true
 }
+
+fn thematic_break(line: &[u8]) -> bool {
+    let Some(&marker) = line.first() else {
+        return false;
+    };
+    matches!(marker, b'*' | b'-' | b'_')
+        && line.iter().all(|&c| c == marker || c.is_ascii_whitespace())
+        && line.iter().filter(|&&c| c == marker).count() >= 3
+}
+
+// The table writer escapes label separators. An identical escape in prose
+// belongs to the target itself, so only interpret it inside a table.
+fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
+    let mut rows = Vec::new();
+    if !text.contains("\\|") {
+        return rows;
+    }
+    let mut width = None;
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        let body = line.trim();
+        if body.is_empty()
+            || mask[start]
+            || thematic_break(body.as_bytes())
+            || list_content(body.as_bytes()).is_some()
+            || body.starts_with(['#', '>'])
+        {
+            width = None;
+            continue;
+        }
+        let cells = body.strip_prefix('|').unwrap_or(body);
+        let cells = cells.strip_suffix('|').unwrap_or(cells);
+        let count = cells
+            .match_indices('|')
+            .filter(|(i, _)| !escaped(cells.as_bytes(), *i))
+            .count()
+            + 1;
+        if width.is_some_and(|columns| count > columns) {
+            width = None;
+        }
+        if width.is_none()
+            && body.contains('|')
+            && let Some(next) = lines.peek()
+        {
+            let rule = next.trim();
+            let rule = rule.strip_prefix('|').unwrap_or(rule);
+            let rule = rule.strip_suffix('|').unwrap_or(rule);
+            if next.contains('|')
+                && rule.split('|').count() == count
+                && rule.split('|').all(|cell| {
+                    let cell = cell.trim();
+                    let cell = cell.strip_prefix(':').unwrap_or(cell);
+                    let cell = cell.strip_suffix(':').unwrap_or(cell);
+                    !cell.is_empty() && cell.bytes().all(|c| c == b'-')
+                })
+            {
+                width = Some(count);
+            }
+        }
+        if width.is_some() && body.contains("\\|") {
+            rows.resize(offset, false);
+            rows[start..offset].fill(true);
+        }
+    }
+    rows
+}
+
+fn label_end(bytes: &[u8], mask: &[bool], start: usize) -> Option<usize> {
+    let mut images = Vec::new();
+    let mut escape_next = false;
+    for (i, &byte) in bytes
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .take(MAX_LITERAL_BYTES * 2)
+    {
+        if mask[i] {
+            return None;
+        }
+        if escape_next {
+            escape_next = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escape_next = true,
+            b'[' => images.push(bytes[i - 1] == b'!'),
+            b']' => {
+                let Some(image) = images.pop() else {
+                    return Some(i);
+                };
+                // Inner links take precedence. An image can be the outer link's label.
+                if !image && bytes.get(i + 1) == Some(&b'(') {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
     let b = text.as_bytes();
     let mask = code_mask(text);
+    let tables = table_rows(text, &mask);
     let mut utf16 = vec![0; b.len() + 1];
     let mut lines = vec![1; b.len() + 1];
     let mut units = 0;
@@ -294,11 +402,16 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     continue;
                 }
                 let inner = &text[i + 2..close];
-                // The table writer escapes the label separator. Leave that
-                // escape outside the destination range when renaming.
-                let target = inner.split_once('|').map_or(inner, |(target, _)| {
-                    target.strip_suffix('\\').unwrap_or(target)
-                });
+                let target = if tables.get(i) == Some(&true) {
+                    inner.split_once('|').map_or(inner, |(target, _)| {
+                        target.strip_suffix('\\').unwrap_or(target)
+                    })
+                } else {
+                    inner
+                        .match_indices('|')
+                        .find(|(at, _)| !escaped(inner.as_bytes(), *at))
+                        .map_or(inner, |(at, _)| &inner[..at])
+                };
                 let start = i + 2 + target.len() - target.trim_start().len();
                 let literal = target.trim();
                 (
@@ -310,26 +423,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
             } else {
                 // A malformed or long label is text. Resume scanning instead of
                 // refusing every other occurrence in the document.
-                let mut depth = 0usize;
-                let mut escape_next = false;
-                let close = b[i + 1..]
-                    .iter()
-                    .take(MAX_LITERAL_BYTES * 2)
-                    .position(|&c| {
-                        if escape_next {
-                            escape_next = false;
-                            return false;
-                        }
-                        match c {
-                            b'\\' => escape_next = true,
-                            b'[' => depth += 1,
-                            b']' if depth == 0 => return true,
-                            b']' => depth -= 1,
-                            _ => {}
-                        }
-                        false
-                    });
-                let Some(close) = close.map(|n| i + 1 + n) else {
+                let Some(close) = label_end(b, &mask, i) else {
                     i += 1;
                     continue;
                 };
@@ -356,7 +450,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     j += 1;
                 }
                 if b.get(j) != Some(&b')') || !text.is_char_boundary(j) {
-                    i = close + 1;
+                    i += 1;
                     continue;
                 }
                 let raw = text[start..j].trim();

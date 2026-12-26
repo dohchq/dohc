@@ -221,6 +221,37 @@ fn writable_actor_drains_mount_store_and_read_only_actor_leaves_queue() {
     supervisor.close(&db).unwrap();
 }
 #[test]
+fn a_thematic_break_does_not_start_a_list() {
+    for marker in ["* * *", "- - -"] {
+        let body = format!("{marker}\n\n    [[plan]]\n    # sample\n\n# Actual");
+        assert!(parser::extract(&body).unwrap().is_empty());
+        assert_eq!(parser::first_heading(&body).as_deref(), Some("Actual"));
+    }
+}
+
+#[test]
+fn malformed_outer_destinations_leave_inner_links_visible() {
+    for suffix in ["unclosed".to_owned(), format!("{})", "x".repeat(2050))] {
+        let body = format!("[outer [guide](guide.md)]({suffix}");
+        let links = parser::extract(&body).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].literal, "guide.md");
+    }
+}
+
+#[test]
+fn an_outer_label_cannot_consume_an_inner_markdown_link() {
+    for body in [
+        "[unfinished\n\n[guide](guide.md)\n\n](other.md)",
+        "[see [guide](guide.md)](other.md)",
+    ] {
+        let links = parser::extract(body).unwrap();
+        assert_eq!(links.len(), 1, "{body}");
+        assert_eq!(links[0].literal, "guide.md", "{body}");
+    }
+}
+
+#[test]
 fn list_code_and_nested_labels_preserve_link_destinations() {
     for (body, expected) in [
         ("- a\n  - b\n    - [[target]]", "target"),
@@ -239,7 +270,7 @@ fn list_code_and_nested_labels_preserve_link_destinations() {
         ),
         ("[![logo](logo.png)](about.md)", "about.md"),
         ("[see [1] here](notes.md)", "notes.md"),
-        ("| [[target\\|label]] |", "target"),
+        ("| Col |\n| --- |\n| [[target\\|label]] |", "target"),
     ] {
         let links = parser::extract(body).unwrap();
         assert_eq!(links.len(), 1, "{body}");
