@@ -4,10 +4,12 @@ import {
   appendFile,
   link,
   lstat,
+  mkdir,
   open,
   readFile,
   readdir,
   rename,
+  rmdir,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -342,6 +344,161 @@ describe("materialization keeps outside bytes before replacement", () => {
       }
     },
   );
+
+  it("forgets a kept name replaced by an empty folder before a file arrives", async () => {
+    const { rootPath, copies, workspace, isRecorded } = await setup();
+    const file = (path: string) => join(rootPath, path);
+    const kept = "a (kept copy).mov";
+    await writeFile(file("a.mov"), "local");
+    await copies.beforeWrite(
+      "a.mov",
+      { sha256: hash("other") },
+      () => true,
+      isRecorded,
+      async (_, dest) => rename(file("a.mov"), file(dest)),
+    );
+    await rename(file(kept), file("elsewhere.mov"));
+    await mkdir(file(kept));
+    await copies.beforeWrite(kept, Buffer.from("other"), () => true, isRecorded);
+    await rmdir(file(kept));
+    await writeFile(file(kept), "other");
+    expect(await outsideWriteCopies(workspace).list()).toEqual([]);
+    await expect(
+      copies.beforeWrite(
+        kept,
+        null,
+        () => true,
+        async () => true,
+      ),
+    ).resolves.toMatchObject({ kept: false });
+  });
+
+  it("does not let a replaced parent folder block another kept copy", async () => {
+    const { rootPath, copies, workspace, isRecorded } = await setup();
+    const file = (path: string) => join(rootPath, path);
+    const move = async (folder: string) => {
+      const path = folder + "/a.mov";
+      await mkdir(file(folder));
+      await writeFile(file(path), "local");
+      await copies.beforeWrite(
+        path,
+        { sha256: hash("other") },
+        () => true,
+        isRecorded,
+        async (_, dest) => rename(file(path), file(folder + "/" + dest)),
+      );
+    };
+    await move("first");
+    await rename(file("first"), file("elsewhere"));
+    await writeFile(file("first"), "new");
+    const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+      if (path === file("first/a (kept copy).mov"))
+        throw Object.assign(new Error("Not a directory"), { code: "ENOTDIR" });
+      return actual.lstat(path, options);
+    }) as typeof lstat);
+    await move("second");
+    expect(await outsideWriteCopies(workspace).list()).toEqual([
+      ["second/a.mov", "second/a (kept copy).mov", expect.any(String)],
+    ]);
+    expect(await readFile(file("elsewhere/a (kept copy).mov"), "utf8")).toBe("local");
+  });
+
+  it.each(["gone", "replaced", "never moved"])(
+    "checks both names after a lost second move reply, destination %s",
+    async (destination) => {
+      const { rootPath, copies, workspace, isRecorded } = await setup();
+      const file = (path: string) => join(rootPath, path);
+      const kept = "a (kept copy).mov";
+      const next = "a (kept copy 2).mov";
+      await writeFile(file("a.mov"), "local");
+      await copies.beforeWrite(
+        "a.mov",
+        { sha256: hash("incoming") },
+        () => true,
+        isRecorded,
+        async (_, name) => rename(file("a.mov"), file(name)),
+      );
+      const original = await copies.list();
+      await expect(
+        copies.beforeWrite(
+          kept,
+          Buffer.from("other"),
+          () => true,
+          isRecorded,
+          async (_, name) => {
+            if (destination !== "never moved") {
+              await rename(file(kept), file(name));
+              await writeFile(file(kept), "other");
+            }
+            throw new Error("lost reply");
+          },
+        ),
+      ).rejects.toThrow("lost reply");
+      if (destination !== "never moved") await rename(file(next), file("elsewhere.mov"));
+      if (destination === "replaced") await writeFile(file(next), "another");
+      const reopened = outsideWriteCopies(workspace);
+      expect(await reopened.list()).toEqual(destination === "never moved" ? original : []);
+      if (destination === "never moved") {
+        await expect(
+          reopened.beforeWrite(
+            kept,
+            null,
+            () => true,
+            async () => true,
+          ),
+        ).rejects.toThrow("Move");
+      } else {
+        await expect(
+          reopened.beforeWrite(
+            kept,
+            null,
+            () => true,
+            async () => true,
+          ),
+        ).resolves.toMatchObject({ kept: false });
+        expect(await readFile(file("elsewhere.mov"), "utf8")).toBe("local");
+      }
+    },
+  );
+
+  it("keeps the first notice if an editor saves before the second move", async () => {
+    const { rootPath, copies, workspace, isRecorded } = await setup();
+    const file = (path: string) => join(rootPath, path);
+    const kept = "a (kept copy).mov";
+    await writeFile(file("a.mov"), "local");
+    await copies.beforeWrite(
+      "a.mov",
+      { sha256: hash("incoming") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(file("a.mov"), file(name)),
+    );
+    const original = await copies.list();
+    await writeFile(file("edit"), "local");
+    await expect(
+      copies.beforeWrite(
+        kept,
+        Buffer.from("other"),
+        () => true,
+        isRecorded,
+        async () => {
+          await rename(file("edit"), file(kept));
+          throw new Error("stale");
+        },
+      ),
+    ).rejects.toThrow("stale");
+    const reopened = outsideWriteCopies(workspace);
+    expect(await reopened.list()).toEqual(original);
+    await expect(
+      reopened.beforeWrite(
+        kept,
+        null,
+        () => true,
+        async () => true,
+      ),
+    ).rejects.toThrow("Move");
+  });
 
   it("does not replace the original if the durable receipt fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();
