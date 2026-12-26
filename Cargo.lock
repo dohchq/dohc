@@ -605,7 +605,6 @@ dependencies = [
  "dohc-engine-sync",
  "dohc-engine-testkit",
  "flate2",
- "rusqlite",
  "rustls",
  "serde",
  "serde_json",
