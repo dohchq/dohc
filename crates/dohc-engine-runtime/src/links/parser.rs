@@ -273,6 +273,8 @@ fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
             || mask[start..offset].iter().all(|&masked| masked)
             || line.starts_with("    ")
             || line.trim_start_matches(' ').starts_with('\t')
+            || body.starts_with("<!--")
+            || body.starts_with("```")
             || thematic_break(body.as_bytes())
             || list_content(body.as_bytes()).is_some()
             || body.starts_with(['#', '>'])

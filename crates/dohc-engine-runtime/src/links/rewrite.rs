@@ -516,6 +516,18 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_or_fence_ends_the_table_before_prose() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        for boundary in ["<!-- end -->", "```inline```"] {
+            let body = format!("| Title |\n| --- |\n{boundary}\nSee [[plan\\|notes]] for details.");
+            assert_eq!(
+                forward(&body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+                (body, 0)
+            );
+        }
+    }
+
+    #[test]
     fn mixed_indentation_keeps_example_headers_out_of_tables() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
         let body = " \t| [[plan\\|notes]] |\n| --- |";
