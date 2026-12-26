@@ -170,35 +170,114 @@ it("streams bytes in 1 MiB chunks and refuses changed bytes", async () => {
   }).rejects.toThrow("integrity");
 });
 
-it("moves bytes an older store kept inline, then drops the column, once", async () => {
+const metadata = (bytes: Buffer) =>
+  JSON.stringify({ sha256: sha(bytes), byteLength: bytes.length });
+
+async function inlineStore() {
   const f = await store();
-  const db = new DatabaseSync(":memory:");
+  const path = join(f.root, "files.sqlite");
+  const db = new DatabaseSync(path);
   db.exec(
-    "CREATE TABLE files(workspace_id TEXT NOT NULL,metadata TEXT NOT NULL,content BLOB NOT NULL) STRICT",
+    "PRAGMA journal_mode=WAL; CREATE TABLE files(workspace_id TEXT NOT NULL,metadata TEXT NOT NULL,content BLOB NOT NULL) STRICT",
   );
-  db.prepare("INSERT INTO files VALUES(?,?,?)").run(
-    "w",
-    JSON.stringify({ sha256: sha(PNG), byteLength: PNG.byteLength }),
-    PNG,
-  );
+  db.prepare("INSERT INTO files VALUES(?,?,?)").run("w", metadata(PNG), PNG);
   f.refs.add(`w/${sha(PNG)}`);
   const transaction = (work: () => void) => {
-    db.exec("BEGIN");
-    work();
-    db.exec("COMMIT");
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      work();
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
   };
-  await moveInlineDatasetFiles(db, "files", f.blobs, transaction);
-  await moveInlineDatasetFiles(db, "files", f.blobs, transaction);
-  expect(
+  const contents = () =>
     db
-      .prepare("PRAGMA table_info(files)")
+      .prepare("SELECT content FROM files ORDER BY rowid")
       .all()
-      .map((column) => column.name),
-  ).toEqual(["workspace_id", "metadata"]);
-  expect(await read(f.blobs.open("w", { sha256: sha(PNG), byteLength: PNG.byteLength }))).toEqual(
-    PNG,
-  );
-});
+      .map(({ content }) => Buffer.from(content as Uint8Array));
+  const move = () => moveInlineDatasetFiles(db, "files", f.blobs, transaction);
+  return { ...f, db, databasePath: path, transaction, contents, move };
+}
+
+it.each(["outside insert", "outside replacement", "own replacement", "own DDL", "rollback"])(
+  "keeps inline files on %s during conversion, then retries once the store is quiet",
+  async (change) => {
+    const f = await inlineStore();
+    const { db, blobs } = f;
+    const other = new DatabaseSync(f.databasePath);
+    const next = Buffer.from("another receipt");
+    f.refs.add(`w/${sha(next)}`);
+    try {
+      const copying = f.move();
+      // The first row was read, but its asynchronous file write has not finished.
+      expect(db.isTransaction).toBe(false);
+      let kept = [PNG];
+      if (change === "outside insert") {
+        other.prepare("INSERT INTO files VALUES(?,?,?)").run("w", metadata(next), next);
+        kept = [PNG, next];
+      } else if (change === "own DDL") db.exec("CREATE INDEX by_workspace ON files(workspace_id)");
+      else if (change === "rollback") db.exec("BEGIN; DELETE FROM files; ROLLBACK");
+      else {
+        const writer = change === "own replacement" ? db : other;
+        writer
+          .prepare("UPDATE files SET metadata=?, content=? WHERE rowid=1")
+          .run(metadata(next), next);
+        kept = [next];
+      }
+      await expect(copying).rejects.toThrow("changed while moving files");
+      expect(db.isTransaction).toBe(false);
+      expect(f.contents()).toEqual(kept);
+      await f.move();
+      await f.move();
+      expect(
+        db
+          .prepare("PRAGMA table_info(files)")
+          .all()
+          .map((column) => column.name),
+      ).toEqual(["workspace_id", "metadata"]);
+      for (const bytes of kept)
+        expect(
+          await read(blobs.open("w", { sha256: sha(bytes), byteLength: bytes.length })),
+        ).toEqual(bytes);
+    } finally {
+      other.close();
+      db.close();
+    }
+  },
+);
+
+it.each(["unreferenced", "corrupt", "conflicting hash", "commit refused"])(
+  "keeps the inline source when conversion is unsafe (%s)",
+  async (problem) => {
+    const f = await inlineStore();
+    const { db, blobs, transaction } = f;
+    try {
+      if (problem === "unreferenced") f.refs.clear();
+      if (problem === "corrupt") {
+        const file = await blobs.write("w", [PNG], { maxBytes: PNG.length });
+        file.release();
+        writeFileSync(f.path("w", file.sha256), Buffer.alloc(PNG.length));
+      }
+      if (problem === "conflicting hash") {
+        // The first row keeps the file alive even though the collector and JSON.parse disagree on the second.
+        const conflicting = `{"sha256":"${sha("wrong")}",${metadata(PNG).slice(1)}`;
+        db.prepare("INSERT INTO files VALUES(?,?,?)").run("w", conflicting, PNG);
+      }
+      const commit = (work: () => void) =>
+        transaction(() => {
+          work();
+          if (problem === "commit refused") throw new Error("Lost ownership");
+        });
+      await expect(moveInlineDatasetFiles(db, "files", blobs, commit)).rejects.toThrow();
+      expect(db.isTransaction).toBe(false);
+      expect(f.contents()).toEqual(problem === "conflicting hash" ? [PNG, PNG] : [PNG]);
+    } finally {
+      db.close();
+    }
+  },
+);
 
 function attachable(
   rows: Record<string, { own: boolean; attached?: number; expiresAtMs: number }>,

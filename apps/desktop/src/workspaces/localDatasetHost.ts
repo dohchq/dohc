@@ -650,7 +650,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       busy: () => db.isTransaction,
     });
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
-      await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
+      await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work), workspaceId);
     // Build sha256 expression indexes after inline content migration drops legacy columns.
     transaction(() => {
       db.exec(`CREATE INDEX IF NOT EXISTS local_dataset_files_sha256 ON local_dataset_files(workspace_id,json_extract(metadata,'$.sha256'));
