@@ -1,25 +1,14 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createTestScratch } from "../workspaces/testTemp";
 import {
   ForwardLedgerUnreadableError,
   createForwardLedger,
   type ForwardRow,
 } from "./forwardLedger";
 
-const cleanups: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0)) await cleanup();
-});
-
-async function ledgerFile(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "dohc-forward-ledger-"));
-  cleanups.push(() => rm(dir, { recursive: true, force: true }));
-  return join(dir, "state", "agent-thread-forwards.json");
-}
-
-const row = (over: Partial<ForwardRow> = {}): ForwardRow => ({
+const row: ForwardRow = {
   workspaceId: "ws-1",
   agentId: "chief",
   chatThreadId: "thread-a",
@@ -29,22 +18,25 @@ const row = (over: Partial<ForwardRow> = {}): ForwardRow => ({
   forwardedAtMs: 1_000,
   runId: "run-1",
   reminder: { state: "none" },
-  ...over,
-});
+};
 
 describe("the ledger of forwarded messages", () => {
   it("refuses a file it cannot read as rows, and leaves the file as it is", async () => {
-    const file = await ledgerFile();
+    const file = join(
+      await createTestScratch("dohc-forward-ledger-"),
+      "state",
+      "agent-thread-forwards.json",
+    );
     const ledger = createForwardLedger(file);
-    await ledger.put(row());
+    await ledger.put(row);
     for (const damaged of [
       "{ not json",
-      JSON.stringify([{ ...row(), reminder: { state: "twice" } }]),
+      JSON.stringify([{ ...row, reminder: { state: "twice" } }]),
     ]) {
       await writeFile(file, damaged);
 
       await expect(ledger.list()).rejects.toBeInstanceOf(ForwardLedgerUnreadableError);
-      await expect(ledger.put(row())).rejects.toBeInstanceOf(ForwardLedgerUnreadableError);
+      await expect(ledger.put(row)).rejects.toBeInstanceOf(ForwardLedgerUnreadableError);
       expect(await readFile(file, "utf8")).toBe(damaged);
     }
   });

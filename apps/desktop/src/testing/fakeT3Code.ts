@@ -8,6 +8,13 @@ async function bodyOf(request: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+export const fakeTokenCipher = (available = true) => ({
+  isAvailable: () => available,
+  encrypt: (plain: string) => Buffer.from(`sealed:${plain}`).toString("base64"),
+  decrypt: (sealed: string) =>
+    Buffer.from(sealed, "base64").toString("utf8").slice("sealed:".length),
+});
+
 export interface FakeT3Code {
   origin: string;
   /** Makes a sign-in code that approves one sign-in, as T3 Code's own program does. */

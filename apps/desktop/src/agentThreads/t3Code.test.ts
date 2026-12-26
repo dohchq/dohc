@@ -12,7 +12,7 @@ import {
   t3CodeOriginOnThisComputer,
 } from "./t3Code";
 import { T3CodeSignInNotKept, createT3CodeSignInStore } from "./t3CodeSignInStore";
-import { browser, startFakeT3Code } from "../testing/fakeT3Code";
+import { browser, fakeTokenCipher, startFakeT3Code } from "../testing/fakeT3Code";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -119,18 +119,11 @@ describe("T3 Code's thread tools", () => {
 });
 
 describe("keeping the sign-in to T3 Code", () => {
-  const cipher = (available: boolean) => ({
-    isAvailable: () => available,
-    encrypt: (plain: string) => Buffer.from(`sealed:${plain}`).toString("base64"),
-    decrypt: (sealed: string) =>
-      Buffer.from(sealed, "base64").toString("utf8").slice("sealed:".length),
-  });
-
   it("keeps it encrypted, gives it back until it runs out, and drops it", async () => {
     const dir = await mkdtemp(join(tmpdir(), "dohc-t3-store-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     let now = 1_000;
-    const store = createT3CodeSignInStore({ dir, cipher: cipher(true), nowMs: () => now });
+    const store = createT3CodeSignInStore({ dir, cipher: fakeTokenCipher(), nowMs: () => now });
     await expect(store.load()).resolves.toBeNull();
     await store.save({
       origin: "http://127.0.0.1:3773",
@@ -158,7 +151,7 @@ describe("keeping the sign-in to T3 Code", () => {
     const dir = await mkdtemp(join(tmpdir(), "dohc-t3-store-"));
     cleanups.push(() => rm(dir, { recursive: true, force: true }));
     for (const store of [
-      createT3CodeSignInStore({ dir, cipher: cipher(false) }),
+      createT3CodeSignInStore({ dir, cipher: fakeTokenCipher(false) }),
       createT3CodeSignInStore({ dir }),
     ]) {
       expect(store.canKeep()).toBe(false);

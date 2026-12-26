@@ -21,14 +21,12 @@ function missing(path: string): never {
 }
 
 const WORKSPACE = "C:\\Users\\Sam\\dohc\\personal";
-const OUTSIDE = ["C:\\other", "C:\\two words", "C:\\o'brien", "C:\\a\u007fb", "C:\\last"];
 
 // A disk with these folders and every folder above them. A link at a path
 // names another path, which the disk follows name by name. A `..` after a link
 // applies to the link's target, as on Linux and macOS. Windows applies it as
-// text, and no Windows case here has one. A hidden link is one that readlink
-// doesn't report, such as a Windows junction to a volume path. An alias is
-// another spelling of a folder, such as its letter case or short name. A share
+// text, and no Windows case here has one. An alias is another spelling of a
+// folder, such as its letter case or short name. A share
 // reaches the files of the local path it maps to, as their file ids show.
 function disk(
   platform: NodeJS.Platform,
@@ -37,12 +35,10 @@ function disk(
     aliases = {},
     shares = {},
     links = {},
-    hidden = {},
   }: {
     aliases?: Record<string, string>;
     shares?: Record<string, string>;
     links?: Record<string, string>;
-    hidden?: Record<string, string>;
   } = {},
 ) {
   const path = platform === "win32" ? win32 : posix;
@@ -56,7 +52,7 @@ function disk(
     for (const name of value.slice(root.length).split(platform === "win32" ? /[\\/]/u : /\//u)) {
       if (name === "" || name === ".") continue;
       at = name === ".." ? path.dirname(at) : path.join(at, name);
-      const target = links[at] ?? hidden[at];
+      const target = links[at];
       if (target === undefined) continue;
       if (--hops.left < 0) throw Object.assign(new Error("ELOOP"), { code: "ELOOP" });
       at = follow(
@@ -79,7 +75,7 @@ function disk(
   };
   const readLink = (value: string): string | null => links[value] ?? null;
   const listFolder = (value: string): string[] =>
-    [...known, ...Object.keys(links), ...Object.keys(hidden)]
+    [...known, ...Object.keys(links)]
       .filter((each) => each !== value && path.dirname(each) === value)
       .map((each) => path.basename(each));
   return {
@@ -95,18 +91,13 @@ function disk(
 // The run's entries on Windows, with the person's config files as given.
 function windowsRun(
   files: Record<string, string> = {},
-  paths: CodexConfigFiles | null = {
-    requirements: [REQUIREMENTS],
-    config: [SYSTEM, USER],
-    managedPreferences: [],
-  },
-  folders = disk("win32", [WORKSPACE, ...OUTSIDE]),
+  folders = disk("win32", [WORKSPACE]),
 ): string[] {
   return codexRunConfig({
     rootPath: WORKSPACE,
     runId: "run_1",
     platform: "win32",
-    files: paths,
+    files: { requirements: [REQUIREMENTS], config: [SYSTEM, USER], managedPreferences: [] },
     readConfig: (path) => files[path] ?? missing(path),
     ...folders,
   });
@@ -418,7 +409,6 @@ describe("a dohc Codex run", () => {
       filesystem(
         windowsRun(
           { [USER]: `[sandbox_workspace_write]\nwritable_roots = ${JSON.stringify(roots)}\n` },
-          undefined,
           folders,
         ),
       ),

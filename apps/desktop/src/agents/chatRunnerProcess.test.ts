@@ -95,6 +95,10 @@ async function runnerFixture(
   return { calls, checks, root, spawn };
 }
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 describe("chat runner process", () => {
   it.each(["claude", "codex"] as const)(
     "keeps a private %s ask out of chat and run logs",
@@ -133,21 +137,13 @@ describe("chat runner process", () => {
   it("refuses missing packaged Node before Claude configuration, recording, or spawn", async () => {
     const { root, calls, spawn } = await runnerFixture(bundledPlatform, true, bundledArch);
     vi.stubEnv("PATH", process.execPath);
-    const profile = {
-      tool: "claude",
-      executable: process.execPath,
-      args: [],
-    } as unknown as AgentLaunchProfile;
+    const profile = { tool: "claude", executable: process.execPath } as const;
     await expect(spawn(`"${process.execPath}"`, () => undefined, profile)).rejects.toThrow(
       "dohc is missing a file it needs to run agents. Reinstall dohc, then try again.",
     );
     expect(calls).toHaveLength(0);
     expect(existsSync(join(root, "logs", "run.log.mcp.json"))).toBe(false);
     expect(existsSync(join(root, "logs", "run.log.node"))).toBe(false);
-  });
-
-  afterEach(() => {
-    vi.unstubAllEnvs();
   });
 
   it.each([
@@ -561,18 +557,14 @@ describe("OpenCode runs", () => {
     vi.stubEnv("OPENCODE_CONFIG_DIR", "/home/me/.config/opencode");
     vi.stubEnv("XDG_CONFIG_HOME", "config");
     vi.stubEnv("Xdg_Data_Home", "data");
-    try {
-      const { calls, spawn } = await runnerFixture("linux");
-      await spawn("", () => undefined, opencode, "all");
-      const env = calls[0]!.options.env;
-      expect(env.OPENCODE_CONFIG).toBeUndefined();
-      expect(
-        Object.keys(env).filter((key) => /^XDG_(CONFIG|DATA)_HOME$/iu.test(key) && env[key]),
-      ).toEqual([]);
-      expect(calls[0]!.options.env.OPENCODE_CONFIG_DIR).toBe("/home/me/.config/opencode");
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    const { calls, spawn } = await runnerFixture("linux");
+    await spawn("", () => undefined, opencode, "all");
+    const env = calls[0]!.options.env;
+    expect(env.OPENCODE_CONFIG).toBeUndefined();
+    expect(
+      Object.keys(env).filter((key) => /^XDG_(CONFIG|DATA)_HOME$/iu.test(key) && env[key]),
+    ).toEqual([]);
+    expect(calls[0]!.options.env.OPENCODE_CONFIG_DIR).toBe("/home/me/.config/opencode");
   });
 });
 

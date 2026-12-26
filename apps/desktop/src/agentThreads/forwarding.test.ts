@@ -6,6 +6,7 @@ import {
   type ForwardingDependencies,
   type ServedAgent,
 } from "./forwarding";
+import { deferred } from "../testing/deferred";
 import type { Room } from "../workspaces/room";
 
 const WORKSPACE = "ws-1";
@@ -57,8 +58,6 @@ function fakeChats(requests: Request[]) {
 ${threadId}`;
   const marks: string[] = [];
   const late = new Set<string>();
-  let failMark = false;
-  let beforeThread: () => Promise<void> = async () => {};
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       const rows = requests
@@ -73,43 +72,20 @@ ${threadId}`;
       return { requests: rows.slice(0, limit), more: rows.length > limit };
     },
     markThreadReadByAgent: async (input: Parameters<Chats["markThreadReadByAgent"]>[0]) => {
-      if (failMark) throw new Error("the engine is busy");
       const key = place(input.reader as ServedAgent["reader"], input.threadId);
       if (after(input.upTo, read.get(key))) read.set(key, input.upTo);
       marks.push(input.upTo.messageId);
     },
-    getThread: async (input: Parameters<Chats["getThread"]>[0]) => {
-      await beforeThread();
-      return {
-        messageCount: 7,
-        thread: {
-          id: input.threadId,
-          title: `title of ${input.threadId}`,
-          ...(input.threadId === "thread-file"
-            ? { linkedFile: { pathHint: "plans/release.md" } }
-            : {}),
-        },
-        channel:
-          input.threadId === "thread-a"
-            ? { kind: "agent", agentId: "chief" }
-            : input.threadId === "thread-research"
-              ? { kind: "agent", agentId: "research" }
-              : input.threadId === "thread-file"
-                ? null
-                : { kind: "channel" },
-      };
-    },
+    getThread: async () => ({
+      messageCount: 7,
+      thread: { id: "thread-a", title: "title of thread-a" },
+      channel: { kind: "agent", agentId: "chief" },
+    }),
   };
   return {
     chats: chats as unknown as Chats,
     marks,
     late,
-    failMarks: (fail: boolean) => {
-      failMark = fail;
-    },
-    holdThread: (hold: () => Promise<void>) => {
-      beforeThread = hold;
-    },
   };
 }
 
@@ -335,11 +311,10 @@ describe("forwarding", () => {
     const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
       rooms,
     });
-    let ready = () => {};
-    const readying = new Promise<void>((resolve) => (ready = resolve));
+    const ready = deferred();
     // The tool opens its session late, then sends only what still goes.
     tool.forward.mockImplementation(async (input) => {
-      await readying;
+      await ready.promise;
       if (input.stillGoes && !input.stillGoes()) return "held";
       sent.push(input);
     });
@@ -347,7 +322,7 @@ describe("forwarding", () => {
     const pass = forwarding.wake(WORKSPACE);
     await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
     standing = "shared";
-    ready();
+    ready.resolve();
     await pass;
 
     expect(sent).toEqual([]);

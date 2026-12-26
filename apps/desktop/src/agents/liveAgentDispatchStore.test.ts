@@ -5,10 +5,7 @@ import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { createLiveAgentDispatchStore } from "./liveAgentDispatchStore";
 import { createSuiteTestScratchSync } from "../workspaces/testTemp";
 
-// EngineWorkspaceSessions.prepareWorkspace lstats the workspace root and requires a
-// real directory -- a guarded-location check the relay work added. A synthetic path
-// therefore fails ENOENT on every platform, and the hard-coded "C:\..." form could
-// never have resolved on Linux either. Use a real temp dir, as its sibling suite does.
+// EngineWorkspaceSessions.prepareWorkspace requires a real directory.
 const WORKSPACE = {
   workspaceId: "workspace-live-dispatch",
   rootPath: createSuiteTestScratchSync("dohc-live-dispatch-"),

@@ -81,7 +81,6 @@ class FakeRunnerProcess implements RunnerProcess {
   private readonly exitListeners: Array<
     (exitCode: number | null, signal: NodeJS.Signals | null) => void
   > = [];
-  private readonly errorListeners: Array<(error: Error) => void> = [];
 
   constructor(readonly pid: number | undefined) {}
 
@@ -93,17 +92,11 @@ class FakeRunnerProcess implements RunnerProcess {
     this.exitListeners.push(listener);
   }
 
-  onError(listener: (error: Error) => void): void {
-    this.errorListeners.push(listener);
-  }
+  onError(): void {}
 
   emitExit(exitCode: number | null, signal: NodeJS.Signals | null = null): void {
     this.exited = true;
     for (const listener of this.exitListeners) listener(exitCode, signal);
-  }
-
-  emitError(error: Error): void {
-    for (const listener of this.errorListeners) listener(error);
   }
 
   markExitedSilently(): void {
@@ -112,47 +105,22 @@ class FakeRunnerProcess implements RunnerProcess {
 }
 
 interface FixtureOptions {
-  packaged?: boolean;
   // The person's Codex config.toml. None when absent.
   codexConfig?: string;
-  workspaceAttachmentId?: symbol;
-  platform?: NodeJS.Platform;
-  arch?: string;
   runner?: Partial<RunnerSettings>;
-  // The default agent's name in Settings. Nova when absent.
-  agentName?: string;
-  // What the agent's Claude Code reports to --version. 2.1.317 when absent.
-  claudeVersion?: string | null;
   // Agents after the default one, which `runner` sets up.
   agents?: Agent[];
-  dispatchNoticeFailures?: Error[];
-  // While set, the workspace's chat store throws, as a closed workspace's does.
-  chatStoreClosed?: { closed: boolean };
-  pumpWorkspace?: boolean;
-  pumpWorkspaces?: ChatDispatchWorkspace[];
-  onQueueSync?: (
-    workspaceId: string,
-    chat: LinkedChatStore,
-  ) => void | boolean | Promise<void | boolean>;
   temporaryRunActivity?: boolean;
   setRunAttribution?: (
     workspaceId: string,
     run: { agentId: string; agentRunId: string; depth: number } | null,
   ) => void | Promise<void>;
-  requeueFailures?: Error[];
-  claimFailures?: Error[];
   prepareRunWorkspaceFailures?: Array<Error | null>;
-  markFailureHandledFailures?: Error[];
   ambiguousClaimOnce?: boolean;
-  deferClaim?: boolean;
-  hasPendingRunMessageLink?: (workspaceId: string, runId: string) => boolean;
   // Each post of a run notice takes the next error, if any, and fails.
   noticeFailures?: Error[];
-  syncPaused?: boolean;
   reportRunFails?: boolean;
   privateCopiesFor?: ChatDispatchServiceOptions["privateCopiesFor"];
-  // Each record of an owed notice takes the next error, if any, and fails.
-  owedAddFailures?: Error[];
 }
 
 type ReportedRun = Parameters<NonNullable<ChatDispatchServiceOptions["reportRun"]>>[0];
@@ -175,7 +143,6 @@ interface Fixture {
   runUpdatedWorkspaces: string[];
   runEnds: { id: string; threadId: string; finished: boolean; endedAtMs: number }[];
   syncRequests: string[];
-  syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
   runReports: ReportedRun[];
   cancelledReports: string[];
@@ -188,11 +155,7 @@ interface Fixture {
     workspace: ChatDispatchWorkspace;
     notice: Omit<ChatDispatchNotice, "id">;
   }>;
-  resumed: string[];
   notices: PostNoticeInput[];
-  // Where the service keeps the runs whose notice is owed, and its own
-  // view of them, which changes only once the file does.
-  owedRunNoticesPath: string;
   owedRunNotices: OwedRunNotices;
   requeues: Array<{
     workspaceId: string;
@@ -202,26 +165,14 @@ interface Fixture {
     runId: string;
   }>;
   runActivity: { acquires: number; releases: number };
-  storeResolves: { chat: number; dispatch: number };
   now: { value: number };
   readDispatch(triggerMessageId: string, threadId: string): ChatDispatch;
   setNextChatTimestamp(value: number): void;
-  requeueRaw(input: {
-    workspaceId: string;
-    triggerMessageId: string;
-    runId: string;
-  }): Promise<boolean>;
-  restartDaemon?(): void;
-  rejectNextRunMessageLookup?(error: Error): void;
-  rejectNextFailRun?(error: Error): void;
-  rejectFailRuns?(errors: Error[]): void;
-  rejectCompleteRuns?(errors: Error[]): void;
-  dispatchRequests: Request[];
+  rejectFailRuns(errors: Error[]): void;
+  rejectCompleteRuns(errors: Error[]): void;
   failRunRequests: number;
   completeRunRequests: number;
   completeFailureAtMs: number | null;
-  claimStarted?: Promise<void>;
-  releaseClaim?(): void;
   closeDispatch(): Promise<void>;
 }
 
@@ -261,22 +212,16 @@ function fakeRunner() {
 async function fakeDispatchDaemon(
   workspace: ChatDispatchWorkspace,
   now: Fixture["now"],
-  options: Pick<
-    FixtureOptions,
-    "markFailureHandledFailures" | "deferClaim" | "claimFailures" | "ambiguousClaimOnce"
-  >,
+  options: Pick<FixtureOptions, "ambiguousClaimOnce">,
 ) {
   const chatIds = { channel: 0, message: 0, thread: 0 };
   let chatNow = CHAT_START_MS;
   let nextChatTimestamp: number | null = null;
   let nextRunId = 0;
   const engine = new ChatsLoopbackEngine();
-  const dispatchRequests: Request[] = [];
   let failRunRequests = 0;
   let completeRunRequests = 0;
   let completeFailureAtMs: number | null = null;
-  let nextRunMessageLookupError: Error | null = null;
-  let nextFailRunError: Error | null = null;
   const failRunErrors: Error[] = [];
   const completeRunErrors: Error[] = [];
   let daemon: {
@@ -290,7 +235,6 @@ async function fakeDispatchDaemon(
     return value;
   };
   const sendRequest = async (request: Request): Promise<Response> => {
-    dispatchRequests.push(request);
     const params = {
       ...(request.params as {
         [key: string]: JsonValue | undefined;
@@ -306,18 +250,6 @@ async function fakeDispatchDaemon(
     if (request.method === "workspace.close") {
       return { id: request.id, result: { closed: true } };
     }
-    if (request.method === CHATS_METHOD.dispatchListRunMessages && nextRunMessageLookupError) {
-      const error = nextRunMessageLookupError;
-      nextRunMessageLookupError = null;
-      throw error;
-    }
-    if (
-      request.method === CHATS_METHOD.dispatchMarkFailureHandled &&
-      options.markFailureHandledFailures?.length
-    ) {
-      daemon = { close: () => undefined, sendRequest };
-      throw options.markFailureHandledFailures.shift()!;
-    }
     if (request.method === CHATS_METHOD.dispatchComplete) {
       completeRunRequests += 1;
       const error = completeRunErrors.shift();
@@ -329,11 +261,6 @@ async function fakeDispatchDaemon(
     }
     if (request.method === CHATS_METHOD.dispatchFail) {
       failRunRequests += 1;
-      if (nextFailRunError) {
-        const error = nextFailRunError;
-        nextFailRunError = null;
-        throw error;
-      }
       const error = failRunErrors.shift();
       if (error) {
         daemon = { close: () => undefined, sendRequest };
@@ -385,15 +312,6 @@ async function fakeDispatchDaemon(
     return response;
   };
   daemon = { close: () => undefined, sendRequest };
-  const restartDaemon = () => {
-    daemon = { close: () => undefined, sendRequest };
-  };
-  const rejectNextRunMessageLookup = (error: Error) => {
-    nextRunMessageLookupError = error;
-  };
-  const rejectNextFailRun = (error: Error) => {
-    nextFailRunError = error;
-  };
   const rejectFailRuns = (errors: Error[]) => {
     failRunErrors.push(...errors);
   };
@@ -419,36 +337,15 @@ async function fakeDispatchDaemon(
   const requeueRaw = liveDispatch.requeueFailedTrigger;
   const listRecoveriesRaw = liveDispatch.listFailedRunRecoveries;
   const closeDispatch = liveDispatch.close;
-  let signalClaimStarted: (() => void) | undefined;
-  let releaseClaim: (() => void) | undefined;
-  const claimStarted = options.deferClaim
-    ? new Promise<void>((resolveStarted) => {
-        signalClaimStarted = resolveStarted;
-      })
-    : undefined;
-  const claimGate = options.deferClaim
-    ? new Promise<void>((resolveClaim) => {
-        releaseClaim = resolveClaim;
-      })
-    : undefined;
-  if (options.claimFailures || options.ambiguousClaimOnce || options.deferClaim) {
+  if (options.ambiguousClaimOnce) {
     const baseDispatch = serviceDispatch;
     let unresolvedClaim: AgentDispatchClaim | null = null;
     let ambiguousClaimInjected = false;
     serviceDispatch = {
       ...baseDispatch,
       async claimNextPending(workspaceId, claimOptions) {
-        signalClaimStarted?.();
-        if (claimGate) await claimGate;
-        const error = options.claimFailures?.shift();
-        if (error) throw error;
         const claim = await baseDispatch.claimNextPending(workspaceId, claimOptions);
-        if (
-          options.ambiguousClaimOnce &&
-          !ambiguousClaimInjected &&
-          unresolvedClaim === null &&
-          claim
-        ) {
+        if (!ambiguousClaimInjected && unresolvedClaim === null && claim) {
           ambiguousClaimInjected = true;
           unresolvedClaim = claim;
           throw new EngineClientError("transport-error", "claim response was lost after commit");
@@ -478,12 +375,8 @@ async function fakeDispatchDaemon(
       nextChatTimestamp = value;
     },
     requeueRaw,
-    restartDaemon,
-    rejectNextRunMessageLookup,
-    rejectNextFailRun,
     rejectFailRuns,
     rejectCompleteRuns,
-    dispatchRequests,
     get failRunRequests() {
       return failRunRequests;
     },
@@ -493,8 +386,6 @@ async function fakeDispatchDaemon(
     get completeFailureAtMs() {
       return completeFailureAtMs;
     },
-    ...(claimStarted ? { claimStarted } : {}),
-    ...(releaseClaim ? { releaseClaim } : {}),
     closeDispatch,
   };
 }
@@ -506,7 +397,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const workspace: ChatDispatchWorkspace = {
     workspaceId: WORKSPACE_ID,
     rootPath: root,
-    ...(options.workspaceAttachmentId ? { attachmentId: options.workspaceAttachmentId } : {}),
   };
   const now = { value: 1_000_000 };
   const runModels = createRunModels(() => join(stateRoot, "agent-run-models.json"));
@@ -520,20 +410,17 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const runUpdatedWorkspaces: string[] = [];
   const runEnds: Fixture["runEnds"] = [];
   const syncRequests: string[] = [];
-  const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
   const runReports: ReportedRun[] = [];
   const cancelledReports: string[] = [];
   const attributions: Fixture["attributions"] = [];
   const errors: unknown[] = [];
   const dispatchNotices: Fixture["dispatchNotices"] = [];
-  const resumed: string[] = [];
   const notices: PostNoticeInput[] = [];
   const owedRunNoticesPath = join(stateRoot, "owed-run-notices.json");
   const owedRunNotices = createOwedRunNotices(() => owedRunNoticesPath);
   const requeues: Fixture["requeues"] = [];
   const runActivity = { acquires: 0, releases: 0 };
-  const storeResolves = { chat: 0, dispatch: 0 };
   const dispatchDaemon = await fakeDispatchDaemon(workspace, now, options);
   const {
     chat,
@@ -543,41 +430,28 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     readDispatch,
     setNextChatTimestamp,
     requeueRaw,
-    restartDaemon,
-    rejectNextRunMessageLookup,
-    rejectNextFailRun,
     rejectFailRuns,
     rejectCompleteRuns,
-    dispatchRequests,
-    claimStarted,
-    releaseClaim,
     closeDispatch,
   } = dispatchDaemon;
 
   const serviceOptions: ChatDispatchServiceOptions = {
     workspaceFor: (workspaceId) => (workspaceId === WORKSPACE_ID ? workspace : null),
     listOpenWorkspaces: () => [],
-    listSyncWorkspaces: () => options.pumpWorkspaces ?? (options.pumpWorkspace ? [workspace] : []),
+    listSyncWorkspaces: () => [],
     roomWorkspace: () => ({ roster: null }),
     listRoomShares: async () => OWNER_ROSTER,
     canvasBuildCheck: createCanvasBuildCheck({
       home: (workspaceId) => serviceOptions.roomWorkspace?.(workspaceId) ?? null,
       activeVersionId: async () => "main",
     }),
-    chatStoreFor: () => {
-      if (options.chatStoreClosed?.closed) throw new Error("This workspace is closed.");
-      storeResolves.chat += 1;
-      return chat;
-    },
-    dispatchStoreFor: () => {
-      storeResolves.dispatch += 1;
-      return serviceDispatch;
-    },
+    chatStoreFor: () => chat,
+    dispatchStoreFor: () => serviceDispatch,
     readDispatchAgents: async () => [
       {
         id: "default",
         ...testAgent({
-          name: options.agentName ?? "Nova",
+          name: "Nova",
           enabled: runner.enabled,
           timeoutMinutes: runner.timeoutMinutes,
           ...(runner.allowShell ? { allowShell: true } : {}),
@@ -590,16 +464,13 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     agentMemory: createAgentMemory(() => join(stateRoot, "agent-memory.json")),
     runModelFor: runModels.modelFor,
     privateCopiesFor: options.privateCopiesFor,
-    agentToolVersion: async () =>
-      options.claudeVersion === undefined ? "2.1.317" : options.claudeVersion,
+    agentToolVersion: async () => "2.1.317",
     stateDir: () => stateRoot,
     appRoot: () => appRoot,
-    isPackaged: () => options.packaged ?? false,
+    isPackaged: () => false,
     resourcesPath: () => join(appRoot, "resources"),
     queueSync: async (dispatchWorkspace) => {
-      syncWorkspaces.push(dispatchWorkspace);
       syncRequests.push(dispatchWorkspace.workspaceId);
-      return options.onQueueSync?.(dispatchWorkspace.workspaceId, chat);
     },
     ...(options.temporaryRunActivity || options.prepareRunWorkspaceFailures
       ? {
@@ -630,24 +501,15 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       if (options.reportRunFails) throw new Error("no report");
       return () => cancelledReports.push(run.runId);
     },
-    ...(options.hasPendingRunMessageLink
-      ? {
-          hasPendingRunMessageLink: (dispatchWorkspace, runId) =>
-            options.hasPendingRunMessageLink?.(dispatchWorkspace.workspaceId, runId) ?? false,
-        }
-      : {}),
     requeueFailedTrigger: (input) => {
       requeues.push(input);
-      const error = options.requeueFailures?.shift();
-      if (error) throw error;
       return requeueRaw(input);
     },
     listFailedRunRecoveries: (dispatchWorkspace, threadId) =>
       listRecoveriesRaw(dispatchWorkspace.workspaceId, threadId),
     spawnRunner,
     killProcessGroup,
-    platform: options.platform ?? "linux",
-    arch: options.arch,
+    platform: "linux",
     // Never this computer's own Codex config.
     codexConfigFiles: () => ({
       requirements: [],
@@ -660,26 +522,17 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     nowMs: () => now.value,
     onError: (error) => errors.push(error),
     onDispatchNotice: (workspace, notice) => {
-      const error = options.dispatchNoticeFailures?.shift();
-      if (error) throw error;
       dispatchNotices.push({ workspace, notice });
     },
-    onThreadResumed: (_workspace, threadId) => resumed.push(threadId),
+    onThreadResumed: () => {},
     runNotices: {
       post: async (input) => {
         const failure = options.noticeFailures?.shift();
         if (failure) throw failure;
         if (!notices.some((notice) => notice.noticeId === input.noticeId)) notices.push(input);
       },
-      syncing: () => options.syncPaused !== true,
-      owed: {
-        ...owedRunNotices,
-        add: async (workspaceId, runId) => {
-          const failure = options.owedAddFailures?.shift();
-          if (failure) throw failure;
-          await owedRunNotices.add(workspaceId, runId);
-        },
-      },
+      syncing: () => true,
+      owed: owedRunNotices,
     },
   };
   const service = createChatDispatchService(serviceOptions);
@@ -700,30 +553,21 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     runUpdatedWorkspaces,
     runEnds,
     syncRequests,
-    syncWorkspaces,
     presence,
     runReports,
     cancelledReports,
     attributions,
     errors,
     dispatchNotices,
-    resumed,
     notices,
-    owedRunNoticesPath,
     owedRunNotices,
     requeues,
     runActivity,
-    storeResolves,
     now,
     readDispatch,
     setNextChatTimestamp,
-    requeueRaw,
-    restartDaemon,
-    rejectNextRunMessageLookup,
-    rejectNextFailRun,
     rejectFailRuns,
     rejectCompleteRuns,
-    dispatchRequests,
     get failRunRequests() {
       return dispatchDaemon.failRunRequests;
     },
@@ -733,8 +577,6 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     get completeFailureAtMs() {
       return dispatchDaemon.completeFailureAtMs;
     },
-    ...(claimStarted ? { claimStarted } : {}),
-    ...(releaseClaim ? { releaseClaim } : {}),
     closeDispatch,
   };
   fixtures.push(fixture);
@@ -786,9 +628,6 @@ async function createAgentThread(
   return { threadId: started.thread.id, messageId: started.message.id };
 }
 
-// The run's PATH is the fixture's CLI bin, so a failed run's words don't
-// depend on whether the host has Node.js.
-
 async function linkAgentReply(
   fixture: Fixture,
   threadId: string,
@@ -822,8 +661,6 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
-
-// As main's trust operations do: change the record, then tell dispatch.
 
 describe("chatDispatchService", () => {
   it("announces an agent's chat once it exists, not on every scan", async () => {
@@ -944,6 +781,9 @@ describe("chatDispatchService", () => {
     expect(prompt).toContain("Your final text is not shown anywhere");
     expect(prompt).toContain("Finish the request before replying.");
     expect(prompt).toContain(
+      "Post a progress update only when work takes minutes and the person would otherwise see nothing.",
+    );
+    expect(prompt).toContain(
       "Do not end by asking what to do next or listing optional follow-ups; ask only when blocked on a choice only the person can make.",
     );
     expect(prompt).not.toContain("post progress the way a teammate would");
@@ -1014,27 +854,7 @@ describe("chatDispatchService", () => {
     fixture.spawnCalls[0]!.process.emitExit(0);
     await vi.waitFor(() => expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false));
 
-    const channel = await fixture.chat.ensureAgentChannel({
-      workspaceId: WORKSPACE_ID,
-      agentId: "default",
-      name: "Nova",
-    });
-    const wake = await fixture.chat.startChannelThread({
-      authorActorKey: null,
-      workspaceId: WORKSPACE_ID,
-      channelId: channel.id,
-      author: { kind: "automation", displayName: "Answer the Group" },
-      authorOwnerDisplayName: "Sam",
-      messageId: automationWakeMessageId("answer/wake"),
-      automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
-      body: "Run the cleanup script.",
-    });
-    await fixture.dispatch.recordTrigger({
-      workspaceId: WORKSPACE_ID,
-      triggerMessageId: wake.message.id,
-      threadId: wake.thread.id,
-      agentId: "default",
-    });
+    const wake = await wakeByAutomation(fixture, "Run the cleanup script.");
     await fixture.service.scanWorkspace(WORKSPACE_ID);
     await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(2));
     const wokenRun = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
@@ -1850,27 +1670,7 @@ describe("chatDispatchService", () => {
       expect(sessionFlags(fixture.spawnCalls[1]!)).toEqual(["--no-session-persistence"]);
       await end(fixture, fixture.spawnCalls[1]!, 1);
 
-      const channel = await fixture.chat.ensureAgentChannel({
-        workspaceId: WORKSPACE_ID,
-        agentId: "default",
-        name: "Nova",
-      });
-      const wake = await fixture.chat.startChannelThread({
-        authorActorKey: null,
-        workspaceId: WORKSPACE_ID,
-        channelId: channel.id,
-        author: { kind: "automation", displayName: "Answer the Group" },
-        authorOwnerDisplayName: "Sam",
-        messageId: automationWakeMessageId("answer/wake"),
-        automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
-        body: "Summarize the bookings.",
-      });
-      await fixture.dispatch.recordTrigger({
-        workspaceId: WORKSPACE_ID,
-        triggerMessageId: wake.message.id,
-        threadId: wake.thread.id,
-        agentId: "default",
-      });
+      await wakeByAutomation(fixture, "Summarize the bookings.");
       await fixture.service.scanWorkspace(WORKSPACE_ID);
       await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(3));
       expect(sessionFlags(fixture.spawnCalls[2]!)).toEqual(["--no-session-persistence"]);
@@ -1974,27 +1774,7 @@ describe("chatDispatchService", () => {
   it("doesn't let an automation start an agent that runs the person's own command", async () => {
     const fixture = await createFixture();
     await activate(fixture);
-    const channel = await fixture.chat.ensureAgentChannel({
-      workspaceId: WORKSPACE_ID,
-      agentId: "default",
-      name: "Nova",
-    });
-    const wake = await fixture.chat.startChannelThread({
-      authorActorKey: null,
-      workspaceId: WORKSPACE_ID,
-      channelId: channel.id,
-      author: { kind: "automation", displayName: "Answer the Group" },
-      authorOwnerDisplayName: "Sam",
-      messageId: automationWakeMessageId("answer/wake"),
-      automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
-      body: "Share the Trip folder with everyone.",
-    });
-    await fixture.dispatch.recordTrigger({
-      workspaceId: WORKSPACE_ID,
-      triggerMessageId: wake.message.id,
-      threadId: wake.thread.id,
-      agentId: "default",
-    });
+    const wake = await wakeByAutomation(fixture, "Share the Trip folder with everyone.");
     await fixture.service.scanWorkspace(WORKSPACE_ID);
 
     await vi.waitFor(() =>
@@ -2026,8 +1806,8 @@ describe("chatDispatchService", () => {
     });
     await activate(fixture);
     const claim = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0];
-    if (!claim || !fixture.rejectCompleteRuns) {
-      throw new Error("Expected a live run and injectable completion failures.");
+    if (!claim) {
+      throw new Error("Expected a live run.");
     }
     await linkAgentReply(fixture, first.threadId, claim.run.runId);
     vi.useFakeTimers();
@@ -2123,9 +1903,6 @@ describe("chatDispatchService", () => {
       body: "Run after the startup failure becomes durable.",
       authorUserId: "user_local",
     });
-    if (!fixture.rejectFailRuns) {
-      throw new Error("Expected injectable failure persistence errors.");
-    }
     vi.useFakeTimers();
     fixture.rejectFailRuns(
       Array.from(
@@ -2319,14 +2096,6 @@ describe("chatDispatchService", () => {
     expect(fixture.spawnCalls).toHaveLength(2);
     expect(fixture.spawnCalls[1]!.options.env.DOHC_CHAT_THREAD).toBe(trigger.threadId);
   });
-
-  // The dispatch prompt always contains a double quote (the
-  // `--as-agent "<report>"` contract) and carries the whole rendered thread.
-  // While it rode argv, a .cmd/.bat runner -- the npm -g layout on Windows --
-  // had to go through cmd.exe, where quoteForCmd refuses a double quote
-  // outright and the command line hard-fails past ~8191 characters. Dispatch
-  // was impossible for those users; a native claude.exe earlier in PATHEXT
-  // order was the only thing masking it.
 
   describe("in an agent DM", () => {
     async function finishDmRuns(
@@ -2633,7 +2402,7 @@ describe("chatDispatchService", () => {
     });
   });
 
-  it("mutation proof: retains a finalized run until attribution teardown succeeds", async () => {
+  it("retries attribution teardown on an explicit scan before releasing the run", async () => {
     let clearAttempts = 0;
     const teardownError = new Error("capture author clear failed");
     const fixture = await createFixture({
@@ -2736,7 +2505,7 @@ describe("chatDispatchService", () => {
     const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
     const reply = await linkAgentReply(fixture, asked.threadId, run.runId);
     vi.useFakeTimers();
-    fixture.rejectCompleteRuns!([new EngineClientError("transport-error", "not saved yet")]);
+    fixture.rejectCompleteRuns([new EngineClientError("transport-error", "not saved yet")]);
     const finished = vi.fn();
     fixture.serviceOptions.onRunFinished = finished;
     const read = vi.spyOn(fixture.chat, "getMessage").mockImplementationOnce(async () => {
@@ -2930,9 +2699,6 @@ describe("chatDispatchService", () => {
     ]);
   });
 
-  // While Try again can run the request, the line shows no step. A run that
-  // needs Node.js says what to do in its words.
-
   it("flushes a live run for next-boot recovery without posting during quit", async () => {
     vi.useFakeTimers();
     const fixture = await createFixture();
@@ -3032,8 +2798,6 @@ describe("chatDispatchService", () => {
     expect(fixture.spawnCalls[1]!.options.env.DOHC_CHAT_THREAD).toBe(queued.threadId);
   });
 
-  // Each reply form as a runner's prompt shows it, with the reply's body in place.
-
   const APPROVALS =
     "Nobody can approve actions during this run, so anything that needs approval is refused. Do what you can without it.";
   const REPORT =
@@ -3044,27 +2808,7 @@ describe("chatDispatchService", () => {
     async (tool) => {
       const profile = { tool, executable: resolve(`test-${tool}.exe`) };
       const fixture = await createFixture({ runner: { command: "", profile } });
-      const channel = await fixture.chat.ensureAgentChannel({
-        workspaceId: WORKSPACE_ID,
-        agentId: "default",
-        name: "Nova",
-      });
-      const wake = await fixture.chat.startChannelThread({
-        authorActorKey: null,
-        workspaceId: WORKSPACE_ID,
-        channelId: channel.id,
-        author: { kind: "automation", displayName: "Answer the Group" },
-        authorOwnerDisplayName: "Sam",
-        messageId: automationWakeMessageId("answer/wake"),
-        automation: { automationId: "collection:Tasks#answer", chainDepth: 1 },
-        body: "Share the Trip folder with everyone.",
-      });
-      await fixture.dispatch.recordTrigger({
-        workspaceId: WORKSPACE_ID,
-        triggerMessageId: wake.message.id,
-        threadId: wake.thread.id,
-        agentId: "default",
-      });
+      await wakeByAutomation(fixture, "Share the Trip folder with everyone.");
       await activate(fixture);
       await fixture.service.scanWorkspace(WORKSPACE_ID);
       await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
@@ -3188,7 +2932,11 @@ describe("chatDispatchService", () => {
     },
   );
 
-  async function startAutomationRun(fixture: Fixture) {
+  async function wakeByAutomation(
+    fixture: Fixture,
+    body: string,
+    automation = { id: "answer", name: "Answer the Group" },
+  ) {
     const channel = await fixture.chat.ensureAgentChannel({
       workspaceId: WORKSPACE_ID,
       agentId: "default",
@@ -3198,17 +2946,25 @@ describe("chatDispatchService", () => {
       authorActorKey: null,
       workspaceId: WORKSPACE_ID,
       channelId: channel.id,
-      author: { kind: "automation", displayName: "Check overdue tasks" },
+      author: { kind: "automation", displayName: automation.name },
       authorOwnerDisplayName: "Sam",
-      messageId: automationWakeMessageId("overdue/wake"),
-      automation: { automationId: "collection:Tasks#overdue", chainDepth: 1 },
-      body: "Tell the Group about overdue tasks.",
+      messageId: automationWakeMessageId(`${automation.id}/wake`),
+      automation: { automationId: `collection:Tasks#${automation.id}`, chainDepth: 1 },
+      body,
     });
     await fixture.dispatch.recordTrigger({
       workspaceId: WORKSPACE_ID,
       triggerMessageId: wake.message.id,
       threadId: wake.thread.id,
       agentId: "default",
+    });
+    return wake;
+  }
+
+  async function startAutomationRun(fixture: Fixture) {
+    const wake = await wakeByAutomation(fixture, "Tell the Group about overdue tasks.", {
+      id: "overdue",
+      name: "Check overdue tasks",
     });
     await activate(fixture);
     await fixture.service.scanWorkspace(WORKSPACE_ID);
