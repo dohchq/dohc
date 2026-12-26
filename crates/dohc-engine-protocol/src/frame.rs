@@ -20,7 +20,7 @@
 //! codec at all — no base64, no re-encoding.
 
 use crate::error::{FrameDecodeError, LimitKind, LimitViolation};
-use crate::limits::{MAX_WIRE_INTEGER, WireLimits};
+use crate::limits::{MAX_WIRE_INTEGER, WireLimits, check_max};
 
 /// Frame header magic: "dohc protocol 1".
 pub const FRAME_MAGIC: [u8; 4] = *b"DOP1";
@@ -52,14 +52,12 @@ pub fn encode_control_frame(
     payload: &[u8],
     limits: &WireLimits,
 ) -> Result<Vec<u8>, LimitViolation> {
-    if payload.len() as u64 > u64::from(limits.max_frame_bytes) {
-        return Err(LimitViolation {
-            limit: LimitKind::FrameBytes,
-            field: "control frame payload",
-            actual: payload.len() as u64,
-            max: u64::from(limits.max_frame_bytes),
-        });
-    }
+    check_max(
+        LimitKind::FrameBytes,
+        "control frame payload",
+        payload.len() as u64,
+        u64::from(limits.max_frame_bytes),
+    )?;
     let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload.len());
     push_header(&mut frame, FRAME_TYPE_CONTROL, 0, payload.len() as u32);
     frame.extend_from_slice(payload);
@@ -73,22 +71,18 @@ pub fn encode_blob_chunk_frame(
     bytes: &[u8],
     limits: &WireLimits,
 ) -> Result<Vec<u8>, LimitViolation> {
-    if stream_id > MAX_WIRE_INTEGER {
-        return Err(LimitViolation {
-            limit: LimitKind::IntegerRange,
-            field: "blob chunk stream id",
-            actual: stream_id,
-            max: MAX_WIRE_INTEGER,
-        });
-    }
-    if bytes.len() as u64 > u64::from(limits.max_blob_chunk_bytes) {
-        return Err(LimitViolation {
-            limit: LimitKind::BlobChunkBytes,
-            field: "blob chunk bytes",
-            actual: bytes.len() as u64,
-            max: u64::from(limits.max_blob_chunk_bytes),
-        });
-    }
+    check_max(
+        LimitKind::IntegerRange,
+        "blob chunk stream id",
+        stream_id,
+        MAX_WIRE_INTEGER,
+    )?;
+    check_max(
+        LimitKind::BlobChunkBytes,
+        "blob chunk bytes",
+        bytes.len() as u64,
+        u64::from(limits.max_blob_chunk_bytes),
+    )?;
     let payload_len = (BLOB_STREAM_ID_LEN + bytes.len()) as u32;
     let flags = if fin { BLOB_FLAG_FIN } else { 0 };
     let mut frame = Vec::with_capacity(FRAME_HEADER_LEN + payload_len as usize);
@@ -176,25 +170,18 @@ impl FrameDecoder {
 
     fn decode_next(&mut self) -> Result<Option<Frame>, FrameDecodeError> {
         let pending = &self.buf[self.read..];
-        if pending.len() < FRAME_HEADER_LEN {
+        let Some(header) = pending.first_chunk::<FRAME_HEADER_LEN>() else {
             return Ok(None);
-        }
-        let magic: [u8; 4] = pending[0..4]
-            .try_into()
-            .map_err(|_| FrameDecodeError::TruncatedHeader)?;
+        };
+        let &[a, b, c, d, frame_type, flags, r0, r1, l0, l1, l2, l3] = header;
+        let magic = [a, b, c, d];
         if magic != FRAME_MAGIC {
             return Err(FrameDecodeError::BadMagic(magic));
         }
-        let frame_type = pending[4];
-        let flags = pending[5];
-        if pending[6] != 0 || pending[7] != 0 {
+        if r0 != 0 || r1 != 0 {
             return Err(FrameDecodeError::NonZeroReserved);
         }
-        let payload_len = u32::from_le_bytes(
-            pending[8..12]
-                .try_into()
-                .map_err(|_| FrameDecodeError::TruncatedHeader)?,
-        );
+        let payload_len = u32::from_le_bytes([l0, l1, l2, l3]);
 
         // Validate everything derivable from the header before buffering the
         // payload, so an adversarial length can never force allocation.
@@ -232,18 +219,14 @@ impl FrameDecoder {
         if pending.len() < total {
             return Ok(None);
         }
-        let payload = pending[FRAME_HEADER_LEN..total].to_vec();
-        self.read += total;
-        self.compact();
-
+        let payload = &pending[FRAME_HEADER_LEN..total];
         let frame = match frame_type {
-            FRAME_TYPE_CONTROL => Frame::Control(payload),
+            FRAME_TYPE_CONTROL => Frame::Control(payload.to_vec()),
             _ => {
-                let stream_id = u64::from_le_bytes(
-                    payload[0..BLOB_STREAM_ID_LEN]
-                        .try_into()
-                        .map_err(|_| FrameDecodeError::TruncatedHeader)?,
-                );
+                let (id, bytes) = payload
+                    .split_first_chunk::<BLOB_STREAM_ID_LEN>()
+                    .ok_or(FrameDecodeError::BlobChunkMissingStreamId { len: payload_len })?;
+                let stream_id = u64::from_le_bytes(*id);
                 // Wire integers must stay JS-number safe; a stream id above
                 // 2^53-1 could never match its announced blobStart.streamId.
                 if stream_id > MAX_WIRE_INTEGER {
@@ -252,10 +235,12 @@ impl FrameDecoder {
                 Frame::BlobChunk {
                     stream_id,
                     fin: flags & BLOB_FLAG_FIN != 0,
-                    bytes: payload[BLOB_STREAM_ID_LEN..].to_vec(),
+                    bytes: bytes.to_vec(),
                 }
             }
         };
+        self.read += total;
+        self.compact();
         Ok(Some(frame))
     }
 

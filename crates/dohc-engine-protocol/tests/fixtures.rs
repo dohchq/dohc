@@ -20,7 +20,7 @@ fn fixture_entries_round_trip_typed_canonical_and_framed() {
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("fixtures readable"))
             .expect("fixtures parse");
-    let limits = WireLimits::SPIKE_DEFAULTS;
+    let limits = WireLimits::default();
     let entries = document["entries"].as_array().expect("entries array");
     assert!(entries.len() >= 8, "fixture corpus unexpectedly small");
 

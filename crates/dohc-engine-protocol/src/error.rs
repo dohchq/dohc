@@ -282,9 +282,6 @@ impl std::error::Error for LimitViolation {}
 /// connection (framing has no resynchronization points).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FrameDecodeError {
-    /// Header bytes present but not sliceable (unreachable in practice;
-    /// kept so parsing never needs a panic path).
-    TruncatedHeader,
     /// First four bytes were not `b"DOP1"`.
     BadMagic([u8; 4]),
     /// Frame type byte is not a known frame type.
@@ -307,7 +304,6 @@ pub enum FrameDecodeError {
 impl fmt::Display for FrameDecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            FrameDecodeError::TruncatedHeader => write!(f, "truncated frame header"),
             FrameDecodeError::BadMagic(magic) => write!(f, "bad frame magic {magic:02x?}"),
             FrameDecodeError::UnknownFrameType(kind) => write!(f, "unknown frame type {kind}"),
             FrameDecodeError::UnsupportedFlags { frame_type, flags } => {
