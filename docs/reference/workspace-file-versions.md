@@ -34,7 +34,7 @@ A copy already approved on a computer keeps running there until the app is revie
 
 ## Other rules
 
-`app.publish.json` accepts only `version`, `entryPath`, `inputs`, `packageMap`, `collection`, `dataset`, `datasets`, `external`, `workSummary`, and `agent`.
+`app.publish.json` accepts only `version`, `entryPath`, `inputs`, `packageMap`, `collection`, `dataset`, `datasets`, `external`, `workSummary`, `agent`, and `signIn`.
 It accepts at most one `collection`, `dataset`, or `datasets` binding. Retired `backend` declarations remain invalid.
 Unknown Collection properties still prevent schema rewrites. An unsupported Collection version prevents record binding and adoption.
 Record sync continues. Agent reads name `collection.yaml` and ask for an update; relay refusals ask to update the sync service.

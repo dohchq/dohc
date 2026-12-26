@@ -255,7 +255,7 @@ await addExpense.mutate({ values: { Merchant: "Corner shop", Amount: 4.5 } });
 
 ## Multi-Collection apps (`datasets`)
 
-An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links, Member apps, and phone apps take `datasets` too, and hear when any of their Collections changes.
+An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links and phone apps take `datasets` too, and hear when any of their Collections changes.
 
 ```json
 {

@@ -755,7 +755,7 @@ Each account is unlimited by default. To cap what one account keeps on the serve
 | --- | --- |
 | `DOHC_RELAY_ACCOUNT_QUOTA_BYTES` | Bytes stored across all the account's workspaces |
 | `DOHC_RELAY_ACCOUNT_MAX_WORKSPACES` | Workspaces the account owns on the server |
-| `DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS` | Live link and Workspace Publications the account owns. `0` turns publishing off |
+| `DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS` | Live apps the account publishes on links or to named canvas recipients. `0` turns publishing off |
 
 Leave a setting empty for no limit. The relay refuses to start when a value is not a whole number, and names the setting.
 
