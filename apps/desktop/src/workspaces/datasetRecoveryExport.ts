@@ -18,12 +18,17 @@ async function publishNewArchive(temporary: string, destination: string, current
   // rename the flushed archive over our empty file so no partial bytes appear.
   current();
   const claim = await open(destination, "wx", 0o600);
-  const identity = await claim.stat({ bigint: true }).finally(() => claim.close());
+  const identity = await claim.stat({ bigint: true }).catch(async (error) => {
+    // Without the file identity we cannot safely remove the reservation.
+    await claim.close().catch(() => undefined);
+    throw error;
+  });
   const stillOurs = async () => {
     const entry = await lstat(destination, { bigint: true }).catch(() => null);
-    return entry?.size === 0n && sameFsEntry(identity, entry) === "same";
+    return entry?.isFile() && entry.size === 0n && sameFsEntry(identity, entry) === "same";
   };
   try {
+    await claim.close();
     if (!(await stillOurs()))
       throw new Error("The destination changed during export. Choose another location.");
     current();
