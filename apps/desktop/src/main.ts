@@ -11524,14 +11524,15 @@ function registerIpcHandlers(): AgentDoors {
         return await adapter.trackLargeFile(input);
       }),
     ask: async (sender, workspace) => {
+      const syncs = testsLargeFileSync() && (workspace.remote || workspace.pausedRemote);
+      const when = workspace.remote ? "They sync" : "When you resume sync, they’ll upload";
       const { response } = await showMessageBox(
         {
           type: "warning",
           message: "Add files over 10 MB to this workspace?",
-          detail:
-            testsLargeFileSync() && workspace.remote
-              ? "They sync if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone."
-              : "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
+          detail: syncs
+            ? `${when} if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone.`
+            : "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
           buttons: ["Add", "Cancel"],
           defaultId: 1,
           cancelId: 1,
@@ -14399,7 +14400,7 @@ function registerIpcHandlers(): AgentDoors {
       const empty = { files: [], missing: [] };
       if (shareViewIsPresent(workspace.shareView)) return empty;
       const placed = new Set(paths);
-      if (!testsLargeFileSync() || (!workspace.remote && !workspace.pausedRemote)) {
+      if (!workspace.remote && !workspace.pausedRemote) {
         if (!placed.size) return empty;
         const local = await withEngineAdapter(workspace, (adapter) => adapter.largeFiles(), signal);
         return {
@@ -14409,15 +14410,23 @@ function registerIpcHandlers(): AgentDoors {
           missing: [],
         };
       }
+      // A desktop that cannot send large files can still have received one.
+      const sending = testsLargeFileSync();
+      if (!sending && !placed.size) return empty;
       const found = await withEngineAdapter(
         workspace,
-        (adapter) => adapter.largeFileSync(references),
+        (adapter) => adapter.largeFileSync(sending ? references : []),
         signal,
       );
       if (!found) return empty;
       const unsent = found.unsent.filter(
         (file) => file.versionId === versionId && placed.has(file.path),
       );
+      if (!sending)
+        return {
+          files: unsent.map(({ path }) => ({ path, sync: { state: "local" as const } })),
+          missing: [],
+        };
       const missing = found.missing.filter((file) => file.versionId === versionId);
       if (!unsent.length && !missing.length) return empty;
       // Pausing keeps the copies already delivered. Only a new edit has to wait.

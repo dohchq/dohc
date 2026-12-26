@@ -177,6 +177,48 @@ describe("sending", () => {
       await refused(await now.call("/files?" + query), 400, "bad_request");
   });
 
+  it("stops reporting a previous upload when the replacement does not fit", async () => {
+    const { h, now } = await home({ workspaceQuotaBytes: 4 * MiB });
+    await putBlob(h, OWNER, HOME, parts[0]!);
+    const reference = "F".repeat(43);
+    const probe = jsonBody({
+      originId: "probe",
+      ops: [],
+      workReferences: [
+        {
+          reference,
+          target: { kind: "file", objectId: "video", versionId: "main" },
+          createdAtMs: 1,
+        },
+      ],
+      pendingLargeFiles: true,
+    });
+    expect((await now.call("/log", probe)).status).toBe(200);
+    const status = async () => json(await now.call("/files?version=main&object=video"));
+    const outstanding = parts.slice(1).map(sha256Hex);
+    expect((await json(await now.store())).missing).toEqual(outstanding);
+    expect((await now.store({}, "other")).status).toBe(200);
+    expect(await status()).toMatchObject({ uploads: [{ storedBytes: 9 * MiB }] });
+
+    const updated = [Buffer.alloc(MiB, 3), Buffer.alloc(MiB, 4), ...order];
+    await refused(
+      await now.store({
+        sha256: sha256Hex(Buffer.concat(updated)),
+        byteLength: file.byteLength + 2 * MiB,
+        partSha256s: updated.map(sha256Hex),
+      }),
+      413,
+      "quota_exceeded",
+    );
+
+    expect(await status()).toMatchObject({ pending: ["video"], uploads: [] });
+    expect(await json(await now.call("/files"))).toMatchObject({
+      uploads: [{ objectId: "other" }],
+    });
+    // Progress is gone, but the part already there can still be reused.
+    expect((await json(await now.store())).missing).toEqual(outstanding);
+  });
+
   it("asks only for the parts it lacks, then lets an operation name the file", async () => {
     const { h, now } = await home();
     await putBlob(h, OWNER, HOME, parts[0]!);

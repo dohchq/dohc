@@ -4590,7 +4590,10 @@ const CanvasLayer = memo(function CanvasLayer({
       const { source } = p;
       if (!source) {
         const card = cards.find((c) => c.id === p.id);
-        const status = card && missingFiles.get(card.reference)?.state;
+        const status =
+          card && !lookupError && !lookupUnread?.has(card.reference)
+            ? missingFiles.get(card.reference)?.state
+            : undefined;
         const arriving = status === "sent" || status === "moving";
         return (
           <span className="cv-heading">
@@ -4632,7 +4635,18 @@ const CanvasLayer = memo(function CanvasLayer({
         </span>
       );
     },
-    [canvas, threadsByKey, opening, runningKeys, canvasNames, roomRunning, cards, missingFiles],
+    [
+      canvas,
+      threadsByKey,
+      opening,
+      runningKeys,
+      canvasNames,
+      roomRunning,
+      cards,
+      missingFiles,
+      lookupError,
+      lookupUnread,
+    ],
   );
   const renderBody = useCallback(
     (p: Placement) => {
@@ -4664,12 +4678,12 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : openVersion
-                      ? openVersion.name
-                        ? `Not in the version “${openVersion.name}”.`
-                        : "Not in this version."
-                      : arriving
-                        ? missingFileNote(arriving)
+                    : arriving
+                      ? missingFileNote(arriving)
+                      : openVersion
+                        ? openVersion.name
+                          ? `Not in the version “${openVersion.name}”.`
+                          : "Not in this version."
                         : "This item is unavailable. A file over 10 MB may still be on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
