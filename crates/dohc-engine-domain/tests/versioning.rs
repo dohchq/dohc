@@ -3,8 +3,7 @@ use dohc_engine_domain::{
     RollbackTextFileMutation, VersionKind, VersionedTextStore, WriteText,
     rollback_compensating_moment_id,
 };
-use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-1";
@@ -24,12 +23,6 @@ fn write(version: &str, path: &str, text: &str, moment: &str, object: &str, now:
         now_ms: now,
         request_id: None,
     }
-}
-
-fn bootstrap(store: &mut EngineStore) {
-    VersionedTextStore::new(store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("ensure main");
 }
 
 fn delete(version: &str, path: &str, moment: &str, now: i64) -> DeleteTextFile {
@@ -65,10 +58,7 @@ fn rename(version: &str, from: &str, to: &str, moment: &str, now: i64) -> Rename
 
 #[test]
 fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut versions = VersionedTextStore::new(&mut store);
     let rejected = [
         "DOHC~1/x.md",
@@ -162,8 +152,7 @@ fn rolling_back_a_create_keeps_the_file_object_and_ydoc_references() {
             VALUES (?1, 'main', 'o', ?2, 'rejected-base', 'plaintext', ?2, ?2, 10, 10)",
         ),
     ] {
-        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
-        bootstrap(&mut store);
+        let (_scratch, _, mut store) = open_main_store(WS, 1);
         VersionedTextStore::new(&mut store)
             .write_text(&write("main", "a.md", "text", "m", "o", 10), &NO_FAULTS)
             .unwrap();
@@ -205,15 +194,11 @@ fn rolling_back_a_create_keeps_the_file_object_and_ydoc_references() {
 
 #[test]
 fn create_named_version_forks_and_isolates() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
 
     vt.write_text(&write("main", "a.md", "v1", "m1", "o1", 10), &NO_FAULTS)
         .expect("write main");
-    let _ = vt;
     store
         .read_with(|conn| {
             conn.execute(
@@ -251,7 +236,6 @@ fn create_named_version_forks_and_isolates() {
     let snaps = vt.list_snapshots(WS, "feat").expect("snaps");
     assert_eq!(snaps.len(), 1);
     assert_eq!(snaps[0].object_id, "o1");
-    let _ = vt;
     let copied_metadata = store
         .read_with(|conn| {
             let read = |table: &str| {

@@ -6,7 +6,7 @@ use dohc_engine_domain::{
     press_automation, settle_automation_claim,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 
 const WS: &str = "ws-buttons-schedules";
 const PAY: &str = "collection:Invoices#mark-paid";
@@ -15,14 +15,8 @@ const INVOICE: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const ADA: &str = "user:ada";
 const BO: &str = "user:bo";
 
-fn open_store(scratch: &ScratchDir) -> EngineStore {
-    let db = engine_db_path(scratch).expect("engine db path");
-    dohc_engine_testkit::open_empty_store(&db, 1)
-}
-
-fn press_on(
+fn press_as(
     store: &mut EngineStore,
-    automation_id: &str,
     pressed_by: &str,
     press_id: &str,
     record_id: &str,
@@ -33,7 +27,7 @@ fn press_on(
         WS,
         &AutomationPress {
             press_id: press_id.to_owned(),
-            automation_id: automation_id.to_owned(),
+            automation_id: PAY.to_owned(),
             record_id: record_id.to_owned(),
             pressed_by: pressed_by.to_owned(),
             by: PressActor::Human,
@@ -41,25 +35,6 @@ fn press_on(
         now_ms,
         &NoFaults,
     )
-}
-
-fn press_as(
-    store: &mut EngineStore,
-    pressed_by: &str,
-    press_id: &str,
-    record_id: &str,
-    now_ms: i64,
-) -> Result<AutomationPressed, DomainError> {
-    press_on(store, PAY, pressed_by, press_id, record_id, now_ms)
-}
-
-fn press(
-    store: &mut EngineStore,
-    press_id: &str,
-    record_id: &str,
-    now_ms: i64,
-) -> Result<AutomationPressed, DomainError> {
-    press_as(store, ADA, press_id, record_id, now_ms)
 }
 
 fn claimed(pressed: AutomationPressed) -> AutomationClaim {
@@ -116,9 +91,8 @@ fn press_rows(store: &EngineStore) -> i64 {
 
 #[test]
 fn another_persons_press_never_joins_a_claim_that_acts_for_someone_else() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
-    let adas = claimed(press(&mut store, "press-ada", INVOICE, 10).expect("Ada presses"));
+    let (_scratch, _, mut store) = open_store();
+    let adas = claimed(press_as(&mut store, ADA, "press-ada", INVOICE, 10).expect("Ada presses"));
     let presses = press_rows(&store);
 
     assert_eq!(
@@ -142,8 +116,7 @@ fn another_persons_press_never_joins_a_claim_that_acts_for_someone_else() {
 
 #[test]
 fn a_schedule_claims_each_due_time_once_behind_a_forward_mark() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_store();
 
     assert!(
         matches!(

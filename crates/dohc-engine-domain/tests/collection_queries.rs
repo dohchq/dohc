@@ -9,7 +9,7 @@ use dohc_engine_domain::{
     reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, open_main_store};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
@@ -91,18 +91,8 @@ fn write_text_for_object(
     Ok(())
 }
 
-fn fresh_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("engine db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WORKSPACE_ID, VERSION_ID, 1, &NoFaults)
-        .expect("main version");
-    (scratch, store)
-}
-
 fn seeded_store() -> (ScratchDir, EngineStore) {
-    let (scratch, mut store) = fresh_store();
+    let (scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
 
     write_text(
         &mut store,
@@ -189,7 +179,7 @@ fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
     let fixture: ViewCasesFixture =
         serde_json::from_str(include_str!("fixtures/collection-view-cases.json"))
             .expect("view cases fixture parses");
-    let (scratch, mut store) = fresh_store();
+    let (scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text(
         &mut store,
         &format!("{}/collection.yaml", fixture.collection_path),
@@ -390,7 +380,7 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
         );
     }
 
-    let (_scratch, mut store) = fresh_store();
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text(
         &mut store,
         "pipeline/collection.yaml",
@@ -515,7 +505,7 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
 fn deeply_nested_properties_remain_readable_and_editable_after_reindexing() {
     use dohc_engine_domain::{FieldValueReasonCode, index_collection_record_text_in_tx};
 
-    let (_scratch, mut store) = fresh_store();
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     let path = "tasks/nested.md";
     let nested = format!("{}1{}", "[".repeat(128), "]".repeat(128));
     let markdown = format!("---\nid: {FIRST_TASK_ID}\nvalue: {nested}\n---\n");

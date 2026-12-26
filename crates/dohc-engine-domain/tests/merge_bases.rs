@@ -7,7 +7,7 @@ use dohc_engine_domain::{
     WriteText,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "ws-merge-bases";
 const NO_FAULTS: NoFaults = NoFaults;
@@ -15,16 +15,6 @@ const NO_FAULTS: NoFaults = NoFaults;
 fn id(prefix: &str) -> String {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     format!("{prefix}-{}", NEXT.fetch_add(1, Ordering::Relaxed))
-}
-
-fn open() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("main");
-    (scratch, store)
 }
 
 fn fork(store: &mut EngineStore) {
@@ -142,21 +132,14 @@ fn resolve(store: &mut EngineStore, conflict_id: &str, resolution: ResolveConfli
         .expect("resolve");
 }
 
-fn update(store: &mut EngineStore, path: &str) -> MergeTextFileResult {
-    let mut input = merge_request(path);
-    input.source_version_id = "main".to_owned();
-    input.target_version_id = "feat".to_owned();
-    merge_with(store, &input)
-}
-
 #[test]
 fn archiving_a_version_with_open_conflicts_is_refused_and_archived_cannot_write() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     put(&mut store, "main", "x.md", "base");
     fork(&mut store);
     put(&mut store, "main", "x.md", "main-1");
     put(&mut store, "feat", "x.md", "feat-1");
-    let cid = conflict_id(&update(&mut store, "x.md"));
+    let cid = conflict_id(&merge(&mut store, "main", "feat", "x.md"));
 
     let err = VersionedTextStore::new(&mut store)
         .set_version_archived(WS, "feat", Some(999), &NO_FAULTS)
@@ -309,7 +292,7 @@ fn resolve_one(
 
 #[test]
 fn undo_in_both_directions_restores_the_earliest_reverted_base() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let path = "plan.md";
     put(&mut store, "main", path, "original");
     fork(&mut store);
@@ -323,7 +306,7 @@ fn undo_in_both_directions_restores_the_earliest_reverted_base() {
             text: "combined".into(),
         },
     );
-    assert_eq!(outcome(&update(&mut store, path)), "write");
+    assert_eq!(outcome(&merge(&mut store, "main", "feat", path)), "write");
 
     // Undo only the update. Both tips now agree with the update's prior base.
     put(&mut store, "feat", path, "named edit");
@@ -351,7 +334,7 @@ fn undo_in_both_directions_restores_the_earliest_reverted_base() {
 
 #[test]
 fn a_new_file_keeps_its_identity_through_merges_updates_and_later_versions() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     fork(&mut store);
     put(&mut store, "feat", "seats.md", "two");
     let seats = at(&mut store, "feat", "seats.md").expect("seats");
@@ -385,7 +368,7 @@ fn a_new_file_keeps_its_identity_through_merges_updates_and_later_versions() {
 
 #[test]
 fn a_file_renamed_on_one_side_stays_that_file_and_never_becomes_another() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     put(&mut store, "main", "old.md", "plan");
     let plan = at(&mut store, "main", "old.md").expect("plan");
     fork(&mut store);
@@ -420,7 +403,7 @@ fn a_file_renamed_on_one_side_stays_that_file_and_never_becomes_another() {
 
 #[test]
 fn two_files_at_one_path_never_share_an_identity() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     fork(&mut store);
     put(&mut store, "feat", "plan.md", "trip");
     let trip = at(&mut store, "feat", "plan.md").expect("trip");

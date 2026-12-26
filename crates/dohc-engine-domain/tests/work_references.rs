@@ -5,20 +5,10 @@ use dohc_engine_domain::work_references::{
 };
 use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "refs-workspace";
 const MAIN: &str = "main";
-fn fresh() -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("engine db path");
-    let mut store = EngineStore::open(&db, 1).expect("open store");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, MAIN, 1, &NoFaults)
-        .expect("main version");
-    (scratch, db, store)
-}
-
 fn write(store: &mut EngineStore, version: &str, path: &str, object: &str, text: &str, at: i64) {
     VersionedTextStore::new(store)
         .write_text(
@@ -65,7 +55,7 @@ fn count(store: &EngineStore, table: &str) -> i64 {
 
 #[test]
 fn a_reference_survives_reopen_and_asking_again_returns_it() {
-    let (_scratch, db, mut store) = fresh();
+    let (_scratch, db, mut store) = open_main_store(WS, 1);
     write(&mut store, MAIN, "notes/plan.md", "plan", "Plan", 2);
     let first = make(&mut store, &file_by_path("notes/plan.md"), 3);
     assert!(first.created);
@@ -113,7 +103,7 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
 
 #[test]
 fn learned_records_keep_their_id_type_and_validation() {
-    let (_scratch, _db, mut store) = fresh();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     for (name, record_id, valid) in [
         ("A", TransactionalRecordId::Number(7), true),
         ("B", TransactionalRecordId::Text("7".into()), true),
@@ -157,7 +147,7 @@ fn learned_records_keep_their_id_type_and_validation() {
 
 #[test]
 fn an_unknown_or_foreign_reference_resolves_as_unknown() {
-    let (_scratch, _db, mut store) = fresh();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     write(&mut store, MAIN, "a.md", "a", "A", 2);
     let made = make(&mut store, &file_by_path("a.md"), 3).reference;
     for unknown in [

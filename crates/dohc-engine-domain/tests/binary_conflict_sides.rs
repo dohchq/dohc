@@ -6,34 +6,9 @@ use dohc_engine_domain::{
     insert_text_conflict_if_absent, write_binary_file_in_tx,
 };
 use dohc_engine_storage::{Preimage, hex_sha256, put_binary_blob};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "probe-ws";
-
-/// Assert the exact `InvalidInput` reason, not just the shared code — an
-/// unrelated validation failure must not satisfy a binary-gate probe.
-#[track_caller]
-fn assert_invalid_input(err: &DomainError, expected_reason: &str) {
-    match err {
-        DomainError::InvalidInput { reason } => assert_eq!(*reason, expected_reason),
-        other => panic!("expected InvalidInput({expected_reason:?}), got {other:?}"),
-    }
-}
-
-#[track_caller]
-fn assert_combined_text_refused(err: &DomainError) {
-    assert_invalid_input(err, BINARY_COMBINED_TEXT_REFUSAL);
-}
-
-fn open_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch dir");
-    let path = engine_db_path(&scratch).expect("db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&path, 1_000);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1_000, &NoFaults)
-        .expect("workspace");
-    (scratch, store)
-}
 
 fn write_file(store: &mut EngineStore, path: &str, text: &str) -> TextSnapshot {
     VersionedTextStore::new(store)
@@ -159,7 +134,7 @@ fn incoming_text_snapshot(path: &str, text: &str) -> TextSnapshot {
 
 #[test]
 fn apply_merged_with_binary_side_fails_closed() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1_000);
     let current = write_file(&mut store, "merged.dat", "current text");
     let sha = hydrate(&mut store, b"binary incoming for merged");
     let c = conflict(
@@ -186,12 +161,20 @@ fn apply_merged_with_binary_side_fails_closed() {
             |_, _, ()| Ok(()),
         )
         .expect_err("ApplyMerged must reject binary sides");
-    assert_combined_text_refused(&err);
+    assert!(
+        matches!(
+            err,
+            DomainError::InvalidInput {
+                reason: BINARY_COMBINED_TEXT_REFUSAL
+            }
+        ),
+        "unexpected refusal: {err:?}"
+    );
 }
 
 #[test]
 fn text_resolve_over_now_binary_path_is_stale_not_clobber() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1_000);
     let c = conflict(
         "text-over-binary",
         "occupied.md",

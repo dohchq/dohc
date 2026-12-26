@@ -30,7 +30,7 @@ pub mod version_comparison;
 pub use db_scan::{EngineDbScan, bytes_contain};
 pub use empty_store::{EMPTY_STORE_IMAGE_ENV, open_empty_store, write_empty_store_image};
 pub use faults::{GateFaults, PanicFaults, ScriptedFaults};
-pub use fixtures::{decode_hex, flip_byte, open_store};
+pub use fixtures::{decode_hex, flip_byte, open_main_store, open_store};
 pub use scratch::{
     ScratchDir, assert_store_let_go, engine_db_path, make_hardlink, try_make_dir_alias,
     try_make_file_symlink,

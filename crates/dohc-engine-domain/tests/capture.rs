@@ -1,8 +1,7 @@
 use dohc_engine_domain::{
     CaptureIngestBinary, CaptureRetire, DomainError, NoFaults, VersionedTextStore,
 };
-use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "ws-capture";
 const VERSION: &str = "main";
@@ -21,16 +20,6 @@ fn retire(path: &str, now_ms: i64) -> CaptureRetire {
         only_if_capture_origin: false,
         allow_ydoc_origin: true,
     }
-}
-
-fn open_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, VERSION, 1, &NO_FAULTS)
-        .expect("ensure main");
-    (scratch, store)
 }
 
 fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
@@ -52,7 +41,7 @@ fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
 
 #[test]
 fn binary_capture_keeps_consecutive_dots_in_history() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut versions = VersionedTextStore::new(&mut store);
     let path = "notes/v1..draft.bin";
     let captured = versions
@@ -69,7 +58,7 @@ fn binary_capture_keeps_consecutive_dots_in_history() {
 
 #[test]
 fn a_text_only_retirement_replays_its_no_op_after_the_binary_head_is_deleted() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut versions = VersionedTextStore::new(&mut store);
     let path = "photo.bin";
     let captured = versions
@@ -98,7 +87,7 @@ fn a_text_only_retirement_replays_its_no_op_after_the_binary_head_is_deleted() {
 
 #[test]
 fn binary_capture_over_cap_and_bad_paths_are_refused() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let oversized = vec![0u8; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];
     let err = VersionedTextStore::new(&mut store)
         .capture_ingest_binary(&ingest_binary("big.bin", &oversized, 10), &NO_FAULTS)
@@ -140,7 +129,7 @@ fn the_capture_origin_is_reserved_on_the_public_write_path() {
     // And — the case that matters — the real write path must refuse it too.
     // A guard living only in the validator would never see the RPC surface,
     // which reaches write_text_in_tx through the normalizer instead.
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let err = VersionedTextStore::new(&mut store)
         .write_text(&forged, &NO_FAULTS)
         .expect_err("the real write path must reserve the capture origin");
@@ -161,7 +150,7 @@ fn a_non_ownable_retire_must_not_destroy_a_materialized_ydoc_head() {
     // too, a user who pasted 131 KB and saw "Saved" would reopen to
     // "Stopped tracking non-text content" over a document they are editing.
     // The reason must decide, not the origin alone.
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     store
         .write_with(&NO_FAULTS, |tx| {
             dohc_engine_domain::write_projected_text_in_tx(

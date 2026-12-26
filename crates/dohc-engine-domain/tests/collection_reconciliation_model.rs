@@ -5,7 +5,7 @@ use dohc_engine_domain::{
     reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 use rusqlite::{Connection, params};
 
 const WORKSPACE_ID: &str = "collection-reconciliation-model";
@@ -112,16 +112,6 @@ impl ModelState {
             Event::ResolveConflict => self.open_conflict_id.is_some(),
         }
     }
-}
-
-fn fresh_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("engine db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WORKSPACE_ID, VERSION_ID, 1, &NoFaults)
-        .expect("main version");
-    (scratch, store)
 }
 
 fn write_text_for_object(
@@ -296,7 +286,7 @@ fn apply_event(
                 .entry(state.target_id().to_owned())
                 .or_insert_with(|| TARGET_OBJECT.to_owned());
         }
-        Event::Rename => {
+        Event::Rename | Event::ReplaceAtPath => {
             let old_path = state.target_path();
             let blob_sha256 = conn
                 .query_row(
@@ -334,47 +324,10 @@ fn apply_event(
             )
             .map_err(StorageError::persist_public)?;
             state.target_renamed = true;
-        }
-        Event::ReplaceAtPath => {
-            let old_path = state.target_path();
-            let blob_sha256 = conn
-                .query_row(
-                    "SELECT blob_sha256 FROM snapshots \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    params![WORKSPACE_ID, VERSION_ID, TARGET_OBJECT],
-                    |row| row.get::<_, String>(0),
-                )
-                .map_err(StorageError::persist_public)?;
-            let moment_id =
-                append_model_moment(conn, TARGET_OBJECT, RENAMED_TARGET_PATH, &blob_sha256)?;
-            conn.execute(
-                "DELETE FROM path_aliases \
-                 WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND object_id=?4",
-                params![WORKSPACE_ID, VERSION_ID, old_path, TARGET_OBJECT],
-            )
-            .map_err(StorageError::persist_public)?;
-            conn.execute(
-                "INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
-                 VALUES (?1,?2,?3,?4)",
-                params![WORKSPACE_ID, VERSION_ID, RENAMED_TARGET_PATH, TARGET_OBJECT],
-            )
-            .map_err(StorageError::persist_public)?;
-            conn.execute(
-                "UPDATE snapshots SET path=?4,updated_at_ms=updated_at_ms+1, \
-                   latest_moment_id=?5 \
-                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![
-                    WORKSPACE_ID,
-                    VERSION_ID,
-                    TARGET_OBJECT,
-                    RENAMED_TARGET_PATH,
-                    moment_id
-                ],
-            )
-            .map_err(StorageError::persist_public)?;
-            state.target_renamed = true;
-            insert_copy(conn, state, old_path)?;
-            state.copy_present = true;
+            if event == Event::ReplaceAtPath {
+                insert_copy(conn, state, old_path)?;
+                state.copy_present = true;
+            }
         }
         Event::CopyWithSameId => {
             insert_copy(conn, state, COPY_PATH)?;
@@ -500,15 +453,11 @@ fn object_is_present(conn: &Connection, object_id: &str) -> Result<bool, DomainE
     .map_err(Into::into)
 }
 
-fn indexed_field_count(
-    conn: &Connection,
-    record_id: &str,
-    field_name: &str,
-) -> Result<i64, DomainError> {
+fn indexed_name_count(conn: &Connection, record_id: &str) -> Result<i64, DomainError> {
     conn.query_row(
         "SELECT COUNT(*) FROM collection_record_fields \
-         WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3 AND field_name=?4",
-        params![WORKSPACE_ID, VERSION_ID, record_id, field_name],
+         WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3 AND field_name='Name'",
+        params![WORKSPACE_ID, VERSION_ID, record_id],
         |row| row.get(0),
     )
     .map_err(StorageError::persist_public)
@@ -567,7 +516,7 @@ fn assert_invariants(
             continue;
         }
         assert_eq!(
-            indexed_field_count(conn, record_id, "Name")?,
+            indexed_name_count(conn, record_id)?,
             1,
             "index_initialized binding lacks its current or retained field after {sequence:?}: {binding:?}"
         );
@@ -613,7 +562,7 @@ fn explore_sequences(
 
 #[test]
 fn bounded_reconciliation_event_sequences_preserve_collection_invariants() {
-    let (_scratch, mut store) = fresh_store();
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text_for_object(
         &mut store,
         "records/collection.yaml",
@@ -687,7 +636,7 @@ fn bounded_reconciliation_event_sequences_preserve_collection_invariants() {
 
 #[test]
 fn replacing_an_adopted_path_keeps_the_departed_objects_id_and_remints_the_replacement() {
-    let (_scratch, mut store) = fresh_store();
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text_for_object(
         &mut store,
         "records/collection.yaml",
