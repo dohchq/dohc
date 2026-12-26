@@ -4,7 +4,7 @@ import type { ChatWrite } from "../server/chatWrites";
 import { unfinished, type OutboxState } from "../server/outbox";
 import type { ChatMessage } from "../server/workspaceReads";
 import type { OutboxRecord } from "./conversationWrites";
-import type { OutboxScope } from "./outboxMessages";
+import { here, type OutboxScope } from "./outboxMessages";
 import type { Decision } from "./types";
 
 // A message's question or poll as the phone shows it, and the reply that answers it. An answer is an ordinary reply
@@ -88,13 +88,7 @@ export function answerRecords(
   const byQuestion = new Map<string, OutboxRecord[]>();
   for (const record of state.records) {
     const { write } = record;
-    if (
-      record.origin !== scope.origin ||
-      record.accountId !== scope.accountId ||
-      record.workspaceId !== scope.workspaceId ||
-      write.operation !== "reply" ||
-      write.args.resolves === undefined
-    )
+    if (!here(record, scope) || write.operation !== "reply" || write.args.resolves === undefined)
       continue;
     const question = write.args.resolves.messageId;
     byQuestion.set(question, [...(byQuestion.get(question) ?? []), record]);

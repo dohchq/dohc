@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { useLatest } from "../useLatest";
 import { useWatchAgents } from "../agents/useAgentStates";
 import { chatWords } from "@dohc/interface-words/notices";
@@ -5,7 +6,6 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
 import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import {
-  LegendList,
   type LegendListRef,
   type OnViewableItemsChangedInfo,
   type ViewabilityConfig,
@@ -43,7 +43,7 @@ import type {
   GroupStream,
   MissingChat,
 } from "../server/workspaceReads";
-import { useTheme, workspaceMarkFills } from "../theme";
+import { useTheme } from "../theme";
 import type { WakeRetry, WakeView } from "./chatWakeState";
 import {
   EmptyLine,
@@ -74,7 +74,6 @@ import {
   laneSwitched,
   lanesOf,
   replyWrite,
-  routeReply,
   threadReplyTarget,
   type Lanes,
   type ReplyTarget,
@@ -160,8 +159,8 @@ export function ServerConversation() {
         key={writesKey}
         threadId={id}
         messageId={message ?? null}
-        replyId={routeReply(reply, workspace, data.workspaceId)}
-        answerId={routeReply(answer, workspace, data.workspaceId)}
+        replyId={workspace === undefined ? null : (reply ?? null)}
+        answerId={workspace === undefined ? null : (answer ?? null)}
       />
     ) : (
       <Thread threadId={id} messageId={message ?? null} />
@@ -208,15 +207,7 @@ function openThread(
     readonly answer?: string;
   } = {},
 ) {
-  router.push({
-    pathname: "/chat/[id]",
-    params: {
-      id: threadId,
-      thread: "1",
-      ...(workspaceId === null ? {} : { workspace: workspaceId }),
-      ...at,
-    },
-  });
+  router.push(threadRoute(workspaceId, threadId, at));
 }
 
 /** A chat whose workspace is no longer the one open, as when another device hid it. */
@@ -315,7 +306,7 @@ function useScreenWrites(target: string, threads: readonly string[] = [], paused
   );
   const react = useReact(writes, rowScope);
   const accountName = useAccountName(signIn);
-  const you = useMemo(() => localAuthor(accountName, workspaceMarkFills), [accountName]);
+  const you = useMemo(() => localAuthor(accountName), [accountName]);
   const reactionsByMessage = useMemo(
     () => (state && rowScope ? reactionRecords(state, rowScope) : null),
     [state, rowScope],
@@ -386,6 +377,29 @@ function useScreenWrites(target: string, threads: readonly string[] = [], paused
   };
 }
 
+function pollActions(
+  chooser: ReturnType<typeof useChoose>,
+  byIdNow: () => ReadonlyMap<string, ChatMessage>,
+  isPost: (id: string) => boolean | null,
+): Pick<AnswerActions, "choose" | "answerFreeForm" | "decline"> {
+  const send = (
+    entry: Message,
+    run: (place: ReturnType<typeof answerPlace>, id: string) => Promise<boolean>,
+  ) => {
+    const byId = byIdNow();
+    const question = byId.get(entry.id);
+    const post = isPost(entry.id);
+    if (!question || post === null) return Promise.resolve(false);
+    return run(answerPlace(question, parentsIn(byId), { post, beside: true }), question.id);
+  };
+  return {
+    choose: (entry, option) => send(entry, (place, id) => chooser.choose(place, id, option)),
+    answerFreeForm: (entry, body) =>
+      send(entry, (place, id) => chooser.answerFreeForm(place, id, body)),
+    decline: (entry) => send(entry, (place, id) => chooser.decline(place, id)),
+  };
+}
+
 /** The parent of each message a read shows, by ID: undefined for one it doesn't show. */
 const parentsIn = (byId: ReadonlyMap<string, ChatMessage>) => (id: string) =>
   byId.get(id)?.parentMessageId;
@@ -431,11 +445,6 @@ const sameTitles = (
     keys.every((key) => Object.hasOwn(kept, key) && kept[key] === next[key])
   );
 };
-
-const sameMentions = (
-  kept: readonly PhoneMentionCandidate[] | undefined,
-  next: readonly PhoneMentionCandidate[] | undefined,
-) => (kept?.length ?? 0) === (next?.length ?? 0) && JSON.stringify(kept) === JSON.stringify(next);
 
 /** The folder an owned chat adds files into, where this phone can write files and the server named one. */
 function useFileFolder(group: { readonly fileFolder?: string } | null | undefined): string | null {
@@ -578,31 +587,7 @@ function WritableStream({
     ): AnswerActions => ({
       blocked: actions.blocked,
       problems: chooser.problems,
-      choose: (entry, option) => {
-        const byId = byIdNow();
-        const question = byId.get(entry.id);
-        if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), beside: true };
-        return chooser.choose(answerPlace(question, parentsIn(byId), how), question.id, option);
-      },
-      answerFreeForm: (entry, body) => {
-        const byId = byIdNow();
-        const question = byId.get(entry.id);
-        if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), beside: true };
-        return chooser.answerFreeForm(
-          answerPlace(question, parentsIn(byId), how),
-          question.id,
-          body,
-        );
-      },
-      decline: (entry) => {
-        const byId = byIdNow();
-        const question = byId.get(entry.id);
-        if (!question) return Promise.resolve(false);
-        const how = { post: postsNow().has(question.id), beside: true };
-        return chooser.decline(answerPlace(question, parentsIn(byId), how), question.id);
-      },
+      ...pollActions(chooser, byIdNow, (id) => postsNow().has(id)),
       answer: (entry) => {
         const question = byIdNow().get(entry.id);
         if (!question) return;
@@ -905,27 +890,7 @@ function WritableThread({
     (byIdNow: () => ReadonlyMap<string, ChatMessage>): AnswerActions => ({
       blocked: actions.blocked || post === null,
       problems: chooser.problems,
-      choose: (entry, option) => {
-        const byId = byIdNow();
-        const asked = byId.get(entry.id);
-        if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, beside: true };
-        return chooser.choose(answerPlace(asked, parentsIn(byId), how), asked.id, option);
-      },
-      answerFreeForm: (entry, body) => {
-        const byId = byIdNow();
-        const asked = byId.get(entry.id);
-        if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, beside: true };
-        return chooser.answerFreeForm(answerPlace(asked, parentsIn(byId), how), asked.id, body);
-      },
-      decline: (entry) => {
-        const byId = byIdNow();
-        const asked = byId.get(entry.id);
-        if (!asked || post === null) return Promise.resolve(false);
-        const how = { post, beside: true };
-        return chooser.decline(answerPlace(asked, parentsIn(byId), how), asked.id);
-      },
+      ...pollActions(chooser, byIdNow, () => post),
       answer: (entry) => {
         setAnswering(entry.id);
         setChosen(null);
@@ -1087,10 +1052,8 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
   const group = room
     ? (chats?.find((each) => each.id === groupId) ?? null)
     : groupForStream(chats, groupId);
-  const [ownLane, setOwnLane] = useState<Lane>("posts");
-  const lane = writes?.lane?.shown ?? ownLane;
-  const chooseLane = writes?.lane?.choose ?? setOwnLane;
-  const shownLane = laneSwitched(group) ? lane : null;
+  const lane = writes?.lane;
+  const shownLane = lane && laneSwitched(group) ? lane.shown : null;
   const feed = group?.kind === "group" && (group.type === "posts" || shownLane === "posts");
   const items = useMemo(
     () => (shownLane ? stream?.items.filter((item) => item.lane === shownLane) : stream?.items),
@@ -1141,7 +1104,6 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
           item.replyCount > 0
             ? { count: item.replyCount, lastMs: item.lastReplyAtMs ?? item.message.createdAtMs }
             : null,
-          workspaceMarkFills,
           shown,
         );
         if (item.lane !== "posts") return base;
@@ -1237,8 +1199,8 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
     useMemo(() => new Set(items?.map((item) => item.message.threadId)), [items]),
   );
   const lanes = useMemo(
-    () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
-    [shownLane, chooseLane],
+    () => (lane && shownLane ? <LaneSwitch lane={shownLane} onChoose={lane.choose} /> : null),
+    [shownLane, lane],
   );
   // Take the unread boundary once both the stream and chat list have settled (not stale/loading), or immediately from
   // an up-to-date cache when it already holds unread items (so markShownLanes can't move readPosition past them before
@@ -1369,9 +1331,7 @@ function Thread({
   const byId = useMemo(() => byIdOf(thread?.messages ?? []), [thread]);
   const shown = useMemo(() => shownById(thread?.messages ?? []), [thread]);
   const bases = useMemo(
-    () =>
-      thread?.messages.map((entry) => serverMessage(entry, null, workspaceMarkFills, shown)) ??
-      null,
+    () => thread?.messages.map((entry) => serverMessage(entry, null, shown)) ?? null,
     [thread, shown],
   );
   const decorate = writes?.message;
@@ -1515,7 +1475,7 @@ const Conversation = memo(function Conversation({
   const pollDrafts = useMemo(() => createPollDraftStore(), [data?.instance]);
   // Each message's mentions and files are drawn once for the candidates a read names, and the server's messages apart
   // from this phone's, so an outbox change draws only its own rows again.
-  const mentions = useKept(wakes?.mentions, sameMentions);
+  const mentions = wakes?.mentions;
   const linked = useMemo(() => {
     const candidates: readonly PhoneMention[] = mentions?.length ? phoneMentions(mentions) : [];
     const kept = new WeakMap<Message, Message>();
@@ -1713,7 +1673,6 @@ const Conversation = memo(function Conversation({
     [title, theme],
   );
   const header = <Stack.Screen options={screenOptions} />;
-  const readOnlyContent = useMemo(() => ({ paddingBottom: 24 + insets.bottom }), [insets.bottom]);
   const writableContent = useMemo(
     () => ({ paddingBottom: composer ? composerHeight + 24 : 24 + insets.bottom }),
     [composer, composerHeight, insets.bottom],
@@ -1777,44 +1736,25 @@ const Conversation = memo(function Conversation({
                   <EmptyLine text={workspaceWords.noMessages} />
                 ) : (
                   <View style={styles.screen}>
-                    {composer === undefined ? (
-                      <LegendList
-                        key={feed ? "feed" : "chat"}
-                        ref={list}
-                        data={items}
-                        extraData={wakeData}
-                        keyExtractor={keyOf}
-                        getItemType={itemType}
-                        estimatedItemSize={64}
-                        {...ends}
-                        {...(onViewableItemsChanged
-                          ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                          : {})}
-                        contentContainerStyle={readOnlyContent}
-                        renderItem={renderItem}
-                      />
-                    ) : (
-                      // Where writes are on, the list rides the keyboard with the composer, and its end clears the composer.
-                      <KeyboardAwareLegendList
-                        key={feed ? "feed" : "chat"}
-                        ref={list}
-                        data={items}
-                        extraData={wakeData}
-                        keyExtractor={keyOf}
-                        getItemType={itemType}
-                        estimatedItemSize={64}
-                        onScrollBeginDrag={dismissOnDrag}
-                        {...ends}
-                        keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
-                        keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-                        keyboardShouldPersistTaps="handled"
-                        {...(onViewableItemsChanged
-                          ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
-                          : {})}
-                        contentContainerStyle={writableContent}
-                        renderItem={renderItem}
-                      />
-                    )}
+                    <KeyboardAwareLegendList
+                      key={feed ? "feed" : "chat"}
+                      ref={list}
+                      data={items}
+                      extraData={wakeData}
+                      keyExtractor={keyOf}
+                      getItemType={itemType}
+                      estimatedItemSize={64}
+                      onScrollBeginDrag={dismissOnDrag}
+                      {...ends}
+                      keyboardOffset={Math.max(0, dockOffset(insets.bottom).opened)}
+                      keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+                      keyboardShouldPersistTaps="handled"
+                      {...(onViewableItemsChanged
+                        ? { onViewableItemsChanged, viewabilityConfig: onScreenConfig }
+                        : {})}
+                      contentContainerStyle={writableContent}
+                      renderItem={renderItem}
+                    />
                     {jumpToUnread}
                   </View>
                 )}

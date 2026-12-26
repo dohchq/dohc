@@ -374,7 +374,6 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
 export interface PickedChatFile {
   readonly name: string;
   readonly uri: string;
-  readonly size: number | null;
   readonly picture: boolean;
 }
 
@@ -398,7 +397,6 @@ export async function pickChatMedia(): Promise<readonly PickedChatFile[]> {
         asset.fileName ||
         `${picture ? "image" : "video"}-${newFileRequestId().slice(0, 12)}.${ext}`,
       uri: asset.uri,
-      size: typeof asset.fileSize === "number" ? asset.fileSize : null,
       picture,
     };
   });
@@ -414,7 +412,6 @@ export async function pickChatDocuments(): Promise<readonly PickedChatFile[]> {
   return result.assets.map((asset) => ({
     name: asset.name || "file",
     uri: asset.uri,
-    size: typeof asset.size === "number" ? asset.size : null,
     picture: IMAGE_EXTS.has(extensionOf(asset.name ?? "")),
   }));
 }

@@ -1,3 +1,5 @@
+import { markColor } from "../palette";
+import { formatDay } from "../dateFormat";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   chatMentions,
@@ -67,7 +69,7 @@ export const timeOf = (ms: number) => {
  * two authors. The server keeps no colour for a person, so their mark takes a fill by their name, the same in every
  * chat.
  */
-function author(entry: ChatMessage, fills: readonly string[]): Author {
+function author(entry: ChatMessage): Author {
   const id = `${entry.authorKind}:${entry.authorName}`;
   if (entry.authorKind === "agent")
     return {
@@ -76,65 +78,62 @@ function author(entry: ChatMessage, fills: readonly string[]): Author {
       kind: "agent",
       ...(entry.authorReported ? { reported: entry.authorReported } : {}),
     };
-  return personAuthor(id, entry.authorName, fills);
+  return personAuthor(id, entry.authorName);
 }
 
-/** A person by name, with their initials and the fill their name takes in every chat. */
-export function personAuthor(id: string, name: string, fills: readonly string[]): Author {
-  const hash = [...name].reduce((sum, char) => (sum * 31 + char.charCodeAt(0)) >>> 0, 0);
-  const initials = name
+/** Up to two initials from a person's name, for their mark. */
+export const personInitials = (name: string): string =>
+  name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((word) => [...word][0]?.toUpperCase() ?? "")
     .join("");
-  return { id, name, kind: "person", initials, hue: fills[hash % fills.length] };
+
+/** A person by name, with their initials and the fill their name takes in every chat. */
+export function personAuthor(id: string, name: string): Author {
+  const initials = personInitials(name);
+  return { id, name, kind: "person", initials, hue: markColor(name) };
 }
 
 /**
  * The author of a message only this phone has: the account, by the name the server will give the message, from its
  * name as the server has it (`SignIn.accountName`). Until that name is read, `accountName` is undefined and it's You.
  */
-export const localAuthor = (
-  accountName: string | null | undefined,
-  fills: readonly string[],
-): Author =>
+export const localAuthor = (accountName: string | null | undefined): Author =>
   personAuthor(
     "local:you",
     accountName === undefined
       ? chatWords.you
       : accountAuthorName(accountDisplayNameOf(accountName)),
-    fills,
   );
 
 // A read that keeps an unchanged message's object keeps its drawn message too, so its row doesn't draw again. A
 // question or poll is drawn again each time: its card shows the replies the read has.
 const plainMessages = new WeakMap<
   ChatMessage,
-  { readonly key: string; readonly fills: readonly string[]; readonly message: Message }
+  { readonly key: string; readonly message: Message }
 >();
 
 /** A message from the server, with its question or poll as the server has it. */
 export function serverMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
-  fills: readonly string[],
   shown?: Shown,
 ): Message {
-  if (entry.decisionState !== null) return drawnMessage(entry, replies, fills, shown);
+  if (entry.decisionState !== null) return drawnMessage(entry, replies, shown);
   ensureFormats();
   const key = `${formatOffset}:${replies ? `${replies.count}:${replies.lastMs}` : ""}`;
   const kept = plainMessages.get(entry);
-  if (kept && kept.key === key && kept.fills === fills) return kept.message;
-  const message = drawnMessage(entry, replies, fills, shown);
-  plainMessages.set(entry, { key, fills, message });
+  if (kept && kept.key === key) return kept.message;
+  const message = drawnMessage(entry, replies, shown);
+  plainMessages.set(entry, { key, message });
   return message;
 }
 
 function drawnMessage(
   entry: ChatMessage,
   replies: { count: number; lastMs: number } | null,
-  fills: readonly string[],
   shown?: Shown,
 ): Message {
   const deleted = entry.deletedAtMs !== undefined;
@@ -142,7 +141,7 @@ function drawnMessage(
   return {
     id: entry.id,
     threadId: entry.threadId,
-    author: author(entry, fills),
+    author: author(entry),
     at: timeOf(entry.createdAtMs),
     minute: Math.floor(entry.createdAtMs / 60_000),
     run: {
@@ -155,9 +154,7 @@ function drawnMessage(
     body: deleted ? [] : [{ text: entry.body }],
     ...(!deleted && entry.attachments.length > 0 ? { attachments: entry.attachments } : {}),
     ...(deleted ? { deleted: true as const } : {}),
-    ...(replies
-      ? { replies: { count: replies.count, last: timeOf(replies.lastMs), people: [] } }
-      : {}),
+    ...(replies ? { replies: { count: replies.count, last: timeOf(replies.lastMs) } } : {}),
     ...(decision ? { decision } : {}),
   };
 }
@@ -468,10 +465,7 @@ export function streamUnread(
     const eligible = boundedByRead
       ? indices.filter((index) => compareStreamPosition(itemPosition(items[index]!), read) > 0)
       : indices;
-    const start = Math.max(0, eligible.length - unread);
-    for (let cursor = start; cursor < eligible.length; cursor += 1) {
-      unreadIndices.add(eligible[cursor]!);
-    }
+    for (const index of eligible.slice(-unread)) unreadIndices.add(index);
   }
 
   if (unreadIndices.size === 0) return null;
@@ -542,13 +536,7 @@ export function reconcileUnreadSeen(
   const unreadKey = items[unreadIndex]?.key;
   if ((unreadKey !== undefined && viewableKeys.has(unreadKey)) || viewableKeys.has(unread.firstId))
     return { unread, state: "seen" };
-  let minVisible = -1;
-  for (let index = 0; index < items.length; index += 1) {
-    if (viewableKeys.has(items[index]!.key)) {
-      minVisible = index;
-      break;
-    }
-  }
+  const minVisible = items.findIndex((item) => viewableKeys.has(item.key));
   if (minVisible < 0) return seen;
   if (minVisible < unreadIndex)
     return seen?.unread === unread && seen.state === "away" ? { unread, state: "seen" } : seen;
@@ -567,7 +555,9 @@ export function conversationItems(
   unread?: Unread | null,
 ): ConversationItem[] {
   const today = dayKey(nowMs);
-  const yesterday = dayKey(nowMs - 86_400_000);
+  const previousDay = new Date(nowMs);
+  const year = previousDay.getFullYear();
+  const yesterday = dayKey(previousDay.setDate(previousDay.getDate() - 1));
   ensureFormats();
   const items: ConversationItem[] = [];
   let day: number | null = null;
@@ -581,7 +571,9 @@ export function conversationItems(
           ? workspaceWords.today
           : key === yesterday
             ? workspaceWords.yesterday
-            : dayFormat.format(at);
+            : new Date(at).getFullYear() === year
+              ? dayFormat.format(at)
+              : formatDay(at);
       items.push({ type: "day", key: `day:${key}`, label });
     }
     const previous = index > 0 ? messages[index - 1] : undefined;

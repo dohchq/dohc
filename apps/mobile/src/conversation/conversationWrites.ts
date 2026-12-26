@@ -117,21 +117,6 @@ export function replyWrite(target: ReplyTarget, body: string): Reply | null {
 }
 
 /**
- * The message a thread opens chosen to reply to or answer: the route's `reply` or `answer`, only when the route's
- * `workspace` is the one open. A route that names no workspace, or another, chooses nothing, so the phone never builds
- * a write meant for another.
- */
-export function routeReply(
-  reply: string | undefined,
-  workspace: string | undefined,
-  openWorkspaceId: string | null,
-): string | null {
-  return reply !== undefined && workspace !== undefined && workspace === openWorkspaceId
-    ? reply
-    : null;
-}
-
-/**
  * Where a thread's composer replies, given the message chosen to reply to and the messages a read shows: under that
  * message, at the thread's top when none is chosen, or null when a message is chosen and the read doesn't show it. Null
  * keeps Send off, so a reply to a message that's gone never goes to the thread's top.
@@ -329,7 +314,7 @@ export interface ConversationWrites {
 
 /** `isCurrent` says whether the screen's account and workspace are still the ones it asked for. */
 export function createConversationWrites(options: {
-  readonly outbox: WriteOutbox | null;
+  readonly outbox: WriteOutbox;
   readonly isCurrent: () => boolean;
   /** Rechecking the Room pauses new actions. An earlier send can still finish keeping its draft. */
   readonly paused?: () => boolean;
@@ -342,7 +327,7 @@ export function createConversationWrites(options: {
     key: string,
     run: (outbox: WriteOutbox) => Promise<T>,
   ): Promise<T | { readonly kind: "blocked" } | { readonly kind: "stale" }> {
-    if (!outbox || options.paused?.() || running.has(key) || blockedBy(outbox.state()) !== null)
+    if (options.paused?.() || running.has(key) || blockedBy(outbox.state()) !== null)
       return { kind: "blocked" };
     if (!isCurrent()) return { kind: "stale" };
     running.add(key);

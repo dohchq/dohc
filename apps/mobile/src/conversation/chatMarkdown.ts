@@ -34,7 +34,7 @@ export type ChatBlock =
       readonly items: readonly { readonly marker: string; readonly runs: readonly InlineRun[] }[];
     };
 
-const SYNTAX = /[*_~`[>#]|[-+][ \t]|---|\d[.)]\s|https?:\/\/|mailto:/iu;
+const SYNTAX = /[\\*_~`[>#]|[-+][ \t]|---|\d[.)]\s|https?:\/\/|mailto:/iu;
 
 /** Whether any of the text could be Markdown. When not, the message draws as one plain text. */
 export const hasMarkdownSyntax = (segments: readonly Segment[]): boolean =>
@@ -245,7 +245,7 @@ class Parser {
               start: start + item[0].length,
               end,
             });
-          else if (/^[ \t]{2,}\S/u.test(text) && items.length > 0) items.at(-1)!.end = end;
+          else if (/^[ \t]{2,}\S/u.test(text) && !fenceOf(text)) items.at(-1)!.end = end;
           else break;
           index += 1;
         }

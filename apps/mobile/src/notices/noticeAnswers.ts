@@ -236,8 +236,8 @@ const questionKey = (target: MessageTarget) =>
 
 export function createNoticeEditor(options: {
   readonly signIn: Pick<SignIn, "isCurrent">;
-  /** Where answers go. Without one, no answer opens. */
-  readonly outbox: WriteOutbox | null;
+  /** Where answers go. */
+  readonly outbox: WriteOutbox;
   /** The question the Notice names, as the latest list, sign-in and read verify it now, or null. */
   verify(noticeId: string): VerifiedQuestion | null;
   /** This phone's answers to the question, from the outbox now. */
@@ -280,7 +280,7 @@ export function createNoticeEditor(options: {
       return () => void listeners.delete(listener);
     },
     open(noticeId) {
-      if (stopped || !outbox || !signIn.isCurrent()) return false;
+      if (stopped || !signIn.isCurrent()) return false;
       const question = verify(noticeId);
       if (!question || !takesAnswer(question.question, answers(question.target))) return false;
       close();

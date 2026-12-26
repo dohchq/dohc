@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseChatMarkdown, type ChatBlock } from "./chatMarkdown";
+import { hasMarkdownSyntax, parseChatMarkdown, type ChatBlock } from "./chatMarkdown";
 import type { Segment } from "./types";
 
 const parse = (text: string) => parseChatMarkdown([{ text }]);
@@ -96,6 +96,17 @@ describe("links", () => {
 });
 
 describe("blocks", () => {
+  it("parses a lone punctuation escape", () => {
+    expect(hasMarkdownSyntax([{ text: "Hello\\!" }])).toBe(true);
+    expect(runs("Hello\\!")).toEqual([text("Hello!")]);
+  });
+  it("ends a list before an indented fence and keeps the following paragraph", () => {
+    expect(parse("- demo\n  ```js\n  first\n\n  last\n  ```\nDone")).toEqual([
+      { kind: "list", ordered: false, items: [{ marker: "•", runs: [text("demo")] }] },
+      { kind: "codeBlock", lang: "js", code: "  first\n\n  last" },
+      { kind: "paragraph", runs: [text("Done")] },
+    ]);
+  });
   it("draws a fenced code block as written, with its language", () => {
     expect(parse("Try:\n```ts\nconst a = **1**; // @Ice\n<b>\n```\nDone")).toEqual<ChatBlock[]>([
       { kind: "paragraph", runs: [text("Try:")] },

@@ -1,7 +1,16 @@
 import { SymbolView } from "expo-symbols";
 import { useRouter } from "expo-router";
 import { Ban, Check, Copy, MessageSquare, Reply, SmilePlus, X } from "../icons";
-import { memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
 import {
   AccessibilityInfo,
   Pressable,
@@ -70,11 +79,8 @@ export const MessageRow = memo(function MessageRow({
   onReply,
   answers,
   wakes,
-  wakesFailed = false,
-  onRetryWakes,
   wakeRetries,
   onRetryWake,
-  footer,
 }: {
   message: Message;
   continued: boolean;
@@ -92,15 +98,10 @@ export const MessageRow = memo(function MessageRow({
   answers?: AnswerActions;
   /** The wakes of a message the server has, from the latest read of its conversation's wakes. */
   wakes?: readonly PhoneChatWake[];
-  /** That read failed, so the wakes are from the read before. */
-  wakesFailed?: boolean;
-  onRetryWakes?(): void;
   /** Its conversation's lines' Try again states, by wake ID. */
   wakeRetries?: ReadonlyMap<string, WakeRetry>;
   /** Try again on one of its lines, where writes are on and the read holds. */
   onRetryWake?(wake: PhoneChatWake): void;
-  /** Optional attachments or extra content rendered under the message body. */
-  footer?: ReactNode;
 }) {
   const theme = useTheme();
   const paddingTop = continued ? (afterExtras ? 12 : 8) : 14;
@@ -169,7 +170,6 @@ export const MessageRow = memo(function MessageRow({
         ) : message.body.length > 0 ? (
           <Body segments={message.body} theme={theme} />
         ) : null}
-        {deleted ? null : footer}
         {message.local && actions ? (
           <LocalFooter mark={message.local} actions={actions} theme={theme} />
         ) : null}
@@ -185,8 +185,7 @@ export const MessageRow = memo(function MessageRow({
         {wakes && !deleted && message.local === undefined ? (
           <WakeState
             wakes={wakes}
-            failed={wakesFailed}
-            {...(onRetryWakes ? { onRetry: onRetryWakes } : {})}
+            failed={false}
             {...(wakeRetries ? { retries: wakeRetries } : {})}
             {...(onRetryWake ? { onRetryWake } : {})}
           />
@@ -236,13 +235,8 @@ export const MessageRow = memo(function MessageRow({
             accessibilityRole="button"
             {...delayedPress(onPrefetchReplies ? () => onPrefetchReplies(message) : undefined)}
             onPress={onOpenReplies ? () => onOpenReplies(message) : undefined}
-            accessibilityLabel={`${message.replies.count} replies, last at ${message.replies.last}`}
+            accessibilityLabel={`${workspaceWords.replies(message.replies.count)}, ${workspaceWords.lastReply(message.replies.last)}`}
           >
-            <View style={styles.pile}>
-              {message.replies.people.map((person) => (
-                <Avatar key={person.id} author={person} size={20} />
-              ))}
-            </View>
             <Text style={[styles.repliesText, { color: theme.accent }]}>
               {workspaceWords.replies(message.replies.count)}
             </Text>
@@ -643,22 +637,30 @@ function ReactionChip({
   );
 }
 
-function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
+function ToolChip({
+  theme,
+  ...press
+}: Omit<ComponentProps<typeof RipplePressable>, "radius"> & { theme: Theme }) {
   return (
     <RipplePressable
+      {...press}
       radius={13}
       hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
       android_ripple={ripple(theme)}
-      onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={chatWords.reply}
       style={({ pressed }) => [
         styles.reaction,
         styles.tool,
         { borderColor: theme.reactionLine },
         pressFill(theme, pressed),
       ]}
-    >
+    />
+  );
+}
+
+function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
+  return (
+    <ToolChip theme={theme} onPress={onPress} accessibilityLabel={chatWords.reply}>
       <SymbolView
         name="arrowshape.turn.up.left"
         size={14}
@@ -666,7 +668,7 @@ function ReplyButton({ onPress, theme }: { onPress(): void; theme: Theme }) {
         tintColor={theme.muted}
         fallback={<Reply size={15} color={theme.muted} strokeWidth={2} />}
       />
-    </RipplePressable>
+    </ToolChip>
   );
 }
 
@@ -675,22 +677,13 @@ const quiet = { sendable: true, discardsPending: false };
 function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
   const [copied, markCopied] = useCopiedMark();
   return (
-    <RipplePressable
-      radius={13}
-      hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
-      android_ripple={ripple(theme)}
+    <ToolChip
+      theme={theme}
       onPress={() => {
         copyText(messageText(message));
         markCopied();
       }}
-      accessibilityRole="button"
       accessibilityLabel={copied ? documentWords.copied : chatWords.copyText}
-      style={({ pressed }) => [
-        styles.reaction,
-        styles.tool,
-        { borderColor: theme.reactionLine },
-        pressFill(theme, pressed),
-      ]}
     >
       {copied ? (
         <SymbolView
@@ -709,7 +702,7 @@ function CopyButton({ message, theme }: { message: Message; theme: Theme }) {
           fallback={<Copy size={15} color={theme.muted} strokeWidth={2} />}
         />
       )}
-    </RipplePressable>
+    </ToolChip>
   );
 }
 
@@ -796,22 +789,13 @@ function MessageActions({
             </Animated.View>
           );
         })}
-        <RipplePressable
-          radius={13}
+        <ToolChip
+          theme={theme}
           ref={opener}
-          hitSlop={{ ...slopTo(26), left: 4, right: 4 }}
-          android_ripple={ripple(theme)}
           disabled={blocked}
           onPress={() => setPicking(!picking)}
-          accessibilityRole="button"
           accessibilityLabel={chatWords.addReaction}
           accessibilityState={{ disabled: blocked, expanded: picking }}
-          style={({ pressed }) => [
-            styles.reaction,
-            styles.tool,
-            { borderColor: theme.reactionLine },
-            pressFill(theme, pressed),
-          ]}
         >
           <SymbolView
             name="face.smiling"
@@ -822,7 +806,7 @@ function MessageActions({
               <SmilePlus size={15} color={blocked ? theme.subtle : theme.muted} strokeWidth={2} />
             }
           />
-        </RipplePressable>
+        </ToolChip>
         {onReply ? (
           <ReplyButton
             onPress={() => {
@@ -986,79 +970,16 @@ function AgentTarget({
   name: Box | null;
   onLongPress(): void;
 }) {
-  return sampleBuild ? (
-    <SampleAgentTarget author={author} top={top} name={name} onLongPress={onLongPress} />
-  ) : (
-    <ServerAgentTarget author={author} top={top} name={name} onLongPress={onLongPress} />
-  );
-}
-
-function SampleAgentTarget({
-  author,
-  top,
-  name,
-  onLongPress,
-}: {
-  author: Author;
-  top: number;
-  name: Box | null;
-  onLongPress(): void;
-}) {
-  const router = useRouter();
-  return (
-    <AgentTargetButton
-      author={author}
-      top={top}
-      name={name}
-      onPress={() => router.push({ pathname: "/agent-card", params: { id: author.id } })}
-      onLongPress={onLongPress}
-    />
-  );
-}
-
-function ServerAgentTarget({
-  author,
-  top,
-  name,
-  onLongPress,
-}: {
-  author: Author;
-  top: number;
-  name: Box | null;
-  onLongPress(): void;
-}) {
   const router = useRouter();
   const { data } = useAccountStores();
-  return (
-    <AgentTargetButton
-      author={author}
-      top={top}
-      name={name}
-      onPress={() => {
-        if (!data) return;
-        router.push({
-          pathname: "/agent-card",
-          params: { card: rememberAgentCard(author, data.instance) },
-        });
-      }}
-      onLongPress={onLongPress}
-    />
-  );
-}
-
-function AgentTargetButton({
-  author,
-  top,
-  name,
-  onPress,
-  onLongPress,
-}: {
-  author: Author;
-  top: number;
-  name: Box | null;
-  onPress(): void;
-  onLongPress(): void;
-}) {
+  const onPress = () => {
+    if (sampleBuild) router.push({ pathname: "/agent-card", params: { id: author.id } });
+    else if (data)
+      router.push({
+        pathname: "/agent-card",
+        params: { card: rememberAgentCard(author, data.instance) },
+      });
+  };
   // The byline starts after the 36 pt mark and the row's 10 pt gap.
   const nameLeft = name ? 46 + name.x : 36;
   const width = name ? nameLeft + name.width : 36;
@@ -1248,7 +1169,6 @@ const styles = StyleSheet.create({
     alignSelf: "flex-start",
     minHeight: 22,
   },
-  pile: { flexDirection: "row", gap: 3, marginRight: 2 },
   repliesText: { fontSize: 14, fontWeight: "600" },
   fill: { flex: 1, alignItems: "center", justifyContent: "center" },
   initials: { color: "#fff", fontWeight: "700" },
