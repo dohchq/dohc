@@ -195,6 +195,45 @@ it("lists every part of the change and what it does to the existing records", ()
   expect(rows.map((row) => CollectionChangeRow.parse(row))).toEqual(rows);
 });
 
+it("names a changed record key when only the definition changes", () => {
+  const next = structuredClone(iceEdit);
+  next.tables[0]!.primaryKey = "email";
+  const previous = revision(iceEdit, 3, 1);
+  const rows = collectionChangeRows({
+    previous,
+    next: { ...revision(next, 4, 1), schemaSha256: previous.schemaSha256 },
+    operationSource: change.operationSource,
+    migrationSql: "SELECT 1;",
+    migrationPath: null,
+  });
+  expect(words(rows, "present").map((row) => row.text)).toEqual([
+    "Changes the record key for Volunteers from id to email",
+  ]);
+  expect(historyCanUndoCollectionChange(rows)).toBe(false);
+  expect(rows.map((row) => CollectionChangeRow.parse(row))).toEqual(rows);
+});
+
+it("shows the storage table and record key alongside an added field", () => {
+  const next = structuredClone(iceEdit);
+  next.tables[0]!.primaryKey = "email";
+  next.tables[0]!.sqlName = "signups";
+  next.tables[0]!.fields.push(asked.tables[0]!.fields.at(-1)!);
+  const rows = collectionChangeRows({
+    ...change,
+    previous: revision(iceEdit, 3, 1),
+    next: revision(next, 4, 1),
+  });
+  expect(words(rows, "past").map((row) => row.text)).toEqual(
+    expect.arrayContaining([
+      "Changed the record key for Volunteers from id to email",
+      "Changed the storage table for Volunteers from volunteers to signups",
+    ]),
+  );
+  expect(rows.map((row) => CollectionChangeRow.parse(row))).toEqual(rows);
+  expect(rows.some((row) => row.kind === "field-added")).toBe(true);
+  expect(historyCanUndoCollectionChange(rows)).toBe(false);
+});
+
 it("warns when an action would stop asking a person first", () => {
   const rules = (needsApproval?: true): DatasetDefinition => ({
     ...volunteers,
