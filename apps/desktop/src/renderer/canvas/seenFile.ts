@@ -138,7 +138,7 @@ export function useSeenDoc(
     const stop = seen.editing();
     const meta = doc.getMap("meta");
     let open = true;
-    let editedHere = false;
+    let editedHere = seen.typed();
     const waitingForSketch = () => editedHere && stillSaving();
     const onTransaction = (transaction: Y.Transaction) => {
       // What the engine notes about the file is not part of what it shows.

@@ -85,6 +85,10 @@ vi.mock("@excalidraw/excalidraw", () => {
 import ExcalidrawCanvas from "./ExcalidrawCanvas";
 import { EMPTY_EXCALIDRAW_DOCUMENT, parseExcalidrawDocument } from "./excalidrawDocument";
 import { hasPendingYDocDeliveries, settleYDocDeliveries } from "./pendingYDocDeliveries";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+
+const saveWaiting = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("./collab/engineDocLease", () => ({ saveWaitingEngineDocs: saveWaiting }));
 
 const animationFrames = new Map<number, FrameRequestCallback>();
 let nextAnimationFrame = 1;
@@ -317,11 +321,16 @@ const SKETCH = parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT);
 const FILE = { workspaceId: "ws", path: "sketch.excalidraw" };
 
 /** A canvas on its own document, with the clock and every write to the document in hand. */
-async function drawingCanvas() {
+async function drawingCanvas(visible?: boolean) {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
+  const canvas = <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />;
   const view = render(
-    <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />,
+    visible === undefined ? (
+      canvas
+    ) : (
+      <CanvasVisible.Provider value={visible}>{canvas}</CanvasVisible.Provider>
+    ),
   );
   await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -345,6 +354,21 @@ async function drawingCanvas() {
     drawn: () => foldScene(doc).elements.find(({ id }) => id === "stroke")?.version,
   };
 }
+
+it("saves the full stroke when switching away from a mounted sketch widget", async () => {
+  const { doc, draw, drawn, view } = await drawingCanvas(true);
+  draw(1);
+  draw(2);
+  expect(drawn()).toBe(1);
+  saveWaiting.mockClear();
+  view.rerender(
+    <CanvasVisible.Provider value={false}>
+      <ExcalidrawCanvas document={SKETCH} readOnly={false} sceneDoc={doc} file={FILE} />
+    </CanvasVisible.Provider>,
+  );
+  expect(drawn()).toBe(2);
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith(FILE.workspaceId, [FILE.path]);
+});
 
 it("writes a stroke at once, then twice a second, and in full when it ends", async () => {
   const { draw, drawn, writes } = await drawingCanvas();

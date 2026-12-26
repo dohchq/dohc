@@ -284,6 +284,31 @@ it("keeps what it knew when a picture's file can't be read, and leaves out pictu
   expect(lit()).toBe(false);
 });
 
+it.each([false, true])(
+  "reopens before the final sketch token read, with another visit: %s",
+  async (visit) => {
+    const doc = new Y.Doc();
+    const { view } = await open(doc, true);
+    act(() => view.getByText("Type").focus());
+    await type(doc, "mine");
+    await pass(3_000);
+    view.unmount();
+    if (visit) {
+      const middle = await open(doc, true);
+      await pass(3_000);
+      middle.view.unmount();
+    }
+    await pass(visit ? 4_000 : 7_000);
+    token = "2";
+    await pass(1_000);
+    await open(doc);
+    await pass(2_000);
+    expect(lit()).toBe(false);
+    await type(doc, "theirs", ENGINE_SOURCED_ORIGIN);
+    expect(lit()).toBe(true);
+  },
+);
+
 it.each(["version", "close", "second view"])(
   "recognizes a sketch's own delayed save on %s",
   async (how) => {

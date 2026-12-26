@@ -28,13 +28,13 @@ import type {
 } from "./ydocWireContract";
 
 const DEFAULT_SETTLE_DEBOUNCE_MS = 800;
-// Each change restarts the settle wait. Nonstop changes still settle this often.
-const MAX_SETTLE_WAIT_MS = 60_000;
 
 /** When an edited document is saved to its file, from this edit until an edit names other timing. */
 export interface SettleTiming {
   // Replaces the settle debounce, for remote changes too.
   delayMs?: number;
+  // Only drawings need periodic saves during continuous edits.
+  maxWaitMs?: number;
   // The least wait before a failed settle runs again. A settle holds the engine,
   // so between a paused note's gathered updates it would hold back the typing.
   retryFloorMs?: number;
@@ -402,7 +402,8 @@ export async function openEngineYdocProviderSession(
 
   function requestSettle(): void {
     const now = performance.now();
-    unsettledSince ??= now;
+    const { maxWaitMs } = namedTiming;
+    unsettledSince = maxWaitMs === undefined ? null : (unsettledSince ?? now);
     // A failed save is already late, so edits after it keep the short wait.
     const retrying = transientRetryMs !== null;
     const delay = retrying
@@ -412,7 +413,11 @@ export async function openEngineYdocProviderSession(
     // need a quiet period after each edit before the engine can retry.
     if (retrying && cancelSettle && !namedTiming.retryFloorMs && settleDue <= now + delay) return;
     cancelSettle?.();
-    armSettleTimer(Math.min(delay, Math.max(0, unsettledSince + MAX_SETTLE_WAIT_MS - now)));
+    armSettleTimer(
+      maxWaitMs === undefined || unsettledSince === null
+        ? delay
+        : Math.min(delay, Math.max(0, unsettledSince + maxWaitMs - now)),
+    );
   }
 
   function trackLocalOperation(

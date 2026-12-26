@@ -406,15 +406,18 @@ export function CanvasInk(props: Props) {
   useEffect(() => {
     if (wasActive.current && !active) {
       editor.current?.flush();
-      // The previous canvas stays mounted, so closing its lease won't save the drawing yet.
-      void saveWaitingEngineDocs(workspaceId, [path]);
       // Leaving Draw by its button or by Ask in Room leaves focus where it went.
       const focused = document.activeElement;
       if (!focused || focused === document.body || focused.closest(".cv-draw, .cv-ink-tools"))
         focusStage();
     }
     wasActive.current = active;
-  }, [active, workspaceId, path]);
+  }, [active]);
+  // Draw can close before the new file opens. The editor delivers the remaining
+  // marks in its layout effect as soon as the session arrives.
+  useEffect(() => {
+    if (opened && !active && session) void saveWaitingEngineDocs(workspaceId, [path]);
+  }, [opened, active, session, workspaceId, path]);
 
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];

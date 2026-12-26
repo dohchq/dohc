@@ -339,6 +339,20 @@ it("holds an exit while the first drawing can't be saved, and lets it go once it
   expect(hasPendingEditorDrafts()).toBe(false);
 });
 
+it("saves marks made during creation when Draw has already closed", async () => {
+  const made = Promise.withResolvers<void>();
+  files.create.mockReturnValueOnce(made.promise);
+  const view = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box], true));
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box, arrow], true));
+  view.rerender(<Stage placements={[]} exists={false} />);
+  saveWaiting.mockClear();
+  await act(async () => made.resolve());
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
+});
+
 it("holds an exit until the first drawing's file is made and open", async () => {
   engine.opening = true;
   const made = Promise.withResolvers<void>();

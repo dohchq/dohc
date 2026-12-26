@@ -10,7 +10,15 @@ import {
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./excalidrawTheme.css";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
@@ -30,6 +38,8 @@ import {
 } from "./collab/excalidrawPresence";
 import { registerYDocDelivery, type EditedFile } from "./pendingYDocDeliveries";
 import { useColorScheme } from "./useColorScheme";
+import { CanvasVisible } from "./ui/CanvasTopLayer";
+import { saveWaitingEngineDocs } from "./collab/engineDocLease";
 
 export type ExcalidrawCanvasProps = {
   document: ExcalidrawDocument;
@@ -293,6 +303,13 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     // If editing has just stopped, this was drawn before. The document sends nothing more, but the copy set aside gets it.
     if (pending) pending.images.apply(pending);
   }, []);
+  // Switching canvases keeps the previous editor mounted, including any held stroke.
+  const visible = useContext(CanvasVisible);
+  useLayoutEffect(() => {
+    if (visible || !sceneBinding || !props.file) return;
+    writePendingScene();
+    void saveWaitingEngineDocs(props.file.workspaceId, [props.file.path]);
+  }, [visible, sceneBinding, props.file, writePendingScene]);
   const holdWrites = useCallback(() => {
     heldWriteTimer.current = setTimeout(() => {
       heldWriteTimer.current = undefined;

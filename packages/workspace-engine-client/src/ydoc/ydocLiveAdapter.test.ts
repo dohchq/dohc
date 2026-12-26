@@ -1740,7 +1740,7 @@ describe("YdocLiveAdapter", () => {
           plaintextUpdate(provider.initialUpdate, (body) => {
             body.insert(0, "b");
           }),
-          { settleTiming: { delayMs } },
+          { settleTiming: { delayMs, maxWaitMs: delayMs ? 60_000 : undefined } },
         );
       await edit(10_000);
       expect(delays).toEqual([800, 10_000]);
@@ -1760,6 +1760,26 @@ describe("YdocLiveAdapter", () => {
       expect(delays.at(-1)).toBe(800);
       await provider.settleNow();
       expect(scheduler.armed).toHaveLength(0);
+      await provider.close({ settle: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a paused note's quiet period even after a minute of typing", async () => {
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      const { provider, delays } = await openAgainstABlockedSettle("a");
+      const type = () =>
+        provider.applyLocalUpdate(
+          plaintextUpdate(provider.initialUpdate, (body) => body.insert(0, "b")),
+          { settleTiming: { delayMs: 2_000, retryFloorMs: 2_000 } },
+        );
+      for (let second = 0; second <= 60; second++) {
+        await type();
+        expect(delays.at(-1)).toBe(2_000);
+        vi.advanceTimersByTime(1_000);
+      }
       await provider.close({ settle: false });
     } finally {
       vi.useRealTimers();

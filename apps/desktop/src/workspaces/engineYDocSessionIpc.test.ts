@@ -1374,13 +1374,13 @@ it("saves a sketch in this home later than a note, and keeps a paused note's del
     });
     const timing = vi.mocked(session.applyLocalUpdate).mock.calls[0]![2]!.settleTiming;
     await h.ipc.shutdown();
-    return [timing?.delayMs, timing?.retryFloorMs];
+    return [timing?.delayMs, timing?.retryFloorMs, timing?.maxWaitMs];
   };
-  expect(await timing("scene")).toEqual([10_000, undefined]);
-  expect(await timing("scene", { paused: true })).toEqual([10_000, 2_000]);
-  expect(await timing("richdoc")).toEqual([undefined, undefined]);
-  expect(await timing("richdoc", { paused: true })).toEqual([2_000, 2_000]);
-  expect(await timing("richdoc", { shared: true })).toEqual([undefined, undefined]);
+  expect(await timing("scene")).toEqual([10_000, undefined, 60_000]);
+  expect(await timing("scene", { paused: true })).toEqual([10_000, 2_000, 60_000]);
+  expect(await timing("richdoc")).toEqual([undefined, undefined, undefined]);
+  expect(await timing("richdoc", { paused: true })).toEqual([2_000, 2_000, undefined]);
+  expect(await timing("richdoc", { shared: true })).toEqual([undefined, undefined, undefined]);
 });
 
 describe("isCleanWindowSession", () => {

@@ -1362,6 +1362,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   attribution: { actorKind: "human", onBehalfOf: person, depth: 0 },
                   settleTiming: {
                     delayMs: sketch ? SKETCH_SAVE_DELAY_MS : pausedDelayMs,
+                    maxWaitMs: sketch ? 60_000 : undefined,
                     retryFloorMs: pausedDelayMs,
                   },
                 },
