@@ -387,13 +387,30 @@ async fn a_push_that_learns_late_what_was_missing_does_not_send_it_again() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_push_hears_what_refused_an_upload_whichever_files_it_wants() {
+async fn a_push_hears_an_ended_sign_in_whichever_files_it_wants() {
     let lane = Lane::default();
     *lane.refusal.lock().unwrap() = Some(RelayError::Unauthorized);
     assert_eq!(lane.send("a", "epoch").await, None);
     let refused = Some(Err(RelayError::Unauthorized));
     assert_eq!(lane.send("b", "epoch").await, refused);
     assert_eq!(lane.requests(), [answered("a")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_file_refusal_only_reaches_pushes_waiting_for_that_batch() {
+    for (first, next) in [("a", "b"), ("ab", "bc")] {
+        let lane = Lane::default();
+        *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
+        assert_eq!(lane.send(first, "epoch").await, None);
+        let began = Instant::now();
+        // The refusal comes while another request waits for the link.
+        assert_eq!(lane.send(next, "epoch").await, None);
+        let refused = Some(Err(RelayError::QuotaExceeded));
+        assert_eq!(lane.send_for(first, "epoch", began).await, refused);
+        assert_eq!(lane.send_for(next, "epoch", began).await, None);
+        assert_eq!(lane.send(next, "epoch").await, Some(Ok(())));
+        assert_eq!(lane.requests(), [answered(first), answered(next)]);
+    }
 }
 
 /// As when the server has no room for one large file, but has for the next.

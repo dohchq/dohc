@@ -345,6 +345,12 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
     ) {
         return WireError::new(ErrorCode::Overloaded, "file-locked");
     }
+    if matches!(
+        error,
+        RuntimeError::Materialize(dohc_engine_files::MaterializeError::StaleTarget)
+    ) {
+        return WireError::new(ErrorCode::InvalidParams, "conflict-stale-target");
+    }
     // The other busy thing, and the same answer. `StorageError::FileLocked` is
     // the store reporting itself intact and the operation retryable: writers
     // met inside SQLite and the bounded retry budget ran out. Waiting fixes it.

@@ -422,7 +422,17 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
     await write(root, "film.mov", "only here");
     const requests: Request[] = [];
-    const engine = liveCapture(root, loopback, { requests });
+    let edited = false;
+    const onError = vi.fn();
+    const engine = capture(root, {
+      onError,
+      rustEngineSessions: mockLiveSessions(loopback, requests, undefined, async (request) => {
+        if (request.method === "files.replace" && !edited) {
+          edited = true;
+          await write(root, "film.mov", "a second edit");
+        }
+      }),
+    });
     try {
       const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
       await engine.runRelaySync((page) =>
@@ -435,20 +445,25 @@ describe("workspaceEngineCapture relay sync materialization", () => {
           { ...change, path: "new.mov" },
         ]),
       );
-      for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
+      expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
       expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("only here");
+      await engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }]));
+      for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
+      expect(await readFile(join(root, "film (kept copy 2).mov"), "utf8")).toBe("a second edit");
       const sent = (method: string) =>
         requests.filter((request) => request.method === method).map((request) => request.params);
       expect(sent("files.materializeHeads")).toEqual([
         { files: [{ path: "new.mov", diskSha256: null }] },
       ]);
-      expect(sent("files.replace")).toEqual([
-        {
+      expect(sent("files.replace")).toEqual(
+        ["only here", "a second edit"].map((text) => ({
           path: "film.mov",
           temporary: expect.stringMatching(/^\.dohc-write-/),
           sha256: createHash("sha256").update(film).digest("hex"),
-        },
-      ]);
+          diskSha256: sha256Utf8(text),
+        })),
+      );
       expect(sent(VERSIONED_METHOD.binaryReadBlob)).toEqual([]);
     } finally {
       await engine.stop();

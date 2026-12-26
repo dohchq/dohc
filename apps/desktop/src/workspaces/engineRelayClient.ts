@@ -513,8 +513,9 @@ function isSpentPullToken(error: unknown): boolean {
 
 function translateRelayError(method: string, error: unknown): never {
   if (!(error instanceof DaemonRefusalError)) throw error;
-  const savedClaimRefusal = method === "sync.push" && error.message === "relay-claim-refused";
-  if (method === "sync.push" && error.wireCode === "IDENTITY_REQUIRED" && !savedClaimRefusal) {
+  const uploading = method === "sync.push" || method === "sync.sendLargeFiles";
+  const savedClaimRefusal = uploading && error.message === "relay-claim-refused";
+  if (uploading && error.wireCode === "IDENTITY_REQUIRED" && !savedClaimRefusal) {
     throw new RelayIdentityMissingError();
   }
   if (method === "sync.claim" || savedClaimRefusal) {

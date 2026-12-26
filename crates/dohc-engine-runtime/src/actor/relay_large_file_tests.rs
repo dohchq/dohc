@@ -714,12 +714,9 @@ async fn a_long_upload_answers_in_time_and_the_next_call_goes_on() {
     }
 }
 
-async fn sends_the_rest_in_the_next_call(thinks: Duration, parts_take: Duration, arrived: usize) {
-    let (_scratch, path) = home();
-    let supervisor = crate::WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+async fn change_film(actor: &ActorHandle) -> Vec<String> {
     // A home sends large files once it has synced.
-    pull(&actor, &[film(1)], false).await;
+    pull(actor, &[film(1)], false).await;
     let film = film(0);
     let parts: Vec<String> = film.chunks(FILE_PART_BYTES).map(hex_sha256).collect();
     let capture = dohc_engine_domain::CaptureIngestBinary {
@@ -746,6 +743,46 @@ async fn sends_the_rest_in_the_next_call(thinks: Duration, parts_take: Duration,
         .await
         .unwrap();
 
+    parts
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_caller_can_stop_waiting_for_parts_after_the_manifest() {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    change_film(&actor).await;
+    let relay = Relay::new(Duration::ZERO);
+    *relay.parts_take.lock().unwrap() = Duration::from_secs(15);
+    let token = CancellationToken::new();
+    let send = actor.relay_with_io(
+        AnsweredBy::default(),
+        RelayOperation::SendLargeFiles {
+            workspace_id: "ws".into(),
+        },
+        LeaseRegistry::default(),
+        token.clone(),
+        None,
+        |request, _| {
+            let relay = Arc::clone(&relay);
+            if !request.uploads().is_empty() {
+                token.cancel();
+            }
+            async move { relay.answer(request).await }
+        },
+    );
+    let sent = relay_slow_link_tests::as_time_passes(&actor, send).await;
+    assert!(matches!(sent, Err(RuntimeError::Cancelled)), "{sent:?}");
+    assert!(relay.taken.lock().unwrap().is_empty());
+    supervisor.close(&path).unwrap();
+}
+
+async fn sends_the_rest_in_the_next_call(thinks: Duration, parts_take: Duration, arrived: usize) {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let parts = change_film(&actor).await;
     let relay = Relay::new(Duration::ZERO);
     let send = || RelayOperation::SendLargeFiles {
         workspace_id: "ws".into(),

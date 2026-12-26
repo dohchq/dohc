@@ -838,6 +838,9 @@ pub enum MaterializeError {
     /// example, it is a directory or special file). The job remains pending.
     #[error("secret materialization target is not a bounded regular file")]
     BlockedTarget,
+    /// Another save followed the caller's check of the file being replaced.
+    #[error("the file changed before it could be replaced")]
+    StaleTarget,
     /// The atomic replace exhausted its bounded retry budget on transient
     /// sharing violations; the job is left pending for startup replay.
     #[error("atomic replace exhausted {MAX_REPLACE_ATTEMPTS} attempts (file locked)")]
@@ -884,6 +887,7 @@ impl MaterializeError {
             MaterializeError::UnsafeTargetPath => "unsafe-target-path",
             MaterializeError::SymlinkTarget => "symlink-target",
             MaterializeError::BlockedTarget => "blocked-target",
+            MaterializeError::StaleTarget => "conflict-stale-target",
             MaterializeError::FileLocked => "file-locked",
             MaterializeError::RecoveryUnavailable => "recovery-unavailable",
             MaterializeError::TooLarge { .. } => "materialize-too-large",
@@ -5729,11 +5733,13 @@ fn filesystem_job_component(id: &str) -> String {
 /// this user. A temp a stopped write left at
 /// that name is removed first. A rename another program's handle blocks is
 /// retried as a job's is, and ends as `FileLocked` if the file stays held.
+/// When the caller approved a preimage, check it again at each rename.
 pub fn replace_file_whole(
     root: &Path,
     rel: &str,
     temp_name: &str,
     content: &[u8],
+    approved: Option<&Preimage>,
 ) -> Result<(), MaterializeError> {
     let id = temp_name
         .strip_prefix(".dohc-write-")
@@ -5751,6 +5757,15 @@ pub fn replace_file_whole(
             .map_err(|err| MaterializeError::io(&tmp, &err))?;
         drop(file);
         retry_while_locked(&target, &target, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
+            if let Some(expected) = approved {
+                // Hashing a large file can take long enough for another save.
+                let seen = seen_at(&target)?;
+                if !preimage_matches(expected, &read_current_no_follow(&target)?)
+                    || seen != seen_at(&target)?
+                {
+                    return Err(MaterializeError::StaleTarget);
+                }
+            }
             match std::fs::rename(&tmp, &target) {
                 Ok(()) => Ok(Attempt::Done(())),
                 Err(err) if is_transient_lock(&err) => Ok(Attempt::Locked(err)),
@@ -6427,7 +6442,7 @@ mod tests {
     #[cfg(windows)]
     fn replace_notes(scratch: &Scratch) -> Result<(), MaterializeError> {
         let root = std::fs::canonicalize(&scratch.root).unwrap();
-        replace_file_whole(&root, "notes.md", ".dohc-write-1.tmp", b"new")
+        replace_file_whole(&root, "notes.md", ".dohc-write-1.tmp", b"new", None)
     }
 
     #[cfg(windows)]
@@ -6471,7 +6486,7 @@ mod tests {
         }
         fn by_replace(scratch: &Scratch) {
             let root = std::fs::canonicalize(&scratch.root).unwrap();
-            replace_file_whole(&root, ".env", ".dohc-write-1.tmp", b"new").unwrap();
+            replace_file_whole(&root, ".env", ".dohc-write-1.tmp", b"new", None).unwrap();
         }
         let writes: [ScratchWrite; 3] = [
             ("job", by_job),

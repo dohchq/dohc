@@ -13,6 +13,8 @@ import {
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
 import {
+  RelayClaimRefusedError,
+  RelayIdentityMissingError,
   RelayUnauthorizedError,
   RelayUnreachableError,
   SharedChannelPushError,
@@ -1011,6 +1013,22 @@ describe("EngineRelayClient", () => {
     for (const answer of expected) expect(await client.sendLargeFiles()).toEqual(answer);
     await expect(client.sendLargeFiles()).rejects.toBeInstanceOf(RelayBusyError);
     await sessions.closeAll();
+  });
+
+  it.each([
+    ["identity-required", RelayIdentityMissingError],
+    ["relay-claim-refused", RelayClaimRefusedError],
+  ] as const)("handles %s when sending large files", async (message, expected) => {
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.sendLargeFiles") return undefined;
+      throw new DaemonRefusalError({ code: "IDENTITY_REQUIRED", message, retry: "no" }, undefined);
+    });
+    const { sessions, client } = await harness(daemon);
+    try {
+      await expect(client.sendLargeFiles()).rejects.toBeInstanceOf(expected);
+    } finally {
+      await sessions.closeAll();
+    }
   });
 
   it("tells a push the server refused at a limit from other failures", async () => {

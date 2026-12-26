@@ -103,17 +103,19 @@ fn show_files_in_questions(
     }
 }
 
-/// Whether a refusal is about one file, so that the others can still go.
-fn is_about_one_file(error: &RelayError) -> bool {
-    matches!(
-        error,
-        RelayError::QuotaExceeded
-            | RelayError::PayloadTooLarge
-            | RelayError::BadRequest
-            | RelayError::BlobInvalid
-            // As when it keeps losing parts of this file.
-            | RelayError::InvalidResponse
-    )
+impl RelayError {
+    /// Whether an upload refusal is about this file, so the others can still go.
+    pub fn is_file_refusal(&self) -> bool {
+        matches!(
+            self,
+            Self::QuotaExceeded
+                | Self::PayloadTooLarge
+                | Self::BadRequest
+                | Self::BlobInvalid
+                // As when it keeps losing parts of this file.
+                | Self::InvalidResponse
+        )
+    }
 }
 
 impl<T: RelayTransport> RelaySyncClient<T> {
@@ -184,7 +186,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                                 ..pass.sent.clone()
                             });
                         }
-                        Err(error) if is_about_one_file(&error) => {
+                        Err(error) if error.is_file_refusal() => {
                             content.file = None;
                             pass.sent.refused.push(LargeFileRefusal {
                                 file,

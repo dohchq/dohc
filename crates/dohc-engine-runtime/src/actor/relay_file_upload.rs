@@ -38,10 +38,26 @@ struct Uploads {
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
     arrived: HashMap<String, Instant>,
-    /// The last failure that a push heard, and when it came. Every push that
-    /// began before then hears it. Some of the files may have arrived, which
-    /// only the next push asks the server.
-    failed: Option<(Instant, RelayError)>,
+    /// Other pushes already waiting for the same upload hear its failure too.
+    failed: Option<FailedUpload>,
+}
+
+struct FailedUpload {
+    at: Instant,
+    error: RelayError,
+    sha256s: Vec<String>,
+}
+
+impl FailedUpload {
+    fn applies_to(&self, missing: &[&BlobUploadRequest]) -> bool {
+        // Two files can share some parts. Only the same batch can take the
+        // refusal, but an ended sign-in stops every upload.
+        !self.error.is_file_refusal()
+            || self
+                .sha256s
+                .iter()
+                .eq(missing.iter().map(|file| &file.sha256))
+    }
 }
 
 /// The files that the pushes of one store are sending, one request at a time.
@@ -100,12 +116,13 @@ impl FileUploads {
             if missing.is_empty() {
                 return Some(Ok(()));
             }
-            if let Some((at, error)) = &uploads.failed
-                && *at >= began
-                && heard.is_none_or(|heard| *at > heard)
+            if let Some(failed) = &uploads.failed
+                && failed.at >= began
+                && heard.is_none_or(|heard| failed.at > heard)
+                && failed.applies_to(&missing)
             {
-                *heard = Some(*at);
-                return Some(Err(error.clone()));
+                *heard = Some(failed.at);
+                return Some(Err(failed.error.clone()));
             }
             // One that was stopped starts over.
             let running = match &mut uploads.running {
@@ -126,12 +143,12 @@ impl FileUploads {
                 Ok(()) => uploads
                     .arrived
                     .extend(sha256s.into_iter().map(|sha256| (sha256, at))),
-                // This push may want other files, but what refused these, such as
-                // an ended sign-in, is for the app to hear. Long after, it is not.
                 Err(error) if at.elapsed() < UNCLAIMED_FOR => {
-                    uploads.failed = Some((at, error.clone()));
-                    *heard = Some(at);
-                    return Some(Err(error));
+                    let failed = uploads.failed.insert(FailedUpload { at, error, sha256s });
+                    if failed.applies_to(&missing) {
+                        *heard = Some(at);
+                        return Some(Err(failed.error.clone()));
+                    }
                 }
                 Err(_) => {}
             }

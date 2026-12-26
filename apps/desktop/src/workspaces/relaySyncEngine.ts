@@ -702,6 +702,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     changeReported = undefined;
     let passOwnerPending = ownerAdmissionPending;
     let pushHasMore = false;
+    let largeFilesHaveMore = false;
     let rebased = false;
     const push = async () => {
       uploadRefused = null;
@@ -743,20 +744,28 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       let sent: LargeFilesSent | undefined;
       try {
         sent = await operations.sendLargeFiles();
-        retryMs = !sent.accepted || sent.refused.length > 0 ? LARGE_FILES_REFUSED_MS : 0;
+        retryMs =
+          !sent.accepted || (!sent.hasMore && sent.refused.length > 0) ? LARGE_FILES_REFUSED_MS : 0;
       } catch (error) {
         if (error instanceof Error && endsPass(error)) throw error;
         console.error(`[desktop] sending large files failed for ${options.rootDir}:`, error);
       }
       if (stopped) return;
-      if (retryMs > 0)
-        largeFilesTimer = setTimeout(() => {
-          largeFilesTimer = undefined;
-          void runPass(false, true);
+      if (retryMs > 0) {
+        const timer = setTimeout(() => {
+          // A pull still in flight can fail and set its own backoff. Let that
+          // pass finish before asking for a retry, unless it already sent.
+          void chain.then(() => {
+            if (largeFilesTimer !== timer) return;
+            largeFilesTimer = undefined;
+            queuePull();
+          });
         }, retryMs);
+        largeFilesTimer = timer;
+      }
       if (!sent?.accepted) return;
+      largeFilesHaveMore = sent.hasMore;
       if (sent.hasChanges) await push();
-      pushHasMore ||= sent.hasMore;
     };
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
@@ -809,6 +818,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await recoverOrigin();
         rebased = true;
         await push();
+        await sendLargeFiles();
       }
     }
     // A move that stopped waiting needs no pull, and neither does an engine
@@ -897,6 +907,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     ]);
     standing = { ...standing, sharingDeclined };
     if (uploadRefused) throw uploadRefused;
+    // An ordinary push during a long pull says nothing about unfinished parts.
+    pushHasMore ||= largeFilesHaveMore;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(

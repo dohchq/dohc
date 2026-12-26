@@ -70,6 +70,21 @@ async function readSecret(
   }
 }
 
+async function scratchDigest(target: string): Promise<string | null> {
+  return lstat(target).then(
+    async (info) =>
+      info.isFile()
+        ? createHash("sha256")
+            .update(await readFile(target))
+            .digest("hex")
+        : "not-a-file",
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+}
+
 /**
  * Answers `files.replace`, the desktop's macOS and Windows disk write. The
  * engine checks the path and swaps a temp in, which a scratch disk needs no
@@ -87,6 +102,8 @@ export async function replaceFileOnScratchDisk(
       ? loopback.binaryBodyForDigest(String(request.workspace), params.sha256)
       : Buffer.from(String(params.bytesBase64), "base64");
   if (!bytes) throw new Error("file-not-found");
+  if (typeof params.sha256 === "string" && (await scratchDigest(target)) !== params.diskSha256)
+    throw new Error("conflict-stale-target");
   await mkdir(dirname(target), { recursive: true });
   await writeFile(target, bytes);
   return { id: request.id, result: { replaced: true } };
@@ -116,10 +133,7 @@ export async function materializeHeadsOnScratchDisk(
   const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
   for (const file of files) {
     const target = join(rootPath, file.path);
-    const disk = await lstat(target).then(
-      async (info) => (info.isFile() ? sha256(await readFile(target)) : "not-a-file"),
-      () => null,
-    );
+    const disk = await scratchDigest(target);
     const head = await ask(VERSIONED_METHOD.textRead, { versionId, path: file.path });
     const content =
       head?.contentKind === "binary"

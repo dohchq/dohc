@@ -1068,9 +1068,11 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
 
 export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
+type StoredReplacement = StoredContent & { diskSha256: string | null };
+
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
-  writeBinaryFile(absolutePath: string, bytes: Uint8Array | StoredContent): Promise<void>;
+  writeBinaryFile(absolutePath: string, bytes: Uint8Array | StoredReplacement): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -2009,7 +2011,7 @@ function assertEngineWritablePath(
 type EngineReplaceFile = (
   path: string,
   temporary: string,
-  data: string | Uint8Array | StoredContent,
+  data: string | Uint8Array | StoredReplacement,
 ) => Promise<void>;
 
 // Exported for direct regression tests of the containment invariants below;
@@ -2134,7 +2136,7 @@ export function createDefaultDiskWriter(
   // new ones, never a cut-off file, even if the app stops mid-write.
   async function writeEngineFile(
     absolutePath: string,
-    data: string | Uint8Array | StoredContent,
+    data: string | Uint8Array | StoredReplacement,
   ): Promise<void> {
     await assertContainedNearestAncestor(dirname(absolutePath));
     // Entry mode, so this is the resolved parent chain plus the held-back
@@ -3268,8 +3270,18 @@ export function createWorkspaceEngineCapture(
           const engineWrites =
             operation.kind === "write" ||
             (operation.kind === "write-binary" && !(operation.bytes instanceof Uint8Array));
-          if (engineHeads && engineWrites && checked.engine) {
-            engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
+          if (engineHeads && engineWrites && checked.useHead) {
+            engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
+            continue;
+          }
+          if (operation.kind === "write-binary") {
+            // A kept copy covers only the file we read. The engine checks
+            // that it is still there just before putting the new one in place.
+            const { bytes } = operation;
+            await diskWriter.writeBinaryFile(
+              absolute,
+              bytes instanceof Uint8Array ? bytes : { ...bytes, diskSha256: checked.diskSha256 },
+            );
             continue;
           }
         } else {
@@ -3282,8 +3294,6 @@ export function createWorkspaceEngineCapture(
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
-        } else if (operation.kind === "write-binary") {
-          await diskWriter.writeBinaryFile(absolute, operation.bytes);
         } else {
           await diskWriter.deletePath(absolute);
         }

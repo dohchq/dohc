@@ -145,6 +145,7 @@ function relayWaits(options: { ignoreAbort?: boolean } = {}) {
 
 function engine(input: {
   capture: WorkspaceEngineCapture;
+  joinBootstrap?: boolean;
   onChange?: (change: { files: boolean }) => void;
   syncSharedChannels?: () => Promise<boolean>;
   afterSuccessfulPull?: (pass: {
@@ -164,6 +165,7 @@ function engine(input: {
     rootDir: "/tmp/workspace",
     relay: { baseUrl: "http://relay.test", token: "token" },
     capture: input.capture,
+    joinBootstrap: input.joinBootstrap ?? false,
     onChange: input.onChange ?? vi.fn(),
     ...(input.syncSharedChannels ? { syncSharedChannels: input.syncSharedChannels } : {}),
     ...(input.afterSuccessfulPull ? { afterSuccessfulPull: input.afterSuccessfulPull } : {}),
@@ -296,6 +298,50 @@ describe("large files", () => {
     await sync.stop();
   });
 
+  it("resume after an ordinary push during a long download", async () => {
+    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
+    const operations = mockOperations();
+    operations.pull = async (runBatch, filesArriving) => {
+      await filesArriving();
+      return runBatch(pullMock);
+    };
+    const sync = engine({ capture: capture(), operations });
+    await sync.start();
+    expect(pushMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot().pendingChangeCount).toBe(0);
+    await sync.stop();
+  });
+
+  it("leave a failed pull's backoff in place when a refusal is due for retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000 - 100);
+    pullMock.mockRejectedValueOnce(new RelayBusyError());
+    sync.queuePull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pullMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
+  it("send the files after a refusal on the next pass even when the pull failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce({ ...refused, hasMore: true });
+    pullMock.mockRejectedValueOnce(new RelayUnreachableError());
+    const sync = engine({ capture: capture() });
+    await expect(sync.start()).rejects.toBeInstanceOf(RelayUnreachableError);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
   it("don't hold up work that waits for a pass", async () => {
     sendLargeFilesMock.mockResolvedValue({ ...sent, hasMore: true });
     const sync = engine({ capture: capture() });
@@ -307,7 +353,17 @@ describe("large files", () => {
     await sync.stop();
   });
 
-  it("stay here when the other changes couldn't be sent, and before a joined home is here", async () => {
+  it("wait for the first pull of a joined home", async () => {
+    const sync = engine({ capture: capture(), joinBootstrap: true });
+    await sync.start();
+    expect(pullMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await sync.stop();
+  });
+
+  it("stay here when the other changes couldn't be sent", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
     const sync = engine({ capture: capture() });
@@ -322,7 +378,21 @@ describe("large files", () => {
     const sync = engine({ capture: capture() });
     await sync.start();
     expect(recoverMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
     expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
+  it("resume when pushing their first change needed a fresh origin", async () => {
+    pushMock
+      .mockResolvedValueOnce({ ...pushed, sharingDeclined: [] })
+      .mockRejectedValueOnce(new RelayOriginDivergedError());
+    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasChanges: true, hasMore: true });
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(recoverMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
     await sync.stop();
   });
 });

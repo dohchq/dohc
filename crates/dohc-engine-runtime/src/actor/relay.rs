@@ -370,7 +370,8 @@ impl RelayIoRequest {
         }
     }
 
-    /// Whether the relay may store something once this request is issued.
+    /// Whether the caller must wait for the result once this request is issued.
+    /// Staging a file's list of parts is repeatable and advances no cursor.
     fn changes_relay(&self) -> bool {
         !matches!(
             self,
@@ -379,6 +380,7 @@ impl RelayIoRequest {
                 | RelayIoRequest::LookupCoordinates(_)
                 | RelayIoRequest::Probe(_)
                 | RelayIoRequest::BlobsHave(_)
+                | RelayIoRequest::UploadFile(_)
                 | RelayIoRequest::DownloadBlobs(_)
                 | RelayIoRequest::DownloadFile(_)
                 | RelayIoRequest::DownloadKeyEnvelope(_)

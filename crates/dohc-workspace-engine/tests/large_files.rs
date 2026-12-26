@@ -929,6 +929,19 @@ async fn a_file_is_replaced_with_content_the_store_holds() {
             b"old"
         );
     }
-    replace(json!({"sha256": film})).await.unwrap();
+    // The desktop made a kept copy of "old". Another save followed it.
+    let disk = home.root().join("beside.mov");
+    std::fs::write(&disk, b"newer").unwrap();
+    assert!(replace(json!({"sha256": film})).await.is_err());
+    assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
+    let refused = replace(json!({"sha256": film, "diskSha256": sha(b"old")}))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("conflict-stale-target"), "{refused}");
+    assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
+    assert!(!home.root().join(".dohc-write-0a.tmp").exists());
+    replace(json!({"sha256": film, "diskSha256": sha(b"newer")}))
+        .await
+        .unwrap();
     assert!(std::fs::read(home.root().join("beside.mov")).unwrap() == content(1));
 }

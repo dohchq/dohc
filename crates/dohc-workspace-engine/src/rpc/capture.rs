@@ -102,6 +102,7 @@ struct FilesReplaceParams {
     temporary: String,
     bytes_base64: Option<String>,
     sha256: Option<String>,
+    disk_sha256: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -373,8 +374,7 @@ async fn flush_through(
 
 impl EngineService {
     /// Write given bytes, or content the store holds, over a workspace file
-    /// whole, through the
-    /// materializer's temp, and save nothing: capture sees the change as it
+    /// whole through the materializer's temp. Capture sees the change as it
     /// sees any edit on disk. The desktop's sync writes use it on macOS, where
     /// a temp Node creates takes the folder's inherited ACL entries.
     pub(super) async fn files_replace(
@@ -393,8 +393,9 @@ impl EngineService {
             ));
         }
         let invalid = || WireError::new(ErrorCode::InvalidParams, "invalid-input");
-        let bytes = match (params.bytes_base64, params.sha256) {
-            (Some(bytes), None) => {
+        use dohc_engine_storage::Preimage;
+        let (bytes, approved) = match (params.bytes_base64, params.sha256) {
+            (Some(bytes), None) if params.disk_sha256.is_none() => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(&bytes)
                     .map_err(|_| invalid())?;
@@ -404,15 +405,21 @@ impl EngineService {
                         "content-exceeds-capture-cap",
                     ));
                 }
-                bytes
+                (bytes, None)
             }
-            (None, Some(sha256)) => open
-                .actor
-                .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
-                .await
-                .map_err(map_runtime)?
-                .and_then(|blob| blob.bytes)
-                .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?,
+            (None, Some(sha256)) => {
+                let bytes = open
+                    .actor
+                    .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
+                    .await
+                    .map_err(map_runtime)?
+                    .and_then(|blob| blob.bytes)
+                    .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
+                let expected = params
+                    .disk_sha256
+                    .map_or(Preimage::Absent, Preimage::Present);
+                (bytes, Some(expected))
+            }
             _ => return Err(invalid()),
         };
         let root = open.root.clone();
@@ -422,6 +429,7 @@ impl EngineService {
                 &params.path,
                 &params.temporary,
                 &bytes,
+                approved.as_ref(),
             )
         })
         .await

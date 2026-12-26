@@ -314,10 +314,10 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       incoming: Uint8Array | StoredContent | null,
       admitCopy: (path: string) => void,
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
-    ): Promise<{ kept: boolean; engine: { diskSha256: string | null } | null }> {
+    ): Promise<{ kept: boolean; useHead: boolean; diskSha256: string | null }> {
       return enqueue(async () => {
         const { plain, source } = await readSource(path).catch((cause) => copyFailure(path, cause));
-        if (source === null) return { kept: false, engine: plain ? { diskSha256: null } : null };
+        if (source === null) return { kept: false, useHead: plain, diskSha256: null };
         const diskSha256 = source.sha256;
         // History failures stop the write without suggesting a folder-access fix.
         if (
@@ -325,10 +325,11 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
             (incoming instanceof Uint8Array ? sha256Hex(incoming) : incoming.sha256) === diskSha256) ||
           (await isRecorded(path, diskSha256))
         )
-          return { kept: false, engine: plain ? { diskSha256 } : null };
+          return { kept: false, useHead: plain, diskSha256 };
         return {
           kept: await keepCopy(path, source, admitCopy).catch((cause) => copyFailure(path, cause)),
-          engine: null,
+          useHead: false,
+          diskSha256,
         };
       });
     },
