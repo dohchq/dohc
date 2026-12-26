@@ -30,16 +30,12 @@ export interface RelayLogChange {
 export function createRelayLogWait(input: {
   workspaceId: string;
   relay: SyncRelayConnection;
-  holdMs?: number;
-  nowMs?: () => number;
 }): (
   since: number,
   signal: AbortSignal,
   known?: number,
   holdMs?: number,
 ) => Promise<RelayLogChange> {
-  const defaultHoldMs = input.holdMs ?? RELAY_LOG_HOLD_MS;
-  const nowMs = input.nowMs ?? (() => Date.now());
   // The relay's current coordinate. A held read names it the way a pull does;
   // the relay refuses a stale one, and the next read asks for it again.
   let identity: RelayWorkspaceIdentity | null | undefined;
@@ -71,7 +67,7 @@ export function createRelayLogWait(input: {
       query.set("replicationEpoch", identity.replicationEpoch);
       query.set("streamIdentity", identity.streamIdentity);
     }
-    const startedAtMs = nowMs();
+    const startedAtMs = Date.now();
     const response = await relayRequest({
       relay: input.relay,
       path: `/sync/${encodeURIComponent(input.workspaceId)}/log?${query.toString()}`,
@@ -88,7 +84,7 @@ export function createRelayLogWait(input: {
       label: "Held relay log read",
     });
     const result = HeldLogRead.parse(await response.json());
-    if (!result.hasMore && result.watched === watched && nowMs() - startedAtMs < holdMs / 2) {
+    if (!result.hasMore && result.watched === watched && Date.now() - startedAtMs < holdMs / 2) {
       throw new Error("The relay answered a held read early without a change.");
     }
     watched = result.watched;
@@ -98,7 +94,7 @@ export function createRelayLogWait(input: {
       ...(result.known === undefined ? {} : { known: result.known }),
     };
   };
-  return async (since, signal, known, holdMs = defaultHoldMs) => {
+  return async (since, signal, known, holdMs = RELAY_LOG_HOLD_MS) => {
     try {
       return await read(since, signal, known, holdMs);
     } catch (error) {

@@ -11,7 +11,7 @@ export function startRelayWatch(input: {
   // The rows this device appended past the cursor, so its own uploads do not
   // count as a change. `recheck` asks the relay at once, with the count as it
   // stands, at a moment no upload of this device runs.
-  ownAppends?: {
+  ownAppends: {
     known(): number;
     recheck(since: number, signal: AbortSignal): Promise<RelayLogChange>;
   };
@@ -116,7 +116,7 @@ export function startRelayWatch(input: {
           dueAtMs = undefined;
         }
         const from = since;
-        const known = input.ownAppends?.known();
+        const known = input.ownAppends.known();
         const result = yield* readOnce((signal) => input.wait(from, signal, known));
         // Replacing our own read does not invalidate its last watch report.
         if (result === undefined) continue;
@@ -132,14 +132,8 @@ export function startRelayWatch(input: {
           // The relay counted `known` rows as ours, but an upload may have
           // added rows since. The recheck answers exactly. A failed one fails
           // like a read, and counts as a change.
-          if (
-            result.value.hasMore &&
-            known !== undefined &&
-            result.value.known === known &&
-            input.ownAppends
-          ) {
-            const ownAppends = input.ownAppends;
-            const recheck = yield* readOnce((signal) => ownAppends.recheck(from, signal));
+          if (result.value.hasMore && result.value.known === known) {
+            const recheck = yield* readOnce((signal) => input.ownAppends.recheck(from, signal));
             if (recheck === undefined) continue;
             if (recheck._tag === "Failure") {
               reportWatch(false);

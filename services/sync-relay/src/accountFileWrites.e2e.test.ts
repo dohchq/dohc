@@ -1635,7 +1635,6 @@ describe.skipIf(engine.missing)(
         pullLimit = 1;
         syncA = createRelaySyncEngine({
           rootDir: rootA,
-          relay: stack.relayConnection,
           operations: relayA,
           capture: captureA,
           onChange: () => undefined,

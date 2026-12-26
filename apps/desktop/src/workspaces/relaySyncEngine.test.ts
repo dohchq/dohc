@@ -7,12 +7,15 @@ import {
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
   type PushWorkspaceToRelayResult,
-  type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
-import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
+import {
+  createRelaySyncEngine,
+  type CloudSyncEngineOptions,
+  type RelaySyncOperations,
+} from "./relaySyncEngine";
 import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
 import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
 import { sentEverything } from "./ownerOnlyThreads";
@@ -41,6 +44,32 @@ function mockOperations(): RelaySyncOperations {
     sendLargeFiles: sendLargeFilesMock,
     pull: (runBatch) => runBatch(pullMock),
     recoverOrigin: recoverMock,
+  };
+}
+
+function beforePull(
+  operations: RelaySyncOperations,
+  step: (filesArriving: () => Promise<void>) => Promise<void>,
+): RelaySyncOperations {
+  return {
+    ...operations,
+    pull: async (runBatch, filesArriving) => {
+      await step(filesArriving);
+      return operations.pull(runBatch, filesArriving);
+    },
+  };
+}
+
+function pushResult(
+  overrides: Partial<PushWorkspaceToRelayResult> = {},
+): PushWorkspaceToRelayResult {
+  return {
+    pushed: 0,
+    hasMore: false,
+    originsPushed: [],
+    ownerAdmissionPending: [],
+    sharingDeclined: [],
+    ...overrides,
   };
 }
 
@@ -77,25 +106,8 @@ function capture(): WorkspaceEngineCapture {
         }
       },
     ),
-    start: vi.fn(),
-    observeFileEvents: vi.fn(),
-    registerExpectedEngineEvents: vi.fn(() => () => {}),
-    listVersions: vi.fn(),
-    createVersion: vi.fn(),
-    switchVersion: vi.fn(),
-    compareVersions: vi.fn(),
-    mergeVersionIntoMain: vi.fn(),
-    listOpenConflicts: vi.fn(),
     countOpenConflicts: vi.fn(async () => 0),
     combineCanvasLayouts: vi.fn(async () => 0),
-    resolveConflict: vi.fn(),
-    listMoments: vi.fn(),
-    readMoment: vi.fn(),
-    restoreFileToBeforeMoment: vi.fn(),
-    fileObjectIdForPath: vi.fn(),
-    beginFileRename: vi.fn(),
-    flush: vi.fn(),
-    stop: vi.fn(),
   } as unknown as WorkspaceEngineCapture;
 }
 
@@ -143,42 +155,23 @@ function relayWaits(options: { ignoreAbort?: boolean } = {}) {
   };
 }
 
-function engine(input: {
-  capture: WorkspaceEngineCapture;
-  joinBootstrap?: boolean;
-  onChange?: (change: { files: boolean }) => void;
-  syncSharedChannels?: () => Promise<boolean>;
-  afterSuccessfulPull?: (pass: {
-    recovered: boolean;
-    applied: boolean;
-    uploadRefused: boolean;
-    fastForwardedPaths: readonly RelayMaterializedPath[];
-  }) => Promise<void>;
-  afterPass?: (pass: { failed: boolean }) => Promise<boolean>;
-  pagePulled?: (paths: readonly RelayMaterializedPath[]) => void;
-  pullStarting?: () => () => void;
-  operations?: RelaySyncOperations;
-  idlePullMs?: number;
-  waitForChange?: (since: number, signal: AbortSignal) => Promise<RelayLogChange>;
-}) {
+async function startWaiting() {
+  const waits = relayWaits();
+  const sync = engine({ capture: capture(), waitForChange: waits.wait });
+  await sync.start();
+  await vi.advanceTimersByTimeAsync(0);
+  return { waits, sync };
+}
+
+function engine(input: Pick<CloudSyncEngineOptions, "capture"> & Partial<CloudSyncEngineOptions>) {
   return createRelaySyncEngine({
     rootDir: "/tmp/workspace",
-    relay: { baseUrl: "http://relay.test", token: "token" },
-    capture: input.capture,
-    joinBootstrap: input.joinBootstrap ?? false,
-    onChange: input.onChange ?? vi.fn(),
-    ...(input.syncSharedChannels ? { syncSharedChannels: input.syncSharedChannels } : {}),
-    ...(input.afterSuccessfulPull ? { afterSuccessfulPull: input.afterSuccessfulPull } : {}),
-    ...(input.afterPass ? { afterPass: input.afterPass } : {}),
-    ...(input.pagePulled ? { pagePulled: input.pagePulled } : {}),
-    ...(input.pullStarting ? { pullStarting: input.pullStarting } : {}),
-    ...(input.idlePullMs === undefined ? {} : { idlePullMs: input.idlePullMs }),
-    ...(input.waitForChange === undefined ? {} : { waitForChange: input.waitForChange }),
-    operations: input.operations ?? mockOperations(),
+    onChange: vi.fn(),
+    operations: mockOperations(),
     debounceMs: 100,
     initialBackoffMs: 500,
     maxBackoffMs: 2000,
-    nowMs: () => 12345,
+    ...input,
   });
 }
 
@@ -191,13 +184,7 @@ beforeEach(() => {
     .mockResolvedValue({ accepted: true, hasChanges: false, hasMore: false, refused: [] });
   pullMock.mockReset();
   recoverMock.mockReset();
-  pushMock.mockImplementation(async () => ({
-    pushed: 0,
-    hasMore: false,
-    originsPushed: [],
-    ownerAdmissionPending: [],
-    sharingDeclined: [],
-  }));
+  pushMock.mockImplementation(async () => pushResult());
   pullMock.mockImplementation(async () => pullResult());
   recoverMock.mockImplementation(async () => ({
     oldOriginId: "origin_old",
@@ -252,7 +239,7 @@ describe("large files", () => {
     expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
     await vi.advanceTimersByTimeAsync(1);
     expect(events.splice(0)).toEqual(["push", "send", "push", "pull"]);
-    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: Date.now() });
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(events).toEqual([]);
     await sync.stop();
@@ -267,7 +254,7 @@ describe("large files", () => {
     sendLargeFilesMock.mockImplementation(answer.send);
     const sync = engine({ capture: capture() });
     await sync.start();
-    expect(sync.snapshot()).toMatchObject({ syncFailure: null, lastSyncedAtMs: 12345 });
+    expect(sync.snapshot()).toMatchObject({ syncFailure: null, lastSyncedAtMs: Date.now() });
     sync.queuePull();
     await vi.advanceTimersByTimeAsync(answer.minutes * 60_000 - 1);
     expect(pullMock).toHaveBeenCalledTimes(2);
@@ -313,7 +300,7 @@ describe("large files", () => {
       expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
-      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: Date.now() });
       await sync.stop();
     },
   );
@@ -332,7 +319,7 @@ describe("large files", () => {
     expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
     await vi.advanceTimersByTimeAsync(0);
     expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
-    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: Date.now() });
     await sync.stop();
   });
 
@@ -388,7 +375,7 @@ describe("large files", () => {
       const sync = engine({ capture: capture() });
       await sync.start();
       expect(published).toEqual(["first.mov"]);
-      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: Date.now() });
       const delay = response === "busy" ? 60_000 : 600_000;
       await vi.advanceTimersByTimeAsync(delay - 1);
       expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
@@ -583,13 +570,7 @@ describe("relaySyncEngine", () => {
     });
     pushMock.mockImplementation(async () => {
       events.push("push");
-      return {
-        pushed: 0,
-        hasMore: false,
-        originsPushed: [],
-        ownerAdmissionPending: [],
-        sharingDeclined: [],
-      };
+      return pushResult();
     });
     pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, ...page.result }));
     const sync = engine({
@@ -609,10 +590,9 @@ describe("relaySyncEngine", () => {
   // "Only you" on a comment asks the server only once nothing waits to be sent.
   it("doesn't know that everything was sent until a launch's first pass sent what was left", async () => {
     const left = Promise.withResolvers<void>();
-    const answer = { originsPushed: [], ownerAdmissionPending: [], sharingDeclined: [] };
     pushMock.mockImplementationOnce(async () => {
       await left.promise;
-      return { pushed: 1, hasMore: false, ...answer };
+      return pushResult({ pushed: 1 });
     });
     const reports: boolean[] = [];
     const sync = engine({
@@ -679,23 +659,11 @@ describe("relaySyncEngine", () => {
       events.push("push 1");
       entered.resolve();
       await release.promise;
-      return {
-        pushed: 500,
-        hasMore: true,
-        originsPushed: [],
-        ownerAdmissionPending: [],
-        sharingDeclined: [],
-      };
+      return pushResult({ pushed: 500, hasMore: true });
     });
     pushMock.mockImplementationOnce(async () => {
       events.push("push 2");
-      return {
-        pushed: 12,
-        hasMore: false,
-        originsPushed: [],
-        ownerAdmissionPending: [],
-        sharingDeclined: [],
-      };
+      return pushResult({ pushed: 12 });
     });
     pullMock.mockImplementation(async () => {
       events.push("pull");
@@ -735,13 +703,7 @@ describe("relaySyncEngine", () => {
   });
 
   describe("at a server limit", () => {
-    const sent = {
-      pushed: 1,
-      hasMore: false,
-      originsPushed: [],
-      ownerAdmissionPending: [],
-      sharingDeclined: [],
-    };
+    const sent = pushResult({ pushed: 1 });
     const declined = {
       objectId: "obj_1",
       versionId: "main",
@@ -1129,13 +1091,7 @@ describe("relaySyncEngine", () => {
       })
       .mockImplementation(async () => {
         held.push(chainHeld);
-        return {
-          pushed: 1,
-          hasMore: false,
-          originsPushed: ["origin_new"],
-          ownerAdmissionPending: [],
-          sharingDeclined: [],
-        };
+        return pushResult({ pushed: 1, originsPushed: ["origin_new"] });
       });
     const recover = recoverMock.getMockImplementation()!;
     recoverMock.mockImplementation(async () => {
@@ -1151,7 +1107,7 @@ describe("relaySyncEngine", () => {
     // The pushes and the recovery waited on the relay off the capture chain.
     expect(held).toEqual([0, 0, 0]);
     expect(sync.snapshot().authExpired).toBe(false);
-    expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
+    expect(sync.snapshot().lastSyncedAtMs).toBe(Date.now());
   });
 
   it("names a server that no longer has the workspace, and keeps trying", async () => {
@@ -1192,13 +1148,7 @@ describe("relaySyncEngine", () => {
   });
 
   describe("draining what it recorded", () => {
-    const more = {
-      pushed: 500,
-      hasMore: true,
-      originsPushed: [],
-      ownerAdmissionPending: [],
-      sharingDeclined: [],
-    };
+    const more = pushResult({ pushed: 500, hasMore: true });
 
     it("keeps a reopened backlog pending until the last push, even without a new edit", async () => {
       const sync = engine({ capture: capture() });
@@ -1230,7 +1180,7 @@ describe("relaySyncEngine", () => {
       last.resolve({ ...more, pushed: 7, hasMore: false });
       await vi.advanceTimersByTimeAsync(0);
       expect(sync.snapshot().uploadedChangeCount).toBeUndefined();
-      expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
+      expect(sync.snapshot().lastSyncedAtMs).toBe(Date.now());
       await sync.stop();
     });
 
@@ -1291,13 +1241,9 @@ describe("relaySyncEngine", () => {
       let filesArrive = false;
       const sync = engine({
         capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            if (filesArrive) await filesArriving();
-            return await operations.pull(runBatch, filesArriving);
-          },
-        },
+        operations: beforePull(operations, async (filesArriving) => {
+          if (filesArrive) await filesArriving();
+        }),
       });
       const held = {
         versionId: "main",
@@ -1344,9 +1290,6 @@ describe("relaySyncEngine", () => {
     });
   });
 
-  // A joining machine must never append ops to the
-  // relay before its first successful pull — pushing first could seed
-  // boilerplate into the remote workspace or mint conflicts against it.
   describe("while large files take several fetches to arrive", () => {
     it.each([false, true])(
       "sends edits made meanwhile and counts them after every sender has run, large files=%s",
@@ -1356,19 +1299,15 @@ describe("relaySyncEngine", () => {
         let first = true;
         const sync = engine({
           capture: capture(),
-          operations: {
-            ...operations,
-            pull: async (runBatch, filesArriving) => {
-              if (first) {
-                first = false;
-                sync.queueSync();
-                expect(sync.snapshot().pendingChangeCount).toBe(1);
-                await filesArriving();
-                expect(pushMock).toHaveBeenCalledTimes(2);
-              }
-              return await operations.pull(runBatch, filesArriving);
-            },
-          },
+          operations: beforePull(operations, async (filesArriving) => {
+            if (first) {
+              first = false;
+              sync.queueSync();
+              expect(sync.snapshot().pendingChangeCount).toBe(1);
+              await filesArriving();
+              expect(pushMock).toHaveBeenCalledTimes(2);
+            }
+          }),
         });
         await sync.start();
         if (large) {
@@ -1386,22 +1325,12 @@ describe("relaySyncEngine", () => {
       const operations = mockOperations();
       const sync = engine({
         capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            for (let fetch = 0; fetch < 3; fetch += 1) await filesArriving();
-            return await operations.pull(runBatch, filesArriving);
-          },
-        },
+        operations: beforePull(operations, async (filesArriving) => {
+          for (let fetch = 0; fetch < 3; fetch += 1) await filesArriving();
+        }),
       });
       pushMock
-        .mockResolvedValueOnce({
-          pushed: 0,
-          hasMore: false,
-          originsPushed: [],
-          ownerAdmissionPending: [],
-          sharingDeclined: [],
-        })
+        .mockResolvedValueOnce(pushResult())
         .mockRejectedValue(new Error("The upload took too long."));
       await sync.start().catch(() => undefined);
       expect(pushMock).toHaveBeenCalledTimes(2);
@@ -1414,18 +1343,12 @@ describe("relaySyncEngine", () => {
       const operations = mockOperations();
       const sync = createRelaySyncEngine({
         rootDir: "/tmp/workspace",
-        relay: { baseUrl: "http://relay.test", token: "token" },
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            await filesArriving();
-            return await operations.pull(runBatch, filesArriving);
-          },
-        },
+        operations: beforePull(operations, async (filesArriving) => {
+          await filesArriving();
+        }),
         capture: capture(),
         onChange: vi.fn(),
         joinBootstrap: true,
-        nowMs: () => 12345,
       });
       await sync.start();
       expect(pullMock).toHaveBeenCalledTimes(1);
@@ -1437,13 +1360,9 @@ describe("relaySyncEngine", () => {
       const operations = mockOperations();
       const sync = engine({
         capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            await filesArriving();
-            return await operations.pull(runBatch, filesArriving);
-          },
-        },
+        operations: beforePull(operations, async (filesArriving) => {
+          await filesArriving();
+        }),
       });
       await sync.start();
       const sent = {
@@ -1536,14 +1455,10 @@ describe("relaySyncEngine", () => {
       const between = Promise.withResolvers<void>();
       const sync = engine({
         capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            await between.promise;
-            await filesArriving();
-            return await operations.pull(runBatch, filesArriving);
-          },
-        },
+        operations: beforePull(operations, async (filesArriving) => {
+          await between.promise;
+          await filesArriving();
+        }),
       });
       const started = sync.start().catch(() => undefined);
       const stopped = sync.stop();
@@ -1557,13 +1472,11 @@ describe("relaySyncEngine", () => {
   it("join bootstrap pulls before any push and only pushes after the first successful pull", async () => {
     const sync = createRelaySyncEngine({
       rootDir: "/tmp/workspace",
-      relay: { baseUrl: "http://relay.test", token: "token" },
       operations: mockOperations(),
       capture: capture(),
       onChange: vi.fn(),
       joinBootstrap: true,
       debounceMs: 100,
-      nowMs: () => 12345,
     });
     await sync.start();
     expect(claimMock).not.toHaveBeenCalled();
@@ -1745,7 +1658,6 @@ describe("relaySyncEngine", () => {
     ) => {
       const sync = createRelaySyncEngine({
         rootDir: "/tmp/workspace",
-        relay: { baseUrl: "http://relay.test", token: "token" },
         capture: capture(),
         onChange: vi.fn(),
         operations: mockOperations(),
@@ -1926,10 +1838,7 @@ describe("relaySyncEngine", () => {
     }
 
     it("asks the relay at once on reconnecting, and pulls only when something changed", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       await outage(waits);
       const reads = waits.sinces().length;
       // The status never showed this outage.
@@ -1947,10 +1856,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("replaces a held read whose connection may have died in a sleep", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
 
       await sync.reconnect();
       await vi.advanceTimersByTimeAsync(0);
@@ -1961,10 +1867,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("waits on the relay again once a failed sync recovers with nothing new", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       await outage(waits);
       pushMock.mockRejectedValueOnce(new Error("fetch failed"));
       await sync.retryNow({ countsAsAttempt: false });
@@ -1983,10 +1886,7 @@ describe("relaySyncEngine", () => {
       ["replaces the held read a recovered sync left alone", 0],
       ["keeps the read a recovered sync started past a new cursor", 7],
     ])("%s", async (_name, nextCursor) => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       pushMock.mockRejectedValueOnce(new Error("fetch failed"));
       await sync.retryNow({ countsAsAttempt: false });
       expect(sync.snapshot().syncFailure).not.toBeNull();
@@ -2002,10 +1902,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("spends one pass and no read on each reconnect while a failed sync keeps failing", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       pushMock.mockRejectedValue(new Error("fetch failed"));
       pullMock.mockRejectedValue(new Error("fetch failed"));
       await sync.retryNow({ countsAsAttempt: true });
@@ -2024,10 +1921,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("keeps backing off when a recovered sync did not move past a reported change", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       pushMock.mockRejectedValueOnce(new Error("fetch failed"));
       await sync.retryNow({ countsAsAttempt: false });
       waits.answer(true);
@@ -2045,10 +1939,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("does not lengthen the retry delay for a reconnect that fails", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       // Due in 500 ms, then 1,000 ms after that one fails.
       waits.fail(new Error("fetch failed"));
       await vi.advanceTimersByTimeAsync(100);
@@ -2069,10 +1960,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("lets a reconnect that outlasts the scheduled read take its place", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       waits.fail(new Error("fetch failed"));
       await vi.advanceTimersByTimeAsync(400);
       await sync.reconnect();
@@ -2095,10 +1983,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("forgets the old deadline once a reconnect gets an answer", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       // The next read is due 2,000 ms from here.
       await outage(waits);
       await sync.reconnect();
@@ -2145,10 +2030,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("spends one read on each reconnect while the outage lasts, and keeps its next retry", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       // The next read is due 2,000 ms from here.
       await outage(waits);
       const reads = waits.sinces().length;
@@ -2177,10 +2059,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("retries soon after a computer that was receiving wakes before its network", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
 
       await sync.reconnect();
       await vi.advanceTimersByTimeAsync(0);
@@ -2193,10 +2072,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("forgets an outage once a read succeeds, so the next brief failure retries soon", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       await outage(waits);
       await vi.advanceTimersByTimeAsync(2000);
       waits.answer(false);
@@ -2210,10 +2086,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("keeps backing off while the relay answers pulls but refuses held reads", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       // The next read is due 2,000 ms from here.
       await outage(waits);
       expect(sync.snapshot().syncFailure).toBeNull();
@@ -2233,10 +2106,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("listens again after an outage although an upload still fails", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       await outage(waits);
       const reads = waits.sinces().length;
       pushMock.mockRejectedValue(new Error("sync.push deadline elapsed"));
@@ -2255,10 +2125,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("checks a held wait after a reconnect although an upload still fails", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       pushMock.mockRejectedValue(new Error("sync.push deadline elapsed"));
       await sync.retryNow({ countsAsAttempt: true });
       await vi.advanceTimersByTimeAsync(0);
@@ -2297,10 +2164,7 @@ describe("relaySyncEngine", () => {
     });
 
     it("pulls once on reconnecting when the same change keeps coming back", async () => {
-      const waits = relayWaits();
-      const sync = engine({ capture: capture(), waitForChange: waits.wait });
-      await sync.start();
-      await vi.advanceTimersByTimeAsync(0);
+      const { waits, sync } = await startWaiting();
       waits.answer(true);
       await vi.advanceTimersByTimeAsync(0);
       expect(pullMock).toHaveBeenCalledTimes(2);

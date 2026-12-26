@@ -11,17 +11,24 @@ import { RelayUnauthorizedError, RelayClaimRefusedError } from "@dohc/workspace-
 
 afterEach(() => vi.useRealTimers());
 
-function fixture(joinBootstrap = false) {
-  const listeners = new Set<(path: string) => void>();
-  let answer!: (value: { hasMore: boolean; watched: boolean }) => void;
-  let fail!: (error: unknown) => void;
-  const push = vi.fn(async (): Promise<PushWorkspaceToRelayResult> => ({
-    pushed: 1,
+function pushed(rows: number): PushWorkspaceToRelayResult {
+  return {
+    pushed: rows,
     hasMore: false,
     originsPushed: [],
     sharingDeclined: [],
     ownerAdmissionPending: [],
-  }));
+  };
+}
+
+function fixture({
+  joinBootstrap = false,
+  relay,
+}: { joinBootstrap?: boolean; relay?: ReturnType<typeof countingRelay> } = {}) {
+  const listeners = new Set<(path: string) => void>();
+  let answer!: (value: { hasMore: boolean; watched: boolean }) => void;
+  let fail!: (error: unknown) => void;
+  const push = vi.fn(async () => pushed(1));
   const pull = vi.fn(async (): Promise<PullWorkspaceFromRelayResult> => ({
     fetched: 0,
     applied: 0,
@@ -29,7 +36,7 @@ function fixture(joinBootstrap = false) {
     conflictsOpened: 0,
     refetched: false,
     fastForwardedPaths: [],
-    nextCursor: 0,
+    nextCursor: relay?.head ?? 0,
     sharingDeclined: [],
   }));
   const onChange = vi.fn(),
@@ -47,7 +54,6 @@ function fixture(joinBootstrap = false) {
   } as unknown as WorkspaceEngineCapture;
   const sync = createRelaySyncEngine({
     rootDir: "test",
-    relay: { baseUrl: "http://relay.test", token: "token" },
     capture,
     operations: {
       push,
@@ -57,22 +63,21 @@ function fixture(joinBootstrap = false) {
       sendLargeFiles: async () => ({ accepted: false }),
     },
     onChange,
-    syncSharedChannels: shared,
-    afterSuccessfulPull: afterPull,
+    ...(relay ? {} : { syncSharedChannels: shared, afterSuccessfulPull: afterPull }),
     joinBootstrap,
-    waitForChange: (_since, signal) =>
-      new Promise((resolve, reject) => {
-        answer = resolve;
-        fail = reject;
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
+    waitForChange:
+      relay?.wait ??
+      ((_since, signal) =>
+        new Promise((resolve, reject) => {
+          answer = resolve;
+          fail = reject;
+          signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+        })),
   });
   return {
     sync,
-    capture,
     push,
     pull,
-    claim,
     onChange,
     shared,
     afterPull,
@@ -112,11 +117,8 @@ it("keeps pushing a watched edit while its file is on its way", async () => {
   await vi.advanceTimersByTimeAsync(0);
   f.push.mockClear();
   const sending: PushWorkspaceToRelayResult = {
-    pushed: 0,
+    ...pushed(0),
     hasMore: true,
-    originsPushed: [],
-    sharingDeclined: [],
-    ownerAdmissionPending: [],
     fileSending: true,
   };
   f.push.mockResolvedValueOnce(sending).mockResolvedValueOnce(sending);
@@ -162,13 +164,7 @@ it("pushes the first watched edit at once and steady ones each second, without p
   const starts: number[] = [];
   f.push.mockImplementation(async () => {
     starts.push(Date.now());
-    return {
-      pushed: 1,
-      hasMore: false,
-      originsPushed: [],
-      sharingDeclined: [],
-      ownerAdmissionPending: [],
-    };
+    return pushed(1);
   });
   const edits: number[] = [];
   for (let t = 0; t < 3000; t += 100) {
@@ -219,7 +215,7 @@ it("expires the watch on a held-read failure and detaches on expired sign-in", a
 
 it("never pushes before join bootstrap succeeds, and suppresses watched work after a refused claim", async () => {
   vi.useFakeTimers();
-  const f = fixture(true);
+  const f = fixture({ joinBootstrap: true });
   f.pull.mockRejectedValueOnce(new Error("bootstrap unavailable"));
   await expect(f.sync.start()).rejects.toThrow();
   f.sync.queueWatchedUpload();
@@ -295,77 +291,24 @@ function countingRelay(options: { counts?: boolean; replyMs?: number } = {}) {
   };
 }
 
-function countingFixture(relay: ReturnType<typeof countingRelay>, pushMs = 0) {
-  const listeners = new Set<(path: string) => void>();
-  const pushed = (rows: number) => ({
-    pushed: rows,
-    hasMore: false,
-    originsPushed: [],
-    sharingDeclined: [],
-    ownerAdmissionPending: [],
-  });
-  // Each upload lands one row; the relay wakes the held read before the response arrives.
-  const push = vi.fn(async (): Promise<PushWorkspaceToRelayResult> => {
-    relay.append(1);
-    await (pushMs ? new Promise((resolve) => setTimeout(resolve, pushMs)) : Promise.resolve());
-    return pushed(1);
-  });
-  const pull = vi.fn(async (): Promise<PullWorkspaceFromRelayResult> => ({
-    fetched: 0,
-    applied: 0,
-    skipped: 0,
-    conflictsOpened: 0,
-    refetched: false,
-    fastForwardedPaths: [],
-    nextCursor: relay.head,
-    sharingDeclined: [],
-  }));
-  const capture = {
-    runRelaySync: async (task: (materialize: () => Promise<void>) => Promise<unknown>) =>
-      task(async () => {}),
-    countOpenConflicts: async () => 0,
-    onDurableLocalChange: (handler: (path: string) => void) => {
-      listeners.add(handler);
-      return () => listeners.delete(handler);
-    },
-  } as unknown as WorkspaceEngineCapture;
-  const sync = createRelaySyncEngine({
-    rootDir: "counting",
-    relay: { baseUrl: "http://relay.test", token: "token" },
-    capture,
-    operations: {
-      push,
-      pull,
-      claim: vi.fn(async () => {}),
-      recoverOrigin: vi.fn(),
-      sendLargeFiles: async () => ({ accepted: false }),
-    },
-    onChange: vi.fn(),
-    waitForChange: relay.wait,
-  });
-  return {
-    sync,
-    push,
-    pull,
-    pushed,
-    edit: () => {
-      for (const handler of listeners) handler("a.md");
-    },
-  };
-}
-
-async function typeFor(f: ReturnType<typeof countingFixture>, ms: number) {
+async function typeFor(f: ReturnType<typeof fixture>, ms: number) {
   for (let t = 0; t < ms; t += 100) {
     f.edit();
     await vi.advanceTimersByTimeAsync(100);
   }
 }
 
-async function startWatched(relay: ReturnType<typeof countingRelay>, pushMs = 0) {
+async function startWatched(relay: ReturnType<typeof countingRelay>) {
   vi.useFakeTimers();
-  const f = countingFixture(relay, pushMs);
+  const f = fixture({ relay });
+  // The row wakes a held read before the upload response arrives.
+  f.push.mockImplementation(async () => {
+    relay.append(1);
+    await Promise.resolve();
+    return pushed(1);
+  });
   const started = f.sync.start();
-  await vi.advanceTimersByTimeAsync(pushMs);
+  await vi.advanceTimersByTimeAsync(0);
   await started;
   relay.watch();
   await vi.advanceTimersByTimeAsync(100);
@@ -382,7 +325,7 @@ it("pulls once for an upload whose response was lost, and still sees another dev
   f.push.mockImplementationOnce(async () => {
     relay.append(1);
     await Promise.resolve();
-    return f.pushed(0);
+    return pushed(0);
   });
   await typeFor(f, 2_000);
   expect(f.pull).toHaveBeenCalledTimes(1);

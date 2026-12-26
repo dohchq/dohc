@@ -3814,7 +3814,6 @@ function engineForWorkspace(
     });
   return createRelaySyncEngine({
     rootDir: workspace.rootPath,
-    relay,
     operations: {
       // Turning sync on already claimed this workspace.
       claim: async () => {

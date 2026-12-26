@@ -14,7 +14,6 @@ import {
   type RecoverRelayOriginResult,
   type SharingDeclined,
   type OwnerAdmissionPending,
-  type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
@@ -46,7 +45,6 @@ export interface RelaySyncOperations {
 
 export interface CloudSyncEngineOptions {
   rootDir: string;
-  relay: SyncRelayConnection;
   // Selected once at the factory boundary and required for every rooted
   // engine. One bound daemon object serves the entire lifetime, so an
   // individual pass cannot fall back across relay identity protocols.
@@ -117,7 +115,6 @@ export interface CloudSyncEngineOptions {
   debounceMs?: number;
   initialBackoffMs?: number;
   maxBackoffMs?: number;
-  nowMs?: () => number;
 }
 
 // Why the last pass failed, as far as dohc knows. "server-unreachable" means
@@ -247,7 +244,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   const maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
   const longestWait = (unreachable: boolean) =>
     unreachable ? Math.min(maxBackoffMs, MAX_UNREACHABLE_WAIT_MS) : maxBackoffMs;
-  const nowMs = options.nowMs ?? (() => Date.now());
 
   let syncing = false;
   let claimingIdentity = false;
@@ -299,7 +295,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // that pass ends: a change reported while the pass still runs would
   // otherwise yield to a pass that has already pulled.
   let pulled: { cursor: number; servedChange: number | undefined; recovered: boolean } | undefined;
-  let retryQueued = false;
   // Passes queued on the chain or running. Each of them pulls, except a
   // guard pass whose move stopped waiting.
   let passesPending = 0;
@@ -438,7 +433,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       watched &&
       !stopped &&
       !options.capture.shuttingDown &&
-      !authExpired &&
       !claimRefusal &&
       !bootstrapPullPending &&
       !syncFailure &&
@@ -556,7 +550,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // pull keeps its own deadline: steady writes cannot postpone it past one
   // debounce interval. A guard pass may skip its pull, so it never serves this one.
   function queuePull(fromWatch = false): void {
-    if (authExpired || stopped) return;
+    if (stopped) return;
     if (passesPending > guardPassesPending || backoffTimer !== undefined || pullTimer !== undefined)
       return;
     // Our own append wakes the held read too. Give queued durable uploads the
@@ -578,7 +572,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // failure the backoff owns the retry.
   function scheduleIdlePull(): void {
     const delay = options.idlePullMs;
-    if (delay === undefined || stopped || authExpired || claimRefusal) return;
+    if (delay === undefined || stopped || claimRefusal) return;
     if (passesPending > 0 || backoffTimer !== undefined || idlePullTimer !== undefined) return;
     idlePullTimer = setTimeout(() => {
       idlePullTimer = undefined;
@@ -590,19 +584,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // pass it displaced: their retry says nothing new about the outage, so the
   // next automatic pass stays where it was, and the interval does not grow.
   // Only a server that is away brings that pass forward.
-  function scheduleBackoff(options?: { manual: true; keepDueAtMs: number | null }): void {
-    if (stopped || authExpired || backoffTimer !== undefined) return;
-    const keepDueAtMs = options?.keepDueAtMs ?? null;
+  // An automatic retry has no argument. A manual one passes null if it displaced no timer.
+  function scheduleBackoff(keepDueAtMs?: number | null): void {
+    if (stopped || backoffTimer !== undefined) return;
     const longestMs = longestWait(syncFailure?.cause === "server-unreachable");
-    const wait = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const wait = keepDueAtMs == null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
     const delay = Math.min(longestMs, wait);
-    if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
+    if (keepDueAtMs === undefined) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
-    retryQueued = true;
     backoffTimer = setTimeout(() => {
       backoffTimer = undefined;
-      if (!retryQueued || stopped || authExpired) return;
-      retryQueued = false;
+      if (stopped) return;
       void runPass(false);
     }, delay);
   }
@@ -662,14 +654,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       detail: claimRefused
         ? error.message
         : (blocked ?? (error instanceof Error ? `${error.name}: ${error.message}` : String(error))),
-      sinceMs: syncFailure?.sinceMs ?? nowMs(),
+      sinceMs: syncFailure?.sinceMs ?? Date.now(),
       attempts: syncFailure ? syncFailure.attempts + (countsAsAttempt ? 1 : 0) : 1,
     });
     console.error(`[desktop] relay sync failed for ${options.rootDir}:`, error);
     if (claimRefused) return;
-    scheduleBackoff(
-      displacedDueAtMs === undefined ? undefined : { manual: true, keepDueAtMs: displacedDueAtMs },
-    );
+    scheduleBackoff(displacedDueAtMs);
   }
 
   async function claim(): Promise<void> {
@@ -931,7 +921,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       pushHasMore ? Math.max(1, pendingChangeCount) : pendingChangeCount - beforePending,
     );
     // A bounded push that leaves changes behind has not synced them.
-    if (!pushHasMore) lastSyncedAtMs = nowMs();
+    if (!pushHasMore) lastSyncedAtMs = Date.now();
     nextBackoffMs = initialBackoffMs;
     onlyUploadFailed = false;
     setSyncFailure(null);
@@ -945,7 +935,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (
       (continuePush || bootstrapPass) &&
       !stopped &&
-      !authExpired &&
       !(guard && continuationTimer !== undefined)
     ) {
       continuationTimer = setTimeout(
@@ -1047,7 +1036,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         // Its push covers edits already queued.
         if (!bootstrapPullPending) watchedDirty = false;
         watchedPushPaused = false;
-        if (!guard) retryQueued = false;
         const eventsBefore = changeEvents;
         const stateBefore = visibleState();
         const conflictsBefore = conflictCount;
@@ -1106,7 +1094,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   }
 
   function retryNow(options: { countsAsAttempt: boolean }): Promise<void> {
-    if (authExpired || stopped) return Promise.resolve();
+    if (stopped) return Promise.resolve();
     return runPass(false, false, options);
   }
 
@@ -1116,14 +1104,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     },
 
     queueSync() {
-      if (authExpired || stopped) return;
+      if (stopped) return;
       if (operations.sendLargeFiles) largeFilesPending = true;
       pendingChangeCount += 1;
       emitChange();
-      if (backoffTimer !== undefined) {
-        retryQueued = true;
-        return;
-      }
+      if (backoffTimer !== undefined) return;
       if (debounceTimer !== undefined) clearTimeout(debounceTimer);
       debounceTimer = setTimeout(() => {
         debounceTimer = undefined;
@@ -1152,7 +1137,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     async pushRecorded() {
       // A pass that does not push, as when sync stopped, ends the loop.
       for (;;) {
-        if (authExpired || stopped) return;
+        if (stopped) return;
         const pushed = { hasMore: false };
         await runPass(true, false, undefined, pushed);
         if (!pushed.hasMore) return;
@@ -1163,7 +1148,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       let emptyPasses = 0;
       for (;;) {
         if (claimRefusal) throw claimRefusal;
-        if (authExpired || stopped)
+        if (stopped)
           throw new Error(
             "dohc could not send changes to your server because sync stopped for this workspace.",
           );
@@ -1196,7 +1181,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     },
 
     catchUp({ signal }) {
-      if (authExpired || stopped || signal.aborted) return Promise.resolve();
+      if (stopped || signal.aborted) return Promise.resolve();
       return runPass(false, true, undefined, undefined, { signal });
     },
 

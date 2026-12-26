@@ -64,7 +64,6 @@ it.skipIf(engine.missing || process.platform !== "win32")(
 
       const sync = createRelaySyncEngine({
         rootDir: thereRoot,
-        relay,
         operations: there.relay,
         capture: there.capture,
         onChange: () => undefined,
