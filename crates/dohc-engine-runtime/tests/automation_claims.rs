@@ -191,6 +191,15 @@ fn claim_rows(db: &Path, workspace_id: &str) -> Vec<(String, String, Option<Stri
 
 #[tokio::test]
 async fn a_publish_announces_the_outside_edit_it_captured() {
+    check_captured_claim(false).await;
+}
+
+#[tokio::test]
+async fn cancelling_publish_after_capture_preserves_the_announced_claim() {
+    check_captured_claim(true).await;
+}
+
+async fn check_captured_claim(cancel_after_capture: bool) {
     let scratch = ScratchDir::new().unwrap();
     let root = scratch.path();
     let db = engine_db_path(&scratch).unwrap();
@@ -209,9 +218,14 @@ async fn a_publish_announces_the_outside_edit_it_captured() {
         )
         .await
         .unwrap();
+    let token = CancellationToken::new();
+    let cancel = token.clone();
     let (sent, received) = std::sync::mpsc::channel();
     actor.listen_for_automation_claims(Arc::new(move |claims| {
         sent.send(claims.to_vec()).unwrap();
+        if cancel_after_capture {
+            cancel.cancel();
+        }
     }));
 
     let outside = initial.replace("status: open", "status: done");
@@ -242,11 +256,18 @@ async fn a_publish_announces_the_outside_edit_it_captured() {
             None,
             Arc::new(()),
             Arc::new(NoFaults),
-            CancellationToken::new(),
+            token,
         )
-        .await
-        .unwrap();
-    assert!(published.write.automation_claims.is_empty());
+        .await;
+    if cancel_after_capture {
+        assert!(matches!(
+            published,
+            Err(dohc_engine_runtime::RuntimeError::Cancelled)
+        ));
+        assert_eq!(std::fs::read_to_string(root.join(PATH)).unwrap(), outside);
+    } else {
+        assert!(published.unwrap().write.automation_claims.is_empty());
+    }
     supervisor.close(&db).unwrap();
     assert_eq!(claim_rows(&db, WS).len(), 1);
     let announcements: Vec<_> = received.try_iter().flatten().collect();
