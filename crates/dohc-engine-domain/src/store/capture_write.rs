@@ -3304,6 +3304,26 @@ mod tests {
     }
 
     #[test]
+    fn capture_preserves_consecutive_dots_in_folder_and_file_names() {
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let mut versions = VersionedTextStore::new(&mut store);
+        versions
+            .ensure_main_version("ws", "main", 1, &NoFaults)
+            .unwrap();
+        let path = "c..d/Wait...what.md";
+        let captured = versions
+            .capture_ingest(&capture_input(path, "draft".into(), 10), &NoFaults)
+            .unwrap();
+        let head = versions.read_text("ws", "main", path).unwrap().unwrap();
+        assert_eq!(head.text, "draft");
+        let moment = versions
+            .get_moment("ws", &captured.moment.moment_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(moment.path, path);
+    }
+
+    #[test]
     fn capture_batch_preserves_producer_and_global_high_water_parity() {
         fn initialized_store(db: &std::path::Path) -> EngineStore {
             let mut store = EngineStore::open(db, 1).expect("open store");

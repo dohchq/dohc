@@ -920,10 +920,8 @@ impl StoreCaptureSink {
                     .extend(result.automation_claims);
                 Ok(DomainIngest::Persisted)
             }
-            // The store's admission gate is stricter than the scan floor
-            // (e.g. `..` substrings, byte-1 colons). A name the store refuses
-            // is settled — retrying can never succeed, and one legal on-disk
-            // filename must not poison every capture run as degraded.
+            // A name the store refuses can still be legal on disk. Retrying
+            // it would mark every capture run as degraded.
             Err(RuntimeError::Domain(DomainError::InvalidPath { .. })) => {
                 Ok(DomainIngest::NameRefused)
             }

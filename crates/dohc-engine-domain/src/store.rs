@@ -1682,11 +1682,8 @@ pub fn validate_moment_metadata(
     Ok(())
 }
 
-/// Minimal path floor for the calibration slice. This is not the full
-/// `validateUserWritePath` parity — normalization (NFC, forward-slash),
-/// percent-decoding, and the complete reserved-name set are owned by the
-/// `dohc-engine-files` path-floor shard. It rejects the high-value cases so a
-/// clearly-unsafe path never becomes a durable alias/moment here.
+/// Check path structure and reserved names. The plaintext and secret file
+/// entry points also apply the shared file policy and normalize the path.
 pub(crate) fn validate_path(path: &str) -> Result<(), DomainError> {
     if path.is_empty() {
         return Err(DomainError::InvalidPath {
@@ -1704,7 +1701,12 @@ pub(crate) fn validate_path(path: &str) -> Result<(), DomainError> {
             reason: "path must be workspace-relative (no absolute or backslash forms)",
         });
     }
-    if path.contains("..") {
+    // Keep rejecting dot-only segments with space padding, but allow names
+    // like `v1..draft.md` that the shared file policy tracks.
+    if path
+        .split('/')
+        .any(|segment| segment.contains("..") && segment.trim_matches(['.', ' ']).is_empty())
+    {
         return Err(DomainError::InvalidPath {
             reason: "path must not contain traversal segments",
         });

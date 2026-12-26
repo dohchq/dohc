@@ -51,6 +51,23 @@ fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
 }
 
 #[test]
+fn binary_capture_keeps_consecutive_dots_in_history() {
+    let (_scratch, mut store) = open_store();
+    let mut versions = VersionedTextStore::new(&mut store);
+    let path = "notes/v1..draft.bin";
+    let captured = versions
+        .capture_ingest_binary(&ingest_binary(path, &[1, 2], 10), &NO_FAULTS)
+        .unwrap();
+    let head = versions.read_binary(WS, VERSION, path).unwrap().unwrap();
+    assert_eq!(head.bytes, [1, 2]);
+    let moment = versions
+        .get_moment(WS, &captured.moment_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(moment.path, path);
+}
+
+#[test]
 fn binary_capture_over_cap_and_bad_paths_are_refused() {
     let (_scratch, mut store) = open_store();
     let oversized = vec![0u8; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];
