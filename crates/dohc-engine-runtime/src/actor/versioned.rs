@@ -3,7 +3,7 @@ use super::capture::{WorkspaceRootGuard, validate_workspace_root};
 use super::journal::journal_moment_outbound_in_tx;
 use super::materialization::{
     PostCommitMaterializeOutcome, SelfWriteRecorder, materialize_expected_job,
-    materialize_pending_job, worse_materialize_outcome,
+    materialize_pending_job,
 };
 use super::search::search_domain;
 use super::versions::{
@@ -3673,7 +3673,7 @@ fn materialize_restored_scene_assets(
             }
             JobStatus::Conflict | JobStatus::Cancelled => PostCommitMaterializeOutcome::Conflict,
         };
-        outcome = worse_materialize_outcome(outcome, current);
+        outcome = outcome.max(current);
     }
     outcome
 }

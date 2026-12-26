@@ -182,21 +182,23 @@ mod staged_dacl {
     }
 }
 
+#[cfg(windows)]
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
 /// Maximum bytes the pipeline will materialize or read back for comparison. A
 /// job's content came from a bounded blob; the on-disk comparison read is
 /// bounded the same way so a giant external file cannot blow memory.
-pub const MAX_MATERIALIZE_BYTES: usize = dohc_engine_storage::MAX_MATERIALIZE_BYTES;
+pub use dohc_engine_storage::MAX_MATERIALIZE_BYTES;
 
 /// The normative maximum atomic-replace attempts before failing closed.
 /// Re-exported from storage so both halves share one constant.
 pub const MAX_REPLACE_ATTEMPTS: u32 = dohc_engine_storage::MAX_REPLACE_ATTEMPTS;
 
 /// A per-OS flush policy: which files a job flushes. The store decides how
-/// ([`EngineStore::flush_before_commits`]). The TS engine never fsyncs; the
-/// Rust pipeline adds an explicit, documented policy (approved delta).
-/// Directory fsync is a POSIX affordance; on Windows `std` exposes no portable
-/// directory sync, so `fsync_parent_dir` is a documented no-op there (an
-/// honestly-scoped durability limit).
+/// ([`EngineStore::flush_before_commits`]). On Windows the parent directory
+/// sync is a no-op because `std` has no portable directory sync there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DurabilityPolicy {
     pub fsync_file: bool,
@@ -323,22 +325,7 @@ impl AtomicReplacer for StdReplacer {}
 #[cfg(windows)]
 fn rename_no_replace(incoming: &Path, target: &Path) -> std::io::Result<Placement> {
     readonly_link::recover_one(incoming, target)?;
-    place_with_hard_link(
-        incoming,
-        target,
-        || std::fs::hard_link(incoming, target),
-        || remove_placement_link(incoming, target),
-    )
-}
-
-#[cfg(windows)]
-fn place_with_hard_link(
-    incoming: &Path,
-    target: &Path,
-    link: impl FnOnce() -> std::io::Result<()>,
-    remove_incoming: impl FnOnce() -> std::io::Result<()>,
-) -> std::io::Result<Placement> {
-    match link() {
+    match std::fs::hard_link(incoming, target) {
         Ok(()) => {}
         Err(err) if hard_links_unsupported(&err) => {
             return move_file_no_replace(incoming, target).map(|()| Placement::Atomic);
@@ -350,7 +337,7 @@ fn place_with_hard_link(
     }
     // A retry can find the target already claimed. It must finish the unlink
     // before recovery may discard the row that owns the staging name.
-    remove_incoming()?;
+    remove_placement_link(incoming, target)?;
     Ok(Placement::Atomic)
 }
 
@@ -420,19 +407,9 @@ fn rename_no_replace(incoming: &Path, target: &Path) -> std::io::Result<Placemen
 /// when the filesystem has neither an exclusive rename nor hard links.
 #[cfg(not(windows))]
 fn rename_no_replace_atomic(incoming: &Path, target: &Path) -> std::io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-    {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-        use rustix::io::Errno;
-        match renameat_with(CWD, incoming, CWD, target, RenameFlags::NOREPLACE) {
-            Ok(()) => return Ok(()),
-            Err(err)
-                if err == Errno::INVAL
-                    || err == Errno::NOSYS
-                    || err == Errno::NOTSUP
-                    || err == Errno::OPNOTSUPP => {}
-            Err(err) => return Err(err.into()),
-        }
+    match move_file_no_replace(incoming, target) {
+        Err(err) if err.kind() == ErrorKind::Unsupported => {}
+        result => return result,
     }
     match std::fs::hard_link(incoming, target) {
         Ok(()) => {
@@ -553,38 +530,6 @@ pub struct NoBackoff;
 
 impl ReplaceBackoff for NoBackoff {
     fn wait_before_retry(&self, _failed_attempt: u32) {}
-}
-
-trait SecretTempRemover: Send + Sync {
-    fn remove_file(&self, path: &Path) -> std::io::Result<()>;
-
-    fn remove_pinned(
-        &self,
-        parent: &SecretParentGuard,
-        name: &OsStr,
-        path: &Path,
-    ) -> std::io::Result<()> {
-        let _ = (parent, name);
-        self.remove_file(path)
-    }
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-struct StdSecretTempRemover;
-
-impl SecretTempRemover for StdSecretTempRemover {
-    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
-        std::fs::remove_file(path)
-    }
-
-    fn remove_pinned(
-        &self,
-        parent: &SecretParentGuard,
-        name: &OsStr,
-        path: &Path,
-    ) -> std::io::Result<()> {
-        parent.remove_file(name, path)
-    }
 }
 
 /// The terminal outcome of one job.
@@ -832,12 +777,9 @@ pub fn write_precondition_sha256(
     root: &Path,
     rel: &str,
 ) -> Result<Option<String>, MaterializeError> {
-    let root = std::fs::canonicalize(root).map_err(|error| MaterializeError::io(root, &error))?;
-    let target = resolve_target(&root, rel)?;
-    ensure_target_symlink_free(&root, &target)?;
-    Ok(match read_current_no_follow(&target)? {
-        CurrentTarget::Present(bytes) => Some(hex_sha256(&bytes)),
-        CurrentTarget::Absent | CurrentTarget::Oversized => None,
+    Ok(match read_publication_target(root, rel)? {
+        PublicationTarget::Bytes(bytes) => Some(hex_sha256(&bytes)),
+        PublicationTarget::Absent | PublicationTarget::Untracked => None,
     })
 }
 
@@ -1240,24 +1182,14 @@ fn materialize_one_ordinary_with(
     result
 }
 
-fn materialize_one_inner(
+fn placement_target(
     store: &EngineStore,
     root: &Path,
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
-    conflict_only: bool,
-    prepared: &PreparedTemps,
-) -> Result<JobOutcome, MaterializeError> {
-    let MaterializeOptions { now_ms, faults, .. } = *options;
+) -> Result<Option<(PathBuf, PathBuf)>, MaterializeError> {
     // Canonicalizing the root deliberately accepts aliases above (or at) the
     // workspace boundary. The component walk below owns only descendants.
-    // A job an older build queued for OS metadata the floor now excludes (an
-    // old `.DS_Store`) has nothing to place. It ends as cancelled and reports no
-    // further work, so no replay counts it as failed.
-    if crate::floor::names_os_metadata(&job.target_path) {
-        store.mark_materialization_cancelled(&job.job_id, now_ms)?;
-        return Ok(JobOutcome::AlreadyMaterialized);
-    }
     let canonical_root =
         std::fs::canonicalize(root).map_err(|err| MaterializeError::io(root, &err))?;
     let target = resolve_target(&canonical_root, &job.target_path)?;
@@ -1270,8 +1202,30 @@ fn materialize_one_inner(
         Some(&target),
         options.holds,
     )? {
-        return Ok(JobOutcome::Parked);
+        return Ok(None);
     }
+    Ok(Some((canonical_root, target)))
+}
+
+fn materialize_one_inner(
+    store: &EngineStore,
+    root: &Path,
+    job: &MaterializationJob,
+    options: &MaterializeOptions<'_>,
+    conflict_only: bool,
+    prepared: &PreparedTemps,
+) -> Result<JobOutcome, MaterializeError> {
+    let MaterializeOptions { now_ms, faults, .. } = *options;
+    // A job an older build queued for OS metadata the floor now excludes (an
+    // old `.DS_Store`) has nothing to place. It ends as cancelled and reports no
+    // further work, so no replay counts it as failed.
+    if crate::floor::names_os_metadata(&job.target_path) {
+        store.mark_materialization_cancelled(&job.job_id, now_ms)?;
+        return Ok(JobOutcome::AlreadyMaterialized);
+    }
+    let Some((canonical_root, target)) = placement_target(store, root, job, options)? else {
+        return Ok(JobOutcome::Parked);
+    };
 
     // `materialize.after-job-commit`: the job row is durable but nothing is on
     // disk yet. A crash here leaves the job pending for startup replay.
@@ -1283,7 +1237,8 @@ fn materialize_one_inner(
     // first, so every check below sees the target as it was or as it ended.
     // Bytes the store lacks that cannot return to their path make the job
     // conflict, so the person is told.
-    let (staging, kept) = recover_job_displacements(store, &canonical_root, &target, job, options)?;
+    let (mut staging, kept) =
+        recover_job_displacements(store, &canonical_root, &target, job, options)?;
     if kept {
         prepared.discard(&job.job_id);
         store.mark_materialization_conflict(&job.job_id, now_ms)?;
@@ -1311,7 +1266,7 @@ fn materialize_one_inner(
     }
 
     if job.operation == MaterializationOperation::Delete {
-        return materialize_delete(store, &canonical_root, &staging, &target, job, options);
+        return materialize_delete(store, &canonical_root, &mut staging, &target, job, options);
     }
 
     // Load the content blob (integrity-verified on read).
@@ -1332,7 +1287,7 @@ fn materialize_one_inner(
         if conflict_only {
             OrdinaryWritePlacement::ConflictSibling
         } else {
-            OrdinaryWritePlacement::Target(&staging)
+            OrdinaryWritePlacement::Target(&mut staging)
         },
         &target,
         job,
@@ -1371,7 +1326,14 @@ pub fn materialize_secret_one(
     plaintext: &[u8],
     options: &MaterializeOptions<'_>,
 ) -> Result<JobOutcome, MaterializeError> {
-    materialize_secret_one_with_remover(store, root, job, plaintext, options, &StdSecretTempRemover)
+    materialize_secret_one_with_remover(
+        store,
+        root,
+        job,
+        plaintext,
+        options,
+        SecretParentGuard::remove_file,
+    )
 }
 
 fn materialize_secret_one_with_remover(
@@ -1380,23 +1342,13 @@ fn materialize_secret_one_with_remover(
     job: &MaterializationJob,
     plaintext: &[u8],
     options: &MaterializeOptions<'_>,
-    secret_temp_remover: &dyn SecretTempRemover,
+    remove_temp: impl Fn(&SecretParentGuard, &OsStr, &Path) -> std::io::Result<()>,
 ) -> Result<JobOutcome, MaterializeError> {
     require_materialization_owner(store)?;
     let MaterializeOptions { now_ms, faults, .. } = *options;
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|err| MaterializeError::io(root, &err))?;
-    let target = resolve_target(&canonical_root, &job.target_path)?;
-    if placement_is_held(
-        store,
-        &canonical_root,
-        &job.workspace_id,
-        &job.target_path,
-        Some(&target),
-        options.holds,
-    )? {
+    let Some((canonical_root, target)) = placement_target(store, root, job, options)? else {
         return Ok(JobOutcome::Parked);
-    }
+    };
     ensure_target_symlink_free(&canonical_root, &target)?;
     if should_crash(faults, FaultPoint::MaterializeAfterJobCommit) {
         return Ok(JobOutcome::Crashed(FaultPoint::MaterializeAfterJobCommit));
@@ -1406,27 +1358,25 @@ fn materialize_secret_one_with_remover(
             actual: plaintext.len(),
         });
     }
-    let desired_sha = hex_sha256(plaintext);
     let current = read_current_no_follow(&target)?;
+    if matches!(current, CurrentTarget::Oversized) {
+        return Err(MaterializeError::BlockedTarget);
+    }
     if let CurrentTarget::Present(bytes) = &current
-        && hex_sha256(bytes) == desired_sha
-        && !target_has_other_leaf_spelling(&target)
+        && hex_sha256(bytes) == hex_sha256(plaintext)
+        && other_leaf_spelling(&target).is_none()
     {
         complete_secret_job_unrun(store, &canonical_root, job, now_ms)?;
         return Ok(JobOutcome::AlreadyMaterialized);
     }
-    let plaintext_job = MaterializationJob {
-        content_sha256: desired_sha,
-        ..job.clone()
-    };
     materialize_secret_write(
         store,
         &canonical_root,
         &target,
-        &plaintext_job,
+        job,
         plaintext,
         options,
-        secret_temp_remover,
+        remove_temp,
     )
 }
 
@@ -1491,22 +1441,16 @@ pub fn materialize_secret_delete_one(
 ) -> Result<JobOutcome, MaterializeError> {
     require_materialization_owner(store)?;
     let MaterializeOptions { faults, .. } = *options;
-    let canonical_root =
-        std::fs::canonicalize(root).map_err(|err| MaterializeError::io(root, &err))?;
-    let target = resolve_target(&canonical_root, &job.target_path)?;
-    if placement_is_held(
-        store,
-        &canonical_root,
-        &job.workspace_id,
-        &job.target_path,
-        Some(&target),
-        options.holds,
-    )? {
+    let Some((canonical_root, target)) = placement_target(store, root, job, options)? else {
         return Ok(JobOutcome::Parked);
-    }
-    ensure_target_symlink_free(&canonical_root, &target)?;
+    };
+    let absent = projection_has_file_ancestor(&canonical_root, &target)?;
     if should_crash(faults, FaultPoint::MaterializeAfterJobCommit) {
         return Ok(JobOutcome::Crashed(FaultPoint::MaterializeAfterJobCommit));
+    }
+    if absent {
+        store.mark_materialization_complete(&job.job_id, options.now_ms)?;
+        return Ok(JobOutcome::AlreadyMaterialized);
     }
     materialize_secret_delete(store, &canonical_root, &target, job, options)
 }
@@ -1517,17 +1461,6 @@ fn materialize_secret_delete(
     target: &Path,
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
-) -> Result<JobOutcome, MaterializeError> {
-    materialize_secret_delete_with_hook(store, root, target, job, options, || {})
-}
-
-fn materialize_secret_delete_with_hook(
-    store: &EngineStore,
-    root: &Path,
-    target: &Path,
-    job: &MaterializationJob,
-    options: &MaterializeOptions<'_>,
-    before_parent_open: impl FnOnce(),
 ) -> Result<JobOutcome, MaterializeError> {
     let MaterializeOptions {
         policy,
@@ -1552,7 +1485,6 @@ fn materialize_secret_delete_with_hook(
     let target_name = target
         .file_name()
         .ok_or(MaterializeError::UnsafeTargetPath)?;
-    before_parent_open();
     let Some(parent) = SecretParentGuard::open_existing(root, target, parent_path)? else {
         store.mark_materialization_complete(&job.job_id, now_ms)?;
         return Ok(JobOutcome::AlreadyMaterialized);
@@ -1611,7 +1543,7 @@ fn materialize_secret_write(
     job: &MaterializationJob,
     content: &[u8],
     options: &MaterializeOptions<'_>,
-    secret_temp_remover: &dyn SecretTempRemover,
+    remove_temp: impl Fn(&SecretParentGuard, &OsStr, &Path) -> std::io::Result<()>,
 ) -> Result<JobOutcome, MaterializeError> {
     let MaterializeOptions {
         policy,
@@ -1621,20 +1553,6 @@ fn materialize_secret_write(
         faults,
         ..
     } = *options;
-    ensure_target_symlink_free(root, target)?;
-    // Step 1 (idempotent replay): the target already equals the desired content.
-    let current = read_current_no_follow(target)?;
-    if matches!(current, CurrentTarget::Oversized) {
-        return Err(MaterializeError::BlockedTarget);
-    }
-    if let CurrentTarget::Present(bytes) = &current
-        && hex_sha256(bytes) == job.content_sha256
-        && !target_has_other_leaf_spelling(target)
-    {
-        store.mark_materialization_complete(&job.job_id, now_ms)?;
-        return Ok(JobOutcome::AlreadyMaterialized);
-    }
-
     // Ensure and pin the real parent directory. The write uses this same
     // directory object for create, revalidation, cleanup, rename, and fsync.
     let parent_path = target.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
@@ -1708,15 +1626,16 @@ fn materialize_secret_write(
     if !replaced {
         // Newer external content stays untouched. A secret conflict writes no
         // plaintext `.conflict` sibling, so the temp is removed instead.
-        if secret_temp_remover
-            .remove_pinned(&parent, tmp_name.as_os_str(), &tmp)
-            .is_ok()
-        {
-            // Keep the guard armed until removal actually succeeds. If this
-            // best-effort attempt fails, Drop retries instead of leaking a
-            // plaintext secret temp on the conflict return path.
-            secret_temp_cleanup.disarm();
-        }
+        // Retry a transient failure here, before recording the terminal
+        // outcome. Leave the job pending if cleanup still needs a later replay.
+        let remove = || match remove_temp(&parent, &tmp_name, &tmp) {
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
+        remove()
+            .or_else(|_| remove())
+            .map_err(|err| MaterializeError::io(&tmp, &err))?;
+        secret_temp_cleanup.disarm();
         store.mark_materialization_conflict(&job.job_id, now_ms)?;
         return Ok(JobOutcome::Conflict);
     }
@@ -1737,7 +1656,7 @@ fn materialize_secret_write(
 }
 
 enum OrdinaryWritePlacement<'a> {
-    Target(&'a Staging),
+    Target(&'a mut Staging),
     ConflictSibling,
 }
 
@@ -1781,9 +1700,7 @@ fn materialize_ordinary_write(
         if matches!(job.preimage, Preimage::Absent) {
             respelled = pending_respelled_delete(store, root, target, job, &sha)?;
         }
-        if sha == job.content_sha256
-            && respelled.is_none()
-            && !target_has_other_leaf_spelling(target)
+        if sha == job.content_sha256 && respelled.is_none() && other_leaf_spelling(target).is_none()
         {
             prepared.discard(&job.job_id);
             store.mark_materialization_complete(&job.job_id, now_ms)?;
@@ -1856,7 +1773,7 @@ fn materialize_ordinary_write(
 )]
 fn swap_in_temp(
     store: &EngineStore,
-    staging: &Staging,
+    staging: &mut Staging,
     target: &Path,
     tmp: &Path,
     job: &MaterializationJob,
@@ -1911,29 +1828,17 @@ fn swap_in_temp(
         }
         Preimage::Present(expected) => expected,
     };
-    let mut active = Staging {
-        root: staging.root.clone(),
-        dir: staging.dir.clone(),
-        taken: staging.taken.clone(),
-    };
-    let spec = match stage_target_same_volume(
-        store,
-        &mut active,
-        target,
-        job,
-        expected,
-        reads,
-        options,
-    )? {
-        Stage::Moved(spec) => spec,
-        Stage::CrossVolume => {
-            return materialize_cross_volume(store, target, Some(tmp), job, options);
-        }
-        Stage::Conflict | Stage::Vanished => {
-            return record_write_conflict(store, Some(&active), target, tmp, job, options);
-        }
-    };
-    let staging = &active;
+    let spec =
+        match stage_target_same_volume(store, staging, target, job, expected, reads, options)? {
+            Stage::Moved(spec) => spec,
+            Stage::CrossVolume => {
+                return materialize_cross_volume(store, target, Some(tmp), job, options);
+            }
+            Stage::Conflict | Stage::Vanished => {
+                return record_write_conflict(store, Some(staging), target, tmp, job, options);
+            }
+        };
+    let root = staging.root.as_path();
     let staged = staging.dir.join(&spec.displaced_name);
     if should_crash(faults, FaultPoint::MaterializeAfterDisplaceBeforePlace) {
         return Ok(JobOutcome::Crashed(
@@ -2080,7 +1985,7 @@ fn keep_note_text(
 fn materialize_delete(
     store: &EngineStore,
     root: &Path,
-    staging: &Staging,
+    staging: &mut Staging,
     target: &Path,
     job: &MaterializationJob,
     options: &MaterializeOptions<'_>,
@@ -2094,7 +1999,10 @@ fn materialize_delete(
     // One fail-closed component walk gates both no-follow reads, the renames,
     // and the parent-directory durability open for this ordinary delete. A
     // refusal is converted to Blocked by the ordinary entry boundary.
-    ensure_target_symlink_free(root, target)?;
+    if projection_has_file_ancestor(root, target)? {
+        store.mark_materialization_complete(&job.job_id, now_ms)?;
+        return Ok(JobOutcome::AlreadyMaterialized);
+    }
     let mut reads = TargetReads::default();
     if should_crash(faults, FaultPoint::MaterializeBeforePreimageRevalidate) {
         return Ok(JobOutcome::Crashed(
@@ -2113,38 +2021,28 @@ fn materialize_delete(
     // A delete moves the file into staging instead of unlinking it, and
     // disposes it only once it is known to hold the preimage the store has. An
     // empty name is what a delete leaves anyway.
-    let mut active = Staging {
-        root: staging.root.clone(),
-        dir: staging.dir.clone(),
-        taken: staging.taken.clone(),
-    };
-    let spec = match stage_target_same_volume(
-        store,
-        &mut active,
-        target,
-        job,
-        expected,
-        &mut reads,
-        options,
-    )? {
-        Stage::Moved(spec) => spec,
-        Stage::CrossVolume if job.job_id.starts_with("restore-delete-mat_") => {
-            return Err(MaterializeError::io(
-                target,
-                &std::io::Error::from(ErrorKind::CrossesDevices),
-            ));
-        }
-        Stage::CrossVolume => return materialize_cross_volume(store, target, None, job, options),
-        Stage::Conflict => {
-            store.mark_materialization_conflict(&job.job_id, now_ms)?;
-            return Ok(JobOutcome::Conflict);
-        }
-        Stage::Vanished => {
-            store.mark_materialization_complete(&job.job_id, now_ms)?;
-            return Ok(JobOutcome::AlreadyMaterialized);
-        }
-    };
-    let staging = &active;
+    let spec =
+        match stage_target_same_volume(store, staging, target, job, expected, &mut reads, options)?
+        {
+            Stage::Moved(spec) => spec,
+            Stage::CrossVolume if job.job_id.starts_with("restore-delete-mat_") => {
+                return Err(MaterializeError::io(
+                    target,
+                    &std::io::Error::from(ErrorKind::CrossesDevices),
+                ));
+            }
+            Stage::CrossVolume => {
+                return materialize_cross_volume(store, target, None, job, options);
+            }
+            Stage::Conflict => {
+                store.mark_materialization_conflict(&job.job_id, now_ms)?;
+                return Ok(JobOutcome::Conflict);
+            }
+            Stage::Vanished => {
+                store.mark_materialization_complete(&job.job_id, now_ms)?;
+                return Ok(JobOutcome::AlreadyMaterialized);
+            }
+        };
     let staged = staging.dir.join(&spec.displaced_name);
     if job.job_id.starts_with("restore-delete-mat_") {
         // Keep the preimage until the durable publication receipt exists. A
@@ -2514,7 +2412,7 @@ fn stage_target_same_volume(
     let dir = target
         .parent()
         .ok_or(MaterializeError::UnsafeTargetPath)?
-        .join(".dohc-write-displaced");
+        .join(SIBLING_STAGING_DIR);
     if walk_target_components(root, &dir, ensure_real_directory).is_err() {
         return Ok(Stage::CrossVolume);
     }
@@ -2539,6 +2437,21 @@ fn stage_target_same_volume(
     }
 }
 
+const SIBLING_STAGING_DIR: &str = ".dohc-write-displaced";
+
+fn sibling_staging_dir(root: &Path, rel: &str) -> Result<PathBuf, MaterializeError> {
+    let path = Path::new(rel);
+    if path.is_absolute()
+        || path
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        || path.file_name() != Some(OsStr::new(SIBLING_STAGING_DIR))
+    {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    Ok(root.join(path))
+}
+
 fn job_staging_dir(
     store: &EngineStore,
     root: &Path,
@@ -2548,16 +2461,7 @@ fn job_staging_dir(
     let Some(rel) = store.staging_location(job_id)? else {
         return checked_staging_dir(store.database_path(), root, create);
     };
-    let path = Path::new(&rel);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|c| !matches!(c, std::path::Component::Normal(_)))
-        || path.file_name() != Some(OsStr::new(".dohc-write-displaced"))
-    {
-        return Err(MaterializeError::UnsafeTargetPath);
-    }
-    let dir = root.join(path);
+    let dir = sibling_staging_dir(root, &rel)?;
     if create {
         walk_target_components(root, &dir, ensure_real_directory)?;
         #[cfg(windows)]
@@ -2586,16 +2490,7 @@ fn all_staging_dirs(
     add(staging_dir(store.database_path(), root, false));
     for rel in store.staging_locations()? {
         add((|| {
-            let path = Path::new(&rel);
-            if path.is_absolute()
-                || path
-                    .components()
-                    .any(|c| !matches!(c, std::path::Component::Normal(_)))
-                || path.file_name() != Some(OsStr::new(".dohc-write-displaced"))
-            {
-                return Err(MaterializeError::UnsafeTargetPath);
-            }
-            let dir = root.join(path);
+            let dir = sibling_staging_dir(root, &rel)?;
             ensure_target_symlink_free(root, &dir)?;
             Ok(dir)
         })());
@@ -2612,21 +2507,10 @@ pub fn cleanup_staging_directory(
     root: &Path,
     directory: &Path,
 ) -> Result<(), MaterializeError> {
-    cleanup_staging_directory_with_sync(store, root, directory, |parent| {
-        sync_parent_dir(store, Some(parent), DurabilityPolicy::per_os())
-    })
-}
-
-fn cleanup_staging_directory_with_sync(
-    store: &EngineStore,
-    root: &Path,
-    directory: &Path,
-    sync: impl FnOnce(&Path) -> Result<(), MaterializeError>,
-) -> Result<(), MaterializeError> {
     if store.is_passive() {
         return Ok(());
     }
-    if directory.file_name() != Some(OsStr::new(".dohc-write-displaced")) {
+    if directory.file_name() != Some(OsStr::new(SIBLING_STAGING_DIR)) {
         return Ok(());
     }
     let relative = directory
@@ -2654,7 +2538,7 @@ fn cleanup_staging_directory_with_sync(
     }
     // Make removal durable before a later FULL commit can persist forgetting it.
     if let Some(parent) = directory.parent() {
-        sync(parent)?;
+        sync_parent_dir(store, Some(parent), DurabilityPolicy::per_os())?;
     }
     staged_dacl::forget_folder(store, &directory)?;
     store.forget_staging_directory(&relative)?;
@@ -2687,7 +2571,6 @@ fn stage_target(
         now_ms: options.now_ms,
     };
     let staged = staging.dir.join(&spec.displaced_name);
-    let preimage = Preimage::Present(expected.to_owned());
     let attempt = retry_while_locked(
         target,
         target,
@@ -2720,7 +2603,7 @@ fn stage_target(
                 None
             };
             if write {
-                match reads.check(target, &preimage)? {
+                match reads.check(target, expected)? {
                     TargetHolds::Expected => {}
                     TargetHolds::Nothing => return Ok(Attempt::Done(None)),
                     TargetHolds::Other => return Ok(Attempt::Done(Some(false))),
@@ -2802,16 +2685,10 @@ impl TargetReads {
         Ok(hash)
     }
 
-    fn check(
-        &mut self,
-        target: &Path,
-        expected: &Preimage,
-    ) -> Result<TargetHolds, MaterializeError> {
-        Ok(match (self.read(target)?, expected) {
-            (TargetHash::Absent, _) => TargetHolds::Nothing,
-            (TargetHash::Sha(sha), Preimage::Present(expected)) if sha == *expected => {
-                TargetHolds::Expected
-            }
+    fn check(&mut self, target: &Path, expected: &str) -> Result<TargetHolds, MaterializeError> {
+        Ok(match self.read(target)? {
+            TargetHash::Absent => TargetHolds::Nothing,
+            TargetHash::Sha(sha) if sha == expected => TargetHolds::Expected,
             _ => TargetHolds::Other,
         })
     }
@@ -3144,10 +3021,9 @@ fn move_aside(
     };
     let aside = Moved::open(store, spec, staging)?;
     let displacement_id = aside.displacement_id;
-    let ours = Preimage::Present(content.to_owned());
     let mut reads = TargetReads::default();
     let attempt = retry_while_locked(target, target, options.backoff, RETURN_ATTEMPTS, || {
-        match reads.check(target, &ours) {
+        match reads.check(target, content) {
             Ok(TargetHolds::Nothing) => return Ok(Attempt::Done(Some(false))),
             Ok(TargetHolds::Expected) => {}
             Ok(TargetHolds::Other) | Err(MaterializeError::SymlinkTarget) => {
@@ -3319,8 +3195,6 @@ pub(super) fn open_displaced(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_SHARE_READ: u32 = 0x0000_0001;
         const FILE_SHARE_DELETE: u32 = 0x0000_0004;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         std::fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
@@ -3637,6 +3511,29 @@ struct RowlessStaged {
     job: Option<MaterializationJob>,
 }
 
+fn staged_spec(
+    name: &str,
+    job_id: &str,
+    workspace_id: &str,
+    job: Option<&MaterializationJob>,
+    now_ms: i64,
+) -> DisplacementSpec {
+    DisplacementSpec {
+        job_id: job_id.to_owned(),
+        workspace_id: workspace_id.to_owned(),
+        displaced_name: name.to_owned(),
+        target_path: job.map_or_else(String::new, |job| job.target_path.clone()),
+        expected_sha256: match job.map(|job| &job.preimage) {
+            Some(Preimage::Present(sha)) => sha.clone(),
+            _ => String::new(),
+        },
+        content_sha256: job
+            .filter(|job| job.operation == MaterializationOperation::Write)
+            .map(|job| job.content_sha256.clone()),
+        now_ms,
+    }
+}
+
 /// Recovery order belongs to the staged name, not to whether adoption has
 /// committed a row. Use the job's creation time across jobs and its reserved
 /// sequence within one job, with the job id breaking timestamp ties.
@@ -3808,7 +3705,7 @@ fn remove_emptied_directory(
         return false;
     };
     let parent = relative.parent().unwrap_or_else(|| Path::new(""));
-    let Ok(Some(parent_fd)) = open_existing_secret_parent_unix(root, parent, target) else {
+    let Ok(Some(parent_fd)) = open_secret_parent_unix(root, parent, target, false) else {
         return false;
     };
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -3968,32 +3865,18 @@ fn recover_displacements_in(
         {
             continue;
         }
-        let spec = DisplacementSpec {
-            job_id: staged.job_id.clone(),
-            workspace_id: staged.job.as_ref().map_or_else(
-                || workspace_id.unwrap_or("").to_owned(),
-                |job| job.workspace_id.clone(),
-            ),
-            target_path: staged
+        let spec = staged_spec(
+            &staged.name,
+            &staged.job_id,
+            staged
                 .job
                 .as_ref()
-                .map_or_else(String::new, |job| job.target_path.clone()),
-            displaced_name: staged.name.clone(),
-            expected_sha256: staged
-                .job
-                .as_ref()
-                .and_then(|job| match &job.preimage {
-                    Preimage::Present(hash) => Some(hash.clone()),
-                    Preimage::Absent => None,
-                })
-                .unwrap_or_default(),
-            content_sha256: staged
-                .job
-                .as_ref()
-                .filter(|job| job.operation == MaterializationOperation::Write)
-                .map(|job| job.content_sha256.clone()),
-            now_ms: options.now_ms,
-        };
+                .map_or(workspace_id.unwrap_or_default(), |job| {
+                    job.workspace_id.as_str()
+                }),
+            staged.job.as_ref(),
+            options.now_ms,
+        );
         let inspected = inspect_displaced(
             store,
             &staging.join(&staged.name),
@@ -4053,15 +3936,13 @@ fn keep_orphan(
         return Ok(false);
     }
     store.keep_displacement(
-        &DisplacementSpec {
-            job_id: staged.job_id.clone(),
-            workspace_id: workspace_id.to_owned(),
-            target_path: String::new(),
-            displaced_name: staged.name.clone(),
-            expected_sha256: String::new(),
-            content_sha256: None,
-            now_ms: options.now_ms,
-        },
+        &staged_spec(
+            &staged.name,
+            &staged.job_id,
+            workspace_id,
+            None,
+            options.now_ms,
+        ),
         keep_sha256(&inspected),
     )?;
     Ok(true)
@@ -4152,24 +4033,6 @@ pub fn save_kept_displacement(
     displacement_id: i64,
     options: &MaterializeOptions<'_>,
 ) -> Result<KeptCopySave, MaterializeError> {
-    save_kept_displacement_with_cleanup(
-        store,
-        root,
-        workspace_id,
-        displacement_id,
-        options,
-        cleanup_staging_directory,
-    )
-}
-
-fn save_kept_displacement_with_cleanup(
-    store: &EngineStore,
-    root: &Path,
-    workspace_id: &str,
-    displacement_id: i64,
-    options: &MaterializeOptions<'_>,
-    cleanup: impl FnOnce(&EngineStore, &Path, &Path) -> Result<(), MaterializeError>,
-) -> Result<KeptCopySave, MaterializeError> {
     require_materialization_owner(store)?;
     let Some(row) = store
         .list_kept_displacements(workspace_id)?
@@ -4192,7 +4055,7 @@ fn save_kept_displacement_with_cleanup(
             None,
             options.now_ms,
         )?;
-        if let Err(error) = cleanup(store, &canonical_root, &staging) {
+        if let Err(error) = cleanup_staging_directory(store, &canonical_root, &staging) {
             eprintln!("materialization staging cleanup: {error}");
         }
         return Ok(KeptCopySave::Gone);
@@ -4277,7 +4140,7 @@ fn save_kept_displacement_with_cleanup(
             None,
             options.now_ms,
         )?;
-        if let Err(error) = cleanup(store, &canonical_root, &staging) {
+        if let Err(error) = cleanup_staging_directory(store, &canonical_root, &staging) {
             eprintln!("materialization staging cleanup: {error}");
         }
         return Ok(KeptCopySave::Saved(copy_path));
@@ -4301,20 +4164,11 @@ fn move_kept_copy(
 ) -> Result<bool, MaterializeError> {
     #[cfg(not(windows))]
     {
-        #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
-        {
-            use rustix::fs::{CWD, RenameFlags, renameat_with};
-            use rustix::io::Errno;
-            match renameat_with(CWD, kept, CWD, copy, RenameFlags::NOREPLACE) {
-                Ok(()) => return Ok(true),
-                Err(err) if err == Errno::EXIST => return Ok(false),
-                Err(err)
-                    if err == Errno::INVAL
-                        || err == Errno::NOSYS
-                        || err == Errno::NOTSUP
-                        || err == Errno::OPNOTSUPP => {}
-                Err(err) => return Err(MaterializeError::io(copy, &std::io::Error::from(err))),
-            }
+        match move_file_no_replace(kept, copy) {
+            Ok(()) => return Ok(true),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
+            Err(err) if err.kind() == ErrorKind::Unsupported => {}
+            Err(err) => return Err(MaterializeError::io(copy, &err)),
         }
         match std::fs::hard_link(kept, copy) {
             Ok(()) => {
@@ -4342,18 +4196,6 @@ fn is_same_file(kept: &Path, copy: &Path) -> std::io::Result<bool> {
         }
     }
     same_file::is_same_file(kept, copy)
-}
-
-fn has_multiple_links(path: &Path) -> std::io::Result<bool> {
-    let file = open_displaced(path)?;
-    #[cfg(windows)]
-    let count = winapi_util::file::information(&file)?.number_of_links();
-    #[cfg(unix)]
-    let count = {
-        use std::os::unix::fs::MetadataExt;
-        file.metadata()?.nlink()
-    };
-    Ok(count > 1)
 }
 
 /// `notes (kept copy).md`, then `notes (kept copy 2).md`, within `budget`
@@ -4610,18 +4452,13 @@ fn recover_staged(
     {
         return Ok(false);
     }
-    let spec = DisplacementSpec {
-        job_id: job.job_id.clone(),
-        workspace_id: job.workspace_id.clone(),
-        target_path: job.target_path.clone(),
-        displaced_name: name.to_owned(),
-        expected_sha256: match &job.preimage {
-            Preimage::Present(sha) => sha.clone(),
-            Preimage::Absent => String::new(),
-        },
-        content_sha256: write.then(|| job.content_sha256.clone()),
-        now_ms: options.now_ms,
-    };
+    let spec = staged_spec(
+        name,
+        &job.job_id,
+        &job.workspace_id,
+        Some(job),
+        options.now_ms,
+    );
     match inspect_displaced(
         store,
         &staged,
@@ -4671,7 +4508,10 @@ fn recover_displacement(
     // staging. Leave both names and the row for the next Save to finish. A
     // kept file that cannot be opened is also left staged.
     if displacement.state == DisplacementState::Kept
-        && has_multiple_links(&moved.path).unwrap_or(true)
+        && open_displaced(&moved.path)
+            .ok()
+            .and_then(|file| crate::identity::link_count(&file))
+            .is_none_or(|count| count > 1)
     {
         return Ok(true);
     }
@@ -4791,32 +4631,14 @@ fn open_current_no_follow(
     target: &Path,
 ) -> Result<Result<std::fs::File, CurrentTarget>, MaterializeError> {
     #[cfg(unix)]
-    let file = {
-        use rustix::fs::{Mode, OFlags};
-        match rustix::fs::openat(
-            rustix::fs::CWD,
-            target,
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(fd) => std::fs::File::from(fd),
-            Err(err) => {
-                return classify_current_nofollow_failure(
-                    rustix::fs::CWD,
-                    target.as_os_str(),
-                    target,
-                    err,
-                )
-                .map(Err);
-            }
-        }
+    let file = match open_current_at_unix(rustix::fs::CWD, target.as_os_str(), target)? {
+        Ok(file) => file,
+        Err(current) => return Ok(Err(current)),
     };
 
     #[cfg(windows)]
     let file = {
         use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         let mut options = std::fs::OpenOptions::new();
         options
             .read(true)
@@ -4959,10 +4781,6 @@ fn placement_is_held(
     #[cfg(not(windows))]
     let _ = (root, target);
     Ok(false)
-}
-
-fn target_has_other_leaf_spelling(target: &Path) -> bool {
-    other_leaf_spelling(target).is_some()
 }
 
 fn other_leaf_spelling(target: &Path) -> Option<std::ffi::OsString> {
@@ -5212,7 +5030,8 @@ impl SecretParentGuard {
 
         #[cfg(unix)]
         {
-            let parent_fd = open_secret_parent_unix(root, relative_parent, parent_path)?;
+            let parent_fd = open_secret_parent_unix(root, relative_parent, parent_path, true)?
+                .ok_or(MaterializeError::UnsafeTargetPath)?;
             Ok(SecretParentGuard {
                 parent_path: parent_path.to_path_buf(),
                 parent_fd,
@@ -5221,8 +5040,7 @@ impl SecretParentGuard {
 
         #[cfg(windows)]
         {
-            let locked_directories =
-                open_secret_parent_windows(root, relative_parent, parent_path)?;
+            let locked_directories = open_secret_parent_windows(root, relative_parent)?;
             Ok(SecretParentGuard {
                 _locked_directories: locked_directories,
             })
@@ -5250,7 +5068,7 @@ impl SecretParentGuard {
         #[cfg(unix)]
         {
             let Some(parent_fd) =
-                open_existing_secret_parent_unix(root, relative_parent, parent_path)?
+                open_secret_parent_unix(root, relative_parent, parent_path, false)?
             else {
                 return Ok(None);
             };
@@ -5298,7 +5116,10 @@ impl SecretParentGuard {
     ) -> Result<CurrentTarget, MaterializeError> {
         #[cfg(unix)]
         {
-            read_current_at_unix(&self.parent_fd, name, display_path)
+            match open_current_at_unix(&self.parent_fd, name, display_path)? {
+                Ok(file) => read_current_file(file, display_path),
+                Err(current) => Ok(current),
+            }
         }
 
         #[cfg(not(unix))]
@@ -5406,53 +5227,7 @@ fn open_secret_parent_unix(
     root: &Path,
     relative_parent: &Path,
     display_parent: &Path,
-) -> Result<rustix::fd::OwnedFd, MaterializeError> {
-    use rustix::fs::{Mode, OFlags};
-
-    let root_fd = rustix::fs::openat(
-        rustix::fs::CWD,
-        root,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(std::io::Error::from)
-    .map_err(|err| MaterializeError::io(root, &err))?;
-
-    if relative_parent.as_os_str().is_empty() {
-        return Ok(root_fd);
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        use rustix::fs::ResolveFlags;
-        match rustix::fs::openat2(
-            &root_fd,
-            relative_parent,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-            ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
-        ) {
-            Ok(parent_fd) => return Ok(parent_fd),
-            Err(err) if err == rustix::io::Errno::NOSYS || err == rustix::io::Errno::INVAL => {}
-            Err(err) if err == rustix::io::Errno::NOENT => {}
-            Err(err) if err == rustix::io::Errno::LOOP => {
-                return Err(MaterializeError::SymlinkTarget);
-            }
-            Err(err) => {
-                let err = std::io::Error::from(err);
-                return Err(MaterializeError::io(display_parent, &err));
-            }
-        }
-    }
-
-    walk_secret_parent_unix(root_fd, relative_parent, display_parent)
-}
-
-#[cfg(unix)]
-fn open_existing_secret_parent_unix(
-    root: &Path,
-    relative_parent: &Path,
-    display_parent: &Path,
+    create: bool,
 ) -> Result<Option<rustix::fd::OwnedFd>, MaterializeError> {
     use rustix::fs::{Mode, OFlags};
 
@@ -5481,7 +5256,11 @@ fn open_existing_secret_parent_unix(
         ) {
             Ok(parent_fd) => return Ok(Some(parent_fd)),
             Err(err) if err == rustix::io::Errno::NOSYS || err == rustix::io::Errno::INVAL => {}
-            Err(err) if err == rustix::io::Errno::NOENT => return Ok(None),
+            Err(err) if err == rustix::io::Errno::NOENT => {
+                if !create {
+                    return Ok(None);
+                }
+            }
             Err(err) if err == rustix::io::Errno::LOOP => {
                 return Err(MaterializeError::SymlinkTarget);
             }
@@ -5492,60 +5271,16 @@ fn open_existing_secret_parent_unix(
         }
     }
 
-    walk_existing_secret_parent_unix(root_fd, relative_parent, display_parent)
-}
-
-#[cfg(unix)]
-fn walk_existing_secret_parent_unix(
-    mut current: rustix::fd::OwnedFd,
-    relative_parent: &Path,
-    display_parent: &Path,
-) -> Result<Option<rustix::fd::OwnedFd>, MaterializeError> {
-    use rustix::fs::{Mode, OFlags};
-
-    for component in relative_parent.components() {
-        let name = component.as_os_str();
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        current = match rustix::fs::openat(&current, name, flags, Mode::empty()) {
-            Ok(fd) => fd,
-            Err(err) if err == rustix::io::Errno::NOENT => return Ok(None),
-            Err(err) => {
-                return Err(classify_nofollow_failure(
-                    &current,
-                    name,
-                    display_parent,
-                    err,
-                ));
-            }
-        };
-    }
-    Ok(Some(current))
-}
-
-#[cfg(unix)]
-fn walk_secret_parent_unix(
-    current: rustix::fd::OwnedFd,
-    relative_parent: &Path,
-    display_parent: &Path,
-) -> Result<rustix::fd::OwnedFd, MaterializeError> {
-    walk_secret_parent_unix_with_hook(current, relative_parent, display_parent, |_, _| {})
-}
-
-#[cfg(unix)]
-fn walk_secret_parent_unix_with_hook(
-    mut current: rustix::fd::OwnedFd,
-    relative_parent: &Path,
-    display_parent: &Path,
-    mut after_mkdir: impl FnMut(&rustix::fd::OwnedFd, &OsStr),
-) -> Result<rustix::fd::OwnedFd, MaterializeError> {
-    use rustix::fs::{Mode, OFlags};
-
+    let mut current = root_fd;
     for component in relative_parent.components() {
         let name = component.as_os_str();
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let next = match rustix::fs::openat(&current, name, flags, Mode::empty()) {
             Ok(fd) => fd,
             Err(err) if err == rustix::io::Errno::NOENT => {
+                if !create {
+                    return Ok(None);
+                }
                 match rustix::fs::mkdirat(&current, name, Mode::from_raw_mode(0o777)) {
                     Ok(()) => {}
                     Err(mkdir_err) if mkdir_err == rustix::io::Errno::EXIST => {}
@@ -5554,7 +5289,6 @@ fn walk_secret_parent_unix_with_hook(
                         return Err(MaterializeError::io(display_parent, &mkdir_err));
                     }
                 }
-                after_mkdir(&current, name);
                 rustix::fs::openat(&current, name, flags, Mode::empty()).map_err(|open_err| {
                     classify_nofollow_failure(&current, name, display_parent, open_err)
                 })?
@@ -5570,7 +5304,7 @@ fn walk_secret_parent_unix_with_hook(
         };
         current = next;
     }
-    Ok(current)
+    Ok(Some(current))
 }
 
 /// Classify a failed no-follow open of `name` under `parent_fd`.
@@ -5627,7 +5361,6 @@ fn classify_current_nofollow_failure<Fd: std::os::fd::AsFd>(
 fn open_secret_parent_windows(
     root: &Path,
     relative_parent: &Path,
-    display_parent: &Path,
 ) -> Result<Vec<std::fs::File>, MaterializeError> {
     let mut locked = Vec::new();
     locked.push(open_locked_windows_directory(root)?);
@@ -5653,7 +5386,6 @@ fn open_secret_parent_windows(
         locked.push(directory);
     }
 
-    let _ = display_parent;
     Ok(locked)
 }
 
@@ -5686,8 +5418,6 @@ fn open_locked_windows_directory(path: &Path) -> Result<std::fs::File, Materiali
 
     const FILE_SHARE_READ: u32 = 0x0000_0001;
     const FILE_SHARE_WRITE: u32 = 0x0000_0002;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
     let mut options = std::fs::OpenOptions::new();
     options
@@ -5714,25 +5444,25 @@ fn open_locked_windows_directory(path: &Path) -> Result<std::fs::File, Materiali
 }
 
 #[cfg(unix)]
-fn read_current_at_unix(
-    parent_fd: &rustix::fd::OwnedFd,
+fn open_current_at_unix(
+    parent_fd: impl std::os::fd::AsFd,
     name: &OsStr,
     display_path: &Path,
-) -> Result<CurrentTarget, MaterializeError> {
+) -> Result<Result<std::fs::File, CurrentTarget>, MaterializeError> {
     use rustix::fs::{Mode, OFlags};
 
     let fd = match rustix::fs::openat(
-        parent_fd,
+        &parent_fd,
         name,
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     ) {
         Ok(fd) => fd,
         Err(err) => {
-            return classify_current_nofollow_failure(parent_fd, name, display_path, err);
+            return classify_current_nofollow_failure(parent_fd, name, display_path, err).map(Err);
         }
     };
-    read_current_file(std::fs::File::from(fd), display_path)
+    Ok(Ok(std::fs::File::from(fd)))
 }
 
 /// Who may open a temp. A temp gives nobody but the owner more access than
@@ -5976,16 +5706,13 @@ fn sibling_with_name(target: &Path, name: &str) -> PathBuf {
 
 /// A job id may be an arbitrary identifier; keep only filesystem-safe chars for
 /// the temp/conflict sibling name.
-fn sanitize(id: &str) -> String {
-    id.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect()
-}
-
 fn filesystem_job_component(id: &str) -> String {
     const MAX_INLINE_LEN: usize = 96;
 
-    let sanitized = sanitize(id);
+    let sanitized: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     if sanitized.len() <= MAX_INLINE_LEN {
         sanitized
     } else {
@@ -6198,9 +5925,7 @@ fn sync_parent_dir(
 /// the error that outlives the cap must say what the cause really is.
 fn terminal_lock_classification(err: std::io::Error, target: &Path) -> MaterializeError {
     // Windows-only by construction: 32 and 33 are Win32 codes, and the same
-    // raw numbers are EPIPE and EDOM on Unix. This helper now serves the
-    // platform-shared read below, so the guard is load-bearing rather than
-    // decorative.
+    // raw numbers are EPIPE and EDOM on Unix.
     if cfg!(windows) && matches!(err.raw_os_error(), Some(32) | Some(33)) {
         MaterializeError::FileLocked
     } else {
@@ -6907,30 +6632,11 @@ mod tests {
     struct ContendedOnce(AtomicUsize);
 
     impl AtomicReplacer for ContendedOnce {
-        fn displace(&self, target: &Path, displaced: &Path) -> std::io::Result<()> {
-            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-                return Err(std::io::Error::from(ErrorKind::PermissionDenied));
-            }
-            std::fs::rename(target, displaced)
-        }
-
         fn place(&self, incoming: &Path, target: &Path) -> std::io::Result<Placement> {
             if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
                 return Err(std::io::Error::from(ErrorKind::PermissionDenied));
             }
             rename_no_replace(incoming, target)
-        }
-
-        fn try_replace_secret(
-            &self,
-            _from: &Path,
-            _to: &Path,
-            pinned_replace: &mut dyn FnMut() -> std::io::Result<()>,
-        ) -> std::io::Result<()> {
-            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
-                return Err(std::io::Error::from(ErrorKind::PermissionDenied));
-            }
-            pinned_replace()
         }
     }
 
@@ -7161,53 +6867,82 @@ mod tests {
         }
     }
 
-    struct FailFirstRemove {
-        calls: AtomicUsize,
-    }
-
-    impl SecretTempRemover for FailFirstRemove {
-        fn remove_file(&self, _path: &Path) -> std::io::Result<()> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            Err(std::io::Error::new(
-                ErrorKind::PermissionDenied,
-                "injected transient sharing violation",
-            ))
+    #[test]
+    fn delete_finishes_when_a_file_has_replaced_the_parent_folder() {
+        let scratch = Scratch::new("missing-parent");
+        let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
+        let parent = scratch.root.join("docs");
+        std::fs::write(&parent, b"new file").unwrap();
+        let empty = store.put_binary_blob(b"").unwrap();
+        for (id, path) in [("delete", "docs/a.md"), ("secret-mat_delete", "docs/.env")] {
+            let spec = MaterializationJobSpec {
+                job_id: id.into(),
+                workspace_id: "ws".into(),
+                target_path: path.into(),
+                content_sha256: empty.clone(),
+                preimage: Preimage::Present(hex_sha256(b"old file")),
+                target_generation: 1,
+                now_ms: 1,
+            };
+            store
+                .write_with(&NoFaults, |tx| {
+                    dohc_engine_storage::enqueue_delete_job(tx, &spec)
+                })
+                .unwrap();
+            let load = || store.load_materialization_job(id).unwrap().unwrap();
+            let delete = if id == "delete" {
+                materialize_one
+            } else {
+                materialize_secret_delete_one
+            };
+            assert_eq!(
+                delete(&store, &scratch.root, &load(), &options_with(&StdReplacer)).unwrap(),
+                JobOutcome::AlreadyMaterialized
+            );
+            assert_eq!(load().status, JobStatus::Complete);
         }
+        assert_eq!(std::fs::read(parent).unwrap(), b"new file");
     }
 
     #[test]
-    fn secret_conflict_failed_best_effort_remove_keeps_cleanup_guard_armed() {
+    fn secret_conflict_waits_for_temp_removal() {
+        let scratch = Scratch::new("secret-conflict-retry");
+        let (store, job) = prepare_secret_job(&scratch, "secret-mat_retry", ".env");
+        let target = scratch.root.join(".env");
+        std::fs::write(&target, b"external").unwrap();
+        let options = options_with(&StdReplacer);
+        let result = materialize_secret_one_with_remover(
+            &store,
+            &scratch.root,
+            &job,
+            b"ours",
+            &options,
+            |_, _, _| Err(ErrorKind::PermissionDenied.into()),
+        );
+        let status = || {
+            store
+                .load_materialization_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .status
+        };
+        assert_eq!(status(), JobStatus::Pending);
+        assert!(result.is_err());
+        assert_eq!(
+            materialize_secret_one(&store, &scratch.root, &job, b"ours", &options).unwrap(),
+            JobOutcome::Conflict
+        );
+        assert_eq!(status(), JobStatus::Conflict);
+        assert_eq!(std::fs::read(&target).unwrap(), b"external");
+        assert!(!temp_sibling(&target, &job.job_id).exists());
+    }
+
+    #[test]
+    fn secret_conflict_retries_transient_removal_before_finishing() {
         let scratch = Scratch::new("secret-conflict-remove");
         let target = scratch.root.join(".env");
-        std::fs::write(&target, b"ORIGINAL=preimage\n").expect("write initial target");
-        let mut store = EngineStore::open(&scratch.db(), 1).expect("open store");
-        let staged = b"encrypted-placeholder";
-        let staged_sha = store.put_binary_blob(staged).expect("stage placeholder");
-        store
-            .write_with(&NoFaults, |tx| {
-                enqueue_job(
-                    tx,
-                    &MaterializationJobSpec {
-                        job_id: "secret-mat_conflict-remove".to_owned(),
-                        workspace_id: "ws".to_owned(),
-                        target_path: ".env".to_owned(),
-                        content_sha256: staged_sha.clone(),
-                        preimage: Preimage::Present(hex_sha256(b"ORIGINAL=preimage\n")),
-                        target_generation: 1,
-                        now_ms: 1,
-                    },
-                )?;
-                Ok::<_, StorageError>(())
-            })
-            .expect("enqueue secret job");
-        let job = store
-            .load_materialization_job("secret-mat_conflict-remove")
-            .expect("load job")
-            .expect("secret job");
-        let remover = FailFirstRemove {
-            calls: AtomicUsize::new(0),
-        };
-
+        let (store, job) = prepare_secret_job(&scratch, "secret-mat_conflict-remove", ".env");
+        let calls = AtomicUsize::new(0);
         let outcome = materialize_secret_one_with_remover(
             &store,
             &scratch.root,
@@ -7223,26 +6958,22 @@ mod tests {
                     target: target.clone(),
                 },
             },
-            &remover,
+            |parent, name, path| {
+                if calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                    return Err(ErrorKind::PermissionDenied.into());
+                }
+                parent.remove_file(name, path)
+            },
         )
         .expect("conflict is a terminal outcome");
 
         assert_eq!(outcome, JobOutcome::Conflict);
-        assert_eq!(remover.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(
             std::fs::read(&target).expect("read external target"),
             b"EXTERNAL=newer\n"
         );
-        let leaked = std::fs::read_dir(&scratch.root)
-            .expect("list workspace")
-            .filter_map(Result::ok)
-            .map(|entry| entry.file_name().to_string_lossy().into_owned())
-            .filter(|name| name.starts_with(".dohc-write-secret-mat-"))
-            .collect::<Vec<_>>();
-        assert!(
-            leaked.is_empty(),
-            "plaintext secret temps leaked: {leaked:?}"
-        );
+        assert!(!temp_sibling(&target, &job.job_id).exists());
     }
 
     #[test]
