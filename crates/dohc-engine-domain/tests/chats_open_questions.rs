@@ -1,9 +1,10 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, CreateFileThread, LinkedChatStore, NoFaults,
     OPEN_QUESTIONS_MAX, OpenQuestions, ResolveDecision, SendMessage, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, open_store};
 use rusqlite::Connection;
 
 const WS: &str = "home";
@@ -11,9 +12,7 @@ const OWNER: &str = "owner";
 const NO_FAULTS: NoFaults = NoFaults;
 
 fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let mut store = EngineStore::open(&path, 1).expect("store");
+    let (scratch, _, mut store) = open_store();
     channel(&mut store, "general", ChatChannelKind::Channel);
     (scratch, store)
 }
@@ -45,31 +44,19 @@ fn ask(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &StartChannelThread {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                channel_id: channel_id.to_owned(),
-                thread_id: format!("thread-{id}"),
-                message_id: id.to_owned(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: kind,
                 // Everyone claims the same name, so only the account tells them apart.
                 author_display_name: "Nova".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: account.map(str::to_owned),
-                origin: None,
-                body: format!("Question {id}?"),
                 needs_decision: true,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms,
-                request_id: None,
+                ..start_thread(
+                    channel_id,
+                    &format!("thread-{id}"),
+                    id,
+                    &format!("Question {id}?"),
+                    kind,
+                    now_ms,
+                )
             },
             &NO_FAULTS,
         )
@@ -100,26 +87,17 @@ fn ask_on_file(store: &mut EngineStore, id: &str, object: &str, hint: Option<&st
         .send_message(
             &SendMessage {
                 workspace_id: WS.to_owned(),
-                thread_id: format!("thread-{id}"),
-                message_id: id.to_owned(),
                 author_kind: ChatActorKind::Agent,
                 author_display_name: "Nova".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: None,
-                parent_message_id: None,
-                origin: None,
-                body: format!("Question {id}?"),
                 needs_decision: true,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                automation: None,
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms,
-                request_id: None,
+                ..send_msg(
+                    &format!("thread-{id}"),
+                    id,
+                    None,
+                    &format!("Question {id}?"),
+                    now_ms,
+                )
             },
             &NO_FAULTS,
         )

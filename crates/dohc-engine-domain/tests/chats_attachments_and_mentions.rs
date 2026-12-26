@@ -1,19 +1,13 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
-    AgentReader, ChatActorKind, ChatChannelKind, ChatThreadLane, LinkedChatStore, NoFaults,
-    SendMessage, StartChannelThread,
+    AgentReader, ChatActorKind, ChatChannelKind, LinkedChatStore, NoFaults, SendMessage,
+    StartChannelThread,
 };
-use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_storage::EngineStore;
+use dohc_engine_testkit::open_store;
 
 const WS: &str = "b2-round2";
 const NO_FAULTS: NoFaults = NoFaults;
-
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let store = EngineStore::open(&path, 1).expect("store");
-    (scratch, store)
-}
 
 fn seed_channel(store: &mut EngineStore) {
     LinkedChatStore::new(store)
@@ -29,39 +23,11 @@ fn seed_channel(store: &mut EngineStore) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn start_message(
-    store: &mut EngineStore,
-    channel_id: &str,
-    thread_id: &str,
-    message_id: &str,
-    kind: ChatActorKind,
-    author_user_id: Option<&str>,
-    origin: Option<&str>,
-    body: &str,
-    now_ms: i64,
-) {
-    start_waking(
-        store,
-        channel_id,
-        thread_id,
-        message_id,
-        kind,
-        author_user_id,
-        origin,
-        &[],
-        body,
-        now_ms,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
 fn start_waking(
     store: &mut EngineStore,
     channel_id: &str,
     thread_id: &str,
     message_id: &str,
-    kind: ChatActorKind,
-    author_user_id: Option<&str>,
     origin: Option<&str>,
     wake_agent_ids: &[&str],
     body: &str,
@@ -70,30 +36,18 @@ fn start_waking(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &StartChannelThread {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                channel_id: channel_id.to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: message_id.to_owned(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: kind,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
-                author_user_id: author_user_id.map(str::to_owned),
+                author_user_id: None,
                 origin: origin.map(str::to_owned),
-                body: body.to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
                 wake_agent_ids: wake_agent_ids.iter().map(|id| (*id).to_owned()).collect(),
-                now_ms,
-                request_id: None,
+                ..start_thread(
+                    channel_id,
+                    thread_id,
+                    message_id,
+                    body,
+                    ChatActorKind::Human,
+                    now_ms,
+                )
             },
             &NO_FAULTS,
         )
@@ -110,34 +64,18 @@ fn send_waking(
     wake_agent_ids: &[&str],
     body: &str,
     now_ms: i64,
-    faults: &dyn dohc_engine_storage::FaultInjector,
 ) -> Result<(), dohc_engine_domain::DomainError> {
     LinkedChatStore::new(store)
         .send_message(
             &SendMessage {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: message_id.to_owned(),
                 author_kind: kind,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: None,
-                parent_message_id: None,
                 origin: origin.map(str::to_owned),
-                body: body.to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
                 wake_agent_ids: wake_agent_ids.iter().map(|id| (*id).to_owned()).collect(),
-                now_ms,
-                request_id: None,
+                ..send_msg(thread_id, message_id, None, body, now_ms)
             },
-            faults,
+            &NO_FAULTS,
         )
         .map(|_| ())
 }
@@ -148,35 +86,9 @@ fn run(run_id: &str) -> AgentReader {
     }
 }
 
-fn requests(store: &EngineStore) -> Vec<(String, String, String, i64, i64)> {
-    store
-        .read_with(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT trigger_message_id, agent_id, state, created_at_ms, updated_at_ms \
-                     FROM chat_dispatch_ledger WHERE workspace_id=?1 \
-                     ORDER BY trigger_message_id, agent_id",
-                )
-                .map_err(StorageError::corrupt_public)?;
-            stmt.query_map([WS], |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                ))
-            })
-            .map_err(StorageError::corrupt_public)?
-            .collect::<Result<_, _>>()
-            .map_err(StorageError::corrupt_public)
-        })
-        .expect("requests")
-}
-
 #[test]
 fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
         .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
@@ -186,21 +98,18 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         "channel-agent-research",
         "agent-thread",
         "direct",
-        ChatActorKind::Human,
-        None,
         None,
         &["research"],
         "hello",
         20,
     );
-    start_message(
+    start_waking(
         &mut store,
         "channel",
         "group-thread",
         "opening",
-        ChatActorKind::Human,
         None,
-        None,
+        &[],
         "Opening",
         21,
     );
@@ -213,7 +122,6 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         &["research", "default"],
         "Can you both look?",
         30,
-        &NO_FAULTS,
     )
     .expect("send");
     let unread = |store: &mut EngineStore, run_id: &str, after: Option<(i64, String)>| {
@@ -308,19 +216,18 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
 /// what it was given, and no other late message.
 #[test]
 fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
         .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
         .expect("agent chat");
-    start_message(
+    start_waking(
         &mut store,
         "channel",
         "group-thread",
         "opening",
-        ChatActorKind::Human,
         None,
-        None,
+        &[],
         "Opening",
         21,
     );
@@ -334,7 +241,6 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
             &["research"],
             "Can you look?",
             at_ms,
-            &NO_FAULTS,
         )
         .expect("send");
     };
@@ -385,19 +291,18 @@ fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
 
 #[test]
 fn cli_messages_wake_no_agent_and_only_people_name_agents() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     LinkedChatStore::new(&mut store)
         .ensure_agent_channel(WS, "default", "My agent", 11, &NO_FAULTS)
         .expect("agent chat");
-    start_message(
+    start_waking(
         &mut store,
         "channel-agent-default",
         "thread",
         "cli",
-        ChatActorKind::Human,
-        None,
         Some("cli"),
+        &[],
         "from the terminal",
         20,
     );
@@ -410,10 +315,9 @@ fn cli_messages_wake_no_agent_and_only_people_name_agents() {
         &["research"],
         "@Research",
         21,
-        &NO_FAULTS,
     )
     .expect("cli send");
-    assert!(requests(&store).is_empty());
+    assert_eq!(store.table_row_count("chat_dispatch_ledger").unwrap(), 0);
     let agent_naming = send_waking(
         &mut store,
         "thread",
@@ -423,7 +327,6 @@ fn cli_messages_wake_no_agent_and_only_people_name_agents() {
         &["research"],
         "@Research",
         22,
-        &NO_FAULTS,
     );
     assert!(matches!(
         agent_naming,
@@ -438,11 +341,10 @@ fn cli_messages_wake_no_agent_and_only_people_name_agents() {
         &["Research"],
         "@Research",
         23,
-        &NO_FAULTS,
     );
     assert!(matches!(
         bad_id,
         Err(dohc_engine_domain::DomainError::InvalidInput { .. })
     ));
-    assert!(requests(&store).is_empty());
+    assert_eq!(store.table_row_count("chat_dispatch_ledger").unwrap(), 0);
 }
