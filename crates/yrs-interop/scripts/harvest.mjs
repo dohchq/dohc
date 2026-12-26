@@ -70,6 +70,7 @@ try {
     )
     .all();
 
+  if (!docs.length) throw new Error("The copy contains no Y.Doc documents.");
   const manifest = [];
   let n = 0;
   for (const doc of docs) {
@@ -105,6 +106,7 @@ try {
       writeFileSync(join(dir, file), readBlob(u.update_blob_sha256));
       files.push(file);
     }
+    if (!files.length) throw new Error(`${name} has no snapshot or updates.`);
     manifest.push({ name, files });
     console.log(`${name}: kind=${doc.content_kind} snapshot=${!!snapshot} updates=${updates.length}`);
   }

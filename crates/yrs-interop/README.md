@@ -44,7 +44,7 @@ pnpm --filter @dohc/yrs-interop-scripts fuzz -- --seeds 500 --strict
 
 `--strict` promotes fault-injection caveats to hard failures and is required for certification. A failing fuzz seed replays exactly with `fuzz -- --seeds 1 --start <seed> --strict`.
 
-The fidelity run accepts an optional corpus harvested from a copied `engine.db` (`node scripts/harvest.mjs <path-to-copied-engine.db>`, use the repository’s Node version). Harvested fixtures live in the gitignored `fixtures/harvested/` and stay local because they can contain personal content. `--require-harvested` fails when that corpus is absent or degenerate; without it the synthetic corpus runs alone and prints a note.
+The fidelity run accepts an optional corpus harvested from a copied `engine.db` (`node crates/yrs-interop/scripts/harvest.mjs <path-to-copied-engine.db>`, use the repository’s Node version). Harvested fixtures live in the gitignored `fixtures/harvested/` and stay local because they can contain personal content. `--require-harvested` fails when that corpus is absent or degenerate; without it the synthetic corpus runs alone and prints a note.
 
 ## Harness inventory
 

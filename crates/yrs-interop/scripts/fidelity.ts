@@ -79,7 +79,7 @@ function loadCases(requireHarvested: boolean): { cases: DocCase[]; harvestedPres
   // wrong copied DB with no ydoc_docs) or a doc with zero blob files would
   // let certification report a pass with zero real durable lineages.
   let harvestedPresent = false;
-  let emptyReason: string | null = "no harvested fixtures exist (run scripts/harvest.mjs)";
+  let emptyReason: string | null = "no harvested fixtures exist (run node crates/yrs-interop/scripts/harvest.mjs)";
   if (existsSync(FIXTURES)) {
     const manifest = JSON.parse(readFileSync(join(FIXTURES, "manifest.json"), "utf8")) as Array<{
       name: string;
@@ -427,7 +427,7 @@ console.log(`\n${passed}/${cases.length} docs passed (${cases.filter((c) => c.so
 if (!harvestedPresent) {
   console.warn(
     "\nWARNING: NO HARVESTED FIXTURES — only the synthetic corpus ran. " +
-      "Run scripts/harvest.mjs against a copied engine.db; certification runs must pass --require-harvested.",
+      "Run node crates/yrs-interop/scripts/harvest.mjs against a copied engine.db; certification runs must pass --require-harvested.",
   );
 }
 if (failures.length > 0) {
