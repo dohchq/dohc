@@ -35,6 +35,49 @@ function setup() {
 }
 
 describe("lists for a specific phone invitation", () => {
+  it("bounds the entire receipt check including a stalled body after slow headers", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createServerClient({
+        ...testServer(),
+        token: "phone",
+        signal: new AbortController().signal,
+        fetch: async (_, init) => {
+          await new Promise((resolve) => setTimeout(resolve, 4900));
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                init.signal!.addEventListener("abort", () =>
+                  controller.error(new Error("aborted")),
+                );
+              },
+            }),
+          );
+        },
+      });
+      const result = vi.fn();
+      const check = savedCreate(
+        client,
+        { listsPath: path },
+        {
+          datasetId: list.datasetId,
+          tableId: table.tableId,
+          idempotencyKey: crypto.randomUUID(),
+          revision: 1,
+          revisionSha256: description.revisionSha256,
+          values: {},
+        },
+      ).then(result);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(result).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toHaveBeenCalledWith(null);
+      await check;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("asks for a receipt without sending values or the old write revision", async () => {
     const { server, client } = setup();
     server.on("POST", path, ok({ saved: true }), { status: 404 }, { status: 503 });

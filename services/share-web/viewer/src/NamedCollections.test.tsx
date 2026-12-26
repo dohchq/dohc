@@ -575,6 +575,113 @@ it.each(["retry", "cancel"] as const)(
   },
 );
 
+it("allows a write-only invitation to create and cancel a refused first attempt without a receipt check", async () => {
+  const operations: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation } = JSON.parse(String(init?.body));
+      operations.push(operation);
+      if (operation === "collection") {
+        const rules = described(false);
+        const table = {
+          ...rules.tables[0]!,
+          canCreate: true,
+          createFields: [{ fieldId: ITEM, name: "Item", type: "text" }],
+        };
+        return jsonResponse({ ok: true, result: { ...rules, tables: [table] } });
+      }
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "unavailable" } });
+      return refused("constraint")();
+    }),
+  );
+  await act(async () =>
+    root.render(
+      <CollectionTable
+        target={{ grantId: "gift" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  act(() => button("New record")!.click());
+  setControlValue(control(), "Lunch");
+  await act(async () => button("Save record")!.click());
+  expect(host.textContent).toContain("Refused.");
+  await act(async () => button("Cancel")!.click());
+  expect(button("New record")).toBeDefined();
+  expect(operations).toEqual(["collection", "collectionRecords", "collectionCreate"]);
+});
+
+it.each(["failed", "required", "another restore"] as const)(
+  "keeps a shared draft for copying while its rules reload and after %s",
+  async (mode) => {
+    let reads = 0,
+      sends = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const { operation } = JSON.parse(String(init?.body));
+        if (operation === "collection") {
+          if (++reads === 2) {
+            await held;
+            if (mode === "failed") return offline();
+          }
+          const rules = described(false);
+          const table = {
+            ...rules.tables[0]!,
+            tableId: reads > 2 ? "other" : "records",
+            canCreate: true,
+            createFields: [
+              { fieldId: ITEM, name: "Item", type: "text" },
+              ...(mode === "required" && reads > 1
+                ? [{ fieldId: "new", name: "New", type: "unsupported", required: true }]
+                : []),
+            ],
+          };
+          return jsonResponse({ ok: true, result: { ...rules, tables: [table] } });
+        }
+        if (operation === "collectionRecords")
+          return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+        if (operation === "collectionSaved")
+          return jsonResponse({ ok: true, result: { saved: false } });
+        if (operation === "collectionCreate" && ++sends > 1)
+          return jsonResponse({ ok: true, result: { historyChanged: true } });
+        return offline();
+      }),
+    );
+    act(() =>
+      root.render(
+        <CollectionTable
+          target={{ grantId: "gift" }}
+          collection={{ datasetId: "trip", name: "Trip budget" }}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    await settle(() => !!button("New record"));
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Lunch");
+    await act(async () => button("Save record")!.click());
+    await act(async () => button("Try again")!.click());
+    expect(reads).toBe(2);
+    expect(button("Save record")?.disabled).not.toBe(false);
+    await act(async () => release());
+    if (mode === "another restore") {
+      expect(control().value).toBe("Lunch");
+      await act(async () => button("Save record")!.click());
+      expect(reads).toBe(3);
+    }
+    expect(button("Save record")).toBeUndefined();
+    expect(host.querySelector("pre")?.textContent).toContain("Lunch");
+  },
+);
+
 it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
   const creates: Array<Record<string, unknown>> = [];
   let mode: "fail" | "refuse" | "rulesChanged" | "succeed" = "fail";

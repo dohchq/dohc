@@ -462,6 +462,35 @@ it("prevents a second tap while checking, then retries only local removal when O
   expect(list.server.calls.filter((each) => each.path === path)).toHaveLength(1);
 });
 
+it("never asks for a receipt when discarding a refused first send", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  list.next = "refuse";
+  await phone.add("Maya");
+  await phone.settled();
+  expect(await phone.collections.discardUnsent(phone.unsent()[0]!.id)).toBe(true);
+  expect(list.server.paths().some((path) => path.endsWith("/collectionSaved"))).toBe(false);
+});
+
+it("ignores the old account's receipt after signing out during Discard", async () => {
+  const list = listServer(),
+    disk = keptDisk();
+  const phone = await launch(disk, list);
+  list.next = "lose-answer";
+  await phone.add("Maya");
+  await phone.settled();
+  const held = deferred<Answer>();
+  list.server.on("POST", "/sync/ws-1/ops/collectionSaved", () => held.promise);
+  const checking = phone.collections.discardUnsent(phone.unsent()[0]!.id);
+  await until(() => phone.unsent()[0]?.state === "checking");
+  await phone.signOut();
+  const other = await launch(disk, list, { userId: "u-2", earlier: phone.kept });
+  held.resolve(ok({ saved: true }));
+  expect(await checking).toBe(false);
+  expect(other.unsent()).toEqual([]);
+  expect(onDisk(disk)).toBe(0);
+});
+
 it("keeps Try again without a receipt answer, but lets an offline Discard finish", async () => {
   const list = listServer(),
     phone = await launch(keptDisk(), list);

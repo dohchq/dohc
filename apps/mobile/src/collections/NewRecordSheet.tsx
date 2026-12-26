@@ -112,13 +112,12 @@ export function NewRecordSheet(props: {
     [setField],
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
-  const locked =
+  const cannotClose =
     saving ||
-    failed ||
     kept?.state === "checking" ||
     kept?.state === "saved" ||
-    kept?.waiting === true ||
     upload.uploadingField !== null;
+  const locked = cannotClose || failed || kept?.waiting === true;
   const { pick: pickAttachment, clearField: clearAttachment } = upload;
   // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
   const handlers = useMemo(
@@ -156,7 +155,7 @@ export function NewRecordSheet(props: {
   const picking =
     !locked && pickingId ? (table.createFields.find((f) => f.fieldId === pickingId) ?? null) : null;
   const close = () => {
-    if (saving || upload.uploadingField !== null) return;
+    if (cannotClose) return;
     if (picking) return setPickingId(null);
     if (failed || JSON.stringify(drafts) === openedDrafts.current) return onClose();
     void askDiscardEdits().then((discard) => {
@@ -247,17 +246,17 @@ export function NewRecordSheet(props: {
               <>
                 <SpringPressable
                   onPress={close}
-                  disabled={saving || upload.uploadingField !== null}
+                  disabled={cannotClose}
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.btn, styles.side, pressOpacity(pressed, 0.7)]}
                   accessibilityRole="button"
-                  accessibilityState={{ disabled: saving || upload.uploadingField !== null }}
+                  accessibilityState={{ disabled: cannotClose }}
                 >
                   <Text
                     style={[
                       styles.btnText,
                       {
-                        color: saving || upload.uploadingField !== null ? theme.subtle : theme.ink,
+                        color: cannotClose ? theme.subtle : theme.ink,
                       },
                     ]}
                   >

@@ -107,7 +107,6 @@ type Deleting = {
   attempt?: DeleteAttempt;
 };
 type CreateAttempt = {
-  serialized: string;
   args: {
     datasetId: string;
     tableId: string;
@@ -120,8 +119,8 @@ type CreateAttempt = {
 };
 type Creating = {
   receipt?: "asking" | "checking" | "saved";
-  /** A retry hit different rules or history. Keep the original fields for copying. */
-  original?: { tableId: string; fields: CreateField[] };
+  /** A refresh may select another table. The draft always belongs to the one that opened it. */
+  original: { tableId: string; fields: CreateField[]; writeOnly: boolean };
   drafts: Record<string, DraftValue>;
   /** The history of the list the form opened under, or last asked about. */
   history: string | undefined;
@@ -660,14 +659,17 @@ export function CollectionTable(props: {
       : undefined;
   const checkingSource = !!source && snapshot?.checking.has(source.id);
   const lockedSource = checkingSource || !!checkedSource;
-  const changedFields =
-    creating?.original &&
-    (creating.original.tableId !== tableId ||
-      !table?.canCreate ||
-      JSON.stringify(creating.original.fields) !== JSON.stringify(supportedCreateFields));
+  // Some invitations allow adding without seeing the table's records.
+  const canUseTable = state === "ready" || (state === "no-read" && creating?.original.writeOnly);
   const hasUnsupportedRequiredCreate = (table?.createFields ?? []).some(
     (field) => field.required && !EDITORS.has(field.type),
   );
+  const changedFields =
+    !!creating &&
+    (creating.original.tableId !== tableId ||
+      !table?.canCreate ||
+      hasUnsupportedRequiredCreate ||
+      JSON.stringify(creating.original.fields) !== JSON.stringify(table.createFields ?? []));
 
   // The unsent changes to this table, each on its record or above the table.
   const changes = (snapshot?.changes ?? []).filter(
@@ -865,6 +867,11 @@ export function CollectionTable(props: {
     if (change.kind === "create") {
       setEditing(null);
       return setCreating({
+        original: {
+          tableId: change.request.tableId,
+          fields: table?.createFields ?? [],
+          writeOnly: state === "no-read",
+        },
         drafts: change.drafts as Creating["drafts"],
         history: change.request.history,
         from: change,
@@ -1163,7 +1170,17 @@ export function CollectionTable(props: {
    * restored since the form opened. `agreed` names what a yes covered: that history, and the change it replaces.
    */
   const addKept = async (agreed?: string): Promise<void> => {
-    if (!kept || !("workspaceId" in target) || !described || !table || !creating || creating.saving)
+    if (
+      !kept ||
+      !("workspaceId" in target) ||
+      !described ||
+      !table ||
+      !creating ||
+      creating.saving ||
+      lockedSource ||
+      changedFields ||
+      !canUseTable
+    )
       return;
     const form = creating,
       values = createValues(form);
@@ -1242,8 +1259,8 @@ export function CollectionTable(props: {
     }
   }, [lists, snapshot, editing, creating]);
 
-  const latest = useRef({ settled, addKept });
-  latest.current = { settled, addKept };
+  const latest = useRef({ settled, addKept, source });
+  latest.current = { settled, addKept, source };
   useEffect(() => lists?.onSettled((each) => latest.current.settled(each)), [lists]);
 
   async function discardCreate(form: Creating) {
@@ -1258,7 +1275,7 @@ export function CollectionTable(props: {
   }
   const submitCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (lockedSource || creating?.receipt || changedFields) return;
+    if (lockedSource || creating?.receipt || changedFields || !canUseTable) return;
     if (kept) return addKept();
     if (!described || !table || !creating || creating.saving) return;
     const wasUncertain = creating.uncertain === true;
@@ -1275,17 +1292,12 @@ export function CollectionTable(props: {
           attempt: undefined,
           notice: collectionWords.addRestoredBody,
         });
-      const serialized = JSON.stringify(values);
-      attempt =
-        !creating.original && creating.attempt && creating.attempt.serialized === serialized
-          ? creating.attempt
-          : { serialized, args: createRequest(values) };
+      attempt = { args: createRequest(values) };
     }
     writes.current?.abort();
     const controller = (writes.current = new AbortController());
     const sending: Creating = {
       ...creating,
-      original: undefined,
       saving: true,
       notice: undefined,
       attempt,
@@ -1331,13 +1343,13 @@ export function CollectionTable(props: {
           ...sending,
           saving: false,
           uncertain: false,
-          original: { tableId: attempt.args.tableId, fields: supportedCreateFields },
           told: true,
           notice: answer.rulesChanged
             ? "The Collection's rules changed while retrying an unconfirmed save. Check the table before adding the record again."
             : `${collectionWords.historyChanged} ${collectionWords.mayBeInList}`,
         });
-        return void load(undefined, tableId, true);
+        // No new attempt until a successful read verifies the table and all its fields.
+        return void load();
       }
     }
     if (answer.rulesChanged || answer.historyChanged) {
@@ -1462,12 +1474,31 @@ export function CollectionTable(props: {
         )}
       </section>
     );
+  const discardOpenCreate = () => {
+    // A receipt can arrive after the person opened another form or started another upload.
+    if (
+      !source ||
+      latest.current.source?.id !== source.id ||
+      latest.current.source.request !== source.request
+    )
+      return;
+    cancelUploads();
+    setCreating(null);
+  };
   if (
-    creating?.original &&
-    (changedFields || state === "no-table" || state === "failed" || state === "no-read")
+    creating &&
+    (changedFields ||
+      state === "no-table" ||
+      state === "failed" ||
+      (state === "no-read" && !canUseTable))
   ) {
+    if (hidden && source) return null;
     const text = creating.original.fields
-      .map((field) => `${field.name}: ${String(creating.drafts[field.fieldId] ?? "")}`)
+      .filter((field) => EDITORS.has(field.type))
+      .map(
+        (field) =>
+          `${field.name}: ${shown(creating.drafts[field.fieldId], field, files, relations)}`,
+      )
       .join("\n");
     return (
       <section className="content named-collection">
@@ -1478,13 +1509,25 @@ export function CollectionTable(props: {
           label="Copy unsent change"
           failure="dohc could not copy this change. Select its text to copy it."
         />
-        <button
-          type="button"
-          className="handoff-button secondary"
-          onClick={() => setCreating({ ...creating, receipt: "asking" })}
-        >
-          Cancel
-        </button>
+        {lockedSource && kept && source ? (
+          <KeptChange
+            change={checkedSource ?? source}
+            kept={kept}
+            open
+            onDiscard={discardOpenCreate}
+          />
+        ) : (
+          <button
+            type="button"
+            className="handoff-button secondary"
+            onClick={() => {
+              cancelUploads();
+              setCreating(creating.attempt ? { ...creating, receipt: "asking" } : null);
+            }}
+          >
+            Cancel
+          </button>
+        )}
         {creating.receipt === "asking" && (
           <ConfirmDialog
             words={STOP_CHECKING}
@@ -1861,6 +1904,11 @@ export function CollectionTable(props: {
               setEditing(null);
               setDeleting(null);
               setCreating({
+                original: {
+                  tableId: table.tableId,
+                  fields: table.createFields ?? [],
+                  writeOnly: state === "no-read",
+                },
                 drafts: initialCreateDrafts(supportedCreateFields),
                 history: described?.history,
               });
@@ -1909,7 +1957,7 @@ export function CollectionTable(props: {
           onSubmit={(event) => void submitCreate(event)}
           style={away(creating.from)}
         >
-          {(creating.original?.fields ?? supportedCreateFields).map((field, index) => (
+          {supportedCreateFields.map((field, index) => (
             <div key={field.fieldId} className="named-create-field">
               <label>{field.name}</label>
               {renderFieldInput(
@@ -1948,8 +1996,7 @@ export function CollectionTable(props: {
                 disabled={creating.saving}
                 onClick={() => {
                   cancelUploads();
-                  if ((creating.uncertain || creating.original) && creating.attempt)
-                    return setCreating({ ...creating, receipt: "asking" });
+                  if (creating.attempt) return setCreating({ ...creating, receipt: "asking" });
                   setCreating(null);
                 }}
               >
@@ -1964,10 +2011,7 @@ export function CollectionTable(props: {
               kept={kept}
               open
               said={creating.notice !== undefined}
-              onDiscard={() => {
-                cancelUploads();
-                setCreating(null);
-              }}
+              onDiscard={discardOpenCreate}
             />
           )}
         </form>

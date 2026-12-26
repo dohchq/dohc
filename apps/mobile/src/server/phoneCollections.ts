@@ -21,6 +21,9 @@ export async function savedCreate(
 ): Promise<boolean | null> {
   const args = { datasetId, tableId, idempotencyKey };
   const operation = "collectionSaved";
+  // Streamed bodies normally have a separate timeout after headers. Bound the entire check.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 5000);
   try {
     return await client.send(
       "POST",
@@ -32,11 +35,13 @@ export async function savedCreate(
         return isFields(result) && typeof result.saved === "boolean" ? result.saved : null;
       },
       "workspaceId" in target ? args : { operation, args },
-      { timeoutMs: 5000 },
+      { signal: controller.signal },
     );
   } catch (error) {
     // A server predating this read doesn't know the route.
     return error instanceof ServerError && error.problem === "not-found" ? false : null;
+  } finally {
+    clearTimeout(deadline);
   }
 }
 

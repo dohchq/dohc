@@ -131,14 +131,34 @@ export function KeptChangeLine(props: {
         ? collectionWords.keepOpenFile
         : collectionWords.keepOpen
       : null;
+  const value = changeText(entry);
+  const identity = named ? (
+    <>
+      <Text style={[styles.name, { color: theme.ink }]}>
+        {[
+          change.names.table,
+          change.kind === "create" ? collectionWords.newRecord : change.names.record,
+          change.kind === "edit" ? change.names.fields[0]?.name : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </Text>
+      {value && (
+        <Text style={[styles.text, { color: theme.muted }]} numberOfLines={4}>
+          {value}
+        </Text>
+      )}
+    </>
+  ) : null;
   const saving = state === "saving";
   if (state === "checking" || state === "saved")
     return (
       <View style={styles.change} testID="kept-change">
+        {identity}
         <Text style={[styles.text, { color: theme.ink }]} accessibilityRole="alert">
           {state === "checking" ? sharingWords.checkingRecord : sharingWords.recordAlreadySaved}
         </Text>
-        {entry.why?.kind === "notDiscarded" && (
+        {state === "saved" && entry.why?.kind === "notDiscarded" && (
           <Text style={{ color: theme.danger }}>{collectionWords.changeNotDeleted}</Text>
         )}
         {state === "saved" && (
@@ -170,25 +190,9 @@ export function KeptChangeLine(props: {
     )
       props.onDiscard();
   };
-  const value = changeText(entry);
   return (
     <View style={styles.change} testID="kept-change">
-      {named ? (
-        <Text style={[styles.name, { color: theme.ink }]}>
-          {[
-            change.names.table,
-            change.kind === "create" ? collectionWords.newRecord : change.names.record,
-            change.kind === "edit" ? change.names.fields[0]?.name : null,
-          ]
-            .filter(Boolean)
-            .join(" · ")}
-        </Text>
-      ) : null}
-      {named && value ? (
-        <Text style={[styles.text, { color: theme.muted }]} numberOfLines={4}>
-          {value}
-        </Text>
-      ) : null}
+      {identity}
       <Text style={[styles.text, { color: theme.danger }]} accessibilityRole="alert">
         {text}
       </Text>

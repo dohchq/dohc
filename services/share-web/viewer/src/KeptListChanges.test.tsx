@@ -76,6 +76,7 @@ let host: HTMLDivElement,
   heldPath: string | null,
   letGo: (() => void) | null,
   twoTables: boolean,
+  plansOnly: boolean,
   /** Trip shows its list twice, and Work shows a page. */
   twoWidgets: boolean,
   withPage: boolean,
@@ -260,30 +261,38 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             revision: 1,
             revisionSha256: "a".repeat(64),
             ...named(history_),
-            tables: [
-              {
-                tableId: "costs",
-                name: "Costs",
-                primaryFieldId: "item",
-                canCreate: true,
-                canDelete: true,
-                fields: [
-                  { fieldId: "item", name: "Item", type: "text", editable: true, reversible: true },
+            tables: plansOnly
+              ? [PLANS]
+              : [
                   {
-                    fieldId: "amount",
-                    name: "Amount",
-                    type: "number",
-                    editable: true,
-                    reversible: true,
+                    tableId: "costs",
+                    name: "Costs",
+                    primaryFieldId: "item",
+                    canCreate: true,
+                    canDelete: true,
+                    fields: [
+                      {
+                        fieldId: "item",
+                        name: "Item",
+                        type: "text",
+                        editable: true,
+                        reversible: true,
+                      },
+                      {
+                        fieldId: "amount",
+                        name: "Amount",
+                        type: "number",
+                        editable: true,
+                        reversible: true,
+                      },
+                    ],
+                    createFields: [
+                      { fieldId: "item", name: "Item", type: "text" },
+                      { fieldId: "amount", name: "Amount", type: "number" },
+                    ],
                   },
+                  ...(twoTables ? [PLANS] : []),
                 ],
-                createFields: [
-                  { fieldId: "item", name: "Item", type: "text" },
-                  { fieldId: "amount", name: "Amount", type: "number" },
-                ],
-              },
-              ...(twoTables ? [PLANS] : []),
-            ],
           },
         });
       }
@@ -353,7 +362,7 @@ beforeEach(() => {
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
-  twoTables = twoWidgets = withPage = false;
+  plansOnly = twoTables = twoWidgets = withPage = false;
   visible("visible");
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query.includes("max-width") ? narrow : false,
@@ -519,6 +528,55 @@ describe("moving to another canvas and back", () => {
       expect(items()).toEqual(["Hotel", "Train", "Ferry"]);
     },
   );
+
+  it.each([200, 503])("a delayed Discard (%s) leaves the next draft alone", async (status) => {
+    twoTables = true;
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    fates = ["lost-request", { rulesChanged: true }];
+    await add("Ferry");
+    await press("Try again");
+    await press("Add again");
+    heldPath = "collectionSaved";
+    lookupStatus = status;
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    const select = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+    await act(async () => {
+      select.value = "plans";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await press("New record");
+    const draft = () => host.querySelector<HTMLTextAreaElement>(".named-create-form textarea");
+    setControlValue(draft()!, "Keep the tickets");
+    await act(async () => letGo!());
+    expect(draft()?.value).toBe("Keep the tickets");
+    expect(writes).toHaveLength(2);
+  });
+
+  it("never redirects another draft when a receipt refresh removes its table", async () => {
+    await open(ownerPagePath(HOME));
+    await press("Trip budget");
+    fates = ["lost-answer"];
+    await add("Ferry");
+    heldPath = "collectionSaved";
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    await press("New record");
+    setControlValue(
+      host.querySelector<HTMLTextAreaElement>(".named-create-form textarea")!,
+      "Keep the tickets",
+    );
+    plansOnly = true;
+    await act(async () => letGo!());
+    expect(button("Save record")).toBeUndefined();
+    expect(text()).toContain("Keep the tickets");
+    expect(writes).toHaveLength(1);
+    await press("Cancel");
+    expect(host.querySelector(".named-create-form")).toBeNull();
+  });
 
   it("locks an open form while checking, then keeps the saved message through a failed refresh", async () => {
     await openTrip();
