@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import {
   CHAT_RUNNER_INSTALL_ID_MAX_CHARS,
   isChatWakeLine,
@@ -38,13 +37,6 @@ export const CHAT_WAKE_BACKOFF_MAX_MS = 5 * 60_000;
 /** 1 s, doubling after each failure in a row, up to 5 minutes. */
 export function chatWakeBackoffMs(failures: number): number {
   return Math.min(BACKOFF_FIRST_MS * 2 ** (failures - 1), CHAT_WAKE_BACKOFF_MAX_MS);
-}
-
-/** Resolves after `ms`, or as soon as `signal` aborts. */
-export function sleepUnlessAborted(ms: number, signal: AbortSignal): Promise<void> {
-  return delay(ms, undefined, { signal }).catch((error) => {
-    if (!signal.aborted) throw error;
-  });
 }
 
 /** One credential snapshot, as main reads it. */

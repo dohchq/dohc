@@ -181,7 +181,6 @@ import type {
   ChatThread,
   LinkedChatStore,
   VersionedTextMoment,
-  VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 import {
   DaemonRefusalError,
@@ -1021,10 +1020,7 @@ function cliNoticeOpens(opens: AgentNoticeOpens): CliNoticeOpens {
 // free-form summary is not sent: a rename's reads "Renamed <before> to <after>",
 // and its before path may be one current policy no longer admits.
 function rawMomentSummary(
-  moment: Pick<
-    VersionedTextMomentSummary,
-    "id" | "recordedAtMs" | "operation" | "path" | "versionId" | "metadata" | "authors"
-  >,
+  moment: ChangeList["changes"][number],
   includeFiles: boolean,
 ) {
   return {

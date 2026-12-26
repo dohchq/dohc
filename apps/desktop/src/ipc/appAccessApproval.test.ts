@@ -331,7 +331,7 @@ const prepareSource = (h: Awaited<ReturnType<typeof home>>) =>
       signal: h.operation.signal,
       assertCurrent() {},
       deferredWrites: [],
-      resolveDatasetArtifacts: async () => h.host.approvedArtifacts(id(1)),
+      resolveDatasetRevision: async () => h.host.approvedArtifacts(id(1)).revision,
     },
   );
 

@@ -1040,7 +1040,7 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
 
   it("does not discard inherited reads when the server cannot check the rules", async () => {
     const h = harness();
-    const ds = setupDatasetApp(h);
+    const ds = setupDatasetApp(h,{ includeNameField:false });
     await h.share([{ operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId] }]);
     h.edit("document.body.textContent='v2';");
     const mutations = h.server.mutations();

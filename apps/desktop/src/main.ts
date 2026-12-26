@@ -1,3 +1,4 @@
+import { sleepUnlessAborted } from "./sleepUnlessAborted";
 import { documentWords } from "@dohc/interface-words/documents";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "./ipc/bridgeConstants";
 import { createChatLinksReader } from "./workspaces/chatLinks";
@@ -779,7 +780,6 @@ import {
 import {
   chatWakeBackoffMs,
   createChatWakeLifetime,
-  sleepUnlessAborted,
   type ChatWakeSession,
 } from "./chatWakes/chatWakeLifetime";
 import type { AutomationChatMessage } from "@dohc/automation-executor/automation-chat";
@@ -1136,12 +1136,12 @@ import { installCrashCapture } from "./crashReports/crashCapture";
 import {
   createCodeFrames,
   createCodeLocations,
-  crashReportRoot,
   type CrashEvent,
 } from "./crashReports/crashReport";
 import { confirmCrashReportSend } from "./crashReports/crashReportConsent";
 import { createForgottenShareViews } from "./workspaces/forgottenShareViews";
 import { createCrashReportPreview } from "./crashReports/crashReportPreview";
+import { crashFacts, codeRoots } from "./crashReports/desktopCrashFacts";
 import { createCrashReportStore, crashReportEndpoint } from "./crashReports/crashReportStore";
 import { REPORTING_BUILD, resolveReporting } from "./telemetry/reportingConfig";
 import {
@@ -1210,23 +1210,6 @@ function recordDesktopUsageSuccess(invocation: {
 }
 const rendererUsage = createRendererUsage<IpcMainInvokeEvent>(recordDesktopUsageSuccess);
 
-const crashFacts = () => ({
-  atMs: Date.now(),
-  version: app.getVersion(),
-  channel: resolveUpdateChannel(app.getVersion()),
-  packaged: app.isPackaged,
-  system: `${osType()} ${osRelease()}`,
-  arch: process.arch,
-  electron: process.versions.electron ?? "unknown",
-  uptimeSeconds: Math.round(process.uptime()),
-});
-const codeRoots = [
-  crashReportRoot({
-    isPackaged: app.isPackaged,
-    appPath: app.getAppPath(),
-    resourcesPath: process.resourcesPath,
-  }),
-];
 
 // Crashes are recorded on this computer before anything else can crash. A
 // detailed report leaves only when the person confirms in main's own

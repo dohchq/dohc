@@ -9,7 +9,7 @@ const MAX_PAGES_WITH_CHANGES = 40;
 const MAX_SCAN_MS = 15_000;
 
 /** The changes one list answer holds, newest first, and whether older ones follow. */
-export type ChangeList = { changes: VersionedTextMomentSummary[]; more: boolean };
+export type ChangeList = { changes: Pick<VersionedTextMomentSummary, "id" | "recordedAtMs" | "operation" | "path" | "versionId" | "metadata" | "authors">[]; more: boolean };
 
 // This list never shows protected files or version markers, so past the first
 // page their streams start at the end. Otherwise they would take rows from each page.
@@ -30,7 +30,6 @@ function changesOnly(cursor: HistoryCursor): HistoryCursor {
 export async function listChanges(
   history: Pick<WorkspaceEngineCapture, "listMoments" | "readMoment">,
   input: {
-    workspaceId: string;
     limit: number;
     objectId?: string;
     pathPrefix?: string;
@@ -40,7 +39,7 @@ export async function listChanges(
     now?: () => number;
   },
 ): Promise<ChangeList | { status: "before-unavailable" }> {
-  const { workspaceId, limit, sinceMs, admitted, now = Date.now } = input;
+  const { limit, sinceMs, admitted, now = Date.now } = input;
   const startedAt = now();
   const scope = {
     ...(input.objectId ? { objectId: input.objectId } : {}),
@@ -64,7 +63,7 @@ export async function listChanges(
       text: { recordedAtMs: moment.recordedAtMs, momentOrder: moment.momentOrder },
     });
   }
-  const changes: VersionedTextMomentSummary[] = [];
+  const changes: ChangeList["changes"] = [];
   for (let pages = 1; ; pages += 1) {
     const page = await history.listMoments({
       ...scope,
@@ -84,18 +83,12 @@ export async function listChanges(
       if (changes.length === limit) return { changes, more: true };
       changes.push({
         id: moment.id,
-        workspaceId,
         versionId: moment.versionId,
-        objectId: moment.objectId,
         path: moment.path,
-        ...(moment.beforePath !== undefined ? { beforePath: moment.beforePath } : {}),
         recordedAtMs: moment.recordedAtMs,
         operation: moment.operation,
-        ...(moment.contentKind ? { contentKind: moment.contentKind } : {}),
-        ...(moment.byteLength !== undefined ? { byteLength: moment.byteLength } : {}),
         metadata: moment.metadata,
         ...(moment.authors ? { authors: moment.authors } : {}),
-        momentOrder: moment.momentOrder,
       });
     }
     if (page.nextCursor === null) return { changes, more: false };

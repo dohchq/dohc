@@ -3,6 +3,7 @@
 // launch/launchEntry.ts for the policy.
 import { app, dialog } from "electron";
 import { join } from "node:path";
+import { startupFailureBox } from "./launch/startupFailureBox";
 import { nameApp } from "./appName";
 import { checkedRelaunchArguments, runLaunchEntry } from "./launch/launchEntry";
 import { beginLaunch, grantCheckedRelaunch, LAUNCH_MARKER_FILE } from "./launch/launchMarker";
@@ -31,11 +32,8 @@ await runLaunchEntry({
     } catch (recordError) {
       console.error("[desktop] Could not keep a crash report:", recordError);
     }
-    const message = error instanceof Error ? error.message : "Unknown desktop startup error.";
-    dialog.showErrorBox(
-      "dohc could not start",
-      `${message}\n\nRestart dohc. If it fails again, review the desktop logs.`,
-    );
+    const {title,content}=startupFailureBox(error);
+    dialog.showErrorBox(title,content);
   },
   checkForUpdate: async (failure) => {
     const { checkForUpdateBeforeMain } = await import("./launch/launchRecovery");

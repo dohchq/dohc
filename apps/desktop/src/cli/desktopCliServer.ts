@@ -1508,7 +1508,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           },
           {
             ...input,
-            workspaceId: workspace.workspaceId,
             admitted: policy ? historyPathAdmission(policy) : () => true,
           },
         );

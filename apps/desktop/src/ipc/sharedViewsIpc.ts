@@ -1,4 +1,4 @@
-import { setTimeout as delay } from "node:timers/promises";
+import { sleepUnlessAborted } from "../sleepUnlessAborted";
 import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { randomUUID } from "node:crypto";
 import { normalizeRootPath } from "@dohc/workspace-core";
@@ -1065,10 +1065,10 @@ export function registerSharedViewsIpcHandlers<
           const waitPast = async (share: typeof files, reached: (since: number) => void) => {
             let { since } = share;
             for (let pauseMs = 0; ; pauseMs = Math.min(MOVING_LOG_PAUSE_MS, pauseMs * 2 || 500)) {
-              if (pauseMs)
-                await delay(pauseMs, undefined, { signal: end }).catch((error) => {
-                  throw end.aborted ? end.reason : error;
-                });
+              if (pauseMs) {
+await sleepUnlessAborted(pauseMs, end);
+end.throwIfAborted();
+}
               let full = false;
               const hold = Math.max(1, deadlineMs - Date.now());
               const probe = await readLog({ ...share, since }, hold).catch((error: unknown) => {
