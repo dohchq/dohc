@@ -94,10 +94,6 @@ function sameBase(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>
   return true;
 }
 
-function fileIds(files: Record<string, BinaryFileData>) {
-  return new Set(Object.values(files).map((f) => f.id));
-}
-
 /** Versions only grow when Excalidraw mutates an element in place, so an unchanged sum on the same array means no
  * element changed since the last look. */
 function versionSum(elements: readonly ElementSnapshot[]) {
@@ -179,7 +175,6 @@ function SketchCanvas() {
   const dirtyRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftedRef = useRef<{ elements: readonly ElementSnapshot[]; sum: number } | null>(null);
-  const paintedMountRef = useRef(0);
   /** Fingers on the page. */
   const pressedRef = useRef(new Set<number>());
   /** The newest scene the host sent while someone was in the middle of a change. */
@@ -304,7 +299,7 @@ function SketchCanvas() {
       const { scene, saved, dirty, conflicts } = prepare(next);
       waitingRef.current = null;
       setSaved(saved);
-      loadedFileIdsRef.current = fileIds(scene.files);
+      loadedFileIdsRef.current = new Set(Object.values(scene.files).map((file) => file.id));
       appStateRef.current = JSON.stringify(exportableAppState(scene.appState));
       setTheme(next.theme);
       // At once: the page is uncovered before React's effects run, and a spare has no theme yet.
@@ -434,9 +429,8 @@ function SketchCanvas() {
         onExcalidrawAPI={(api) => {
           apiRef.current = api;
           if (!api) return;
+          if (apiMountRef.current === loaded.mount) return;
           apiMountRef.current = loaded.mount;
-          if (paintedMountRef.current === loaded.mount) return;
-          paintedMountRef.current = loaded.mount;
           const files = Object.values(loaded.scene.files);
           if (files.length > 0) api.addFiles(files);
           post("painted");

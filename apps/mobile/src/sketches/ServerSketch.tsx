@@ -834,7 +834,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     if (!data || !canShareLink) return;
     void offerFileShareLink({
       signIn,
-      client: signIn.client,
       workspaceId: data.workspaceId,
       path,
       subjectName: sketchTitle(path),
@@ -843,8 +842,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       showToast,
     });
   };
-  const headerActions = useRef({ performSave, shareLink, openActions: () => {} });
-  headerActions.current = {
+  const headerActions = useLatest({
     performSave,
     shareLink,
     openActions: () => {
@@ -860,9 +858,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           onDeleted,
         });
     },
-  };
+  });
   const saving = edit.saving;
-  const showFileActions = canEditFiles && objectId !== null;
   const screenOptions = useMemo(
     () => ({
       title: sketchTitle(path),
@@ -892,7 +889,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
                     onPress={() => headerActions.current.shareLink()}
                   />
                 ) : null}
-                {showFileActions ? (
+                {canEditFiles ? (
                   <HeaderButton
                     icon={EllipsisVertical}
                     label={documentWords.documentActions}
@@ -903,7 +900,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
             )
           : undefined,
     }),
-    [path, theme.bg, canSave, canShareLink, canEditFiles, saving, showFileActions],
+    [path, theme.bg, canSave, canShareLink, canEditFiles, saving],
   );
 
   return (

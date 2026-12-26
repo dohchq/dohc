@@ -22,9 +22,21 @@ export function headingSlug(text: string): string {
 export function matchHeadingIndex(headings: readonly string[], rawHeading: string): number {
   const wanted = headingText(rawHeading.replace(/^#/, ""));
   if (!wanted) return -1;
+  // The desktop strips Markdown punctuation and tag-like text before allocating duplicate suffixes.
+  const desktop = headings.map((text) => text.replace(/<[^>]+>/g, "").replace(/[*_~]/g, ""));
+  const byDesktop = anchorsFor(desktop).indexOf(wanted);
+  if (byDesktop >= 0) return byDesktop;
+  const anchors = anchorsFor(headings);
+  const byAnchor = anchors.indexOf(wanted);
+  if (byAnchor >= 0) return byAnchor;
+  const byText = headings.findIndex((text) => headingText(text) === wanted);
+  return byText >= 0 ? byText : anchors.indexOf(headingSlug(wanted));
+}
+
+function anchorsFor(headings: readonly string[]) {
   const counts = new Map<string, number>();
   const used = new Set<string>();
-  const anchors = headings.map((text) => {
+  return headings.map((text) => {
     const base = headingSlug(text);
     const seen = counts.get(base) ?? 0;
     counts.set(base, seen + 1);
@@ -37,10 +49,4 @@ export function matchHeadingIndex(headings: readonly string[], rawHeading: strin
     used.add(anchor);
     return anchor;
   });
-  const byAnchor = anchors.indexOf(wanted);
-  if (byAnchor >= 0) return byAnchor;
-  const byText = headings.findIndex((text) => headingText(text) === wanted);
-  if (byText >= 0) return byText;
-  const wantedSlug = headingSlug(wanted);
-  return wantedSlug ? anchors.indexOf(wantedSlug) : -1;
 }

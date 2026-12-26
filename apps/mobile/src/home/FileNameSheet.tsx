@@ -1,3 +1,4 @@
+import { useMounted } from "../useMounted";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { noticesWords } from "@dohc/interface-words/notices";
@@ -75,18 +76,12 @@ export function useFileLifecycle(
   const focused = useIsFocused();
   const [sheetState, setSheetState] = useState<SheetState | null>(null);
   const [deletingPath, setDeletingPath] = useState<string | null>(null);
-  const mountedRef = useRef(true);
+  const mountedRef = useMounted();
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   // Read by the action callbacks, so starting or finishing a delete keeps their identity and every Home row's props.
   const deletingRef = useRef(deletingPath);
   deletingRef.current = deletingPath;
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   useEffect(() => {
     setSheetState(null);
   }, [data?.workspaceId]);
@@ -612,13 +607,7 @@ export function FileNameSheet(props: {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestId = useRef<string | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
+  const mounted = useMounted();
   useEffect(() => {
     if (!open) return;
     setName(initialName);

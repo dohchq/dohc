@@ -1,6 +1,6 @@
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-limits";
 import { readLimits } from "../pages/liveBridge";
-import { isFields, okAnswer, segment, text } from "./api";
+import { accountOperations, isFields, text } from "./api";
 import type { ServerClient } from "./client";
 
 // The account operation that opens a page to edit it live. `ready` carries a one-use ticket for the page's live
@@ -17,8 +17,7 @@ export type PageOpen =
   | { readonly status: "preparing" }
   | { readonly status: "refused"; readonly reason: string };
 
-function readOpen(body: unknown): PageOpen | null {
-  const result = okAnswer(body)?.result;
+function readOpen(result: unknown): PageOpen | null {
   if (!isFields(result)) return null;
   if (result.status === "preparing") return { status: "preparing" };
   if (result.status === "refused") {
@@ -50,11 +49,9 @@ export function openPage(
   signal: AbortSignal,
   expectedObjectId?: string,
 ): Promise<PageOpen> {
-  return client.send(
-    "POST",
-    `/sync/${segment(workspaceId)}/ops/openPage`,
-    readOpen,
+  return accountOperations(client, workspaceId, signal).run(
+    "openPage",
     { path, expectedObjectId },
-    { signal },
+    readOpen,
   );
 }

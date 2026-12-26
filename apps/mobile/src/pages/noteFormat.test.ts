@@ -81,10 +81,14 @@ vi.mock("@dohc/ydoc-projection/browser-editor", () => ({
     return editor;
   },
 }));
-vi.mock("@dohc/ydoc-projection", async (original) => ({
-  ...(await original<typeof import("@dohc/ydoc-projection")>()),
-  markdownToYDoc: () => hoisted.readDoc!,
-}));
+vi.mock("@dohc/ydoc-projection", async (original) => {
+  const actual = await original<typeof import("@dohc/ydoc-projection")>();
+  return {
+    ...actual,
+    readNote: (...args: Parameters<typeof actual.readNote>) =>
+      hoisted.readDoc ? { doc: hoisted.readDoc, body: [] } : actual.readNote(...args),
+  };
+});
 vi.mock("../../editor/liveAdapter", () => ({
   createLiveAdapter: (options: Parameters<typeof createLiveAdapter>[0]) => {
     hoisted.adapter = options;
@@ -118,12 +122,17 @@ class FakeElement {
   setAttribute(name: string, value: string) {
     this.attrs.set(name, value);
   }
-  append() {}
+  children: FakeElement[] = [];
+  append(...nodes: FakeElement[]) {
+    this.children.push(...nodes);
+  }
   after(...nodes: FakeElement[]) {
     this.siblings.push(...nodes);
   }
   remove() {}
-  replaceChildren() {}
+  replaceChildren(...children: FakeElement[]) {
+    this.children = children;
+  }
   addEventListener() {}
   scrollTo() {}
   scrollBy(x: number, y: number) {
@@ -161,10 +170,7 @@ function provider(doc: Y.Doc) {
 
 const page = {
   title: "Trip",
-  properties: [],
   markdown: "Packing list",
-  large: false,
-  editable: true,
   textScale: 1,
 };
 
@@ -178,6 +184,7 @@ beforeEach(() => {
   hoisted.mounted.length = 0;
   hoisted.drawn.length = 0;
   hoisted.adapter = null;
+  hoisted.readDoc = null;
   rootEl = new FakeElement();
   docEl = new FakeElement();
   docEl.clientHeight = 740;
@@ -203,7 +210,6 @@ describe("the live document", () => {
     const endEditing = vi.fn();
     followLive({
       body: new FakeElement() as unknown as HTMLElement,
-      readOnly: { destroy: () => undefined },
       label: "Trip",
       endEditing,
     });
@@ -233,19 +239,16 @@ describe("a newer read of the page", () => {
     window as unknown as {
       __dohcReplaceRead(markdown: string): void;
       __dohcCopyMarkdown(): void;
-      __dohcSetEditable(value: boolean): void;
     };
 
   it("binds no editor to a newer read in a format it doesn't know, leaves no copy or edit bound, and tells the app", () => {
-    hoisted.readDoc = sequenceNote();
     mountDocument(page);
     hoisted.readDoc = note(3);
     app().__dohcReplaceRead("Packing list");
-    expect(hoisted.mounted).toHaveLength(1);
-    expect(hoisted.mounted[0]?.destroy).toHaveBeenCalledOnce();
+    expect(hoisted.drawn).toHaveLength(1);
+    expect(hoisted.mounted).toHaveLength(0);
     expect(hoisted.posted).toContain("unsupportedFormat");
     expect(app().__dohcCopyMarkdown).toBeUndefined();
-    expect(app().__dohcSetEditable).toBeUndefined();
   });
 });
 
@@ -253,24 +256,39 @@ describe("a page that can't be edited here", () => {
   const app = () =>
     window as unknown as {
       __dohcCopyMarkdown(): void;
-      __dohcSetEditable(value: boolean): void;
+      __dohcReplaceRead(markdown: string): void;
     };
 
-  it("draws its text without an editor, copies its Markdown, and gets an editor once editing turns on", () => {
-    hoisted.readDoc = sequenceNote();
-    mountDocument({ ...page, editable: false, live: false });
+  it("keeps a Collection’s named title and icon in the properties", () => {
+    mountDocument({
+      ...page,
+      markdown: "---\ntitle: Vacation\nicon: 🌴\n---\nPacking list",
+      propertyFields: [
+        { name: "title", type: "text" },
+        { name: "icon", type: "text" },
+      ],
+    });
+    expect(rootEl.children.find((node) => node.className === "title")?.textContent).toBe("Trip");
+    expect(rootEl.children.find((node) => node.className === "icon")?.hidden).toBe(true);
+    const list = rootEl.children.find((node) => node.className === "properties");
+    expect(list?.children.map((row) => row.children.map((cell) => cell.textContent))).toEqual([
+      ["title", "Vacation"],
+      ["icon", "🌴"],
+    ]);
+  });
+
+  it("draws read-only text, copies its Markdown and refreshes the page identity on replacement", () => {
+    mountDocument({ ...page, markdown: "---\ntitle: Vacation\nicon: 🌴\n---\nPacking list" });
     expect(hoisted.drawn).toEqual([{ label: "Trip", onLinkTap: expect.any(Function) }]);
     expect(hoisted.mounted).toHaveLength(0);
+    expect(rootEl.children.find((node) => node.className === "title")?.textContent).toBe(
+      "Vacation",
+    );
+    expect(rootEl.children.find((node) => node.className === "icon")?.textContent).toBe("🌴");
+    app().__dohcReplaceRead("Packing list");
+    expect(rootEl.children.find((node) => node.className === "title")?.textContent).toBe("Trip");
+    expect(rootEl.children.find((node) => node.className === "icon")?.hidden).toBe(true);
     app().__dohcCopyMarkdown();
     expect(hoisted.copied).toEqual(["Packing list\n"]);
-
-    hoisted.readDoc = sequenceNote();
-    app().__dohcSetEditable(true);
-    expect(hoisted.mounted).toHaveLength(1);
-    expect(hoisted.mounted[0]!.canEdit()).toBe(true);
-    app().__dohcSetEditable(false);
-    expect(hoisted.mounted).toHaveLength(1);
-    expect(hoisted.mounted[0]!.refresh).toHaveBeenCalled();
-    expect(hoisted.mounted[0]!.canEdit()).toBe(false);
   });
 });

@@ -1,3 +1,5 @@
+import { useLatest } from "../useLatest";
+import { useMounted } from "../useMounted";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
@@ -87,7 +89,6 @@ import {
   liveMark,
   type PageLiveState,
 } from "./pageLive";
-import { unwrittenText } from "./pageNotices";
 import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
@@ -127,14 +128,11 @@ const pageScript = (
 ) =>
   `window.__dohcPage = ${JSON.stringify({
     title: pageTitle(path),
-    properties: [],
     propertyFields,
     propertiesEditable,
     relationLabels,
     emptyPropertyLabel: collectionWords.emptyProperty,
     markdown,
-    large: false,
-    editable: false,
     live,
     heading,
     images: true,
@@ -211,13 +209,6 @@ function ElsewherePage() {
   );
 }
 
-/** The latest value, for a callback that reads it when called rather than being made again for it. */
-function useLatest<T>(value: T): { readonly current: T } {
-  const latest = useRef(value);
-  latest.current = value;
-  return latest;
-}
-
 const noSession = () => () => undefined;
 const NO_STATE: PageLiveState = {
   phase: "ended",
@@ -264,19 +255,12 @@ function PageScreen(props: {
   const showToast = useShowToast();
   const { current: currentWorkspace } = useShownWorkspaces();
   const folder = parentFolder(path);
-  const docCollection = useMemo(
-    () => (folder ? (docCollectionsState.value?.find((c) => c.path === folder) ?? null) : null),
-    [docCollectionsState.value, folder],
-  );
-  const insideDocCollection = useMemo(
-    () =>
-      Boolean(
-        folder &&
-        docCollectionsState.value?.some(
-          (c) => folder === c.path || folder.startsWith(`${c.path}/`),
-        ),
-      ),
-    [docCollectionsState.value, folder],
+  const docCollection = folder
+    ? (docCollectionsState.value?.find((c) => c.path === folder) ?? null)
+    : null;
+  const insideDocCollection = Boolean(
+    folder &&
+    docCollectionsState.value?.some((c) => folder === c.path || folder.startsWith(c.path + "/")),
   );
   const propertyFields = useMemo(() => docCollection?.fields ?? [], [docCollection]);
   const [relationLabels, setRelationLabels] = useState<Readonly<Record<string, string>>>({});
@@ -308,13 +292,7 @@ function PageScreen(props: {
     readonly valueJson: string;
     readonly id: string;
   } | null>(null);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const mountedRef = useMounted();
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);
   const focused = useIsFocused();
@@ -325,9 +303,6 @@ function PageScreen(props: {
   const [shown, setShown] = useState<{ mount: number; id: number } | null>(null);
   const [mutating, setMutating] = useState(false);
   const [commentsOpen, setCommentsOpen] = useState(false);
-  useEffect(() => {
-    setCommentsOpen(false);
-  }, [path, data?.workspaceId]);
 
   // A page deleted while open keeps the last text its workspace's store read of it.
   const deleted = state.value?.kind === "missing" && state.value.last !== undefined;
@@ -477,13 +452,8 @@ function PageScreen(props: {
     }
     const active = data;
     const abort = new AbortController();
-    readDocumentRecordLinks(
-      signIn.client,
-      active.workspaceId,
-      relationIds.slice(0, 100),
-      abort.signal,
-    )
-      .then(({ value }) => {
+    readDocumentRecordLinks(signIn.client, active.workspaceId, relationIds, abort.signal)
+      .then((value) => {
         if (abort.signal.aborted || !signIn.isCurrent() || !active.isOpen()) return;
         const found = Object.entries(value);
         setRelationLabels((cur) => ({
@@ -678,27 +648,18 @@ function PageScreen(props: {
       return;
     }
     if (!data || !filesState || (filesState.value !== null && !filesState.stale)) return;
-    const targetData = data;
-    const targetInstance = data.instance;
-    const targetPath = path;
-    void targetData
+    void data
       .refresh(views.files)
       .then(() => {
         if (
           !mountedRef.current ||
           !focusedNow.current ||
           linkRequest.current !== token ||
-          !targetData.isOpen() ||
-          targetData.instance !== targetInstance
+          !data.isOpen()
         )
           return;
-        const loaded = resolvePageLink(
-          href,
-          targetPath,
-          targetData.state(views.files).value ?? null,
-          linkKind,
-        );
-        if (loaded) navigateLink(loaded, targetPath);
+        const loaded = resolvePageLink(href, path, data.state(views.files).value ?? null, linkKind);
+        if (loaded) navigateLink(loaded, path);
       })
       .catch(() => {});
   };
@@ -775,7 +736,13 @@ function PageScreen(props: {
     if (data.kind === "fontsFailed") setLostPage("failed");
     if (data.kind === "unsupportedFormat") setNeedsNewer(true);
     if (data.kind === "unwritten")
-      setUnwritten({ mount: from, text: unwrittenText("why" in data ? data.why : null) });
+      setUnwritten({
+        mount: from,
+        text:
+          "why" in data && data.why === "overtaken"
+            ? documentWords.unwrittenOvertaken
+            : documentWords.unwritten,
+      });
     if (data.kind === "propertyTap" && "key" in data && typeof data.key === "string")
       tapProperty(
         data.key,
@@ -1141,7 +1108,6 @@ function PageScreen(props: {
     if (!data || !canShareLink) return;
     void offerFileShareLink({
       signIn,
-      client: signIn.client,
       workspaceId: data.workspaceId,
       path,
       subjectName: name,

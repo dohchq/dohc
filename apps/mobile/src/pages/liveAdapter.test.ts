@@ -139,7 +139,8 @@ function relaySide(
 }
 
 /** The page, and the app and relay behind each connection the app opens to it. */
-function page(limits = liveLimits()) {
+function page() {
+  const limits = liveLimits();
   const policy = limits.provider.frames;
   const posted: FromPage[] = [];
   let hear = (_message: FromPage) => {};
