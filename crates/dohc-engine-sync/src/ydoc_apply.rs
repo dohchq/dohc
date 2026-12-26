@@ -1829,7 +1829,7 @@ fn complete_drain_cleanup(
         let consumed = cleanup.consumed();
         let workspace_id = &cleanup.key.workspace_id;
         if let Some(extras) = &cleanup.report {
-            crate::drain_report::record_in_tx(tx, workspace_id, &consumed, extras)?;
+            crate::drain_report::record_in_tx(tx, workspace_id, &consumed, &cleanup.conflict_bases, extras)?;
         }
         let removed = !consumed.is_empty();
         if let Some((key, lineage)) = &cleanup.projected
@@ -2077,6 +2077,8 @@ pub struct YdocDrainCleanup {
     /// What the rows it removes owe a pass that reports durably, with the
     /// drain's own report; `None` for a caller that reports the drain itself.
     report: Option<crate::drain_report::DrainExtras>,
+    // The last removed row need not be the base that opened a conflict.
+    conflict_bases: std::collections::BTreeMap<(String, i64), i64>,
     /// The document and lineage the drain's final projection wrote, which
     /// clears the lineage's notices that projection settles, as it would
     /// have for refusals persisted before it.
@@ -2260,6 +2262,7 @@ fn drain_deferred_ydoc(
                 live_refusals: Vec::new(),
                 unadmitted: false,
                 report: None,
+                conflict_bases: Default::default(),
                 projected: None,
                 released_hold: false,
                 owner_save: None,
@@ -2382,6 +2385,7 @@ fn drain_deferred_ydoc(
     let mut projection_authors = dohc_engine_collab::author_coverage::Authors::default();
     let mut lineage_replacements = Vec::new();
     let mut conflicts_opened = 0;
+    let mut conflict_bases = std::collections::BTreeMap::new();
     let mut record_facts = Vec::new();
     let mut projection_refusal = None;
     let mut applied_refusals = Vec::new();
@@ -2612,12 +2616,16 @@ fn drain_deferred_ydoc(
             // A base writes the head itself, keyed by its own coordinate.
             let moment = ydoc_apply_moment_id(key, &payload.path, &origin_id, origin_seq);
             projected_moment = Some(moment);
-            conflicts_opened += store.read_with(|conn| {
+            let opened: i64 = store.read_with(|conn| {
                 conn.query_row("SELECT payload_hash FROM engine_requests WHERE request_id=?1 AND kind='sync-ydoc-conflict'",
                     [ydoc_conflict_coordinate_id(&key.workspace_id, &origin_id, origin_seq)],
                     |row| row.get::<_, String>(0),
                 ).optional().map_err(SyncError::corrupt)
             })?.map_or(Ok(0), |count| count.parse::<i64>().map_err(SyncError::corrupt))?;
+            if opened > 0 {
+                conflict_bases.insert((origin_id.clone(), origin_seq), opened);
+            }
+            conflicts_opened += opened;
             drained_coordinates.push((origin_id, origin_seq));
             continue;
         }
@@ -3023,6 +3031,7 @@ fn drain_deferred_ydoc(
             live_refusals,
             unadmitted,
             report: None,
+            conflict_bases,
             projected: projected_lineage,
             released_hold: !held_rows.is_empty() || archived_held,
             owner_save,
@@ -6834,6 +6843,7 @@ pub(crate) fn drain_inactive_ydoc_updates(
                         tx,
                         workspace_id,
                         &[(origin.clone(), *seq)],
+                        &Default::default(),
                         &crate::drain_report::DrainExtras {
                             refusals: refusal.into_iter().collect(),
                             ..Default::default()

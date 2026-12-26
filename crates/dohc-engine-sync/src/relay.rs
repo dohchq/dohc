@@ -3341,6 +3341,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             record_facts,
             settlement_report_id,
             has_more: settled_more,
+            replayed_bases: _,
             stopped: _,
             // Only a hosted pass has documents that are not ready, or holds
             // one for released retained work.
@@ -4946,9 +4947,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         pass.record_facts.extend(settlements.record_facts);
         // What this pass's drains, and any abandoned pass's, removed from the
         // queue reaches the pass here, under the same token.
-        let drained =
-            crate::drain_report::claim(store, workspace_id, &mut settlements.report_id, faults)
-                .map_err(local)?;
+        let drained = crate::drain_report::claim(
+            store,
+            workspace_id,
+            &mut settlements.report_id,
+            &pass.replayed_bases,
+            faults,
+        )
+        .map_err(local)?;
         pass.record_facts.extend(drained.record_facts);
         for change in drained.extras.changes {
             insert_changed_path(&mut pass.changed_paths, change);
@@ -5223,15 +5229,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     op,
                     p.holding.unready(op),
                     outcome,
-                    &mut p.pass.applied,
-                    &mut p.pass.refused,
-                    &mut p.pass.skipped,
-                    &mut p.pass.conflicts_opened,
-                    &mut p.pass.changed_paths,
-                    &mut p.pass.redelivered,
-                    &mut p.pass.refusals,
-                    &mut p.pass.sharing_declined,
-                    &mut p.pass.record_facts,
+                    &mut p.pass,
                     |claims| self.keep_automation_claims(claims),
                 )?;
             }
@@ -8478,6 +8476,7 @@ struct AppliedPass {
     refused: usize,
     skipped: usize,
     conflicts_opened: i64,
+    replayed_bases: BTreeMap<(String, i64), i64>,
     changed_paths: ChangedPaths,
     /// The decisions journaled rows of each hosted document that is not
     /// ready stored, which the pass has yet to check against what holds
@@ -11647,23 +11646,26 @@ pub(crate) fn replayed_domain(error: DomainError) -> RelayError {
 /// that is not ready; the decisions a row of it the journal already held
 /// stored go to `redelivered`, by document, for its pass to keep what still
 /// stands of them once it has applied ([`crate::hosted::redelivered_unready`]).
-#[allow(clippy::too_many_arguments)]
 fn accumulate_pull_outcome(
     store: &EngineStore,
     op: &ReplicationEnvelope,
     unready: Option<&str>,
     outcome: ApplyOutcome<crate::RoutedApply>,
-    applied: &mut usize,
-    refused: &mut usize,
-    skipped: &mut usize,
-    conflicts_opened: &mut i64,
-    changed_paths: &mut ChangedPaths,
-    redelivered: &mut BTreeMap<String, ChangedPaths>,
-    refusals: &mut Vec<crate::ReplicationRefusal>,
-    sharing_declined: &mut Vec<crate::SharingDeclined>,
-    record_facts: &mut Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
+    pass: &mut AppliedPass,
     keep_automation_claims: impl FnOnce(Vec<dohc_engine_domain::AutomationClaim>),
 ) -> Result<(), RelayError> {
+    let AppliedPass {
+        applied,
+        refused,
+        skipped,
+        conflicts_opened,
+        changed_paths,
+        redelivered,
+        refusals,
+        sharing_declined,
+        record_facts,
+        ..
+    } = pass;
     let ApplyOutcome {
         primary,
         refusals: drain_refusals,
@@ -11697,8 +11699,13 @@ fn accumulate_pull_outcome(
             push_refusal_once(refusals, refusal);
         }
         ApplyDisposition::Skipped => {
+            let opened = crate::router::redelivered_conflicts_opened(store, op).map_err(local)?;
+            if opened > 0 && op.op_kind == "ydoc.update" {
+                pass.replayed_bases
+                    .insert((op.origin_id.clone(), op.origin_seq), opened);
+            }
             *conflicts_opened = conflicts_opened
-                .checked_add(crate::router::redelivered_conflicts_opened(store, op).map_err(local)?)
+                .checked_add(opened)
                 .ok_or(RelayError::InvalidResponse)?;
             if let Some(refusal) = crate::apply::read_replayed_refusal(store, op).map_err(local)? {
                 push_refusal_once(refusals, refusal);
