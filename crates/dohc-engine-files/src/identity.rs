@@ -238,16 +238,7 @@ fn keeps_identities(root: &std::path::Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn keeps_identities(root: &std::path::Path) -> bool {
-    const MNT_LOCAL: u32 = 0x1000;
-    rustix::fs::statfs(root).is_ok_and(|stat| {
-        let name: Vec<u8> = stat
-            .f_fstypename
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| byte as u8)
-            .collect();
-        stat.f_flags & MNT_LOCAL != 0 && matches!(name.as_slice(), b"apfs" | b"hfs")
-    })
+    dohc_macos_files::is_local_apfs_or_hfs(root)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

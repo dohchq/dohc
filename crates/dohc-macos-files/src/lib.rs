@@ -490,9 +490,6 @@ fn protect(dir: BorrowedFd<'_>, name: &OsStr, system: &System) -> io::Result<Own
     Ok(folder)
 }
 
-/// `MNT_IGNORE_OWNERSHIP` in `<sys/mount.h>`.
-const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
-
 /// The path `/.vol/<device>/<file ID>` of the folder `dir`. It names the
 /// folder itself, not whatever has the folder's name. A concurrent probe on
 /// APFS found no open through it that reached a folder put in its place.
@@ -544,7 +541,7 @@ fn keeps_owners(dir: BorrowedFd<'_>) -> io::Result<bool> {
 fn owned_volume(flags: u32, kind: &[c_char]) -> bool {
     let local = flags & libc::MNT_LOCAL as u32 != 0;
     local
-        && flags & MNT_IGNORE_OWNERSHIP == 0
+        && flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
         && !matches!(type_name(kind).as_slice(), b"msdos" | b"exfat")
 }
 
@@ -794,6 +791,14 @@ pub fn refuses_busy_unlink(file: impl AsFd) -> io::Result<bool> {
 /// Whether the file system named by `f_fstypename` is in [`BUSY_CHECKED`].
 fn checks_busy(kind: &[c_char]) -> bool {
     BUSY_CHECKED.contains(&type_name(kind).as_slice())
+}
+
+/// Volumes where capture can rely on persistent IDs and exact name lookup.
+pub fn is_local_apfs_or_hfs(root: &Path) -> bool {
+    rustix::fs::statfs(root).is_ok_and(|stat| {
+        stat.f_flags & libc::MNT_LOCAL as u32 != 0
+            && matches!(type_name(&stat.f_fstypename).as_slice(), b"apfs" | b"hfs")
+    })
 }
 
 /// The file system's name in `f_fstypename`, up to its NUL.
@@ -1237,7 +1242,7 @@ mod tests {
         let local = libc::MNT_LOCAL as u32;
         assert!(super::owned_volume(local, &kind("apfs")));
         assert!(super::owned_volume(local, &kind("hfs")));
-        let ignored = local | super::MNT_IGNORE_OWNERSHIP;
+        let ignored = local | libc::MNT_IGNORE_OWNERSHIP as u32;
         assert!(!super::owned_volume(ignored, &kind("apfs")));
         assert!(!super::owned_volume(local, &kind("msdos")));
         assert!(!super::owned_volume(local, &kind("exfat")));

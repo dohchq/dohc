@@ -27,6 +27,18 @@ fn paths(listing: &ScanListing) -> Vec<&str> {
     listing.files.iter().map(|f| f.path.as_str()).collect()
 }
 
+#[cfg(unix)]
+#[test]
+fn literal_backslashes_do_not_alias_directory_separators() {
+    let ws = Scratch::new();
+    ws.write("a/b.md", b"nested");
+    ws.write(r"a\b.md", b"literal");
+    ws.write(r"a\b/c.md", b"folder");
+    let scanner = Scanner::new(ScanBounds::default()).unwrap();
+    let listing = scan(&scanner, ws.path());
+    assert_eq!(paths(&listing), ["a/b.md", r"a\b.md", r"a\b/c.md"]);
+}
+
 #[test]
 fn path_floor_excludes_reserved_and_sidecars() {
     let ws = Scratch::new();
