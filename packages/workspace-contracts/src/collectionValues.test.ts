@@ -6,6 +6,7 @@ import reasonCodeFixtureJson from "../../../crates/dohc-engine-domain/tests/fixt
 import schemaLimitFixtureJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-schema-limits.json";
 import schemaFixtureJson from "../../../crates/dohc-engine-domain/tests/fixtures/collection-schemas.json";
 import type {
+  CollectionSchema,
   CollectionSchemaParseResult,
   FieldDefinition,
   FieldValueValidation,
@@ -201,7 +202,7 @@ describe("Record id contract vectors", () => {
 
 describe("serializeCollectionSchema", () => {
   it("round-trips starter and typed schemas through parseCollectionSchema", () => {
-    const yaml = serializeCollectionSchema({
+    const schema: CollectionSchema = {
       name: "Tasks",
       description: "Team tracker",
       fields: [
@@ -224,32 +225,9 @@ describe("serializeCollectionSchema", () => {
           dateField: null,
         },
       ],
-    });
-    const parsed = parseCollectionSchema(yaml);
+    };
+    const parsed = parseCollectionSchema(serializeCollectionSchema(schema));
     expect(parsed.status).toBe("valid");
-    expect(parsed.schema).toEqual({
-      name: "Tasks",
-      description: "Team tracker",
-      fields: [
-        { name: "Name", type: "text" },
-        {
-          name: "Status",
-          type: "select",
-          options: ["Todo", "Done"],
-          colors: { Done: "gray" },
-        },
-        { name: "Project", type: "relation", collection: "Projects", many: false },
-      ],
-      views: [
-        {
-          name: "All",
-          kind: "table",
-          groupBy: "Status",
-          sort: [],
-          visibleFields: null,
-          dateField: null,
-        },
-      ],
-    });
+    expect(parsed.schema).toEqual(schema);
   });
 });

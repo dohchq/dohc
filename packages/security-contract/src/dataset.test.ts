@@ -110,13 +110,17 @@ function revision(): DatasetRevision {
     datasetId: id(1),
     revision: 1,
     revisionSha256: "0".repeat(64),
-    definitionSha256: hash(datasetDefinitionDigestContent(definition())),
+    definitionSha256: "0".repeat(64),
     schemaSha256: "b".repeat(64),
     operationsSha256: "c".repeat(64),
     definition: definition(),
   };
-  result.revisionSha256 = hash(datasetRevisionDigestContent(result));
+  reseal(result);
   return result;
+}
+function reseal(value: DatasetRevision) {
+  value.definitionSha256 = hash(datasetDefinitionDigestContent(value.definition));
+  value.revisionSha256 = hash(datasetRevisionDigestContent(value));
 }
 function binding(rev = revision()): AppDatasetBinding {
   return {
@@ -131,8 +135,7 @@ function binding(rev = revision()): AppDatasetBinding {
 it("does not let a forged digest plant a generated verdict", () => {
   const approved = revision();
   approved.definition.name = "Cache poisoning";
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+  reseal(approved);
   const forged = {
     ...approved,
     operationsSha256: hash(generateDatasetOperations(approved.definition)),
@@ -147,8 +150,7 @@ it("does not trust a definition carrying another definition's digest", () => {
   const approved = revision();
   approved.definition.name = "Definition cache poisoning";
   approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+  reseal(approved);
   const forged = structuredClone(approved);
   forged.definition.operations[1]!.access = "owner";
   expect(hasGeneratedDatasetRevision(forged)).toBe(false);
@@ -394,8 +396,7 @@ describe("dataset buttons", () => {
   function approvedWithButton(): DatasetRevision {
     const result = revision();
     result.definition = withButton();
-    result.definitionSha256 = hash(datasetDefinitionDigestContent(result.definition));
-    result.revisionSha256 = hash(datasetRevisionDigestContent(result));
+    reseal(result);
     return result;
   }
 
@@ -716,8 +717,7 @@ it("permits only display names and source locations in access-preserving revisio
 it("allows only the explicitly approved link reads and their exact fields", () => {
   const approved = revision();
   approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+  reseal(approved);
   const request = binding(approved);
   request.linkReads = [{ operationId: id(6), fieldIds: [id(3), id(4)] }];
   const caller = { kind: "link" as const, grantId: "g", principalId: "p" };
@@ -756,8 +756,7 @@ it("rejects authored reads and reads omitting the primary key even with exact fi
   expect(() => parseDatasetBinding(request, approved)).toThrow();
   approved.definition.operations[1]!.fieldIds = [id(4)];
   approved.operationsSha256 = hash(generateDatasetOperations(approved.definition));
-  approved.definitionSha256 = hash(datasetDefinitionDigestContent(approved.definition));
-  approved.revisionSha256 = hash(datasetRevisionDigestContent(approved));
+  reseal(approved);
   request.revisionSha256 = approved.revisionSha256;
   request.linkReads[0]!.fieldIds = [id(4)];
   expect(() => parseDatasetBinding(request, approved)).toThrow();
@@ -1009,10 +1008,7 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
 
   const ambiguousApproved = structuredClone(approved);
   column(ambiguousApproved.definition.tables[0]!.fields[0]).name = "name";
-  ambiguousApproved.definitionSha256 = hash(
-    datasetDefinitionDigestContent(ambiguousApproved.definition),
-  );
-  ambiguousApproved.revisionSha256 = hash(datasetRevisionDigestContent(ambiguousApproved));
+  reseal(ambiguousApproved);
   expect(() =>
     resolveAppDatasetReferenceBinding(
       parseAppDatasetReference({
@@ -1026,33 +1022,17 @@ it("resolves named operations and auto-pinned revisions from app.publish.json da
     ),
   ).toThrow(/ambiguous field name "name"/);
 
-  // Invalid combinations are refused at parse time.
+  const byOperation = {
+    kind: "dataset",
+    datasetPath: "budget/dataset.json",
+    operations: ["submit"],
+  };
   for (const invalid of [
-    { kind: "dataset", datasetPath: "budget/dataset.json", revision: 1, operations: ["submit"] },
-    {
-      kind: "dataset",
-      datasetPath: "budget/dataset.json",
-      revisionSha256: approved.revisionSha256,
-      operations: ["submit"],
-    },
-    {
-      kind: "dataset",
-      datasetPath: "budget/dataset.json",
-      operations: ["submit"],
-      operationIds: [id(5)],
-    },
-    {
-      kind: "dataset",
-      datasetPath: "budget/dataset.json",
-      operations: ["submit"],
-      linkReads: [{ operationId: id(6), fieldIds: [id(3)] }],
-    },
-    {
-      kind: "dataset",
-      datasetPath: "budget/dataset.json",
-      operations: ["submit"],
-      createFields: [{ operation: "submit", fields: ["*"] }],
-    },
+    { ...byOperation, revision: 1 },
+    { ...byOperation, revisionSha256: approved.revisionSha256 },
+    { ...byOperation, operationIds: [id(5)] },
+    { ...byOperation, linkReads: [{ operationId: id(6), fieldIds: [id(3)] }] },
+    { ...byOperation, createFields: [{ operation: "submit", fields: ["*"] }] },
   ]) {
     expect(() => parseAppDatasetReference(invalid)).toThrow();
   }

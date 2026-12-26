@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { AppBackendJson } from "./appBackend";
 import {
   datasetDefinitionDigestContent,
-  datasetRevisionDigestContent,
   datasetRevisionsPreserveAccess,
   describeApprovedDataset,
   parseDatasetDefinition,
@@ -14,12 +13,13 @@ import {
   type DatasetRevision,
 } from "./dataset";
 import { assessAppDatasetDrift, resolveAppDatasetCapability } from "./datasetAuthorization";
+import { describeDatasetRevision } from "./datasetArtifacts";
 import { contractRefusal } from "./datasetContract";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const datasetId = "11111111-1111-4111-8111-111111111101";
 
-function draft(contract?: unknown, kind = "action") {
+function draft(contract?: unknown) {
   return {
     formatVersion: 2,
     datasetId,
@@ -40,15 +40,15 @@ function draft(contract?: unknown, kind = "action") {
         name: "setStatus",
         label: "Set status",
         table: "tasks",
-        kind,
-        ...(kind === "read" ? {} : { readOnly: false }),
+        kind: "action",
+        readOnly: false,
         ...(contract === undefined ? {} : { contract }),
       },
     ],
   };
 }
-const parse = (contract?: unknown, kind?: string) =>
-  parseDatasetDefinition(draft(contract, kind), { descriptorPath: "tasks/dataset.json" });
+const parse = (contract?: unknown) =>
+  parseDatasetDefinition(draft(contract), { descriptorPath: "tasks/dataset.json" });
 const nested = (depth: number): unknown => (depth === 1 ? "string" : { array: nested(depth - 1) });
 const objectOf = (count: number, member: unknown = "string") => ({
   object: Object.fromEntries(Array.from({ length: count }, (_, index) => [`k${index}`, member])),
@@ -169,17 +169,12 @@ describe("checked contracts", () => {
 });
 
 function revision(definition: DatasetDefinition, number: number): DatasetRevision {
-  const value: DatasetRevision = {
-    datasetId: definition.datasetId,
-    revision: number,
-    revisionSha256: "0".repeat(64),
-    definitionSha256: hash(datasetDefinitionDigestContent(definition)),
-    schemaSha256: hash("schema"),
-    operationsSha256: hash("custom"),
+  return describeDatasetRevision({
     definition,
-  };
-  value.revisionSha256 = hash(datasetRevisionDigestContent(value));
-  return value;
+    revision: number,
+    schemaSql: "schema",
+    operationSource: "custom",
+  });
 }
 
 it("lets only an owner's action that changes records need a yes", () => {
@@ -232,7 +227,6 @@ describe("contract drift", () => {
   const drift = (
     before: DatasetOperationContract | undefined,
     after: DatasetOperationContract | undefined,
-    options: { bindingCurrent?: boolean; preservesAccess?: boolean } = {},
   ) => {
     const pinned = revision(parse(before), 1);
     const target = revision(parse(after), 2);
@@ -249,8 +243,8 @@ describe("contract drift", () => {
     );
     return assessAppDatasetDrift(capability, target, {
       scope: "local",
-      bindingCurrent: options.bindingCurrent ?? false,
-      preservesAccess: options.preservesAccess ?? false,
+      bindingCurrent: false,
+      preservesAccess: false,
       pinnedRevision: pinned,
     });
   };

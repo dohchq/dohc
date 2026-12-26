@@ -136,28 +136,19 @@ describe("app capability diff", () => {
   });
 });
 
-describe("work summary", () => {
-  it("counts adding or dropping it as changed reach", () => {
+it.each(["workSummary", "agent", "signIn"] as const)(
+  "counts adding or dropping %s as changed reach",
+  (key) => {
     const plain = candidate();
-    const asking = { ...plain, workSummary: true as const };
+    const asking = { ...plain, [key]: true };
     expect(diffAppCapabilities(plain, asking).unchanged).toBe(false);
     expect(diffAppCapabilities(asking, plain).unchanged).toBe(false);
     expect(diffAppCapabilities(asking, { ...asking }).unchanged).toBe(true);
-  });
-});
-
-describe("agent messages", () => {
-  it("counts adding or dropping it as changed reach", () => {
-    const plain = candidate();
-    const asking = { ...plain, agent: true as const };
-    expect(diffAppCapabilities(plain, asking).unchanged).toBe(false);
-    expect(diffAppCapabilities(asking, plain).unchanged).toBe(false);
-    expect(diffAppCapabilities(asking, { ...asking }).unchanged).toBe(true);
-  });
-});
+  },
+);
 
 describe("visitor sign-in", () => {
-  it("accepts only true, binds it into the candidate, and counts a change as changed reach", () => {
+  it("accepts only true and binds it into the candidate", () => {
     expect(parseAppPublicationCandidate({ ...candidate(), signIn: true }, limits)).toEqual({
       ...candidate(),
       signIn: true,
@@ -166,9 +157,6 @@ describe("visitor sign-in", () => {
       expect(() =>
         parseAppPublicationCandidate({ ...candidate(), signIn: value }, limits),
       ).toThrow();
-    const asking = { ...candidate(), signIn: true as const };
-    expect(diffAppCapabilities(candidate(), asking).unchanged).toBe(false);
-    expect(diffAppCapabilities(asking, candidate()).unchanged).toBe(false);
   });
 });
 
@@ -190,9 +178,6 @@ describe("dataset publication inventory", () => {
   const operationId = "00000000-0000-4000-8000-000000000002";
   function datasetCandidate(): AppPublicationCandidate {
     const value = candidate();
-    value.inputs = [identity("app/main.ts")];
-    value.dependencies = ["app/main.ts"];
-    value.files = value.files.filter((file) => file.path === "bundle.js");
     value.capabilities = [
       {
         kind: "dataset",
