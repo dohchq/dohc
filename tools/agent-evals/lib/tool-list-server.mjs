@@ -4,7 +4,7 @@
 
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { answerKey } from "./replay-gate.mjs";
+import { answerKey } from "./answer-key.mjs";
 
 const { tools, instructions, answers = {} } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const send = (message) =>

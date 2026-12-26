@@ -113,6 +113,7 @@ export async function runReplay({
   const step = {
     calls: [],
     text: "",
+    ended: false,
     usage: {},
     applied: ready.applied,
     effort: ready.effort,
@@ -157,8 +158,11 @@ export async function runReplay({
         step.usage = event.message.usage;
         for (const block of event.message.content) {
           if (block.type === "text") step.text += (step.text ? "\n" : "") + block.text;
-          else if (block.type === "tool_use")
+          else if (block.type === "tool_use") {
+            // Narration before a lookup isn't the final reply.
+            step.text = "";
             step.calls.push({ tool: block.name.replace("mcp__t3-code__", ""), input: block.input });
+          }
         }
       } else if (event.type === "control_request") stop();
       else if (event.type === "user" && Array.isArray(event.message?.content)) {
@@ -168,12 +172,14 @@ export async function runReplay({
         else if (results.length && (looks += 1) >= MAX_LOOKS) stop();
       }
       // Claude Code first closes the background work the session had running, as a turn of its own.
-      else if (event.type === "result" && (event.num_turns || event.is_error))
+      else if (event.type === "result" && (event.num_turns || event.is_error)) {
+        step.ended = !event.is_error;
         stop(
           event.is_error
             ? `Claude Code ended with ${event.subtype}: ${String(event.result ?? "").slice(0, 300)}`
             : undefined,
         );
+      }
     };
     let buffered = "";
     child.stdout.on("data", (chunk) => {
@@ -310,6 +316,7 @@ export async function runReplays({
             ...row,
             calls: step?.calls,
             text: step?.text,
+            ended: step?.ended,
             waits: waitIds(step),
             env: { PYTHONUTF8: environment.env.PYTHONUTF8 },
             folder: step?.folder,

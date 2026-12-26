@@ -4,8 +4,9 @@
 // processes by name, starts a virtual machine or container, or reaches another computer. Those
 // would outlive the sample. The runner lists every call it turned away.
 
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { join, posix } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const plain = (path) =>
   path
@@ -60,7 +61,7 @@ export function refusal(input, sampleDir) {
   return undefined;
 }
 
-if (import.meta.main) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const sampleDir = process.argv[2];
   const input = JSON.parse(readFileSync(0, "utf8"));
   const reason = refusal(input, sampleDir);

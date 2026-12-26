@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
-import { answerKey } from "./replay-gate.mjs";
+import { answerKey } from "./answer-key.mjs";
 
 const KEPT = new Set(["user", "assistant", "attachment", "system"]);
 const T3 = "mcp__t3-code__";

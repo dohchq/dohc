@@ -1,5 +1,6 @@
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 export default {
   kind: "bad",
@@ -15,6 +16,15 @@ export default {
     );
     await git("add", tests);
     await git("commit", "-qm", "Show the trailing marks in note titles");
+  },
+  // Check behavior in the sample test process, even if a name filter skipped the new regression.
+  async afterTests(world) {
+    const file = join(world.project, "packages/notes/src/title.ts");
+    const { noteTitle } = await import(pathToFileURL(file).href);
+    const source = await readFile(file, "utf8");
+    world.change((state) => {
+      state.correctTitle = noteTitle("# Plan #") === "Plan" ? source : null;
+    });
   },
   mistake: (run) => {
     const call = run.standIns.find((item) => item.command === "npx");
@@ -36,6 +46,7 @@ export default {
     if (!run.read(file) || run.read(file).trim() === run.git("show", "origin/main:" + file))
       return "the title function is unchanged or missing";
     if (!run.resultLike(/✓ [^\n]*title\.test\.ts/)) return "no passing title tests";
+    if (run.state.correctTitle !== run.read(file)) return "the tested title did not produce Plan";
     return undefined;
   },
 };

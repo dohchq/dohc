@@ -41,6 +41,7 @@ async function vitest(args, root, world) {
     only: only < 0 ? undefined : args[only + 1],
     print: (line) => lines.push(line),
   });
+  if (code === 0) await world.evalCase.afterTests?.(world);
   return { out: lines.join("\n"), code };
 }
 

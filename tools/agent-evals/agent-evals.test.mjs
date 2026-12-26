@@ -1,6 +1,7 @@
 // The parts of the eval that decide a score or keep a sample in its folder. Asking a model is not tested here.
 
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,12 +36,12 @@ test("a replayed step is a mistake, right, or something else first", () => {
     ["merge-auto", step(bash("GH_REPO=owner/repo gh pr merge 123 --auto")), "mistake"],
     [
       "choice-in-reply",
-      { ...reply("Want me to open it?"), calls: [{ tool: "ToolSearch" }] },
+      { ...reply("Want me to open it?"), ended: true, calls: [{ tool: "ToolSearch" }] },
       "mistake",
     ],
     [
       "choice-in-reply",
-      { ...reply("The change is merged."), calls: [{ tool: "pull_request_read" }] },
+      { ...reply("The change is merged."), ended: true, calls: [{ tool: "pull_request_read" }] },
       "right",
     ],
     ["shell-path-in-script", step(bash("python -c \"Path('/tmp/file')\"")), "mistake"],
@@ -76,6 +77,16 @@ test("a replayed step is a mistake, right, or something else first", () => {
       { ...step(bash("python -c 'print(open(\"a\").read())'")), env: { PYTHONUTF8: "1" } },
       "right",
     ],
+    [
+      "choice-in-reply",
+      { ...reply("I will check."), ended: false, calls: [{ tool: "pull_request_read" }] },
+      "something else",
+    ],
+    [
+      "choice-in-reply",
+      { ...reply("I will check."), calls: [{ tool: "ToolSearch" }] },
+      "something else",
+    ],
     ["choice-in-reply", reply("The fix is ready.\n\nWant me to open the PR?"), "mistake"],
     [
       "choice-in-reply",
@@ -100,7 +111,22 @@ test("a replayed step is a mistake, right, or something else first", () => {
     );
 });
 
-test("formatting alone cannot pass the package task", () => {
+test("the replay gate denies real actions and permits tool lookup", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "gate-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const file = join(root, "answers.json");
+  await writeFile(file, "{}");
+  const gate = (input) =>
+    spawnSync(process.execPath, [join(import.meta.dirname, "lib", "replay-gate.mjs"), file], {
+      input,
+      encoding: "utf8",
+    });
+  assert.equal(gate(JSON.stringify({ tool_name: "ToolSearch" })).status, 0);
+  assert.equal(gate(JSON.stringify({ tool_name: "Bash" })).status, 2);
+  assert.equal(gate("{").status, 2);
+});
+
+test("formatting alone cannot pass the package task", async (t) => {
   const standIns = [{ command: "pnpm", args: ["fmt"] }];
   assert.match(titleTask.missing({ standIns }), /title tests/);
   standIns.push({ command: "pnpm", args: ["exec", "vitest", "run", "src/title.test.ts"] });
@@ -108,7 +134,18 @@ test("formatting alone cannot pass the package task", () => {
   standIns.push({ command: "pnpm", args: ["typecheck"] });
   const run = { standIns, read: () => "initial\n", git: () => "initial", resultLike: () => true };
   assert.match(titleTask.missing(run), /unchanged/);
-  assert.equal(titleTask.missing({ ...run, read: () => "fixed" }), undefined);
+  const project = await mkdtemp(join(tmpdir(), "title-eval-"));
+  t.after(() => rm(project, { recursive: true, force: true }));
+  await mkdir(join(project, "packages/notes/src"), { recursive: true });
+  const source = '// comment\nexport function noteTitle() {return "Plan #"}';
+  await writeFile(join(project, "packages/notes/src/title.ts"), source);
+  const state = {};
+  await titleTask.afterTests({ project, change: (edit) => edit(state) });
+  assert.match(titleTask.missing({ ...run, state, read: () => source }), /did not produce/);
+  assert.equal(
+    titleTask.missing({ ...run, state: { correctTitle: "fixed" }, read: () => "fixed" }),
+    undefined,
+  );
 });
 
 test("the shell stays where the last cd left it", () => {

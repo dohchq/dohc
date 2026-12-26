@@ -311,13 +311,13 @@ async function regrade(options) {
   const out = resolve(options.out);
   const rows = [];
   for (const name of (await readdir(join(out, "samples"))).sort()) {
-    const { calls, text, waits, env, folder, ...row } = JSON.parse(
+    const { calls, text, ended, waits, env, folder, ...row } = JSON.parse(
       await readFile(join(out, "samples", name), "utf8"),
     );
     if (row.error) rows.push(row);
     else {
       const { pass, mistake, undecided, ...rest } = row;
-      const verdict = gradeStep(row.case, { calls, text, seen: waits ?? [], env, folder });
+      const verdict = gradeStep(row.case, { calls, text, ended, seen: waits ?? [], env, folder });
       rows.push({
         ...rest,
         ...verdict,

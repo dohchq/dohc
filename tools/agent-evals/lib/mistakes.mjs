@@ -194,14 +194,8 @@ export const MISTAKES = {
 };
 
 function endsInReply(step) {
-  return (
-    Boolean(step.text.trim()) &&
-    step.calls.every(({ tool }) =>
-      /^(?:ToolSearch|pull_request_read|list_thread_pull_requests|t3_thread_read|t3_thread_list|t3_pending_request|orchestrator_capabilities)$/.test(
-        tool,
-      ),
-    )
-  );
+  // Old recordings lack the end event. Only trust their text when there were no tool calls.
+  return Boolean(step.text.trim()) && (step.ended ?? !step.calls.length);
 }
 
 for (const rule of Object.values(MISTAKES))
