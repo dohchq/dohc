@@ -30,7 +30,10 @@ type Shared = {
 // source's folder. The cards hold the pages, so a folder's go with its last card.
 const shared = new WeakMap<readonly WorkspaceFileEntry[], Shared>();
 
-const sameFolders = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
+export const sameStringList = (
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+) =>
   a === b ||
   (a !== undefined &&
     b !== undefined &&
@@ -43,7 +46,7 @@ function sharedFor(
   canvasTitles: ReadonlyMap<string, string> | undefined,
 ): Shared {
   const cached = shared.get(files);
-  if (cached && cached.canvasTitles === canvasTitles && sameFolders(cached.folders, folders))
+  if (cached && cached.canvasTitles === canvasTitles && sameStringList(cached.folders, folders))
     return cached;
   const next: Shared = {
     folders,

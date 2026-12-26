@@ -49,7 +49,7 @@ import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { AccountGate } from "../AccountGate";
 import { CanvasZoom } from "./CanvasZoom";
 import { sourceName } from "./canvasReport";
-import { readLayout, resolveCards } from "./canvasStore";
+import { readLayout, resolveCardsReporting } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
 import { SharedRoomPanel } from "./SharedRoomPanel";
 import { isActionRefused, readError } from "../../ipc/errorWords";
@@ -147,7 +147,7 @@ export function SharedCanvas(props: Props) {
       const { layout } = await readLayout(workspaceId, canvasId);
       const references = workReferences(layout.cards);
       const sources = references.length
-        ? await resolveCards(workspaceId, references, new Map(), sharedSource)
+        ? (await resolveCardsReporting(workspaceId, references, new Map(), sharedSource)).sources
         : new Map<string, Source | SharedList>();
       if (!signal.aborted) saved.current = layout;
       return { layout, sources };
