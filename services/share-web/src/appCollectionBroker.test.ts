@@ -70,6 +70,25 @@ function harness(
 
 const collectionTable = "00000000-0000-4000-8000-000000000001";
 
+it("retains the remaining request budget after the clock moves back", async () => {
+  const f = harness();
+  const now = Date.now();
+  const spy = vi.spyOn(Date, "now").mockReturnValue(now - 86400000);
+  try {
+    const result = await f.request({
+      id: "first",
+      op: "backend.invoke",
+      operation: "save",
+      idempotencyKey: "first",
+      input: {},
+    });
+    expect(result).toMatchObject({ ok: true });
+  } finally {
+    spy.mockRestore();
+    f.close();
+  }
+});
+
 it("requires frame activation and refuses overlapping and recent Collection opens", async () => {
   let active = false;
   vi.stubGlobal("navigator", {
@@ -611,7 +630,7 @@ it("asks for long pages while an app reads a whole list, as long as its rows all
 });
 
 it("waits out a limit for a read, and answers a save's refusal at once", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date", "performance"] });
   const host = listHost(10);
   const f = harness(host.send);
   const read = (id: string) => ({

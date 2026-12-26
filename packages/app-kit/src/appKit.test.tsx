@@ -2,7 +2,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  AppBackendError,
   AppProvider,
   createAppClient,
   isAppBackendError,
@@ -29,19 +28,52 @@ function makeFakePort() {
     set onmessage(handler: ((event: MessageEvent) => void) | null) {
       onMessage = handler;
     },
-    get onmessage() {
-      return onMessage;
-    },
   } as unknown as MessagePort;
 
   const reply = (payload: Record<string, unknown>) => {
     onMessage?.({ data: payload } as MessageEvent);
   };
 
-  return { port, sent, reply, isClosed: () => closed };
+  return { port, sent, reply };
 }
 
 describe("dohc/app", () => {
+  it.each(["", "two\nlines"])("carries a bounded refusal %j", async (message) => {
+    const fake = makeFakePort(),
+      client = createAppClient({ port: fake.port });
+    const request = client.invoke("addExpense", { amount: 1 }, "k");
+    const refusal = { code: "budget_locked", message };
+    fake.reply({ id: fake.sent[0]!.id, ok: false, status: 409, error: refusal });
+    await expect(request).rejects.toMatchObject({ status: 409, refusal });
+  });
+
+  it("preserves a host's invalid-input explanation", async () => {
+    const fake = makeFakePort(),
+      client = createAppClient({ port: fake.port });
+    const request = client.askAgent!({ text: "   " });
+    const message =
+      "An agent message needs text, and no control characters other than line breaks.";
+    fake.reply({
+      id: fake.sent[0]!.id,
+      ok: false,
+      status: 400,
+      error: { code: "invalid_text", message },
+    });
+    await expect(request).rejects.toMatchObject({ status: 400, message });
+  });
+
+  it("marks a clone failure as unsent", async () => {
+    const fake = makeFakePort(),
+      client = createAppClient({ port: fake.port });
+    fake.port.postMessage = () => {
+      throw new DOMException("Invalid input", "DataCloneError");
+    };
+    await expect(client.invoke("addExpense", { amount: () => 1 }, "k")).rejects.toMatchObject({
+      status: 400,
+      uncertain: false,
+    });
+  });
+
   it("sends exact broker wire keys and surfaces structured refusals", async () => {
     const fake = makeFakePort();
     const client = createAppClient({ port: fake.port });
@@ -72,6 +104,7 @@ describe("dohc/app", () => {
       status: 409,
       error: { code: "budget_locked", message: "Month is closed." },
     });
+    await expect(refused).rejects.toSatisfy(isAppBackendError);
     await expect(refused).rejects.toMatchObject({
       name: "AppBackendError",
       status: 409,
@@ -81,7 +114,6 @@ describe("dohc/app", () => {
     });
 
     expect(mutationKey("save")).toMatch(/^save:/);
-    expect(isAppBackendError(new AppBackendError(503))).toBe(true);
 
     const poisonedInput = {
       name: "receipt.pdf",
@@ -441,9 +473,7 @@ describe("dohc/app", () => {
     expect(fake.sent).toHaveLength(11);
     client.close();
   });
-});
 
-describe("dohc/ui and dohc/charts", () => {
   it("serializes multi-Collection client.dataset(alias), useDatasetQuery, and useDatasetMutation messages", async () => {
     const channel = new MessageChannel();
     const seen: Array<Record<string, unknown>> = [];

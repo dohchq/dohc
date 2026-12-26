@@ -79,11 +79,13 @@ export function parseCents(
     .filter((item) => item.type === "integer")
     .map((item) => Array.from(item.value).length);
   const secondary = sizes.length > 2 ? sizes[1]! : 3;
-  const decimal = escape(trim(raw("decimal")) || ".");
+  // A zero-decimal currency may use a period for grouping.
+  const decimal = digits ? escape(trim(raw("decimal"))) : "";
   const whole = group
     ? `\\d+|\\d{1,${secondary}}(?:${group}\\d{${secondary}})*${group}\\d{3}`
     : "\\d+";
-  const match = new RegExp(`^(${whole})(?:${decimal}(\\d+))?$`).exec(value);
+  const fraction = digits ? `(?:${decimal}(\\d+))?` : "";
+  const match = new RegExp(`^(${whole})${fraction}$`).exec(value);
   if (!match || (match[2]?.length ?? 0) > digits) return null;
   const units = `${match[1]!.replace(/\D/g, "")}${(match[2] ?? "").padEnd(digits, "0")}`;
   const cents = Number(units);
