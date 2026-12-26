@@ -28,7 +28,7 @@ export type ShareViewRebuildAnswer<Reach> =
   | { state: "reachMoved" };
 
 export type ShareViewRebuildOutcome =
-  | { kind: "rebuilt"; recoveryFolder: string | null; recovered: number }
+  | { kind: "rebuilt" }
   | { kind: "ended" }
   | { kind: "failed"; error: unknown };
 
@@ -154,11 +154,7 @@ export function createShareViewRebuilds<Reach>(steps: ShareViewRebuildSteps<Reac
         }
         rebuilt = true;
         steps.notice(workspaceId, { kind: "clear" });
-        return {
-          kind: "rebuilt",
-          recoveryFolder: answer?.recoveryFolder ?? null,
-          recovered: answer?.recovered ?? 0,
-        };
+        return { kind: "rebuilt" };
       }
     } finally {
       // A copy that wasn't rebuilt stays closed: the engine refuses it until
@@ -177,9 +173,6 @@ export function createShareViewRebuilds<Reach>(steps: ShareViewRebuildSteps<Reac
       });
       runs.set(workspaceId, run);
       return run;
-    },
-    running(workspaceId: string): boolean {
-      return runs.has(workspaceId);
     },
   };
 }

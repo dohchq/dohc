@@ -12,18 +12,9 @@ import {
 
 type Reach = { signature: string; visibilitySignature: string };
 
-class Unreachable extends Error {}
-class Removed extends Error {}
-class NotRebuilding extends Error {}
-
 // One joined copy as main sees it: whether its window and engine sessions are
 // open, what its view records, and what the engine's rebuild has done.
-function copy(
-  answers: Array<
-    ShareViewRebuildAnswer<Reach> | Error | (() => Promise<ShareViewRebuildAnswer<Reach>>)
-  >,
-  listed: Reach[] = [{ signature: "r2", visibilitySignature: "v2" }],
-) {
+function copy(recoveryFolder: string | null = null) {
   const state = {
     open: true,
     held: false,
@@ -34,14 +25,6 @@ function copy(
     },
     manifest: "closed" as "closed" | "converged" | "gone",
     notices: [] as ShareViewRebuildNotice[],
-    slept: [] as number[],
-    builtUnder: [] as Reach[],
-    draftsRemoved: [] as string[],
-    // How many installs fail before one lands, as a failed registry write does.
-    installFails: 0,
-    finishes: 0,
-    // The engine's answer once it converged, which it gives again until finish.
-    converged: undefined as ShareViewRebuildAnswer<Reach> | undefined,
   };
   const steps: ShareViewRebuildSteps<Reach> = {
     hold: async () => {
@@ -54,37 +37,24 @@ function copy(
       state.held = false;
       if (reopen) state.open = true;
     },
-    readReach: async () => (listed.length > 1 ? listed.shift()! : listed[0]!),
+    readReach: async () => ({ signature: "r2", visibilitySignature: "v2" }),
     rebuild: async (_id, rebuildId, reach) => {
       expect(state.held).toBe(true);
       expect(rebuildId).toBe(state.view.rebuild);
-      if (state.manifest === "gone") throw new NotRebuilding();
-      if (state.manifest === "converged" && state.converged) return state.converged;
-      const next = answers.shift();
-      if (next === undefined) throw new Error("no answer");
-      if (next instanceof Error) throw next;
-      const answer = typeof next === "function" ? await next() : next;
-      state.builtUnder.push(reach);
-      if (answer.state === "rebuilt") {
-        state.manifest = "converged";
-        state.converged = answer;
-      }
-      return answer;
+      expect(state.manifest).toBe("closed");
+      state.manifest = "converged";
+      return rebuilt(reach, recoveryFolder);
     },
     // Like the engine: a rebuild already finished has nothing left to delete.
     finish: async (_id, _rebuildId, savedDrafts) => {
-      state.finishes += 1;
       expect(state.manifest).not.toBe("closed");
       // Only once the view stored the result.
       expect(state.view.rebuild).toBeUndefined();
+      expect(state.view.saved?.folder ?? null).toBe(recoveryFolder);
+      expect(savedDrafts).toEqual(recoveryFolder ? ["draft-1"] : []);
       state.manifest = "gone";
-      state.draftsRemoved.push(...savedDrafts);
     },
     install: async (_id, rebuildId, result) => {
-      if (state.installFails > 0) {
-        state.installFails -= 1;
-        throw new Error("the registry could not be written");
-      }
       if (state.view.rebuild === rebuildId) {
         state.view = {
           reach: result?.reach ?? state.view.reach,
@@ -96,46 +66,46 @@ function copy(
     notice: (_id, notice) => {
       state.notices.push(notice);
     },
-    classify: (error) =>
-      error instanceof Unreachable
-        ? "unreachable"
-        : error instanceof Removed
-          ? "ended"
-          : error instanceof NotRebuilding
-            ? "finished"
-            : "other",
-    sleep: async (ms) => {
-      state.slept.push(ms);
-    },
+    classify: () => "other",
+    sleep: async () => undefined,
   };
   return { state, rebuilds: createShareViewRebuilds(steps) };
 }
 
 const rebuilt = (
   reach: Reach,
-  recovered = 0,
-  savedDrafts: string[] = [],
+  recoveryFolder: string | null = null,
 ): ShareViewRebuildAnswer<Reach> => ({
   state: "rebuilt",
   reach,
-  recoveryFolder: recovered ? ".dohc/local/recovery/2026-11-16 10-00 UTC" : null,
-  recovered,
-  savedDrafts,
+  recoveryFolder,
+  recovered: recoveryFolder ? 2 : 0,
+  savedDrafts: recoveryFolder ? ["draft-1"] : [],
 });
 
 describe("rebuilding a joined copy", () => {
+  it("stores the recovery notice before finishing the saved drafts", async () => {
+    const folder = ".dohc/local/recovery/copy";
+    const { state, rebuilds } = copy(folder);
+    await rebuilds.run("w", "rebuild-1");
+    expect(state.view.saved).toEqual({ folder, count: 2 });
+    expect(state.manifest).toBe("gone");
+  });
+
   it("reopens a clean copy under the reach it was rebuilt for", async () => {
-    const { state, rebuilds } = copy([rebuilt({ signature: "r2", visibilitySignature: "v2" })]);
+    const { state, rebuilds } = copy();
     await expect(rebuilds.run("w", "rebuild-1")).resolves.toEqual({
       kind: "rebuilt",
-      recoveryFolder: null,
-      recovered: 0,
     });
     expect(state).toMatchObject({
       open: true,
       held: false,
       manifest: "gone",
-      view: { reach: { signature: "r2", visibilitySignature: "v2" }, rebuild: undefined },
+      view: {
+        reach: { signature: "r2", visibilitySignature: "v2" },
+        rebuild: undefined,
+        saved: undefined,
+      },
     });
     expect(state.notices).toEqual([{ kind: "running" }, { kind: "clear" }]);
   });
@@ -144,7 +114,7 @@ describe("rebuilding a joined copy", () => {
   // whose unsent edits could not be kept stops the close: nothing is rebuilt,
   // and Try again closes the pages again.
   it("stops the close with Try again when a live page can't keep its draft", async () => {
-    const { state } = copy([rebuilt({ signature: "r2", visibilitySignature: "v2" })]);
+    const { state } = copy();
     const unwritable = new Error("EACCES: the draft folder refused the write");
     let pages: EngineYDocSessionReleaseOutcome[] = [
       { kind: "released" },

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { FakeShareRelay, SHARE_ID } from "../testing/fakeShareRelay";
 import { existsSync } from "node:fs";
 import { readdir, readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,7 +20,6 @@ import {
   refreshShareMountThroughOwnerForTest,
   removeShareMountFolderThroughOwnerForTest,
 } from "../testing/shareViewFilesMountHarness";
-import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
 import { SharedFileArrivingError } from "@dohc/workspace-contracts/relay";
 import { shareRefreshSummary } from "../renderer/shell/shareProjection";
 
@@ -36,28 +35,19 @@ import { SHARED_WITH_ME_FOLDER } from "./createWorkspaceFolder";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
-const SHARE_ID = "share-1";
 const HOST_WORKSPACE = "host-workspace-1";
-const TOKEN = "test:recipient";
 
-let roots: string[] = [];
 let harnesses: ShareViewDaemonHarness[] = [];
 
 beforeEach(() => {
-  roots = [];
   harnesses = [];
 });
 
 afterEach(async () => {
   await Promise.all(harnesses.map((harness) => harness.closeAll()));
-  await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-async function tempHostRoot(): Promise<string> {
-  const root = await createTestScratch("dohc-share-mounts-");
-  roots.push(root);
-  return root;
-}
+const tempHostRoot = () => createTestScratch("dohc-share-mounts-");
 
 function daemonHarness(relay: FakeShareRelay): ShareViewDaemonHarness {
   const harness = createShareViewDaemonHarness(relay.connection());
@@ -68,9 +58,7 @@ function daemonHarness(relay: FakeShareRelay): ShareViewDaemonHarness {
 }
 
 // Production `mountShare` creates the mount folder before the first refresh.
-// The legacy fixture got that for free — opening a SQLite store created its
-// parent directories — while a daemon `workspace.open` needs the directory to
-// already be a real one.
+// The daemon needs the directory to exist before workspace.open.
 async function ensureMountFolder(hostRoot: string, label: string): Promise<void> {
   if (existsSync(mountRootFor(hostRoot, label))) return;
   await createShareMountDirectoryThroughOwnerForTest(hostRoot, label);
@@ -86,8 +74,6 @@ async function refreshShareMount(
   input: {
     hostRoot: string;
     mount: { shareId: string; label: string };
-    pinnedSelector?: unknown;
-    openStore?: (workspace: { workspaceId: string; rootPath: string }) => CaptureVersionedTextStore;
   },
 ) {
   await ensureMountFolder(input.hostRoot, input.mount.label);
@@ -103,107 +89,10 @@ async function refreshShareMount(
     mount: input.mount,
     relay: harness.relay,
     pull,
-    pinnedSelector: input.pinnedSelector ?? PINNED_SELECTOR,
+    pinnedSelector: PINNED_SELECTOR,
     recordRefusals: async () => undefined,
-    openStore: input.openStore ?? harness.openStore,
+    openStore: harness.openStore,
   });
-}
-
-function sha256(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-class FakeShareRelay {
-  ops: Array<Record<string, unknown>> = [];
-  blobs = new Map<string, Buffer>();
-  ended = false;
-  private nextSeq = 1;
-
-  addWrite(path: string, content: string): void {
-    const relaySeq = this.nextSeq++;
-    this.blobs.set(sha256(content), Buffer.from(content, "utf8"));
-    this.ops.push({
-      relaySeq,
-      originId: "origin-granter",
-      originSeq: relaySeq,
-      opKind: "moment.append",
-      payload: {
-        momentId: `moment-${relaySeq}`,
-        versionId: "main",
-        objectId: `object-${path}`,
-        path,
-        recordedAtMs: 1000 + relaySeq,
-        operation: "write",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: sha256(content),
-        payloadAfterPath: path,
-        metadata: { origin: "local-file" },
-        beforePresent: "null",
-      },
-      recordedAtMs: 1000 + relaySeq,
-    });
-  }
-
-  addDelete(path: string): void {
-    const relaySeq = this.nextSeq++;
-    this.ops.push({
-      relaySeq,
-      originId: "origin-granter",
-      originSeq: relaySeq,
-      opKind: "moment.append",
-      payload: {
-        momentId: `moment-${relaySeq}`,
-        versionId: "main",
-        objectId: `object-${path}`,
-        path,
-        recordedAtMs: 1000 + relaySeq,
-        operation: "delete",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: sha256(""),
-        payloadAfterPath: path,
-        metadata: { origin: "local-file" },
-        beforePresent: "present",
-      },
-      recordedAtMs: 1000 + relaySeq,
-    });
-  }
-
-  fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-    const parsed = new URL(href);
-    const auth = new Headers(init?.headers).get("authorization");
-    if (auth !== `Bearer ${TOKEN}`) {
-      return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-    }
-    const notFound = () =>
-      Response.json({ ok: false, error: "not found", code: "not_found" }, { status: 404 });
-    if (this.ended) return notFound();
-    const parts = parsed.pathname.split("/").filter(Boolean);
-    if (parts[0] !== "sync" || parts[1] !== "shares" || parts[2] !== SHARE_ID) return notFound();
-    if (parts.length === 4 && parts[3] === "log") {
-      const since = Number(parsed.searchParams.get("since") ?? 0);
-      const rows = this.ops.filter((op) => Number(op.relaySeq) > since);
-      const last = rows[rows.length - 1];
-      return Response.json({
-        ok: true,
-        ops: rows,
-        nextCursor: Number(last?.relaySeq ?? since),
-        hasMore: false,
-      });
-    }
-    if (parts.length === 5 && parts[3] === "blobs") {
-      const blob = this.blobs.get(parts[4]!);
-      if (!blob) return notFound();
-      return new Response(new Uint8Array(blob), { status: 200 });
-    }
-    return notFound();
-  };
-
-  connection() {
-    return { baseUrl: "http://relay.test", token: TOKEN, fetch: this.fetch };
-  }
 }
 
 describe("mount labels", () => {

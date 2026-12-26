@@ -171,11 +171,9 @@ describe("registered shared-channel handlers", () => {
     // A new grant, under a new share id, for the channel the other workspace holds.
     const regrant = {
       shareId: "new-grant",
-      granterUserId: "owner",
       granterEmail: "owner@example.test",
       channelWireId: "wire-elsewhere",
       access: "read-write" as const,
-      createdAtMs: 1,
       kind: "chat" as const,
     };
     const before = h.workspace.sharedChannels;

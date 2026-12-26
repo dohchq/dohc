@@ -45,10 +45,7 @@ describe("relay share lanes", () => {
   it("leaves no granted row without a manager", () => {
     const granted = [pathRow("a"), chatRow("b"), damagedChatRow("c"), damagedPathRow("d")];
     const lanes = pathShareLanes({ granted });
-    for (const row of granted) {
-      const here = lanes.granted.some((kept) => kept.shareId === row.shareId);
-      const chatManager = isReadableChatChannelRow(row);
-      expect(here || chatManager, `${row.shareId} is listed by no manager`).toBe(true);
-    }
+    expect(lanes.granted.map((row) => row.shareId)).toEqual(["a", "c", "d"]);
+    expect(granted.filter(isReadableChatChannelRow).map((row) => row.shareId)).toEqual(["b"]);
   });
 });
