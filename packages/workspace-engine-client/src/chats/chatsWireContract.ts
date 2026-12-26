@@ -133,8 +133,6 @@ export type ChatProjectionFileAccess =
   | (ChatsJsonObject & { kind: "denied" | "unknown" });
 export type ChatFeedReadState = typeof ChatFeedReadStateSchema.Type;
 
-export type ChatFeedItem = typeof ChatFeedItemSchema.Type;
-
 type ChatChannelGetWireIdParams = ChatsJsonObject & { channelId: string };
 type ChatChannelCreateParams = ChatsJsonObject & {
   channelId: string;

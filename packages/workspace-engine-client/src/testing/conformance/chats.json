@@ -1620,7 +1620,7 @@
       ]
     },
     {
-      "name": "message pages keep write order while agent cursors break time ties by Unicode code point",
+      "name": "chat pages and read marks use write order while stream and request cursors break time ties by code point",
       "prelude": "agent-chats",
       "steps": [
         {
@@ -1632,8 +1632,9 @@
             "authorKind": "human",
             "authorDisplayName": "Ada",
             "authorUserId": "me",
-            "body": "@agent question 0",
-            "nowMs": 7
+            "body": "@agent question",
+            "nowMs": 7,
+            "lane": "chat"
           }
         },
         {
@@ -1641,10 +1642,9 @@
           "params": {
             "threadId": "asks",
             "messageId": "z",
-            "authorKind": "human",
-            "authorDisplayName": "Ada",
-            "authorUserId": "me",
-            "body": "@agent question 1",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "First reply",
             "nowMs": 7
           }
         },
@@ -1652,11 +1652,10 @@
           "method": "chats.messages.send",
           "params": {
             "threadId": "asks",
-            "messageId": "",
-            "authorKind": "human",
-            "authorDisplayName": "Ada",
-            "authorUserId": "me",
-            "body": "@agent question 2",
+            "messageId": "\uE000",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Second reply",
             "nowMs": 7
           }
         },
@@ -1673,7 +1672,7 @@
                   "id": "z"
                 },
                 {
-                  "id": ""
+                  "id": "\uE000"
                 }
               ]
             }
@@ -1691,7 +1690,7 @@
             },
             "after": {
               "createdAtMs": 7,
-              "messageId": ""
+              "messageId": "\uE000"
             },
             "pageLimit": 10
           },
@@ -1703,6 +1702,27 @@
                 }
               ],
               "more": false
+            }
+          }
+        },
+        {
+          "method": "chats.stream.list",
+          "params": {
+            "channelId": "channel-1",
+            "pageLimit": 1
+          },
+          "expect": {
+            "result": {
+              "items": [
+                {
+                  "position": {
+                    "id": "😀"
+                  }
+                }
+              ],
+              "readPosition": {
+                "id": "😀"
+              }
             }
           }
         }

@@ -1,4 +1,4 @@
-import { compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
+import { compareCodePoints, compareMessageOrder } from "@dohc/workspace-contracts/chat-order";
 import { normalizeChatMessageBody } from "@dohc/workspace-contracts/chat-message-body";
 import { EMOJI_GRAPHEME_PATTERN, nameSlug as slug } from "@dohc/workspace-contracts/names";
 import {
@@ -676,7 +676,7 @@ function compareStreamPosition(left: ChatStreamPosition, right: ChatStreamPositi
   return (
     left.createdAtMs - right.createdAtMs ||
     (left.lane === right.lane ? 0 : left.lane === "posts" ? -1 : 1) ||
-    compareText(left.id, right.id)
+    compareCodePoints(left.id, right.id)
   );
 }
 
@@ -691,9 +691,9 @@ function streamItems(state: WorkspaceState, channelId: string) {
   }> = [];
   for (const thread of state.threads.values()) {
     if (thread.channelId !== channelId) continue;
-    const messages = threadMessages(state, thread.id);
     if (thread.lane === "chat") {
-      messages.forEach((message, order) => {
+      // The read sequence counts writes, including replies hidden from the stream.
+      messagesInWriteOrder(state, thread.id).forEach((message, order) => {
         if (message.parentMessageId) return;
         items.push({
           position: { createdAtMs: message.createdAtMs, lane: "chat", id: message.id },
@@ -702,12 +702,14 @@ function streamItems(state: WorkspaceState, channelId: string) {
           reactions: activeMessageReactions(state, message.id),
         });
       });
-    } else if (messages[0]) {
+    } else {
+      const opening = threadMessages(state, thread.id)[0];
+      if (!opening) continue;
       items.push({
         position: { createdAtMs: thread.createdAtMs, lane: "posts", id: thread.id },
         order: 0,
-        message: messages[0],
-        reactions: activeMessageReactions(state, messages[0].id),
+        message: opening,
+        reactions: activeMessageReactions(state, opening.id),
       });
     }
   }
