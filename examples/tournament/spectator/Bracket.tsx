@@ -552,9 +552,7 @@ function BracketMap({
           (match.nextMatchId === null || byId.get(match.nextMatchId)?.status === "skipped"),
       )
     : undefined;
-  const titleMatch =
-    crowning ??
-    snapshot.matches.find((match) => match.nextMatchId === null);
+  const titleMatch = crowning ?? snapshot.matches.find((match) => match.nextMatchId === null);
   const championSpot = layout.champion;
   const titleSpot = titleMatch ? layout.at.get(titleMatch.id) : undefined;
 

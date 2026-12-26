@@ -106,50 +106,50 @@ export function CourtDesk({
   }, []);
 
   const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
-      if (!actions || !active) return;
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
-      if (modalOpen()) return;
-      const target = event.target as Element;
-      const board = target.closest(".co-board");
-      if (!board || board !== courtRefs.current.get(active.court.id)) return;
-      if (event.repeat) {
-        // A held Enter can otherwise click the newly focused confirmation button.
-        if (event.key === "Enter") event.preventDefault();
-        return;
-      }
-      const { match } = active;
-      const taps = actions.taps.get(match.id);
-      const shown = shownScore(match, actions);
-      const decided = isDecided(tournament, shown.scoreA, shown.scoreB);
-      const busy = actions.disabled || actions.pending.has(match.id);
-      const settled = !busy && !taps?.length;
-      if (isConfirming(match)) {
-        if (event.key === "Enter" && target.closest("button")) return;
-        if (event.key === "Enter" && settled && decided) {
-          event.preventDefault();
-          setConfirming(null);
-          actions.complete(match);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          setConfirming(null);
-        }
-        return;
-      }
-      if ((event.key === "1" || event.key === "2") && !busy && !decided) {
+    if (!actions || !active) return;
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (modalOpen()) return;
+    const target = event.target as Element;
+    const board = target.closest(".co-board");
+    if (!board || board !== courtRefs.current.get(active.court.id)) return;
+    if (event.repeat) {
+      // A held Enter can otherwise click the newly focused confirmation button.
+      if (event.key === "Enter") event.preventDefault();
+      return;
+    }
+    const { match } = active;
+    const taps = actions.taps.get(match.id);
+    const shown = shownScore(match, actions);
+    const decided = isDecided(tournament, shown.scoreA, shown.scoreB);
+    const busy = actions.disabled || actions.pending.has(match.id);
+    const settled = !busy && !taps?.length;
+    if (isConfirming(match)) {
+      if (event.key === "Enter" && target.closest("button")) return;
+      if (event.key === "Enter" && settled && decided) {
         event.preventDefault();
-        actions.point(match, event.key === "1" ? "a" : "b");
-      } else if ((event.key === "z" || event.key === "Z") && settled && hasPoints(match)) {
+        setConfirming(null);
+        actions.complete(match);
+      } else if (event.key === "Escape") {
         event.preventDefault();
-        actions.undo(match);
-      } else if (
-        (event.key === "c" || event.key === "C" || event.key === "Enter") &&
-        decided &&
-        settled
-      ) {
-        if (event.key === "Enter" && target.closest("button")) return;
-        event.preventDefault();
-        setConfirming({ id: match.id, version: match.version });
+        setConfirming(null);
       }
+      return;
+    }
+    if ((event.key === "1" || event.key === "2") && !busy && !decided) {
+      event.preventDefault();
+      actions.point(match, event.key === "1" ? "a" : "b");
+    } else if ((event.key === "z" || event.key === "Z") && settled && hasPoints(match)) {
+      event.preventDefault();
+      actions.undo(match);
+    } else if (
+      (event.key === "c" || event.key === "C" || event.key === "Enter") &&
+      decided &&
+      settled
+    ) {
+      if (event.key === "Enter" && target.closest("button")) return;
+      event.preventDefault();
+      setConfirming({ id: match.id, version: match.version });
+    }
   };
 
   const suggested = actions && tournament.status !== "finished" ? free.slice(0, ready.length) : [];
@@ -231,9 +231,7 @@ export function CourtDesk({
             <span className="co-free-tag">Free</span>
             {free.map((court) => court.name).join(" · ")}
             <span className="co-free-note">
-              {ready.length > 0
-                ? `${ready.length} ready to start`
-                : "Waiting for a result"}
+              {ready.length > 0 ? `${ready.length} ready to start` : "Waiting for a result"}
             </span>
           </p>
         ) : null}
@@ -616,7 +614,8 @@ function CourtBoard({
                 }}
               >
                 <Check size={14} />
-                {takesMatch ? "Complete match" : `Record game ${game}`} {active ? <kbd>↵</kbd> : null}
+                {takesMatch ? "Complete match" : `Record game ${game}`}{" "}
+                {active ? <kbd>↵</kbd> : null}
               </button>
             </div>
           ) : null}

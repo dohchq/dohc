@@ -491,14 +491,17 @@ function scorePointIn(ctx, state, match, side, at, actor) {
 }
 
 function gameScores(match) {
-  return match.game_scores.split(" ").filter(Boolean).map((game) => game.split("-").map(Number));
+  return match.game_scores
+    .split(" ")
+    .filter(Boolean)
+    .map((game) => game.split("-").map(Number));
 }
 
 function gameTotals(match) {
-  return gameScores(match).reduce(
-    (sum, [a, b]) => ({ a: sum.a + a, b: sum.b + b }),
-    { a: 0, b: 0 },
-  );
+  return gameScores(match).reduce((sum, [a, b]) => ({ a: sum.a + a, b: sum.b + b }), {
+    a: 0,
+    b: 0,
+  });
 }
 
 function eliminationStage(state, match, loserWasA) {

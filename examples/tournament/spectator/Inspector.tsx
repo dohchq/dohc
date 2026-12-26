@@ -89,7 +89,9 @@ export function Inspector({
   const [cut, setCut] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [confirm, setConfirm] = useState<"reopen" | "walkover" | "result" | null>(askReopen ? "reopen" : null);
+  const [confirm, setConfirm] = useState<"reopen" | "walkover" | "result" | null>(
+    askReopen ? "reopen" : null,
+  );
   const seenVersion = useRef(match.version);
   const scored = (entry: Match | undefined) =>
     entry !== undefined &&
