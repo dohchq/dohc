@@ -109,7 +109,7 @@ impl VersionedTextStore<'_> {
             // Versioned, length-delimited JSON avoids ambiguous concatenation.
             let identity = serde_json::to_vec(&("dohc-source-capture-v1", workspace_id, version_id, &files))
                 .map_err(|_| DomainError::StateCorrupt { reason: "source identity encoding failed" })?;
-            let source_digest = hex(&Sha256::digest(identity));
+            let source_digest = hex_sha256(&identity);
             tx.commit().map_err(DomainError::sql_corrupt)?;
             Ok(SourceCapture { workspace_id: workspace_id.to_owned(), version_id: version_id.to_owned(), source_digest, total_bytes, files })
         })

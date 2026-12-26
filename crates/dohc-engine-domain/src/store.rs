@@ -12,6 +12,33 @@
 //! `BEGIN IMMEDIATE`. Transaction entry points also validate within the
 //! caller's transaction. Callers own rollback when those entry points fail.
 
+// Keep the column order in sync with map_moment_row for pages, single
+// moment reads and rollback's lookup of a previous moment.
+macro_rules! moment_select {
+    () => {
+        concat!(
+            "SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
+             operation, after_blob_sha256, before_present, before_blob_sha256, \
+             before_latest_moment_id, metadata_origin, metadata_summary, \
+             metadata_correlation_id, author_json, sync_record_only, \
+             COALESCE(after_content_kind, 'text'), after_binary.sha256, \
+             COALESCE(before_content_kind, 'text'), before_binary.sha256, \
+             after_text_blob.sha256, COALESCE(after_text_blob.byte_length, after_binary.byte_length), \
+             before_text_blob.sha256, COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
+             COALESCE(after_text_blob.byte_length, ",
+            dohc_engine_storage::stored_binary_length_sql!("after_binary"),
+            "), COALESCE(before_text_blob.byte_length, ",
+            dohc_engine_storage::stored_binary_length_sql!("before_binary"),
+            "), m.payload_before_path \
+             FROM moments m \
+             LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
+             LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \
+             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \
+             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256"
+        )
+    };
+}
+
 mod binary_write;
 mod capture_move;
 mod capture_recovery;
@@ -104,10 +131,9 @@ use crate::records::{
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome, hex,
+    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome, hex_sha256,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use sha2::{Digest, Sha256};
 
 /// Maximum text-file size accepted by [`VersionedTextStore::write_text`], in
 /// UTF-8 bytes. Mirrors the TS engine's 10 MB text cap
@@ -155,16 +181,8 @@ pub const MAX_AUTHOR_JSON_BYTES: usize = 128 * 1024;
 /// contract can never drift apart.
 pub const INBAND_CONTENT_CAP_BYTES: usize = 48 * 1024;
 
-// The moment-hydration SQL embeds the cap as a literal (prepare_cached
-// wants a static string); this assertion pins the literal to the
-// constant so they cannot drift.
-const _: () = assert!(INBAND_CONTENT_CAP_BYTES == 49152);
-
-// `get_moment` hydrates text payloads through this larger history-only cap.
-// Its SQL is static, so keep the construction path for prepared capture
-// results pinned to the same literal.
+// History and prepared capture results share this larger text cap.
 const MOMENT_TEXT_HYDRATION_CAP_BYTES: usize = 128 * 1024;
-const _: () = assert!(MOMENT_TEXT_HYDRATION_CAP_BYTES == 131072);
 
 /// The versioning domain bound to one workspace store. Cheap to construct per
 /// call; holds only a mutable borrow of the writer.
@@ -682,14 +700,12 @@ impl<'a> VersionedTextStore<'a> {
             // parity): bit-rot or tampering that preserves the length must
             // fail closed, never ship under the original content address.
             // Under-cap only — hashing <=48 KiB is trivial.
-            if let Some(bytes) = &bytes {
-                let mut hasher = Sha256::new();
-                hasher.update(bytes);
-                if hex(&hasher.finalize()) != sha256 {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "binary blob bytes do not match their content address",
-                    });
-                }
+            if let Some(bytes) = &bytes
+                && hex_sha256(bytes) != sha256
+            {
+                return Err(DomainError::StateCorrupt {
+                    reason: "binary blob bytes do not match their content address",
+                });
             }
             Ok(Some(InbandBinary {
                 object_id,
@@ -762,19 +778,7 @@ impl<'a> VersionedTextStore<'a> {
 
             // Probe limit+1 to detect a following page.
             let probe = query.limit.saturating_add(1);
-            let mut sql = String::from(concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
-                 operation, after_blob_sha256, before_present, before_blob_sha256, \
-                 before_latest_moment_id, metadata_origin, metadata_summary, \
-                 metadata_correlation_id, author_json, sync_record_only, \
-                 COALESCE(after_content_kind, 'text'), after_binary.sha256, \
-                 COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
-             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
-             m.payload_before_path \
-                 FROM moments m \
-                 LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
-                 LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-                 WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
+            let mut sql = String::from(concat!(moment_select!(), " WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
                  WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)"));
             let mut binds: Vec<Box<dyn rusqlite::ToSql>> =
                 vec![Box::new(query.workspace_id.clone())];
@@ -2161,19 +2165,10 @@ pub(crate) fn get_moment(
 
     let row = conn
         .query_row(
-            concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
-             operation, after_blob_sha256, before_present, before_blob_sha256, \
-             before_latest_moment_id, metadata_origin, metadata_summary, \
-             metadata_correlation_id, author_json, sync_record_only, \
-             COALESCE(after_content_kind, 'text'), after_binary.sha256, \
-             COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
-             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
-             m.payload_before_path \
-             FROM moments m \
-             LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
-             LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-             WHERE workspace_id = ?1 AND moment_id = ?2"),
+            concat!(
+                moment_select!(),
+                " WHERE workspace_id = ?1 AND moment_id = ?2"
+            ),
             params![workspace_id, moment_id],
             map_moment_row,
         )
@@ -2242,7 +2237,7 @@ fn hydrate_moments(
         rows.iter().flat_map(|(_, after, before)| {
             [after.as_deref(), before.as_deref()].into_iter().flatten()
         }),
-        Some(131072),
+        Some(MOMENT_TEXT_HYDRATION_CAP_BYTES as i64),
     )
     .map_err(DomainError::sql_corrupt)?;
     rows.into_iter()
@@ -2466,9 +2461,7 @@ fn map_moment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<MomentRow,
 /// Content-addressed sha256 (lowercase hex) of a text blob. Public so the
 /// differential harness can derive the expected content hashes.
 pub fn text_blob_sha256(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    hex(&hasher.finalize())
+    hex_sha256(text.as_bytes())
 }
 
 /// A pending Undo owns its version until every member has settled.
