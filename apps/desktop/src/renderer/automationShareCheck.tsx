@@ -33,12 +33,14 @@ export interface AutomationShare {
 }
 
 /** The sentence(s) the dialog says when a share would stop automation steps or pause incoming webhooks, or null. */
-export function automationShareWarning(
-  stops: AutomationShareImpactResult["stops"],
+function automationShareWarning(
+  {
+    stops,
+    pausedWebhooks = [],
+    webhooksUnchecked,
+    automationsUnchecked,
+  }: AutomationShareImpactResult,
   recipient: string | null,
-  pausedWebhooks: AutomationShareImpactResult["pausedWebhooks"] = [],
-  webhooksUnchecked = false,
-  automationsUnchecked = false,
 ): string | null {
   const parts: string[] = [];
   if (automationsUnchecked) parts.push(AUTOMATION_CHECK_FAILED);
@@ -54,7 +56,7 @@ export function automationShareWarning(
     const who = recipient ?? "anyone who opens this link";
     parts.push(`This share stops ${what} because ${who} cannot ${OR.format(reach)}.`);
   }
-  if (pausedWebhooks && pausedWebhooks.length > 0) {
+  if (pausedWebhooks.length > 0) {
     const hooks = pausedWebhooks.map((hook) => `"${hook.name}" in ${hook.collectionPath}`);
     const what = `${hooks.length === 1 ? "the incoming webhook" : "the incoming webhooks"} ${AND.format(hooks)}`;
     parts.push(
@@ -120,13 +122,7 @@ export function useAutomationShareCheck(workspaceId: string, target: RelayShareT
         return true;
       }
       if (!isCurrent()) return false;
-      const warning = automationShareWarning(
-        result.stops,
-        share.recipientName ?? share.recipientEmail,
-        result.pausedWebhooks,
-        result.webhooksUnchecked,
-        result.automationsUnchecked,
-      );
+      const warning = automationShareWarning(result, share.recipientName ?? share.recipientEmail);
       setChecked({ key, warning, failed: false });
       return warning === null;
     },

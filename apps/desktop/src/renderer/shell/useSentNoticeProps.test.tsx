@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { NoticeRow, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { showMessage } from "../workbench/chatsOnScreen";
 import { useSentNoticeProps } from "./useSentNoticeProps";
+import type { SentNotices } from "./useSentNotices";
 
 afterEach(() => {
   cleanup();
@@ -38,6 +39,39 @@ const INVITATION: NoticeRow = {
   postedHere: false,
 };
 
+function renderNotices(
+  notices: NoticeRow[],
+  sent: Partial<SentNotices>,
+  options: Partial<Omit<Parameters<typeof useSentNoticeProps>[0], "sentNotices">> = {},
+) {
+  return renderHook(() =>
+    useSentNoticeProps({
+      sentNotices: {
+        account: null,
+        notices,
+        settled: true,
+        listFailure: null,
+        relist: vi.fn(),
+        toast: null,
+        hideToast: vi.fn(),
+        read: vi.fn(async () => undefined),
+        dismiss: vi.fn(async () => undefined),
+        ...sent,
+      },
+      workspaceId: HOME.workspaceId,
+      workspaces: [HOME],
+      openTarget: vi.fn(async () => null),
+      onSwitchWorkspace: vi.fn(),
+      onOpenShare: vi.fn(),
+      reportShellError: vi.fn(),
+      clearShellError: vi.fn(),
+      reportShellFailure: vi.fn(),
+      keptTyping: { settled: true, failure: null, retry: vi.fn() },
+      ...options,
+    }),
+  ).result;
+}
+
 // Someone can have a canvas's list through its operations alone. A notice
 // about it names the canvas share and no file (ADR 0023).
 it("opens the received canvas for a notice that names no file, from another workspace", async () => {
@@ -58,30 +92,16 @@ it("opens the received canvas for a notice that names no file, from another work
   const openTarget = vi.fn(async () => null);
   const onSwitchWorkspace = vi.fn();
   const render = (workspaceId: string) =>
-    renderHook(() =>
-      useSentNoticeProps({
-        sentNotices: {
-          account: "me@example.com",
-          notices: [told],
-          settled: true,
-          listFailure: null,
-          relist: vi.fn(),
-          toast: null,
-          hideToast: vi.fn(),
-          read: vi.fn(async () => undefined),
-          dismiss: vi.fn(async () => undefined),
-        },
+    renderNotices(
+      [told],
+      { account: "me@example.com" },
+      {
         workspaceId,
         workspaces: [HOME, canvas],
         openTarget,
         onSwitchWorkspace,
-        onOpenShare: vi.fn(),
-        reportShellError: vi.fn(),
-        clearShellError: vi.fn(),
-        reportShellFailure: vi.fn(),
-        keptTyping: { settled: true, failure: null, retry: vi.fn() },
-      }),
-    ).result.current;
+      },
+    ).current;
 
   const elsewhere = render(HOME.workspaceId);
   expect(elsewhere.sentNotices).toMatchObject([{ openable: true }]);
@@ -107,30 +127,13 @@ it("shows no toast for a question the open home's Needs you list holds", () => {
   vi.stubGlobal("dohcDesktop", {});
   const hideToast = vi.fn();
   const toastFor = (toast: NoticeRow) =>
-    renderHook(() =>
-      useSentNoticeProps({
-        sentNotices: {
-          account: null,
-          notices: [toast],
-          settled: true,
-          listFailure: null,
-          relist: vi.fn(),
-          toast,
-          hideToast,
-          read: vi.fn(async () => undefined),
-          dismiss: vi.fn(async () => undefined),
-        },
-        workspaceId: "home",
+    renderNotices(
+      [toast],
+      { toast, hideToast },
+      {
         workspaces: [HOME, { ...HOME, workspaceId: "other", rootPath: "/home/ana/other" }],
-        openTarget: vi.fn(async () => null),
-        onSwitchWorkspace: vi.fn(),
-        onOpenShare: vi.fn(),
-        reportShellError: vi.fn(),
-        clearShellError: vi.fn(),
-        reportShellFailure: vi.fn(),
-        keptTyping: { settled: true, failure: null, retry: vi.fn() },
-      }),
-    ).result.current.sentNoticeToast;
+      },
+    ).current.sentNoticeToast;
 
   expect(toastFor(waits({}))).toBeNull();
   expect(toastFor(waits({ noticeId: "agent-waiting:nova:a" }))).toBeNull();
@@ -156,30 +159,7 @@ it("reads an agent's reply once its message shows, wherever that is", async () =
   vi.stubGlobal("dohcDesktop", { chatDispatchStateForThread: async () => ({}) });
   const read = vi.fn(async () => undefined);
   const notices = [reply("asked", "run-1"), reply("comment"), reply("other")];
-  renderHook(() =>
-    useSentNoticeProps({
-      sentNotices: {
-        account: null,
-        notices,
-        settled: true,
-        listFailure: null,
-        relist: vi.fn(),
-        toast: null,
-        hideToast: vi.fn(),
-        read,
-        dismiss: vi.fn(async () => undefined),
-      },
-      workspaceId: "home",
-      workspaces: [HOME],
-      openTarget: vi.fn(async () => null),
-      onSwitchWorkspace: vi.fn(),
-      onOpenShare: vi.fn(),
-      reportShellError: vi.fn(),
-      clearShellError: vi.fn(),
-      reportShellFailure: vi.fn(),
-      keptTyping: { settled: true, failure: null, retry: vi.fn() },
-    }),
-  );
+  renderNotices(notices, { read });
   expect(read).not.toHaveBeenCalled();
   const card = document.body.appendChild(document.createElement("article"));
   const hide = showMessage("asked", card);
@@ -209,30 +189,7 @@ it("tells the person when Try again can't follow a moved app either, with anothe
   retryShareMove.mockRejectedValueOnce(error);
   vi.stubGlobal("dohcDesktop", { retryShareMove });
   const reportShellError = vi.fn();
-  const { result } = renderHook(() =>
-    useSentNoticeProps({
-      sentNotices: {
-        account: null,
-        notices: [failed],
-        settled: true,
-        listFailure: null,
-        relist: vi.fn(),
-        toast: failed,
-        hideToast: vi.fn(),
-        read: vi.fn(async () => undefined),
-        dismiss: vi.fn(async () => undefined),
-      },
-      workspaceId: HOME.workspaceId,
-      workspaces: [HOME],
-      openTarget: vi.fn(async () => null),
-      onSwitchWorkspace: vi.fn(),
-      onOpenShare: vi.fn(),
-      reportShellError,
-      clearShellError: vi.fn(),
-      reportShellFailure: vi.fn(),
-      keptTyping: { settled: true, failure: null, retry: vi.fn() },
-    }),
-  );
+  const result = renderNotices([failed], { toast: failed }, { reportShellError });
   // It asks no question, so Needs you doesn't take it from Notices or its toast.
   expect(result.current.sentNoticeToast).toMatchObject({ notice: failed, retryable: true });
   expect(result.current.sentNotices).toMatchObject([{ notice: failed, retryable: true }]);

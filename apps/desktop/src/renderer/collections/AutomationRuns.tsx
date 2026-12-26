@@ -16,6 +16,7 @@ import { relativeTime } from "../relativeTime";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
+import { plural as count } from "./automationSentence";
 
 // One automation's runs on this computer, newest first (claims are local,
 // so run history is too), a page at a time. A failed run offers Try again
@@ -30,8 +31,26 @@ type RunWrite = Run["writes"][number];
 type Undone = Extract<UndoCollectionAutomationRunResult, { status: "undone" }>;
 type Preview = Extract<UndoCollectionAutomationRunResult, { status: "confirm" }>["preview"];
 
-function count(value: number, one: string, many: string): string {
-  return `${value} ${value === 1 ? one : many}`;
+function settlementPending(run: Run): boolean {
+  return !!(run.sharedSettlementPending || run.undoSettlementPending);
+}
+
+// Local history can also show individual writes and reversals awaiting a result.
+function localSettlementPending(run: Run): boolean {
+  return (
+    settlementPending(run) ||
+    !!run.reversals?.some((write) => write.state === undefined) ||
+    run.writes.some(
+      (write) =>
+        write.kind === "field" &&
+        write.sharedFileUpdate &&
+        write.sharedFileUpdateState === undefined,
+    )
+  );
+}
+
+function activeRun(run: Run): boolean {
+  return run.state === "pending" || run.state === "running";
 }
 
 function sentence(text: string): string {
@@ -569,10 +588,7 @@ export function AutomationRuns(props: {
       const going =
         shown === null || shown === "unavailable"
           ? []
-          : shown.runs.filter(
-              (run) =>
-                run.state === "pending" || run.state === "running" || run.sharedSettlementPending,
-            );
+          : shown.runs.filter((run) => activeRun(run) || localSettlementPending(run));
       const claims = new Set([...touched.current, ...going.map((run) => run.claimId)]);
       if (opened !== null && !openedGone.current) claims.add(opened);
       const read = new Map<string, Run | null>();
@@ -608,12 +624,10 @@ export function AutomationRuns(props: {
     try {
       const head = await bridge().listServerAutomationRuns({ workspaceId, automationId });
       if (!serverRequest.isCurrent(token)) return;
-      const shown = serverListRef.current;
+      // A disconnected relay says nothing about whether the opened run still exists.
+      if (head.offline) return;
       const going =
-        shown?.runs.filter(
-          (run) =>
-            run.state === "pending" || run.state === "running" || run.sharedSettlementPending,
-        ) ?? [];
+        serverListRef.current?.runs.filter((run) => activeRun(run) || settlementPending(run)) ?? [];
       const claims = new Set([...serverTouched.current, ...going.map((run) => run.claimId)]);
       if (opened !== null && !serverOpenedGone.current) claims.add(opened);
       const read = new Map<string, Run | null>();
@@ -637,10 +651,9 @@ export function AutomationRuns(props: {
         if (serverOpenedGone.current && openedChecked.current && openedGone.current)
           reportError.current(MISSING_RUN, new Error(MISSING_RUN));
       }
-      setServerList(
-        head.runs === null
-          ? null
-          : merged(shown, { runs: head.runs, next: head.next }, read, opened),
+      const { runs, next } = head;
+      setServerList((current) =>
+        runs === null ? null : merged(current, { runs, next }, read, opened),
       );
     } catch (error) {
       if (serverRequest.isCurrent(token))
@@ -661,41 +674,28 @@ export function AutomationRuns(props: {
         if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
         const local = listRef.current;
         if (
-          local !== null &&
+          local &&
           local !== "unavailable" &&
-          (local.opened?.sharedSettlementPending ||
-            local.opened?.undoSettlementPending ||
-            local.opened?.reversals?.some((write) => write.state === undefined) ||
-            local.opened?.writes.some(
-              (write) =>
-                write.kind === "field" &&
-                write.sharedFileUpdate &&
-                write.sharedFileUpdateState === undefined,
-            ) ||
-            local.runs.some(
-              (run) =>
-                run.sharedSettlementPending ||
-                run.undoSettlementPending ||
-                run.reversals?.some((write) => write.state === undefined) ||
-                run.writes.some(
-                  (write) =>
-                    write.kind === "field" &&
-                    write.sharedFileUpdate &&
-                    write.sharedFileUpdateState === undefined,
-                ),
-            ))
+          ((local.opened && localSettlementPending(local.opened)) ||
+            local.runs.some(localSettlementPending))
         )
           void load();
         const server = serverListRef.current;
         if (
-          server?.opened?.sharedSettlementPending ||
-          server?.opened?.undoSettlementPending ||
-          server?.runs.some((run) => run.sharedSettlementPending || run.undoSettlementPending)
+          server &&
+          ((server.opened && settlementPending(server.opened)) ||
+            server.runs.some(settlementPending))
         )
           void loadServer();
       }),
     [workspaceId, load, loadServer],
   );
+  useEffect(() => {
+    // The offline reply may still be in flight. A fresh request supersedes it.
+    const online = () => void loadServer();
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, [loadServer]);
   // Relative times stay honest while the view is open.
   const [, tick] = useState(0);
   useEffect(() => {
@@ -745,6 +745,7 @@ export function AutomationRuns(props: {
             .listServerAutomationRuns({ workspaceId, automationId, before: serverBefore })
             .then((result) => {
               if (!scope.isCurrent(epoch)) return;
+              if (result.offline) return;
               if (result.runs === null) return setServerList(null);
               const runs = result.runs;
               setServerList((current) =>
