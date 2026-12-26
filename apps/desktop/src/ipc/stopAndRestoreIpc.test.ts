@@ -8,6 +8,7 @@ import {
 import { CHANNELS } from "./channels";
 import { registerStopAndRestoreIpc } from "./stopAndRestoreIpc";
 import {
+  appendRestoreIntents,
   createAutomationRunStore,
   type PendingRestore,
 } from "@dohc/automation-executor/automation-run-store";
@@ -247,7 +248,7 @@ function fixture(
       if (runStore) await runStore.recordRestoreIntents(id, momentIds);
       else {
         const session = pendingEntries.get(id)?.session;
-        if (session) session.intents = [...new Set([...(session.intents ?? []), ...momentIds])];
+        if (session) session.intents = appendRestoreIntents(session.intents, momentIds);
       }
     },
     recordRestoreReceipts: async (
@@ -623,56 +624,67 @@ describe("stop and restore in main", () => {
     expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
   });
 
-  it("journals mixed recoveries in write order so Undo starts with the newest restore", async () => {
-    const moments = ["a", "b"].map((id) => {
-      const path = `notes/${id}.txt`;
-      return {
-        ...schemaMoment,
-        id,
+  it.each([false, true])(
+    "journals mixed recoveries in write order for newest-first Undo (prior unwritten intent: %s)",
+    async (priorIntent) => {
+      const moments = ["a", "b"].map((id) => {
+        const path = `notes/${id}.txt`;
+        return {
+          ...schemaMoment,
+          id,
+          path,
+          objectId: `object-${id}`,
+          payload: { before: { path, text: "before" }, after: { path, text: "after" } },
+        };
+      });
+      const files = moments.map(({ id, path, objectId }) => ({
+        momentId: id,
         path,
-        objectId: `object-${id}`,
-        payload: { before: { path, text: "before" }, after: { path, text: "after" } },
-      };
-    });
-    const files = moments.map(({ id, path, objectId }) => ({
-      momentId: id,
-      path,
-      objectId,
-      created: false,
-    }));
-    const f = fixture({
-      moments,
-      ledger: {
-        "grant-edit": [{ writes: [{ committedAtMs: 2, files }], nextAfterOriginSeq: null }],
-      },
-    });
-    const record = vi
-      .spyOn(f.automations, "recordRestoreReceipts")
-      .mockRejectedValueOnce(new Error("Interrupted"));
-    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-      unfinished: { step: "files", message: "Interrupted" },
-    });
-    const restored = moments.map(({ id, path }) => ({ path, restoredMomentId: `back-${id}` }));
-    const result = await f.call(CHANNELS.stopAndRestore, {
-      target,
-      reviewPaths: [moments[0]!.path],
-    });
-    expect(result).toMatchObject({
-      restored,
-      unfinished: null,
-    });
-    expect(record).toHaveBeenLastCalledWith(expect.any(String), restored, ["a", "b"]);
-    await f.call(CHANNELS.undoStopAndRestore, {
-      target,
-      restoredMomentIds: record.mock.calls.at(-1)![1].map((item) => item.restoredMomentId),
-    });
-    expect(f.capture.tryRestoreFileToBeforeMoment.mock.calls.map(([id]) => id)).toEqual([
-      "a",
-      "b",
-      "back-b",
-      "back-a",
-    ]);
-  });
+        objectId,
+        created: false,
+      }));
+      const f = fixture({
+        moments,
+        ledger: {
+          "grant-edit": [{ writes: [{ committedAtMs: 2, files }], nextAfterOriginSeq: null }],
+        },
+      });
+      const reviewPaths = [moments[0]!.path];
+      if (priorIntent) {
+        f.capture.tryRestoreFileToBeforeMoment.mockRejectedValueOnce(new Error("Before write"));
+        await expect(
+          f.call(CHANNELS.stopAndRestore, { target, reviewPaths }),
+        ).resolves.toMatchObject({
+          unfinished: { step: "files", message: "Before write" },
+        });
+        expect((await f.automations.pendingRestores())[0]?.session?.intents).toEqual(["b"]);
+        f.capture.tryRestoreFileToBeforeMoment.mockClear();
+      }
+      const record = vi
+        .spyOn(f.automations, "recordRestoreReceipts")
+        .mockRejectedValueOnce(new Error("Interrupted"));
+      await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+        unfinished: { step: "files", message: "Interrupted" },
+      });
+      const restored = moments.map(({ id, path }) => ({ path, restoredMomentId: `back-${id}` }));
+      const result = await f.call(CHANNELS.stopAndRestore, { target, reviewPaths });
+      expect(result).toMatchObject({
+        restored,
+        unfinished: null,
+      });
+      expect(record).toHaveBeenLastCalledWith(expect.any(String), restored, ["a", "b"]);
+      await f.call(CHANNELS.undoStopAndRestore, {
+        target,
+        restoredMomentIds: record.mock.calls.at(-1)![1].map((item) => item.restoredMomentId),
+      });
+      expect(f.capture.tryRestoreFileToBeforeMoment.mock.calls.map(([id]) => id)).toEqual([
+        "a",
+        "b",
+        "back-b",
+        "back-a",
+      ]);
+    },
+  );
 
   it("keeps the intent when Undo arrives before disk confirmation and undoes it once confirmed", async () => {
     const f = await interruptedRestore();

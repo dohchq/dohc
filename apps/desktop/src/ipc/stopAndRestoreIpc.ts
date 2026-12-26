@@ -12,6 +12,7 @@ import type {
   KeptAutomationField,
 } from "@dohc/automation-executor/collection-automations";
 import {
+  appendRestoreIntents,
   AutomationStoreNotOpenedError,
   type PendingRestore,
 } from "@dohc/automation-executor/automation-run-store";
@@ -967,7 +968,7 @@ export function registerStopAndRestoreIpc<
                 capture.publicationApplied(momentId, requestId),
               recordRestoreIntents: async (momentIds) => {
                 await automations.recordRestoreIntents(id, momentIds);
-                progress.intents = [...new Set([...(progress.intents ?? []), ...momentIds])];
+                progress.intents = appendRestoreIntents(progress.intents, momentIds);
               },
               recordRestores: async (receipts, originalMomentIds) => {
                 const known = new Set(progress.receipts.map((receipt) => receipt.restoredMomentId));
