@@ -240,7 +240,8 @@ class Parser {
         while (index < lines.length) {
           const { start, end, text } = lines[index]!;
           const item = marker.exec(text);
-          const closes = itemFence !== undefined && isClosingFence(text, itemFence);
+          // A list marker can put the closing ticks more than three spaces from the margin.
+          const closes = itemFence !== undefined && isClosingFence(text.trimStart(), itemFence);
           if (itemFence && (closes || text.trim() === "" || /^[ \t]{2,}/u.test(text))) {
             // Keep a fence starting on the marker line in that item, including its closer.
             items.at(-1)!.end = end;

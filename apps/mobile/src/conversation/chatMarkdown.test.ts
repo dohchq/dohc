@@ -107,13 +107,18 @@ describe("blocks", () => {
       { kind: "paragraph", runs: [text("Done")] },
     ]);
   });
-  it("keeps the next bullet and paragraph after a fence on the marker line", () => {
-    const blocks = parse("- ```js\n  foo()\n  ```\n- next\nDone");
-    expect(blocks).toMatchObject([
-      { kind: "list", items: [{ runs: [{ kind: "code" }] }, { runs: [text("next")] }] },
-      { kind: "paragraph", runs: [text("Done")] },
-    ]);
-  });
+  it.each(["", "  "])(
+    "keeps the next bullet and paragraph after a marker-line fence with indent %j",
+    (indent) => {
+      const blocks = parse(
+        `${indent}- \`\`\`js\n${indent}  foo()\n${indent}  \`\`\`\n${indent}- next\nDone`,
+      );
+      expect(blocks).toMatchObject([
+        { kind: "list", items: [{ runs: [{ kind: "code" }] }, { runs: [text("next")] }] },
+        { kind: "paragraph", runs: [text("Done")] },
+      ]);
+    },
+  );
   it("draws a fenced code block as written, with its language", () => {
     expect(parse("Try:\n```ts\nconst a = **1**; // @Ice\n<b>\n```\nDone")).toEqual<ChatBlock[]>([
       { kind: "paragraph", runs: [text("Try:")] },
