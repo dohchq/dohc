@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { FindDatasetCollectionResult } from "../../ipc/bridgeContract";
+import { isWorkspaceUpdatingError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
@@ -78,7 +79,8 @@ export function useDatasetAutomations(props: {
       const result = await bridge().findDatasetCollection({ workspaceId, datasetId });
       if (request.isCurrent(token)) setFound(result);
     } catch (error) {
-      if (!request.isCurrent(token)) return;
+      // Not a failure: automations say they changed once they open.
+      if (!request.isCurrent(token) || isWorkspaceUpdatingError(error)) return;
       setFound((current) =>
         current !== null && current !== "failed" && current.status === "found" ? current : "failed",
       );

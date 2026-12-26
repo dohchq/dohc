@@ -285,6 +285,9 @@ export function widgetLocations(layouts: readonly Layout[], sources?: ReadonlyMa
   return locations;
 }
 
+/** A content search the engine refused because it is still recording the home's files. */
+export class HomeUpdating extends Error {}
+
 // The first batch can precede the reply to searchWorkspace.
 export async function findContent(workspaceId: string, query: string, signal: AbortSignal) {
   const searchId = crypto.randomUUID();
@@ -316,7 +319,7 @@ export async function findContent(workspaceId: string, query: string, signal: Ab
       { once: true },
     );
     api.searchWorkspace({ workspaceId, searchId, query }).then((result) => {
-      if (result.status === "refused") reject(Error("This home is updating."));
+      if (result.status === "refused") reject(new HomeUpdating("This home is updating."));
     }, reject);
   });
   try {

@@ -95,7 +95,7 @@ import {
   setOptionColor,
   viewPlace,
 } from "./collections/schemaAuthoring";
-import { withErrorWords } from "../ipc/errorWords";
+import { isWorkspaceUpdatingError, withErrorWords } from "../ipc/errorWords";
 import { openLink } from "./linkActivation";
 import { useCollectionFieldMarks, useTableFieldMarks } from "./collections/collectionFieldMarks";
 import {
@@ -404,6 +404,13 @@ export function CollectionPage({
       loadNotice.current.clear?.(identity);
     } catch (error) {
       if (!detailsRequest.isCurrent(request)) return;
+      if (isWorkspaceUpdatingError(error)) {
+        // Not a failure: the activity that ends a new home's recording reads it again.
+        setLoadError(
+          "dohc is still reading this workspace's files. This Collection opens by itself when it finishes.",
+        );
+        return;
+      }
       const fallback = "dohc could not load this Collection.";
       failed(withErrorWords(fallback, error), fallback, error);
     }

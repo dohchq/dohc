@@ -71,6 +71,9 @@ export interface CanvasContext {
     // The line of a Search match to land on: MarkdownView's ScrollTarget, written out likewise.
     match?: { path: string; line: number; nonce: number },
   ) => void;
+  // Places a list that finished after its form was closed, without taking focus. Says it is in the
+  // Library if this canvas was deleted, or its desk replaced, by then.
+  placeLater?: (source: Source) => Promise<void>;
   report: Report;
   // Shakes Add for something that could not go on this canvas, while it is in front.
   refuseAdd: () => void;

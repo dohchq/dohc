@@ -240,6 +240,8 @@ export function createDatasetHandler<
   /** Rejects when the workspace engine is unavailable, so work returns a value, never null. */
   withAdapter<T extends {}>(workspace: W, work: (adapter: SourceAdapter) => Promise<T>): Promise<T>;
   withMainVersionLock?<T>(workspace: W, work: () => Promise<T>): Promise<T>;
+  /** Settles once a new home's files are recorded, or rejects while they aren't. */
+  recorded?(operation: O): Promise<unknown>;
   /** Creates absent files through the workspace engine and settles their source capture. */
   createSources(
     workspace: W,
@@ -2167,6 +2169,9 @@ export function createDatasetHandler<
             descriptorPath = Object.keys(generated.files).find(
               (path) => path === "dataset.json" || path.endsWith("/dataset.json"),
             )!;
+            // The files can't be captured before then, and would stay behind without a Collection.
+            await dependencies.recorded?.(operation);
+            current();
             await onMainLocked(() =>
               dependencies.createSources(operation.workspace, generated.files, operation.signal),
             ).catch((error: unknown) => {

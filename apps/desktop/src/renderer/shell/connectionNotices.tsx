@@ -30,8 +30,9 @@ export interface ConnectionErrorReport {
   serverUrl: string | null;
   // Runs the same attempt again, and answers false when the panel that made
   // it is gone or has moved on to a newer attempt. The owner opens the
-  // panel again rather than retrying nothing.
-  retry: (() => boolean) | null;
+  // panel again rather than retrying nothing. Absent when the notice has
+  // nothing to try again.
+  retry?: (() => boolean) | null;
 }
 
 // What a surface accepts so it can pass connection failures up to whatever

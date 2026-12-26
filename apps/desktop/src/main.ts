@@ -12698,6 +12698,8 @@ function registerIpcHandlers(): AgentDoors {
         }
       });
     },
+    recorded: ({ workspace }: Pick<DesktopRendererWorkspaceOperation, "workspace">) =>
+      withEngineAdapter(workspace, (adapter) => adapter.largeFiles()),
     createSources: async (
       workspace: DesktopRendererWorkspaceOperation["workspace"],
       files: Record<string, string>,
@@ -12844,6 +12846,13 @@ function registerIpcHandlers(): AgentDoors {
     DesktopRendererWorkspaceOperation
   >({
     ...datasetDependencies,
+    // A person's new Collection waits instead, until they leave the workspace.
+    recorded: ({ workspace, signal, session }) =>
+      withEngineAdapter(
+        workspace,
+        (adapter) => adapter.largeFiles(),
+        AbortSignal.any([signal, session.signal]),
+      ),
     createSources: (workspace, files, signal, progress) =>
       datasetDependencies.createSources(workspace, files, signal, progress, true),
     historyPeople: (sender, { workspaceId }) => {

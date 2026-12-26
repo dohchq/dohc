@@ -341,6 +341,20 @@ afterEach(() => {
 });
 
 describe("the ⚡ panel", () => {
+  it("says nothing failed while a new home's files are recorded, and reads once automations open", async () => {
+    const { bridge, automationsChanged } = makeBridge(read([summary(stamp)]));
+    const onError = vi.fn();
+    bridge.listAutomationHolds.mockRejectedValueOnce(
+      new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again."),
+    );
+    render(<Panel onError={onError} />);
+    await waitFor(() => expect(bridge.listAutomationHolds).toHaveBeenCalledOnce());
+    await act(async () => undefined);
+    act(() => automationsChanged("ws-1"));
+    expect(await screen.findByTestId("automation-stamp")).toBeTruthy();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("says an automation waits to check who can edit, and lets a person allow a held step", async () => {
     const held = summary(nudge, {
       automationId: "collection:Tasks#nudge",
