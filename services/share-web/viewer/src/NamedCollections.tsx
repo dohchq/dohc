@@ -94,6 +94,8 @@ type Saved = {
 type DraftValue = string | boolean | string[] | Array<string | number>;
 type Editing = {
   id: object;
+  /** A fast restore can reopen the editor without ever rendering the temporary copy. */
+  restored?: boolean;
   /** Keep labels from the moment of selection, even if a later page omits them. */
   draftText?: string;
   relationLabels?: Readonly<Record<string, string>>;
@@ -797,6 +799,7 @@ export function CollectionTable(props: {
         now: undefined,
         checkFirst: true,
         attempt: undefined,
+        restored: true,
         notice: "restored",
       });
   }
@@ -1003,6 +1006,7 @@ export function CollectionTable(props: {
           fresh: false,
           attempt: undefined,
           now: undefined,
+          restored: true,
           notice: "restored",
           checkFirst: true,
         });
@@ -1105,7 +1109,7 @@ export function CollectionTable(props: {
   useLayoutEffect(() => {
     if (editCopy) setCopiedEdit(editCopy);
   }, [editCopy]);
-  const protectDraft = copyValue !== undefined || copiedEdit === editing?.id;
+  const protectDraft = copyValue !== undefined || editing?.restored || copiedEdit === editing?.id;
   useLayoutEffect(() => {
     if (protectDraft) return lists?.protectCopy();
   }, [lists, protectDraft]);

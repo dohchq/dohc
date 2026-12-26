@@ -1710,6 +1710,63 @@ describe("an open New record when another widget refreshes", () => {
 });
 
 describe("record actions across a refresh", () => {
+  async function select(file: HTMLInputElement, name: string) {
+    Object.defineProperty(file, "files", {
+      configurable: true,
+      value: [new File(["receipt"], name)],
+    });
+    await act(async () => {
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  const uploads = () =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([url]) =>
+        String(url).endsWith("/api/named/collection-attachment/upload"),
+      );
+
+  it.each(["same", "other", "reloaded"])(
+    "protects a file draft when a sibling restore finishes in one render (%s)",
+    async (outcome) => {
+      twoWidgets = true;
+      labelField = "attachment";
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      await press("Edit Detail: empty", first);
+      const input = () =>
+        first!.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
+      await select(input(), "Original.pdf");
+      await shows("Original.pdf");
+      history_ = RESTORED;
+      await press("Refresh", second);
+      await settle(() => !!button("Load current row", first));
+      if (outcome === "reloaded") await press("Load current row", first);
+      const file = input();
+      await sleep();
+      await select(file, "Second.pdf");
+      expect(uploads()).toHaveLength(1);
+      expect(file.closest("form")!.textContent).toBe("");
+      if (outcome === "other") user = { id: "lee", name: "Lee" };
+      heldPath = "/api/account/session";
+      await wake();
+      await settle(() => !!letGo);
+      expect(uploads()).toHaveLength(1);
+      await act(async () => letGo!());
+      if (outcome === "other") {
+        expect(file.isConnected).toBe(false);
+        expect(host.querySelector('.named-cell-editor input[type="file"]')).toBeNull();
+        expect(uploads()).toHaveLength(1);
+      } else {
+        await shows("Second.pdf");
+        expect(input()).toBe(file);
+        expect(uploads()).toHaveLength(2);
+      }
+      expect(writes).toEqual([]);
+    },
+  );
+
   async function delayedAdd() {
     await open(ownerPagePath(HOME));
     await press("Trip budget");
@@ -1783,21 +1840,6 @@ describe("record actions across a refresh", () => {
     await press("Edit Detail: empty");
     const input = () =>
       host.querySelector<HTMLInputElement>('.named-cell-editor input[type="file"]')!;
-    async function select(file: HTMLInputElement, name: string) {
-      Object.defineProperty(file, "files", {
-        configurable: true,
-        value: [new File(["receipt"], name)],
-      });
-      await act(async () => {
-        file.dispatchEvent(new Event("change", { bubbles: true }));
-      });
-    }
-    const uploads = () =>
-      vi
-        .mocked(fetch)
-        .mock.calls.filter(([url]) =>
-          String(url).endsWith("/api/named/collection-attachment/upload"),
-        );
     await select(input(), "Original.pdf");
     await shows("Original.pdf");
     history_ = RESTORED;
