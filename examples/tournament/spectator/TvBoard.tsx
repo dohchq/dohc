@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { ChevronLeft, ChevronRight, Maximize, Pause, Play, Trophy, X } from "./Icons";
+import { ChevronLeft, ChevronRight, Maximize, Pause, Play, Trophy, X } from "dohc/icons";
 import {
   clock,
   gamePoints,
@@ -140,7 +140,14 @@ export function TvBoard({
           event.preventDefault();
           step(event.key === "ArrowLeft" ? -1 : 1);
         }
-        if (event.key === "Escape" || event.key === "f" || event.key === "F") {
+        if (
+          event.key === "Escape" ||
+          (event.key.toLowerCase() === "f" &&
+            !event.repeat &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey)
+        ) {
           event.preventDefault();
           onClose();
         }
