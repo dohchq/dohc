@@ -1,7 +1,7 @@
 fn settle_accepted_prefix(f: &mut Fixture) {
     f.store
         .write_with(&NoFaults, |tx| {
-            crate::author_coverage::advance_accepted_prefix_in(tx, &f.key, false)
+            crate::author_coverage::advance(tx, &f.key, false, true)
         })
         .unwrap();
 }
