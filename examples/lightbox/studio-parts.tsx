@@ -52,9 +52,7 @@ export const FIT: Zoom = { level: "fit", x: 0.5, y: 0.5 };
 const WIDE = "(min-width: 961px)";
 
 export function wideScreen() {
-  return window.matchMedia(WIDE).matches; catch {
-    return true;
-  }
+  return window.matchMedia(WIDE).matches;
 }
 
 export function useWide() {

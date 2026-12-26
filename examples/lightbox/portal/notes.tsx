@@ -7,7 +7,15 @@ import {
   type ReactNode,
 } from "react";
 import { Check, MessageSquare, Pencil, RotateCcw, Trash2 } from "dohc/icons";
-import { errorMessage, useLoader, readName, refusalCode, saveName, type Note, type PhotoSource } from "./api";
+import {
+  errorMessage,
+  useLoader,
+  readName,
+  refusalCode,
+  saveName,
+  type Note,
+  type PhotoSource,
+} from "./api";
 import { useToast } from "./toast";
 
 const drafts = new Map<
@@ -452,7 +460,7 @@ function Composer({ notes, number }: { notes: NotesState; number: number }) {
           event.stopPropagation();
           notes.setDraft(null);
         }
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit(event);
       }}
     >
       <div className="lb-composer-head">
@@ -575,13 +583,7 @@ function NoteEditor({ notes, note, onDone }: { notes: NotesState; note: Note; on
   );
 }
 
-export function NoteRail({
-  notes,
-  hint,
-}: {
-  notes: NotesState;
-  hint: ReactNode;
-}) {
+export function NoteRail({ notes, hint }: { notes: NotesState; hint: ReactNode }) {
   const showResolved = notes.showResolved;
   const [editing, setEditing] = useState<string | null>(null);
   const canChange = !notes.rules.closedReason;
@@ -599,8 +601,8 @@ export function NoteRail({
     <section className="lb-rail-notes" aria-label="Notes" ref={rail} tabIndex={-1}>
       <div className="lb-notes-head">
         <h2>
-            Notes <span className="lb-count">{list.length || ""}</span>
-          </h2>
+          Notes <span className="lb-count">{list.length || ""}</span>
+        </h2>
         {resolvedCount ? (
           <button
             type="button"

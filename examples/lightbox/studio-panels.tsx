@@ -1,5 +1,6 @@
 import { useRef, useState, type CSSProperties, type PointerEvent } from "react";
-import { X,
+import {
+  X,
   Copy,
   Download,
   Heart,

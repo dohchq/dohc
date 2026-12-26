@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider, useApp, type AppClient } from "dohc/app";
-import { Aperture, Columns2, LayoutGrid, Square, PanelRight, CircleHelp, Image, Info, Menu, Upload } from "dohc/icons";
+import {
+  Aperture,
+  Columns2,
+  LayoutGrid,
+  Square,
+  PanelRight,
+  CircleHelp,
+  Image,
+  Info,
+  Menu,
+  Upload,
+} from "dohc/icons";
 import {
   errorMessage,
   refusalCode,

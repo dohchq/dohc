@@ -30,7 +30,9 @@ export function ShootForm({
   const [shotOn, setShotOn] = useState(() => {
     if (shoot?.shotOn != null) return shoot.shotOn;
     const today = new Date();
-    return [today.getFullYear(),today.getMonth()+1,today.getDate()].map(value=>String(value).padStart(2,"0")).join("-");
+    return [today.getFullYear(), today.getMonth() + 1, today.getDate()]
+      .map((value) => String(value).padStart(2, "0"))
+      .join("-");
   });
   const [limit, setLimit] = useState(String(shoot?.selectionLimit ?? 20));
   const [rate, setRate] = useState(

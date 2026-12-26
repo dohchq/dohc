@@ -20,7 +20,7 @@ export function useUploads(shootId: string, assets: Loaded<StudioAsset[]>, onSav
   const toast = useToast();
   const [uploads, setUploads] = useState(0);
   const addFiles = async (files: readonly File[]) => {
-    const pending = files.filter(file => {
+    const pending = files.filter((file) => {
       const problem = checkPhoto(file);
       if (problem) {
         toast(problem, { tone: "danger" });

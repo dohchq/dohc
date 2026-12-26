@@ -131,12 +131,7 @@ function oval(
   ctx.fill();
 }
 
-function ridge(
-  rng: Rng,
-  w: number,
-  base: number,
-  rough: number,
-): Array<[number, number]> {
+function ridge(rng: Rng, w: number, base: number, rough: number): Array<[number, number]> {
   let line: Array<[number, number]> = [
     [0, base + (rng() - 0.5) * rough],
     [w, base + (rng() - 0.5) * rough],
@@ -1219,7 +1214,14 @@ function dinner(ctx: Ctx, w: number, h: number, rng: Rng) {
       vertical(c, vanishY - h * 0.1, h, ["#1c211e", "#2c2a25", "#3b3128"]),
     );
     for (let index = 0; index < 12; index++) {
-      oval(c, rng() * w, vanishY - h * between(rng, 0.12, 0.3), w * 0.025, h * between(rng, 0.12, 0.22), "#171c19");
+      oval(
+        c,
+        rng() * w,
+        vanishY - h * between(rng, 0.12, 0.3),
+        w * 0.025,
+        h * between(rng, 0.12, 0.22),
+        "#171c19",
+      );
     }
   });
   stamp(ctx, back, Math.min(w, h) * 0.008);

@@ -17,8 +17,8 @@ export interface PhotoSource {
 }
 
 export function fileName(asset: ClientAsset | StudioAsset, mimeType = asset.mimeType) {
-    const ext = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
-    return asset.title + "." + ext;
+  const ext = mimeType === "image/png" ? "png" : mimeType === "image/webp" ? "webp" : "jpg";
+  return asset.title + "." + ext;
 }
 
 export interface ClientAsset extends PhotoSource {

@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useApp } from "dohc/app";
-import { X, Columns2, ArrowLeftRight, ChevronLeft, ChevronRight, Download, Heart, MessageSquare } from "dohc/icons";
+import {
+  X,
+  Columns2,
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  Heart,
+  MessageSquare,
+} from "dohc/icons";
 import {
   acquirePhotoFileUrl,
   errorMessage,
@@ -71,11 +80,7 @@ function HeartToggle({
       aria-label={
         asset.picked ? `Remove ${asset.title} from favorites` : `Add ${asset.title} to favorites`
       }
-      title={
-        asset.picked
-            ? "Remove from favorites (Space)"
-            : "Add to favorites (Space)"
-      }
+      title={asset.picked ? "Remove from favorites (Space)" : "Add to favorites (Space)"}
       onClick={() => onPick(asset)}
     >
       <Heart size={16} fill={asset.picked ? "currentColor" : "none"} />

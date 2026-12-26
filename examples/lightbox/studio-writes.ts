@@ -252,24 +252,52 @@ export function useAssetWrites({
     noun: string,
     describeChange: (who: string, value: StudioAsset[K]) => string,
   ) => {
-    const set = (list: readonly StudioAsset[], value: StudioAsset[K], undoing = false): Promise<void> =>
+    const set = (
+      list: readonly StudioAsset[],
+      value: StudioAsset[K],
+      undoing = false,
+    ): Promise<void> =>
       change(
-        list, { [key]: value }, operation, describeChange(names(list), value),
-        undoing ? null : subset => restore(subset, key, noun, (group, previous) =>
-          void set(group.map(asset => ({...asset, [key]: value})), previous, true)
-        ),
+        list,
+        { [key]: value },
+        operation,
+        describeChange(names(list), value),
+        undoing
+          ? null
+          : (subset) =>
+              restore(
+                subset,
+                key,
+                noun,
+                (group, previous) =>
+                  void set(
+                    group.map((asset) => ({ ...asset, [key]: value })),
+                    previous,
+                    true,
+                  ),
+              ),
       );
     return set;
   };
 
   const rate = setter("rating", "setOwnerRating", "rating", (who, rating) =>
-    rating ? who + " rated " + plural(rating, "star") : "Rating cleared on " + who);
+    rating ? who + " rated " + plural(rating, "star") : "Rating cleared on " + who,
+  );
   const label = setter("colorLabel", "setColorLabel", "label", (who, color) =>
-    color === "none" ? "Label cleared on " + who : who + " labeled " + LABEL_TITLES[color].toLowerCase());
-  const setPublished = setter("published", "publishAsset", "publishing", (who, published) =>
-    who + (published ? " published to the client" : " hidden from the client"));
-  const publish = (list: readonly StudioAsset[], published = !list.every(asset => asset.published)) =>
-    setPublished(list, published);
+    color === "none"
+      ? "Label cleared on " + who
+      : who + " labeled " + LABEL_TITLES[color].toLowerCase(),
+  );
+  const setPublished = setter(
+    "published",
+    "publishAsset",
+    "publishing",
+    (who, published) => who + (published ? " published to the client" : " hidden from the client"),
+  );
+  const publish = (
+    list: readonly StudioAsset[],
+    published = !list.every((asset) => asset.published),
+  ) => setPublished(list, published);
 
   const toggleLabel = (list: readonly StudioAsset[], colorLabel: ColorLabel) =>
     label(list, list.every((asset) => asset.colorLabel === colorLabel) ? "none" : colorLabel);

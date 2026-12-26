@@ -189,9 +189,7 @@ function picksUsed(ctx, shootId, reviewer, column = "selected") {
 
 function pickColumn(ctx, shoot, reviewer) {
   if (shoot.status === "proofing") return "selected";
-  return sentState(ctx, shoot.id, reviewer).sentAtMs !== null
-    ? "sent"
-    : "selected";
+  return sentState(ctx, shoot.id, reviewer).sentAtMs !== null ? "sent" : "selected";
 }
 
 function sentState(ctx, shootId, reviewer) {
