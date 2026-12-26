@@ -822,7 +822,9 @@ pub(super) fn read_inner(
         evidence = next;
         binding = event.metadata.accepted.binding;
     }
-    if terminal.as_ref().map_or(0, |r| r.journal_cursor) != through || doc.has_missing_updates() {
+    if terminal.as_ref().map_or(0, |r| r.journal_cursor) != through
+        || doc.has_pending_dependencies()
+    {
         return Err(ApplicationError::Conflict);
     }
     Ok(HistoryRead {

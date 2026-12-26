@@ -1872,13 +1872,13 @@ fn require_no_deferred_in(
     conn: &Connection,
     binding: &LiveObjectBinding,
 ) -> Result<(), OwnerOutboxError> {
-    let waiting: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![binding.workspace_id, binding.main_version_id, binding.object_id],
-            |row| row.get(0),
-        )
-        .map_err(read_sql)?;
+    let waiting = crate::durable::has_deferred_updates(
+        conn,
+        &binding.workspace_id,
+        &binding.main_version_id,
+        &binding.object_id,
+    )
+    .map_err(read_sql)?;
     if waiting {
         return Err(OwnerOutboxError::AcceptedStateIncomplete);
     }

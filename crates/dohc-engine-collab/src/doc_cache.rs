@@ -687,7 +687,7 @@ impl WriterDocCache {
         self.entries
             .get(key)
             .filter(|entry| !entry.unverified.get())
-            .map(|entry| entry.doc.has_missing_updates())
+            .map(|entry| entry.doc.has_pending_dependencies())
     }
 
     fn validated_entry(

@@ -109,10 +109,7 @@ pub fn retain_owner_base_source_in_tx(
     let baseline = durable::binary_blob_for_gate(tx, baseline_digest)?;
     let doc = Ydoc::wire();
     doc.apply(&baseline)?;
-    if doc.has_missing_updates()
-        || (source.require_exact
-            && (doc.note_schema_version() != 2 || doc.has_pending_dependencies()))
-    {
+    if doc.has_pending_dependencies() || (source.require_exact && doc.note_schema_version() != 2) {
         return Ok(false);
     }
     let canonical = match doc.project(ContentKind::Richdoc) {

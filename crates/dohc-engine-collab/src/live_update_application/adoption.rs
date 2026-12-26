@@ -898,7 +898,7 @@ pub fn adopt_owner_committed(
             }
             None => None,
         };
-        if local.has_missing_updates() {
+        if local.has_pending_dependencies() {
             return Err(invalid("owner adoption journal does not account for durable state"));
         }
         let baseline = crate::IncomingBase::new(&cut.baseline_bytes);
@@ -910,7 +910,7 @@ pub fn adopt_owner_committed(
                 let reader = imported_source.as_ref().is_some_and(|source| source.reader_source);
                 journal.validate_lineage_baseline(&cut.baseline_bytes, reader, marker.lineage_epoch_tag.as_deref())?;
                 for event in &cut.events { journal.apply(&event.update_bytes)?; }
-                if journal.has_missing_updates() {
+                if journal.has_pending_dependencies() {
                     return Err(invalid("owner adoption journal does not account for durable state"));
                 }
                 let (coverage,covered_sequence) = outbox_coverage(tx, &held, &key, &cut.events, max_events,None)?;
@@ -940,7 +940,7 @@ pub fn adopt_owner_committed(
                 let merged = Ydoc::wire();
                 merged.apply(full.as_deref().ok_or(ApplicationError::Corrupt)?)?;
                 merged.apply(&accepted_full)?;
-                if accepted.has_missing_updates() || merged.has_missing_updates()
+                if accepted.has_pending_dependencies() || merged.has_pending_dependencies()
                     || !crate::replay_parity::structurally_equal_v2(&merged, &local)? {
                     return Err(ApplicationError::Conflict);
                 }

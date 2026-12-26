@@ -218,7 +218,7 @@ pub(super) fn settled_at_boundary(
     }
     // A missing dependency leaves the Y.Doc unexplained by what this store
     // holds; any other difference is unexplained by the chain.
-    if state.has_missing_updates() {
+    if state.has_pending_dependencies() {
         return Err(ApplicationError::Conflict);
     }
     if !crate::replay_parity::structurally_equal_v2(&state, local)? {
@@ -360,8 +360,7 @@ pub fn capture_imported_owner_activation(
             // A hosted document that is not ready, or Y.Doc input waiting for
             // its base, may still bring a lineage.
             committed_position(tx, key)?;
-            let deferred: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                params![key.workspace_id,key.version_id,key.object_id], |row| row.get(0)).map_err(read_sql)?;
+            let deferred = durable::has_deferred_updates(tx, &key.workspace_id, &key.version_id, &key.object_id).map_err(read_sql)?;
             return Err(if deferred { ApplicationError::Conflict } else { ApplicationError::LiveDocumentWithoutLineage });
         };
         if marker.content_kind != ContentKind::Richdoc || marker.regime != Regime::Replicated
@@ -374,8 +373,7 @@ pub fn capture_imported_owner_activation(
         let (cursor, epoch, stream) = committed_position(tx, key)?;
         integer(cursor, 0, SAFE)?;
         if origin.relay_seq.is_some_and(|seq| seq > cursor) { return Err(ApplicationError::Conflict); }
-        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id,key.version_id,key.object_id], |row| row.get(0)).map_err(read_sql)?;
+        let pending = durable::has_deferred_updates(tx, &key.workspace_id, &key.version_id, &key.object_id).map_err(read_sql)?;
         if pending { return Err(invalid("ordinary activation has deferred document input")); }
         let (moment, source_digest, source_length): (String,String,i64) = tx.query_row(
             "SELECT s.latest_moment_id,s.blob_sha256,b.byte_length FROM snapshots s
@@ -395,7 +393,7 @@ pub fn capture_imported_owner_activation(
         }
         adoption::require_local_replay_budget(tx, key, max_bytes)?;
         let local = durable::load_doc_in(tx, key)?;
-        if local.has_missing_updates() { return Err(ApplicationError::Conflict); }
+        if local.has_pending_dependencies() { return Err(ApplicationError::Conflict); }
         let reader_source = local.has_reader_source();
         let baseline_bytes = get_binary_blob(tx, &lineage)?.ok_or(ApplicationError::Corrupt)?;
         let original_doc = Ydoc::wire(); original_doc.apply(&baseline_bytes)?;
@@ -560,7 +558,7 @@ pub fn resume_imported_owner_activation(
             }
             adoption::require_local_replay_budget(conn,key,max_bytes)?;
             let local=durable::load_doc_in(conn,key)?;
-            if local.has_missing_updates() || !matches_imported_state(conn, &local, &source, max_bytes)? {
+            if local.has_pending_dependencies() || !matches_imported_state(conn, &local, &source, max_bytes)? {
                 return Err(ApplicationError::Conflict);
             }
             let current:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases p USING(workspace_id,version_id,object_id,path)

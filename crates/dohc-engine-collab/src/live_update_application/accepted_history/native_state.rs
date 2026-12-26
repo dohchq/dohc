@@ -661,7 +661,7 @@ pub(super) fn read(
     if cursor != through {
         return Err(ApplicationError::Conflict);
     }
-    if doc.has_missing_updates() {
+    if doc.has_pending_dependencies() {
         return Err(ApplicationError::AcceptedStateIncomplete);
     }
     Ok(doc)
