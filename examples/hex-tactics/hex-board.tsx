@@ -420,7 +420,14 @@ export function HexBoard({
                 tabIndex={interactive ? (key === tabStop ? 0 : -1) : undefined}
                 aria-label={tileLabel(tile, target)}
                 aria-pressed={interactive ? selectedHex === key || targetHex === key : undefined}
-                onClick={interactive ? () => { anchorX.current = null; onActivate(tile, "pointer"); } : undefined}
+                onClick={
+                  interactive
+                    ? () => {
+                        anchorX.current = null;
+                        onActivate(tile, "pointer");
+                      }
+                    : undefined
+                }
                 onPointerEnter={interactive ? () => onHover(key) : undefined}
                 onFocus={interactive ? () => onCursor(key) : undefined}
                 onKeyDown={

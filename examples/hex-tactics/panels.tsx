@@ -121,11 +121,7 @@ export function CombatPreview({
           </span>
         ) : null}
         {onClose ? (
-          <IconButton
-            className="hc-card-close"
-            label="Deselect hex"
-            onClick={onClose}
-          >
+          <IconButton className="hc-card-close" label="Deselect hex" onClick={onClose}>
             <CircleX size={16} aria-hidden="true" />
           </IconButton>
         ) : null}
@@ -588,11 +584,7 @@ export function LogDrawer({
             {movesOpen ? "Hide moves" : "Show moves"}
           </Button>
         ) : null}
-        <IconButton
-          label="Close battle log"
-          title="Close (R)"
-          onClick={onClose}
-        >
+        <IconButton label="Close battle log" title="Close (R)" onClick={onClose}>
           <ChevronRight size={16} aria-hidden="true" />
         </IconButton>
       </header>

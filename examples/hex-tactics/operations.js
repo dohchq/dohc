@@ -377,20 +377,20 @@
 
   function gameSummary(game, seatByPlayerId, showSeed) {
     return {
-        id: game.id,
-        title: game.title,
-        seed: showSeed ? game.seed : null,
-        radius: game.radius,
-        status: game.status,
-        turnNumber: game.turn_number,
-        activeSeat: game.active_seat,
-        winnerSeat: game.winner_player_id
-          ? (seatByPlayerId.get(game.winner_player_id) ?? null)
-          : null,
-        winReason: game.win_reason,
-        createdAtMs: game.created_at_ms,
-        updatedAtMs: game.updated_at_ms,
-      };
+      id: game.id,
+      title: game.title,
+      seed: showSeed ? game.seed : null,
+      radius: game.radius,
+      status: game.status,
+      turnNumber: game.turn_number,
+      activeSeat: game.active_seat,
+      winnerSeat: game.winner_player_id
+        ? (seatByPlayerId.get(game.winner_player_id) ?? null)
+        : null,
+      winReason: game.win_reason,
+      createdAtMs: game.created_at_ms,
+      updatedAtMs: game.updated_at_ms,
+    };
   }
 
   function buildVisibleState(ctx, game, viewerPlayer, fullVisibility) {
@@ -410,9 +410,7 @@
       [game.id],
     );
 
-    const visibleKeys = fullVisibility
-      ? null
-      : computeVisibleSet(tiles, viewerPlayer.id);
+    const visibleKeys = fullVisibility ? null : computeVisibleSet(tiles, viewerPlayer.id);
 
     let visibleCount = 0;
     let foggedCount = 0;
@@ -676,8 +674,7 @@
     const p1Name = cleanName(ctx, payload.player1Name, "Crimson");
     const p2Name = cleanName(ctx, payload.player2Name, "Cobalt");
     const rawFallbackTitle = p1Name + " vs " + p2Name;
-    const fallbackTitle =
-      rawFallbackTitle.slice(0, 64).trimEnd();
+    const fallbackTitle = rawFallbackTitle.slice(0, 64).trimEnd();
     const title = cleanTitle(ctx, payload.title, fallbackTitle);
     const seed = cleanDemoSeed(ctx, payload.seed);
     const gameId = "g_" + ctx.requestId;
@@ -868,7 +865,12 @@
         summary: player.name + " held position.",
       };
     } else if (actionType === "fortify") {
-      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Choose a valid hex to fortify.");
+      const [fq, fr] = expectHex(
+        ctx,
+        payload.fromQ,
+        payload.fromR,
+        "Choose a valid hex to fortify.",
+      );
       const tile = tileAt(ctx, game.id, fq, fr);
       if (!tile) ctx.refuse("invalid_hex", "That hex is outside the board.");
       if (tile.owner_player_id !== player.id) {
@@ -892,7 +894,12 @@
         summary: player.name + " fortified " + placeName(tile.terrain) + ".",
       };
     } else if (actionType === "reinforce") {
-      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Choose a valid hex to reinforce.");
+      const [fq, fr] = expectHex(
+        ctx,
+        payload.fromQ,
+        payload.fromR,
+        "Choose a valid hex to reinforce.",
+      );
       const count = expectSafeInt(
         ctx,
         payload.units,
@@ -940,8 +947,18 @@
           ".",
       };
     } else if (actionType === "march") {
-      const [fq, fr] = expectHex(ctx, payload.fromQ, payload.fromR, "Select valid origin and destination hexes.");
-      const [tq, tr] = expectHex(ctx, payload.toQ, payload.toR, "Select valid origin and destination hexes.");
+      const [fq, fr] = expectHex(
+        ctx,
+        payload.fromQ,
+        payload.fromR,
+        "Select valid origin and destination hexes.",
+      );
+      const [tq, tr] = expectHex(
+        ctx,
+        payload.toQ,
+        payload.toR,
+        "Select valid origin and destination hexes.",
+      );
       const units = expectSafeInt(
         ctx,
         payload.units,
@@ -1018,8 +1035,7 @@
         const claimed = defenderUnits === 0 && toTile.owner_player_id === null;
 
         if (units > defensePower) {
-          const attackerLosses =
-            Math.min(units - 1, Math.ceil(defensePower * 0.6));
+          const attackerLosses = Math.min(units - 1, Math.ceil(defensePower * 0.6));
           const survivors = units - attackerLosses;
           ctx.db.execute(
             "UPDATE hex_tiles SET owner_player_id = ?, units = ?, fortified = 0 WHERE id = ?",

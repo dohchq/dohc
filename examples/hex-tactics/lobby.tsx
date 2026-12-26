@@ -126,7 +126,9 @@ export function Lobby(props: LobbyProps) {
   const { panel, onPanel, demo, create, join, resume } = props;
   const toggle = (next: Exclude<LobbyPanel, null>) => onPanel(panel === next ? null : next);
   const recent = lobbyMatches(props.games, new Set(Object.keys(props.sessions)), 8);
-  const older = Object.values(props.sessions).filter(session => !props.games.some(game => game.id === session.gameId));
+  const older = Object.values(props.sessions).filter(
+    (session) => !props.games.some((game) => game.id === session.gameId),
+  );
   const cardRef = useRef<HTMLDivElement>(null);
   const overlay = props.overlay;
   const [createName, setCreateName] = useState("Crimson");
@@ -414,11 +416,15 @@ export function Lobby(props: LobbyProps) {
                   </li>
                 );
               })}
-              {older.map(({gameId,seats}) => (
+              {older.map(({ gameId, seats }) => (
                 <li key={gameId} className="hc-match">
                   <span className="hc-match-main">
-                    <span className="hc-match-title">{seats.map(seat => seat.name).join(" / ")}</span>
-                    <span className="hc-match-meta" title={gameId}>{gameId}</span>
+                    <span className="hc-match-title">
+                      {seats.map((seat) => seat.name).join(" / ")}
+                    </span>
+                    <span className="hc-match-meta" title={gameId}>
+                      {gameId}
+                    </span>
                   </span>
                   <span className="hc-match-actions">
                     <Button size="sm" variant="secondary" onClick={() => props.onOpenGame(gameId)}>

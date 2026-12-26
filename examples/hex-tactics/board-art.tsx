@@ -194,8 +194,7 @@ function Pawn({
   readonly seat: 1 | 2 | null;
 }) {
   const fill = seatColor(seat, "", "hc-neutral");
-  const shade =
-    seatColor(seat, "-deep", "hc-neutral-deep");
+  const shade = seatColor(seat, "-deep", "hc-neutral-deep");
   const body = `M ${x - 6.5} ${y} C ${x - 6.5} ${y - 6} ${x - 4.5} ${y - 9} ${x} ${y - 9} C ${x + 4.5} ${y - 9} ${x + 6.5} ${y - 6} ${x + 6.5} ${y} Z`;
   return (
     <g>
@@ -266,12 +265,10 @@ export function UnitStack({
   const pipsWidth = shownPips * pipW + Math.max(0, shownPips - 1) * pipGap;
   const pipStart = x - pipsWidth / 2;
   const lostFrom = keptPips(units, pipLoss);
-  const badgeFill =
-    seatColor(seat, "-solid", "hc-neutral");
+  const badgeFill = seatColor(seat, "-solid", "hc-neutral");
   const badgeWidth = countBadgeWidth(seat, units);
   const badgeInk = seat === null ? "var(--hc-neutral-ink)" : "var(--hc-token-ink)";
-  const pipFill =
-    seatColor(seat, "", "hc-neutral-deep");
+  const pipFill = seatColor(seat, "", "hc-neutral-deep");
   return (
     <g
       aria-hidden="true"
@@ -368,8 +365,7 @@ export function FactionCrest({
   readonly size?: number;
 }) {
   const fill = seatColor(seat, "", "hc-neutral");
-  const deep =
-    seatColor(seat, "-deep", "hc-neutral-deep");
+  const deep = seatColor(seat, "-deep", "hc-neutral-deep");
   return (
     <svg className="hc-crest" width={size} height={size} viewBox="0 0 20 20" aria-hidden="true">
       <path
@@ -447,7 +443,7 @@ export function CoinGlyph({ size = 16 }: { readonly size?: number }) {
   );
 }
 
-export function UnitGlyph({seat}: {readonly seat: 1 | 2 | null}) {
+export function UnitGlyph({ seat }: { readonly seat: 1 | 2 | null }) {
   return (
     <svg className="hc-glyph" width={15} height={15} viewBox="-8 -18 16 19" aria-hidden="true">
       <Pawn x={0} y={0} seat={seat} />
@@ -455,9 +451,8 @@ export function UnitGlyph({seat}: {readonly seat: 1 | 2 | null}) {
   );
 }
 
-export function HexGlyph({seat}: {readonly seat: 1 | 2 | null}) {
-  const fill =
-    seatColor(seat, "-tint", "t-plains-top");
+export function HexGlyph({ seat }: { readonly seat: 1 | 2 | null }) {
+  const fill = seatColor(seat, "-tint", "t-plains-top");
   const edge = seatColor(seat, "", "hc-neutral-deep");
   return (
     <svg className="hc-glyph" width={15} height={15} viewBox="-9 -9 18 18" aria-hidden="true">

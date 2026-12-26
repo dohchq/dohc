@@ -227,7 +227,10 @@ export function HexClashApp() {
   };
 
   const activeSession = activeGameId ? (sessions[activeGameId] ?? null) : null;
-  const activeSeatCredential = activeSession?.seats.find((s) => s.seat === activeSession.activeSeat) ?? activeSession?.seats[0] ?? null;
+  const activeSeatCredential =
+    activeSession?.seats.find((s) => s.seat === activeSession.activeSeat) ??
+    activeSession?.seats[0] ??
+    null;
   const isPassAndPlay = (activeSession?.seats.length ?? 0) === 2;
 
   const seatToken = (seat: 1 | 2) =>
@@ -275,20 +278,20 @@ export function HexClashApp() {
   };
 
   const enterGame = (gameId: string, spectator: boolean) => {
-      navigationSeq.current += 1;
-      if (gameId !== activeGameIdRef.current) {
-        discardPendingOrder();
-        setDrawerOpen(false);
-        setCodeCopied(false);
-      }
-      resetBoardView();
-      resetReplay();
-      cancelPendingResume();
-      setActiveGameId(gameId);
-      setSpectatorMode(spectator);
-      setLobbyOpen(false);
-      setLobbyPanel(null);
-    };
+    navigationSeq.current += 1;
+    if (gameId !== activeGameIdRef.current) {
+      discardPendingOrder();
+      setDrawerOpen(false);
+      setCodeCopied(false);
+    }
+    resetBoardView();
+    resetReplay();
+    cancelPendingResume();
+    setActiveGameId(gameId);
+    setSpectatorMode(spectator);
+    setLobbyOpen(false);
+    setLobbyPanel(null);
+  };
 
   const clearRefusal = () => {
     if (submitMove.error && !submitMove.pending && !submitMove.uncertain) discardPendingOrder();
@@ -384,13 +387,18 @@ export function HexClashApp() {
 
   const latestMove = board?.recentMoves[0] ?? null;
   const boardMove = activeReplayFrame
-      ? activeReplayFrame.move
-      : latestMove?.hidden
-        ? null
-        : latestMove;
+    ? activeReplayFrame.move
+    : latestMove?.hidden
+      ? null
+      : latestMove;
   const lastMoveForBoard = boardMove
-      ? { fromHex: boardMove.fromHex, toHex: boardMove.toHex, seat: boardMove.actorSeat, token: boardMove.turnNumber }
-      : null;
+    ? {
+        fromHex: boardMove.fromHex,
+        toHex: boardMove.toHex,
+        seat: boardMove.actorSeat,
+        token: boardMove.turnNumber,
+      }
+    : null;
 
   const onTurnChanged = useEffectEvent(clearRefusal);
   useEffect(() => {
@@ -574,12 +582,7 @@ export function HexClashApp() {
       };
       setSessions((prev) => ({
         ...prev,
-        [parsed.gameId]: withSeat(
-          prev[parsed.gameId],
-          parsed.gameId,
-          restored,
-          true,
-        ),
+        [parsed.gameId]: withSeat(prev[parsed.gameId], parsed.gameId, restored, true),
       }));
       forgetHandoff(parsed.gameId);
       enterGame(parsed.gameId, false);
@@ -669,11 +672,7 @@ export function HexClashApp() {
       }
       return;
     }
-    dispatchSelection(
-      selectedHex === key
-        ? { type: "deselect" }
-        : { type: "select", hex: key },
-    );
+    dispatchSelection(selectedHex === key ? { type: "deselect" } : { type: "select", hex: key });
   };
 
   const handleCopySeatKey = async (keyText: string) => {
@@ -700,8 +699,7 @@ export function HexClashApp() {
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (modalOpen || lobbyVisible || handoffActive || isTypingTarget(event.target)) return;
     const onControl =
-      event.target instanceof HTMLElement &&
-      event.target.closest("button, [role='button'], a");
+      event.target instanceof HTMLElement && event.target.closest("button, [role='button'], a");
     const key = event.key;
     if (event.repeat && key !== "ArrowLeft" && key !== "ArrowRight") return;
     if (key === "Escape") {

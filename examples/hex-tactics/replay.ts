@@ -75,7 +75,8 @@ export function reconstructReplayFrames(replay: ReplayPayload): ReplayFrame[] {
       if (fromTile) fromTile.units = Math.max(0, fromTile.units - moved);
       if (toTile) {
         if (outcome.captured && actor) toTile.ownerSeat = actor;
-        toTile.units = outcome.newToUnits ?? (outcome.kind === "transfer" ? toTile.units + moved : toTile.units);
+        toTile.units =
+          outcome.newToUnits ?? (outcome.kind === "transfer" ? toTile.units + moved : toTile.units);
         toTile.fortified = outcome.newToFortified ?? toTile.fortified;
       }
     }

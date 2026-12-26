@@ -4,8 +4,21 @@ import { CoinGlyph, FactionCrest, HexGlyph, HexLogo, SwapGlyph, UnitGlyph } from
 import { FORTIFY_COST, REINFORCE_UNIT_COST, factionName, playerName } from "./rules";
 import type { SeatCredential, VisibleBoardState } from "./types";
 
-export function IconButton({label,title = label,className = "",...props}: ComponentProps<"button"> & {label: string}) {
-  return <button type="button" className={"hc-icon-btn " + className} aria-label={label} title={title} {...props} />;
+export function IconButton({
+  label,
+  title = label,
+  className = "",
+  ...props
+}: ComponentProps<"button"> & { label: string }) {
+  return (
+    <button
+      type="button"
+      className={"hc-icon-btn " + className}
+      aria-label={label}
+      title={title}
+      {...props}
+    />
+  );
 }
 
 export interface HudProps {
@@ -53,11 +66,7 @@ export function Hud({
   return (
     <header className="hc-hud">
       <div className="hc-hud-group hc-hud-left">
-        <IconButton
-          id="open-lobby-btn"
-          label="Game menu"
-          onClick={onMenu}
-        >
+        <IconButton id="open-lobby-btn" label="Game menu" onClick={onMenu}>
           <Menu size={17} aria-hidden="true" />
         </IconButton>
         <HexLogo size={24} />
@@ -116,11 +125,7 @@ export function Hud({
           </div>
         ) : null}
         {canInvite ? (
-          <IconButton
-            id="open-seat-key-btn"
-            label="Invite and seat key"
-            onClick={onInvite}
-          >
+          <IconButton id="open-seat-key-btn" label="Invite and seat key" onClick={onInvite}>
             <Share2 size={16} aria-hidden="true" />
           </IconButton>
         ) : null}
