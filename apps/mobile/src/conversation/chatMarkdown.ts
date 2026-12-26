@@ -236,16 +236,23 @@ class Parser {
       if (ordered || BULLET.test(line.text)) {
         const marker = ordered ? NUMBERED : BULLET;
         const items: { marker: string; start: number; end: number }[] = [];
+        let itemFence: number | undefined;
         while (index < lines.length) {
           const { start, end, text } = lines[index]!;
           const item = marker.exec(text);
-          if (item)
+          const closes = itemFence !== undefined && isClosingFence(text, itemFence);
+          if (itemFence && (closes || text.trim() === "" || /^[ \t]{2,}/u.test(text))) {
+            // Keep a fence starting on the marker line in that item, including its closer.
+            items.at(-1)!.end = end;
+            if (closes) itemFence = undefined;
+          } else if (item) {
+            itemFence = fenceOf(text.slice(item[0].length))?.ticks;
             items.push({
               marker: ordered ? `${item[1]}${item[2]}` : "•",
               start: start + item[0].length,
               end,
             });
-          else if (/^[ \t]{2,}\S/u.test(text) && !fenceOf(text)) items.at(-1)!.end = end;
+          } else if (/^[ \t]{2,}\S/u.test(text) && !fenceOf(text)) items.at(-1)!.end = end;
           else break;
           index += 1;
         }

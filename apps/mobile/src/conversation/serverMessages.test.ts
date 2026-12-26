@@ -44,14 +44,13 @@ describe("conversation dates", () => {
       { ...entry("m1", "human", "Maya", 0), createdAtMs: new Date(2025, 10, 5, 12).getTime() },
       null,
     );
-    expect(conversationItems([old], at)[0]).toMatchObject({
-      type: "day",
-      label: new Intl.DateTimeFormat(undefined, {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-      }).format(new Date(2025, 10, 5, 12)),
-    });
+    const label = new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(new Date(2025, 10, 5, 12));
+    expect(conversationItems([old], at)[0]).toMatchObject({ type: "day", label });
+    expect(asPost(old, undefined, at).at).toBe(label);
   });
 });
 

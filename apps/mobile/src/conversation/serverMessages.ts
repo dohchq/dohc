@@ -392,6 +392,9 @@ const dayKey = (ms: number) => {
   return date.getFullYear() * 10_000 + date.getMonth() * 100 + date.getDate();
 };
 
+const datedLabel = (at: number, year: number) =>
+  new Date(at).getFullYear() === year ? dayFormat.format(at) : formatDay(at);
+
 export interface Unread {
   readonly firstId: string;
   readonly count: number;
@@ -571,9 +574,7 @@ export function conversationItems(
           ? workspaceWords.today
           : key === yesterday
             ? workspaceWords.yesterday
-            : new Date(at).getFullYear() === year
-              ? dayFormat.format(at)
-              : formatDay(at);
+            : datedLabel(at, year);
       items.push({ type: "day", key: `day:${key}`, label });
     }
     const previous = index > 0 ? messages[index - 1] : undefined;
@@ -628,7 +629,12 @@ export function asPost(message: Message, title: string | undefined, nowMs: numbe
     body: [{ text: excerpt }],
     ...(message.local
       ? {}
-      : { at: dayKey(atMs) === dayKey(nowMs) ? timeOf(atMs) : dayFormat.format(atMs) }),
+      : {
+          at:
+            dayKey(atMs) === dayKey(nowMs)
+              ? timeOf(atMs)
+              : datedLabel(atMs, new Date(nowMs).getFullYear()),
+        }),
   };
 }
 
