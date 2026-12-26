@@ -467,8 +467,9 @@ test("@two-client Stop and restore keeps the owner's text with the document open
     async (fixture) => {
       const recipient = fixture.recipient().page;
       const created: { id: string; path: string }[] = [];
+      const ownerTask = "Owner review";
       for (const [label, file] of [
-        ["Owner review", "Untitled"],
+        [ownerTask, "Untitled"],
         ["Recipient only", "Untitled 2"],
       ]) {
         await openCollection(recipient, "recipient");
@@ -501,7 +502,7 @@ test("@two-client Stop and restore keeps the owner's text with the document open
         .toBe(2);
       for (const record of created)
         await expectOnlyRecipientChanged(fixture.owner.page, record.path);
-      await openRecordAsPage(fixture.owner.page, "Untitled");
+      await openRecordAsPage(fixture.owner.page, ownerTask);
       const status = fixture.owner.page.getByLabel("Property Status value", { exact: true });
       await expect(status).toBeEnabled({ timeout: 120_000 });
       // The Source button shows only on the engine's live document or an ended share's read-only copy. File editing shows Edit.
@@ -540,7 +541,7 @@ test("@two-client Stop and restore keeps the owner's text with the document open
           timeout: 120_000,
         })
         .toEqual([created[0]!.id]);
-      await openRecordAsPage(fixture.owner.page, "Untitled");
+      await openRecordAsPage(fixture.owner.page, ownerTask);
       await expect(
         fixture.owner.page.getByLabel("Property Status value", { exact: true }),
       ).toHaveValue("Owner text KEEP", { timeout: 120_000 });
