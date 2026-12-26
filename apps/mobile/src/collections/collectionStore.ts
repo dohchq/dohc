@@ -272,7 +272,12 @@ export interface WorkspaceCollections {
   /** Keeps a record of the table on screen for its own screen. */
   openRecord(record: CollectionRecord): void;
   /** Puts `datasetId` on screen at `tableId` and keeps its record `id` for its own screen, as an app asked. True once open. */
-  openRecordAt(datasetId: string, tableId: string, id: RecordId): Promise<boolean>;
+  openRecordAt(
+    datasetId: string,
+    tableId: string,
+    id: RecordId,
+    current: () => boolean,
+  ): Promise<boolean>;
   /** The record's screen closed, so a Reload on its way no longer lands. */
   closeRecord(): void;
   /** Each record's last change, by `recordKey`. */
@@ -907,29 +912,33 @@ export function createWorkspaceCollections(
     }
   }
 
+  // Reserve the request before reading the list. An earlier launch may finish after a new one.
+  function recordRequest(current?: () => boolean) {
+    const asked = recordAsks.next();
+    return () => isLive() && recordAsks.isLatest(asked) && (!current || current());
+  }
+
   /** Opens a record of the list on screen, whichever of its tables shows. */
   async function show(
     datasetId: string,
     tableId: string,
     id: RecordId,
-    again?: number,
+    current = recordRequest(),
+    again = false,
   ): Promise<"opened" | "gone" | "failed"> {
-    const asked = again ?? recordAsks.next();
     const table = view?.description?.tables.find((table) => table.tableId === tableId);
-    if (view?.datasetId !== datasetId || !table) return "failed";
+    if (!current() || view?.datasetId !== datasetId || !table) return "failed";
     const request = recordReads.next();
-    const lands = () => isLive() && recordReads.isLatest(request) && view?.datasetId === datasetId;
+    const lands = () => current() && recordReads.isLatest(request) && view?.datasetId === datasetId;
     try {
       const answer = await operations.record(datasetId, table, id);
       if (!lands()) return "failed";
       if (answer.history !== view?.description?.history) {
         // The list was restored since it was read, so the record opens once the list is read again.
         const refreshed = read("refresh", true);
-        if (again !== undefined) return "failed";
+        if (again) return "failed";
         await refreshed;
-        return isLive() && recordAsks.isLatest(asked) && !view?.problem
-          ? await show(datasetId, tableId, id, asked)
-          : "failed";
+        return view?.problem ? "failed" : show(datasetId, tableId, id, current, true);
       }
       if (!answer.record) return "gone";
       forget(recordKey(datasetId, tableId, id));
@@ -1109,11 +1118,12 @@ export function createWorkspaceCollections(
         opened: { tableId: view.tableId, record, files: view.files, relations: view.relations },
       });
     },
-    async openRecordAt(datasetId, tableId, id) {
+    async openRecordAt(datasetId, tableId, id, active) {
+      const current = recordRequest(active);
       await this.open(datasetId);
-      if (view?.datasetId === datasetId && view.tableId !== tableId)
-        await this.chooseTable(tableId);
-      return (await show(datasetId, tableId, id)) === "opened";
+      if (!current() || view?.datasetId !== datasetId) return false;
+      if (view.tableId !== tableId) await this.chooseTable(tableId);
+      return (await show(datasetId, tableId, id, current)) === "opened";
     },
     closeRecord() {
       recordReads.next();

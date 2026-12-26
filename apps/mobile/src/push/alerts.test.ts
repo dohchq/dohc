@@ -120,6 +120,32 @@ const ready = (alerts: ReturnType<typeof createAlerts>) =>
   });
 
 describe("alerts", () => {
+  it.each([false, true])(
+    "retries a failed choice only while its failure is shown (sync first: %s)",
+    async (refresh) => {
+      const { server, disk, store, alerts } = setup({ permission: "granted" });
+      await saveRegistration(store, OWNER, true, 3);
+      server.on("GET", PATH, on(3));
+      server.on("PUT", PATH, on(3));
+      server.on("DELETE", PATH, off);
+      await alerts.sync();
+      disk.failWrites = /INSERT INTO push_registrations/;
+      alerts.turnOff();
+      expect(await ready(alerts)).toMatchObject({ problem: "kept", on: true });
+      disk.failWrites = null;
+      if (refresh) {
+        await alerts.sync();
+        expect(alerts.state()).toMatchObject({ problem: null, on: true });
+        server.on("GET", PATH, "offline");
+        await alerts.sync();
+        expect(alerts.state()).toMatchObject({ problem: "offline" });
+        server.on("GET", PATH, on(3));
+      }
+      alerts.retry();
+      expect(await ready(alerts)).toMatchObject({ on: refresh, problem: null });
+      expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: refresh });
+    },
+  );
   it("stay off until turned on, ask then, bind the token, and keep the choice for the next launch", async () => {
     const { server, disk, store, device, alerts } = setup();
     server.on("GET", PATH, off);

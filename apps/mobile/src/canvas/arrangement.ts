@@ -263,9 +263,7 @@ export function placedKeys(cards: Cards, target: (reference: string) => WorkDest
 
 export function place(cards: Cards, choice: Choice, id: string): DraftCard {
   const size = widgetSize(choice.source);
-  const x = limit(
-    Math.round(cards.find((c) => c.reference === "room")?.bounds.x ?? -size.width / 2),
-  );
+  const x = resting(cards.find((c) => c.reference === "room")?.bounds.x ?? -size.width / 2);
   let y = -size.height / 2;
   for (const { bounds: b } of [...cards].sort((a, b) => a.bounds.y - b.bounds.y)) {
     if (x + size.width + 20 > b.x && x < b.x + b.width + 20 && y + size.height + 20 > b.y)

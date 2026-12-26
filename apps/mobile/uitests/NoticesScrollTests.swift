@@ -61,7 +61,7 @@ final class NoticesScrollTests: XCTestCase {
     keep(app, "07-notices-top")
 
     for _ in 0..<5 { app.swipeUp() }
-    XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "Scrolling should fold the large title into the bar")
+    XCTAssertTrue(waitUntil(5) { self.folded(app, from: open) }, "Scrolling should fold the large title into the bar.\n\(app.debugDescription)")
     let safeBottom = app.safeAreaBottom()
     XCTAssertTrue(waitUntil(5) { !last.frame.isEmpty && last.frame.maxY <= safeBottom + 2 }, "The last row should end at the bottom safe area")
     let rowGap = last.frame.minY - previous.frame.maxY
@@ -69,9 +69,6 @@ final class NoticesScrollTests: XCTestCase {
     XCTAssertEqual(endGap, rowGap + 24, accuracy: 2, "The list should end 24 pt past the gap between rows, above the bottom safe area")
     XCTAssertEqual(markAllRead.frame.midX, button.midX, accuracy: 1, "Mark all read should stay at the bar's trailing edge")
     keep(app, "07-notices-end-dragged")
-    // The element tree after the drag, with every frame, for the record if the title didn't fold.
-    print("NOTICES TREE BEGIN\n\(app.debugDescription)\nNOTICES TREE END")
-    print("NOTICES END: title \(open) → \(titles(app)); last row ends \(last.frame.maxY); safe area starts \(safeBottom); row gap \(rowGap), end gap \(endGap)")
 
     for _ in 0..<5 { app.swipeDown() }
     XCTAssertTrue(waitUntil(5) { self.expanded(app, like: open) }, "Scrolling back to the top should expand the large title again")

@@ -36,22 +36,3 @@ export function scanReader(options: {
     return scanned;
   };
 }
-
-/** What the camera's permission currently is, as expo-camera reports it. */
-export interface CameraPermission {
-  readonly granted: boolean;
-  readonly canAskAgain: boolean;
-}
-
-export interface CameraPermissions {
-  get(): Promise<CameraPermission>;
-  request(): Promise<CameraPermission>;
-}
-
-/** Asks for the camera only when the phone may still ask; once the person has refused, only Settings can allow it. */
-export async function cameraAccess(permissions: CameraPermissions): Promise<"granted" | "denied"> {
-  const current = await permissions.get();
-  if (current.granted) return "granted";
-  if (!current.canAskAgain) return "denied";
-  return (await permissions.request()).granted ? "granted" : "denied";
-}

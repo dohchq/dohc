@@ -2,8 +2,6 @@ import { accountWords } from "@dohc/interface-words/account";
 import { deviceKind, deviceName, type DeviceKind } from "@dohc/interface-words/devices";
 import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "../src/icons";
 import { useState } from "react";
-import { ScrollView } from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSignIn } from "../src/account/AccountProvider";
 import { confirm } from "../src/confirm";
 import { ActionPill } from "../src/notices/ActionPill";
@@ -15,10 +13,9 @@ import {
   SettingsIconWell,
   SettingsLoaded,
   SettingsRow,
-  settingsStyles,
+  SettingsPage,
 } from "../src/settings/SettingsChrome";
 import { useRowPending, useServerList } from "../src/settings/useServerList";
-import { useTheme } from "../src/theme";
 import { EmptyLine } from "../src/workspace/ListStates";
 
 const DEVICE_ICONS: Record<DeviceKind, LucideIcon> = {
@@ -39,8 +36,6 @@ const signedInAt = (ms: number) =>
   });
 
 function SessionsScreen() {
-  const theme = useTheme();
-  const insets = useSafeAreaInsets();
   const signIn = useSignIn();
   const server = serverName(signIn.origin);
   const sessions = useServerList(signIn, listSessions);
@@ -76,11 +71,7 @@ function SessionsScreen() {
     });
 
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
-    >
+    <SettingsPage>
       <SettingsLoaded load={sessions.load} server={server} onRetry={sessions.reload}>
         {(list) => {
           const current = list.find((session) => session.current) ?? null;
@@ -127,7 +118,7 @@ function SessionsScreen() {
           );
         }}
       </SettingsLoaded>
-    </ScrollView>
+    </SettingsPage>
   );
 }
 
