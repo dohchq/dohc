@@ -34,16 +34,6 @@ const dataset: TransactionalDatasetDescription = {
       readOnly: false,
       fieldIds: [id(3), id(4)],
     },
-    {
-      operationId: id(6),
-      name: "read",
-      label: "Read registrations",
-      tableId: id(2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
   ],
 };
 const saved = (count: number): DatasetRowOutcome[] =>
@@ -53,40 +43,27 @@ const saved = (count: number): DatasetRowOutcome[] =>
     revision: 1,
     replayed: false,
   }));
-function setup() {
-  const onSave = vi.fn<
-      (
-        file: { name: string; content: string; contentType: string },
-        signal: AbortSignal,
-      ) => Promise<{ path: string }>
-    >(async () => ({ path: "Exports/test.csv" })),
-    invoke = vi
-      .fn<CsvInvoke>()
-      .mockResolvedValue({ revision: 0, result: { rows: [], nextCursor: null } }),
-    invokeMany = vi.fn<CsvInvokeMany>(async ({ rows }) => saved(rows.length)),
-    onDiscard = vi.fn(async () => undefined),
-    onError = vi.fn();
-  render(
-    <DatasetCsvTransferDialog
-      workspaceId="workspace-a"
-      dataset={dataset}
-      tableId={id(2)}
-      invoke={invoke}
-      invokeMany={invokeMany}
-      onSave={onSave}
-      onDiscard={onDiscard}
-      onClose={vi.fn()}
-      onError={onError}
-    />,
-  );
-  return { onError };
-}
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
   it("refuses a file that isn't UTF-8, and reads one that starts with a byte order mark", async () => {
-    const { onError } = setup();
+    const onError = vi.fn();
+    render(
+      <DatasetCsvTransferDialog
+        workspaceId="workspace-a"
+        dataset={dataset}
+        tableId={id(2)}
+        invoke={vi.fn<CsvInvoke>()}
+        invokeMany={vi.fn<CsvInvokeMany>()}
+        onSave={async () => undefined}
+        onDiscard={async () => undefined}
+        onClose={vi.fn()}
+        onError={onError}
+      />,
+    );
+    const input = screen.getByLabelText<HTMLInputElement>("CSV file or saved import report");
+    const reset = vi.spyOn(input, "value", "set");
     const choose = (bytes: Uint8Array<ArrayBuffer>) =>
-      fireEvent.change(screen.getByLabelText("CSV file or saved import report"), {
+      fireEvent.change(input, {
         target: { files: [new File([bytes], "names.csv", { type: "text/csv" })] },
       });
     const text = "Name,Amount\nJosé,3";
@@ -94,6 +71,7 @@ describe("DatasetCsvTransferDialog", () => {
     await waitFor(() => expect(onError).toHaveBeenCalledOnce());
     expect(String(onError.mock.calls[0]?.[1])).toContain("UTF-8");
     expect(screen.queryByText("1 row")).toBeNull();
+    expect(reset).toHaveBeenCalledWith("");
     choose(new TextEncoder().encode(`\uFEFF${text}`));
     expect(await screen.findByText("1 row")).toBeTruthy();
   });

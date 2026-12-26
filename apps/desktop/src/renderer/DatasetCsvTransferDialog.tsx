@@ -1,5 +1,6 @@
 import { NOT_UTF8_IMPORT, utf8Text } from "@dohc/workspace-contracts/file-text";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useCollectionTask } from "./useCollectionRequest";
 import { ArrowRight } from "lucide-react";
 import { Overlay } from "./Overlay";
 import { PrimaryButton, SecondaryButton } from "./ui/controls";
@@ -44,7 +45,7 @@ export interface DatasetCsvTransferDialogProps {
   invokeMany: CsvInvokeMany;
   /** Must finish saving before resolving. The retry report is saved before any import writes. */
   onSave(
-    file: { name: string; content: string; contentType: string },
+    file: { name: string; content: string },
     signal: AbortSignal,
   ): Promise<void | { path: string }>;
   onDiscard(path: string, signal: AbortSignal): Promise<void>;
@@ -96,16 +97,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
   const [stop, setStop] = useState<{ controller: AbortController; asked: boolean } | null>(null);
   const importPlan = useRef<CsvImportPlan | null>(null);
   const report = useRef<string | null>(null);
-  const alive = useRef(true),
-    locked = useRef(false),
-    active = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { alive, run } = useCollectionTask();
   const create = creates.find((operation) => operation.operationId === createId),
     read = reads.find((operation) => operation.operationId === readId);
   const scope = (operationId: string) => ({
@@ -166,34 +158,20 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       setCsv(null);
     }
   }
-  async function task(action: (signal: AbortSignal) => Promise<void>, fallback: string) {
-    if (locked.current || !alive.current) return;
-    locked.current = true;
-    setBusy(true);
-    setInvalid(null);
-    const controller = new AbortController();
-    active.current = controller;
-    try {
-      await action(controller.signal);
-    } catch (error) {
-      if (alive.current && !controller.signal.aborted) {
+  function task(action: (signal: AbortSignal) => Promise<void>, fallback: string) {
+    return run(
+      setBusy,
+      (signal) => {
+        setInvalid(null);
+        return action(signal);
+      },
+      (error, retry) => {
         if (error instanceof CsvExportChangedError) setInvalid(error.message);
-        else
-          props.onError(fallback, error, () => {
-            void task(action, fallback);
-          });
-      }
-    } finally {
-      if (alive.current) {
-        locked.current = false;
-        setBusy(false);
-      }
-    }
+        else props.onError(fallback, error, retry);
+      },
+    );
   }
-  const saveFile = async (
-    file: { name: string; content: string; contentType: string },
-    signal: AbortSignal,
-  ) => {
+  const saveFile = async (file: { name: string; content: string }, signal: AbortSignal) => {
     const result = await props.onSave(file, signal);
     signal.throwIfAborted();
     if (alive.current && result) setSavedPath(result.path);
@@ -204,7 +182,6 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
       {
         name: `${baseName}-import.json`,
         content: JSON.stringify(captured, null, 2),
-        contentType: "application/json",
       },
       signal,
     );
@@ -380,6 +357,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                       disabled={busy}
                       onChange={(event) => {
                         const file = event.target.files?.[0];
+                        event.target.value = "";
                         if (!file) return;
                         void task(async (signal) => {
                           if (file.size > 16 * 1024 * 1024)
@@ -681,7 +659,6 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                         {
                           name: `${baseName}.csv`,
                           content: result.content,
-                          contentType: "text/csv;charset=utf-8",
                         },
                         signal,
                       );

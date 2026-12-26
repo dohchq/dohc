@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCollectionRequest, useCollectionTask } from "./useCollectionRequest";
 import { isComposingKey } from "./ui/keys";
 import {
   APP_BACKEND_UPLOAD_BYTES,
-  parseAppBackendFile,
   type AppBackendFile,
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
@@ -22,9 +22,6 @@ interface InputProps {
   scope: CollectionResourceScope;
   field: TransactionalField;
   value: AppBackendJson;
-  disabled: boolean;
-  /** The id of this field's error, while its value is wrong. */
-  describedBy?: string;
   onChange(value: AppBackendJson): void;
   onError: CollectionResourceError;
 }
@@ -45,16 +42,8 @@ export function CollectionAttachmentInput(
   const [file, setFile] = useState<AppBackendFile | null>(null),
     [pending, setPending] = useState(false),
     [invalid, setInvalid] = useState<string | null>(null);
-  const alive = useRef(true),
-    locked = useRef(false),
-    active = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { alive, active } = useCollectionRequest();
+  const locked = useRef(false);
   async function upload(request: CollectionUploadRequest): Promise<void> {
     if (!alive.current || locked.current) return;
     locked.current = true;
@@ -64,7 +53,7 @@ export function CollectionAttachmentInput(
     props.onBusy(true);
     setInvalid(null);
     try {
-      const uploaded = parseAppBackendFile(await props.upload(request, abort.signal));
+      const uploaded = await props.upload(request, abort.signal);
       if (!alive.current || abort.signal.aborted) return;
       if (uploaded.name !== request.file.name || uploaded.byteLength !== request.file.size)
         throw new Error("The Collection returned a different file.");
@@ -89,8 +78,8 @@ export function CollectionAttachmentInput(
       <input
         type="file"
         aria-label={props.field.name}
-        {...invalidField(props.describedBy)}
-        disabled={props.disabled || pending}
+        {...invalidField(invalid ? errorId : undefined)}
+        disabled={pending}
         className={`${inputClass} cursor-pointer py-1 text-[12px] text-muted file:mr-2.5 file:cursor-pointer file:rounded-md file:border file:border-line file:bg-panel-2 file:px-2.5 file:py-1 file:text-[12px] file:font-medium file:text-ink hover:file:bg-hover disabled:cursor-not-allowed`}
         onChange={(event) => {
           const selected = event.target.files?.[0];
@@ -126,9 +115,9 @@ export function CollectionAttachmentInput(
               : "Attached file"}
           </span>
           <SecondaryButton
-            disabled={props.disabled}
             onClick={() => {
               setFile(null);
+              setInvalid(null);
               props.onChange(null);
             }}
           >
@@ -145,54 +134,31 @@ export function CollectionAttachmentInput(
   );
 }
 
-/** `compact` fits the button in a table row. */
 export function CollectionAttachmentCell(props: {
   scope: CollectionResourceScope;
   fieldName: string;
   fileId: string;
-  disabled: boolean;
-  compact?: boolean;
   read: NonNullable<CollectionResources["readFile"]>;
   onError: CollectionResourceError;
 }) {
   const [pending, setPending] = useState(false);
-  const alive = useRef(true),
-    active = useRef<AbortController | null>(null),
-    locked = useRef(false);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
-  async function download(): Promise<void> {
-    if (!alive.current || locked.current) return;
-    locked.current = true;
-    setPending(true);
-    const abort = new AbortController();
-    active.current = abort;
-    try {
-      const response = await props.read({ ...props.scope, fileId: props.fileId }, abort.signal);
-      if (alive.current && !abort.signal.aborted) downloadCollectionFile(props.fileId, response);
-    } catch (cause) {
-      if (alive.current && !abort.signal.aborted)
-        props.onError(`dohc could not download ${props.fieldName}.`, cause, () => {
-          if (alive.current) void download();
-        });
-    } finally {
-      if (alive.current) {
-        locked.current = false;
-        setPending(false);
-      }
-    }
+  const { run } = useCollectionTask();
+  function download() {
+    return run(
+      setPending,
+      async (signal) => {
+        const response = await props.read({ ...props.scope, fileId: props.fileId }, signal);
+        if (!signal.aborted) downloadCollectionFile(props.fileId, response);
+      },
+      (cause, retry) => props.onError(`dohc could not download ${props.fieldName}.`, cause, retry),
+    );
   }
   return (
     <SecondaryButton
-      size={props.compact ? "row" : undefined}
+      size="row"
       className="max-w-full truncate"
       title={`Download ${props.fieldName}`}
-      disabled={props.disabled || pending}
+      disabled={pending}
       onClick={() => void download()}
     >
       {pending ? "Downloading…" : `Download ${props.fieldName}`}
@@ -206,29 +172,22 @@ export function CollectionRelationInput(
     initialLabels?: ReadonlyMap<string, string>;
   },
 ) {
+  const errorId = useId();
+  const [failed, setFailed] = useState(false);
   const [search, setSearch] = useState(""),
     [options, setOptions] = useState<CollectionRelationOption[]>([]),
     [pending, setPending] = useState(false),
     [hasMore, setHasMore] = useState(false),
     [invalid, setInvalid] = useState<string | null>(null);
-  const alive = useRef(true),
-    active = useRef<AbortController | null>(null),
-    debounceTimer = useRef<number | null>(null),
-    sequence = useRef(0);
+  const { alive, active } = useCollectionRequest();
+  const debounceTimer = useRef<number | null>(null);
   const cancelDebounce = () => {
     if (debounceTimer.current !== null) {
       window.clearTimeout(debounceTimer.current);
       debounceTimer.current = null;
     }
   };
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      cancelDebounce();
-      active.current?.abort();
-    };
-  }, []);
+  useLayoutEffect(() => cancelDebounce, []);
   const values =
     props.value === null ? [] : Array.isArray(props.value) ? props.value : [props.value];
   async function load(term: string): Promise<void> {
@@ -236,63 +195,45 @@ export function CollectionRelationInput(
     active.current?.abort();
     const abort = new AbortController();
     active.current = abort;
-    const mine = ++sequence.current;
+    setFailed(false);
     setPending(true);
     try {
       const response = await props.resolve(
         { ...props.scope, fieldId: props.field.fieldId, search: term, limit: 20 },
         abort.signal,
       );
-      if (!alive.current || abort.signal.aborted || sequence.current !== mine) return;
-      if (
-        !Array.isArray(response.options) ||
-        response.options.length > 20 ||
-        typeof response.hasMore !== "boolean" ||
-        response.options.some(
-          (option) =>
-            !(
-              (typeof option.value === "string" &&
-                option.value.length > 0 &&
-                option.value.length <= 1024) ||
-              (typeof option.value === "number" && Number.isSafeInteger(option.value))
-            ) ||
-            typeof option.label !== "string" ||
-            option.label.length > 2000,
-        ) ||
-        new Set(response.options.map((option) => JSON.stringify(option.value))).size !==
-          response.options.length
-      )
-        throw new Error("The Collection returned invalid related records.");
+      if (abort.signal.aborted) return;
+      if (new Set(response.options.map((option) => option.value)).size !== response.options.length)
+        throw new Error("The Collection returned duplicate related records.");
       setOptions(response.options);
       setHasMore(response.hasMore);
     } catch (cause) {
-      if (alive.current && !abort.signal.aborted && sequence.current === mine)
-        props.onError(`dohc could not find records for ${props.field.name}.`, cause, () => {
-          if (alive.current) void load(term);
-        });
+      if (abort.signal.aborted) return;
+      setFailed(true);
+      props.onError(`dohc could not find records for ${props.field.name}.`, cause, () => {
+        if (!abort.signal.aborted) void load(term);
+      });
     } finally {
-      if (alive.current && sequence.current === mine) setPending(false);
+      if (!abort.signal.aborted) setPending(false);
     }
   }
   useEffect(() => {
     void load("");
   }, []);
   return (
-    <fieldset
-      aria-label={props.field.name}
-      disabled={props.disabled}
-      className="m-0 flex flex-col gap-2 border-0 p-0"
-    >
+    <fieldset aria-label={props.field.name} className="m-0 flex flex-col gap-2 border-0 p-0">
       <div className="flex gap-2">
         <input
           aria-label={`Search ${props.field.name}`}
-          {...invalidField(props.describedBy)}
+          {...invalidField(invalid ? errorId : undefined)}
           type="search"
           maxLength={200}
           value={search}
           className={inputClass}
           onChange={(event) => {
             const next = event.target.value;
+            active.current?.abort();
+            setPending(true);
             setSearch(next);
             cancelDebounce();
             debounceTimer.current = window.setTimeout(() => {
@@ -341,7 +282,7 @@ export function CollectionRelationInput(
         <span role="status" className="text-[12px] text-muted">
           Finding records…
         </span>
-      ) : (
+      ) : failed ? null : (
         <div className="flex max-h-40 flex-col gap-1 overflow-auto">
           {options
             .filter((option) => !values.includes(option.value))
@@ -370,9 +311,7 @@ export function CollectionRelationInput(
           ) : null}
         </div>
       )}
-      {invalid ? (
-        <FieldError id={`relation-error-${props.field.fieldId}`}>{invalid}</FieldError>
-      ) : null}
+      {invalid ? <FieldError id={errorId}>{invalid}</FieldError> : null}
     </fieldset>
   );
 }

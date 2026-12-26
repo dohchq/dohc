@@ -280,11 +280,9 @@ export function ResourceCell(props: {
         <span className="flex min-w-0" onClick={(event) => event.stopPropagation()}>
           <CollectionAttachmentCell
             key={fileId}
-            compact
             scope={props.scope}
             fieldName={field.name}
             fileId={fileId}
-            disabled={false}
             read={props.download}
             onError={props.onError}
           />
@@ -350,7 +348,6 @@ export function ResourceCellEditor(props: {
     scope: props.scope,
     field,
     value,
-    disabled: false,
     onChange: setValue,
     onError: props.onError,
   };

@@ -15,16 +15,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type {
   CollectionRecord,
-  CollectionRecordGroup,
   CollectionSchema,
   CollectionValue,
 } from "@dohc/workspace-contracts";
-import type {
-  GetCollectionResult,
-  QueryCollectionRecordsPayload,
-  QueryCollectionRecordsResult,
-  WorkspaceActivityEvent,
-} from "../ipc/bridgeContract";
+import type { GetCollectionResult, QueryCollectionRecordsResult } from "../ipc/bridgeContract";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
 import { CollectionPage, type CollectionPageProps } from "./CollectionPage";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
@@ -37,16 +31,13 @@ import {
   openCollectionChangeShell,
 } from "./collectionChangeShells";
 import type { CollectionCellChange } from "@dohc/collection-views";
+import { engineDocState } from "./engineDoc.testHarness";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 
 function Session({ children }: { children: ReactNode }) {
   return <WorkspaceSessionProvider workspaceId="test">{children}</WorkspaceSessionProvider>;
 }
 const render = (ui: ReactElement) => renderBare(ui, { wrapper: Session });
-
-// A document Collection's record, open in the panel beside its view. The
-// page, the panel, the fields and the write queue are real. The record's
-// body is the shell's to draw, so a stand-in shows which file it was asked for.
 
 // The board's drag library and the table's virtualizer need what jsdom lacks (CollectionPage.test.tsx).
 vi.hoisted(() => {
@@ -84,61 +75,10 @@ vi.mock("./collections/recordFieldWrites", async (original) => {
 vi.mock("./collections/recordSourceCheck", () => ({
   useRecordSourceCheck: () => ({ state: "clear", contentHash: "c".repeat(64) }),
 }));
-// The ⚡ panel stands aside. It answers a close ask as the real one does: it closes, or, while it
-// holds a draft the person keeps, it stays and says so.
-vi.mock("./collections/AutomationsPanel", async (original) => {
-  const actual = await original<typeof import("./collections/AutomationsPanel")>();
-  const { useEffect, useRef, useState } = await import("react");
-  return {
-    ...actual,
-    AutomationsPanel: (props: {
-      closeAsk?: number;
-      onClose: () => void;
-      onStayed?: () => void;
-    }) => {
-      const [draft, setDraft] = useState(false);
-      const answered = useRef(props.closeAsk ?? 0);
-      useEffect(() => {
-        const ask = props.closeAsk ?? 0;
-        if (ask <= answered.current) return;
-        answered.current = ask;
-        if (draft) props.onStayed?.();
-        else props.onClose();
-      }, [props.closeAsk]);
-      return (
-        <aside aria-label="Automations">
-          <label>
-            <input
-              type="checkbox"
-              checked={draft}
-              onChange={(event) => setDraft(event.target.checked)}
-            />
-            Holds a draft
-          </label>
-        </aside>
-      );
-    },
-  };
-});
-
-function engineDoc(partial: Partial<UseEngineDoc>): UseEngineDoc {
-  return {
-    available: false,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
-    doc: null,
-    saveState: { kind: "saved-here" },
-    saveError: null,
-    readOnlyWhileEditing: false,
-    deletedWhileEditing: false,
-    ...partial,
-  } as UseEngineDoc;
-}
-function liveDoc(id = "rec-1"): Y.Doc {
+function liveDoc(): Y.Doc {
   const doc = new Y.Doc();
-  doc.getMap("frontmatter").set("id", id);
-  docMock.current = engineDoc({ available: true, doc });
+  doc.getMap("frontmatter").set("id", "rec-1");
+  docMock.current = engineDocState({ available: true, doc });
   return doc;
 }
 
@@ -179,14 +119,10 @@ const value = (field: string, held: CollectionValue) => ({
   validation: { status: "valid" as const },
   resolvedRelations: [],
 });
-function task(
-  id: string,
-  title: string | null,
-  path = `tasks/${title ?? id}.md`,
-): CollectionRecord {
+function task(id: string, title: string): CollectionRecord {
   return {
     id,
-    path,
+    path: "tasks/" + title + ".md",
     conflicted: false,
     values: [
       value("title", title),
@@ -198,49 +134,20 @@ function task(
 }
 
 const SUMMARY = { path: "tasks", objectId: "object-test", status: "valid" as const, reasons: [] };
-function makeBridge(
-  records: CollectionRecord[],
-  schema: CollectionSchema = TASKS,
-  groups?: () => CollectionRecordGroup[],
-) {
-  const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+function makeBridge(records: CollectionRecord[]) {
   return {
-    records,
-    changed: () => {
-      for (const listener of [...listeners])
-        listener({ workspaceId: "ws-1", paths: ["tasks/Plan.md"] });
-    },
     getCollection: vi.fn(async (): Promise<GetCollectionResult> => ({
       ...SUMMARY,
-      schema,
+      schema: TASKS,
       recordCount: records.length,
     })),
-    // Pages as the engine does: `limit` records after the cursor's record, and a cursor while more remain.
-    queryCollectionRecords: vi.fn(
-      async (params: QueryCollectionRecordsPayload): Promise<QueryCollectionRecordsResult> => {
-        const limit = params.limit ?? 100;
-        const from = params.cursor
-          ? records.findIndex((record) => record.id === params.cursor?.recordId) + 1
-          : 0;
-        const page = records.slice(from, from + limit),
-          last = page.at(-1);
-        return {
-          collection: SUMMARY,
-          records: page,
-          groups: params.groupBy && groups ? groups() : null,
-          nextCursor:
-            last && from + limit < records.length
-              ? { sortValues: [], recordPath: last.path, recordId: last.id }
-              : null,
-        };
-      },
-    ),
-    onWorkspaceActivity: vi.fn((listener: (event: WorkspaceActivityEvent) => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    }),
+    queryCollectionRecords: vi.fn(async (): Promise<QueryCollectionRecordsResult> => ({
+      collection: SUMMARY,
+      records,
+      groups: null,
+      nextCursor: null,
+    })),
+    onWorkspaceActivity: () => () => undefined,
     listCollections: vi.fn(async () => ({ collections: [SUMMARY] })),
     listCollectionAutomations: vi.fn(async () => ({ status: "missing" as const })),
     listAutomationPeople: vi.fn(async () => ({ status: "unavailable" as const })),
@@ -249,7 +156,6 @@ function makeBridge(
     onCollectionAutomationsChanged: vi.fn(() => () => undefined),
     onAutomationRunSettled: vi.fn(() => () => undefined),
     onAutomationRunWaiting: vi.fn(() => () => undefined),
-    openExternalUrl: vi.fn(async () => undefined),
   };
 }
 
@@ -432,7 +338,7 @@ describe("Undo last edit in a Document Collection", () => {
     const view = renderPage(makeBridge([task("rec-1", "Plan")]));
     const saves = () => {
       for (const kind of ["saving", "saved-here"] as const) {
-        docMock.current = engineDoc({ available: true, doc, saveState: { kind } });
+        docMock.current = engineDocState({ available: true, doc, saveState: { kind } });
         view.rerender(page());
       }
     };

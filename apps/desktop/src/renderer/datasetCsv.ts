@@ -5,10 +5,15 @@ import {
   type AppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import type { DatasetRowOutcome } from "@dohc/cli/dataset";
-import { isDatasetWebAddress, type DatasetOperation } from "@dohc/security-contract/dataset";
+import {
+  isDatasetDate,
+  isDatasetWebAddress,
+  type DatasetOperation,
+} from "@dohc/security-contract/dataset";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import {
   parsePage,
+  validRelationValue,
   type TransactionalCursor,
   type TransactionalField,
 } from "./transactionalCollectionModel";
@@ -38,7 +43,8 @@ export interface CsvPreview {
   fields: TransactionalField[];
   rows: CsvPreviewRow[];
 }
-export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "failed" | "uncertain";
+const CSV_OUTCOMES = ["pending", "invalid", "accepted", "refused", "failed", "uncertain"] as const;
+export type CsvOutcome = (typeof CSV_OUTCOMES)[number];
 /** Rows an import sends, in this order. Failed ones go last, so rows that always fail cannot hold back the rest. */
 export const RETRYABLE: ReadonlySet<CsvOutcome> = new Set(["pending", "uncertain", "failed"]);
 export interface CsvImportRow extends CsvPreviewRow {
@@ -217,16 +223,9 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
     case "select":
       if (field.options?.includes(raw)) return raw;
       throw Error(`Choose a listed option for ${field.name}.`);
-    case "date": {
-      const date = new Date(`${raw}T00:00:00.000Z`);
-      if (
-        !/^\d{4}-\d{2}-\d{2}$/.test(raw) ||
-        !Number.isFinite(date.getTime()) ||
-        date.toISOString().slice(0, 10) !== raw
-      )
-        throw Error(`Use YYYY-MM-DD for ${field.name}.`);
+    case "date":
+      if (!isDatasetDate(raw)) throw Error(`Use YYYY-MM-DD for ${field.name}.`);
       return raw;
-    }
     case "url":
       if (isDatasetWebAddress(raw)) return raw;
       throw Error(`Enter a web address for ${field.name}.`);
@@ -256,21 +255,11 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
       } catch {
         throw Error(`Use a JSON record key for ${field.name}.`);
       }
-      const key = (entry: unknown) =>
-        (typeof entry === "string" && entry.length > 0 && entry.length <= 1024) ||
-        (typeof entry === "number" && Number.isSafeInteger(entry));
-      if (
-        field.relation?.many
-          ? !Array.isArray(value) ||
-            value.length > 100 ||
-            !value.every(key) ||
-            new Set(value.map((entry) => JSON.stringify(entry))).size !== value.length
-          : !key(value)
-      )
+      if (!validRelationValue(field, value))
         throw Error(
           `Use ${field.relation?.many ? "a JSON array of record keys" : "a JSON record key"} for ${field.name}.`,
         );
-      return value as AppBackendJson;
+      return value;
     }
   }
 }
@@ -503,9 +492,7 @@ export async function exportDatasetCsv(input: {
         .map((field) => {
           const value = row.values[field.fieldId];
           return csvCell(
-            field.type === "relation" && value !== undefined && value !== null
-              ? JSON.stringify(value)
-              : value,
+            field.type === "relation" && typeof value === "string" ? JSON.stringify(value) : value,
             safe,
           );
         })
@@ -567,9 +554,7 @@ export function parseCsvImportReport(
       !/^[0-9a-f-]{36}$/.test(item.idempotencyKey) ||
       keys.has(item.idempotencyKey) ||
       typeof item.outcome !== "string" ||
-      !["pending", "invalid", "accepted", "refused", "failed", "uncertain"].includes(
-        item.outcome,
-      ) ||
+      !CSV_OUTCOMES.some((outcome) => outcome === item.outcome) ||
       !object(item.values) ||
       Object.keys(item.values).some((id) => !allowed.has(id)) ||
       !Array.isArray(item.errors) ||

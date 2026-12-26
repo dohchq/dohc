@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 
 /** The Collection owns uncertain writes so closing History never loses their retry identity. */
@@ -15,20 +16,12 @@ export function useCollectionHistoryUndo(props: {
     [busy, setBusy] = useState(false);
   const pendingRef = useRef<TransactionalInvoke | null>(null),
     locked = useRef(false);
-  const alive = useRef(true),
-    active = useRef<AbortController | null>(null);
+  const { alive, active } = useCollectionRequest();
   const currentRevision = useRef({
     revision: props.revision,
     revisionSha256: props.revisionSha256,
   });
   const invalidated = useRef(new WeakSet<TransactionalInvoke>());
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
   useLayoutEffect(() => {
     currentRevision.current = { revision: props.revision, revisionSha256: props.revisionSha256 };
     const input = pendingRef.current;

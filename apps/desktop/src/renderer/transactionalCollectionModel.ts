@@ -9,7 +9,9 @@ import {
 } from "@dohc/security-contract/dataset";
 import type { CollectionValue } from "@dohc/workspace-contracts";
 
-export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
+export type TransactionalField = Omit<DatasetColumnField, "sqlColumn"> & {
+  relationTargetsPrimaryKey?: boolean;
+};
 /** The grid, Library and field review use the same read. A second operation has its own field list. */
 export function tableRead(operations: readonly DatasetOperation[], tableId: string) {
   return operations.find(
@@ -53,7 +55,14 @@ export function transactionalDescription(
       tableId: table.tableId,
       name: table.name,
       primaryKeyFieldId: table.primaryKeyFieldId,
-      fields: datasetColumnFields(table),
+      fields: datasetColumnFields(table).map((field) => {
+        const target = field.relation;
+        if (!target) return field;
+        const related = description.tables.find((item) => item.tableId === target.tableId);
+        return related?.primaryKeyFieldId === target.fieldId
+          ? { ...field, relationTargetsPrimaryKey: true }
+          : field;
+      }),
     })),
     operations: description.operations,
   };
@@ -77,12 +86,14 @@ export function object(value: AppBackendJson): Record<string, AppBackendJson> {
     throw new Error("The Collection returned an invalid result.");
   return value;
 }
-function key(value: AppBackendJson | undefined): string | number {
-  if (
+function isRecordKey(value: unknown): value is string | number {
+  return (
     (typeof value === "string" && value.length > 0 && value.length <= 1024) ||
     (typeof value === "number" && Number.isSafeInteger(value))
-  )
-    return value;
+  );
+}
+function key(value: AppBackendJson | undefined): string | number {
+  if (isRecordKey(value)) return value;
   throw new Error("The Collection returned an invalid record ID.");
 }
 export function parsePage(
@@ -206,6 +217,23 @@ export function isEmptyValue(value: AppBackendJson): boolean {
 /** Whether a cell already holds a value. Nothing typed is the same nothing, however the field stores it. */
 export const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
   JSON.stringify(a) === JSON.stringify(b) || (isEmptyValue(a) && isEmptyValue(b));
+// Only numeric primary keys need to be integers. A relation can also
+// point to a required unique text or number field.
+export function validRelationValue(
+  field: TransactionalField,
+  value: unknown,
+): value is AppBackendJson {
+  const validKey = field.relationTargetsPrimaryKey
+    ? isRecordKey
+    : (key: unknown) =>
+        typeof key === "string" || (typeof key === "number" && Number.isFinite(key));
+  return field.relation?.many
+    ? Array.isArray(value) &&
+        value.length <= 100 &&
+        value.every(validKey) &&
+        new Set(value).size === value.length
+    : validKey(value);
+}
 export function inputProblem(field: TransactionalField, value: AppBackendJson): string | null {
   if (value === null || value === "") return field.required ? `Enter ${field.name}.` : null;
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value)))
@@ -217,20 +245,8 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
     (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value))
   )
     return `Choose a file for ${field.name}.`;
-  if (field.type === "relation") {
-    const validKey = (key: AppBackendJson) =>
-      (typeof key === "string" && key.length > 0 && key.length <= 1024) ||
-      (typeof key === "number" && Number.isSafeInteger(key));
-    if (
-      field.relation?.many
-        ? !Array.isArray(value) ||
-          value.length > 100 ||
-          !value.every(validKey) ||
-          new Set(value.map((key) => JSON.stringify(key))).size !== value.length
-        : !validKey(value)
-    )
-      return `Choose a related record for ${field.name}.`;
-  }
+  if (field.type === "relation" && !validRelationValue(field, value))
+    return `Choose a related record for ${field.name}.`;
   if (field.type === "url" && (typeof value !== "string" || !isDatasetWebAddress(value)))
     return "Enter a web address.";
   return null;

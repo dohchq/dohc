@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import { ArrowRight, Minus, Pencil, Plus, TriangleAlert } from "lucide-react";
 import {
   datasetRevisionsPreserveAccess,
@@ -21,7 +22,6 @@ import {
   type MigrationDataPreviewProps,
 } from "./CollectionMigrationDataPreview";
 
-export type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
 export function boundAppStatusLabel(status: "compatible" | "needs-refresh" | "incompatible") {
   return status === "incompatible"
     ? "Needs update"
@@ -325,16 +325,8 @@ function ScopedMigrationReview(props: CollectionMigrationReviewDialogProps) {
   const [invalid, setInvalid] = useState<string | null>(null),
     [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
-  const active = useRef<AbortController | null>(null),
-    alive = useRef(true),
-    locked = useRef(false);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { alive, active } = useCollectionRequest();
+  const locked = useRef(false);
   const diff = useMemo(
     () => (preparation ? changes(preparation.previousRevision, preparation.revision) : []),
     [preparation],
