@@ -124,6 +124,16 @@ export function fixture() {
   return {
     storage,
     publicationId: publication.publicationId,
+    grantUser(grantId: string, userId: string, access: "view" | "edit" = "view") {
+      storage.tx(() =>
+        storage.db
+          .prepare(
+            `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+         VALUES(?,'s','user',?,NULL,?,1,'active',1,NULL,NULL)`,
+          )
+          .run(grantId, userId, access),
+      );
+    },
     link(id: string, expiresAtMs: number): AppBackendAuth {
       storage.mintLinkSession({
         session: {
