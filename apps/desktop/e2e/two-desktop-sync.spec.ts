@@ -160,6 +160,20 @@ async function logSyncStatus(
   }
 }
 
+// The relay keeps its database inside the first workspace's scratch folder.
+// Windows cannot remove that folder while the database is open.
+async function closeRelayWorkspace(first: Workspace, left: Desktop | null, relay: Relay | null) {
+  try {
+    await left?.close();
+  } finally {
+    try {
+      await relay?.stop();
+    } finally {
+      await first.cleanup();
+    }
+  }
+}
+
 async function openLiveDocument(page: Page) {
   const document = await openHomeFile(page, "shared.md");
   await expect(document.getByTestId("markdown-source-toggle")).toBeVisible();
@@ -569,15 +583,7 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -690,15 +696,7 @@ test("@two-client two desktops that open a document offline each show the other'
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -786,15 +784,7 @@ test("@two-client an image added to an open sketch shows on the other desktop an
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -895,15 +885,7 @@ test("@two-client a computer the server has no room for still gets the other's c
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -1035,15 +1017,7 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     try {
       await cleanupDesktopWorkspace(right, second);
     } finally {
-      try {
-        await left?.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -1232,15 +1206,7 @@ test("@two-client a server that lost everything gets each computer's work back i
     } finally {
       await cleanupDesktopWorkspace(fresh, third);
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -1347,12 +1313,14 @@ for (const kind of ["keep-current", "keep-incoming"] as const)
       await appendFile(join(second.rootPath, kept["shared.md"]), "\nFrom the right.\n");
       await bothAre(edited);
     } finally {
-      await logSyncStatus(workspaceId, [
-        ["left", left],
-        ["right", right],
-      ]);
-      await cleanupDesktopWorkspace(right, second);
-      await cleanupDesktopWorkspace(left, first);
-      await relay?.stop();
+      try {
+        await logSyncStatus(workspaceId, [
+          ["left", left],
+          ["right", right],
+        ]);
+      } finally {
+        await cleanupDesktopWorkspace(right, second);
+        await closeRelayWorkspace(first, left, relay);
+      }
     }
   });

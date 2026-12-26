@@ -1114,7 +1114,9 @@ test("a runner that exits silently says why under the message and posts a notice
     await page.getByTestId("notice-center-toggle").click();
     // The title names the Room's conversation after what happened.
     const center = page.getByTestId("notice-center");
-    await expect(center.getByText(/^Nova did not reply in #/u)).toBeVisible();
+    const current = page.locator("[data-current-canvas]");
+    const noticeTitle = `Nova did not reply in "${await current.getAttribute("aria-label")}"`;
+    await expect(center.getByText(noticeTitle, { exact: true })).toBeVisible();
     await expect(center.getByText("Its run ended with an error.", { exact: true })).toBeVisible();
     const messages = page.getByTestId("chats-lane-message");
     await expect(messages).toHaveCount(1);
@@ -1157,7 +1159,6 @@ test("a runner that exits silently says why under the message and posts a notice
     // Agent replies wait while paused, so the run starts only once the
     // person has left its Room.
     await panel.getByRole("button", { name: "Back to the conversation" }).click();
-    const current = page.locator("[data-current-canvas]");
     const asked = (await current.getAttribute("data-current-canvas"))!;
     await setDispatchPaused(page, true);
     await askInRoom(current.locator("[data-canvas-room]"));
@@ -1170,7 +1171,7 @@ test("a runner that exits silently says why under the message and posts a notice
     await setDispatchPaused(page, false);
 
     const toasts = page.getByTestId("notice-toasts");
-    await expect(toasts).toContainText(/Nova did not reply in #/u);
+    await expect(toasts).toContainText(noticeTitle);
     await waitForVisibleAnimations(page);
     if (process.env.UI_AUDIT_SHOT_DIR) {
       for (const theme of ["light", "dark"]) {
