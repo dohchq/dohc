@@ -34,8 +34,6 @@ pub const MAX_PUBLIC_MARKDOWN_BYTES: usize = 2 * 1024 * 1024;
 
 /// Fold the append-only update log into a full-state snapshot (and prune the
 /// folded updates) once this many updates accumulate past the latest snapshot.
-/// Matches the TS driver's `DEFAULT_COMPACTION_THRESHOLD`. This retention bound
-/// keeps the log finite.
 pub const DEFAULT_COMPACTION_THRESHOLD: u32 = 64;
 
 /// Maximum projected artifact size materialized in one settle, in

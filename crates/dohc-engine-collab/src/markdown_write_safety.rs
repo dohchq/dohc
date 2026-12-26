@@ -90,8 +90,7 @@ impl MarkdownConversionConsent {
     }
 
     pub fn revoke(&self) {
-        self.consumed
-            .store(true, std::sync::atomic::Ordering::Release);
+        self.committed();
     }
 
     /// Revoke in-flight clones and retain the same session's unconsumed consent for a refused reset.
@@ -277,19 +276,9 @@ pub fn check_witness(
     path: &str,
     resolver: Option<&crate::reader_resolver::ReaderResolver>,
 ) -> Result<bool, CollabError> {
-    if !doc.has_markdown_witness() {
-        return Ok(true);
-    }
-    if doc
-        .markdown_source_reference()
-        .and_then(|reference| doc.markdown_source(&reference))
-        .is_none()
-    {
-        return Ok(false);
-    }
     match resolver {
         Some(resolver) => resolver.check_witness(doc, key, path),
-        None => Ok(false),
+        None => Ok(!doc.has_markdown_witness()),
     }
 }
 
@@ -342,15 +331,22 @@ mod tests {
             None
         ));
         assert!(claimed.for_originated_claim("claim".into()).is_none());
+        assert!(!consent.is_consumed());
+        let consent = Arc::new(consent);
+        Arc::clone(&consent).revoke();
+        assert!(consent.is_consumed());
     }
 
     #[tokio::test]
     async fn checker_failure_never_grants_safety() {
         let doc = Ydoc::wire();
-        doc.rewrite_content_to_markdown_preserving_source(crate::ContentKind::Richdoc, "plain")
-            .unwrap();
         let key = DocKey::new("w", "main", "object").unwrap();
         let resolver = crate::reader_resolver::ReaderResolver::new(Arc::new(Reader::new(None)));
+        assert!(check_witness(&doc, &key, "note.md", None).unwrap());
+        assert!(check_witness(&doc, &key, "note.md", Some(&resolver)).unwrap());
+        doc.rewrite_content_to_markdown_preserving_source(crate::ContentKind::Richdoc, "plain")
+            .unwrap();
+        assert!(!check_witness(&doc, &key, "note.md", None).unwrap());
         let Err(CollabError::MarkdownWitnessCheckPending { pending, .. }) =
             check_witness(&doc, &key, "note.md", Some(&resolver))
         else {

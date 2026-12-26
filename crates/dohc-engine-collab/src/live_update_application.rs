@@ -2033,8 +2033,7 @@ pub fn apply_committed_with_settlement_limit(
             if let Some(max) = max_applications {
                 let owed_audits = crate::markdown_write_obligations::pending_in(tx, &key.workspace_id)?
                     .into_iter().filter(|owed| owed.key == key && owed.kind == crate::markdown_write_obligations::Kind::AuditedSettle)
-                    .map(|owed| serde_json::from_value::<crate::markdown_write_obligations::AuditedRetry>(owed.retry_inputs)
-                        .map_err(|_| ApplicationError::Corrupt))
+                    .map(|owed| owed.audited_retry().map_err(|_| ApplicationError::Corrupt))
                     .collect::<Result<Vec<_>, _>>()?;
                 if owed_audits.iter().any(|retry| retry.namespace == held.namespace
                     && retry.binding.lineage_claim_id == b.lineage_claim_id
