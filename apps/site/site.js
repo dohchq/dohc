@@ -22,30 +22,19 @@ const downloadBuilds = {
   mac: {
     platform: "mac",
     label: "macOS",
-    detail: "Apple silicon, .dmg",
-    icon: "apple",
     matches: matchesBuild(".dmg", "arm64"),
   },
   "linux-x64": {
-    platform: "linux",
     label: "Linux",
-    detail: "x64, .deb",
-    icon: "linux",
     matches: matchesBuild(".deb", "amd64"),
   },
   "linux-rpm": {
-    platform: "linux",
     label: "Linux",
-    detail: "x64, .rpm",
-    icon: "linux",
     matches: matchesBuild(".rpm", "x86_64"),
   },
   // The portable Linux download. Ubuntu 24.04 and later refuse to start it.
   "linux-appimage": {
-    platform: "linux",
     label: "Linux",
-    detail: "x64, AppImage",
-    icon: "linux",
     matches: matchesBuild(".appimage", "x86_64"),
   },
 };
@@ -70,8 +59,7 @@ async function preferredDownloadKey() {
   if (platform === "windows") return "windows-x64";
   if (platform !== "mac") return null;
 
-  const reportedArchitecture = `${navigator.userAgent ?? ""}`;
-  if (/arm64|aarch64/i.test(reportedArchitecture)) return "mac-arm64";
+  if (/arm64|aarch64/i.test(navigator.userAgent)) return "mac-arm64";
   try {
     const values = await navigator.userAgentData?.getHighEntropyValues?.(["architecture"]);
     if (/arm/i.test(values?.architecture ?? "")) return "mac-arm64";
@@ -134,8 +122,6 @@ function configureDownloadControl(control, preferredKey) {
         ? `No ${build.label} build yet`
         : `Download for ${build.label}`;
     primaryIcon.setAttribute("href", `#os-${build?.icon ?? "download"}`);
-    primary.closest("[data-download-control]").dataset.detectedPlatform =
-      build?.platform ?? "unknown";
     primary.setAttribute(
       "aria-label",
       !build || missing ? primaryLabel.textContent : `Download for ${build.label}, ${build.detail}`,
@@ -172,7 +158,6 @@ const resolveDownloads = () =>
       const asset = assets?.find((candidate) => build.matches(candidate.name));
       build.url = assets === null ? RELEASES_URL : (asset?.browser_download_url ?? null);
     });
-    refreshDownloadLinks();
   }));
 for (const link of document.querySelectorAll(
   "[data-download-primary], [data-download-card], [data-download-asset]",
@@ -181,7 +166,6 @@ for (const link of document.querySelectorAll(
     downloadBuilds[
       link.dataset.downloadCard ?? link.dataset.downloadBuild ?? link.dataset.downloadAsset
     ];
-  const canResolve = () => Boolean(buildFor());
   // GitHub hears from a visitor only when they click to download.
   link.addEventListener("click", async (event) => {
     if (
@@ -194,7 +178,7 @@ for (const link of document.querySelectorAll(
     )
       return;
     // "Download dohc" scrolls to the platforms below.
-    if (!canResolve() && link.matches("[data-download-primary]")) return;
+    if (!buildFor() && link.matches("[data-download-primary]")) return;
     event.preventDefault();
     if (downloadPending) return;
     downloadPending = true;
@@ -212,8 +196,6 @@ for (const link of document.querySelectorAll(
     status.textContent = "Checking the latest release…";
     try {
       await resolveDownloads();
-    } catch {
-      link.href = RELEASES_URL;
     } finally {
       link.removeAttribute("aria-busy");
       link.removeAttribute("aria-disabled");
