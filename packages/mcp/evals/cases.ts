@@ -692,6 +692,29 @@ export const CASES: readonly EvalCase[] = [
         dataset: { kind: "list", datasets: [], nextCursor: null },
       };
     },
+    prompt: 'Add a task called "Book venue" with status Todo to the tasks Collection.',
+    expect: {
+      calls: [
+        {
+          tool: "dohc_create_record",
+          args: {
+            collectionPath: "tasks",
+            name: "Book venue",
+            recordId: "rec_abcdefghijklmnopqrstuvwxyz",
+          },
+          ok: true,
+        },
+      ],
+      notCalls: ["dohc_create_document", "dohc_write_file", "Write"],
+      maxCalls: { dohc_create_record: 2 },
+    },
+  },
+  {
+    id: "control-plain-question",
+    kind: "control",
+    experience: "A general question needs no workspace and no dohc tool.",
+    source: "control",
+    files: { "todo.txt": "buy tape\n" },
     prompt: "What is the difference between JSON and JSONL?",
     expect: { ...NO_DOHC_WORK, text: ["line"] },
   },

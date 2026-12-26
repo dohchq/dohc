@@ -201,7 +201,6 @@ function summary(input: {
   ];
   for (const evalCase of input.cases) {
     const count = counts.get(evalCase.id);
-    const rows = input.rows.filter((row) => row.case === evalCase.id);
     const verdict = !count ? "error" : count.passed * 2 > count.graded ? "pass" : "FAIL";
     const earlier = before?.get(evalCase.id);
     // A case that passed every baseline sample and fails now is a regression.

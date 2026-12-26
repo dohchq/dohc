@@ -41,6 +41,7 @@ import {
   dohcDatasetOperations,
   generateDatasetOperations,
 } from "@dohc/security-contract/dataset-operations";
+import { parseCollectionRecordFields } from "@dohc/workspace-contracts/collection-values";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
 import {
   APP_PUBLISH_VERSION,
@@ -701,10 +702,10 @@ export async function createEverydayDesktop(
   >();
   const appApprovals = new Map<string, PendingAppApproval>();
   const appPublications = new Map<string, StoredAppPublication>();
-  const recordText = (id: string, fields: Record<string, unknown>, body: string) =>
+  const recordText = (id: string | undefined, fields: Record<string, unknown>, body: string) =>
     [
       "---",
-      `dohc_record_id: ${id}`,
+      ...(id ? [`dohc_record_id: ${id}`] : []),
       ...Object.entries(fields).map(([key, value]) => `${key}: ${JSON.stringify(value)}`),
       "---",
       "",
@@ -2351,18 +2352,20 @@ export async function createEverydayDesktop(
     collectionSetFields: async (args: Args) => {
       const path = (await resolveWorkspacePath(root, String(args.recordPath), "write")).normalized;
       const fields = (args.fields as Record<string, unknown>) ?? {};
-      for (const rows of collections.values()) {
-        const hit = rows.find((row) => row.path === path);
-        if (!hit) continue;
-        const current = await readWorkspaceText(root, path);
-        if (current === null) break;
-        const values = { ...hit.values, ...fields };
-        const body = current.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n(?:\r?\n)?/u, "");
-        await writeWorkspaceText(root, path, recordText(hit.id, values, body), onWrite);
-        hit.values = values;
-        return { ok: true, recordPath: path };
-      }
-      return { ok: false, reason: `Collection record not found: ${path}` };
+      const current = await readWorkspaceText(root, path);
+      if (current === null || !/\.md$/i.test(path))
+        return { ok: false, reason: `Collection record not found: ${path}` };
+      const header = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n(?:\r?\n)?|$)/u.exec(current)?.[0];
+      const prior = header ? parseCollectionRecordFields(header) : {};
+      if (!prior || (!header && /^---\r?\n/u.test(current)))
+        return { ok: false, reason: `Cannot read frontmatter: ${path}` };
+      const hit = collections.get(posix.dirname(path))?.find((row) => row.path === path);
+      const { dohc_record_id: id, ...values } = { ...prior, ...fields };
+      const body = current.slice(header?.length ?? 0);
+      const text = recordText(hit?.id ?? (typeof id === "string" ? id : undefined), values, body);
+      await writeWorkspaceText(root, path, text, onWrite);
+      if (hit) hit.values = values;
+      return { ok: true, recordPath: path };
     },
     versionList: () => ({ ok: true, versions: [main], activeVersionId: main.id }),
     versionSwitch: noVersion,
