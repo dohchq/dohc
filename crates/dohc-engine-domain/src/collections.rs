@@ -6,7 +6,7 @@
 
 use dohc_engine_storage::text;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -3716,22 +3716,38 @@ fn index_frontmatter_apply_in_tx(
     let authored_after = authored_after.as_object();
     let applied_frontmatter_unchanged = collection_mappings_equal(before, after_object);
     let authored_frontmatter_unchanged = collection_mappings_equal(authored_before, authored_after);
-    let mut keys = HashSet::new();
-    if let Some(values) = before {
-        keys.extend(values.keys().map(String::as_str));
-    }
-    if let Some(values) = after_object {
-        keys.extend(values.keys().map(String::as_str));
-    }
-    let mut keys = keys.into_iter().collect::<Vec<_>>();
-    keys.sort_unstable();
-    for field_name in keys {
-        if field_name == RECORD_ID_FRONTMATTER_KEY {
-            continue;
-        }
-        let previous = before.and_then(|values| values.get(field_name));
-        let next = after_object.and_then(|values| values.get(field_name));
-        if !optional_collection_values_equal(previous, next) {
+    // History IDs break timestamp ties. Journal applied changes first, then
+    // authored changes that the final map resolved away, each in name order.
+    for (old, new, authored) in [
+        (before, after_object, false),
+        (authored_before, authored_after, true),
+    ] {
+        let keys: BTreeSet<&str> = old
+            .into_iter()
+            .chain(new)
+            .flat_map(|values| values.keys().map(String::as_str))
+            .collect();
+        for field_name in keys {
+            if field_name == RECORD_ID_FRONTMATTER_KEY {
+                continue;
+            }
+            let previous = old.and_then(|values| values.get(field_name));
+            let next = new.and_then(|values| values.get(field_name));
+            if optional_collection_values_equal(previous, next) {
+                continue;
+            }
+            // A replay on the lineage base carries the author's full delete
+            // set, including items earlier updates replaced. Only an authored
+            // insert can be distinguished from these apparent removals.
+            if authored
+                && (next.is_none()
+                    || !optional_collection_values_equal(
+                        before.and_then(|values| values.get(field_name)),
+                        after_object.and_then(|values| values.get(field_name)),
+                    ))
+            {
+                continue;
+            }
             let history_id = insert_field_history(
                 conn,
                 workspace_id,
@@ -3751,57 +3767,6 @@ fn index_frontmatter_apply_in_tx(
                     field_name: field_name.to_owned(),
                     previous_json: history_value(previous)?,
                     next_json: history_value(next)?,
-                    history_id,
-                });
-            }
-        }
-    }
-    let mut authored_keys = HashSet::new();
-    if let Some(values) = authored_before {
-        authored_keys.extend(values.keys().map(String::as_str));
-    }
-    if let Some(values) = authored_after {
-        authored_keys.extend(values.keys().map(String::as_str));
-    }
-    let mut authored_keys = authored_keys.into_iter().collect::<Vec<_>>();
-    authored_keys.sort_unstable();
-    for field_name in authored_keys {
-        if field_name == RECORD_ID_FRONTMATTER_KEY {
-            continue;
-        }
-        let previous = before.and_then(|values| values.get(field_name));
-        let applied = after_object.and_then(|values| values.get(field_name));
-        let authored_previous = authored_before.and_then(|values| values.get(field_name));
-        let authored_next = authored_after.and_then(|values| values.get(field_name));
-        // A delta update carries the author's full delete set, so replaying it
-        // on the lineage base deletes items earlier updates already replaced
-        // and reads as a removal the author never made. Inserts come only
-        // from the author, so an authored change with a present next value is
-        // genuine; an authored `-> absent` cannot be told apart from that
-        // replay artifact and is never journaled.
-        if optional_collection_values_equal(previous, applied)
-            && !optional_collection_values_equal(authored_previous, authored_next)
-            && authored_next.is_some()
-        {
-            let history_id = insert_field_history(
-                conn,
-                workspace_id,
-                version_id,
-                &record_id,
-                field_name,
-                authored_previous,
-                authored_next,
-                author_origin_id,
-                attribution,
-                source_update,
-                released,
-                recorded_at_ms,
-            )?;
-            if let Some(history_id) = history_id {
-                field_facts.push(CollectionFieldChangeFact {
-                    field_name: field_name.to_owned(),
-                    previous_json: history_value(authored_previous)?,
-                    next_json: history_value(authored_next)?,
                     history_id,
                 });
             }
@@ -4352,14 +4317,7 @@ fn ensure_historical_record_owners_backfilled(
     // A workspace can reconcile before its versioning bootstrap has run. The
     // marker row references `versions`, and a version that does not exist has
     // no moments to index, so defer the backfill until the row exists.
-    let version_exists = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-            params![workspace_id, version_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if !version_exists {
+    if !crate::store::version_exists(tx, workspace_id, version_id)? {
         return Ok(());
     }
 
@@ -4606,14 +4564,7 @@ fn persist_reconcile_state(
     state_digest: Option<&str>,
     schema_digests: &BTreeMap<String, String>,
 ) -> Result<(), crate::DomainError> {
-    let version_exists: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-        )
-        .map_err(crate::DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id], |row| row.get(0))
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if !version_exists {
+    if !crate::store::version_exists(conn, workspace_id, version_id)? {
         return Ok(());
     }
     let schema_digests_json = json_text(schema_digests)?;
@@ -4785,26 +4736,20 @@ pub fn reconcile_collections_in_tx(
         .filter(|(_, _, parsed)| !uses_newer_version(&parsed.reasons))
         .map(|(_, collection_path, parsed)| (collection_path.as_str(), &parsed.schema))
         .collect();
-    let records: Vec<&CollectionSnapshot> = snapshots
+    let (records, malformed): (Vec<&CollectionSnapshot>, Vec<_>) = snapshots
         .iter()
         .filter(|snapshot| {
             is_collection_markdown_path(&snapshot.path)
                 && collection_schemas.contains_key(parent_path(&snapshot.path))
-                && (snapshot.text.is_empty()
-                    || markdown_frontmatter_json_with_body(&snapshot.text).is_some())
         })
-        .collect();
+        .partition(|snapshot| markdown_frontmatter_json(&snapshot.text).is_some());
     let current_paths: HashSet<&str> = records.iter().map(|record| record.path.as_str()).collect();
-    let present_malformed_records: Vec<&CollectionSnapshot> = snapshots
-        .iter()
-        .filter(|snapshot| {
-            is_collection_markdown_path(&snapshot.path)
-                && collection_schemas.contains_key(parent_path(&snapshot.path))
-                && !current_paths.contains(snapshot.path.as_str())
-        })
-        .collect();
     let mut present_malformed_owners = HashMap::new();
-    for snapshot in &present_malformed_records {
+    for snapshot in &malformed {
+        // A readable head at the same path still takes precedence.
+        if current_paths.contains(snapshot.path.as_str()) {
+            continue;
+        }
         let existing_owner = existing_by_object_id
             .get(snapshot.object_id.as_str())
             .and_then(|binding| {
@@ -4834,12 +4779,9 @@ pub fn reconcile_collections_in_tx(
         .filter(|(_, remains_in_collection)| *remains_in_collection)
         .map(|(record_id, _)| record_id.clone())
         .collect();
-    let current_object_ids: HashSet<&str> = snapshots
+    let current_object_ids: HashSet<&str> = records
         .iter()
-        .filter(|snapshot| {
-            is_collection_markdown_path(&snapshot.path)
-                && collection_schemas.contains_key(parent_path(&snapshot.path))
-        })
+        .chain(&malformed)
         .map(|snapshot| snapshot.object_id.as_str())
         .collect();
     let current_ids: HashMap<&str, String> = records
@@ -4931,7 +4873,6 @@ pub fn reconcile_collections_in_tx(
 
     let mut desired = Vec::with_capacity(records.len());
     let mut claimed_ids: HashMap<String, String> = HashMap::new();
-    let mut adoptions = Vec::new();
     for record in records {
         let collection_path = parent_path(&record.path).to_owned();
         let parsed_id = current_ids.get(record.path.as_str()).cloned();
@@ -5011,19 +4952,12 @@ pub fn reconcile_collections_in_tx(
             claimed_ids.insert(bound_id.clone(), record.path.clone());
             desired.push(DesiredRecordBinding {
                 record_id: Some(bound_id.clone()),
-                collection_path: collection_path.clone(),
+                collection_path,
                 file_path: record.path.clone(),
                 object_id: record.object_id.clone(),
                 adoption_state: "pending",
                 index_initialized: existing_same_object
                     .is_some_and(|binding| binding.index_initialized),
-            });
-            adoptions.push(CollectionAdoptionCandidate {
-                record_id: bound_id.clone(),
-                collection_path,
-                file_path: record.path.clone(),
-                object_id: record.object_id.clone(),
-                lossless_insertion_required: false,
             });
             continue;
         }
@@ -5048,8 +4982,8 @@ pub fn reconcile_collections_in_tx(
                     engine_authored_record_id_range(&record.text, &record_id).is_some();
                 claimed_ids.insert(fresh_id.clone(), record.path.clone());
                 desired.push(DesiredRecordBinding {
-                    record_id: Some(fresh_id.clone()),
-                    collection_path: collection_path.clone(),
+                    record_id: Some(fresh_id),
+                    collection_path,
                     file_path: record.path.clone(),
                     object_id: record.object_id.clone(),
                     adoption_state: if lossless_remint_required {
@@ -5058,13 +4992,6 @@ pub fn reconcile_collections_in_tx(
                         "pending"
                     },
                     index_initialized: false,
-                });
-                adoptions.push(CollectionAdoptionCandidate {
-                    record_id: fresh_id,
-                    collection_path,
-                    file_path: record.path.clone(),
-                    object_id: record.object_id.clone(),
-                    lossless_insertion_required: lossless_remint_required,
                 });
             } else {
                 used_ids.insert(record_id.clone());
@@ -5076,22 +5003,13 @@ pub fn reconcile_collections_in_tx(
                     .or_else(|| existing_by_record_id.get(record_id.as_str()).copied())
                     .is_some_and(|binding| binding.index_initialized);
                 desired.push(DesiredRecordBinding {
-                    record_id: Some(record_id.clone()),
-                    collection_path: collection_path.clone(),
+                    record_id: Some(record_id),
+                    collection_path,
                     file_path: record.path.clone(),
                     object_id: record.object_id.clone(),
                     adoption_state: if needs_adoption { "pending" } else { "adopted" },
                     index_initialized,
                 });
-                if needs_adoption {
-                    adoptions.push(CollectionAdoptionCandidate {
-                        record_id,
-                        collection_path,
-                        file_path: record.path.clone(),
-                        object_id: record.object_id.clone(),
-                        lossless_insertion_required: false,
-                    });
-                }
             }
             continue;
         }
@@ -5103,8 +5021,8 @@ pub fn reconcile_collections_in_tx(
         };
         claimed_ids.insert(record_id.clone(), record.path.clone());
         desired.push(DesiredRecordBinding {
-            record_id: Some(record_id.clone()),
-            collection_path: collection_path.clone(),
+            record_id: Some(record_id),
+            collection_path,
             file_path: record.path.clone(),
             object_id: record.object_id.clone(),
             adoption_state: if lossless_insertion_required {
@@ -5114,13 +5032,6 @@ pub fn reconcile_collections_in_tx(
             },
             index_initialized: existing_same_object
                 .is_some_and(|binding| binding.index_initialized),
-        });
-        adoptions.push(CollectionAdoptionCandidate {
-            record_id,
-            collection_path,
-            file_path: record.path.clone(),
-            object_id: record.object_id.clone(),
-            lossless_insertion_required,
         });
     }
 
@@ -5422,9 +5333,24 @@ pub fn reconcile_collections_in_tx(
     }
     let relation_cleanups =
         dangling_relation_cleanups(tx, workspace_id, version_id, &present_malformed_record_ids)?;
-    let is_clean = adoptions.is_empty()
-        && relation_cleanups.is_empty()
-        && open_conflict_objects.is_empty()
+    let adoptions = desired
+        .iter()
+        .filter_map(|binding| {
+            let lossless_insertion_required = match binding.adoption_state {
+                "pending" => false,
+                "pending-lossless" => true,
+                _ => return None,
+            };
+            Some(CollectionAdoptionCandidate {
+                record_id: binding.record_id.clone()?,
+                collection_path: binding.collection_path.clone(),
+                file_path: binding.file_path.clone(),
+                object_id: binding.object_id.clone(),
+                lossless_insertion_required,
+            })
+        })
+        .collect();
+    let is_clean = relation_cleanups.is_empty()
         && open_conflict_paths.is_empty()
         && desired
             .iter()
@@ -5664,15 +5590,20 @@ pub fn decline_oversized_collection_adoption_in_tx(
 }
 
 fn active_version_id(conn: &Connection, workspace_id: &str) -> Result<String, crate::DomainError> {
+    crate::store::active_version_id::<Option<String>>(conn, workspace_id)?
+        .ok_or(crate::DomainError::WorkspaceNotFound)
+}
+
+fn is_received_share_store(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<bool, crate::DomainError> {
     conn.query_row(
-        "SELECT COALESCE(\
-           (SELECT version_id FROM active_versions WHERE workspace_id=?1),\
-           (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))",
+        "SELECT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1)",
         [workspace_id],
-        |row| row.get::<_, Option<String>>(0),
+        |row| row.get(0),
     )
-    .map_err(crate::DomainError::sql_corrupt)?
-    .ok_or(crate::DomainError::WorkspaceNotFound)
+    .map_err(crate::DomainError::sql_corrupt)
 }
 
 /// Pending bindings in the active version, or in a merge source before copying it.
@@ -7016,14 +6947,7 @@ pub fn get_collection_record(
     let Some(record) = record else {
         return Ok(None);
     };
-    let received: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1)",
-            [workspace_id],
-            |row| row.get(0),
-        )
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if received {
+    if is_received_share_store(conn, workspace_id)? {
         return Ok(Some(CollectionRecordDetails {
             collection,
             record,

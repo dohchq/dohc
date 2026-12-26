@@ -20,14 +20,7 @@ pub fn project_collections_in_tx(
     previous: CollectionProjection,
 ) -> Result<(CollectionProjection, Vec<String>), crate::DomainError> {
     // A received binding and its no-history guard must become visible together.
-    let received: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1)",
-            [workspace_id],
-            |row| row.get(0),
-        )
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if !received {
+    if !is_received_share_store(tx, workspace_id)? {
         return Ok((previous, Vec::new()));
     }
     let mut next = if previous.version_id.as_deref() == Some(version_id) {
