@@ -8,11 +8,12 @@ import {
 import { policy } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
 import { publicationCandidate } from "./testing/publicationCandidate";
 import { PresenceHub, presenceScopeKey } from "./presence";
-import { mkdtemp, rm, readdir } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { id, registrationDataset, operationSource, schemaSql } from "./testing/registrationDataset";
 import {
@@ -696,6 +697,7 @@ async function fixture() {
     capability,
     secret,
     serviceAccess,
+    blobDirectory: deployment.datasetBlobDirectory,
     get storage() {
       return storage;
     },
@@ -807,6 +809,23 @@ it("purges every store, preserves another owner's history, and ends recipient sh
   await deletion.purge(deleted, email);
   await f.assertPurged();
 }, 30_000);
+it("retries file cleanup in a surviving workspace after its grants are gone", async () => {
+  const f = await fixture();
+  const deletion = f.manager();
+  const collect = vi.spyOn(f.host, "collectFiles").mockRejectedValueOnce(new Error("read failed"));
+  try {
+    await expect(deletion.purge(deleted, email)).rejects.toThrow("read failed");
+  } finally {
+    collect.mockRestore();
+  }
+  // The file left behind after its upload row was removed, before the relay restarts.
+  const pending = datasetBlobPath(f.blobDirectory, otherWorkspace, sha256(email));
+  await mkdir(dirname(pending), { recursive: true });
+  await writeFile(pending, email);
+  await deletion.purge(deleted, email);
+  await f.assertPurged();
+}, 30_000);
+
 it.each(["runtime"] as const)(
   "resumes after interruption following %s",
   async (phase) => {

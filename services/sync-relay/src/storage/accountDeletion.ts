@@ -96,6 +96,8 @@ export interface DeletionManifest {
   datasets: { workspaceId: string; datasetId: string }[];
   grantIds: string[];
   publicationIds: string[];
+  /** Workspaces reached through grants, for unreferenced file collection only. */
+  receivedWorkspaceIds?: string[];
 }
 export function fenceAccount(
   storage: StorageContext,
@@ -237,26 +239,17 @@ export function fenceAccount(
         "DELETE FROM sync_relay_live_session_tickets WHERE principal_id=? OR workspace_id IN (SELECT workspace_id FROM sync_relay_workspaces WHERE owner_user_id=?)",
       )
       .run(userId, userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_push_deliveries WHERE account_user_id=?")
-      .run(userId);
+    for (const table of [
+      "sync_relay_push_deliveries",
+      "sync_relay_push_subscriptions",
+      "sync_relay_push_android_devices",
+      "sync_relay_push_revoked_sessions",
+      "sync_relay_phone_alert_preferences",
+      "sync_relay_phone_muted_workspaces",
+    ])
+      storage.db.prepare("DELETE FROM " + table + " WHERE account_user_id=?").run(userId);
     storage.db
       .prepare("DELETE FROM sync_relay_push_sender_rate WHERE sender_key='user:'||?")
-      .run(userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_push_subscriptions WHERE account_user_id=?")
-      .run(userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_push_android_devices WHERE account_user_id=?")
-      .run(userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_push_revoked_sessions WHERE account_user_id=?")
-      .run(userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_phone_alert_preferences WHERE account_user_id=?")
-      .run(userId);
-    storage.db
-      .prepare("DELETE FROM sync_relay_phone_muted_workspaces WHERE account_user_id=?")
       .run(userId);
     storage.db
       .prepare("INSERT INTO sync_relay_account_deletions VALUES(?,'fenced',?)")
@@ -297,12 +290,39 @@ export function purgeAccountRows(
 ): string[] {
   // Returns the workspaces it removed rows from, whose files may now be unnamed.
   return storage.tx(() => {
+    function refundUsage(removed: Record<string, unknown>[]) {
+      for (const row of removed) {
+        storage.db
+          .prepare(
+            "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-? WHERE workspace_id=? AND dataset_id=?",
+          )
+          .run(Number(row.storage_bytes), String(row.workspace_id), String(row.dataset_id));
+        storage.db
+          .prepare(
+            "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=?",
+          )
+          .run(Number(row.storage_bytes), String(row.workspace_id));
+      }
+    }
     storage.db.exec("PRAGMA defer_foreign_keys=ON");
     const received = storage.db
       .prepare(
         "SELECT g.grant_id,g.share_id,s.workspace_id FROM sync_relay_share_grants g JOIN sync_relay_shares s USING(share_id) WHERE g.principal_user_id=? OR lower(g.principal_email)=?",
       )
       .all(userId, normalizeEmail(email));
+    // Save the cleanup scope in the same commit that removes the grants. If file
+    // collection fails, a retry can no longer find those workspaces from the grants.
+    const receivedWorkspaceIds = new Set(manifest.receivedWorkspaceIds);
+    for (const grant of received) receivedWorkspaceIds.add(String(grant.workspace_id));
+    const key = keys.get(storage);
+    if (key !== undefined && received.length)
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_account_deletions
+           SET manifest_json=json_set(manifest_json,'$.receivedWorkspaceIds',json(?))
+           WHERE account_hash=? AND phase='runtime'`,
+        )
+        .run(JSON.stringify([...receivedWorkspaceIds]), accountDeletionIdentity(key, userId));
     // An Undo receipt must never restore one of the deleted account's grants.
     for (const grant of received)
       storage.db
@@ -359,18 +379,7 @@ export function purgeAccountRows(
           )
           .all(userId),
       );
-      for (const row of removed) {
-        storage.db
-          .prepare(
-            "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-? WHERE workspace_id=? AND dataset_id=?",
-          )
-          .run(Number(row.storage_bytes), String(row.workspace_id), String(row.dataset_id));
-        storage.db
-          .prepare(
-            "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=?",
-          )
-          .run(Number(row.storage_bytes), String(row.workspace_id));
-      }
+      refundUsage(removed);
     }
     storage.db.prepare("DELETE FROM sync_relay_ended_shares WHERE recipient_user_id=?").run(userId);
     // Someone who published in another person's workspace leaves that workspace behind.
@@ -437,18 +446,7 @@ export function purgeAccountRows(
                 (charged ? " RETURNING workspace_id,dataset_id,storage_bytes" : ""),
             )
             .all(principalKey);
-          for (const row of charged ? removed : []) {
-            storage.db
-              .prepare(
-                "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-? WHERE workspace_id=? AND dataset_id=?",
-              )
-              .run(Number(row.storage_bytes), String(row.workspace_id), String(row.dataset_id));
-            storage.db
-              .prepare(
-                "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=?",
-              )
-              .run(Number(row.storage_bytes), String(row.workspace_id));
-          }
+          if (charged) refundUsage(removed);
         }
       if (RETAINED_ACCOUNT_HISTORY.has(table)) continue;
       if (columns.includes("notice_id")) {
@@ -471,10 +469,7 @@ export function purgeAccountRows(
           .run(normalizeEmail(email));
     }
     return [
-      ...new Set([
-        ...manifest.workspaces.map((row) => row.workspaceId),
-        ...received.map((grant) => String(grant.workspace_id)),
-      ]),
+      ...new Set([...manifest.workspaces.map((row) => row.workspaceId), ...receivedWorkspaceIds]),
     ];
   });
 }
