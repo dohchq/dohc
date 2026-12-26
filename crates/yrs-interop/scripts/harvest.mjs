@@ -9,23 +9,12 @@
 // LOCAL and are never committed.
 //
 // Usage: node harvest.mjs <path-to-copied-engine.db>
-// Requires Node >= 22.13 for node:sqlite. The repo's engines range is now
-// >=24.16.0, which subsumes that floor; it used to allow Node 20, which cannot
-// run this script at all.
 
-import { createRequire } from "node:module";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
-
-const require = createRequire(import.meta.url);
-let DatabaseSync;
-try {
-  ({ DatabaseSync } = require("node:sqlite"));
-} catch {
-  console.error(`node:sqlite unavailable — this script requires Node >= 22.13 (running ${process.version}).`);
-  process.exit(1);
-}
+import { decodeUpdate } from "yjs";
 
 const dbPath = process.argv[2];
 if (!dbPath) {
@@ -56,10 +45,14 @@ if (/[\\/]\.dohc[\\/]engine[\\/]engine\.db$/i.test(realPath)) {
 const fixturesRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
 const outDir = join(fixturesRoot, "harvested");
 mkdirSync(fixturesRoot, { recursive: true });
-const stageDir = mkdtempSync(join(fixturesRoot, "harvest-stage-"));
-
 const db = new DatabaseSync(realPath, { readOnly: true });
+const workDir = mkdtempSync(join(fixturesRoot, "harvest-stage-"));
+const stageDir = join(workDir, "next");
+const backupDir = join(workDir, "previous");
+let restoreNeeded = false;
+
 try {
+  mkdirSync(stageDir);
   const integrity = db.prepare("PRAGMA integrity_check").get();
   if (integrity.integrity_check !== "ok") {
     throw new Error(`integrity_check failed: ${JSON.stringify(integrity)}`);
@@ -69,6 +62,8 @@ try {
   function readBlob(sha) {
     const row = blob.get(sha);
     if (!row) throw new Error(`missing blob ${sha}`);
+    // SQLite integrity checks do not validate the Yjs payload.
+    decodeUpdate(row.bytes);
     return row.bytes;
   }
 
@@ -78,6 +73,7 @@ try {
     )
     .all();
 
+  if (!docs.length) throw new Error("The copy contains no Y.Doc documents.");
   const manifest = [];
   let n = 0;
   for (const doc of docs) {
@@ -113,24 +109,33 @@ try {
       writeFileSync(join(dir, file), readBlob(u.update_blob_sha256));
       files.push(file);
     }
-    manifest.push({
-      name,
-      contentKind: doc.content_kind === "plaintext" ? "plaintext" : "richdoc",
-      files,
-    });
+    if (!files.length) throw new Error(`${name} has no snapshot or updates.`);
+    manifest.push({ name, files });
     console.log(`${name}: kind=${doc.content_kind} snapshot=${!!snapshot} updates=${updates.length}`);
   }
 
   writeFileSync(join(stageDir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 
-  // Success: swap the staged corpus in over the previous one.
-  rmSync(outDir, { recursive: true, force: true });
+  // Keep the previous corpus in the ignored staging directory until the new one is in place.
+  if (existsSync(outDir)) {
+    renameSync(outDir, backupDir);
+    restoreNeeded = true;
+  }
   renameSync(stageDir, outDir);
+  restoreNeeded = false;
   console.log(`harvested ${manifest.length} docs into ${outDir} (LOCAL ONLY — gitignored)`);
 } catch (error) {
-  rmSync(stageDir, { recursive: true, force: true });
-  console.error(`harvest failed (existing fixtures untouched): ${error.message}`);
+  console.error(`harvest failed: ${error.message}`);
   process.exitCode = 1;
+  if (restoreNeeded) {
+    try {
+      renameSync(backupDir, outDir);
+      restoreNeeded = false;
+    } catch (restoreError) {
+      console.error(`could not restore previous fixtures from ${backupDir}: ${restoreError.message}`);
+    }
+  }
 } finally {
   db.close();
+  if (!restoreNeeded) rmSync(workDir, { recursive: true, force: true });
 }
