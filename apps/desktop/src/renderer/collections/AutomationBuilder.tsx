@@ -39,7 +39,8 @@ import {
   formulaClass,
   selectClass,
 } from "./AutomationParts";
-import { HttpStepEditor } from "./HttpStepEditor";
+import { TypedValueInput } from "./TypedValueInput";
+import { HttpStepEditor, jsonBodyOf } from "./HttpStepEditor";
 import { SecretEditorDialog, type SecretDraft } from "../settings/WorkspaceSecretsSettings";
 import {
   automationTableOf,
@@ -510,152 +511,6 @@ function ValueInput(props: {
         formula
       )}
       <Problem shown={props.problem} />
-    </div>
-  );
-}
-
-type InputKind = "text" | "number" | "boolean" | "empty" | "list" | "formula";
-const INPUT_KIND_LABELS: Record<InputKind, string> = {
-  text: "Text",
-  number: "Number",
-  boolean: "Yes or no",
-  empty: "Empty",
-  list: "List",
-  formula: "Formula",
-};
-const INPUT_KIND_STARTS: Record<InputKind, AutomationValue> = {
-  text: { kind: "literal", value: "" },
-  number: { kind: "literal", value: "" },
-  boolean: { kind: "literal", value: true },
-  empty: { kind: "literal", value: null },
-  list: { kind: "literal", value: [] },
-  formula: { kind: "formula", expression: "" },
-};
-
-/** The kind a value is: a number being typed is text the row marks as a number. */
-function inputKindOf(value: AutomationValue, number: boolean): InputKind {
-  if (value.kind === "formula") return "formula";
-  if (number || typeof value.value === "number") return "number";
-  if (typeof value.value === "boolean") return "boolean";
-  if (value.value === null) return "empty";
-  return Array.isArray(value.value) ? "list" : "text";
-}
-
-function ActionValueInput(props: {
-  label: string;
-  value: AutomationValue;
-  number: boolean;
-  problem: Shown;
-  onChange: (value: AutomationValue, number: boolean) => void;
-}) {
-  const { value } = props;
-  const kind = inputKindOf(value, props.number);
-  const literal = value.kind === "literal" ? value.value : null;
-  const aria = invalid(props.problem);
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex gap-1">
-        <select
-          aria-label={`${props.label}, kind`}
-          value={kind}
-          onChange={(event) => {
-            const next = event.target.value as InputKind;
-            props.onChange(INPUT_KIND_STARTS[next], next === "number");
-          }}
-          className={`${selectClass} w-auto`}
-        >
-          {Object.entries(INPUT_KIND_LABELS).map(([option, label]) => (
-            <option key={option} value={option}>
-              {label}
-            </option>
-          ))}
-        </select>
-        {value.kind === "formula" ? (
-          <input
-            aria-label={`${props.label}, formula`}
-            value={value.expression}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange({ kind: "formula", expression: event.target.value }, false)
-            }
-            className={formulaClass}
-            {...aria}
-          />
-        ) : kind === "boolean" ? (
-          <select
-            aria-label={props.label}
-            value={literal === true ? "true" : "false"}
-            onChange={(event) =>
-              props.onChange({ kind: "literal", value: event.target.value === "true" }, false)
-            }
-            className={selectClass}
-            {...aria}
-          >
-            <option value="true">Yes</option>
-            <option value="false">No</option>
-          </select>
-        ) : kind === "list" || kind === "empty" ? null : (
-          <input
-            aria-label={props.label}
-            value={literal === null || Array.isArray(literal) ? "" : String(literal)}
-            inputMode={kind === "number" ? "decimal" : undefined}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange({ kind: "literal", value: event.target.value }, kind === "number")
-            }
-            className={inputClass}
-            {...aria}
-          />
-        )}
-      </div>
-      {kind === "list" ? (
-        <ListInput
-          label={props.label}
-          items={Array.isArray(literal) ? literal : []}
-          onChange={(items) => props.onChange({ kind: "literal", value: items }, false)}
-        />
-      ) : null}
-      <Problem shown={props.problem} />
-    </div>
-  );
-}
-
-/**
- * A list input's items, one field each. An item keeps its kind, a number
- * or yes or no too, until someone types in it; a typed item is text, and
- * may hold a comma or nothing at all.
- */
-function ListInput(props: {
-  label: string;
-  items: ReadonlyArray<string | number | boolean | null>;
-  onChange: (items: Array<string | number | boolean | null>) => void;
-}) {
-  const { items } = props;
-  return (
-    <div role="group" aria-label={`${props.label}, list`} className="flex flex-col gap-1">
-      {items.map((item, index) => (
-        <div key={index} className="flex items-center gap-1">
-          <input
-            aria-label={`${props.label}, item ${index + 1}`}
-            value={item === null ? "" : String(item)}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange(items.map((old, at) => (at === index ? event.target.value : old)))
-            }
-            className={inputClass}
-          />
-          <IconButton
-            aria-label={`Remove item ${index + 1} from ${props.label}`}
-            title="Remove"
-            onClick={() => props.onChange(items.filter((_, at) => at !== index))}
-          >
-            <Trash2 size={13} aria-hidden />
-          </IconButton>
-        </div>
-      ))}
-      <AddButton className="self-start" onClick={() => props.onChange([...items, ""])}>
-        Add item
-      </AddButton>
     </div>
   );
 }
@@ -1678,15 +1533,24 @@ export function AutomationBuilder(props: {
       : draft.when.kind === "starts-matching"
         ? { ...draft.when, condition: conditionOf(draft.matching) ?? "" }
         : draft.when;
-  const stepOf = (entry: StepEntry): AutomationStep => {
+  const problems = new Map<string, string>();
+  const stepOf = (entry: StepEntry, keepDraft = false): AutomationStep => {
     const { step, rows, branches } = entry;
     if (step.kind === "if" && branches !== null) {
       return {
         ...step,
         if: entry.condition === null ? step.if : (conditionOf(entry.condition) ?? ""),
-        do: branches.do.map(stepOf),
-        otherwise: branches.otherwise.map(stepOf),
+        do: branches.do.map((child) => stepOf(child, keepDraft)),
+        otherwise: branches.otherwise.map((child) => stepOf(child, keepDraft)),
       };
+    }
+    if (step.kind === "http" && step.body?.kind === "json") {
+      if (keepDraft) return step;
+      const body = jsonBodyOf(step.body, (index, item) => {
+        const field = `step-${entry.key}/body/${index}`;
+        problems.set(item === undefined ? field : `${field}/${item}`, "Enter a number.");
+      });
+      return { ...step, body };
     }
     const find = editableFindOf(entry);
     if (find !== null && entry.condition !== null) {
@@ -1748,7 +1612,7 @@ export function AutomationBuilder(props: {
     name: draft.name,
     when,
     if: conditionOf(draft.condition),
-    do: draft.steps.map(stepOf),
+    do: draft.steps.map((entry) => stepOf(entry)),
   };
   const full = ordered.length >= MAX_STEPS;
   const httpStepCount = ordered.filter(({ entry }) => entry.step.kind === "http").length;
@@ -1785,7 +1649,13 @@ export function AutomationBuilder(props: {
     editableOf(entry) !== null ||
     editableFindOf(entry) !== null;
   const baselineKey = useMemo(() => JSON.stringify(props.baseline), [props.baseline]);
-  const draftKey = JSON.stringify(automation);
+  // Keep incomplete numbers editable on reopen and distinct from text during a pending Save.
+  // Only the candidate without editing markers goes to main.
+  const keptDraft =
+    problems.size === 0
+      ? automation
+      : { ...automation, do: draft.steps.map((entry) => stepOf(entry, true)) };
+  const draftKey = JSON.stringify(keptDraft);
   const dirty = draftKey !== baselineKey;
   // What Save writes: a draft without a name takes its sentence, and a new
   // one an id from its name. Main checks exactly this.
@@ -1816,7 +1686,7 @@ export function AutomationBuilder(props: {
       props.reach?.kind === "checked"
         ? { ...props.reach, byStep: ordered.map(({ entry }) => entry.places) }
         : props.reach;
-    props.onDraftChange({ automation, dirty, reach });
+    props.onDraftChange({ automation: keptDraft, dirty, reach });
   }, [draftKey, dirty, draft.steps, props.reach]);
 
   // A schedule's next run moves on once it comes due, and when the window
@@ -2062,7 +1932,6 @@ export function AutomationBuilder(props: {
   }, [automationKey, workspaceId]);
 
   // What keeps the draft from saving, keyed by the part it belongs to.
-  const problems = new Map<string, string>();
   const current = checked?.key === automationKey ? checked : null;
   const formulaProblem = (key: string, expression: string) => {
     if (expression.trim() === "") problems.set(key, "Write a formula.");
@@ -3129,7 +2998,7 @@ export function AutomationBuilder(props: {
                     />
                     <Problem shown={problem(`row-${rowKey}/field`)} />
                     <ToValue>
-                      <ActionValueInput
+                      <TypedValueInput
                         label={`Step ${number}, ${name}`}
                         value={row.value}
                         number={typed}

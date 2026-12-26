@@ -16,10 +16,48 @@ import {
   formulaClass,
   selectClass,
 } from "./AutomationParts";
-import { literalText } from "./automationDraft";
+import { literalText, numberValue } from "./automationDraft";
+import { TypedValueInput } from "./TypedValueInput";
 import type { HttpStep, AutomationValue } from "./automationSentence";
 
 const MAX_HEADERS = 16;
+
+type JsonBody = Extract<HttpStep["body"], { kind: "json" }>;
+type JsonField = JsonBody["fields"][number];
+/** Numbers are text while being edited, including an unfinished "-" or "1.". */
+type DraftField = JsonField & { number?: boolean; numberItems?: boolean[] };
+
+export function jsonBodyOf(
+  body: JsonBody,
+  invalidNumber: (index: number, item?: number) => void,
+): JsonBody {
+  const fields = body.fields.map(
+    ({ key, value, number, numberItems }: DraftField, index): JsonField => {
+      if (value.kind === "formula") return { key, value };
+      const parse = (text: string, item?: number) => {
+        const parsed = numberValue("number", text);
+        if (typeof parsed === "number") return parsed;
+        invalidNumber(index, item);
+        return text;
+      };
+      const literal = value.value;
+      if (Array.isArray(literal) && numberItems)
+        return {
+          key,
+          value: {
+            kind: "literal",
+            value: literal.map((item, at) =>
+              numberItems[at] && typeof item === "string" ? parse(item, at) : item,
+            ),
+          },
+        };
+      if (number && typeof literal === "string")
+        return { key, value: { kind: "literal", value: parse(literal) } };
+      return { key, value };
+    },
+  );
+  return { kind: "json", fields };
+}
 
 function hostOf(url: string): string[] {
   try {
@@ -105,7 +143,7 @@ export function HttpStepEditor(props: {
   const methodProblem = problem(`step-${stepKey}/method`);
   const asProblem = problem(`step-${stepKey}/as`);
   const bodyKind = step.body === null ? "none" : step.body.kind;
-  const fields = step.body?.kind === "json" ? step.body.fields : null;
+  const fields: DraftField[] | null = step.body?.kind === "json" ? step.body.fields : null;
   const setFields = (next: NonNullable<typeof fields>) =>
     onChange({ ...step, body: { kind: "json", fields: next } });
   const setHeader = (index: number, header: HttpStep["headers"][number]) =>
@@ -406,10 +444,19 @@ export function HttpStepEditor(props: {
                       }
                       className={inputClass}
                     />
-                    <SimpleValueRow
+                    <TypedValueInput
+                      mode="json"
                       label={`Step ${number}, body field ${index + 1} value`}
                       value={entry.value}
-                      onChange={(value) => setFields(fields.with(index, { ...entry, value }))}
+                      number={entry.number ?? false}
+                      numberItems={entry.numberItems}
+                      problem={problem(`step-${stepKey}/body/${index}`)}
+                      itemProblem={(at) => problem(`step-${stepKey}/body/${index}/${at}`)}
+                      onChange={(value, number, numberItems) =>
+                        setFields(
+                          fields.with(index, { key: entry.key, value, number, numberItems }),
+                        )
+                      }
                     />
                   </div>
                   <IconButton
