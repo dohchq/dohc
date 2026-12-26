@@ -439,20 +439,12 @@ import {
   type IpcMainEvent,
   type WebContents,
 } from "electron";
-import {
-  watch,
-  existsSync,
-  lstatSync,
-  realpathSync,
-  statSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { existsSync, lstatSync, realpathSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { webhookListingOf, webhooksAShareWouldPause } from "./ipc/incomingWebhookShareReach";
 import { homedir, hostname, release as osRelease, type as osType } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import {
   McpConfigResult,
   type AgentThreadLinesEvent,
@@ -3663,56 +3655,10 @@ const cloudSyncConfirmations = createCloudSyncConfirmationTracker({
   filePath: () => join(stateDir(), "confirmed-cloud-sync-folders.json"),
 });
 
-function testCaptureSeams(): {
-  capture: { settleDebounceMs?: number; openSettleGate?: () => Promise<void> };
-  beforeTypingImport?: () => Promise<void>;
-  typingSessionRegistered?: () => Promise<void>;
-} {
-  if (process.env.DOHC_DESKTOP_TEST !== "1" || app.isPackaged) return { capture: {} };
+function testSettleDebounce(): { settleDebounceMs?: number } {
+  if (process.env.DOHC_DESKTOP_TEST !== "1" || app.isPackaged) return {};
   const debounce = Number(process.env.DOHC_TEST_YDOC_SETTLE_DEBOUNCE_MS);
-  const gate = process.env.DOHC_TEST_YDOC_OPEN_SETTLE_GATE;
-  const importGate = process.env.DOHC_TEST_TYPING_IMPORT_GATE;
-  return {
-    capture: {
-      ...(Number.isFinite(debounce) && debounce > 0 ? { settleDebounceMs: debounce } : {}),
-      ...(gate
-        ? {
-            openSettleGate: async () => {
-              while (existsSync(gate)) {
-                await new Promise((resolve) => setTimeout(resolve, 50));
-              }
-            },
-          }
-        : {}),
-    },
-    ...(importGate
-      ? {
-          beforeTypingImport: async () => {
-            if (!existsSync(importGate)) return;
-            await writeFile(importGate + ".waiting", "waiting");
-            await new Promise<void>((resolve, reject) => {
-              const watcher = watch(dirname(importGate), () => {
-                if (!existsSync(importGate)) {
-                  watcher.close();
-                  resolve();
-                }
-              });
-              watcher.on("error", (error) => {
-                watcher.close();
-                reject(error);
-              });
-              if (!existsSync(importGate)) {
-                watcher.close();
-                resolve();
-              }
-            });
-          },
-          typingSessionRegistered: async () => {
-            if (existsSync(importGate)) await writeFile(importGate + ".opened", "registered");
-          },
-        }
-      : {}),
-  };
+  return Number.isFinite(debounce) && debounce > 0 ? { settleDebounceMs: debounce } : {};
 }
 
 function relayClientForWorkspace(input: {
@@ -4022,7 +3968,8 @@ function recoverOutageTyping(
   const existing = typingRecoveryImports.get(workspace.attachmentId);
   if (existing) return existing;
   const pending = (async () => {
-    await testCaptureSeams().beforeTypingImport?.();
+    // Register the shared import promise before reading checkpoints.
+    await Promise.resolve();
     let unread = false;
     await importTypingCheckpoints(
       liveDraftDirectory(),
@@ -4145,7 +4092,7 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
       hooks,
       requireEngineSessions(),
       {
-        ...testCaptureSeams().capture,
+        ...testSettleDebounce(),
         onOutsideChangeTaken: () => {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);
@@ -4153,7 +4100,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
         onTextKept: (kept) =>
           windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId, kept }),
         waitForTypingRecovery: async () => {
-          await testCaptureSeams().typingSessionRegistered?.();
+          // Let the opening session register before it joins recovery.
+          await Promise.resolve();
           await recoverOutageTyping(workspace);
         },
         aroundVersionSwitch: async (work) => {
