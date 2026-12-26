@@ -646,6 +646,33 @@ fn claim_by_id(
     .transpose()
 }
 
+const UPDATE_RUNNING_CLAIM: &str = "UPDATE automation_claims \
+     SET state = ?3, error = ?4, updated_at_ms = ?5 \
+     WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'";
+
+/// Each transition targets one workspace and claim id in its expected state.
+fn transition_claim(
+    conn: &Connection,
+    update: &'static str,
+    params: impl rusqlite::Params,
+    reason: &'static str,
+) -> Result<AutomationClaim, DomainError> {
+    let mut statement = conn
+        .prepare(&format!("{update} RETURNING {CLAIM_COLUMNS}"))
+        .map_err(DomainError::sql_persist)?;
+    let mut rows = statement.query(params).map_err(DomainError::sql_persist)?;
+    let row = rows
+        .next()
+        .map_err(DomainError::sql_persist)?
+        .ok_or(DomainError::StateCorrupt { reason })?;
+    let claim = claim_from_row(row).map_err(DomainError::sql_corrupt)?;
+    // Step the write to completion so a final SQLite error reaches the caller.
+    if rows.next().map_err(DomainError::sql_persist)?.is_some() {
+        return Err(DomainError::StateCorrupt { reason });
+    }
+    claim
+}
+
 /// The field names a subscription stores: sorted, deduplicated, and each an
 /// exact frontmatter key, so nothing is trimmed.
 fn subscription_field_names_json(fields: Option<&[String]>) -> Result<Option<String>, DomainError> {
@@ -1794,13 +1821,24 @@ struct ClaimedChange<'a> {
 }
 
 impl ClaimedChange<'_> {
-    fn message_json(&self) -> Result<Option<String>, DomainError> {
-        self.fields
-            .message
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))
+    fn schedule(key: String) -> Self {
+        Self {
+            parent_claim_id: None,
+            trigger: AutomationTrigger::Key { key },
+            record_id: None,
+            collection_path: None,
+            depth: 0,
+            change: AutomationChange {
+                kind: AutomationChangeKind::Schedule,
+                author_origin_id: None,
+                actor_kind: None,
+                on_behalf_of: None,
+                shared_author: None,
+                live_cursor: None,
+            },
+            fields: AutomationFieldFacts::default(),
+            chain_stopped: false,
+        }
     }
 }
 
@@ -1815,7 +1853,13 @@ fn insert_claims(
 ) -> Result<Vec<AutomationClaim>, DomainError> {
     let fields_json = serde_json::to_string(&claimed.fields.fields)
         .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
-    let message_json = claimed.message_json()?;
+    let message_json = claimed
+        .fields
+        .message
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
     let (origin_id, origin_seq, history_id, moment_order, key) = match &claimed.trigger {
         AutomationTrigger::Coordinate {
             origin_id,
@@ -2811,25 +2855,7 @@ pub fn claim_automation_schedule_in_tx(
                 });
             }
             for due_ms in &schedule.run {
-                let claimed = ClaimedChange {
-                    parent_claim_id: None,
-                    trigger: AutomationTrigger::Key {
-                        key: format!("schedule:{due_ms}"),
-                    },
-                    record_id: None,
-                    collection_path: None,
-                    depth: 0,
-                    change: AutomationChange {
-                        kind: AutomationChangeKind::Schedule,
-                        author_origin_id: None,
-                        actor_kind: None,
-                        on_behalf_of: None,
-                        shared_author: None,
-                        live_cursor: None,
-                    },
-                    fields: AutomationFieldFacts::default(),
-                    chain_stopped: false,
-                };
+                let claimed = ClaimedChange::schedule(format!("schedule:{due_ms}"));
                 inserted.extend(insert_claims(
                     conn,
                     workspace_id,
@@ -2904,23 +2930,7 @@ pub fn claim_automation_run_now_in_tx(
             inserted: false,
         });
     }
-    let claimed = ClaimedChange {
-        parent_claim_id: None,
-        trigger: AutomationTrigger::Key { key },
-        record_id: None,
-        collection_path: None,
-        depth: 0,
-        change: AutomationChange {
-            kind: AutomationChangeKind::Schedule,
-            author_origin_id: None,
-            actor_kind: None,
-            on_behalf_of: None,
-            shared_author: None,
-            live_cursor: None,
-        },
-        fields: AutomationFieldFacts::default(),
-        chain_stopped: false,
-    };
+    let claimed = ClaimedChange::schedule(key);
     let claim = insert_claims(conn, workspace_id, &[automation_id], &claimed, now_ms)?
         .into_iter()
         .next()
@@ -3097,22 +3107,14 @@ pub(crate) fn claim_next_pending_automation_in_tx(
     let Some(claim_id) = claim_id else {
         return Ok(None);
     };
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'running', attempts = attempts + 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'pending'",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-claim under the single writer",
-        });
-    }
-    let claim = claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "claimed automation row not found after update",
-    })?;
+    let claim = transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'running', attempts = attempts + 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'pending'",
+        params![workspace_id, claim_id, now_ms],
+        "automation claim vanished mid-claim under the single writer",
+    )?;
     let facts = claim_field_facts(conn, workspace_id, &claim_id)?;
     Ok(Some((claim, facts)))
 }
@@ -3459,24 +3461,15 @@ pub(crate) fn retry_automation_claim_in_tx(
             });
         }
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'pending', error = NULL, run = run + 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'failed'",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-retry under the single writer",
-        });
-    }
-    claim_by_id(conn, workspace_id, &claim_id)?
-        .ok_or(DomainError::StateCorrupt {
-            reason: "retried automation claim not found after update",
-        })
-        .map(AutomationRetry::Requeued)
+    transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'pending', error = NULL, run = run + 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'failed'",
+        params![workspace_id, claim_id, now_ms],
+        "automation claim vanished mid-retry under the single writer",
+    )
+    .map(AutomationRetry::Requeued)
 }
 
 /// Hand a running claim back without running it, when its executor cannot
@@ -3502,22 +3495,14 @@ pub(crate) fn release_automation_claim_in_tx(
             reason: "Automation claim is not running.",
         });
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'pending', attempts = attempts - 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running' AND attempts > 0",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "running automation claim has no attempt to release",
-        });
-    }
-    claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "released automation claim not found after update",
-    })
+    transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'pending', attempts = attempts - 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running' AND attempts > 0",
+        params![workspace_id, claim_id, now_ms],
+        "running automation claim has no attempt to release",
+    )
 }
 
 /// Close a running claim: done, or failed with the handler's error text.
@@ -3553,23 +3538,12 @@ pub(crate) fn settle_automation_claim_in_tx(
             reason: "Automation claim is not running.",
         });
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = ?3, error = ?4, updated_at_ms = ?5 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'",
-            params![workspace_id, claim_id, state.as_str(), error, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-settle under the single writer",
-        });
-    }
-    let settled = claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "settled automation claim not found after update",
-    })?;
-    Ok(settled)
+    transition_claim(
+        conn,
+        UPDATE_RUNNING_CLAIM,
+        params![workspace_id, claim_id, state.as_str(), error, now_ms],
+        "automation claim vanished mid-settle under the single writer",
+    )
 }
 
 /// The startup reaper. A running claim whose process died — running, and not
@@ -3621,34 +3595,22 @@ pub(crate) fn reclaim_running_automations_in_tx(
             continue;
         }
         let exhausted = claim.attempts >= max_attempts;
-        let rows = conn
-            .execute(
-                "UPDATE automation_claims \
-                 SET state = ?3, error = ?4, updated_at_ms = ?5 \
-                 WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'",
-                params![
-                    workspace_id,
-                    claim.claim_id,
-                    if exhausted { "failed" } else { "pending" },
-                    if exhausted {
-                        Some(AUTOMATION_RECLAIM_EXHAUSTED)
-                    } else {
-                        None
-                    },
-                    now_ms,
-                ],
-            )
-            .map_err(DomainError::sql_persist)?;
-        if rows != 1 {
-            return Err(DomainError::StateCorrupt {
-                reason: "automation claim vanished mid-reclaim under the single writer",
-            });
-        }
-        let transitioned =
-            claim_by_id(conn, workspace_id, &claim.claim_id)?.ok_or(DomainError::StateCorrupt {
-                reason: "reclaimed automation claim not found after update",
-            })?;
-        reclaimed.push(transitioned);
+        reclaimed.push(transition_claim(
+            conn,
+            UPDATE_RUNNING_CLAIM,
+            params![
+                workspace_id,
+                claim.claim_id,
+                if exhausted { "failed" } else { "pending" },
+                if exhausted {
+                    Some(AUTOMATION_RECLAIM_EXHAUSTED)
+                } else {
+                    None
+                },
+                now_ms,
+            ],
+            "automation claim vanished mid-reclaim under the single writer",
+        )?);
     }
     Ok(reclaimed)
 }
