@@ -733,6 +733,18 @@ fn bounded_units(value: &str, limit: usize) -> String {
     bounded
 }
 
+impl From<crate::ReplicationRefusal> for ShareViewRefusal {
+    fn from(refusal: crate::ReplicationRefusal) -> Self {
+        Self::new(
+            refusal.origin_id,
+            refusal.origin_seq,
+            &refusal.op_kind,
+            refusal.reason.code(),
+            refusal.reason.message().to_owned(),
+        )
+    }
+}
+
 impl ShareViewRefusal {
     /// Build a refusal whose every field is one the recipient can persist and
     /// read back. Only the op kind can be unusable — the coordinate was
@@ -6859,19 +6871,24 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         refusals: nested_refusals,
                         sharing_declined,
                     } = outcome;
-                    for refusal in nested_refusals {
-                        refusals.push(ShareViewRefusal::new(
-                            refusal.origin_id,
-                            refusal.origin_seq,
-                            &refusal.op_kind,
-                            refusal.reason.code(),
-                            refusal.reason.message().to_owned(),
-                        ));
-                    }
+                    refusals.extend(nested_refusals.into_iter().map(ShareViewRefusal::from));
                     debug_assert!(sharing_declined.is_empty());
                     match primary {
                         ApplyDisposition::Applied(claims) => self.keep_automation_claims(claims),
-                        ApplyDisposition::Refused(_) | ApplyDisposition::Skipped => {
+                        ApplyDisposition::Refused(refusal) => {
+                            // The shared journal renumbers operations on this copy.
+                            // A primary refusal identifies the source operation.
+                            refusals.push(ShareViewRefusal::new(
+                                envelope.origin_id,
+                                envelope.origin_seq,
+                                &envelope.op_kind,
+                                refusal.reason.code(),
+                                refusal.reason.message().to_owned(),
+                            ));
+                            skipped += 1;
+                            continue;
+                        }
+                        ApplyDisposition::Skipped => {
                             skipped += 1;
                             continue;
                         }

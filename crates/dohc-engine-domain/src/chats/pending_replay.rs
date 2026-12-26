@@ -575,6 +575,12 @@ fn replay_pending_chat_operation(
                 .map_err(|_| DomainError::StateCorrupt {
                 reason: "pending chat message payload is corrupt",
             })?;
+            // An older build could park an ID that cannot be a feed cursor.
+            if super::validate_message_id(&payload.message_id).is_err() {
+                return Ok(PendingReplayOutcome::Refused(
+                    "pending chat message id is invalid",
+                ));
+            }
             let Some(author_reported) = pending_reported_agent(&payload) else {
                 return Ok(PendingReplayOutcome::Refused(
                     "pending chat message reported agent is invalid",
@@ -678,6 +684,16 @@ fn replay_deleted_message(
     held_thread: Option<String>,
     author_agent_id: Option<&str>,
 ) -> Result<PendingReplayOutcome, DomainError> {
+    if super::validate_message_id(&payload.message_id).is_err()
+        && !matches!(
+            resolve_thread_message(tx, workspace_id, &payload.thread_id, &payload.message_id)?,
+            ThreadMessageResolution::Present
+        )
+    {
+        return Ok(PendingReplayOutcome::Refused(
+            "pending chat message id is invalid",
+        ));
+    }
     const OTHER_THREAD: PendingReplayOutcome =
         PendingReplayOutcome::Refused("a message delete names another thread");
     let (Ok(owner_name), Ok(author_display_name), Ok(author_user_id)) = (

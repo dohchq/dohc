@@ -721,7 +721,7 @@ fn redelivered<T>(
         }
         // The relay's tombstone of the message this journal appended there.
         if row.0 != envelope.op_kind {
-            record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?)?;
+            record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?, true)?;
         }
         keep_relay_place(tx, envelope)?;
     }
@@ -1115,7 +1115,9 @@ fn apply_chat_mutation(
         "chat.channel.create" => none(apply_channel(tx, op, decode(&op.payload)?)),
         "chat.thread.create" => none(apply_thread(tx, op, decode(&op.payload)?)),
         "chat.message.append" => apply_message(tx, op, decode(&op.payload)?, page),
-        "chat.message.tombstone" => none(record_tombstone_in_tx(tx, op, decode(&op.payload)?)),
+        "chat.message.tombstone" => {
+            none(record_tombstone_in_tx(tx, op, decode(&op.payload)?, false))
+        }
         "chat.message.delete" => none(apply_message_delete(tx, op, decode(&op.payload)?)),
         "chat.decision.set" | "chat.reaction.set" | "chat.follow.set" | "chat.feed.read.set" => {
             none(apply_chat_lww_projection_tx(tx, op))
@@ -1847,7 +1849,7 @@ struct CheckedMessage {
 
 /// Check what a message record says, apart from what this copy holds.
 fn check_message(origin_id: &str, payload: &MessageAppend) -> Result<CheckedMessage, SyncError> {
-    if payload.message_id.is_empty()
+    if dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_err()
         || payload.message_id == CHAT_THREAD_HEADER_MESSAGE_ID
         || payload.thread_id.is_empty()
         // Another computer's automation posts as an automation, without its local provenance.
@@ -1948,8 +1950,10 @@ pub(crate) fn carries_a_message(op: &ReplicationEnvelope) -> bool {
     match op.op_kind.as_str() {
         "chat.message.append" => decode::<MessageAppend>(&op.payload)
             .is_ok_and(|payload| check_message(&op.origin_id, &payload).is_ok()),
-        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload)
-            .is_ok_and(|payload| check_tombstone(&payload).is_ok()),
+        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload).is_ok_and(|payload| {
+            dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_ok()
+                && check_tombstone(&payload).is_ok()
+        }),
         _ => false,
     }
 }
@@ -2238,12 +2242,33 @@ fn record_tombstone_in_tx(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
     payload: MessageTombstone,
+    redelivered_append: bool,
 ) -> Result<(), SyncError> {
     let CheckedTombstone {
         owner_name,
         author_display_name,
         author_user_id,
     } = check_tombstone(&payload)?;
+    let fits_cursor = dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_ok();
+    // A rewind can deliver the deletion of a stored legacy message at
+    // a new local coordinate. It may erase only in the matching thread.
+    if !fits_cursor
+        && !redelivered_append
+        && !matches!(
+            resolve_thread_message(
+                tx,
+                &op.workspace_id,
+                &payload.thread_id,
+                &payload.message_id
+            )
+            .map_err(|error| map_chat_rule(error, "chat message tombstone is invalid"))?,
+            ThreadMessageResolution::Present
+        )
+    {
+        return Err(SyncError::InvalidInput {
+            reason: "chat message tombstone is invalid",
+        });
+    }
     if !record_message_delete(
         tx,
         &op.workspace_id,
@@ -2256,6 +2281,16 @@ fn record_tombstone_in_tx(
         return Err(SyncError::InvalidInput {
             reason: "a message delete names another thread",
         });
+    }
+    // Never insert a new line that cannot be a feed cursor.
+    if !fits_cursor {
+        return erase_stored(
+            tx,
+            &op.workspace_id,
+            &payload.thread_id,
+            &payload.message_id,
+            payload.deleted_at_ms,
+        );
     }
     let thread_exists: bool = tx
         .query_row(

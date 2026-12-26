@@ -1758,7 +1758,7 @@ fn non_empty(value: &str, code: &'static str, reason: &'static str) -> Result<()
 /// cursor. Keep caller-supplied ids within the exact cap enforced by
 /// [`decode_feed_cursor`], in addition to the empty/ASCII-control floor, so an
 /// emitted page cursor is always accepted by the next page request.
-fn validate_message_id(message_id: &str) -> Result<(), DomainError> {
+pub fn validate_message_id(message_id: &str) -> Result<(), DomainError> {
     if message_id.is_empty()
         || has_projection_control_char(message_id)
         || message_id.chars().count() > MAX_FEED_CURSOR_MESSAGE_ID_CHARS
