@@ -1,4 +1,4 @@
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -7,7 +7,6 @@ import { waitForPathMoments } from "./waitForPathMoments";
 import {
   engine,
   openRealCapture,
-  writeOutside,
   openNote,
   RECOVERED_COPY,
 } from "./workspaceEngineCaptureRust.fixture";
@@ -23,8 +22,9 @@ it.skipIf(engine.missing)(
       await writeFile(absolute, "base\n", "utf8");
       await waitForPathMoments(opened.capture, "note.md", 1);
       const note = await openNote(opened.capture);
-      note.type("typed ", "person");
-      await writeOutside(absolute, "written outside dohc\n", "rename");
+      note.type("typed ");
+      await writeFile(absolute + ".tmp", "written outside dohc\n", "utf8");
+      await rename(absolute + ".tmp", absolute);
       opened.capture.start();
       await vi.waitFor(() => expect(note.changedOutside).toEqual([true]), {
         timeout: REAL_DAEMON_DEADLINE_MS,

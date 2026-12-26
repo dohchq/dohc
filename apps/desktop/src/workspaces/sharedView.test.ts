@@ -139,9 +139,10 @@ function stubStore(
 ): Parameters<typeof materializeSharedViewPaths>[3] {
   return {
     ensureMainVersion: async () => ({ id: "main" }),
+    listTextFileMetadata: async () => [],
     readTextFile,
     readBinaryFile: async () => {
-      throw new Error("stubStore: binary reads are not part of these two tests");
+      throw new Error("stubStore: unexpected binary read");
     },
     close: async () => undefined,
   } as unknown as Parameters<typeof materializeSharedViewPaths>[3];
@@ -179,11 +180,7 @@ function daemonHarness(relay: FakeShareRelay): ShareViewDaemonHarness {
   return harness;
 }
 
-// One refresh pass over the production daemon path: EngineRelayClient's
-// share.view.pull for the pull, createCaptureLiveStores for the store. The
-// store is opened and closed per pass exactly as the legacy fixture did, so a
-// cursor that only survived inside one open session would fail the
-// "unchanged" assertions below.
+// Reopen the store on every refresh so the cursor has to survive closing the session.
 async function refreshSharedViewOnce(
   harness: ShareViewDaemonHarness,
   input: {
@@ -405,9 +402,6 @@ class FakeShareRelay {
     if (this.ended) return notFound();
     const parts = parsed.pathname.split("/").filter(Boolean);
     if (parts[0] !== "sync" || parts[1] !== "shares" || parts[2] !== SHARE_ID) return notFound();
-    if (parts.length === 3) {
-      return notFound();
-    }
     if (parts.length === 4 && parts[3] === "access") return this.access();
     if (parts.length === 4 && parts[3] === "log") {
       this.logRequests += 1;
@@ -515,44 +509,18 @@ describe("shared view refresh", () => {
   );
 
   describe("materialization through an in-view alias", () => {
-    const store = {
-      ensureMainVersion: async () => ({ id: "main" }),
-      listTextFileMetadata: async () => [],
-      readTextFile: async () => ({ text: "relay bytes" }),
-      readBinaryFile: async () => {
-        throw new Error("not part of this test");
-      },
-      close: async () => undefined,
-    } as unknown as Parameters<typeof refreshSharedViewOnceWithPull>[0]["store"];
-
-    const write = (rootDir: string, path: string) =>
-      refreshSharedViewOnceWithPull({
-        rootDir,
-        workspaceId: WORKSPACE,
-        relay: new FakeShareRelay().connection(),
-        shareId: SHARE_ID,
-        pinnedSelector: { paths: [], versionId: "main", access: "view" },
-        recordRefusals: async () => undefined,
-        store,
-        pull: async () => ({
-          fetched: 1,
-          applied: 1,
-          skipped: 0,
-          nextCursor: 1,
-          refusalCount: 0,
-          refusals: [],
-          changedPaths: [{ path, operation: "write", contentKind: "text" }],
-          commitCursor: async () => undefined,
-        }),
-      });
-
     it("refuses relay bytes that land in the view's own metadata", async () => {
       const rootDir = await createTestScratch("dohc-shared-view-desktop-");
       await mkdir(join(rootDir, ".dohc"), { recursive: true });
       await symlink(join(rootDir, ".dohc"), join(rootDir, "meta"), "dir");
-      await expect(write(rootDir, "meta/owned.md")).rejects.toThrow(
-        /Shared view path leads to a reserved area/,
-      );
+      await expect(
+        materializeSharedViewPaths(
+          rootDir,
+          WORKSPACE,
+          [{ path: "meta/owned.md", operation: "write", contentKind: "text" }],
+          stubStore(async () => ({ text: "relay bytes" })),
+        ),
+      ).rejects.toThrow(/Shared view path leads to a reserved area/);
       await expect(lstat(join(rootDir, ".dohc", "owned.md"))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -823,11 +791,7 @@ describe("shared view refresh", () => {
         rootDir,
         WORKSPACE,
         [{ path: "../escape.md", operation: "write", contentKind: "text" }],
-        // The refusal happens before any content read, so a store whose
-        // readTextFile throws still yields the escape error. It is not before
-        // every store call — `ensureMainVersion` does run first; making that
-        // throw changes the error, which is how this was checked rather than
-        // assumed.
+        // Opening the main version is allowed. Reading file contents must come after the path check.
         stubStore(async () => {
           throw new Error("stubStore: must not be read for an escaping path");
         }),

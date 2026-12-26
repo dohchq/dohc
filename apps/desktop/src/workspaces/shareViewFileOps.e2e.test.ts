@@ -23,7 +23,7 @@ describe("share-view file operations through the real store", () => {
   it.skipIf(engine.missing)(
     "refuses a received share's changes while another account is signed in",
     async () => {
-      const view = await harness("dohc-share-other-account-", "edit");
+      const view = await harness("dohc-share-other-account-");
       const text = "granter\n";
       await seedSharedFiles(view, [{ path: "docs/note.md", text }]);
       const recipient: ShareViewAccount = { userId: "recipient-a", relayUrl: JOINED_RELAY_URL };
