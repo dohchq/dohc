@@ -18,6 +18,7 @@ import { generateDatasetFormSources } from "./datasetFormGenerator";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import {
   createLocalAppLaunchHost,
+  type LocalAppAction,
   LocalAppConflictError,
   LocalAppUnavailableError,
 } from "./localAppLaunch";
@@ -45,7 +46,26 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function computerWithApp(latencyMs = 0) {
+function preparePublication(
+  files: ReadonlyMap<string, string>,
+  appRoot: string,
+  versionId = "main",
+  approved = revision,
+) {
+  return prepareLocalAppPublication(
+    { workspaceId: "w", appRoot, versionId },
+    {
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      compile: compileClosedApp,
+      signal: new AbortController().signal,
+      assertCurrent() {},
+      resolveDatasetRevision: async () => approved,
+    },
+  );
+}
+
+async function computerWithApp() {
   const relay = await startTestRelay();
   cleanups.push(() => relay.close());
   await relay.activate();
@@ -53,32 +73,17 @@ async function computerWithApp(latencyMs = 0) {
   cleanups.push(() => rm(workspaceRoot, { recursive: true, force: true }));
   await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
   const trips: string[] = [];
-  // Requests the server has answered, and a wait a test can put before a request reaches it. A request held in
-  // `before` has not left this computer: once its caller stops waiting, it is never sent. A request held in `late`
-  // has left: its caller can stop waiting, and the server still takes it. `deliveries` settles with each request
-  // once the server has answered it or it can no longer reach the server. A request held in `lookup` waits, as
-  // main's does for this computer's server session, for a step its signal does not stop.
   const answered: string[] = [];
-  const gate: {
-    lookup?: (trip: string) => Promise<void>;
-    before?: (trip: string) => Promise<void>;
-    late?: (trip: string) => Promise<void>;
-  } = {};
-  const deliveries: Array<Promise<unknown>> = [];
+  const gate: { before?: (trip: string) => Promise<void> } = {};
   const server = createServerCollectionsTransport(
     "w",
     async (path, body, signal, bytes) => {
       const trip = path.replace(/^\/sync\/w\/[^/]+\/[^/]+\//, "");
       trips.push(trip);
-      const lookup = gate.lookup?.(trip);
-      if (lookup) {
-        deliveries.push(lookup);
-        await lookup;
-      }
-      if (latencyMs) await new Promise((resolve) => setTimeout(resolve, latencyMs));
       // As main's transport sends it: an upload's bytes as the body, after their metadata.
-      const send = (signal?: AbortSignal) =>
-        fetch(`${relay.origin}${path}`, {
+      const delivery = (async () => {
+        await gate.before?.(trip);
+        return fetch(`${relay.origin}${path}`, {
           method: "POST",
           headers: {
             authorization: "Bearer owner",
@@ -92,14 +97,7 @@ async function computerWithApp(latencyMs = 0) {
           body: bytes ? new Uint8Array(bytes) : JSON.stringify(body),
           ...(signal ? { signal } : {}),
         });
-      const delivery = (async () => {
-        await gate.before?.(trip);
-        const late = gate.late;
-        if (!late) return send(signal);
-        await late(trip);
-        return send();
       })();
-      deliveries.push(delivery.catch(() => undefined));
       const response = await new Promise<Response>((resolve, reject) => {
         signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
         delivery.then(resolve, reject);
@@ -130,24 +128,20 @@ async function computerWithApp(latencyMs = 0) {
       return value;
     },
   );
-  const open = async () => {
-    const host = await createLocalDatasetHost({
-      holder: unguardedCollections,
-      localPersonId: () => "person-local",
-      workspaceId: "w",
-      workspaceRoot,
-      compile: createDatasetFixtureCompiler(),
-      collectionsServer: () => server,
-      datasetPath: async () => "data/dataset.json",
-      external: {
-        unavailable: () => null,
-        call: () => Promise.reject(new Error("Sent from this computer.")),
-      },
-    });
-    cleanups.push(() => host.close());
-    return host;
-  };
-  const host = await open();
+  const host = await createLocalDatasetHost({
+    holder: unguardedCollections,
+    localPersonId: () => "person-local",
+    workspaceId: "w",
+    workspaceRoot,
+    compile: createDatasetFixtureCompiler(),
+    collectionsServer: () => server,
+    datasetPath: async () => "data/dataset.json",
+    external: {
+      unavailable: () => null,
+      call: () => Promise.reject(new Error("Sent from this computer.")),
+    },
+  });
+  cleanups.push(() => host.close());
   const files = new Map<string, string>([["data/dataset.json", JSON.stringify(definition)]]);
   const generated = generateDatasetFormSources({
     datasetPath: "data/dataset.json",
@@ -158,18 +152,7 @@ async function computerWithApp(latencyMs = 0) {
     fieldIds: [id(4)],
   });
   for (const [path, source] of Object.entries(generated.files)) files.set(`app/${path}`, source);
-  const prepareApp = (versionId = "main") =>
-    prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "app", versionId },
-      {
-        deferredWrites: [],
-        adapter: sourceCaptureAdapter(files),
-        compile: compileClosedApp,
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        resolveDatasetRevision: async () => revision,
-      },
-    );
+  const prepareApp = (versionId = "main") => preparePublication(files, "app", versionId);
   const app = await prepareApp();
   const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const submit = (name: string, authorityRevision = published.authorityRevision) => ({
@@ -189,19 +172,13 @@ async function computerWithApp(latencyMs = 0) {
       "invoke",
       submit("Drew", relay.appRevision(published.publicationId)),
     );
-  // What the server answers that change: "ran", or the refusal's status.
-  const serverRuns = () =>
-    serverChange().then(
-      () => "ran",
-      (error: Error) => error.message.slice(0, 3),
-    );
   // Holds the next request of this kind before it leaves this computer, until `release`.
-  const hold = (kind: "lookup" | "before" | "late", trip: string) => {
+  const hold = (trip: string) => {
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
-      gate[kind] = async (sent) => {
+      gate.before = async (sent) => {
         if (sent !== trip) return;
-        gate[kind] = undefined;
+        gate.before = undefined;
         resolve();
         await new Promise<void>((go) => (release = go));
       };
@@ -212,8 +189,6 @@ async function computerWithApp(latencyMs = 0) {
     relay,
     server,
     host,
-    open,
-    app,
     files,
     prepareApp,
     published,
@@ -222,9 +197,7 @@ async function computerWithApp(latencyMs = 0) {
     trips,
     answered,
     gate,
-    deliveries,
     serverChange,
-    serverRuns,
     hold,
   };
 }
@@ -563,17 +536,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
     ],
     ["stats/main.ts", "export {};"],
   ]);
-  const app = await prepareLocalAppPublication(
-    { workspaceId: "w", appRoot: "stats", versionId: "main" },
-    {
-      deferredWrites: [],
-      adapter: sourceCaptureAdapter(files),
-      compile: compileClosedApp,
-      signal: new AbortController().signal,
-      assertCurrent() {},
-      resolveDatasetRevision: async () => revision,
-    },
-  );
+  const app = await preparePublication(files, "stats");
   const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const call = (approved = published) =>
     host.apps.external!(
@@ -581,15 +544,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
       { authorityRevision: approved.authorityRevision, operation: "events", input: {} },
       new AbortController().signal,
     );
-  const onServer = (publicationId: string) =>
-    expect.poll(
-      () =>
-        relay.storage.db
-          .prepare(
-            "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
-          )
-          .get(publicationId)?.candidate,
-    );
+  const onServer = (publicationId: string) => expect.poll(() => relay.appCandidate(publicationId));
   await expect(call()).rejects.toMatchObject({
     refusal: {
       code: "external_unavailable",
@@ -626,17 +581,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
   paused = null;
   files.set("stats/main.ts", "export const version = 2;");
   const updated = await host.apps.activate(
-    await prepareLocalAppPublication(
-      { workspaceId: "w", appRoot: "stats", versionId: "main" },
-      {
-        deferredWrites: [],
-        adapter: sourceCaptureAdapter(files),
-        compile: compileClosedApp,
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        resolveDatasetRevision: async () => revision,
-      },
-    ),
+    await preparePublication(files, "stats"),
     new AbortController().signal,
     { window: true },
   );
@@ -649,17 +594,11 @@ it("sends a synced workspace's outside call through its server, which adds the s
 it("restores an archived local app on a synced workspace, rejects stale root revisions before server approval, and withdraws orphaned remote bindings on local commit conflict", async () => {
   const f = await computerWithApp();
   const signal = new AbortController().signal;
-  const onServer = (publicationId: string) =>
-    f.relay.storage.db
-      .prepare(
-        "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
-      )
-      .get(publicationId)?.candidate;
 
   const v1 = await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
   f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v2";`);
   await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
-  await expect.poll(() => onServer(v1.publicationId)).toBe("");
+  await expect.poll(() => f.relay.appCandidate(v1.publicationId)).toBe("");
   expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
     v1.publicationId,
   ]);
@@ -672,7 +611,7 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
     f.host.apps.activate(staleStored.prepared, signal, { window: true }, staleStored.rootRevision),
   ).rejects.toThrow("This app approval changed. Prepare the app again.");
   expect(f.trips.length).toBe(tripsBefore);
-  expect(onServer(v1.publicationId)).toBe("");
+  expect(f.relay.appCandidate(v1.publicationId)).toBe("");
 
   const racingStored = f.host.apps.readHistory(v1.publicationId)!;
   let releaseRace!: () => void;
@@ -702,7 +641,7 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
   f.gate.before = undefined;
   releaseRace();
   await expect(racingRestore).rejects.toThrow("This app approval changed. Prepare the app again.");
-  await expect.poll(() => onServer(v1.publicationId)).toBe("");
+  await expect.poll(() => f.relay.appCandidate(v1.publicationId)).toBe("");
   expect(v4.publicationId).not.toBe(v3.publicationId);
 
   const freshStored = f.host.apps.readHistory(v1.publicationId)!;
@@ -931,17 +870,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     ],
     ["app/main.ts", "export {};"],
   ]);
-  const app = await prepareLocalAppPublication(
-    { workspaceId: "w", appRoot: "app", versionId: "main" },
-    {
-      deferredWrites: [],
-      adapter: sourceCaptureAdapter(appFiles),
-      compile: compileClosedApp,
-      signal: new AbortController().signal,
-      assertCurrent() {},
-      resolveDatasetRevision: async () => previewRevision,
-    },
-  );
+  const app = await preparePublication(appFiles, "app", "main", previewRevision);
 
   let seedAvailable = false;
   const ownerCopy: ServerOwnerDatasetCopy = {
@@ -985,20 +914,25 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     user: { appUserId: "preview-b", email: "visitor-b@example.com" },
   };
 
-  // The app names fields. The server reads them for the operations dohc wrote, and tells its owner what they take.
-  const find = (field: string, visitor?: typeof visitorA) =>
+  const ask = (action: LocalAppAction, body: object, visitor: typeof visitorA | undefined) =>
     host.apps.request(
       published.publicationId,
+      action,
+      { authorityRevision: published.authorityRevision, ...body, dataset: "orders" },
+      undefined,
+      false,
+      visitor,
+    );
+
+  // The app names fields. The server reads them for the operations dohc wrote, and tells its owner what they take.
+  const find = (field: string, visitor?: typeof visitorA) =>
+    ask(
       "query",
       {
-        authorityRevision: published.authorityRevision,
         operation: "find",
         idempotencyKey: "find",
         input: { filters: [{ field, value: "Seeded Mug" }] },
-        dataset: "orders",
       },
-      undefined,
-      false,
       visitor,
     );
   expect(await find("Item")).toMatchObject({ result: { rows: [], nextCursor: null } });
@@ -1009,20 +943,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   // Fails closed without touching the server while the local copy isn't ready yet.
   f.trips.length = 0;
   await expect(
-    host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "mine",
-        idempotencyKey: "q-cold",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
+    ask("query", { operation: "mine", idempotencyKey: "q-cold", input: {} }, visitorA),
   ).rejects.toBeInstanceOf(LocalAppUnavailableError);
   expect(f.trips).toEqual([]);
 
@@ -1046,20 +967,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
 
   // Visitor A sees the seeded row and can place a preview order with zero server trips.
   expect(
-    await host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "mine",
-        idempotencyKey: "q-a-0",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
+    await ask("query", { operation: "mine", idempotencyKey: "q-a-0", input: {} }, visitorA),
   ).toMatchObject({ result: [{ item: "Seeded Mug", who: "preview-a" }] });
   expect(await find("Item", visitorA)).toMatchObject({
     result: { rows: [{ values: { Item: "Seeded Mug", Who: "preview-a" } }] },
@@ -1070,20 +978,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   });
   // Nor what a checked contract holds.
   const tally = (input: object) =>
-    host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "tally",
-        idempotencyKey: "tally",
-        input,
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorA,
-    );
+    ask("query", { operation: "tally", idempotencyKey: "tally", input }, visitorA);
   await expect(tally({ thing: "Mug" })).rejects.toMatchObject({
     refusal: { code: "invalid_input", message: "Count orders can't take that input." },
   });
@@ -1094,18 +989,9 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
   });
 
-  await host.apps.request(
-    published.publicationId,
+  await ask(
     "invoke",
-    {
-      authorityRevision: published.authorityRevision,
-      operation: "place",
-      idempotencyKey: "p-a-1",
-      input: { item: "Preview Tea" },
-      dataset: "orders",
-    },
-    undefined,
-    false,
+    { operation: "place", idempotencyKey: "p-a-1", input: { item: "Preview Tea" } },
     visitorA,
   );
   expect(wakes).toBe(1);
@@ -1115,20 +1001,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
 
   // Visitor A sees their new preview row; Visitor B on the same session does not.
   expect(
-    await host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "mine",
-        idempotencyKey: "q-a-1",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
+    await ask("query", { operation: "mine", idempotencyKey: "q-a-1", input: {} }, visitorA),
   ).toMatchObject({
     result: [
       { item: "Seeded Mug", who: "preview-a" },
@@ -1136,38 +1009,12 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     ],
   });
   expect(
-    await host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "mine",
-        idempotencyKey: "q-b-1",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorB,
-    ),
+    await ask("query", { operation: "mine", idempotencyKey: "q-b-1", input: {} }, visitorB),
   ).toMatchObject({ result: [] });
 
   // Owner-only operations are refused in visitor preview.
   await expect(
-    host.apps.request(
-      published.publicationId,
-      "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "allOrders",
-        idempotencyKey: "q-owner",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
+    ask("query", { operation: "allOrders", idempotencyKey: "q-owner", input: {} }, visitorA),
   ).rejects.toMatchObject({ refusal: { code: "operation_not_approved" } });
 
   // External HTTP calls fail closed in synced visitor preview without contacting the server.
@@ -1185,107 +1032,44 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   ).rejects.toMatchObject({ refusal: { code: "external_unavailable" } });
 
   // Pending attempts work locally, and resume detects committed writes.
-  const savedAttempt = (await host.apps.request(
-    published.publicationId,
+  const savedAttempt = (await ask(
     "attempt",
     {
-      authorityRevision: published.authorityRevision,
       operation: "place",
-      dataset: "orders",
       action: "save",
       idempotencyKey: "attempt-1",
       input: { item: "Attempt Matcha" },
     },
-    undefined,
-    false,
     visitorA,
   )) as { attempt: { token: string; idempotencyKey: string } };
   expect(savedAttempt.attempt.idempotencyKey).toBe("attempt-1");
-  await host.apps.request(
-    published.publicationId,
+  await ask(
     "invoke",
-    {
-      authorityRevision: published.authorityRevision,
-      operation: "place",
-      idempotencyKey: "attempt-1",
-      input: { item: "Attempt Matcha" },
-      dataset: "orders",
-    },
-    undefined,
-    false,
+    { operation: "place", idempotencyKey: "attempt-1", input: { item: "Attempt Matcha" } },
     visitorA,
   );
-  expect(
-    await host.apps.request(
-      published.publicationId,
-      "attempt",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "place",
-        dataset: "orders",
-        action: "resume",
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
-  ).toEqual({ attempt: null, committedToken: savedAttempt.attempt.token });
+  expect(await ask("attempt", { operation: "place", action: "resume" }, visitorA)).toEqual({
+    attempt: null,
+    committedToken: savedAttempt.attempt.token,
+  });
 
   // Upload idempotency, conflict check, strict single-key file read, and referenced-only attachments.
   const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-  const uploaded = (await host.apps.request(
-    published.publicationId,
-    "upload",
-    {
-      authorityRevision: published.authorityRevision,
-      idempotencyKey: "up-1",
-      name: "receipt.png",
-      contentType: "image/png",
-      byteLength: pngBytes.byteLength,
-      dataset: "orders",
-      bytes: pngBytes,
-    },
-    undefined,
-    false,
-    visitorA,
-  )) as { file: { fileId: string } };
-  // Identical retry replays the same fileId; different payload rejects with conflict.
-  expect(
-    await host.apps.request(
-      published.publicationId,
+  const upload = (name: string) =>
+    ask(
       "upload",
       {
-        authorityRevision: published.authorityRevision,
         idempotencyKey: "up-1",
-        name: "receipt.png",
+        name,
         contentType: "image/png",
         byteLength: pngBytes.byteLength,
-        dataset: "orders",
         bytes: pngBytes,
       },
-      undefined,
-      false,
       visitorA,
-    ),
-  ).toEqual(uploaded);
-  await expect(
-    host.apps.request(
-      published.publicationId,
-      "upload",
-      {
-        authorityRevision: published.authorityRevision,
-        idempotencyKey: "up-1",
-        name: "other.png",
-        contentType: "image/png",
-        byteLength: pngBytes.byteLength,
-        dataset: "orders",
-        bytes: pngBytes,
-      },
-      undefined,
-      false,
-      visitorA,
-    ),
-  ).rejects.toBeInstanceOf(LocalAppConflictError);
+    );
+  const uploaded = (await upload("receipt.png")) as { file: { fileId: string } };
+  expect(await upload("receipt.png")).toEqual(uploaded);
+  await expect(upload("other.png")).rejects.toBeInstanceOf(LocalAppConflictError);
   // Unattached upload cannot be read via readBrowserFile (matching relay & local host).
   await expect(
     host.apps.readBrowserFile(
@@ -1303,35 +1087,25 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   ).rejects.toThrow("not available");
 
   // Visitor A attaches their own uploaded file, after which strict single-key { fileId } read succeeds.
-  await host.apps.request(
-    published.publicationId,
+  await ask(
     "invoke",
     {
-      authorityRevision: published.authorityRevision,
       operation: "attachReceipt",
       idempotencyKey: "attach-a-1",
       input: { fileId: uploaded.file.fileId },
-      dataset: "orders",
     },
-    undefined,
-    false,
     visitorA,
   );
 
   // Visitor B cannot attach Visitor A's uploaded file even after Visitor A attached it.
   await expect(
-    host.apps.request(
-      published.publicationId,
+    ask(
       "invoke",
       {
-        authorityRevision: published.authorityRevision,
         operation: "attachReceipt",
         idempotencyKey: "attach-b-1",
         input: { fileId: uploaded.file.fileId },
-        dataset: "orders",
       },
-      undefined,
-      false,
       visitorB,
     ),
   ).rejects.toThrow(/This file can't be attached\./);
@@ -1373,18 +1147,9 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
   // Releasing the preview session discards in-memory mutations.
   host.apps.releaseVisitorPreview("sess-1");
   expect(
-    await host.apps.request(
-      published.publicationId,
+    await ask(
       "query",
-      {
-        authorityRevision: published.authorityRevision,
-        operation: "mine",
-        idempotencyKey: "q-a-after-release",
-        input: {},
-        dataset: "orders",
-      },
-      undefined,
-      false,
+      { operation: "mine", idempotencyKey: "q-a-after-release", input: {} },
       visitorA,
     ),
   ).toMatchObject({ result: [{ item: "Seeded Mug", who: "preview-a" }] });
@@ -1422,18 +1187,13 @@ it("tells the server nothing about an app an agent may not open, and takes back 
   // The person removes the approval while the server answers an agent's update within it.
   save([id(5)]);
   const update = await f.prepareApp();
-  const { held, release } = f.hold("before", "binding");
+  const { held, release } = f.hold("binding");
   const opening = f.host.apps.activate(update, signal, { agent });
   await held;
   await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
   release();
   await expect(opening).rejects.toThrow("approval was removed");
   expect(f.host.apps.list("app", "main").filter((row) => row.approved)).toEqual([]);
-  const kept = () =>
-    f.relay.storage.db
-      .prepare(
-        "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
-      )
-      .get(localDatasetAppId("w", update.candidate))?.candidate;
+  const kept = () => f.relay.appCandidate(localDatasetAppId("w", update.candidate));
   await expect.poll(kept).toBe("");
 });

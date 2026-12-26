@@ -8,7 +8,7 @@ import { fixture, limits } from "../../../../services/sync-relay/src/datasetTest
 import { compileDatasetOperations } from "../../../../services/sync-relay/src/datasetCompiler";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
-import { createServerHomeData, signedOutServer } from "./collectionsHome";
+import { createServerHomeData } from "./collectionsHome";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { createRemoteDatasetData, type OwnerDatasetData } from "./remoteDataset";
 import { createRemoteDatasetReplicaSource } from "./remoteDatasetReplica";
@@ -102,8 +102,7 @@ export type Around = (
   go: () => Promise<Response>,
   signal: AbortSignal | undefined,
 ) => Promise<Response>;
-/** Online; the connection is refused; a front answers 502 for a server that is down; or nothing answers. */
-export type ServerReach = "online" | "refused" | "error" | "silent";
+type ServerReach = "online" | "refused" | "error";
 
 /** A request nothing answers: as the desktop's time limit does, it gives up after `limitMs`. */
 export function unanswered(limitMs: number, signal: AbortSignal | null | undefined) {
@@ -180,6 +179,12 @@ export async function startTestRelay(
           )
           .get(appId)?.authority_revision ?? 1,
       ),
+    appCandidate: (appId: string) =>
+      f.storage.db
+        .prepare(
+          "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
+        )
+        .get(appId)?.candidate,
     /** Creates the Collection, or another one from `other`, on the server, as the owner. */
     activate: (other?: {
       revision: typeof revision;
@@ -193,10 +198,8 @@ export async function startTestRelay(
     /** One of the owner's computers, with its own kept copies and saved list. */
     async computer(
       options: {
-        latencyMs?: number;
         retryMs?: number;
         slowMs?: number;
-        firstOpenMs?: number;
         anotherListens?: () => boolean;
       } = {},
     ) {
@@ -204,19 +207,13 @@ export async function startTestRelay(
       const trips: string[] = [];
       let intercept: Intercept | undefined,
         around: Around | undefined,
-        reach: ServerReach = "online",
-        refusedAfterMs = 0,
-        silentLimitMs = 1000;
-      // What this computer heard changed: a Collection's id, or "list".
-      const heard: string[] = [];
+        reach: ServerReach = "online";
       const listeners = new Set<(what: string) => void>();
       const changed = (what: string) => {
-        heard.push(what);
         for (const listener of listeners) listener(what);
       };
       const send = async (path: string, init: RequestInit) => {
         if (reach === "refused") {
-          if (refusedAfterMs) await new Promise((resolve) => setTimeout(resolve, refusedAfterMs));
           throw new TypeError("fetch failed", {
             cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
           });
@@ -226,12 +223,9 @@ export async function startTestRelay(
             status: 502,
             headers: { "content-type": "text/plain" },
           });
-        if (reach === "silent") return unanswered(silentLimitMs, init.signal);
         trips.push(`${init.method ?? "GET"} ${path.replace(/^\/sync\/w\/datasets\/[^/]+/, "")}`);
         const headers = new Headers(init.headers);
         headers.set("authorization", "Bearer owner");
-        if (options.latencyMs)
-          await new Promise((resolve) => setTimeout(resolve, options.latencyMs));
         const go = () => fetch(`${origin}${path}`, { ...init, headers });
         const hook = path.endsWith("/invoke") ? intercept : undefined;
         if (hook) intercept = undefined;
@@ -255,7 +249,6 @@ export async function startTestRelay(
         },
       }) as OwnerDatasetData;
       const copies = new Map<string, ReturnType<typeof keptCopy>>(),
-        open: Array<{ close(): Promise<void> }> = [],
         copiesOpen: Array<{ stir(): void }> = [];
       const keptCopy = async (datasetId: string) => {
         const copyDirectory = join(home, `copy-${datasetId}`);
@@ -270,10 +263,8 @@ export async function startTestRelay(
           ...(options.anotherListens ? { anotherListens: options.anotherListens } : {}),
           ...(options.retryMs ? { retryMs: options.retryMs } : {}),
           ...(options.slowMs ? { slowMs: options.slowMs } : {}),
-          ...(options.firstOpenMs ? { firstOpenMs: options.firstOpenMs } : {}),
         });
         computers.push(() => copy.close());
-        open.push(copy);
         copiesOpen.push(copy);
         const source = createRemoteDatasetReplicaSource({
           workspaceId: "w",
@@ -310,56 +301,6 @@ export async function startTestRelay(
       return {
         data,
         trips,
-        heard,
-        /**
-         * This computer once no one is signed in: its copies close, as an
-         * account change closes them, and its kept files open signed out.
-         */
-        async signOut() {
-          for (const copy of open.splice(0)) await copy.close();
-          const server = signedOutServer(),
-            kept = new Map<string, Promise<OwnerDatasetData>>();
-          const signedOut = createServerHomeData({
-            host: new URL(origin).host,
-            list: server.list,
-            copy: (datasetId) => {
-              let data = kept.get(datasetId);
-              if (!data) {
-                data = createOwnerDatasetCopy({
-                  directory: join(home, `copy-${datasetId}`),
-                  scope: { workspaceId: "w", datasetId },
-                  ownerKey: "owner",
-                  origin,
-                  assertOwner() {},
-                  signedOut: true,
-                }).then((copy) => {
-                  computers.push(() => copy.close());
-                  return copy.data(server, server, signal);
-                });
-                kept.set(datasetId, data);
-              }
-              return data;
-            },
-            saved,
-          });
-          return {
-            data: signedOut,
-            read: () =>
-              signedOut.invoke({
-                ...pinned,
-                operationId: id(6),
-                input: {},
-                idempotencyKey: "read",
-              } as never),
-            write: (operationId: string, input: Record<string, unknown>) =>
-              signedOut.invoke({
-                ...pinned,
-                operationId,
-                input,
-                idempotencyKey: `change-${crypto.randomUUID()}`,
-              } as never),
-          };
-        },
         intercept(hook: Intercept) {
           intercept = hook;
         },
@@ -367,18 +308,8 @@ export async function startTestRelay(
         around(hook: Around | undefined) {
           around = hook;
         },
-        /** No request reaches the server: the connection is refused. */
-        offline(value: boolean) {
-          reach = value ? "refused" : "online";
-        },
-        /**
-         * How the server answers from now on. A refused connection can take a
-         * while, as on Windows; a request to a silent server ends at the limit.
-         */
-        server(next: ServerReach, timing: { refusedAfterMs?: number; limitMs?: number } = {}) {
+        server(next: ServerReach) {
           reach = next;
-          refusedAfterMs = timing.refusedAfterMs ?? 0;
-          silentLimitMs = timing.limitMs ?? 1000;
         },
         /** Settles when this computer next hears that `what` changed. */
         updated(what: string) {

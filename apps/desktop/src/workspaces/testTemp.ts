@@ -18,8 +18,7 @@ const USER_SCRATCH_PREFIX = "dohc-scratch-";
 // to hold a workspace open: a day.
 const MAX_RUN_AGE_MS = 48 * 60 * 60 * 1_000;
 // Windows refuses to unlink a file whose handle is still open, and a just-closed
-// SQLite handle can hold one for a beat. This is the budget the e2e helper this
-// replaces already used: `100ms * attempt` over 8 attempts.
+// SQLite handle can hold one for a beat.
 const WINDOWS_CLEANUP_ATTEMPTS = 8;
 const WINDOWS_CLEANUP_DELAY_MS = 100;
 // The shape a run root's name has: a component, the id of the process that
@@ -37,11 +36,6 @@ const WINDOWS_CLEANUP_DELAY_MS = 100;
 // `.` would not match one — the Rust twin accepts any non-empty component, so
 // a `.` here would make the two sweeps disagree about `a\nb-4821-<hex>`.
 const RUN_ROOT_NAME = /^[\s\S]+-\d+-[0-9a-f]{16}$/u;
-
-/** Whether a name is one a run root generator produced. Exported to be tested. */
-export function isRunRootName(name: string): boolean {
-  return RUN_ROOT_NAME.test(name);
-}
 
 const testScratch = new Set<string>();
 const suiteScratch = new Set<string>();
@@ -85,9 +79,8 @@ function currentUid(): number {
 /**
  * Why this user must not write into a scratch parent, or `undefined` when it
  * may. Another account could otherwise read or replace this user's test files.
- * Exported to be tested.
  */
-export function scratchParentProblem(path: string, stats: Stats, uid: number): string | undefined {
+function scratchParentProblem(path: string, stats: Stats, uid: number): string | undefined {
   if (stats.isSymbolicLink() || !stats.isDirectory()) {
     return `test scratch parent ${path} is not a directory. Remove it, then run the tests again.`;
   }
@@ -186,14 +179,8 @@ export async function removeTestScratch(path: string): Promise<void> {
 export async function sweepOldTestScratch(): Promise<void> {
   const currentRun = testScratchRunRoot();
   ensureScratchParentSync();
-  await sweepScratchParent(testScratchParent(), currentRun, Date.now());
-}
-
-export async function sweepScratchParent(
-  parent: string,
-  currentRun: string,
-  nowMs: number,
-): Promise<void> {
+  const parent = testScratchParent();
+  const nowMs = Date.now();
   let names: string[];
   try {
     names = await readdir(parent);
@@ -203,7 +190,7 @@ export async function sweepScratchParent(
   }
   for (const name of names) {
     const path = join(parent, name);
-    if (path === currentRun || !isRunRootName(name)) continue;
+    if (path === currentRun || !RUN_ROOT_NAME.test(name)) continue;
     let metadata;
     try {
       // `lstat` for the same reason `isIdleSince` uses it, and for one more: a
@@ -263,7 +250,7 @@ function scratchRunId(): string {
         "DOHC_TEST_SCRATCH_RUN must contain only ASCII letters, digits, periods, hyphens, or underscores",
       );
     }
-    if (isRunRootName(configured)) {
+    if (RUN_ROOT_NAME.test(configured)) {
       throw new Error(
         `DOHC_TEST_SCRATCH_RUN must not end in \`-<digits>-<16 hex>\`, the shape of a generated run id: ${configured}. The sweep removes names of that shape as runs it created, and a root you named is yours to remove.`,
       );
@@ -316,10 +303,6 @@ async function isIdleSince(path: string, nowMs: number): Promise<boolean> {
 // %TEMP%. Neither the reporter, which reads
 // the run root's children, nor the sweep, which reads run roots, would ever see
 // it. They fall back like every other prefix that cannot be a name.
-//
-// The Rust twin has no such hole: it appends `-{sequence}-{nonce}` to the name
-// before joining, so `..` becomes the ordinary filename `..-0-<nonce>`.
-// `a_dot_name_stays_inside_the_run_root` holds that.
 function safePrefix(prefix: string): string {
   const safe = prefix.replace(/[^A-Za-z0-9._-]/gu, "-");
   const isDirection = safe === "." || safe === "..";
