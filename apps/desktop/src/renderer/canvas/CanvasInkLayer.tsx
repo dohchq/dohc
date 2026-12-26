@@ -420,7 +420,13 @@ export function CanvasInk(props: Props) {
   // Leaving the canvas also saves suggestions reviewed without opening Draw.
   const visible = useContext(CanvasVisible);
   useEffect(() => {
-    if (!active && session && (opened || !visible)) void saveWaitingEngineDocs(workspaceId, [path]);
+    if (!session) return;
+    if (!active && (opened || !visible)) void saveWaitingEngineDocs(workspaceId, [path]);
+    // Settling removes the canvas without hiding it first. By this cleanup the
+    // editor has flushed its stroke, but another widget can keep the file open.
+    return () => {
+      if (visible && closed.current) void saveWaitingEngineDocs(workspaceId, [path]);
+    };
   }, [opened, active, visible, session, workspaceId, path]);
 
   const batch = marks.find((m) => m.proposal)?.proposal;

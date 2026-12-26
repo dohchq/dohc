@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useEffect, useImperativeHandle } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
@@ -42,6 +42,13 @@ const editor = vi.hoisted(() => ({
 vi.mock("./DrawingEditor", () => ({
   default: function FakeEditor(props: DrawingEditorProps) {
     editor.props = props;
+    // DrawingEditor delivers the remaining stroke in its layout cleanup.
+    useLayoutEffect(
+      () => () => {
+        editor.flush();
+      },
+      [],
+    );
     useImperativeHandle(props.ref, () => ({
       flush: editor.flush,
       selected: () => editor.selected,
@@ -200,6 +207,16 @@ it("saves the departing canvas after flushing Draw even when both canvases stay 
   expect(editor.flush).toHaveBeenCalledBefore(saveWaiting);
 });
 
+it("saves after the editor delivers its last stroke when settling directly from Draw", async () => {
+  const view = render(<Stage placements={[]} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  saveWaiting.mockClear();
+  editor.flush.mockClear();
+  view.unmount();
+  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
+  expect(editor.flush).toHaveBeenCalledBefore(saveWaiting);
+});
+
 it("makes the drawing's file from the first mark", async () => {
   engine.doc = new Y.Doc();
   render(<Stage placements={[]} exists={false} active />);
@@ -221,36 +238,46 @@ it("makes the drawing's file from the first mark", async () => {
   expect(saved.elements.map((e: ElementSnapshot) => e.id)).toEqual([first.id]);
 });
 
-it("shows an agent's suggestion apart from the drawing until someone keeps it", async () => {
-  const canvas = (visible: boolean) => (
-    <CanvasVisible.Provider value={visible}>
-      <Stage placements={[stock, orders]} />
-    </CanvasVisible.Provider>
-  );
-  const view = render(canvas(true));
-  await waitFor(() => expect(shown()).toHaveLength(2));
-  const plan = planDrawingEdit(
-    engine.doc as Y.Doc,
-    { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
-    Date.now(),
-    { folder, suggestion: "reply" },
-  );
-  if (!("update" in plan) || !plan.update) throw Error("No suggestion");
-  const { update } = plan;
-  act(() => Y.applyUpdate(engine.doc as Y.Doc, update));
-  await waitFor(() => expect(shown("suggestions")).toHaveLength(1));
-  const [id] = shown("suggestions");
-  expect(shown().join(" ")).not.toContain(id);
-  expect(drawn(id!)).toMatchObject({ strokeStyle: "dashed", opacity: 75 });
+it.each(["switch", "settle"])(
+  "shows a suggestion separately until kept and saves it on %s",
+  async (departure) => {
+    const canvas = (visible: boolean) => (
+      <CanvasVisible.Provider value={visible}>
+        <Stage placements={[stock, orders]} />
+      </CanvasVisible.Provider>
+    );
+    const view = render(canvas(true));
+    await waitFor(() => expect(shown()).toHaveLength(2));
+    const plan = planDrawingEdit(
+      engine.doc as Y.Doc,
+      { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
+      Date.now(),
+      { folder, suggestion: "reply" },
+    );
+    if (!("update" in plan) || !plan.update) throw Error("No suggestion");
+    const { update } = plan;
+    act(() => Y.applyUpdate(engine.doc as Y.Doc, update));
+    await waitFor(() => expect(shown("suggestions")).toHaveLength(1));
+    const [id] = shown("suggestions");
+    expect(shown().join(" ")).not.toContain(id);
+    expect(drawn(id!)).toMatchObject({ strokeStyle: "dashed", opacity: 75 });
 
-  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
-  await waitFor(() => expect(shown("suggestions")).toEqual([]));
-  await waitFor(() => expect(shown().join(" ")).toContain(id));
-  expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
-  saveWaiting.mockClear();
-  view.rerender(canvas(false));
-  expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
-});
+    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(shown("suggestions")).toEqual([]));
+    await waitFor(() => expect(shown().join(" ")).toContain(id));
+    expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
+    saveWaiting.mockClear();
+    // The document stays open as it would in another widget.
+    if (departure === "switch") view.rerender(canvas(false));
+    view.unmount();
+    expect(
+      ink()
+        .current()
+        .some((element) => element.id === id),
+    ).toBe(true);
+    expect(saveWaiting).toHaveBeenCalledExactlyOnceWith("workspace", [inkPath(folder)]);
+  },
+);
 
 // Two marks far apart with a widget in the gap between them. A box around all
 // the marks would cover the gap widget; each mark on its own touches nothing.
