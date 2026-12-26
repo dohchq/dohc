@@ -866,10 +866,14 @@ impl EngineService {
             .iter()
             .take(page_limit as usize)
             .map(|recovery| {
-                json!({
+                let mut value = json!({
                     "run": run_json(&recovery.run),
                     "attemptCount": recovery.attempt_count,
-                })
+                });
+                if let Some(id) = &recovery.retry_covered_message_id {
+                    value["retryCoveredMessageId"] = json!(id);
+                }
+                value
             })
             .collect();
         let included = bounded_chat_page_len(&values)?;

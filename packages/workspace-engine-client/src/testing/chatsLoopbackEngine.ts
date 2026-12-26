@@ -1222,7 +1222,7 @@ export class ChatsLoopbackEngine implements EngineTransport {
         run.exitCode = -1;
         run.failureReason = "reclaimed-crashed";
       }
-      if (dispatch.runId !== undefined) this.requeueCovered(state, dispatch.runId, 2, atMs);
+      if (dispatch.runId !== undefined) this.requeueRunRequests(state, dispatch.runId, 2, atMs);
       if (dispatch.attemptCount < 2) {
         dispatch.state = "pending";
         delete dispatch.runId;
@@ -3743,42 +3743,29 @@ export class ChatsLoopbackEngine implements EngineTransport {
     const triggerMessageId = requiredString(params, "triggerMessageId");
     const runId = requiredString(params, "runId");
     const run = state.runs.get(runId);
-    const dispatch =
-      run === undefined
-        ? undefined
-        : state.dispatches.get(dispatchKey(triggerMessageId, run.agentId));
-    const applies =
-      run?.workspaceId === workspace &&
-      run.endedAtMs !== undefined &&
-      (dispatch?.state === "failed" ||
-        (dispatch?.state === "done" &&
-          triggerMessageId === run.triggerMessageId &&
-          this.failedCompletedRun(state, run))) &&
-      dispatch.runId === runId &&
-      dispatch.attemptCount < 2;
-    if (!applies || !dispatch) return jsonResult(false);
-    const atMs = this.tick();
-    this.requeueCovered(state, runId, 2, atMs);
-    dispatch.state = "pending";
-    delete dispatch.runId;
-    delete dispatch.failureReason;
-    dispatch.updatedAtMs = atMs;
-    return jsonResult(true);
+    if (
+      !run ||
+      run.triggerMessageId !== triggerMessageId ||
+      !this.stoppedDispatch(state, workspace, run)
+    )
+      return jsonResult(false);
+    return jsonResult(this.requeueRunRequests(state, runId, 2, this.tick()));
   }
 
   // The engine's rule: an interrupted run's covered triggers go back to the
   // queue unless they have used their attempts, whether or not its first
   // trigger goes back.
-  private requeueCovered(
+  private requeueRunRequests(
     state: WorkspaceState,
     runId: string,
     maxAttempts: number,
     atMs: number,
-  ): void {
+  ): boolean {
+    let changed = false;
     for (const covered of state.dispatches.values()) {
       if (
         covered.runId !== runId ||
-        covered.state !== "done" ||
+        (covered.state !== "done" && covered.state !== "failed") ||
         covered.attemptCount >= maxAttempts
       )
         continue;
@@ -3786,14 +3773,29 @@ export class ChatsLoopbackEngine implements EngineTransport {
       delete covered.runId;
       delete covered.failureReason;
       covered.updatedAtMs = atMs;
+      changed = true;
     }
+    return changed;
   }
 
-  private failedCompletedRun(state: WorkspaceState, run: ChatRun): boolean {
-    return (
+  private stoppedDispatch(
+    state: WorkspaceState,
+    workspace: string,
+    run: ChatRun,
+  ): ChatDispatch | undefined {
+    const dispatch = state.dispatches.get(dispatchKey(run.triggerMessageId, run.agentId));
+    if (
+      run.workspaceId !== workspace ||
+      run.endedAtMs === undefined ||
+      dispatch?.runId !== run.runId
+    )
+      return undefined;
+    if (dispatch.state === "failed") return dispatch;
+    return dispatch.state === "done" &&
       ((run.exitCode !== undefined && run.exitCode !== 0) || run.failureHandled) &&
       ![...state.runLinks.values()].includes(run.runId)
-    );
+      ? dispatch
+      : undefined;
   }
 
   private failedRunRecoveries(
@@ -3803,26 +3805,33 @@ export class ChatsLoopbackEngine implements EngineTransport {
   ): JsonValue {
     const threadId = optionalString(params, "threadId");
     const rows = [...state.runs.values()]
-      .filter((run) => {
-        const dispatch = state.dispatches.get(dispatchKey(run.triggerMessageId, run.agentId));
-        return (
-          run.workspaceId === workspace &&
-          (threadId === undefined || run.threadId === threadId) &&
-          run.endedAtMs !== undefined &&
-          (dispatch?.state === "failed" ||
-            (dispatch?.state === "done" && this.failedCompletedRun(state, run))) &&
-          dispatch.runId === run.runId
-        );
+      .flatMap((run) => {
+        if (threadId !== undefined && run.threadId !== threadId) return [];
+        const dispatch = this.stoppedDispatch(state, workspace, run);
+        if (!dispatch) return [];
+        const covered =
+          dispatch.attemptCount >= 2
+            ? [...state.dispatches.values()]
+                .filter(
+                  (request) =>
+                    request.runId === run.runId &&
+                    request.state === "done" &&
+                    request.attemptCount < 2,
+                )
+                .sort(compareDispatches)[0]
+            : undefined;
+        return [
+          {
+            run,
+            attemptCount: dispatch.attemptCount,
+            ...(covered ? { retryCoveredMessageId: covered.triggerMessageId } : {}),
+          },
+        ];
       })
       .sort(
-        (left, right) =>
+        ({ run: left }, { run: right }) =>
           left.startedAtMs - right.startedAtMs || compareText(left.runId, right.runId),
-      )
-      .map((run) => ({
-        run,
-        attemptCount:
-          state.dispatches.get(dispatchKey(run.triggerMessageId, run.agentId))?.attemptCount ?? 0,
-      }));
+      );
     const result = page(rows, params, `${workspace}\0failedRunRecoveries\0${threadId ?? ""}`);
     return jsonResult({ recoveries: result.values, nextCursor: result.nextCursor });
   }

@@ -2183,6 +2183,51 @@ describe("chatDispatchService", () => {
     expect(fixture.spawnCalls[0]!.options.env.DOHC_CHAT_THREAD).toBe(second.threadId);
   });
 
+  it("can retry a covered request after the first request ran out of attempts", async () => {
+    const fixture = await createFixture();
+    const workspaceId = WORKSPACE_ID;
+    const { threadId, messageId } = await createAgentThread(fixture, {
+      body: "First request.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const fail = async (index: number) => {
+      fixture.spawnCalls[index]!.process.emitExit(1);
+      await vi.waitFor(() => expect(fixture.service.hasLiveRun(workspaceId)).toBe(false));
+      return (await fixture.service.dispatchStateForThread(workspaceId, threadId)).failedRun!;
+    };
+    const first = await fail(0);
+    expect(await fixture.service.retryStoppedRun(workspaceId, threadId, first.runId)).toBe(true);
+    await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(2));
+    const second = await fixture.chat.sendMessage({
+      authorActorKey: null,
+      workspaceId,
+      threadId,
+      author: { kind: "human", displayName: "Sam" },
+      authorUserId: "user_local",
+      wakeAgentIds: ["default"],
+      body: "@Nova One more thing.",
+    });
+    const runId = fixture.readDispatch(messageId, threadId).runId!;
+    expect(
+      await fixture.dispatch.coverDeliveredRequests({
+        workspaceId,
+        runId,
+        messageIds: [second.id],
+      }),
+    ).toBe(1);
+    const stopped = await fail(1);
+    expect(stopped.retryable).toBe(true);
+    expect(await fixture.service.retryStoppedRun(workspaceId, threadId, runId)).toBe(true);
+    await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(3));
+    expect(fixture.readDispatch(messageId, threadId).attemptCount).toBe(2);
+    expect(fixture.readDispatch(second.id, threadId)).toMatchObject({
+      state: "running",
+      attemptCount: 2,
+    });
+    expect((await fail(2)).retryable).toBe(false);
+  });
+
   it("coalesces pending triggers in one thread and dispatches a later message as a follow-up", async () => {
     const fixture = await createFixture();
     const trigger = await createAgentThread(fixture, {

@@ -283,6 +283,11 @@ export interface ChatDispatchPresenceInput {
 export interface ChatDispatchRecovery {
   run: AgentRunRecord;
   attemptCount: number;
+  retryCoveredMessageId?: string;
+}
+
+function hasAttemptLeft(recovery: ChatDispatchRecovery): boolean {
+  return recovery.attemptCount < 2 || recovery.retryCoveredMessageId !== undefined;
 }
 
 interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
@@ -365,6 +370,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
     workspaceId: string;
     attachmentId?: symbol;
     triggerMessageId: string;
+    retryCoveredMessageId?: string;
     agentId: string;
     runId: string;
   }): boolean | Promise<boolean>;
@@ -390,7 +396,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
 interface StoppedRun {
   run: AgentRunRecord;
   outcome: FailedOutcome;
-  attemptCount?: number;
+  recovery?: ChatDispatchRecovery;
   // Whether its attempts and posted replies allow the request to run again.
   retryable: boolean;
 }
@@ -1257,7 +1263,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     run: AgentRunRecord,
     outcome: FailedOutcome,
     agent: Agent | undefined,
-    attemptCount?: number,
+    recovery?: ChatDispatchRecovery,
   ): Promise<{ lead: string; reason: string; nextStep?: ChatDispatchNextStep }> {
     const posted =
       outcome !== "no-reply" &&
@@ -1274,16 +1280,15 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     // A run that couldn't start or needs Node.js has its own next step.
     if (outcome === "not-started" || needsNodeJs(outcome, nodeAvailable)) return words;
     if (canRepeatFailedRun(outcome, posted)) {
-      let attempts = attemptCount;
       try {
-        attempts ??= (await options.listFailedRunRecoveries?.(workspace, run.threadId))?.find(
+        recovery ??= (await options.listFailedRunRecoveries?.(workspace, run.threadId))?.find(
           (each) => each.run.runId === run.runId,
-        )?.attemptCount;
+        );
       } catch (error) {
         reportError(error);
         return words;
       }
-      if (attempts === undefined || attempts < 2) return words;
+      if (!recovery || hasAttemptLeft(recovery)) return words;
     }
     // Otherwise the person asks the agent again, in a message the chat
     // words, with the @handle the composer inserts. A message won't wake an
@@ -2401,7 +2406,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       run,
       outcome,
       agent,
-      found.attemptCount,
+      found.recovery,
     );
     return {
       runId: run.runId,
@@ -2428,7 +2433,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     const dispatch = options.dispatchStoreFor(workspace);
     const checkedAgents = new Set<string>();
     let exhausted: StoppedRun | null = null;
-    for (const { run, attemptCount } of recoveries.toReversed()) {
+    for (const recovery of recoveries.toReversed()) {
+      const { run } = recovery;
       if (checkedAgents.has(run.agentId)) continue;
       checkedAgents.add(run.agentId);
       const saved = savedRunOutcome(run);
@@ -2447,18 +2453,17 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const running = liveRuns.get(workspace.workspaceId)?.claim.run.runId === run.runId;
       const retryable =
         run.failureReason !== UNVERIFIED_WAKE &&
-        attemptCount < 2 &&
+        hasAttemptLeft(recovery) &&
         !running &&
         canRepeatFailedRun(outcome, await runPosted(workspace, run.runId));
-      const found: StoppedRun = { run, outcome, attemptCount, retryable };
+      const found: StoppedRun = { run, outcome, recovery, retryable };
       if (found.retryable) return found;
       exhausted ??= found;
     }
     return exhausted;
   }
 
-  // Try again puts an eligible failed run's request back in line. False
-  // when its attempts or posted replies prevent another run.
+  // Try again puts each unanswered request with an attempt left back in line.
   async function retryStoppedRun(
     workspaceId: string,
     threadId: string,
@@ -2485,6 +2490,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           workspaceId,
           ...(workspace.attachmentId ? { attachmentId: workspace.attachmentId } : {}),
           triggerMessageId: found.run.triggerMessageId,
+          ...(found.recovery?.retryCoveredMessageId !== undefined
+            ? { retryCoveredMessageId: found.recovery.retryCoveredMessageId }
+            : {}),
           agentId: found.run.agentId,
           runId,
         })) === true;

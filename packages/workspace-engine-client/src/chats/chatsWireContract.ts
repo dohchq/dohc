@@ -1153,7 +1153,13 @@ const ChatsResultSchemas = {
   [CHATS_METHOD.dispatchRequeueFailedTrigger]: Schema.Boolean,
   [CHATS_METHOD.dispatchListFailedRunRecoveries]: pageSchema({
     recoveries: Schema.mutable(
-      Schema.Array(mutableStruct({ run: ChatRunSchema, attemptCount: NonnegativeInt })),
+      Schema.Array(
+        mutableStruct({
+          run: ChatRunSchema,
+          attemptCount: NonnegativeInt,
+          retryCoveredMessageId: Schema.optionalKey(Schema.NonEmptyString),
+        }),
+      ),
     ),
   }),
   [CHATS_METHOD.dispatchComplete]: mutableStruct({

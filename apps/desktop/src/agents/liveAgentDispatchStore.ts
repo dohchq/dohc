@@ -29,6 +29,7 @@ export interface LiveAgentDispatchStoreHandle {
   requeueFailedTrigger(input: {
     workspaceId: string;
     triggerMessageId: string;
+    retryCoveredMessageId?: string;
     agentId: string;
     runId: string;
   }): Promise<boolean>;
@@ -384,6 +385,9 @@ export function createLiveAgentDispatchStore(
             { deadlineMs: AGENT_DISPATCH_RPC_DEADLINE_MS },
           );
           if (requeued) return true;
+          // After a lost response the original request may still be stopped.
+          // Confirm the request that actually had an attempt left.
+          const pendingId = input.retryCoveredMessageId ?? input.triggerMessageId;
           let cursor: string | undefined;
           do {
             const page = await adapter.request(
@@ -397,7 +401,7 @@ export function createLiveAgentDispatchStore(
             if (
               page.dispatches.some(
                 (candidate) =>
-                  candidate.triggerMessageId === input.triggerMessageId &&
+                  candidate.triggerMessageId === pendingId &&
                   candidate.agentId === input.agentId &&
                   candidate.state === "pending",
               )

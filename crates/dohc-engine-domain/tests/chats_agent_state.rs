@@ -667,6 +667,62 @@ fn record_run_message_rejects_foreign_workspace_run() {
 }
 
 #[test]
+fn try_again_keeps_the_attempt_budget_of_each_covered_request() {
+    let (_scratch, mut store) = open_store();
+    claimed_run(&mut store, "first", "thread", "run-1", 20);
+    let mut chats = LinkedChatStore::new(&mut store);
+    chats
+        .fail_dispatch(WS, "run-1", "timeout", None, 30, &NO_FAULTS)
+        .unwrap();
+    assert!(
+        chats
+            .requeue_failed_trigger(WS, "first", "run-1", 31, &NO_FAULTS)
+            .unwrap()
+    );
+    chats
+        .enqueue_dispatch(WS, "later", "default", "thread", 32, &NO_FAULTS)
+        .unwrap();
+    let retry = chats
+        .claim_next_pending(WS, "default", "run-2", "agent", None, 40, &NO_FAULTS)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retry.dispatch.trigger_message_id, "first");
+    assert_eq!(retry.dispatch.attempt_count, 2);
+    chats
+        .fail_dispatch(WS, "run-2", "timeout", None, 50, &NO_FAULTS)
+        .unwrap();
+
+    let recoveries = chats
+        .list_failed_run_recoveries(WS, Some("thread"), None, 10)
+        .unwrap();
+    assert_eq!(recoveries[0].attempt_count, 2);
+    assert_eq!(
+        recoveries[0].retry_covered_message_id.as_deref(),
+        Some("later")
+    );
+    // Only the failed run's original trigger can authorize the retry.
+    assert!(
+        !chats
+            .requeue_failed_trigger(WS, "later", "run-2", 51, &NO_FAULTS)
+            .unwrap()
+    );
+    assert!(
+        chats
+            .requeue_failed_trigger(WS, "first", "run-2", 52, &NO_FAULTS)
+            .unwrap()
+    );
+    assert!(
+        !chats
+            .requeue_failed_trigger(WS, "first", "run-2", 53, &NO_FAULTS)
+            .unwrap()
+    );
+    let pending = chats.list_pending_dispatches(WS, None, 10).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].trigger_message_id, "later");
+    assert_eq!(pending[0].attempt_count, 1);
+}
+
+#[test]
 fn every_failed_ending_can_requeue_once() {
     for (reason, exit_code) in [
         (None, Some(7)),
