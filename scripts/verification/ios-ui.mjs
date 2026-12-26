@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 
 export const IOS_UI_TARGET = "dohcUITests";
 
-// PageAccessibilityTests stays on the Mac: its only test needs VoiceOver.
+// PageAccessibilityTests needs VoiceOver and ServerRoundTests needs a development server.
 export const IOS_UI_CLASSES = [
   "CaptureTests",
   "ConversationComposerTests",
@@ -21,12 +21,15 @@ export const IOS_UI_CLASSES = [
   "ConversationWakeTests",
   "NoticesAnswerTests",
   "NeedsYouTests",
+  "AgentCardTests",
   "AgentStatesTests",
   "NoticesActionsTests",
   "NoticesAccessibilityTests",
   "NoticesScrollTests",
   "PageEditingTests",
   "PageLinkTests",
+  "PageMissingTests",
+  "SharingBandTests",
   "CanvasChangesTests",
 ];
 
@@ -35,6 +38,8 @@ export const IOS_UI_EXCLUSIONS = {
   "NoticesAccessibilityTests/testVoiceOverSpeaksEachRowOnce": "needs VoiceOver",
   "PageEditingTests/testSwitchingToTheEmojiKeyboardKeepsTheLineAboveIt":
     "the emoji keyboard crashes the simulator, so the test skips itself",
+  "SharingBandTests/testAtTheLargestTextSizesTheBandStaysUnderTheBarAndALaneShows":
+    "Dynamic Type runs in the Mac rounds",
 };
 
 export const testMethods = (source) =>
@@ -286,6 +291,7 @@ async function main([command, ...args]) {
     for (const [test, reason] of Object.entries(IOS_UI_EXCLUSIONS))
       console.log(`${test}: ${reason}`);
     console.log("PageAccessibilityTests: needs VoiceOver");
+    console.log("ServerRoundTests: needs the development server round");
     return 0;
   }
   if (command === "run" && ["light", "dark"].includes(args[0]) && args.length === 2)
