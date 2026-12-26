@@ -34,6 +34,7 @@ use crate::{
     CAPTURE_MOMENT_RECORDED_EVENT, CAPTURE_NO_ATOMIC_PLACEMENT_EVENT,
     CAPTURE_OPEN_FILE_MOVED_EVENT, CAPTURE_WRITE_DEFERRED_EVENT, EngineEvents,
 };
+use dohc_engine_collab::lease::LeaseReleasesSince;
 use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_domain::{
     COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry, MAX_SECRET_FILE_BYTES,
@@ -693,7 +694,6 @@ pub(crate) struct DriverStatus {
     record_file_left_at: std::sync::Mutex<Option<std::time::Instant>>,
     collection_lease_held: std::sync::atomic::AtomicBool,
     collection_release_generation: std::sync::atomic::AtomicU64,
-    lease_offer_seen: std::sync::atomic::AtomicU64,
     secret_key: std::sync::Mutex<SecretKeyStatus>,
 }
 
@@ -1085,9 +1085,6 @@ impl CaptureDriver {
         let status = Arc::new(DriverStatus::default());
         status.set_initial_phase(phase);
         let initial_lease_generation = leases.release_generation(&workspace_id);
-        status
-            .lease_offer_seen
-            .store(initial_lease_generation, Ordering::Release);
         let author_json = Arc::new(Mutex::new(initial_author_json));
         let (open_ready_tx, open_ready) = tokio::sync::watch::channel(false);
         let (flush_tx, flush_rx) = tokio::sync::mpsc::channel(8);
@@ -1122,6 +1119,7 @@ impl CaptureDriver {
                 initial_links_hold: Some(initial_links_hold),
                 actor,
                 lease_releases_seen: initial_lease_generation,
+                lease_offer_seen: initial_lease_generation,
                 workspace_id,
                 leases,
                 status: Arc::clone(&drive_status),
@@ -2189,6 +2187,8 @@ struct RealEnv {
     /// The lease release count at the last check. Deferred and quarantined
     /// paths are offered again once this moves.
     lease_releases_seen: u64,
+    /// Last release generation whose retire candidates were successfully offered.
+    lease_offer_seen: u64,
     status: Arc<DriverStatus>,
     author_json: Arc<Mutex<Option<String>>>,
     self_writes: SelfWriteSuppression,
@@ -3036,12 +3036,12 @@ impl DriverEnv for RealEnv {
             return TickIo::RefreshRequired;
         }
         let files = layer.files.handle();
-        let release_offer = offer_unrecorded_after_release_with_offer_cursor(
+        let release_offer = offer_unrecorded_after_release(
             &self.actor,
             &self.leases,
             &self.workspace_id,
             &mut self.lease_releases_seen,
-            &self.status.lease_offer_seen,
+            &mut self.lease_offer_seen,
             &files,
         )
         .await;
@@ -4605,51 +4605,35 @@ struct LeaseReleaseOfferOutcome {
 /// release generation so persistent lookup errors cannot rescan every tick) from
 /// durable retire-candidate offering (`offer_seen`, advancing only after lookup
 /// and `offer_retire_candidates` both succeed).
-async fn offer_unrecorded_after_release_with_offer_cursor(
+async fn offer_unrecorded_after_release(
     actor: &ActorHandle,
     leases: &LeaseRegistry,
     workspace_id: &str,
     wake_seen: &mut u64,
-    offer_seen: &std::sync::atomic::AtomicU64,
+    offer_seen: &mut u64,
     files: &FilesHandle,
 ) -> LeaseReleaseOfferOutcome {
-    let current_offer_seen = offer_seen.load(Ordering::Acquire);
-    let releases = leases.releases_since(workspace_id, current_offer_seen);
-    let (generation, narrow_objects) = match releases {
-        dohc_engine_collab::lease::LeaseReleasesSince::None => {
-            let latest = leases.release_generation(workspace_id);
-            if latest != *wake_seen {
-                *wake_seen = latest;
-                if matches!(files.stats().await, Ok(stats) if stats.deferred > 0 || stats.quarantined > 0)
-                {
-                    files.request_rescan();
-                }
-                return LeaseReleaseOfferOutcome {
-                    woke: true,
-                    offer_pending: false,
-                };
-            }
-            return LeaseReleaseOfferOutcome {
-                woke: false,
-                offer_pending: false,
-            };
-        }
-        dohc_engine_collab::lease::LeaseReleasesSince::Objects {
-            generation,
-            object_ids,
-        } => (generation, Some(object_ids)),
-        dohc_engine_collab::lease::LeaseReleasesSince::Overflow { generation } => {
-            (generation, None)
-        }
+    let releases = leases.releases_since(workspace_id, *offer_seen);
+    let generation = match &releases {
+        // A lease can end between these reads. Wake this tick and leave the
+        // offer cursor in place for the next lookup to fetch its paths.
+        LeaseReleasesSince::None => leases.release_generation(workspace_id),
+        LeaseReleasesSince::Objects { generation, .. }
+        | LeaseReleasesSince::Overflow { generation } => *generation,
     };
 
-    let mut woke = false;
-    if generation != *wake_seen {
+    let woke = generation != *wake_seen;
+    if woke {
         *wake_seen = generation;
         if matches!(files.stats().await, Ok(stats) if stats.deferred > 0 || stats.quarantined > 0) {
             files.request_rescan();
         }
-        woke = true;
+    }
+    if matches!(releases, LeaseReleasesSince::None) {
+        return LeaseReleaseOfferOutcome {
+            woke,
+            offer_pending: false,
+        };
     }
 
     let Ok(version_id) = actor.active_version_id(workspace_id.to_owned()).await else {
@@ -4659,11 +4643,7 @@ async fn offer_unrecorded_after_release_with_offer_cursor(
         };
     };
 
-    if let Some(object_ids) = narrow_objects {
-        enum NarrowReleaseLookup {
-            Paths(Vec<String>),
-            FallbackToSeed,
-        }
+    let narrow = if let LeaseReleasesSince::Objects { object_ids, .. } = releases {
         let location = actor.location();
         let ws_id = workspace_id.to_owned();
         let ver_id = version_id.clone();
@@ -4671,17 +4651,15 @@ async fn offer_unrecorded_after_release_with_offer_cursor(
         // store actor queue; this is safe because `live_close` awaits document
         // settle before dropping the session lease, so the settled head is
         // already durable when `releases_since` observes the release.
-        let narrow = tokio::task::spawn_blocking(move || {
-            let Ok(store) = location.open_reader() else {
-                return NarrowReleaseLookup::FallbackToSeed;
-            };
+        tokio::task::spawn_blocking(move || {
+            let store = location.open_reader().ok()?;
             store
-                .read_with(|conn| -> Result<NarrowReleaseLookup, rusqlite::Error> {
+                .read_with(|conn| -> Result<_, rusqlite::Error> {
                     let tx = conn.unchecked_transaction()?;
                     let holds = dohc_engine_storage::capture_file_holds::list_in(&tx, &ws_id)
                         .map_err(|_| rusqlite::Error::InvalidQuery)?;
                     if !holds.is_empty() {
-                        return Ok(NarrowReleaseLookup::FallbackToSeed);
+                        return Ok(None);
                     }
                     let paths = dohc_engine_domain::CaptureManifestSeedEntry::release_candidate_paths_for_objects(
                         &tx,
@@ -4690,65 +4668,38 @@ async fn offer_unrecorded_after_release_with_offer_cursor(
                         &object_ids,
                     )
                     .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                    Ok(NarrowReleaseLookup::Paths(paths))
+                    Ok(Some(paths))
                 })
-                .unwrap_or(NarrowReleaseLookup::FallbackToSeed)
+                .unwrap_or_default()
         })
         .await
-        .unwrap_or(NarrowReleaseLookup::FallbackToSeed);
+        .unwrap_or_default()
+    } else {
+        None
+    };
 
-        if let NarrowReleaseLookup::Paths(paths) = narrow {
-            let offered = paths.is_empty() || files.offer_retire_candidates(paths).await.is_ok();
-            if offered {
-                offer_seen.store(generation, Ordering::Release);
-            }
-            return LeaseReleaseOfferOutcome {
-                woke,
-                offer_pending: !offered,
-            };
-        }
-    }
-
-    let offered = if let Ok(seed) = actor
+    // An empty object lookup is conclusive. Only a missing lookup needs
+    // the full manifest, whose offer must still reach the files actor.
+    let offered = if let Some(paths) = narrow {
+        paths.is_empty() || files.offer_retire_candidates(paths).await.is_ok()
+    } else if let Ok(seed) = actor
         .capture_manifest_seed(workspace_id.to_owned(), version_id)
         .await
-        && files
+    {
+        files
             .offer_retire_candidates(release_offer_paths(seed))
             .await
             .is_ok()
-    {
-        offer_seen.store(generation, Ordering::Release);
-        true
     } else {
         false
     };
+    if offered {
+        *offer_seen = generation;
+    }
     LeaseReleaseOfferOutcome {
         woke,
         offer_pending: !offered,
     }
-}
-
-/// Compatibility entry point for unit tests exercising release handling with a
-/// single cursor.
-#[cfg(test)]
-async fn offer_unrecorded_after_release(
-    actor: &ActorHandle,
-    leases: &LeaseRegistry,
-    workspace_id: &str,
-    releases_seen: &mut u64,
-    files: &FilesHandle,
-) -> bool {
-    let offer_seen = std::sync::atomic::AtomicU64::new(*releases_seen);
-    offer_unrecorded_after_release_with_offer_cursor(
-        actor,
-        leases,
-        workspace_id,
-        releases_seen,
-        &offer_seen,
-        files,
-    )
-    .await
-    .woke
 }
 
 /// The seed paths a release offers as retire candidates. Secret tips stay out:
@@ -5011,18 +4962,18 @@ mod lease_release_hint_tests {
         let key = DocKey::new(workspace_id, "main", object_id).expect("doc key");
         let lease = leases.acquire(&key).expect("lease");
         let mut wake_seen = leases.release_generation(workspace_id);
-        let offer_seen = std::sync::atomic::AtomicU64::new(wake_seen);
+        let mut offer_seen = wake_seen;
         drop(lease);
 
         // First attempt against closed FilesHandle: wakes once, fails offer,
         // reports `offer_pending: true` (withholding settlement), and keeps
         // `offer_seen` behind so the next tick retries without another release.
-        let first = offer_unrecorded_after_release_with_offer_cursor(
+        let first = offer_unrecorded_after_release(
             &actor,
             &leases,
             workspace_id,
             &mut wake_seen,
-            &offer_seen,
+            &mut offer_seen,
             &dead_handle,
         )
         .await;
@@ -5034,16 +4985,16 @@ mod lease_release_hint_tests {
             }
         );
         assert_eq!(wake_seen, leases.release_generation(workspace_id));
-        assert_eq!(offer_seen.load(Ordering::Acquire), 0);
+        assert_eq!(offer_seen, 0);
 
         // Retry against live handle: does NOT wake again, DOES offer `notes/doc.md`,
         // marks `live_files` dirty, clears `offer_pending`, and advances `offer_seen`.
-        let second = offer_unrecorded_after_release_with_offer_cursor(
+        let second = offer_unrecorded_after_release(
             &actor,
             &leases,
             workspace_id,
             &mut wake_seen,
-            &offer_seen,
+            &mut offer_seen,
             &live_files.handle(),
         )
         .await;
@@ -5054,11 +5005,24 @@ mod lease_release_hint_tests {
                 offer_pending: false,
             }
         );
-        assert_eq!(
-            offer_seen.load(Ordering::Acquire),
-            leases.release_generation(workspace_id)
-        );
+        assert_eq!(offer_seen, leases.release_generation(workspace_id));
         assert!(live_files.handle().stats().await.expect("stats").dirty);
+
+        // A released object without a head needs no offer. Falling back to
+        // the full manifest would try to send notes/doc.md to the closed actor.
+        let absent = DocKey::new(workspace_id, "main", "no-head").expect("absent key");
+        drop(leases.acquire(&absent).expect("lease"));
+        let empty = offer_unrecorded_after_release(
+            &actor,
+            &leases,
+            workspace_id,
+            &mut wake_seen,
+            &mut offer_seen,
+            &dead_handle,
+        )
+        .await;
+        assert!(empty.woke && !empty.offer_pending);
+        assert_eq!(offer_seen, leases.release_generation(workspace_id));
 
         // Overflow (>64 releases) falls back cleanly to full manifest seed and advances cursors.
         for idx in 0..70 {
@@ -5067,12 +5031,12 @@ mod lease_release_hint_tests {
             let lease = leases.acquire(&overflow_key).expect("lease");
             drop(lease);
         }
-        let overflow = offer_unrecorded_after_release_with_offer_cursor(
+        let overflow = offer_unrecorded_after_release(
             &actor,
             &leases,
             workspace_id,
             &mut wake_seen,
-            &offer_seen,
+            &mut offer_seen,
             &live_files.handle(),
         )
         .await;
@@ -5084,10 +5048,7 @@ mod lease_release_hint_tests {
             }
         );
         assert_eq!(wake_seen, leases.release_generation(workspace_id));
-        assert_eq!(
-            offer_seen.load(Ordering::Acquire),
-            leases.release_generation(workspace_id)
-        );
+        assert_eq!(offer_seen, leases.release_generation(workspace_id));
 
         live_files.close().await;
         supervisor.close(&db).expect("close supervisor");

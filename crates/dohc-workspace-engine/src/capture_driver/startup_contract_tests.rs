@@ -79,6 +79,7 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         initial_links_hold: Some(hold),
         actor,
         lease_releases_seen: 0,
+        lease_offer_seen: 0,
         workspace_id: "ws".into(),
         leases: LeaseRegistry::new(),
         status: Arc::new(DriverStatus::default()),

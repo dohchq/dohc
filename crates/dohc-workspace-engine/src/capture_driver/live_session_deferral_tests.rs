@@ -119,6 +119,7 @@ async fn a_deleted_file_a_live_session_holds_is_retired_once_released() {
         .acquire(&harness.key(&object_id))
         .expect("a person opens the file");
     let mut releases_seen = harness.leases.release_generation(WORKSPACE_ID);
+    let mut offer_seen = releases_seen;
 
     std::fs::remove_file(harness.root.join(path)).expect("deleted outside dohc");
     files.handle().request_rescan();
@@ -140,14 +141,17 @@ async fn a_deleted_file_a_live_session_holds_is_retired_once_released() {
     );
 
     drop(lease);
-    offer_unrecorded_after_release(
+    let release = offer_unrecorded_after_release(
         &harness.actor,
         &harness.leases,
         WORKSPACE_ID,
         &mut releases_seen,
+        &mut offer_seen,
         &files.handle(),
     )
     .await;
+    assert!(release.woke && !release.offer_pending);
+    assert_eq!(offer_seen, releases_seen);
     assert!(harness.capture(&files.handle()).await);
     assert_eq!(head_count(&harness.db, path), 0, "retired once released");
     assert_eq!(files.handle().stats().await.expect("stats").deferred, 0);
