@@ -698,6 +698,7 @@ it("closes a window's views when its page reloads, its workspace closes or its l
   expect(three.guest!.close).toHaveBeenCalledOnce();
   // A closed view's launch admits nothing.
   expect(f.mount(pending.partition).event.preventDefault).toHaveBeenCalledOnce();
+  await expect(f.open("five")).rejects.toBe(f.lifetime.signal.reason);
 });
 
 it("builds a page's right-click menu from what Chromium reported, never a password's text", () => {
