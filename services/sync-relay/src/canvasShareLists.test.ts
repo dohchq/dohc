@@ -534,14 +534,24 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, json)).toBe(200);
   });
 
+  const privateLayout = example("Private");
+  const revisions = [
+    { content: "a film", text: "a small film", shared: "a small film" },
+    { content: "a layout", text: privateLayout.raw, shared: privateLayout.clean },
+    {
+      content: "a layout with extra spaces",
+      text: privateLayout.raw.replaceAll('":', `"${" ".repeat(8)}:`),
+      shared: privateLayout.clean,
+    },
+  ];
+
   it.each(
-    ["at once", "once the place is free"].flatMap((follows) => [
-      { follows, isLayout: false },
-      { follows, isLayout: true },
-    ]),
+    ["at once", "once the place is free"].flatMap((follows) =>
+      revisions.map((revision) => ({ follows, ...revision })),
+    ),
   )(
-    "keeps a once large file itself after a refused move to the layout's place: $follows, a layout: $isLayout",
-    async ({ follows: how, isLayout }) => {
+    "keeps $content after a refused move to the layout's place: $follows",
+    async ({ follows: how, text: content, shared }) => {
       const storage = await testStorage({ largeFiles: true });
       const { db } = storage as StorageContext;
       const handler = testHandler(storage);
@@ -551,8 +561,6 @@ describe("recipient canvas layouts", () => {
         return handler(incoming);
       };
       await claimWorkspace(h, OWNER, WORKSPACE);
-      const { raw, clean } = example("Private");
-      const content = isLayout ? raw : "a small film";
       for (const text of [original, content]) await putBlob(h, OWNER, WORKSPACE, text);
       const id = await createShare(h, OWNER, WORKSPACE, {
         recipientUserId: RECIPIENT,
@@ -607,25 +615,21 @@ describe("recipient canvas layouts", () => {
           .payload,
       ).toMatchObject({
         path: "films/b.mov",
-        payloadAfterBlobSha256: sha256(isLayout ? clean : content),
+        payloadAfterBlobSha256: sha256(shared),
       });
-      expect(await blobStatus(h, id, content)).toBe(isLayout ? 404 : 200);
+      expect(await blobStatus(h, id, content)).toBe(shared === content ? 200 : 404);
     },
   );
 
   it.each(
-    [false, true].flatMap((onceLarge) => [
-      { onceLarge, content: "a film", text: "a small film" },
-      // Its text alone doesn't tell.
-      {
-        onceLarge,
-        content: "a layout",
-        text: example("Private").raw.replaceAll('":', `"${" ".repeat(8)}:`),
-      },
-    ]),
+    [false, true].flatMap((onceLarge) =>
+      [false, true].flatMap((firstSeenOnRename) =>
+        revisions.map((revision) => ({ onceLarge, firstSeenOnRename, ...revision })),
+      ),
+    ),
   )(
-    "keeps $content private and readable that was in the layout's place, once large: $onceLarge",
-    async ({ onceLarge, text }) => {
+    "keeps $content private and readable that was in the layout's place, once large: $onceLarge, first seen on rename: $firstSeenOnRename",
+    async ({ onceLarge, firstSeenOnRename, text }) => {
       const storage = await testStorage({ largeFiles: true });
       const { db } = storage as StorageContext;
       const handler = testHandler(storage);
@@ -647,7 +651,7 @@ describe("recipient canvas layouts", () => {
       });
       const film = { objectId: "object-film" };
       await appendLog(h, OWNER, WORKSPACE, [
-        moment(LAYOUT, text, { ...film, momentId: "made" }),
+        ...(firstSeenOnRename ? [] : [moment(LAYOUT, text, { ...film, momentId: "made" })]),
         moment(`${CANVAS}/old.json`, text, {
           ...film,
           operation: "rename",
@@ -657,7 +661,7 @@ describe("recipient canvas layouts", () => {
         }),
       ]);
       const log = await readLog(h, id);
-      expect(log.ops).toHaveLength(2);
+      expect(log.ops).toHaveLength(firstSeenOnRename ? 1 : 2);
       expect(log.text).not.toContain(sha256(text));
       expect(await blobStatus(h, id, text)).toBe(404);
       for (const { payload } of log.ops) {

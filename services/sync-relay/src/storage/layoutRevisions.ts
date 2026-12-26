@@ -33,6 +33,7 @@ function recordLayout(
     objectId: unknown;
   },
   byText = false,
+  earlier?: { versionId: unknown; relaySeq: number },
 ) {
   if (
     typeof file.path !== "string" ||
@@ -42,7 +43,33 @@ function recordLayout(
     return;
   const inPlace = isCanvasLayoutPath(file.path);
   if (!inPlace && !wasLayout(db, workspaceId, file.objectId)) return;
-  if ((byText || !inPlace) && !storedLayout(db, workspaceId, file.blobSha256)) return;
+  // A change to a once large file can follow a refused move. Disregard
+  // the earlier path only if the relay refused this very revision there.
+  // Otherwise the rename may be our first record of a layout.
+  const refusedBefore =
+    inPlace &&
+    !byText &&
+    earlier &&
+    typeof earlier.versionId === "string" &&
+    hasLargeFileTables(db) &&
+    db
+      .prepare(
+        `SELECT 1 FROM sync_relay_object_moments m
+         JOIN sync_relay_refused_changes r ON r.relay_seq = m.relay_seq
+         JOIN sync_relay_large_file_objects f ON f.workspace_id = m.workspace_id AND f.object_id = m.object_id
+         WHERE m.workspace_id = ? AND m.version_id = ? AND m.object_id = ? AND m.blob_sha256 = ?
+           AND m.path = ? AND m.relay_seq < ? LIMIT 1`,
+      )
+      .get(
+        workspaceId,
+        earlier.versionId,
+        file.objectId,
+        file.blobSha256,
+        file.path,
+        earlier.relaySeq,
+      );
+  if ((byText || !inPlace || refusedBefore) && !storedLayout(db, workspaceId, file.blobSha256))
+    return;
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
@@ -65,18 +92,9 @@ export function recordMomentLayouts(
     blobSha256: payload.payloadBeforeBlobSha256,
     objectId: payload.beforeObjectId ?? payload.objectId,
   };
-  recordLayout(db, workspaceId, before, byText || wasEverLarge(db, workspaceId, before.objectId));
+  recordLayout(db, workspaceId, before, byText, { versionId: payload.versionId, relaySeq });
   recordLayout(db, workspaceId, after, byText);
 }
-
-// A change to such a file can count here although it follows a refused one, which
-// names a place the file never had.
-const wasEverLarge = (db: SqliteDb, workspaceId: string, objectId: unknown) =>
-  typeof objectId === "string" &&
-  hasLargeFileTables(db) &&
-  !!db
-    .prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
-    .get(workspaceId, objectId);
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
   const forkSnapshots: unknown = JSON.parse(payloadJson)?.forkSnapshots;

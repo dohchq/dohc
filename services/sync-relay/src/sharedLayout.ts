@@ -58,12 +58,14 @@ export function sharedLayout(bytes: Uint8Array) {
 const layoutField =
   /\b(cards|channelName|roomId|reference|bounds|view|kind|search|filters|fieldId|value|browser|url|profile)\b(?:&#?\w{1,6};|[^\w:]){0,8}:/g;
 
-function isWhole(json: string) {
+function layoutOrBroken(json: string) {
   try {
-    JSON.parse(json);
-    return true;
+    // Layouts always have both fields. Read their names even when spaces or
+    // JSON escapes put them out of reach of the scan for damaged layouts.
+    const value = JSON.parse(json);
+    return "cards" in value && "roomId" in value;
   } catch {
-    return false;
+    return true;
   }
 }
 
@@ -78,7 +80,7 @@ export function readsAsLayout(bytes: Uint8Array) {
     .replaceAll("\0", "");
   // Only white space or a byte order mark can come before it. Whole JSON goes by its names.
   const json = text.replace(/^[\s\xef\xbb\xbf\xfe\xff]+/, "");
-  if (json.startsWith("{") && !isWhole(json)) return true;
+  if (json.startsWith("{") && layoutOrBroken(json)) return true;
   const names = new Set<string>();
   for (const [, name] of text.matchAll(layoutField)) if (names.add(name!).size > 1) return true;
   return false;
