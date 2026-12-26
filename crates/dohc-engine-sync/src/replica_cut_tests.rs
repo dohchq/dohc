@@ -111,3 +111,73 @@ fn replica_delta_pagination_rejects_movement_and_tracks_removals() {
     assert_eq!(removed.removed.len(), 16_001);
     assert!(cache.manifest.is_empty());
 }
+
+#[test]
+fn a_lost_final_delta_page_requires_a_restart() {
+    retry_final_delta_page(false);
+}
+
+#[test]
+fn a_failed_final_delta_page_can_be_retried() {
+    retry_final_delta_page(true);
+}
+
+fn retry_final_delta_page(fail_once: bool) {
+    let (_scratch, mut store) = fixture(16_001);
+    let mut cache = CurrentViewCache::default();
+    let mut request = request();
+    let baseline = complete(&store, &mut request, &mut cache);
+    request.since = Some(position(&baseline));
+
+    let sha = hex_sha256(b"changed");
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute("INSERT INTO blobs VALUES(?1,7,'changed')", [&sha])
+                .map_err(StorageError::persist_public)?;
+            tx.execute("UPDATE snapshots SET blob_sha256=?1", [&sha])
+                .map_err(StorageError::persist_public)?;
+            dohc_engine_storage::replica::advance_frontiers(tx, "ws", 2, 0)
+        })
+        .unwrap();
+
+    let first = collect_current_view_cached(&store, "ws", &request, &mut cache).unwrap();
+    assert!(first.delta && !first.moved);
+    request.position = Some(position(&first));
+    request.cursor = Some(first.next_cursor.expect("multi-page delta"));
+    if fail_once {
+        store
+            .read_with(|conn| {
+                conn.execute_batch(
+                    "CREATE TEMP TRIGGER fail_final_page BEFORE DELETE ON replica_cut_collecting
+             BEGIN SELECT RAISE(ABORT, 'test finalization failed'); END;",
+                )
+            })
+            .unwrap();
+        assert!(collect_current_view_cached(&store, "ws", &request, &mut cache).is_err());
+        store
+            .read_with(|conn| conn.execute_batch("DROP TRIGGER fail_final_page"))
+            .unwrap();
+    }
+    let last = collect_current_view_cached(&store, "ws", &request, &mut cache).unwrap();
+    assert!(last.delta && !last.moved && last.next_cursor.is_none());
+    assert!(!last.files.is_empty());
+    assert_eq!(first.files.len() + last.files.len(), 16_001);
+
+    // The caller lost that reply and still has the previous cursor.
+    let retry = collect_current_view_cached(&store, "ws", &request, &mut cache).unwrap();
+    assert!(
+        retry.moved,
+        "a consumed cursor returned {} files as a complete delta",
+        retry.files.len()
+    );
+
+    request.position = None;
+    request.cursor = None;
+    let recovered = complete(&store, &mut request, &mut cache);
+    assert!(!recovered.delta && !recovered.moved);
+    assert_eq!(recovered.files.len(), 16_001);
+    assert!(recovered.files.iter().all(|file| file.sha256 == sha));
+    request.since = Some(position(&recovered));
+    let unchanged = complete(&store, &mut request, &mut cache);
+    assert!(unchanged.delta && unchanged.files.is_empty());
+}

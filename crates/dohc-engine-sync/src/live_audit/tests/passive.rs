@@ -537,6 +537,71 @@ fn passive_refuses_a_row_at_another_generation() {
 }
 
 #[test]
+fn passive_compaction_failure_preserves_the_committed_page() {
+    use dohc_engine_collab::{durable, limits::DEFAULT_COMPACTION_THRESHOLD};
+    let count = DEFAULT_COMPACTION_THRESHOLD as usize;
+    let WideFixture {
+        _scratch,
+        mut store,
+        path,
+        rows,
+        expected,
+    } = wide_fixture(2, 2 * count, false);
+    // Fail the first fold regardless of the order of the document map.
+    store
+        .read_with(|conn| {
+            let first = std::sync::atomic::AtomicBool::new(true);
+            conn.create_scalar_function(
+                "first_fold",
+                0,
+                rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+                move |_| Ok(first.swap(false, std::sync::atomic::Ordering::Relaxed)),
+            )?;
+            conn.execute_batch(
+                "CREATE TEMP TRIGGER fail_one_fold BEFORE INSERT ON ydoc_snapshots
+             WHEN NEW.up_to_seq>0 AND first_fold()
+             BEGIN SELECT RAISE(ABORT, 'test fold failed'); END;",
+            )
+        })
+        .unwrap();
+
+    let result =
+        apply_page(&mut store, "ws", 0, &rows, &NoFaults).expect("page committed before folding");
+    assert_eq!(result.applied, rows.len());
+    assert_eq!(result.journal_cursor, rows.len() as i64);
+    assert_eq!(result.blocked_cursor, None);
+    drop(store);
+
+    let mut reopened = EngineStore::open_passive(&path, 1, None, None).unwrap();
+    let replay = apply_page(&mut reopened, "ws", 0, &rows, &NoFaults).unwrap();
+    assert_eq!((replay.applied, replay.skipped), (0, rows.len()));
+    assert_eq!(replay.revision, result.revision);
+    assert_eq!(replay.log_cursor, result.log_cursor);
+    assert_eq!(replay.journal_cursor, result.journal_cursor);
+    let mut deferred = None;
+    for (key, owner) in &expected {
+        let marker = durable::read_marker(&reopened, key).unwrap().unwrap();
+        if marker.head_update_seq > marker.head_snapshot_seq {
+            assert!(
+                deferred.replace(key).is_none(),
+                "the second fold must succeed"
+            );
+        }
+        let actual = reopened
+            .read_with(|conn| durable::load_doc_in(conn, key))
+            .unwrap();
+        assert_eq!(
+            actual.project(ContentKind::Richdoc).unwrap().content,
+            owner.project(ContentKind::Richdoc).unwrap().content
+        );
+    }
+    let key = deferred.expect("the first fold must have failed");
+    durable::compact_after_commit(&mut reopened, key, &NoFaults, 1_000);
+    let marker = durable::read_marker(&reopened, key).unwrap().unwrap();
+    assert_eq!(marker.head_update_seq, marker.head_snapshot_seq);
+}
+
+#[test]
 fn passive_crash_between_apply_and_frontier_rolls_back_and_restarts_once() {
     let mut source = fixture_with_binding_generation(true, None, 1);
     bootstrap(&mut source, false).unwrap();

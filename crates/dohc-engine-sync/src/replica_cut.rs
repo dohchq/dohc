@@ -315,11 +315,21 @@ pub fn collect_current_view_cached(
         }
         drop(rows); drop(stmt);
         if view.next_cursor.is_none() {
-            for key in &cache.removed {cache.manifest.remove(&(key.version_id.clone(),key.object_id.clone()));}
-            for (key,value) in std::mem::take(&mut cache.pending) {cache.manifest.insert(key,value);} cache.position=Some(position);
             tx.execute("DELETE FROM replica_cut_collecting WHERE workspace=?1",[workspace]).map_err(SyncError::corrupt)?;
         }
         tx.commit().map_err(SyncError::corrupt)?;
+        if view.next_cursor.is_none() {
+            // A failed transaction must leave the old manifest available for retry.
+            for key in &cache.removed {
+                cache.manifest.remove(&(key.version_id.clone(), key.object_id.clone()));
+            }
+            cache.manifest.extend(std::mem::take(&mut cache.pending));
+            cache.position = Some(position);
+            if view.delta {
+                // The delta rows are gone. A lost final reply must restart collection.
+                cache.collecting = None;
+            }
+        }
         Ok(view)
     })
 }
