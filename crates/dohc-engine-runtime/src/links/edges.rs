@@ -1,10 +1,9 @@
 use super::{
     PARSER_GENERATION, cache,
-    query::{cursor_key, invalid, resolve},
+    query::{invalid, open_position, page_error, resolve, seal_position},
     sql,
 };
 use crate::{ActorHandle, RuntimeError};
-use dohc_engine_crypto::{SealedSecret, open, seal};
 use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_storage::StorageError;
 use rusqlite::params;
@@ -29,15 +28,7 @@ struct Position {
     building: bool,
 }
 fn encode(ws: &str, version: &str, position: &Position) -> Result<String, RuntimeError> {
-    let bytes = serde_json::to_vec(&(1, "edges", version, position)).map_err(|_| invalid())?;
-    let sealed = seal(cursor_key()?, ws, "links.edges", &bytes).map_err(|_| invalid())?;
-    Ok(json!([
-        sealed.iv_base64(),
-        sealed.auth_tag_base64(),
-        sealed.ciphertext_base64(),
-        sealed.byte_length()
-    ])
-    .to_string())
+    seal_position(ws, "links.edges", &(1, "edges", version, position))
 }
 fn decode(ws: &str, version: &str, cursor: Option<String>) -> Result<Position, RuntimeError> {
     let Some(cursor) = cursor else {
@@ -47,15 +38,8 @@ fn decode(ws: &str, version: &str, cursor: Option<String>) -> Result<Position, R
             ..Default::default()
         });
     };
-    if cursor.len() > 32768 {
-        return Err(invalid());
-    }
-    let (iv, tag, body, length): (String, String, String, usize) =
-        serde_json::from_str(&cursor).map_err(|_| invalid())?;
-    let sealed = SealedSecret::from_base64(&iv, &tag, &body, length).map_err(|_| invalid())?;
-    let plain = open(cursor_key()?, ws, "links.edges", &sealed).map_err(|_| invalid())?;
     let (format, purpose, v, position): (u8, String, String, Position) =
-        serde_json::from_slice(plain.as_bytes()).map_err(|_| invalid())?;
+        open_position(ws, "links.edges", &cursor)?;
     if format != 1 || purpose != "edges" || v != version {
         return Err(invalid());
     }
@@ -68,17 +52,6 @@ struct Source {
     title: String,
     key: Option<String>,
     rows: Vec<(i64, String, String)>,
-    more: bool,
-}
-fn markdown(path: &str) -> bool {
-    matches!(
-        path.rsplit('.')
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str(),
-        "md" | "markdown" | "mdx"
-    )
 }
 fn drawing(path: &str) -> bool {
     path.rsplit_once('.')
@@ -106,9 +79,7 @@ impl ActorHandle {
             let after = decode(&ws, &version, cursor)?;
             store.read_with(|c| -> Result<_, RuntimeError> {
                 let snapshot = c.unchecked_transaction().map_err(sql)?;
-                let ready: bool = c.query_row(
-                    "SELECT coalesce((SELECT seed_phase='ready' AND parser_generation=?3 FROM link_index_state WHERE workspace_id=?1 AND version_id=?2),0) AND NOT EXISTS(SELECT 1 FROM link_pending WHERE workspace_id=?1 AND version_id=?2)",
-                    params![ws, version, PARSER_GENERATION], |r| r.get(0)).map_err(sql)?;
+                let ready = super::index_ready(c, &ws, &version).map_err(sql)?;
                 // Separate equality and range seeks keep both on the authoritative primary key.
                 let columns = "SELECT a.path,a.object_id,s.title,s.index_key,s.path,s.parser_generation,s.status,p.revision
                      FROM path_aliases a LEFT JOIN link_sources s ON s.workspace_id=a.workspace_id AND s.version_id=a.version_id AND s.object_id=a.object_id
@@ -122,7 +93,7 @@ impl ActorHandle {
                         && r.get::<_,Option<String>>(6)?.as_deref() == Some("indexed")
                         && r.get::<_,Option<i64>>(7)?.is_none();
                     Ok(Source { path, object: r.get(1)?, title: r.get::<_,Option<String>>(2)?.unwrap_or_default(),
-                        key: if usable { r.get(3)? } else { None }, rows: Vec::new(), more: false })
+                        key: if usable { r.get(3)? } else { None }, rows: Vec::new() })
                 };
                 let mut aliases = Vec::new();
                 if !after.finished {
@@ -140,12 +111,11 @@ impl ActorHandle {
                 for mut source in aliases.into_iter().take(RECORDS) {
                     if actor_token.is_cancelled() { return Err(RuntimeError::Cancelled); }
                     if source.path.len() > 4096 || source.object.len() > 500 || source.title.encode_utf16().count() > 640 { return Err(corrupt().into()); }
-                    if markdown(&source.path) && let Some(key) = &source.key {
+                    if super::parser::is_markdown(&source.path) && let Some(key) = &source.key {
                         let ordinal = if source.path == after.path && !after.finished { after.ordinal } else { -1 };
                         let mut stmt = c.prepare_cached("SELECT ordinal,literal,kind FROM links WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND index_key=?4 AND ordinal>?5 ORDER BY ordinal LIMIT ?6").map_err(sql)?;
                         source.rows = stmt.query_map(params![ws,version,source.object,key,ordinal,remaining as i64], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))
                             .map_err(sql)?.collect::<Result<Vec<_>,_>>().map_err(sql)?;
-                        source.more = source.rows.len() == remaining;
                         remaining -= source.rows.len();
                     }
                     sources.push(source);
@@ -195,7 +165,7 @@ impl ActorHandle {
                         ordinal:-1,incomplete:last.incomplete,building,..Default::default() };
                 }
                 let drawing = drawing(&source.path);
-                if !drawing && !markdown(&source.path) { last.finished = true; continue; }
+                if !drawing && !super::parser::is_markdown(&source.path) { last.finished = true; continue; }
                 if !last.emitted {
                     let title = if source.title.is_empty() { source.path.rsplit('/').next().unwrap_or(&source.path) } else { &source.title };
                     if !add(&mut page,"files",json!({"path":source.path,"objectId":source.object,"title":title})) { stopped=true; break; }
@@ -220,14 +190,13 @@ impl ActorHandle {
                         }
                     last.ordinal = ordinal;
                 }
-                last.finished = !source.more;
-                if source.more { stopped=true; break; }
+                last.finished = true;
             }
-            if stopped && last.path == after.path && last.emitted == after.emitted && last.ordinal == after.ordinal && last.finished == after.finished { return Err(invalid()); }
+            if stopped && last.path == after.path && last.emitted == after.emitted && last.ordinal == after.ordinal && last.finished == after.finished { return Err(page_error()); }
             page["complete"] = json!(!last.incomplete);
             if stopped || more { page["nextCursor"] = json!(encode(&workspace,&version,&last)?); }
-            if page.to_string().len() > BYTES { return Err(invalid()); }
+            if page.to_string().len() > BYTES { return Err(page_error()); }
             Ok(page)
-        }).await.map_err(|_| invalid())?
+        }).await.map_err(|_| page_error())?
     }
 }

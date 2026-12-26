@@ -3,7 +3,7 @@ use super::{
     ACTOR_SLICE_BUDGET, Prepared, SETTLE_TO_INDEX_BUDGET, Staged, Work, defer_sources, gc_step,
     now_ms, prepare_batch, reseed_step, seed_step, stage_batch,
 };
-use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
+use dohc_engine_storage::{EngineStore, StorageError};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -178,7 +178,7 @@ impl DrainWorker {
             {
                 self.phase = "stage";
             }
-            let certified = stage_batch(&mut self.staged, store, &NoFaults)?;
+            let certified = stage_batch(&mut self.staged, store)?;
             let mut m = self
                 .metrics
                 .lock()

@@ -30,15 +30,15 @@ impl<'a> Match<'a> {
     }
 }
 
-fn folded_key(path: &str) -> String {
+pub(super) fn folded_key(path: &str) -> String {
     path.to_lowercase()
 }
 
-fn extensionless_key(path: &str) -> String {
+pub(super) fn extensionless_key(path: &str) -> String {
     without_extension(path).to_lowercase()
 }
 
-fn stem_key(path: &str) -> String {
+pub(super) fn stem_key(path: &str) -> String {
     let bare = without_extension(path);
     bare.rsplit('/').next().unwrap_or(bare).to_lowercase()
 }

@@ -46,12 +46,19 @@ pub(crate) fn targets(text: &str) -> Option<Vec<Target>> {
         .collect()
 }
 
-pub(crate) fn replace(text: &str, replacements: &[(Range<usize>, String)]) -> String {
-    let mut result = text.to_owned();
-    for (range, value) in replacements.iter().rev() {
-        result.replace_range(range.clone(), value);
+fn replace(text: &str, mut edits: Vec<(Range<usize>, String)>) -> Option<String> {
+    // In [see [[plan]]](plan.md), the outer link starts first but its
+    // destination comes last. Keep every range relative to the original text.
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let mut result = String::new();
+    let mut start = 0;
+    for (range, value) in edits {
+        result.push_str(text.get(start..range.start)?);
+        result.push_str(&value);
+        start = range.end;
     }
-    result
+    result.push_str(text.get(start..)?);
+    Some(result)
 }
 
 fn relative_path(source: &str, target: &str) -> String {
@@ -164,12 +171,10 @@ pub(crate) fn forward(
         if before.resolve(source, &target.literal) != Some(old) {
             continue;
         }
-        let (_, fragment) = target
+        let fragment = target
             .literal
-            .split_once('#')
-            .map_or((target.literal.as_str(), ""), |(name, _)| {
-                (name, &target.literal[name.len()..])
-            });
+            .find('#')
+            .map_or("", |i| &target.literal[i..]);
         let name = resolver::target(&target.literal)?;
         let new_name = if resolver::without_extension(&name) == name {
             resolver::without_extension(new)
@@ -197,7 +202,7 @@ pub(crate) fn forward(
         edits.push((target.range, format!("{candidate}{fragment}")));
     }
     let count = edits.len();
-    Some((replace(text, &edits), count))
+    Some((replace(text, edits)?, count))
 }
 
 // Charge frontier steps and matching comparisons across both diff levels.
@@ -386,11 +391,6 @@ fn unchanged_ranges(
     }
     Some(joined)
 }
-#[cfg(test)]
-pub(crate) fn inverse(before: &str, after: &str, head: &str) -> Option<String> {
-    inverse_budgeted(before, after, head).ok().flatten()
-}
-
 pub(crate) fn map_ranges(
     before: &str,
     after: &str,
@@ -418,16 +418,7 @@ pub(crate) fn inverse_budgeted(
     head: &str,
 ) -> Result<Option<String>, ()> {
     let mut remaining = DIFF_STEPS;
-    inverse_with_steps(before, after, head, &mut remaining)
-}
-
-fn inverse_with_steps(
-    before: &str,
-    after: &str,
-    head: &str,
-    remaining: &mut usize,
-) -> Result<Option<String>, ()> {
-    let unchanged = unchanged_ranges(after, head, remaining).ok_or(())?;
+    let unchanged = unchanged_ranges(after, head, &mut remaining).ok_or(())?;
     Ok(inverse_in_ranges(before, after, head, unchanged))
 }
 
@@ -437,10 +428,6 @@ fn inverse_in_ranges(
     head: &str,
     unchanged: Vec<(Range<usize>, usize)>,
 ) -> Option<String> {
-    #[cfg(test)]
-    if let Some(mutant) = tests::mutant(before, after, head) {
-        return Some(mutant);
-    }
     let originals = targets(before)?;
     let rewritten = targets(after)?;
     if originals.len() != rewritten.len() {
@@ -465,21 +452,12 @@ fn inverse_in_ranges(
         }
         edits.push((mapped_range, old.literal.clone()));
     }
-    Some(replace(head, &edits))
+    replace(head, edits)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    std::thread_local! { static MUTATION: std::cell::Cell<u8> = const { std::cell::Cell::new(0) }; }
-    pub(super) fn mutant(before: &str, after: &str, head: &str) -> Option<String> {
-        match MUTATION.get() {
-            1 => Some(head.replace(&targets(after)?[0].literal, &targets(before)?[0].literal)),
-            2 => Some(before.into()),
-            _ => None,
-        }
-    }
-
     fn renamed(paths: &[&str], old: &str, new: &str) -> (Resolver, Resolver) {
         let before = Resolver::new(paths.iter().map(|p| (*p).to_owned()));
         let after = Resolver::new(
@@ -489,6 +467,116 @@ mod tests {
                 .map(str::to_owned),
         );
         (before, after)
+    }
+
+    #[test]
+    fn nested_destinations_are_renamed_and_undone_in_byte_order() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "roadmap.md");
+        let body = "[see [[plan]]](plan.md)";
+        let (result, count) =
+            forward(body, "home.md", "plan.md", "roadmap.md", &before, &after).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(result, "[see [[roadmap]]](roadmap.md)");
+        assert_eq!(
+            inverse_budgeted(body, &result, &result).unwrap().as_deref(),
+            Some(body)
+        );
+    }
+
+    #[test]
+    fn a_literal_pipe_in_prose_is_not_a_table_label() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let prose = "See [[plan\\|notes]] for details.";
+        assert_eq!(
+            forward(prose, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (prose.to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn an_escaped_pipe_alone_cannot_start_a_table() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "See [[plan\\|notes]] for details.\n| --- |";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn indented_delimiters_do_not_turn_prose_into_a_table() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        for indent in ["    ", "\t"] {
+            let body = format!("| [[plan\\|notes]] |\n{indent}| --- |");
+            assert_eq!(
+                forward(&body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+                (body, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn a_comment_or_fence_ends_the_table_before_prose() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        for boundary in ["<!-- end -->", "```inline```"] {
+            let body = format!("| Title |\n| --- |\n{boundary}\nSee [[plan\\|notes]] for details.");
+            assert_eq!(
+                forward(&body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+                (body, 0)
+            );
+        }
+    }
+
+    #[test]
+    fn a_comment_inside_an_indented_table_cell_keeps_the_next_cell_visible() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "A | B\n--- | ---\n  <!-- note --> | [[plan\\|Title]]";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.replace("plan", "next"), 1)
+        );
+    }
+
+    #[test]
+    fn mixed_indentation_keeps_example_headers_out_of_tables() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = " \t| [[plan\\|notes]] |\n| --- |";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.to_owned(), 0)
+        );
+    }
+
+    #[test]
+    fn inline_code_in_the_first_cell_keeps_later_table_links_visible() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "`key` | [[plan\\|Title]]\n--- | ---\n`value` | [[plan\\|Note]]";
+        let (renamed, count) =
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(renamed, body.replace("plan", "next"));
+        assert_eq!(
+            inverse_budgeted(body, &renamed, &renamed)
+                .unwrap()
+                .as_deref(),
+            Some(body)
+        );
+    }
+
+    #[test]
+    fn rename_keeps_table_labels_and_nested_link_text() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "| [[plan\\|Heading]] |\n| --- |\n| [[plan\\|Title]] |\n\n[see [1]](plan.md)\n\n- a\n  - b\n    - [[plan]]";
+        let (renamed, count) =
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap();
+        assert_eq!(count, 4);
+        assert_eq!(renamed, body.replace("plan", "next"));
+        assert_eq!(
+            inverse_budgeted(body, &renamed, &renamed)
+                .unwrap()
+                .as_deref(),
+            Some(body)
+        );
     }
 
     #[test]
@@ -549,7 +637,7 @@ mod tests {
         let after = "[a](My%20Roadmap.md) tail";
         let head = "typed [a](My%20Roadmap.md) tail [b](My%20Roadmap.md)";
         assert_eq!(
-            inverse(before, after, head).unwrap(),
+            inverse_budgeted(before, after, head).unwrap().unwrap(),
             "typed [a](My%20Plan.md) tail [b](My%20Roadmap.md)"
         );
     }

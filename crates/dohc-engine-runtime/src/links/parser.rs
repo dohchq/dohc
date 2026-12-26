@@ -27,12 +27,28 @@ pub struct Parsed {
     pub reason: Option<&'static str>,
     pub occurrences: Vec<Occurrence>,
 }
+pub(super) fn is_markdown(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "md" | "markdown" | "mdx"
+    )
+}
+
 pub fn parse(work: Work, mut head: Option<Head>) -> Result<Parsed, StorageError> {
     let mut title = String::new();
     let mut reason = None;
     let mut occurrences = Vec::new();
     if let Some(h) = head.as_mut() {
-        title = h.path.rsplit('/').next().unwrap_or(&h.path).to_owned();
+        let markdown = is_markdown(&h.path);
+        title = if markdown {
+            crate::retrieval::text::fallback_title_from_path(&h.path)
+        } else {
+            h.path.rsplit('/').next().unwrap_or(&h.path).to_owned()
+        };
         if h.unindexed_reason.is_some() {
             reason = h.unindexed_reason;
         } else if h.kind == "text" && h.byte_length > MAX_DOCUMENT_BYTES as i64 {
@@ -43,10 +59,12 @@ pub fn parse(work: Work, mut head: Option<Head>) -> Result<Parsed, StorageError>
                     sha256: h.hash.clone(),
                 });
             }
-            let extension = h.path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            if matches!(extension.as_str(), "md" | "markdown" | "mdx") {
-                if let Some(t) = text.lines().find_map(|l| l.strip_prefix("# ")) {
-                    title = t.chars().take(160).collect();
+            if markdown {
+                if let Some(heading) = first_heading(&text) {
+                    title = heading
+                        .chars()
+                        .take(crate::retrieval::text::MAX_TITLE_CHARS)
+                        .collect();
                 }
                 match extract(&text) {
                     Ok(rows) => occurrences = rows,
@@ -63,32 +81,110 @@ pub fn parse(work: Work, mut head: Option<Head>) -> Result<Parsed, StorageError>
         occurrences,
     })
 }
+// A list marker changes the column from which a continuation or fence is
+// indented. Keep these columns while inside the list, including blank lines.
+fn list_content(line: &[u8]) -> Option<usize> {
+    let marker = match line.first()? {
+        b'-' | b'+' | b'*' => 1,
+        b'0'..=b'9' => {
+            let digits = line
+                .iter()
+                .take(9)
+                .take_while(|c| c.is_ascii_digit())
+                .count();
+            if !matches!(line.get(digits), Some(b'.' | b')')) {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    let spaces = line[marker..].iter().take_while(|&&c| c == b' ').count();
+    (spaces > 0).then_some(marker + if spaces > 4 { 1 } else { spaces })
+}
+
+fn blocks(text: &str) -> impl Iterator<Item = (&str, bool)> {
+    let mut fence: Option<(u8, usize, usize)> = None;
+    let mut levels = Vec::new();
+    text.split_inclusive('\n').map(move |line| {
+        let bytes = line.as_bytes();
+        let mut indent = bytes.iter().take_while(|&&c| c == b' ').count();
+        let mut rest = &bytes[indent..];
+        // A blank line terminates inline code spans, but not a fence.
+        if rest.iter().all(u8::is_ascii_whitespace) {
+            return (line, true);
+        }
+        if let Some((marker, width, base)) = fence {
+            if indent >= base {
+                let run = rest.iter().take_while(|&&c| c == marker).count();
+                if indent - base <= 3
+                    && run >= width
+                    && rest[run..].iter().all(u8::is_ascii_whitespace)
+                {
+                    fence = None;
+                }
+                return (line, true);
+            }
+            fence = None;
+        }
+        while levels.last().is_some_and(|&column| column > indent) {
+            levels.pop();
+        }
+        let mut base = levels.last().copied().unwrap_or(0);
+        if indent - base >= 4 {
+            return (line, true);
+        }
+        if thematic_break(rest) {
+            return (line, true);
+        }
+        if let Some(prefix) = list_content(rest) {
+            indent += prefix;
+            levels.push(indent);
+            base = indent;
+            rest = &rest[prefix..];
+            if rest.starts_with(b"    ") {
+                return (line, true);
+            }
+        }
+        if let Some(&marker) = rest.first()
+            && matches!(marker, b'`' | b'~')
+        {
+            let width = rest.iter().take_while(|&&c| c == marker).count();
+            if width >= 3 && (marker != b'`' || !rest[width..].contains(&marker)) {
+                fence = Some((marker, width, base));
+                return (line, true);
+            }
+        }
+        (line, false)
+    })
+}
+
+pub(crate) fn first_heading(text: &str) -> Option<String> {
+    let body = crate::retrieval::text::strip_markdown_frontmatter(text);
+    blocks(body).find_map(|(line, code)| {
+        if code {
+            return None;
+        }
+        let title = line.trim_start().strip_prefix("# ")?.trim();
+        // Closing hashes need a separator. Keep literal suffixes such as C#.
+        let bare = title.trim_end_matches('#');
+        let title = if bare.is_empty() || bare.ends_with([' ', '\t']) {
+            bare.trim_end()
+        } else {
+            title
+        };
+        (!title.is_empty()).then(|| title.chars().take(4096).collect())
+    })
+}
+
 // Code masking preserves offsets into the original document.
 fn code_mask(text: &str) -> Vec<bool> {
     let b = text.as_bytes();
     let mut mask = vec![false; b.len()];
-    let mut fence: Option<(u8, usize)> = None;
     let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let bytes = line.as_bytes();
-        let indent = bytes.iter().take_while(|&&c| c == b' ').count();
-        let trimmed = &bytes[indent..];
-        let marker = trimmed.first().copied().unwrap_or(0);
-        let count = trimmed.iter().take_while(|&&c| c == marker).count();
-        if let Some((m, n)) = fence {
+    for (line, code) in blocks(text) {
+        if code {
             mask[offset..offset + line.len()].fill(true);
-            if indent <= 3
-                && marker == m
-                && count >= n
-                && trimmed[count..].iter().all(u8::is_ascii_whitespace)
-            {
-                fence = None;
-            }
-        } else if indent >= 4 || (indent <= 3 && matches!(marker, b'`' | b'~') && count >= 3) {
-            mask[offset..offset + line.len()].fill(true);
-            if indent <= 3 {
-                fence = Some((marker, count));
-            }
         }
         offset += line.len();
     }
@@ -106,7 +202,7 @@ fn code_mask(text: &str) -> Vec<bool> {
             let n = b[i..].iter().take_while(|&&c| c == b'`').count();
             let mut j = i + n;
             let mut end = None;
-            while j < b.len() {
+            while j < b.len() && !mask[j] {
                 if b[j] == b'`' {
                     let m = b[j..].iter().take_while(|&&c| c == b'`').count();
                     if n == m {
@@ -148,9 +244,123 @@ fn local(literal: &str) -> bool {
     }
     true
 }
+
+fn thematic_break(line: &[u8]) -> bool {
+    let Some(&marker) = line.first() else {
+        return false;
+    };
+    matches!(marker, b'*' | b'-' | b'_')
+        && line.iter().all(|&c| c == marker || c.is_ascii_whitespace())
+        && line.iter().filter(|&&c| c == marker).count() >= 3
+}
+
+// The table writer escapes label separators. An identical escape in prose
+// belongs to the target itself, so only interpret it inside a table.
+fn table_rows(text: &str, mask: &[bool]) -> Vec<bool> {
+    let mut rows = Vec::new();
+    if !text.contains("\\|") {
+        return rows;
+    }
+    let mut width = None;
+    let mut lines = text.split_inclusive('\n').peekable();
+    let mut offset = 0;
+    while let Some(line) = lines.next() {
+        let start = offset;
+        offset += line.len();
+        let body = line.trim();
+        // A code block masks the whole line. Inline code can be the first cell.
+        if body.is_empty()
+            || mask[start..offset].iter().all(|&masked| masked)
+            || line.starts_with("    ")
+            || line.trim_start_matches(' ').starts_with('\t')
+            || line.starts_with("<!--")
+            || body.starts_with("```")
+            || thematic_break(body.as_bytes())
+            || list_content(body.as_bytes()).is_some()
+            || body.starts_with(['#', '>'])
+        {
+            width = None;
+            continue;
+        }
+        // Count genuine separators before dropping the optional outer pipes.
+        let separators = body
+            .match_indices('|')
+            .filter(|(i, _)| !escaped(body.as_bytes(), *i))
+            .count();
+        let closed = body.ends_with('|') && !escaped(body.as_bytes(), body.len() - 1);
+        let count = separators + 1 - usize::from(body.starts_with('|')) - usize::from(closed);
+        if width.is_some_and(|columns| count > columns) {
+            width = None;
+        }
+        if width.is_none()
+            && separators > 0
+            && !body.starts_with('<')
+            && let Some(next) = lines.peek()
+            && !mask[offset]
+            && !next.starts_with("    ")
+            && !next.contains('\t')
+        {
+            let rule = next.trim();
+            let rule = rule.strip_prefix('|').unwrap_or(rule);
+            let rule = rule.strip_suffix('|').unwrap_or(rule);
+            if next.contains('|')
+                && rule.split('|').count() == count
+                && rule.split('|').all(|cell| {
+                    let cell = cell.trim();
+                    let cell = cell.strip_prefix(':').unwrap_or(cell);
+                    let cell = cell.strip_suffix(':').unwrap_or(cell);
+                    !cell.is_empty() && cell.bytes().all(|c| c == b'-')
+                })
+            {
+                width = Some(count);
+            }
+        }
+        if width.is_some() && body.contains("\\|") {
+            rows.resize(offset, false);
+            rows[start..offset].fill(true);
+        }
+    }
+    rows
+}
+
+fn label_end(bytes: &[u8], mask: &[bool], start: usize) -> Option<usize> {
+    let mut images = Vec::new();
+    let mut escape_next = false;
+    for (i, &byte) in bytes
+        .iter()
+        .enumerate()
+        .skip(start + 1)
+        .take(MAX_LITERAL_BYTES * 2)
+    {
+        if mask[i] {
+            return None;
+        }
+        if escape_next {
+            escape_next = false;
+            continue;
+        }
+        match byte {
+            b'\\' => escape_next = true,
+            b'[' => images.push(bytes[i - 1] == b'!'),
+            b']' => {
+                let Some(image) = images.pop() else {
+                    return Some(i);
+                };
+                // Inner links take precedence. An image can be the outer link's label.
+                if !image && bytes.get(i + 1) == Some(&b'(') {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
     let b = text.as_bytes();
     let mask = code_mask(text);
+    let tables = table_rows(text, &mask);
     let mut utf16 = vec![0; b.len() + 1];
     let mut lines = vec![1; b.len() + 1];
     let mut units = 0;
@@ -200,7 +410,17 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     i += 1;
                     continue;
                 }
-                let target = text[i + 2..close].split('|').next().unwrap_or("");
+                let inner = &text[i + 2..close];
+                let target = if tables.get(i) == Some(&true) {
+                    inner.split_once('|').map_or(inner, |(target, _)| {
+                        target.strip_suffix('\\').unwrap_or(target)
+                    })
+                } else {
+                    inner
+                        .match_indices('|')
+                        .find(|(at, _)| !escaped(inner.as_bytes(), *at))
+                        .map_or(inner, |(at, _)| &inner[..at])
+                };
                 let start = i + 2 + target.len() - target.trim_start().len();
                 let literal = target.trim();
                 (
@@ -212,17 +432,13 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
             } else {
                 // A malformed or long label is text. Resume scanning instead of
                 // refusing every other occurrence in the document.
-                let close = b[i + 1..]
-                    .iter()
-                    .take(MAX_LITERAL_BYTES * 2)
-                    .position(|&c| c == b']');
-                let Some(close) = close.map(|n| i + 1 + n) else {
+                let Some(close) = label_end(b, &mask, i) else {
                     i += 1;
                     continue;
                 };
                 let mut j = close + 1;
                 if b.get(j) != Some(&b'(') {
-                    i = j;
+                    i += 1;
                     continue;
                 }
                 let start = j + 1;
@@ -243,7 +459,7 @@ pub fn extract(text: &str) -> Result<Vec<Occurrence>, ()> {
                     j += 1;
                 }
                 if b.get(j) != Some(&b')') || !text.is_char_boundary(j) {
-                    i = close + 1;
+                    i += 1;
                     continue;
                 }
                 let raw = text[start..j].trim();

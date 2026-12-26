@@ -3,43 +3,43 @@
 pub(crate) mod cache;
 mod edges;
 pub(crate) mod incoming;
-#[cfg(test)]
-pub(crate) mod parser;
-#[cfg(not(test))]
 mod parser;
 pub(crate) mod query;
 pub(crate) mod resolver;
 pub(crate) mod rewrite;
 #[cfg(test)]
 #[path = "link_tests.rs"]
-mod tests;
+pub(crate) mod tests;
 mod worker;
 
 use dohc_engine_storage::text;
-use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, StorageError, TxnOutcome};
+use dohc_engine_storage::{EngineStore, NoFaults, StorageError, TxnOutcome};
+pub(crate) use parser::first_heading;
 use parser::{MAX_DOCUMENT_BYTES, Parsed};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub(crate) use worker::DrainWorker;
 pub use worker::{LinkDrainMetrics, SharedMetrics};
 
-// Generation 2 uses the resolver's all-or-nothing URI decoding for probe keys.
-pub const PARSER_GENERATION: i64 = 2;
+// Rebuild derived rows for corrected link destinations and note titles.
+pub const PARSER_GENERATION: i64 = 3;
 const ROW_SLICE: usize = 16;
 const SOURCE_SLICE: usize = 16;
 pub const ACTOR_SLICE_BUDGET: Duration = Duration::from_millis(5);
 pub const SETTLE_TO_INDEX_BUDGET: Duration = Duration::from_millis(100);
 
-#[cfg(test)]
-thread_local! { static UNBOUNDED_BATCH_SLICE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-
-/// A test can lift this bound so link-batch frame counts don't depend on the host.
 fn batch_slice() -> Duration {
-    #[cfg(test)]
-    if UNBOUNDED_BATCH_SLICE.get() {
-        return Duration::MAX;
-    }
     ACTOR_SLICE_BUDGET / 2
+}
+
+pub(crate) fn index_ready(conn: &Connection, ws: &str, version: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT coalesce((SELECT seed_phase='ready' AND parser_generation=?3
+                          FROM link_index_state WHERE workspace_id=?1 AND version_id=?2),0)
+         AND NOT EXISTS(SELECT 1 FROM link_pending WHERE workspace_id=?1 AND version_id=?2)",
+        params![ws, version, PARSER_GENERATION],
+        |r| r.get(0),
+    )
 }
 
 pub fn now_ms() -> i64 {
@@ -131,14 +131,6 @@ fn head(
 
 type Prepared = (Work, Result<Option<Head>, StorageError>);
 
-#[cfg(test)]
-pub fn prepare(store: &EngineStore) -> Result<Option<(Work, Option<Head>)>, StorageError> {
-    prepare_batch(store, 1)?
-        .into_iter()
-        .next()
-        .map(|(w, h)| h.map(|h| (w, h)))
-        .transpose()
-}
 fn prepare_batch(store: &EngineStore, limit: usize) -> Result<Vec<Prepared>, StorageError> {
     if store.is_passive() {
         return Ok(Vec::new());
@@ -216,16 +208,13 @@ fn normalize_path(path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 pub(crate) fn path_keys(path: &str) -> Vec<(&'static str, String)> {
-    let folded = path.to_lowercase();
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let stem = resolver::without_extension(name);
-    let extensionless = resolver::without_extension(path);
     vec![
-        ("folded-path", folded),
-        ("extensionless", extensionless.to_lowercase()),
-        ("stem", stem.to_lowercase()),
+        ("folded-path", resolver::folded_key(path)),
+        ("extensionless", resolver::extensionless_key(path)),
+        ("stem", resolver::stem_key(path)),
     ]
 }
+
 fn occurrence_keys(source: &str, literal: &str, kind: &str) -> Vec<(&'static str, String)> {
     let Some(target) = resolver::target(literal) else {
         return Vec::new();
@@ -412,33 +401,15 @@ impl Staged {
         .map_err(sql)?;
         Ok::<_, StorageError>((true, end, target_end))
     }
-
-    #[cfg(test)]
-    pub fn step(
-        &mut self,
-        store: &mut EngineStore,
-        faults: &dyn FaultInjector,
-    ) -> Result<bool, StorageError> {
-        let began = Instant::now();
-        match store.write_with(faults, |tx| self.step_in_tx(tx, began))? {
-            TxnOutcome::Committed((done, end, target_end)) => {
-                self.offset = end;
-                self.target_offset = target_end;
-                Ok(done)
-            }
-            TxnOutcome::Crashed { .. } => Ok(true),
-        }
-    }
 }
 
 fn stage_batch(
     staged: &mut std::collections::VecDeque<Staged>,
     store: &mut EngineStore,
-    faults: &dyn FaultInjector,
 ) -> Result<Vec<Work>, StorageError> {
     let began = Instant::now();
     let mut failed_source = None;
-    let outcome = store.write_with(faults, |tx| {
+    let outcome = store.write_with(&NoFaults, |tx| {
         let mut results = Vec::new();
         for item in staged.iter().take(SOURCE_SLICE) {
             let (done, end, target_end) = match item.step_in_tx(tx, began) {
@@ -553,12 +524,6 @@ pub fn reseed_step(store: &mut EngineStore) -> Result<bool, StorageError> {
 // the authoritative primary key; each transaction visits at most 32 aliases.
 // Once scanning starts, edit triggers cover changes behind the durable cursor.
 fn seed_step(store: &mut EngineStore) -> Result<bool, StorageError> {
-    seed_step_with(store, &NoFaults)
-}
-fn seed_step_with(
-    store: &mut EngineStore,
-    faults: &dyn FaultInjector,
-) -> Result<bool, StorageError> {
     if store.is_passive() {
         return Ok(false);
     }
@@ -574,7 +539,7 @@ fn seed_step_with(
     }
     #[cfg(feature = "fault-injection")]
     let mut phase = dohc_engine_storage::capture_phase::Phase::new("link_seed", None, 0, true);
-    let outcome = store.write_with(faults, |tx| {
+    let outcome = store.write_with(&NoFaults, |tx| {
         let state = tx.query_row(
             "SELECT workspace_id,version_id,seed_after_path FROM link_index_state WHERE seed_phase IN ('deferred','aliases') LIMIT 1",
             [], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
