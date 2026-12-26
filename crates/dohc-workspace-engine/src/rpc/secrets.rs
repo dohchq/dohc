@@ -829,9 +829,7 @@ impl EngineService {
             }
             return Ok(Value::Null);
         };
-        // Key present and valid: the cap is decided IN the decrypting
-        // actor turn — a secret growing after any earlier read cannot be
-        // decrypted over-cap, and over-cap plaintext never exists.
+        // The actor applies the response cap to the tip it authenticates.
         let secret = Self::read_under_ctx(
             &cancellation,
             "secrets.materialize",
