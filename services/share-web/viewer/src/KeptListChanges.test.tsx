@@ -1763,12 +1763,15 @@ describe("record actions across a refresh", () => {
     "off page",
     "same row",
     "new version",
+    "gone",
     "quiet refresh",
+    "leaves page",
+    "joins page",
   ])("keeps a restored file picker mounted and waits for verification (%s)", async (outcome) => {
     labelField = "attachment";
     const finish = await delayedAdd();
     let finishOther: (() => void) | undefined;
-    if (outcome === "quiet refresh") {
+    if (["quiet refresh", "leaves page", "joins page"].includes(outcome)) {
       heldPath = "collectionCreate";
       await add("Bus");
       await settle(() => !!letGo);
@@ -1797,7 +1800,7 @@ describe("record actions across a refresh", () => {
     await shows("Original.pdf");
     history_ = RESTORED;
     const hotel = rows[0]!;
-    if (outcome === "off page") rows = rows.slice(1);
+    if (outcome === "off page" || outcome === "joins page") rows = rows.slice(1);
     heldPath = "collectionRecords";
     await act(async () => finish());
     await settle(() => !!letGo);
@@ -1810,6 +1813,7 @@ describe("record actions across a refresh", () => {
     const filename = () =>
       file.closest("form")!.querySelector(".named-attachment-current span")?.textContent;
     expect(filename()).toBe("Original.pdf");
+    expect(file.closest("form")!.textContent).toContain("Detail, Hotel");
     if (outcome === "off page") {
       expect(file.closest("tr")).toBeNull();
       rows.unshift(hotel);
@@ -1820,19 +1824,29 @@ describe("record actions across a refresh", () => {
     expect(input()).toBe(file);
     expect(file.closest("form")!.style.display).toBe("none");
     expect(text()).not.toContain("Original.pdf");
+    expect(file.closest("form")!.textContent).toBe("");
+    expect(file.hasAttribute("aria-label")).toBe(false);
     expect(button("Save")).toBeUndefined();
     if (finishOther) {
       // A separate save refreshes the table, leaving the open draft on its original version.
-      rows[0] = { ...hotel, version: hotel.version + 1, values: { ...hotel.values, amount: 982 } };
+      if (outcome === "leaves page") rows = rows.slice(1);
+      else if (outcome === "joins page") rows.unshift(hotel);
+      else
+        rows[0] = {
+          ...hotel,
+          version: hotel.version + 1,
+          values: { ...hotel.values, amount: 982 },
+        };
       await act(async () => finishOther());
-      await settle(() => !!button("Edit Amount: 982"));
+      if (outcome === "quiet refresh") await settle(() => !!button("Edit Amount: 982"));
+      else await settle(() => !!button("Edit Amount: 960") === (outcome === "joins page"));
       expect(input()).toBe(file);
     }
     if (outcome === "cancelled")
       await act(async () => {
         file.dispatchEvent(new Event("cancel", { bubbles: true }));
       });
-    else if (["same", "other", "failed", "off page", "quiet refresh"].includes(outcome))
+    else if (finishOther || ["same", "other", "failed", "off page"].includes(outcome))
       await select(file, "Second.pdf");
     expect(uploads()).toHaveLength(1);
     if (outcome === "other") user = { id: "lee", name: "Lee" };
@@ -1855,7 +1869,7 @@ describe("record actions across a refresh", () => {
       return;
     }
     if (outcome === "verified") await select(file, "Second.pdf");
-    if (["late", "same row", "new version"].includes(outcome)) {
+    if (["late", "same row", "new version", "gone"].includes(outcome)) {
       const reply = Promise.withResolvers<Response>();
       vi.mocked(fetch).mockImplementationOnce(() => reply.promise);
       await select(file, "Second.pdf");
@@ -1865,15 +1879,20 @@ describe("record actions across a refresh", () => {
         await press("Edit Detail: empty");
       } else {
         if (outcome === "new version") rows[0] = { ...hotel, version: hotel.version + 1 };
+        if (outcome === "gone") rows = rows.slice(1);
         await press("Load current row");
         expect(button("Load current row")).toBeUndefined();
+        if (outcome === "new version") expect(input().disabled).toBe(false);
       }
       await act(async () =>
         reply.resolve(jsonResponse({ ok: true, result: { file: { fileId: "second" } } })),
       );
       if (outcome !== "same row") {
         expect(text()).not.toContain("Second.pdf");
-        expect(input()).not.toBe(file);
+        if (outcome === "gone") {
+          expect(text()).toContain("This row is gone.");
+          expect(filename()).toBe("Original.pdf");
+        } else expect(input()).not.toBe(file);
         expect(writes).toHaveLength(1);
         return;
       }
@@ -1891,8 +1910,20 @@ describe("record actions across a refresh", () => {
     await settle(() => uploads().length === 2);
     await shows("Second.pdf");
     expect(input()).toBe(file);
+    expect(host.querySelectorAll('.named-cell-editor input[type="file"]')).toHaveLength(1);
     expect(file.closest("form")!.style.display).toBe("");
     expect(writes).toHaveLength(finishOther ? 2 : 1);
+    if (outcome === "same row") {
+      await press("Save", file.closest("form")!);
+      expect(writes).toHaveLength(2);
+      expect(writes[1]).toMatchObject({
+        recordId: "hotel",
+        fieldId: "detail",
+        value: "second",
+        expectedVersion: hotel.version,
+        history: RESTORED,
+      });
+    }
     if (finishOther) {
       await press("Save", file.closest("form")!);
       expect(button("Load current row")).toBeDefined();

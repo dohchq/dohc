@@ -1525,8 +1525,10 @@ export function CollectionTable(props: {
         return;
       const read = page.rows as Row[];
       const single = read[0];
-      if (!single || single.id !== edit.rowId || read.length !== 1)
+      if (!single || single.id !== edit.rowId || read.length !== 1) {
+        if (edit.field.type === "attachment") cancelUploads();
         return update({ notice: "gone", checkFirst: true, fresh: false });
+      }
       // The full recovery page can already have a newer value than the single-row
       // response. Show and submit one version, including its display labels.
       const visible = latestRows.current?.find((each) => each.id === single.id);
@@ -1535,6 +1537,7 @@ export function CollectionTable(props: {
         (visible.version > single.version || (restored && visible.version === single.version))
           ? visible
           : single;
+      if (edit.field.type === "attachment" && row.version !== edit.version) cancelUploads();
       setRows(
         (list) =>
           list?.map((each) => (each.id === row.id && each.version <= row.version ? row : each)) ??
@@ -2286,6 +2289,9 @@ export function CollectionTable(props: {
 
   // Out of sight, not gone. A phone's file picker hides the page too, and its file comes back to this same form.
   const away = (from?: ListChange) => (hidden && from ? { display: "none" } : undefined);
+  // Keep a restored file picker above the table. Moving it into or out of a cell
+  // during a background refresh would disconnect the phone's open picker.
+  const separatePicker = protectDraft && editField?.type === "attachment";
   const editor = (field: Field, row: Row, edit: Editing) => {
     const concealed = hidden && protectDraft;
     if (concealed && field.type !== "attachment") return null;
@@ -2335,7 +2341,8 @@ export function CollectionTable(props: {
       if (concealed) return;
       void submitEdit(edit, field);
     };
-    const primaryField = table!.fields[0];
+    const primaryField =
+      table!.fields.find((column) => column.fieldId === table!.primaryFieldId) ?? table!.fields[0];
     const label = `${field.name}, ${shown(row.values[primaryField?.fieldId ?? ""], primaryField, files, relations) || "this row"}`;
     const notice = edit.notice && (NOTICES[edit.notice] ?? edit.notice);
     return (
@@ -2345,6 +2352,7 @@ export function CollectionTable(props: {
         onKeyDown={concealed ? undefined : keys}
         style={concealed ? { display: "none" } : away(edit.from)}
       >
+        {separatePicker && !concealed && <strong>{label}</strong>}
         {renderFieldInput(field, edit.draft, label, set, {
           autoFocus: true,
           disabled: edit.saving,
@@ -2571,7 +2579,7 @@ export function CollectionTable(props: {
         editing.copy === undefined &&
         current(editing.context) &&
         editField &&
-        !rows?.some((row) => row.id === editing.rowId) &&
+        (separatePicker || !rows?.some((row) => row.id === editing.rowId)) &&
         editor(editField, editing.row, editing)}
       {saved && (
         <p role="status" className="named-collection-saved">
@@ -2691,7 +2699,11 @@ export function CollectionTable(props: {
                       return (
                         <td key={field.fieldId}>
                           {editing && editingCell(row.id, field.fieldId) ? (
-                            editor(field, row, editing)
+                            separatePicker ? (
+                              text
+                            ) : (
+                              editor(field, row, editing)
+                            )
                           ) : !hidden &&
                             change?.kind === "edit" &&
                             inline(change) &&
