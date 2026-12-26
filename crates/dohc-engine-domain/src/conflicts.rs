@@ -8,9 +8,9 @@ use crate::store::{
     VersionedTextStore, committed_with_context, delete_text_in_tx, get_moment, get_version,
     hash_author_fields, hash_fields, hash_optional_text_fields, is_large_content, lookup_request,
     moment_exists, next_moment_order, record_request, refuse_large_content_at_text_path,
-    refuse_tracking_recorded_file, require_unarchived_version, validate_delete_input,
-    validate_identifier, validate_moment_id, validate_moment_metadata, validate_path,
-    validate_write_input, version_is_active, write_revived_text_in_tx, write_text_in_tx,
+    refuse_tracking_recorded_file, require_unarchived_version, validate_identifier,
+    validate_moment_id, validate_moment_metadata, validate_path, validate_write_input,
+    version_is_active, write_revived_text_in_tx, write_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -217,8 +217,8 @@ impl ConflictFileState {
         }
     }
 
-    /// A binary side by bytes only (no head identity). Used where only the
-    /// content is compared (e.g. current-vs-incoming byte equality).
+    /// A legacy binary side with a digest but no head identity. Use
+    /// [Self::binary_head] for a live head.
     pub fn binary(path: impl Into<String>, binary_sha256: impl Into<String>) -> Self {
         ConflictFileState {
             path: path.into(),
@@ -391,9 +391,7 @@ pub struct ConflictRowUpdate {
     pub updated_at_ms: i64,
 }
 
-/// Inputs for the narrow replicated-conflict binary write seam. Binary bytes
-/// remain content-addressed in `binary_blobs`; this mutation only updates the
-/// file-object/path identity and commits the durable materialization intent.
+/// Write a binary head referencing verified bytes in binary_blobs.
 #[derive(Debug, Clone)]
 pub struct WriteBinaryFile {
     pub workspace_id: String,
@@ -405,16 +403,13 @@ pub struct WriteBinaryFile {
     /// the materialization job id (the moment/job generation-sharing BINHEAD
     /// contract).
     pub moment_id: String,
-    /// Provenance recorded on the moment and snapshot. Mirrored resolve
-    /// passes `"sync"` (the historical hardcode); capture passes `"capture"`.
+    /// Provenance recorded on the moment and snapshot.
     pub metadata_origin: String,
     pub metadata_summary: Option<String>,
     pub metadata_correlation_id: Option<String>,
     pub author_json: Option<String>,
-    /// `Some(preimage)`: enqueue a materialization job sharing the moment's
-    /// generation (mirrored resolve — the bytes must reach disk). `None`: no
-    /// job (capture — the bytes CAME FROM disk; matching the TS oracle, which
-    /// never writes disk on capture).
+    /// Supply the disk preimage to enqueue a materialization job sharing
+    /// the moment's generation. Omit it to skip materialization.
     pub materialize: Option<Preimage>,
     pub now_ms: i64,
 }
@@ -790,10 +785,8 @@ impl VersionedTextStore<'_> {
         // Non-empty only. What this request contributes to its own answer is
         // bounded by the reservation the caller passes in
         // `conflict_answer_budget_bytes`, measured against the frame that has
-        // to carry the answer; the write and delete branches that actually
-        // spend `object_id` and the moment ids run them through
-        // `validate_write_input` / `validate_delete_input`, which is where the
-        // engine-wide identifier bound lives.
+        // to carry the answer. The write and delete operations enforce the
+        // engine-wide identifier bound on the IDs they use.
         validate_path_like_id(&input.workspace_id, "workspace_id")?;
         validate_path_like_id(&input.conflict_id, "conflict_id")?;
         let (resolution_kind, merged_text) = match &input.resolution {
@@ -953,7 +946,6 @@ impl VersionedTextStore<'_> {
                             &conflict.target_version_id,
                             &conflict.path,
                             &current.text,
-                            &input.write_moment_id,
                         );
                         kept.object_id = current.object_id.clone();
                         validate_write_input(&kept)?;
@@ -1003,7 +995,6 @@ impl VersionedTextStore<'_> {
                                     &conflict.target_version_id,
                                     &conflict.path,
                                 );
-                                validate_delete_input(&delete_input)?;
                                 let result = delete_text_in_tx(tx, &delete_input)?;
                                 if !enqueue_binary_delete(tx, &result)? {
                                     enqueue_delete(tx, &result, "resolve")?;
@@ -1074,7 +1065,6 @@ impl VersionedTextStore<'_> {
                                 &conflict.target_version_id,
                                 &destination,
                                 &incoming.text,
-                                &input.write_moment_id,
                             );
                             if let Some(object_id) = revived {
                                 object_id.clone_into(&mut write_input.object_id);
@@ -1091,7 +1081,6 @@ impl VersionedTextStore<'_> {
                     } else if conflict.current.is_present() {
                         let delete_input =
                             delete_input(input, &conflict.target_version_id, &conflict.path);
-                        validate_delete_input(&delete_input)?;
                         let result = delete_text_in_tx(tx, &delete_input)?;
                         // A binary head's removal carries its own preimage and
                         // job id; the text enqueue would hash an empty body.
@@ -1106,23 +1095,16 @@ impl VersionedTextStore<'_> {
                     )
                 }
                 ResolveConflictKind::ApplyMerged { text } => {
-                    let write_input = write_input(
-                        input,
-                        &conflict.target_version_id,
-                        &conflict.path,
-                        text,
-                        &input.write_moment_id,
-                    );
+                    let write_input =
+                        write_input(input, &conflict.target_version_id, &conflict.path, text);
                     validate_write_input(&write_input)?;
                     let result = write_text_in_tx(tx, &write_input)?;
-                    let preimage = conflict
-                        .current
-                        .snapshot
-                        .as_ref()
-                        .map_or(Preimage::Absent, |snapshot| {
-                            Preimage::Present(snapshot.blob_sha256.clone())
-                        });
-                    enqueue_write(tx, &result, preimage, "resolve")?;
+                    enqueue_write(
+                        tx,
+                        &result,
+                        conflict_state_preimage(&conflict.current),
+                        "resolve",
+                    )?;
                     write = Some(result);
                     (ConflictChoice::Merged, ConflictResolution::AppliedMerged)
                 }
@@ -1138,8 +1120,6 @@ impl VersionedTextStore<'_> {
                     .then_some(Some(("text", written.snapshot.blob_sha256.as_str())))
             } else if deletion.is_some() {
                 Some(None)
-            } else if let Some(snapshot) = &conflict.current.snapshot {
-                Some(Some(("text", snapshot.blob_sha256.as_str())))
             } else {
                 Some(
                     conflict
@@ -1658,12 +1638,7 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
     Ok(())
 }
 
-/// The durable-head pair every verified binary write appends: one moment and
-/// one current snapshot (upsert). Shared by
-/// the mirrored-resolve writer ([`write_binary_file_in_tx`], which follows it
-/// with a materialization job) and the capture-ingest path (which must not
-/// materialize — its bytes came FROM disk). Returns the committed moment
-/// order so callers can pin reserved-order invariants.
+/// Metadata and content address for a verified binary head.
 pub struct PersistBinaryHead<'a> {
     pub workspace_id: &'a str,
     pub version_id: &'a str,
@@ -1678,6 +1653,8 @@ pub struct PersistBinaryHead<'a> {
     pub now_ms: i64,
 }
 
+/// Append a moment and upsert the current snapshot, returning the moment
+/// order. The caller handles any required disk materialization.
 #[doc(hidden)]
 pub fn persist_binary_head_in_tx(
     tx: &Transaction<'_>,
@@ -1773,20 +1750,14 @@ pub fn persist_binary_head_in_tx(
     Ok(moment_order)
 }
 
-fn write_input(
-    input: &ResolveTextConflict,
-    version_id: &str,
-    path: &str,
-    text: &str,
-    moment_id: &str,
-) -> WriteText {
+fn write_input(input: &ResolveTextConflict, version_id: &str, path: &str, text: &str) -> WriteText {
     WriteText {
         workspace_id: input.workspace_id.clone(),
         version_id: version_id.to_owned(),
         object_id: input.object_id.clone(),
         path: path.to_owned(),
         text: text.to_owned(),
-        moment_id: moment_id.to_owned(),
+        moment_id: input.write_moment_id.clone(),
         metadata_origin: input.metadata_origin.clone(),
         metadata_summary: input.metadata_summary.clone(),
         metadata_correlation_id: input.metadata_correlation_id.clone(),
