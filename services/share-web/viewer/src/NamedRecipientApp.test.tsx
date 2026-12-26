@@ -11,7 +11,7 @@ import { jsonResponse, settle, setControlValue, stubDialogs } from "./testing";
 
 const sessions: {
   state: NamedLiveBrowserState;
-  close: ReturnType<typeof vi.fn>;
+  close(): void;
   notify(): void;
 }[] = [];
 vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOriginal) => {
