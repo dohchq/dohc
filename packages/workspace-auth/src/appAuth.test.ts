@@ -1,3 +1,4 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,19 +20,7 @@ import type { EmailMessage } from "./smtp";
 // DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const MIGRATIONS = new URL("../../workspace-postgres/src/db/migrations/", import.meta.url);
-const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const SECRET = "app-auth-test-secret-0123456789abcdef";
 const WORKSPACE = "ws-a";
@@ -49,7 +38,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
   let pool: pg.Pool;
   let auth: AppAuth;
   const sent: EmailMessage[] = [];
-  let failSends = false;
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: POSTGRES_URL, options: `-c search_path=${schema}` });
@@ -61,7 +49,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
       secret: SECRET,
       siteOrigin: "https://share.example.test",
       sendEmail: async (message) => {
-        if (failSends) throw new Error("The mail server refused the message.");
         sent.push(message);
       },
     });
@@ -69,7 +56,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
 
   beforeEach(async () => {
     sent.length = 0;
-    failSends = false;
     await pool.query(
       "truncate app_auth_users, app_auth_sessions, app_auth_codes, app_auth_limits cascade",
     );

@@ -1,3 +1,4 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Client, Pool } from "pg";
@@ -18,21 +19,18 @@ const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const BASE = "http://localhost:1786";
 const SECRET = "one-click-test-secret-0123456789abcdef0123";
 
-const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1")
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 const describeWithPostgres = describe.skipIf(!pgAvailable);
 
 let pool: Pool;
+async function sessionKinds(userId: string) {
+  const kinds = await pool.query<{ clientKind: string }>(
+    'SELECT "clientKind" FROM session WHERE "userId" = $1',
+    [userId],
+  );
+  return kinds.rows.map((row) => row.clientKind);
+}
+
 let admin: Client;
 const schema = "one_click_" + randomUUID().replaceAll("-", "");
 const sent: EmailMessage[] = [];
@@ -232,11 +230,7 @@ describeWithPostgres("emailed sign-in links", () => {
     expect(opened.headers.get("location")).toMatch(/\/account$/);
     const created = await user(email);
     expect(created).toMatchObject({ emailVerified: true, name: "" });
-    const kinds = await pool.query<{ clientKind: string }>(
-      'SELECT "clientKind" FROM session WHERE "userId" = $1',
-      [created!.id],
-    );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+    expect(await sessionKinds(created!.id)).toEqual(["browser"]);
     // A second click finds the token used.
     const again = await openLink(auth, email);
     expect(again.headers.get("location")).toContain("/account/sign-in?error=");
@@ -297,11 +291,7 @@ describeWithPostgres("emailed sign-in links", () => {
     });
     expect(collected.status).toBeGreaterThanOrEqual(400);
     const owner = await user(email);
-    const kinds = await pool.query<{ clientKind: string }>(
-      'SELECT "clientKind" FROM session WHERE "userId" = $1',
-      [owner!.id],
-    );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+    expect(await sessionKinds(owner!.id)).toEqual(["browser"]);
   });
 
   it("refuses a racing device token exchange that consumed an unverified code before magic-link verification finished", async () => {
@@ -363,11 +353,7 @@ describeWithPostgres("emailed sign-in links", () => {
     }
 
     const owner = await user(email);
-    const kinds = await pool.query<{ clientKind: string }>(
-      'SELECT "clientKind" FROM session WHERE "userId" = $1',
-      [owner!.id],
-    );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+    expect(await sessionKinds(owner!.id)).toEqual(["browser"]);
   });
 
   it("stops a pending poll before consumption when an unverified approval races it, and verification clears the code", async () => {
@@ -442,11 +428,7 @@ describeWithPostgres("emailed sign-in links", () => {
     }
 
     const owner = await user(email);
-    const kinds = await pool.query<{ clientKind: string }>(
-      'SELECT "clientKind" FROM session WHERE "userId" = $1',
-      [owner!.id],
-    );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser"]);
+    expect(await sessionKinds(owner!.id)).toEqual(["browser"]);
   });
 });
 
@@ -515,11 +497,7 @@ describeWithPostgres("GitHub sign-in", () => {
     expect(await storedTokens(created!.id, "github")).toEqual([
       { accessToken: null, refreshToken: null, idToken: null },
     ]);
-    const kinds = await pool.query<{ clientKind: string }>(
-      'SELECT "clientKind" FROM session WHERE "userId" = $1',
-      [created!.id],
-    );
-    expect(kinds.rows.map((row) => row.clientKind)).toEqual(["browser", "browser"]);
+    expect(await sessionKinds(created!.id)).toEqual(["browser", "browser"]);
   });
 
   it("refuses an address the provider has not verified", async () => {
