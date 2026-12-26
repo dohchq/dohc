@@ -19,10 +19,10 @@
 //! `owner_live_stops`'s business.
 
 use crate::DomainError;
-use crate::store::committed;
+use crate::store::{bounded_identifier, committed};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use dohc_engine_storage::{EngineStore, MAX_IDENTIFIER_BYTES};
+use dohc_engine_storage::EngineStore;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -397,14 +397,7 @@ fn identifier(value: &str) -> Result<(), DomainError> {
     if value.is_empty() || value.contains('\0') {
         return Err(invalid("an identifier is empty or holds a NUL"));
     }
-    if value.len() > MAX_IDENTIFIER_BYTES {
-        return Err(DomainError::IdentifierTooLong {
-            field: "live_document_change",
-            limit_bytes: MAX_IDENTIFIER_BYTES,
-            observed_bytes: value.len(),
-        });
-    }
-    Ok(())
+    bounded_identifier(value, "live_document_change")
 }
 
 fn invalid(reason: &'static str) -> DomainError {

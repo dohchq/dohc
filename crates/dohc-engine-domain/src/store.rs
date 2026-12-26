@@ -1834,19 +1834,17 @@ fn blob_text(conn: &Connection, sha256: &str) -> Result<Option<String>, DomainEr
 const ALIAS_OBJECT_ID_SQL: &str =
     "SELECT object_id FROM path_aliases WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3";
 
-fn alias_object_id(
+pub(crate) fn alias_object_id(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<String>, DomainError> {
-    conn.query_row(
-        ALIAS_OBJECT_ID_SQL,
-        params![workspace_id, version_id, path],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)
+    conn.prepare_cached(ALIAS_OBJECT_ID_SQL)
+        .map_err(DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+        .optional()
+        .map_err(DomainError::sql_corrupt)
 }
 
 const NEXT_MOMENT_ORDER_SQL: &str = "\
