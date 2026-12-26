@@ -1,5 +1,5 @@
-import { mkdir, utimes, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
+import { isAbsolute, join, relative } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -12,20 +12,16 @@ const findToolThread = (tool: ProfileTool, ...rest: Parameters<AgentToolDriver["
   agentToolDriver(tool).findThread(...rest);
 
 const ids = {
-  mine: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e01",
   older: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e02",
   dohcRun: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e03",
   otherFolder: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e04",
   wideRoots: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e05",
-  subagent: "6f1c2b9e-1d2a-4c3b-8e4f-5a6b7c8d9e06",
 };
 const lines = (...entries: unknown[]) => entries.map((entry) => JSON.stringify(entry)).join("\n");
 
-async function written(path: string, text: string, minutesAgo: number) {
+async function written(path: string, text: string) {
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, text);
-  const at = new Date(Date.now() - minutesAgo * 60_000);
-  await utimes(path, at, at);
 }
 
 async function scratch() {
@@ -41,12 +37,7 @@ describe("Codex conversations in a workspace's folder", () => {
   async function codexStore() {
     const { base, root, elsewhere } = await scratch();
     const home = join(base, "codex-home");
-    const rollout = async (
-      day: string,
-      id: string,
-      meta: Record<string, unknown>,
-      minutesAgo: number,
-    ) =>
+    const rollout = async (day: string, id: string, meta: Record<string, unknown>) =>
       written(
         join(
           home,
@@ -60,19 +51,12 @@ describe("Codex conversations in a workspace's folder", () => {
             type: "response_item",
           },
         ),
-        minutesAgo,
       );
-    await rollout("2026/11/30", ids.mine, { runtime_workspace_roots: [root] }, 1);
-    await rollout("2026/11/29", ids.older, {}, 5);
-    await rollout("2026/11/30", ids.dohcRun, { source: "exec" }, 2);
-    await rollout("2026/11/30", ids.otherFolder, { cwd: elsewhere }, 3);
-    await rollout("2026/11/30", ids.wideRoots, { runtime_workspace_roots: [root, elsewhere] }, 4);
-    await rollout("2026/11/30", ids.subagent, { thread_source: "subagent" }, 4);
-    await writeFile(
-      join(home, "session_index.jsonl"),
-      lines({ id: ids.mine, thread_name: "Trip budget" }, { id: ids.older, thread_name: " " }),
-    );
-    return { root, home, rollout, stores: { env: { CODEX_HOME: home } } };
+    await rollout("2026/11/29", ids.older, {});
+    await rollout("2026/11/30", ids.dohcRun, { source: "exec" });
+    await rollout("2026/11/30", ids.otherFolder, { cwd: elsewhere });
+    await rollout("2026/11/30", ids.wideRoots, { runtime_workspace_roots: [root, elsewhere] });
+    return { root, stores: { env: { CODEX_HOME: home } } };
   }
 
   it("finds one by id only in this folder, and one dohc runs only when asked", async () => {
@@ -92,7 +76,7 @@ describe("Codex conversations in a workspace's folder", () => {
 describe("OpenCode conversations in a workspace's folder", () => {
   const session = (n: number) => `ses_${String(n).padStart(26, "0")}`;
   async function openCodeStore() {
-    const { base, root, elsewhere } = await scratch();
+    const { base, root } = await scratch();
     const data = join(base, "data");
     await mkdir(join(data, "opencode"), { recursive: true });
     const db = new DatabaseSync(join(data, "opencode", "opencode.db"));
@@ -104,46 +88,9 @@ describe("OpenCode conversations in a workspace's folder", () => {
     );
     // OpenCode stores the folder with forward slashes.
     const at = (path: string) => path.replaceAll("\\", "/");
-    const rows: [
-      string,
-      string | null,
-      string,
-      string,
-      string | null,
-      string | null,
-      number,
-      number | null,
-    ][] = [
-      [session(1), null, at(root), "Trip budget", null, null, 5_000, null],
-      [
-        session(2),
-        null,
-        at(root),
-        "New session - 2026-12-01T10:00:00.000Z",
-        null,
-        null,
-        4_000,
-        null,
-      ],
-      // `opencode run` and other hosts keep rules of their own.
-      [
-        session(3),
-        null,
-        at(root),
-        "A dohc chat",
-        '[{"permission":"question","action":"deny"}]',
-        null,
-        6_000,
-        null,
-      ],
-      [session(4), null, at(elsewhere), "Elsewhere", null, null, 7_000, null],
-      [session(5), session(1), at(root), "A subagent", null, null, 8_000, null],
-      [session(6), null, at(root), "Put away", null, null, 9_000, 9_500],
-      [session(7), null, at(root), "Synced", null, "wrk_1", 10_000, null],
-    ];
-    for (const row of rows) insert.run(...row);
+    insert.run(session(1), null, at(root), "Trip budget", null, null, 5_000, null);
     db.close();
-    return { root, data, stores: { env: { XDG_DATA_HOME: data } } };
+    return { root, data };
   }
 
   it("reads the database OPENCODE_DB names, and none it would read from the workspace or keeps in memory", async () => {
@@ -154,8 +101,9 @@ describe("OpenCode conversations in a workspace's folder", () => {
     await expect(
       findToolThread("opencode", root, session(1), absolute, true),
     ).resolves.not.toBeNull();
+    const relativeData = relative(process.cwd(), data);
     for (const env of [
-      { XDG_DATA_HOME: "data" },
+      { XDG_DATA_HOME: isAbsolute(relativeData) ? "data" : relativeData },
       { XDG_DATA_HOME: data, OPENCODE_DB: ":memory:" },
       { XDG_DATA_HOME: join(data, "missing") },
     ])

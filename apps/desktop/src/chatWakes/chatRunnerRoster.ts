@@ -44,9 +44,11 @@ export const CHAT_RUNNER_REFRESH_MS = 24 * 60 * 60 * 1000;
 /** How often the roster checks for a declaration that is due. Sleep stops this timer; power resume checks too. */
 export const CHAT_RUNNER_CHECK_MS = 60 * 60 * 1000;
 
+type RunnerClient = Pick<ChatWakeClient, "replaceRunners">;
+
 export interface ChatRunnerRosterDeps {
   ledger: ChatRunnerLedger;
-  client(session: ChatWakeSession): ChatWakeClient;
+  client(session: ChatWakeSession): RunnerClient;
   /** The session's own synced workspaces on this computer, open in a window or not: not shares, not paused. */
   workspaces(session: ChatWakeSession): readonly string[];
   agents(): Promise<readonly Pick<Agent, "id" | "name" | "enabled" | "launch" | "memory">[]>;
@@ -131,7 +133,7 @@ export function createChatRunnerRoster(deps: ChatRunnerRosterDeps): ChatRunnerRo
   // Sends one declaration and keeps the ledger true to it. Answers whether the step is settled.
   async function put(
     session: ChatWakeSession,
-    client: ChatWakeClient,
+    client: RunnerClient,
     entry: ChatRunnerLedgerEntry,
     declaration: ChatRunnerDeclaration,
     signal: AbortSignal,

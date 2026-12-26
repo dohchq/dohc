@@ -6,7 +6,8 @@ import { WaitingAgentQuestions, type WaitingAgentQuestion } from "../ipc/bridgeC
 import { agentNotices } from "../notices/agentNotices";
 import { createNoticeStore } from "../notices/noticeStore";
 import { sentNoticeTarget } from "../notices/noticeTarget";
-import { browser, startFakeT3Code } from "../testing/fakeT3Code";
+import { browser, fakeTokenCipher, startFakeT3Code, type FakeT3Code } from "../testing/fakeT3Code";
+import { deferred } from "../testing/deferred";
 import { createCanvasThreads } from "./canvasThreads";
 import { createT3CodeConnection } from "./t3CodeConnection";
 import { createT3CodeSignInStore } from "./t3CodeSignInStore";
@@ -17,11 +18,6 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const cipher = {
-  isAvailable: () => true,
-  encrypt: (plain: string) => Buffer.from(plain).toString("base64"),
-  decrypt: (sealed: string) => Buffer.from(sealed, "base64").toString("utf8"),
-};
 const SECRET_TITLE = "Private title from the first message";
 const bounds = { x: 0, y: 0, width: 400, height: 300 };
 const at = (ms: number) => new Date(ms).toISOString();
@@ -45,6 +41,18 @@ interface Thread {
   // A private box an agent opened, which goes out of sight in the same way.
   box: "shown" | "hidden" | null;
   updatedAtMs: number;
+}
+
+function stallList(t3: FakeT3Code, list = t3.tools.t3_thread_list!) {
+  const asked = deferred();
+  const held = deferred();
+  cleanups.push(held.resolve);
+  t3.tools.t3_thread_list = async (args) => {
+    asked.resolve();
+    await held.promise;
+    return list(args);
+  };
+  return { asked: asked.promise, answer: held.resolve };
 }
 
 async function setup() {
@@ -146,7 +154,7 @@ async function setup() {
 
   const connection = createT3CodeConnection({
     home,
-    store: createT3CodeSignInStore({ dir: home, cipher }),
+    store: createT3CodeSignInStore({ dir: home, cipher: fakeTokenCipher() }),
     fetch: (...input) => (closed ? Promise.reject(new TypeError("fetch failed")) : fetch(...input)),
   });
   await connection.signIn({ open: browser });
@@ -410,7 +418,7 @@ it("claims nothing while T3 Code is closed, keeps what waited, and catches up wh
 });
 
 it("posts nothing twice after a restart, even dismissed, and takes back what was answered meanwhile", async () => {
-  const { home, ask, canvas, start, close, reopen } = await setup();
+  const { ask, canvas, start, close, reopen } = await setup();
   for (const id of ["a", "b", "c"]) ask(id, `q-${id}`);
   const before = start();
   await before.link(canvas("Launch"), "a");
@@ -432,13 +440,7 @@ it("posts nothing twice after a restart, even dismissed, and takes back what was
 
   reopen();
   ask("c");
-  const store = createNoticeStore({
-    directory: join(home, "notices"),
-    session: async () => null,
-    installId: () => "install",
-    onChanged: () => {},
-  });
-  await store.mark([{ store: "local", noticeId: dismissed.id }], "dismissed", null);
+  await app.notices.mark([{ store: "local", noticeId: dismissed.id }], "dismissed", null);
   const last = start();
   await last.waits.look();
   expect(last.post.mock.calls.map(([input]) => input.noticeId)).toEqual([dismissed.id]);
@@ -615,16 +617,7 @@ it("never says all clear while it asks about a thread that was just linked", asy
   expect(await app.read()).toMatchObject({ waiting: [], complete: true });
 
   ask("a", "q1");
-  const list = t3.tools.t3_thread_list!;
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  const asked = new Promise<void>((resolve) => {
-    t3.tools.t3_thread_list = async (args) => {
-      resolve();
-      await held;
-      return list(args);
-    };
-  });
+  const { asked, answer } = stallList(t3);
   await app.link(canvas("Launch"), "a");
   expect(await app.read()).toMatchObject({ waiting: [], complete: false });
   await asked;
@@ -918,17 +911,7 @@ it.each([
     });
     const events = app.events.length;
     if (!told) ask("a", "q1", "q2");
-    const list = t3.tools.t3_thread_list!;
-    let answer = () => {};
-    const held = new Promise<void>((resolve) => (answer = resolve));
-    cleanups.push(() => answer());
-    const asked = new Promise<void>((resolve) => {
-      t3.tools.t3_thread_list = async (args) => {
-        resolve();
-        await held;
-        return list(args);
-      };
-    });
+    const { asked, answer } = stallList(t3);
     await app.handlers.answerCanvasThreadQuestion(
       { ...target, requestId: "q1", answers: { q: "Yes" } },
       context,
@@ -1303,13 +1286,7 @@ it("says at once that something may be missing after an answer or a new link, th
     async () => app.waits.answered("q1", "answered"),
     async () => void (await app.link(canvas("Plans"), "b")),
   ]) {
-    let go = () => {};
-    const held = new Promise<void>((resolve) => (go = resolve));
-    cleanups.push(() => go());
-    t3.tools.t3_thread_list = async (args) => {
-      await held;
-      return list(args);
-    };
+    const { answer: go } = stallList(t3);
     await change();
     await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: false }));
     go();
@@ -1325,14 +1302,7 @@ it("says at once that something may be missing for a home's first link, though n
   await app.waits.look();
   app.waits.roomChanged("home");
   await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ waiting: [], complete: true }));
-  let go = () => {};
-  const held = new Promise<void>((resolve) => (go = resolve));
-  cleanups.push(() => go());
-  const list = t3.tools.t3_thread_list!;
-  t3.tools.t3_thread_list = async (args) => {
-    await held;
-    return list(args);
-  };
+  const { answer: go } = stallList(t3);
   await app.link(canvas("Launch"), "a");
   await vi.waitFor(() => expect(app.events.at(-1)).toMatchObject({ complete: false }));
   go();
@@ -1431,22 +1401,15 @@ it("never says all clear in a home whose child link moved to another home, thoug
   const child = await app.link(canvas("Plans"), "child");
   await app.waits.look();
   expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
-  let go = () => {};
-  const held = new Promise<void>((resolve) => (go = resolve));
-  cleanups.push(() => go());
-  const list = t3.tools.t3_thread_list!;
-  t3.tools.t3_thread_list = async (args) => {
-    await held;
-    return list(args);
-  };
+  const { answer: go } = stallList(t3);
   // One look sees both changes.
-  let letLinksGo = () => {};
-  state.holdLinks = new Promise<void>((resolve) => (letLinksGo = resolve));
-  cleanups.push(() => letLinksGo());
+  const links = deferred();
+  state.holdLinks = links.promise;
+  cleanups.push(links.resolve);
   const before = app.events.length;
   await app.handlers.unlinkCanvasThread(child, context);
   await app.link({ ...canvas("Plans"), workspaceId: "other" }, "child");
-  letLinksGo();
+  links.resolve();
   const since = () => app.events.slice(before).filter((event) => event.workspaceId === "home");
   await vi.waitFor(() => expect(since()).not.toEqual([]));
   expect(since()).toMatchObject([{ waiting: [], complete: false }]);
@@ -1541,16 +1504,7 @@ it("never says all clear when an unlink is undone while T3 Code is still asked",
   const { linkId, ...scope } = await app.link(canvas("Launch"), "a");
   await app.link(canvas("Plans"), "b");
   await app.waits.look();
-  const list = t3.tools.t3_thread_list!;
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  const asked = new Promise<void>((resolve) => {
-    t3.tools.t3_thread_list = async (args) => {
-      resolve();
-      await held;
-      return list(args);
-    };
-  });
+  const { asked, answer } = stallList(t3);
   await app.handlers.unlinkCanvasThread({ ...scope, linkId }, context);
   await asked;
   await app.handlers.linkCanvasThread(
@@ -1698,13 +1652,12 @@ it("posts nothing once the thread is unlinked, though dohc was about to", async 
   const { ask, canvas, start, state, context } = await setup();
   ask("a", "q1");
   const app = start();
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  state.holdNotices = held;
+  const held = deferred();
+  state.holdNotices = held.promise;
   const target = await app.link(canvas("Launch"), "a");
   await vi.waitFor(() => expect(state.holdNotices).toBeNull());
   await app.handlers.unlinkCanvasThread(target, context);
-  answer();
+  held.resolve();
   await app.waits.look();
   expect(app.post).not.toHaveBeenCalled();
 });
@@ -1715,16 +1668,7 @@ it("takes the Notice of an unlinked thread back at once, though T3 Code is stall
   const app = start();
   const target = await app.link(canvas("Launch"), "a");
   await app.waits.look();
-  let answer = () => {};
-  const held = new Promise<void>((resolve) => (answer = resolve));
-  cleanups.push(() => answer());
-  const asked = new Promise<void>((resolve) => {
-    t3.tools.t3_thread_list = async () => {
-      resolve();
-      await held;
-      return { threads: [], nextCursor: null };
-    };
-  });
+  const { asked } = stallList(t3, () => ({ threads: [], nextCursor: null }));
   void app.waits.look();
   await asked;
   await app.handlers.unlinkCanvasThread(target, context);

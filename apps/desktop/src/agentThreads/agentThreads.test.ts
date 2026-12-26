@@ -3,9 +3,8 @@ import { signalChatWrite } from "../workspaces/chatWriteSignals";
 import { testAgent } from "../testing/agentSettings";
 import { AgentsSettings } from "../settings/userSettings";
 import { createAgentThreads, type AgentThreadsDependencies } from "./agentThreads";
-import type { ForwardLedger, ForwardRow } from "./forwardLedger";
+import { memoryForwardLedger } from "../testing/memoryForwardLedger";
 import type { PostNoticeInput } from "../notices/noticeStore";
-import type { NoticeRow } from "../ipc/bridgeContract";
 import { type T3CodeThreadState } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 import type { RoomWorkspace } from "../workspaces/room";
@@ -18,15 +17,10 @@ const { launch: _launch, ...unlaunched } = testAgent();
 const thread = { tool: "t3-code" as const, id: "t3-thread-1" };
 const chief = { ...unlaunched, name: "Chief", enabled: true, thread, workspaces: [WORKSPACE] };
 
-function setup(
-  agents: Record<string, unknown>,
-  unread: string[] = ["m1"],
-  cli: AgentThreadsDependencies["cli"] = { program: "dohc", notes: [] },
-) {
+function setup(agents: Record<string, unknown>, unread: string[] = ["m1"]) {
   let settings = AgentsSettings.parse(agents);
   const sent: Sent[] = [];
   const order: string[] = [];
-  const readers: unknown[] = [];
   const left = [...unread];
   const readUpTo = new Map<string, string>();
   // The chat the requests are in: the agent's own, until a test makes it a canvas's Room.
@@ -36,7 +30,6 @@ function setup(
   let relisted = () => {};
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
-      readers.push(input.reader);
       const upTo = readUpTo.get(JSON.stringify(input.reader)) ?? "";
       return {
         requests: left
@@ -61,11 +54,10 @@ function setup(
       channel: { kind: "agent", agentId: "chief" },
       messageCount: 4,
     }),
-    listMessagesPage: async () => ({ messages: replies, nextAfterMessageOrder: null }),
+    listMessagesPage: async () => ({ messages: [], nextAfterMessageOrder: null }),
     listChannels: async () => channels,
     getChannelWireId: async () => null,
   } as unknown as Chats;
-  const replies: Array<{ authorAgentId?: string }> = [];
   const tool: { state: T3CodeThreadState } = {
     state: {
       title: "Chief",
@@ -77,27 +69,7 @@ function setup(
       runs: [],
     },
   };
-  let saved: ForwardRow[] = [];
-  const ledger: ForwardLedger = {
-    list: async () => [...saved],
-    put: async (row) => {
-      saved = [
-        ...saved.filter(
-          (other) =>
-            !(
-              other.workspaceId === row.workspaceId &&
-              other.agentId === row.agentId &&
-              other.chatThreadId === row.chatThreadId
-            ),
-        ),
-        row,
-      ];
-    },
-    remove: async (row) => {
-      saved = saved.filter((other) => other.messageId !== row.messageId);
-    },
-  };
-  const lineChanges: string[] = [];
+  const { ledger, rows } = memoryForwardLedger();
   const forward = vi.fn(async (input: Sent): Promise<{ runId: string | null } | "held" | void> => {
     order.push(
       `sent ${input.forwardId.startsWith("dohc-intro-") ? "intro" : input.forwardId.startsWith("dohc-workspace-") ? "workspace" : input.forwardId.startsWith("remind-") ? "reminder" : "message"}`,
@@ -107,14 +79,11 @@ function setup(
   });
   const forget = vi.fn(async () => {});
   const posts: PostNoticeInput[] = [];
-  const withdrawn: string[] = [];
-  const listed: NoticeRow[] = [];
   const unreadable = new Set<string>();
-  let held: Promise<void> | null = null;
   const hasCanvasThreads = vi.fn(async () => false);
   const agentThreads = createAgentThreads({
     hasCanvasThreads,
-    cli,
+    cli: { program: "dohc", notes: [] },
     t3Code: {
       forward,
       forget,
@@ -127,16 +96,13 @@ function setup(
     } as unknown as T3CodeConnection,
     chats,
     ledger,
-    onLines: (workspaceId) => void lineChanges.push(workspaceId),
+    onLines: () => {},
     nowMs: () => 9_000,
-    readSettings: async () => {
-      await held;
-      return { agents: settings };
-    },
+    readSettings: async () => ({ agents: settings }),
     notices: {
       postNotice: async (input) => void posts.push(input),
-      withdraw: async (noticeId) => void withdrawn.push(noticeId),
-      list: async () => ({ account: null, notices: listed }),
+      withdraw: async () => {},
+      list: async () => ({ account: null, notices: [] }),
     },
     workspace: (workspaceId) =>
       workspaceId === WORKSPACE
@@ -151,24 +117,11 @@ function setup(
     hasCanvasThreads,
     sent,
     order,
-    readers,
     forget,
-    replies,
     tool,
-    lineChanges,
     posts,
-    withdrawn,
-    listed,
     unreadable,
-    holdSettings: () => {
-      let release = () => {};
-      held = new Promise((resolve) => (release = resolve));
-      return () => {
-        held = null;
-        release();
-      };
-    },
-    rows: () => saved,
+    rows,
     save: (next: Record<string, unknown>) => {
       settings = AgentsSettings.parse(next);
     },

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ForwardLedger, ForwardRow } from "./forwardLedger";
+import { memoryForwardLedger } from "../testing/memoryForwardLedger";
+import type { ForwardRow } from "./forwardLedger";
 import { type T3CodeRun, type T3CodeThreadState } from "./t3Code";
 import { createThreadStates, type ThreadStatesDependencies } from "./threadStates";
 
@@ -38,41 +39,13 @@ const thread = (runs: T3CodeRun[], over: Partial<T3CodeThreadState> = {}): T3Cod
   ...over,
 });
 
-function memoryLedger(start: ForwardRow[] = []) {
-  let rows = [...start];
-  const saved: ForwardRow["reminder"]["state"][] = [];
-  const same = (a: ForwardRow, b: Pick<ForwardRow, "workspaceId" | "agentId" | "chatThreadId">) =>
-    a.workspaceId === b.workspaceId && a.agentId === b.agentId && a.chatThreadId === b.chatThreadId;
-  const ledger: ForwardLedger = {
-    list: async () => [...rows],
-    put: async (row) => {
-      saved.push(row.reminder.state);
-      rows = [...rows.filter((other) => !same(other, row)), row];
-    },
-    remove: async (row) => {
-      rows = rows.filter((other) => !(same(other, row) && other.messageId === row.messageId));
-    },
-  };
-  return { ledger, saved, rows: () => rows };
-}
-
 function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[] = []) {
-  const store = memoryLedger(start);
-  const chat: Array<{ authorAgentId?: string }> = [];
+  const store = memoryForwardLedger(start);
   let now = 5_000;
   let state = thread([run("run-1", "in-line")]);
-  const sent: Array<{ threadId: string; message: string; forwardId: string }> = [];
-  const forward = vi.fn(async (input: (typeof sent)[number]) => {
-    sent.push(input);
-    return { runId: "run-remind" };
-  });
+  const forward = vi.fn(async () => ({ runId: "run-remind" }));
   const read = vi.fn(async (_threadId: string, _signal: AbortSignal) => state);
-  // What the tool says of a run asked for by its id.
-  // Unless a test says otherwise: as the thread lists it, or over when it does not.
-  const ofRun = new Map<string, T3CodeRun["state"]>();
-  const askedRuns: Array<[string, string]> = [];
   const changes: string[] = [];
-  const errors: unknown[] = [];
   // What the tool's list of the threads at work says of each. It leaves out the others.
   const atWork = new Map<string, boolean | null>();
   const activity = vi.fn(async ({ cursor = 0 }: { cursor?: number }) => ({
@@ -92,49 +65,29 @@ function setup(over: Partial<ThreadStatesDependencies> = {}, start: ForwardRow[]
       thread: read,
       activity,
       forward,
-      run: async (threadId, runId) => {
-        askedRuns.push([threadId, runId]);
-        return (
-          ofRun.get(runId) ??
-          ofRun.get("any") ??
-          state.runs.find((entry) => entry.id === runId)?.state ??
-          "ended"
-        );
-      },
+      run: async (_threadId, runId) =>
+        state.runs.find((entry) => entry.id === runId)?.state ?? "ended",
     },
     chats: {
-      listMessagesPage: async (input) => {
-        const from = (input.afterMessageOrder ?? -1) - 3;
-        return {
-          messages: chat.slice(Math.max(0, from)) as never,
-          nextAfterMessageOrder: null,
-        };
-      },
+      listMessagesPage: async () => ({ messages: [], nextAfterMessageOrder: null }),
     },
     reminder: async () => ({ text: "REMINDER" }),
     onChange: (workspaceId) => void changes.push(workspaceId),
-    onError: (error) => void errors.push(error),
+    onError: () => {},
     nowMs: () => now,
     ...over,
   });
   return {
     ...store,
     states,
-    chat,
-    sent,
     forward,
     read,
     changes,
-    errors,
     at: (ms: number) => {
       now = ms;
     },
     atWork,
     activity,
-    askedRuns,
-    runState: (next: T3CodeRun["state"], runId = "any") => {
-      ofRun.set(runId, next);
-    },
     tool: (next: T3CodeThreadState) => {
       state = next;
     },
