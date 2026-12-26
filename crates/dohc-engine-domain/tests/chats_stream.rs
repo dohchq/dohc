@@ -1,19 +1,13 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, ChatWorkReport, ChatWorkStatus, DomainError,
     LinkedChatStore, NoFaults, SendMessage, StartChannelThread, StreamPage, StreamPosition,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 
 const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-stream";
-
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let store = EngineStore::open(&path, 1).expect("store");
-    (scratch, store)
-}
 
 fn group(store: &mut EngineStore) {
     LinkedChatStore::new(store)
@@ -29,30 +23,19 @@ fn start_input(
     at_ms: i64,
 ) -> StartChannelThread {
     StartChannelThread {
-        automation: None,
         workspace_id: WS.to_owned(),
-        channel_id: channel_id.to_owned(),
-        thread_id: thread_id.to_owned(),
-        message_id: message_id.to_owned(),
-        title: None,
         lane,
-        own_thread: false,
-        author_kind: ChatActorKind::Agent,
         author_display_name: "Scout".to_owned(),
         author_owner_display_name: Some("Ada".to_owned()),
         author_user_id: Some("ada".to_owned()),
-        origin: None,
-        body: format!("opening {message_id}"),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: None,
+        ..start_thread(
+            channel_id,
+            thread_id,
+            message_id,
+            &format!("opening {message_id}"),
+            ChatActorKind::Agent,
+            at_ms,
+        )
     }
 }
 
@@ -76,27 +59,18 @@ fn start(
 
 fn reply_input(thread_id: &str, message_id: &str, at_ms: i64) -> SendMessage {
     SendMessage {
-        automation: None,
         workspace_id: WS.to_owned(),
-        thread_id: thread_id.to_owned(),
-        message_id: message_id.to_owned(),
         author_kind: ChatActorKind::Agent,
         author_display_name: "Scout".to_owned(),
         author_owner_display_name: Some("Ada".to_owned()),
         author_user_id: Some("ada".to_owned()),
-        parent_message_id: None,
-        origin: None,
-        body: format!("reply {message_id}"),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: None,
+        ..send_msg(
+            thread_id,
+            message_id,
+            None,
+            &format!("reply {message_id}"),
+            at_ms,
+        )
     }
 }
 
@@ -121,7 +95,7 @@ fn ids(page: &StreamPage) -> Vec<String> {
 
 #[test]
 fn deleted_agent_replies_do_not_hide_the_last_visible_reply() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     group(&mut store);
     let thread = start(
         &mut store,
@@ -152,7 +126,7 @@ fn deleted_agent_replies_do_not_hide_the_last_visible_reply() {
 
 #[test]
 fn the_stream_merges_both_lanes_in_one_order_and_pages_from_the_newest_end() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     group(&mut store);
     start(
         &mut store,
@@ -216,7 +190,7 @@ fn the_stream_merges_both_lanes_in_one_order_and_pages_from_the_newest_end() {
 /// address within the length JavaScript counts.
 #[test]
 fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     group(&mut store);
     start(
         &mut store,
@@ -335,7 +309,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         for index in 0..ITEMS {
             let thread = start(
@@ -361,7 +335,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         let chat = start(
             &mut store,
@@ -381,7 +355,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         let chat = start(
             &mut store,

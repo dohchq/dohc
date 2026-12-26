@@ -4,17 +4,13 @@ use dohc_engine_domain::{
     SendMessage, SetFollow, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 use serde_json::json;
 
 const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-1";
 
-fn open(db: &std::path::Path, now: i64) -> EngineStore {
-    EngineStore::open(db, now).expect("open")
-}
-
-fn start_thread(
+pub(super) fn start_thread(
     channel_id: &str,
     thread_id: &str,
     message_id: &str,
@@ -50,7 +46,7 @@ fn start_thread(
     }
 }
 
-fn send_msg(
+pub(super) fn send_msg(
     thread_id: &str,
     message_id: &str,
     parent: Option<&str>,
@@ -84,9 +80,7 @@ fn send_msg(
 
 #[test]
 fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     let channel = chats
         .ensure_general_channel(WS, 10, &NO_FAULTS)
@@ -126,9 +120,7 @@ fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
 
 #[test]
 fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .ensure_general_channel(WS, 10, &NO_FAULTS)
@@ -191,67 +183,36 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
             "only an automation message names an automation",
         ),
         (
-            automated("m1", named("other:hello/triage", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip/Tasks", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:object-tasks#", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named(" collection:object-tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
             automated("m1", named("collection:object-tasks#stamp", 0)),
             "automation chain depth is invalid",
-        ),
-        (
-            automated("m1", named("collection:../Secrets#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip/../../etc#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:/etc/Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:C:/Users/Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:c:Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip\\Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip//Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:./Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
         ),
         (
             automated("m1", named("collection:object-tasks#stamp", 65)),
             "automation chain depth is invalid",
         ),
     ];
-    for (input, expected) in refusals {
+    let invalid_ids = [
+        "other:hello/triage",
+        "collection:Trip/Tasks",
+        "collection:#stamp",
+        "collection:object-tasks#",
+        " collection:object-tasks#stamp",
+        "collection:../Secrets#stamp",
+        "collection:Trip/../../etc#stamp",
+        "collection:/etc/Tasks#stamp",
+        "collection:C:/Users/Tasks#stamp",
+        "collection:c:Tasks#stamp",
+        "collection:Trip\\Tasks#stamp",
+        "collection:Trip//Tasks#stamp",
+        "collection:./Tasks#stamp",
+    ]
+    .map(|id| {
+        (
+            automated("m1", named(id, 1)),
+            "automation id must be collection:<collection id>#<id>",
+        )
+    });
+    for (input, expected) in refusals.into_iter().chain(invalid_ids) {
         match chats.start_channel_thread(&input, &NO_FAULTS) {
             Err(DomainError::InvalidInput { reason }) => assert_eq!(reason, expected),
             other => panic!("expected {expected:?}, got {other:?}"),
@@ -466,9 +427,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
 /// link author, with or without an account, and a refusal writes nothing.
 #[test]
 fn local_writes_refuse_a_link_author() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .ensure_general_channel(WS, 10, &NO_FAULTS)
@@ -531,20 +490,18 @@ fn local_writes_refuse_a_link_author() {
 
 #[test]
 fn follow_and_feed_read_journaling_require_matching_replication_owner() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
-    let follow_ops = |store: &EngineStore| {
+    let (_scratch, _, mut store) = open_store();
+    let op_count = |store: &EngineStore, kind: &str| {
         store
             .read_with(|conn| {
                 conn.query_row(
                     "SELECT COUNT(*) FROM replication_log \
-                     WHERE workspace_id = ?1 AND op_kind = 'chat.follow.set'",
-                    [WS],
+                     WHERE workspace_id = ?1 AND op_kind = ?2",
+                    [WS, kind],
                     |row| row.get::<_, i64>(0),
                 )
             })
-            .expect("follow op count")
+            .expect("journal op count")
     };
     let mut chats = LinkedChatStore::new(&mut store);
     chats
@@ -564,7 +521,7 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
         )
         .expect("thread");
 
-    let implicit_poster_follow_ops = follow_ops(&store);
+    let implicit_poster_follow_ops = op_count(&store, "chat.follow.set");
     assert_eq!(implicit_poster_follow_ops, 1);
     let mut chats = LinkedChatStore::new(&mut store);
     let signed_out = chats
@@ -582,7 +539,10 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
         )
         .expect("signed-out follow is durable");
     assert_eq!(signed_out.state, FollowState::Following);
-    assert_eq!(follow_ops(&store), implicit_poster_follow_ops);
+    assert_eq!(
+        op_count(&store, "chat.follow.set"),
+        implicit_poster_follow_ops
+    );
 
     let mut chats = LinkedChatStore::new(&mut store);
     let mismatch = chats
@@ -600,7 +560,7 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
         )
         .unwrap_err();
     assert_eq!(mismatch.code(), "invalid-follow-target");
-    assert_eq!(follow_ops(&store), 1);
+    assert_eq!(op_count(&store, "chat.follow.set"), 1);
 
     let mut chats = LinkedChatStore::new(&mut store);
     chats
@@ -618,7 +578,7 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
         )
         .expect("verified follow");
     // The poster's implicit follow plus this one.
-    assert_eq!(follow_ops(&store), 2);
+    assert_eq!(op_count(&store, "chat.follow.set"), 2);
 
     let mut chats = LinkedChatStore::new(&mut store);
     let head = chats
@@ -629,37 +589,23 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
     chats
         .mark_feed_seen(WS, "owner", None, &head, 20, &NO_FAULTS)
         .expect("signed-out read is durable");
-    let read_ops = |store: &EngineStore| {
-        store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM replication_log \
-                     WHERE workspace_id = ?1 AND op_kind = 'chat.feed.read.set'",
-                    [WS],
-                    |row| row.get::<_, i64>(0),
-                )
-            })
-            .expect("feed-read op count")
-    };
-    assert_eq!(read_ops(&store), 0);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 0);
     let mut chats = LinkedChatStore::new(&mut store);
     let mismatch = chats
         .mark_feed_seen(WS, "owner", Some("someone-else"), &head, 21, &NO_FAULTS)
         .unwrap_err();
     assert_eq!(mismatch.code(), "invalid-follow-target");
-    assert_eq!(read_ops(&store), 0);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 0);
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .mark_feed_seen(WS, "owner", Some("owner"), &head, 22, &NO_FAULTS)
         .expect("verified feed read");
-    assert_eq!(read_ops(&store), 1);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 1);
 }
 
 #[test]
 fn an_old_automation_wake_cannot_consume_a_persons_request() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .ensure_agent_channel(WS, "default", "My agent", 10, &NO_FAULTS)
@@ -714,10 +660,8 @@ fn an_old_automation_wake_cannot_consume_a_persons_request() {
 
 #[test]
 fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
+    let (_scratch, db, mut store) = open_store();
     {
-        let mut store = open(&db, 1);
         let mut chats = LinkedChatStore::new(&mut store);
         chats
             .ensure_agent_channel(WS, "default", "My agent", 10, &NO_FAULTS)
@@ -743,7 +687,8 @@ fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
             .expect("claim")
             .expect("some");
     }
-    let mut store = open(&db, 2);
+    drop(store);
+    let mut store = EngineStore::open(&db, 2).expect("reopen");
     let mut chats = LinkedChatStore::new(&mut store);
     assert!(
         chats
@@ -777,9 +722,7 @@ fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
 
 #[test]
 fn save_bookmark_rejects_unsafe_destination_path() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .ensure_general_channel(WS, 10, &NO_FAULTS)

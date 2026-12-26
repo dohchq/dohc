@@ -1,47 +1,20 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
-    AgentReader, BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatChannelKind, ChatThreadLane,
-    LinkedChatStore, NoFaults, SaveBookmark, SendMessage, StartChannelThread,
+    AgentReader, BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatChannelKind, LinkedChatStore,
+    NoFaults, SaveBookmark, SendMessage, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 use rusqlite::params;
 
 const WS: &str = "b2-ws";
 const OTHER_WS: &str = "b2-other";
 const NO_FAULTS: NoFaults = NoFaults;
-fn open_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let store = dohc_engine_testkit::open_empty_store(&db, 1);
-    (scratch, store)
-}
-
 fn start_input(thread: &str, message: &str, kind: ChatActorKind, at: i64) -> StartChannelThread {
     StartChannelThread {
-        automation: None,
         workspace_id: WS.to_owned(),
-        channel_id: "channel".to_owned(),
-        thread_id: thread.to_owned(),
-        message_id: message.to_owned(),
-        title: None,
-        lane: ChatThreadLane::Posts,
-        own_thread: false,
-        author_kind: kind,
-        author_display_name: "Ada".to_owned(),
-        author_owner_display_name: None,
         author_user_id: Some("ada".to_owned()),
-        origin: None,
-        body: message.to_owned(),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at,
-        request_id: None,
+        ..start_thread("channel", thread, message, message, kind, at)
     }
 }
 
@@ -80,46 +53,13 @@ fn terminal(requesters: &[&str], unattributed_counts: bool) -> AgentReader {
     }
 }
 
-fn message_ids(rows: Vec<dohc_engine_domain::ChatAgentRequest>) -> Vec<String> {
-    rows.into_iter().map(|row| row.message_id).collect()
-}
-
 fn requests_for(chats: &LinkedChatStore<'_>, reader: &AgentReader) -> Vec<String> {
-    message_ids(
-        chats
-            .list_agent_unread_requests(WS, reader, None, 100)
-            .expect("requests"),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn post(
-    chats: &mut LinkedChatStore<'_>,
-    channel: &str,
-    thread: &str,
-    message: &str,
-    kind: ChatActorKind,
-    user: Option<&str>,
-    agent: Option<&str>,
-    at: i64,
-) {
-    let exists = chats
-        .list_messages(WS, thread, 1, None)
-        .is_ok_and(|page| !page.messages.is_empty());
-    if exists {
-        let mut input = send_input(thread, message, kind, at);
-        input.author_user_id = user.map(str::to_owned);
-        input.author_agent_id = agent.map(str::to_owned);
-        chats.send_message(&input, &NO_FAULTS).expect("send");
-    } else {
-        let mut input = start_input(thread, message, kind, at);
-        input.channel_id = channel.to_owned();
-        input.author_user_id = user.map(str::to_owned);
-        input.author_agent_id = agent.map(str::to_owned);
-        chats
-            .start_channel_thread(&input, &NO_FAULTS)
-            .expect("start");
-    }
+    chats
+        .list_agent_unread_requests(WS, reader, None, 100)
+        .expect("requests")
+        .into_iter()
+        .map(|row| row.message_id)
+        .collect()
 }
 
 fn ask_by(
@@ -130,68 +70,39 @@ fn ask_by(
     message: &str,
     at: i64,
 ) {
-    post(
-        chats,
-        channel,
-        thread,
-        message,
-        ChatActorKind::Human,
-        user,
-        None,
-        at,
-    );
+    let exists = chats
+        .list_messages(WS, thread, 1, None)
+        .is_ok_and(|page| !page.messages.is_empty());
+    if exists {
+        let mut input = send_input(thread, message, ChatActorKind::Human, at);
+        input.author_user_id = user.map(str::to_owned);
+        chats.send_message(&input, &NO_FAULTS).expect("send");
+    } else {
+        let mut input = start_input(thread, message, ChatActorKind::Human, at);
+        input.channel_id = channel.to_owned();
+        input.author_user_id = user.map(str::to_owned);
+        chats
+            .start_channel_thread(&input, &NO_FAULTS)
+            .expect("start");
+    }
 }
 
 fn send_input(thread: &str, message: &str, kind: ChatActorKind, at: i64) -> SendMessage {
     SendMessage {
-        automation: None,
         workspace_id: WS.to_owned(),
-        thread_id: thread.to_owned(),
-        message_id: message.to_owned(),
         author_kind: kind,
-        author_display_name: "Ada".to_owned(),
-        author_owner_display_name: None,
         author_user_id: Some("ada".to_owned()),
-        parent_message_id: None,
-        origin: None,
-        body: message.to_owned(),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at,
-        request_id: None,
+        ..send_msg(thread, message, None, message, at)
     }
-}
-
-fn agent_chats(chats: &mut LinkedChatStore<'_>) {
-    chats
-        .create_channel(
-            WS,
-            "channel",
-            "Channel",
-            ChatChannelKind::Channel,
-            2,
-            &NO_FAULTS,
-        )
-        .expect("channel");
-    chats
-        .ensure_agent_channel(WS, "terminal", "Terminal", 3, &NO_FAULTS)
-        .expect("terminal's chat");
-    chats
-        .ensure_agent_channel(WS, "research", "Research", 4, &NO_FAULTS)
-        .expect("research's chat");
 }
 
 #[test]
 fn only_its_persons_posts_ask_an_agent_you_run() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
-    agent_chats(&mut chats);
+    chats
+        .ensure_agent_channel(WS, "terminal", "Terminal", 3, &NO_FAULTS)
+        .expect("terminal's chat");
     ask_by(
         &mut chats,
         Some("me"),
@@ -288,7 +199,7 @@ fn unread_threads_for(chats: &LinkedChatStore<'_>, reader: &AgentReader) -> Vec<
 
 #[test]
 fn only_its_persons_posts_ask_an_unnamed_agent() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     base_chat(&mut store);
     let mut chats = LinkedChatStore::new(&mut store);
     let human = ChatActorKind::Human;
@@ -412,7 +323,7 @@ fn only_its_persons_posts_ask_an_unnamed_agent() {
 
 #[test]
 fn an_unnamed_agents_unread_threads_end_with_its_persons_post() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     base_chat(&mut store);
     let mut chats = LinkedChatStore::new(&mut store);
     let human = ChatActorKind::Human;
@@ -507,7 +418,7 @@ fn claimed_run(store: &mut EngineStore, trigger: &str, thread: &str, run: &str, 
 
 #[test]
 fn bookmark_find_is_owner_and_workspace_scoped() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     base_chat(&mut store);
     let id = bookmark_fixture(&mut store);
     let chats = LinkedChatStore::new(&mut store);
@@ -528,7 +439,7 @@ fn bookmark_find_is_owner_and_workspace_scoped() {
 
 #[test]
 fn file_thread_account_position_skips_a_deleted_first_unread_message() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     base_chat(&mut store);
     let mut chats = LinkedChatStore::new(&mut store);
     chats
@@ -578,7 +489,7 @@ fn file_thread_account_position_skips_a_deleted_first_unread_message() {
 
 #[test]
 fn find_thread_channel_id_hides_foreign_and_file_threads() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     base_chat(&mut store);
     {
         let mut chats = LinkedChatStore::new(&mut store);
@@ -616,7 +527,7 @@ fn find_thread_channel_id_hides_foreign_and_file_threads() {
 
 #[test]
 fn fail_pending_is_workspace_thread_scoped() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
         .enqueue_dispatch(WS, "a", "default", "target", 1, &NO_FAULTS)
@@ -654,7 +565,7 @@ fn fail_pending_is_workspace_thread_scoped() {
 
 #[test]
 fn record_run_message_rejects_foreign_workspace_run() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     claimed_run(&mut store, "trigger", "thread", "run", 20);
     let error = LinkedChatStore::new(&mut store)
         .record_run_message(OTHER_WS, "message", "run", &NO_FAULTS)
@@ -668,7 +579,7 @@ fn record_run_message_rejects_foreign_workspace_run() {
 
 #[test]
 fn try_again_keeps_the_attempt_budget_of_each_covered_request() {
-    let (_scratch, mut store) = open_store();
+    let (_scratch, _, mut store) = open_store();
     claimed_run(&mut store, "first", "thread", "run-1", 20);
     let mut chats = LinkedChatStore::new(&mut store);
     chats
@@ -732,7 +643,7 @@ fn every_failed_ending_can_requeue_once() {
         (Some("app-quit"), Some(143)),
         (Some("app restart during run"), None),
     ] {
-        let (_scratch, mut store) = open_store();
+        let (_scratch, _, mut store) = open_store();
         claimed_run(&mut store, "trigger", "thread", "run-1", 20);
         let mut chats = LinkedChatStore::new(&mut store);
         for (run, attempt, at) in [("run-1", 1, 30), ("run-2", 2, 50)] {
