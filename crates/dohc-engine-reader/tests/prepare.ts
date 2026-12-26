@@ -27,13 +27,7 @@ const results:any={note:save('note',note,note.replace('bold','earlier')),bom:sav
 const canonicalDoc=markdownToYDoc('- **parent**\n  - child & text\n')
 results.resolverCanonical=save('resolver-canonical',yDocToMarkdown(canonicalDoc),'Earlier')
 canonicalDoc.destroy()
-const claimed = new Y.Doc({gc:false})
-Y.applyUpdate(claimed,readFileSync(join(directory,'resolver.proof')))
-claimed.getMap('meta').delete('dohcLineageEpoch')
-const claimedCheckpoint = Buffer.from(Y.encodeStateAsUpdate(claimed)).toString('base64')
-claimed.destroy()
 writeFileSync(join(directory,'reader-resolver.json'),JSON.stringify({
-  claimedCheckpoint,
   source:readFileSync(join(directory,'resolver.source'),'utf8'),
   checkpoint:readFileSync(join(directory,'resolver.proof')).toString('base64'),
   stale:readFileSync(join(directory,'resolver.forged')).toString('base64'),

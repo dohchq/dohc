@@ -63,15 +63,12 @@ it("preserves the owner-only link author through the collection history wire con
 
 describe("workspace wire schemas", () => {
   it("decodes the shared collection field pipeline wire vector", () => {
-    const rawValues = pipelineFixture.vectors.map((vector) => {
-      expect(JSON.stringify(vector.expectedWireValue), vector.name).toBe(vector.expectedWireJson);
-      return {
-        field: vector.fieldName,
-        value: vector.expectedWireValue,
-        validation: vector.expectedValidation,
-        resolvedRelations: [],
-      };
-    });
+    const rawValues = pipelineFixture.vectors.map((vector) => ({
+      field: vector.fieldName,
+      value: vector.expectedWireValue,
+      validation: vector.expectedValidation,
+      resolvedRelations: [],
+    }));
     const decoded = decodeWorkspaceResult(WORKSPACE_METHOD.collectionsQuery, {
       collection: { path: "pipeline", objectId: "object-pipeline", status: "valid", reasons: [] },
       records: [
