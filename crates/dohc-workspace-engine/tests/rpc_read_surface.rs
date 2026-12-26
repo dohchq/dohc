@@ -470,7 +470,7 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     )
     .await;
     assert_eq!(no_version.code, ErrorCode::InvalidParams);
-    assert_eq!(no_version.message, "version-not-found");
+    assert_eq!(no_version.message, "invalid-version");
     call(
         &transport,
         &fresh_handle,

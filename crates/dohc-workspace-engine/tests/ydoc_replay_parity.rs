@@ -439,6 +439,12 @@ async fn daemon_yrs_replay_matches_yjs_goldens() {
             "{} must replay every authored update exactly once",
             scenario.name
         );
+        let authored = scenario.authored_updates.iter().map(|update| &update.id);
+        assert!(
+            scenario.replay_order.iter().ne(authored),
+            "{} must actually replay in a non-authored order",
+            scenario.name
+        );
         let expected = goldens
             .scenarios
             .get(&scenario.name)
