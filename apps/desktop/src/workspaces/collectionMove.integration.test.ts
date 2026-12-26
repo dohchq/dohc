@@ -18,7 +18,7 @@ import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { collectionPlace, finishedTransfer, sendCollectionsUp } from "./collectionMove";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { createRelayShareJson } from "./relayShareJson";
-import type { RelayShareCredentials } from "./relayShareResponses";
+import { createRelayShareResponses, type RelayShareCredentials } from "./relayShareResponses";
 import { createDatasetAuthorityRouter, createRemoteDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -179,20 +179,22 @@ async function collectionOnThisComputer(
     },
   });
   const controller = new AbortController();
-  const relayJson = createRelayShareJson({
-    fetch: async (url, init) =>
-      handler(
-        new Request(url, {
-          method: init?.method,
-          headers: init?.headers,
-          body: init?.body,
-          signal: init?.signal,
-          ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
-        }),
-      ),
-    unauthorized: async () => false,
-    sessionEnded: () => false,
-  });
+  const relayJson = createRelayShareJson(
+    createRelayShareResponses({
+      fetch: async (url, init) =>
+        handler(
+          new Request(url, {
+            method: init?.method,
+            headers: init?.headers,
+            body: init?.body,
+            signal: init?.signal,
+            ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
+          }),
+        ),
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    }),
+  );
   const credentials = (user: string) => ({
     serverUrl: "https://account.test",
     relayUrl: "https://relay.test",
@@ -225,9 +227,9 @@ async function collectionOnThisComputer(
       server: async () => move,
       signal: controller.signal,
     });
-  const data = (status = finished) =>
+  const data = () =>
     createDatasetAuthorityRouter(local, {
-      status,
+      status: finished,
       marker: (datasetId) => local.transferStatus(datasetId),
       async remote(origin) {
         expect(origin).toBe("https://relay.test");
@@ -322,7 +324,6 @@ async function collectionOnThisComputer(
       idempotencyKey: "add",
       input: { name: `Item ${n}` },
     });
-    return at;
   };
   return {
     addCollection,
@@ -337,7 +338,6 @@ async function collectionOnThisComputer(
     transferStatus: (datasetId: string) => local.transferStatus(datasetId),
     owner,
     relayHost,
-    local: () => local,
     sendUp: (setup: Pick<Parameters<typeof sendCollectionsUp>[0], "retry"> = {}) =>
       sendCollectionsUp({
         local,
