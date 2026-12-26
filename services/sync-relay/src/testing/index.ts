@@ -11,6 +11,10 @@ import {
   type AccountSession,
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
+import type {
+  ChatMessageAppendPayload,
+  ChatThreadCreatePayload,
+} from "@dohc/workspace-contracts/engine";
 import { expect } from "vitest";
 import { openEmptyRelayTestStorage } from "./emptyRelayStorage";
 import {
@@ -649,7 +653,7 @@ export function chatThreadCreate(
       channelSlug: slug ?? `slug-${wireId}`,
       channelWireId: wireId,
       ...extra,
-    },
+    } satisfies ChatThreadCreatePayload,
   };
 }
 
@@ -671,7 +675,7 @@ export function chatMessageAppend(
       body,
       createdAtMs: 3,
       ...extra,
-    },
+    } satisfies ChatMessageAppendPayload,
   };
 }
 

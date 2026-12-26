@@ -34,14 +34,10 @@ export function engineBinaryCandidates(): string[] {
 /**
  * The first candidate that exists, or null when none does.
  *
- * First match, not newest. See the ordering note above: the workspace-root cargo
- * output is authoritative for tests, and keeping the staged copy in step with it
- * is the staging hook's job, not this module's.
+ * Prefer the workspace root build over the staged copy.
  */
-export function findEngineBinary(
-  candidates: readonly string[] = engineBinaryCandidates(),
-): string | null {
-  for (const candidate of candidates) {
+export function findEngineBinary(): string | null {
+  for (const candidate of engineBinaryCandidates()) {
     if (existsSync(candidate)) return candidate;
   }
   return null;

@@ -1,5 +1,4 @@
 import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
-import type { LiveObjectBinding } from "@dohc/workspace-engine-client";
 import { vi } from "vitest";
 import type {
   NativeOwnerDeliveryPassOptions,
@@ -28,16 +27,11 @@ const unexpected = (what: string) => async (): Promise<never> => {
 /**
  * The engine port, in memory. Each restart retires the outboxes it handed out.
  * The owner's queues are its `deliver`, `readQuarantines`, `readQueue` and
- * `retryQuarantine`, each given the outbox's client and session handle. A
- * note's applied saves are kept by object, for the journal catch-up.
+ * `retryQuarantine`, each given the outbox's client and session handle.
  */
 export function fakeOwnerEngine() {
-  let generation = 1,
-    available = true;
+  let generation = 1;
   const ended = () => new Error("This live editing session ended.");
-  const positions = new Map<string, { revision: number; acceptedCursor: number }>();
-  const position = (objectId: string) =>
-    positions.get(objectId) ?? { revision: 1, acceptedCursor: 0 };
   const client: Calls = {
     ownerYDocStopList: vi.fn<OwnerEngineCalls["ownerYDocStopList"]>(async () => []),
     ownerYDocStopRequest: vi.fn<OwnerEngineCalls["ownerYDocStopRequest"]>(
@@ -55,23 +49,14 @@ export function fakeOwnerEngine() {
     ownerYDocPausedCopyWritten: vi.fn<OwnerEngineCalls["ownerYDocPausedCopyWritten"]>(
       unexpected("paused copy"),
     ),
-    ownerYDocReadState: vi.fn<OwnerEngineCalls["ownerYDocReadState"]>(async (_request, target) => ({
-      ...position(target.binding.objectId),
+    ownerYDocReadState: vi.fn<OwnerEngineCalls["ownerYDocReadState"]>(async () => ({
+      revision: 1,
+      acceptedCursor: 0,
       nativeHeadSequence: 0,
       stateVector: Buffer.alloc(0),
     })),
     ownerYDocApplyAcceptedFrame: vi.fn<OwnerEngineCalls["ownerYDocApplyAcceptedFrame"]>(
-      async (_request, input) => {
-        const at = position(input.binding.objectId);
-        if (
-          input.expectedRevision !== at.revision ||
-          input.previousAcceptedCursor !== at.acceptedCursor
-        )
-          throw new Error("The note changed.");
-        const next = { revision: at.revision + 1, acceptedCursor: input.journalCursor };
-        positions.set(input.binding.objectId, next);
-        return { ...next, nativeHeadSequence: 0 };
-      },
+      unexpected("accepted save"),
     ),
   };
   const engine = {
@@ -98,19 +83,11 @@ export function fakeOwnerEngine() {
     retryQuarantine: vi.fn<
       (client: OwnerEngineCalls, handle: string, row: QueueRow) => Promise<void>
     >(async () => {}),
-    /** The workspace of each run, read and attach, in order. */
-    workspaces: [] as string[],
     /** The session handle runs get now. */
     handle: () => (generation === 1 ? "workspace-handle" : `workspace-handle-${generation}`),
-    /** The note's last applied save, from the journal catch-up. */
-    acceptedCursor: (objectId: string) => position(objectId).acceptedCursor,
     /** The engine restarted: every outbox handed out before now is retired. */
     restart() {
       generation += 1;
-    },
-    /** Without an engine, runs reject, reads skip and nothing attaches. */
-    setAvailable(value: boolean) {
-      available = value;
     },
     /** The client calls, in the order they were made. */
     methods(): string[] {
@@ -148,21 +125,15 @@ export function fakeOwnerEngine() {
       retryQuarantine: (row) => hold(() => engine.retryQuarantine(client, handle, row)),
     };
   };
-  const unavailable = () =>
-    new Error("dohc could not change live editing. Restart dohc and try again.");
   engine.port = {
-    async run(workspace, work) {
-      engine.workspaces.push(workspace.workspaceId);
-      if (!available) throw unavailable();
+    async run(_workspace, work) {
       return work(outbox(false));
     },
-    async runIfReady(workspace, work) {
-      engine.workspaces.push(workspace.workspaceId);
-      return available ? work(outbox(false)) : undefined;
+    async runIfReady(_workspace, work) {
+      return work(outbox(false));
     },
-    async attach(workspace) {
-      engine.workspaces.push(workspace.workspaceId);
-      return available ? outbox(true) : null;
+    async attach() {
+      return outbox(true);
     },
   };
   return engine;
@@ -191,19 +162,10 @@ export const fakeServerOwnerConfig = {
 
 /**
  * The server port for workspace "owner", in memory. Every connect answers the
- * same `session`, which a test may change. A retired note's saves are read
- * from `journal`; each error in `journal.failures` fails one read.
+ * same `session`, which a test may change.
  */
 export function fakeServerOwnerDelivery(session: Partial<Session> = {}) {
   const credentials = new AbortController();
-  const journal = {
-    saves: new Map<string, { acceptedCursor: number; updates: Uint8Array[] }>(),
-    failures: [] as Error[],
-    /** The server retired the note with these saves, one per journal cursor from 1. */
-    retire(binding: LiveObjectBinding, updates: Uint8Array[]) {
-      journal.saves.set(binding.objectId, { acceptedCursor: updates.length, updates });
-    },
-  };
   const served: Session = {
     bearer: "token",
     accountId: "owner-account",
@@ -214,22 +176,7 @@ export function fakeServerOwnerDelivery(session: Partial<Session> = {}) {
     noRefusals() {},
     documents: async () => ({ ok: true, documents: [] }),
     retire: async () => 0,
-    journal: async (binding, after) => {
-      const failure = journal.failures.shift();
-      if (failure) throw failure;
-      const saved = journal.saves.get(binding.objectId);
-      if (!saved) return "not-retired";
-      return {
-        ok: true,
-        acceptedCursor: saved.acceptedCursor,
-        rows: saved.updates.flatMap((update, index) =>
-          index + 1 > after
-            ? [{ journalCursor: index + 1, update: Buffer.from(update).toString("base64") }]
-            : [],
-        ),
-        nextAfter: null,
-      };
-    },
+    journal: async () => "not-retired",
     keptEdits: unexpected("kept edits request"),
     keptEditsPage: unexpected("kept edits request"),
     open: unexpected("owner open"),
@@ -245,5 +192,5 @@ export function fakeServerOwnerDelivery(session: Partial<Session> = {}) {
     hasRefusals: () => undefined,
     connect: vi.fn<ServerOwnerDelivery["connect"]>(async () => served),
   } satisfies ServerOwnerDelivery;
-  return { delivery, session: served, credentials, journal };
+  return { delivery, session: served, credentials };
 }

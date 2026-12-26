@@ -75,7 +75,7 @@ export default async function signEngineReaderMacOS(
         break;
       } catch (error) {
         if (attempt === 3) throw error;
-        await (operations.wait ?? delay)(attempt * 5000);
+        await delay(attempt * 5000);
       }
     }
     await operations.run("/usr/bin/codesign", ["--verify", "--strict", node]);

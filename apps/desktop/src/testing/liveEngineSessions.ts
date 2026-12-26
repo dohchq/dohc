@@ -5,6 +5,7 @@ import {
   type Request,
   type Response,
   type WatcherStatusResult,
+  type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
@@ -14,16 +15,9 @@ import {
   replaceFileOnScratchDisk,
 } from "./fakeDaemonCapture";
 
-// A type alias, not an interface: only aliases get an implicit index signature,
-// which is what makes this assignable to the wire's `JsonValue`.
-export type CaptureFlushResult = {
-  settled: boolean;
-  running: boolean;
-  degraded: boolean;
-  heldFiles: WatcherStatusResult["heldFiles"];
-};
+type CaptureFlushResult = Awaited<ReturnType<VersionedLiveAdapter["flushCapture"]>>;
 
-const READY_WATCHER_STATUS = {
+export const READY_WATCHER_STATUS = {
   running: true,
   degraded: false,
   terminal: false,
@@ -96,27 +90,15 @@ export function daemonCaptureLifecycleAnswer(
  * concept of — workspace open/close, capture flush and author, watcher status,
  * and the macOS and Windows disk write `files.replace` — are answered here.
  *
- * Extracted from `workspaceEngineCapture.test.ts`, where it was private, so the
- * remaining suites on the legacy fallback can migrate onto one harness instead
- * of each growing its own. Keeping it shared matters: a per-suite copy is how
- * fixtures drift apart and start disagreeing about what the daemon does.
- *
  * `requests` collects every request when supplied, which is how a test proves
  * the path it took rather than inferring it from the result.
  */
 export function mockLiveSessions(
   loopback: VersionedLoopbackEngine,
   requests?: Request[],
-  captureFlushResult: () => CaptureFlushResult = () => ({
-    deferredWrites: [],
-    settled: true,
-    running: true,
-    degraded: false,
-    heldFiles: [],
-  }),
   beforeRequest?: (request: Request) => void | Promise<void>,
 ): EngineWorkspaceSessions {
-  return loopbackSessions(loopback, { requests, captureFlushResult, beforeRequest });
+  return loopbackSessions(loopback, { requests, beforeRequest });
 }
 
 /**
@@ -154,13 +136,12 @@ function loopbackSessions(
   loopback: VersionedLoopbackEngine,
   options: {
     requests?: Request[];
-    captureFlushResult?: () => CaptureFlushResult;
     beforeRequest?: (request: Request) => void | Promise<void>;
     // Answers ahead of the lifecycle defaults; null falls through.
     answer?: (request: Request) => Promise<Response | null>;
   },
 ): EngineWorkspaceSessions {
-  const { requests, captureFlushResult, beforeRequest, answer } = options;
+  const { requests, beforeRequest, answer } = options;
   const blobHandlers = new Set<(blob: CompletedDaemonBlob) => void>();
   const roots = new Map<string, string>();
   const client = {
@@ -200,7 +181,7 @@ function loopbackSessions(
         return replaceFileOnScratchDisk(root, request);
       if (request.method === "files.materializeHeads" && root !== undefined)
         return materializeHeadsOnScratchDisk(root, loopback, request);
-      const lifecycle = daemonCaptureLifecycleAnswer(request, captureFlushResult);
+      const lifecycle = daemonCaptureLifecycleAnswer(request);
       if (lifecycle) return lifecycle;
       const response = await loopback.sendRequest(request);
       if (request.method === VERSIONED_METHOD.textReadBlob) {

@@ -4,30 +4,21 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load } from "js-yaml";
 import { runProbeProcess, windowsProbeOwner } from "../src/agents/agentProbeProcess.ts";
 import { resolveSpawnCommand } from "../src/process/windowsSpawn.ts";
 import { readPinnedCompilerNode } from "./stage-app-compiler.mjs";
 import { requireAgentProbe, stageAgentProbe } from "./stage-agent-probe.mjs";
-import { builderRequire } from "./electron-builder.testSupport.mjs";
+import { packageExtraResources } from "./electron-builder.testSupport.mjs";
 
-const { getFileMatchers, copyFiles } = builderRequire("app-builder-lib/out/fileMatcher.js");
 const desktopRoot = fileURLToPath(new URL("..", import.meta.url));
 
 async function packageResources(sourceRoot, resourcesRoot) {
-  const config = load(await readFile(new URL("../electron-builder.yml", import.meta.url), "utf8"));
-  const extraResources = config.extraResources.filter(
+  const count = await packageExtraResources(
+    sourceRoot,
+    resourcesRoot,
     (entry) => entry.from === "resources/agent-probe" || entry.from === "resources/app-compiler",
   );
-  assert.equal(extraResources.length, 2);
-  await copyFiles(
-    getFileMatchers({ extraResources }, "extraResources", resourcesRoot, {
-      defaultSrc: sourceRoot,
-      globalOutDir: resourcesRoot,
-      customBuildOptions: {},
-      macroExpander: (value) => value,
-    }),
-  );
+  assert.equal(count, 2);
 }
 
 test(
