@@ -53,7 +53,7 @@ type Write = {
 };
 type Row = { id: string; version: number; values: Record<string, unknown> };
 /** How the server treats the next write: as usual, never reaching it, or saving it and losing the answer. */
-type Fate = "lost-request" | "lost-answer" | "held" | "held-refusal" | object;
+type Fate = "lost-request" | "lost-answer" | "held" | "held-refusal" | "held-lost" | object;
 
 let host: HTMLDivElement,
   root: Root,
@@ -77,6 +77,8 @@ let host: HTMLDivElement,
   replaced: boolean,
   denyRows: boolean,
   denyCreates: boolean,
+  newRules: boolean,
+  createField: "original" | "removed" | "renamed",
   labelField: "relation" | "attachment" | null,
   manyRelations: boolean,
   refreshedLabel: string | undefined,
@@ -264,8 +266,8 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
           result: {
             datasetId: "budget",
             name: "Trip budget",
-            revision: replaced ? 2 : 1,
-            revisionSha256: (replaced ? "b" : "a").repeat(64),
+            revision: replaced || newRules ? 2 : 1,
+            revisionSha256: (replaced || newRules ? "b" : "a").repeat(64),
             ...named(history_),
             tables: replaced
               ? [PLANS]
@@ -306,20 +308,28 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
                         reversible: true,
                       },
                     ],
-                    createFields: [
-                      { fieldId: "item", name: "Item", type: "text" },
-                      { fieldId: "amount", name: "Amount", type: "number" },
-                      ...(labelField === "relation"
-                        ? [
+                    createFields: denyCreates
+                      ? []
+                      : createField === "removed"
+                        ? [{ fieldId: "other", name: "Cost", type: "text" }]
+                        : [
                             {
-                              fieldId: "detail",
-                              name: "Detail",
-                              type: "relation",
-                              relation: { many: manyRelations },
+                              fieldId: "item",
+                              name: createField === "renamed" ? "Price code" : "Item",
+                              type: "text",
                             },
-                          ]
-                        : []),
-                    ],
+                            { fieldId: "amount", name: "Amount", type: "number" },
+                            ...(labelField === "relation"
+                              ? [
+                                  {
+                                    fieldId: "detail",
+                                    name: "Detail",
+                                    type: "relation",
+                                    relation: { many: manyRelations },
+                                  },
+                                ]
+                              : []),
+                          ],
                   },
                   ...(twoTables ? [PLANS] : []),
                 ],
@@ -357,7 +367,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
       writes.push(write);
       const fate = fates.shift();
       if (fate === "lost-request") throw new TypeError("fetch failed");
-      if (fate === "held" || fate === "held-refusal")
+      if (fate === "held" || fate === "held-refusal" || fate === "held-lost")
         await new Promise<void>((resolve, reject) => {
           release = resolve;
           init?.signal?.addEventListener("abort", () =>
@@ -374,7 +384,7 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         return jsonResponse({ ok: true, result: fate });
       }
       const result = apply(write);
-      if (fate === "lost-answer") throw new TypeError("fetch failed");
+      if (fate === "lost-answer" || fate === "held-lost") throw new TypeError("fetch failed");
       return jsonResponse({ ok: true, result });
     }
   }
@@ -406,6 +416,8 @@ beforeEach(() => {
   release = letGo = heldPath = null;
   replaced = twoTables = twoWidgets = withPage = false;
   denyRows = denyCreates = false;
+  newRules = false;
+  createField = "original";
   labelField = null;
   manyRelations = false;
   refreshedLabel = undefined;
@@ -1410,6 +1422,170 @@ it("keeps a change between a list and the files in Files", async () => {
   await press("Cancel", dialog()!);
   await press("Try again");
   await settle(() => button("Edit Amount: 1010") !== undefined);
+});
+
+describe("an open New record when another widget refreshes", () => {
+  const typed = "  Ferry\nboarding  ";
+  const draft = async (reopen = false) => {
+    twoWidgets = true;
+    labelField = "relation";
+    manyRelations = true;
+    await openTrip();
+    const [a, b] = host.querySelectorAll("section.cv-card");
+    const first = a!,
+      second = b!;
+    await settle(() => !!button("Edit Amount: 960", second));
+    if (reopen) {
+      fates = [{ refused: { code: "invalid", message: "Try another." } }];
+      await add("Original");
+      await shows("Try another.");
+      if (!first.querySelector(".named-create-form")) await press("Edit", first);
+    } else await press("New record", first);
+    const form = first.querySelector<HTMLFormElement>(".named-create-form")!;
+    setControlValue(form.querySelector("textarea")!, typed);
+    setControlValue(form.querySelector<HTMLInputElement>('input[aria-label="Amount"]')!, "001.50");
+    const toggle = () => form.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    await settle(() => !!toggle());
+    await act(async () => toggle()!.click());
+    return { first, second, form };
+  };
+  async function expectCopy(first: Element) {
+    const expected = "Item: " + typed + "\nAmount: 001.50\nDetail: Maya";
+    expect(first.querySelector(".named-kept-value")?.textContent).toBe(expected);
+    expect(button("Save record", first)).toBeUndefined();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await press("Copy unsent change", first);
+    expect(writeText).toHaveBeenCalledWith(expected);
+    await press("Cancel", first);
+    expect(first.textContent).not.toContain(typed);
+  }
+
+  it.each([
+    "missing table",
+    "removed fields",
+    "renamed field",
+    "lost Create",
+    "only Create changed",
+    "only fields changed",
+  ])("keeps the original values for Copy and Cancel after %s", async (change) => {
+    const { first, second } = await draft();
+    newRules = !change.startsWith("only");
+    replaced = change === "missing table";
+    denyCreates = change.includes("Create");
+    if (change === "removed fields") createField = "removed";
+    if (change === "renamed field" || change === "only fields changed") createField = "renamed";
+    await press("Refresh", second);
+    expect(leaving()).toBe(true);
+    await expectCopy(first);
+    expect(leaving()).toBe(false);
+    expect(writes).toEqual([]);
+    if (denyCreates) expect(button("New record", first)).toBeUndefined();
+  });
+
+  it.each(["compatible", "read denied"])(
+    "keeps a permitted form editable on a %s refresh",
+    async (change) => {
+      const { first, second } = await draft();
+      denyRows = change === "read denied";
+      await press("Refresh", second);
+      expect(first.querySelector("textarea")?.value).toBe(typed);
+      await press("Save record", first);
+      expect(writes).toEqual([
+        expect.objectContaining({
+          revision: 1,
+          history: FIRST,
+          values: { item: typed, amount: 1.5, detail: ["person-id"] },
+        }),
+      ]);
+    },
+  );
+
+  it("keeps new typing independent of the earlier kept record", async () => {
+    const { first, second } = await draft(true);
+    replaced = true;
+    await press("Refresh", second);
+    await expectCopy(first);
+    expect(slot()?.textContent).toContain("Original");
+    expect(writes).toHaveLength(1);
+  });
+
+  it("revokes a Save waiting for an account check", async () => {
+    const { first, second } = await draft();
+    heldPath = "/api/account/session";
+    await focus();
+    await press("Save record", first);
+    await settle(() => !!letGo);
+    replaced = true;
+    await press("Refresh", second);
+    await act(async () => letGo!());
+    await expectCopy(first);
+    expect(writes).toEqual([]);
+  });
+
+  it("does not expose a preserved draft to a different account", async () => {
+    const { first, second } = await draft();
+    replaced = true;
+    await press("Refresh", second);
+    expect(first.textContent).toContain(typed);
+    await sleep();
+    expect(text()).not.toContain(typed);
+    user = { id: "lee", name: "Lee" };
+    await wake();
+    expect(text()).not.toContain(typed);
+    expect(writes).toEqual([]);
+  });
+
+  it("retains the exact sent record when the response is lost during a refresh", async () => {
+    const { first, second } = await draft();
+    fates = ["held-lost"];
+    await press("Save record", first);
+    await settle(() => !!release);
+    replaced = true;
+    await press("Refresh", second);
+    await act(async () => release!());
+    await shows(LOST);
+    expect(writes).toHaveLength(1);
+    expect(slot()?.textContent).toContain(typed);
+    expect(slot()?.textContent).toContain("Maya");
+    expect(button("Try again", slot()!)).toBeDefined();
+  });
+
+  it.each(["Edit", "Delete", "Undo"])(
+    "keeps %s available when only Create is lost",
+    async (action) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      if (action === "Delete") await press("Delete", first);
+      else if (action === "Edit") await press("Edit Amount: 960", first);
+      else {
+        await edit("1010");
+        await settle(() => !!button("Undo", first));
+      }
+      denyCreates = true;
+      await press("Refresh", second);
+      expect(button("New record", first)).toBeUndefined();
+      expect(
+        button(action === "Delete" ? "Confirm delete" : action === "Edit" ? "Save" : "Undo", first)
+          ?.disabled,
+      ).toBe(false);
+    },
+  );
+
+  it("ignores a delayed answer to the existing Add question after the rules change", async () => {
+    const { first, second } = await draft();
+    history_ = RESTORED;
+    await press("Refresh", second);
+    await press("Save record", first);
+    await asked();
+    replaced = true;
+    await press("Refresh", second);
+    await press("Create", dialog()!);
+    await expectCopy(first);
+    expect(writes).toEqual([]);
+  });
 });
 
 describe("record actions across a refresh", () => {

@@ -14,6 +14,7 @@ type Table = {
   name?: string;
   canRead?: boolean;
   canCreate?: boolean;
+  createFields?: readonly unknown[];
   canDelete?: boolean;
   fields: Column[];
 };
@@ -25,6 +26,20 @@ export type Observation =
 
 export const sameRules = (a: Rules, b: Rules) =>
   a.revision === b.revision && a.revisionSha256 === b.revisionSha256;
+
+/** Creating can remain allowed without Read. A history change alone has its own Add question. */
+export function keepsCreate(rules: Description, tableId: string, event: Observation) {
+  if ("rejected" in event)
+    return !!event.unreadableTable || event.reason !== "rules" || !sameRules(rules, event.rejected);
+  if (!("description" in event)) return true;
+  const next = tableOf(event.description, tableId);
+  return (
+    sameRules(rules, event.description) &&
+    next?.canCreate === true &&
+    JSON.stringify(tableOf(rules, tableId)?.createFields ?? []) ===
+      JSON.stringify(next.createFields ?? [])
+  );
+}
 
 export function difference(stamp: Rules, tableId: string, event: Observation) {
   if ("recordsHistory" in event) return stamp.history === event.recordsHistory ? null : "history";

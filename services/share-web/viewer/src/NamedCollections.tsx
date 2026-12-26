@@ -15,6 +15,7 @@ import { call, type CollectionTarget, type OnRefused } from "./collectionCall";
 import { CopyWork } from "./CopyWork";
 import {
   compatible,
+  keepsCreate,
   validDescription,
   canEdit,
   sameRules,
@@ -138,8 +139,11 @@ type Deleting = {
   attempt?: DeleteAttempt;
 };
 type Creating = {
+  id: object;
+  copy?: string;
   drafts: Record<string, DraftValue>;
   createLabels?: ListChange["createLabels"];
+  createFiles?: ListChange["createFiles"];
   /** The history of the list the form opened under, or last asked about. */
   history: string | undefined;
   /** The unsent record this form opened, which stays kept until another replaces it. */
@@ -669,7 +673,8 @@ export function CollectionTable(props: {
     // The saved search, filters and sort could not run, so every record shows.
     [unfiltered, setUnfiltered] = useState(false),
     [editing, setEditing, openEdit] = useCurrent<Editing | null>(null),
-    [creating, setCreating] = useState<Creating | null>(null),
+    [creating, setCreating, openCreate] = useCurrent<Creating | null>(null),
+    [addContext, setAddContext, adding] = useCurrent<Context | null>(null),
     [deleting, setDeleting, question] = useCurrent<Deleting | null>(null),
     [tableNotice, setTableNotice] = useState<string | null>(null),
     [uploadingField, setUploadingField] = useState<string | null>(null),
@@ -727,6 +732,28 @@ export function CollectionTable(props: {
     );
   }
 
+  // Keep Create independent of the read context. A sibling can revoke one without the other.
+  function observeCreate(event: Observation) {
+    const active = adding.current;
+    if (!active || keepsCreate(active.rules, active.tableId, event)) return;
+    setAddContext(null);
+    const form = openCreate.current;
+    if (!form || form.copy !== undefined) return;
+    cancelUploads();
+    const fields =
+      active.rules.tables.find((t) => t.tableId === active.tableId)?.createFields ?? [];
+    const copy = fields
+      .filter((field) => EDITORS.has(field.type))
+      .map((field) => [
+        field.name,
+        shown(form.drafts[field.fieldId], field, form.createFiles, form.createLabels),
+      ])
+      .filter(([, value]) => value)
+      .map(([name, value]) => `${name}: ${value}`)
+      .join("\n");
+    setCreating({ ...form, copy, saving: false });
+  }
+
   function invalidate(reason: "rules" | "history", keepRow = false) {
     setContext(null);
     setSaved(null);
@@ -760,6 +787,7 @@ export function CollectionTable(props: {
   }
 
   function receive(event: Observation) {
+    observeCreate(event);
     for (const events of observations.current.values()) events.push(event);
     const active = usable.current;
     if (active && !compatible(active.rules, active.tableId, event)) {
@@ -773,6 +801,7 @@ export function CollectionTable(props: {
     }
   }
   function publish(event: Observation, source?: AbortController) {
+    if (lists) observeCreate(event);
     for (const [controller, events] of observations.current)
       if (controller !== source) events.push(event);
     if (lists && "workspaceId" in target) {
@@ -938,6 +967,12 @@ export function CollectionTable(props: {
       setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
+      setAddContext(
+        picked.canCreate &&
+          !observationsDuringRead.some((event) => !keepsCreate(rules, picked.tableId, event))
+          ? { rules, tableId: picked.tableId, session }
+          : null,
+      );
       if (refusal === "no-read" || page.status !== "ready") {
         invalidate("rules");
         setState("no-read");
@@ -1006,6 +1041,7 @@ export function CollectionTable(props: {
     downloads.current = null;
     clearTable();
     setDownloadingCell(null);
+    setAddContext(null);
     setContext(null);
     setRows(null);
     setNext(null);
@@ -1030,7 +1066,8 @@ export function CollectionTable(props: {
     (editing.saving === true || changed(editing) || (!editing.from && !!editing.notice));
   const createDirty =
     creating !== null &&
-    (!creating.from ||
+    (creating.copy !== undefined ||
+      !creating.from ||
       creating.saving === true ||
       JSON.stringify(creating.from.drafts) !== JSON.stringify(creating.drafts));
   const deleteDirty =
@@ -1076,15 +1113,21 @@ export function CollectionTable(props: {
     };
   }, [lists]);
 
+  const canReopenCreate = (change: ListChange) =>
+    addContext &&
+    sameRules(addContext.rules, change.request) &&
+    (!change.createFields || change.createFields === JSON.stringify(table?.createFields ?? []));
   /** Opens the form or editor an unsent change came from, with what it held. The change stays kept. */
   const reopen = (change: ListChange, loadRow = false) => {
     if (lists?.get(change.id)?.request !== change.request || !inline(change)) return;
     if (change.kind === "create") {
-      if (!table?.canCreate) return;
+      if (!canReopenCreate(change) || adding.current !== addContext) return;
       clearTable();
       return setCreating({
+        id: {},
         drafts: change.drafts as Creating["drafts"],
         createLabels: change.createLabels,
+        createFiles: change.createFiles,
         history: change.request.history,
         from: change,
       });
@@ -1525,7 +1568,19 @@ export function CollectionTable(props: {
    * restored since the form opened. `agreed` names what a yes covered: that history, and the change it replaces.
    */
   const addKept = async (agreed?: string): Promise<void> => {
-    if (!kept || !("workspaceId" in target) || !described || !table || !creating || creating.saving)
+    if (
+      !kept ||
+      !("workspaceId" in target) ||
+      !described ||
+      !table ||
+      !creating ||
+      creating.saving ||
+      creating.copy !== undefined ||
+      openCreate.current !== creating ||
+      !addContext ||
+      adding.current !== addContext ||
+      addContext.session !== lists?.session
+    )
       return;
     const form = creating,
       values = createValues(form);
@@ -1547,11 +1602,13 @@ export function CollectionTable(props: {
         discard: collectionWords.create,
       });
       // Restored once more while it asked, it asks again.
-      if (yes && mounted.current) await latest.current.addKept(asking);
+      if (yes && mounted.current && openCreate.current === form)
+        await latest.current.addKept(asking);
       return;
     }
     setTableNotice(null);
-    setCreating({ ...form, saving: true, notice: undefined });
+    const sending = { ...form, saving: true, notice: undefined };
+    setCreating(sending);
     const labels = { ...relations, ...form.createLabels };
     const result = await kept.lists.submit(
       {
@@ -1560,17 +1617,27 @@ export function CollectionTable(props: {
         workspaceId: target.workspaceId,
         list: collection.name,
         text: supportedCreateFields
-          .map((field) => [field.name, shown(values[field.fieldId], field, files, labels)])
+          .map((field) => [
+            field.name,
+            shown(values[field.fieldId], field, form.createFiles ?? files, labels),
+          ])
           .filter(([, value]) => value)
           .map(([name, value]) => `${name}: ${value}`)
           .join("\n"),
         drafts: form.drafts,
         createLabels: form.createLabels,
+        createFiles: form.createFiles,
+        createFields: JSON.stringify(table.createFields ?? []),
         request: createRequest(values),
       },
       form.from,
-      () => mounted.current,
+      () =>
+        mounted.current &&
+        openCreate.current === sending &&
+        adding.current?.session === kept.lists.session &&
+        adding.current.rules.history === now,
     );
+    if (openCreate.current !== sending) return;
     if (typeof result === "object") {
       submitted.current.add(result.sent);
       return setCreating(null);
@@ -1609,7 +1676,13 @@ export function CollectionTable(props: {
           notice: "check",
         });
     }
-    if (creating && !creating.saving && gone(creating.from)) {
+    if (
+      creating &&
+      openCreate.current === creating &&
+      creating.copy === undefined &&
+      !creating.saving &&
+      gone(creating.from)
+    ) {
       if (JSON.stringify(creating.from!.drafts) === JSON.stringify(creating.drafts)) {
         cancelUploads();
         setCreating(null);
@@ -1848,23 +1921,36 @@ export function CollectionTable(props: {
       ))}
     </select>
   );
+  const copyValue =
+    creating?.copy ??
+    (editing && (editing.copy !== undefined || (state !== "ready" && changed(editing)))
+      ? copyText(editing)
+      : undefined);
   const copy =
-    !hidden &&
-    editing &&
-    (editing.copy !== undefined || (state !== "ready" && changed(editing))) ? (
+    !hidden && copyValue !== undefined ? (
       <div className="named-kept">
         <p role="alert">
-          {editing.copy !== undefined
+          {creating?.copy !== undefined || editing?.copy !== undefined
             ? collectionWords.rulesReplaced
             : collectionWords.notConfirmed}
         </p>
-        <p className="named-kept-value">{copyText(editing)}</p>
+        <p className="named-kept-value">{copyValue}</p>
         <CopyWork
-          text={copyText(editing)}
+          text={copyValue}
           label="Copy unsent change"
           failure="dohc could not copy this change. Select its text to copy it."
         />
-        <button type="button" className="named-link" onClick={close}>
+        <button
+          type="button"
+          className="named-link"
+          onClick={
+            creating
+              ? () => {
+                  if (openCreate.current === creating) setCreating(null);
+                }
+              : close
+          }
+        >
           Cancel
         </button>
       </div>
@@ -2237,7 +2323,7 @@ export function CollectionTable(props: {
         change={change}
         kept={kept!}
         enter={
-          edits || table?.canCreate
+          edits || canReopenCreate(change)
             ? {
                 label: !checks ? "Edit" : edits ? "Load current row" : collectionWords.addAgain,
                 run: () => reopen(change, checks && edits),
@@ -2254,14 +2340,16 @@ export function CollectionTable(props: {
       <div className="named-collection-header">
         <h2>{collection.name}</h2>
         {selector}
-        {table?.canCreate && !creating && (
+        {addContext && !creating && (
           <button
             type="button"
             className="handoff-button primary"
             disabled={dirty || hasUnsupportedRequiredCreate}
             onClick={() => {
+              if (adding.current !== addContext || addContext.session !== lists?.session) return;
               clearTable();
               setCreating({
+                id: {},
                 drafts: initialCreateDrafts(supportedCreateFields),
                 history: described?.history,
               });
@@ -2302,9 +2390,13 @@ export function CollectionTable(props: {
       {tableNotice && <p role="alert">{tableNotice}</p>}
       {!hidden &&
         changes
-          .filter((change) => change.kind === "create" && change.id !== creating?.from?.id)
+          .filter(
+            (change) =>
+              change.kind === "create" &&
+              (creating?.copy !== undefined || change.id !== creating?.from?.id),
+          )
           .map(keptChange)}
-      {creating && table && (
+      {creating && creating.copy === undefined && table && (
         <form
           className="named-create-form"
           aria-label={`New ${table.name} record`}
@@ -2320,7 +2412,14 @@ export function CollectionTable(props: {
                 field.name,
                 (next, picked) =>
                   setCreating((current) => {
-                    if (!current || current.saving || current.uncertain) return current;
+                    if (
+                      !current ||
+                      current.id !== creating.id ||
+                      current.copy !== undefined ||
+                      current.saving ||
+                      current.uncertain
+                    )
+                      return current;
                     const names = selectedNames(
                       field,
                       next,
@@ -2332,6 +2431,12 @@ export function CollectionTable(props: {
                       ...current,
                       notice: undefined,
                       drafts: { ...current.drafts, [field.fieldId]: next },
+                      createFiles:
+                        field.type === "attachment" &&
+                        typeof next === "string" &&
+                        latestFiles.current[next]
+                          ? { ...current.createFiles, [next]: latestFiles.current[next]! }
+                          : current.createFiles,
                       createLabels: names
                         ? { ...current.createLabels, [field.fieldId]: names }
                         : current.createLabels,
@@ -2354,6 +2459,7 @@ export function CollectionTable(props: {
               className="handoff-button secondary"
               disabled={creating.saving}
               onClick={() => {
+                if (openCreate.current !== creating) return;
                 cancelUploads();
                 setCreating(null);
               }}
@@ -2369,6 +2475,7 @@ export function CollectionTable(props: {
               open
               said={creating.notice !== undefined}
               onDiscard={() => {
+                if (openCreate.current !== creating) return;
                 cancelUploads();
                 setCreating(null);
               }}

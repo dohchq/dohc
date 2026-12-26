@@ -40,6 +40,9 @@ export type NewListChange = Request & {
   relationLabels?: Readonly<Record<string, string>>;
   /** A new record may have several relation fields, each with its own labels. */
   createLabels?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Which inputs these drafts belong to, and the names of files the person picked. */
+  createFields?: string;
+  createFiles?: Readonly<Record<string, string>>;
   /** What the form or editor held, to open it again as it was. */
   drafts: unknown;
 };
