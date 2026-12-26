@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
-import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 import { Pool } from "pg";
 import { applyMigrations } from "../../../scripts/lib/apply-migrations.mjs";
+import { reservePort } from "../../../scripts/lib/reserve-port.mjs";
 import { startSmtpCapture } from "./smtpCapture";
 
 export const ACCOUNT_TEST_SECRET = "disposable-account-browser-acceptance-secret-0123456789";
@@ -45,7 +45,7 @@ export async function startAccountServer(
   // database; a refused connection still fails at once.
   const pool = new Pool({ connectionString, connectionTimeoutMillis: 30_000 });
   await migrate(pool);
-  const port = options.port ?? (await availablePort());
+  const port = options.port ?? (await reservePort());
   const listenOrigin = `http://127.0.0.1:${port}`;
   const origin = options.publicOrigin ?? listenOrigin;
   const mail = await startSmtpCapture();
@@ -152,16 +152,4 @@ export async function startAccountServer(
       }
     },
   };
-}
-
-async function availablePort(): Promise<number> {
-  const server = createServer();
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") throw new Error("No account server port.");
-  await new Promise<void>((resolve) => server.close(() => resolve()));
-  return address.port;
 }

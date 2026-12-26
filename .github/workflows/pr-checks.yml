@@ -523,8 +523,6 @@ jobs:
           - 9
           - 10
           - 11
-          - 12
-          - 13
     env:
       DOHC_CONFINEMENT_SUITES: exclude
       CARGO_INCREMENTAL: '0'
@@ -548,12 +546,14 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
-      # The last worker only lints. The others run rustc to check the prepared engine.
-      - name: Rust toolchain
-        if: matrix.shard != 13
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
+      # Workers run rustc to check the prepared engine. Its download overlaps the install.
+      - name: Install dependencies and the Rust toolchain
+        run: |
+          (rustup show active-toolchain || rustup toolchain install) &
+          toolchain=$!
+          pnpm install --frozen-lockfile
+          pnpm --filter @dohc/app-backend-runtime build
+          wait "$toolchain"
       - name: Run the complete assigned inventory
         run: node scripts/verification/cloud.mjs worker ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

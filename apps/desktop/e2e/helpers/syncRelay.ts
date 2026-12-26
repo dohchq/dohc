@@ -1,9 +1,9 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { reservePort } from "../../../../scripts/lib/reserve-port.mjs";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 
 // Spawns the real sync-relay service (services/sync-relay) as a child
@@ -76,7 +76,7 @@ export async function spawnSyncRelay(input: {
     if (input.editLinks) mkdirSync(join(deployment, "live-host"));
   }
   // share-web reaches the relay's live routes at its loopback address, and they accept only listed hosts.
-  const listenPort = input.port ?? (input.editLinks ? await reserveRelayPort() : 0);
+  const listenPort = input.port ?? (input.editLinks ? await reservePort() : 0);
   const child: ChildProcess = spawn(
     process.execPath,
     [
@@ -221,20 +221,6 @@ export async function spawnSyncRelay(input: {
     stop,
     kill,
   };
-}
-
-export async function reserveRelayPort(): Promise<number> {
-  const listener = createServer();
-  await new Promise<void>((resolve, reject) => {
-    listener.once("error", reject);
-    listener.listen(0, "127.0.0.1", resolve);
-  });
-  const address = listener.address();
-  await new Promise<void>((resolve, reject) =>
-    listener.close((error) => (error ? reject(error) : resolve())),
-  );
-  if (!address || typeof address === "string") throw new Error("No relay port reserved.");
-  return address.port;
 }
 
 async function initializeRelayDeployment(args: string[]): Promise<void> {

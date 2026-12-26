@@ -11,8 +11,14 @@ import { desktopProofTags } from "./verify.mjs";
 
 const slash = (path) => path.replaceAll("\\", "/");
 const fileId = (path) => slash(relative(repoRoot, path));
-export const JS_SHARDS = 14;
-export const JS_NATIVE_READY_SECONDS = 80;
+// With ten, forecasts for a rebuilt engine came within 20 s of the gate's limit.
+export const JS_SHARDS = 12;
+// A worker runs two slots of tasks until the prepared build arrives. Then desktop proofs, which take
+// two slots each and mostly wait on the app, can run in pairs: with three slots, workers used about
+// 55% of their four CPUs and the longest proofs ran last, alone.
+export const JS_WAITING_SLOTS = 2;
+export const JS_PREPARED_SLOTS = 4;
+export const JS_NATIVE_READY_SECONDS = 90;
 export const JS_LINT_TASK_ID = "repository:pnpm lint";
 const splitNativeFile = "services/share-web/src/selfHostedLiveNative.integration.ts";
 export const BROWSER_TEST_FILES = new Set(["examples/hex-tactics/hex-tactics.test.mts"]);
@@ -94,12 +100,46 @@ export function javascriptGroups(tasks) {
           native: Boolean(task.native),
           resource: task.resource,
           cpu: lint || task.id === "typecheck:@dohc/desktop" ? 2.5 : browser ? 2 : 1,
-          slots: lint ? 3 : browser ? 2 : undefined,
+          slots: lint ? JS_PREPARED_SLOTS : browser ? 2 : undefined,
           weight: task.weight,
         };
       }),
   );
   return groups;
+}
+
+/** Groups that wait for the worker's PostgreSQL. The others start without it. */
+export const needsPostgres = (group) =>
+  group.resource === "postgres" || ["desktop", "accounts", "self-host-native"].includes(group.kind);
+
+/** The order one worker starts its groups in: lint, which runs alone, and then the longest first. */
+export const startOrder = (groups) =>
+  groups.toSorted(
+    (a, b) =>
+      Number(b.id === JS_LINT_TASK_ID) - Number(a.id === JS_LINT_TASK_ID) ||
+      b.weight - a.weight ||
+      a.id.localeCompare(b.id),
+  );
+
+// Starting Vitest and importing the split proof file, however many of its tests then run.
+export const NATIVE_PROOF_START_SECONDS = 10;
+
+/**
+ * One worker's groups as it runs them. Its tests from the split proof file share one Vitest
+ * process, as they do in the local gate, because starting one takes longer than most of the tests.
+ */
+export function workerGroups(groups) {
+  const proofs = groups.filter((group) => group.kind === "self-host-native" && group.tasks[0].name);
+  if (!proofs.length) return groups;
+  return [
+    ...groups.filter((group) => !proofs.includes(group)),
+    {
+      ...proofs[0],
+      id: `self-host-native:${splitNativeFile}`,
+      tasks: proofs.flatMap((group) => group.tasks),
+      weight: proofs.reduce((sum, group) => sum + group.weight, NATIVE_PROOF_START_SECONDS),
+    },
+  ];
 }
 
 export function simulateJavascript(
@@ -108,35 +148,29 @@ export function simulateJavascript(
     nativeReady = JS_NATIVE_READY_SECONDS,
     // Rounded medians from the same worker records as nativeReady.
     inventory = 8,
-    postgres = 11,
+    postgres = 14,
   } = {},
 ) {
   if (!groups.length) return { seconds: 0, steps: [] };
   if (!groups.some((group) => group.native)) nativeReady = 0;
-  const ordered = groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
+  const ordered = startOrder(workerGroups(groups));
   const runtime = ordered.filter((group) =>
     group.tasks?.some((task) => task.id.includes("stage-app-backend-runtime.test.mjs")),
   );
   const pending = ordered.filter((group) => !runtime.includes(group));
   const active = [],
     steps = [];
-  let seconds =
-    inventory +
-    (groups.some(
-      (group) =>
-        group.resource === "postgres" ||
-        ["desktop", "accounts", "self-host-native"].includes(group.kind),
-    )
-      ? postgres
-      : 0);
+  let seconds = inventory;
+  const postgresReady = groups.some(needsPostgres) ? inventory + postgres : 0;
   while (pending.length || active.length) {
-    // cloud.mjs passes preparation as both availability.changed and runBounded's more.
-    const limit = seconds >= nativeReady ? 3 : 2;
+    // cloud.mjs opens the other slots when preparation ends.
+    const limit = seconds >= nativeReady ? JS_PREPARED_SLOTS : JS_WAITING_SLOTS;
     let slots = active.reduce((sum, work) => sum + (work.group.slots ?? 1), 0);
     while (slots < limit) {
       const index = pending.findIndex(
         (group) =>
           (!group.native || seconds >= nativeReady) &&
+          (!needsPostgres(group) || seconds >= postgresReady) &&
           (!group.resource || !active.some((work) => work.group.resource === group.resource)) &&
           (!active.length || slots + (group.slots ?? 1) <= limit),
       );
@@ -152,7 +186,7 @@ export function simulateJavascript(
     for (const work of active) work.finishedAt = seconds + work.remaining * slowdown;
     const next = Math.min(
       ...active.map((work) => work.finishedAt),
-      ...(seconds < nativeReady ? [nativeReady] : []),
+      ...[nativeReady, postgresReady].filter((ready) => seconds < ready),
     );
     for (let index = active.length - 1; index >= 0; index--) {
       const work = active[index];
@@ -180,11 +214,9 @@ export function partitionJavascript(groups, count = JS_SHARDS) {
   // The simulator never finishes with a NaN weight, so every worker would hang until timeout.
   if (groups.some((group) => !Number.isFinite(group.weight) || group.weight < 0))
     throw new Error("Verification task weights must be finite, non-negative numbers.");
-  const lint = count > 1 ? groups.find((group) => group.id === JS_LINT_TASK_ID) : undefined;
-  const shards = Array.from({ length: lint ? count - 1 : count }, () => []);
+  const shards = Array.from({ length: count }, () => []);
   const finishes = shards.map(() => 0);
-  const shared = groups.filter((group) => group !== lint);
-  for (const group of shared.sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))) {
+  for (const group of groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id))) {
     let best;
     for (let index = 0; index < shards.length; index++) {
       const finish = simulateJavascript([...shards[index], group]).seconds;
@@ -195,7 +227,7 @@ export function partitionJavascript(groups, count = JS_SHARDS) {
     shards[best.index].push(group);
     finishes[best.index] = best.finish;
   }
-  return lint ? [...shards, [lint]] : shards;
+  return shards;
 }
 
 export function assertTaskCoverage(expected, records) {
