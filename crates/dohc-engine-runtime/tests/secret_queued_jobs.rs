@@ -1,5 +1,5 @@
 use dohc_engine_crypto::{SecretDataKey, create_key_file};
-use dohc_engine_domain::{DomainError, SecretDelete, SecretWrite, VersionedTextStore};
+use dohc_engine_domain::{DomainError, SecretWrite, VersionedTextStore};
 use dohc_engine_files::{
     DurabilityPolicy, JobOutcome, MaterializeOptions, StdBackoff, StdReplacer,
     materialize_secret_one,
@@ -23,10 +23,7 @@ struct Workspace {
 
 impl Workspace {
     fn new() -> Self {
-        Self::in_root(ScratchDir::new().unwrap())
-    }
-
-    fn in_root(root: ScratchDir) -> Self {
+        let root = ScratchDir::new().unwrap();
         let db = engine_db_path(&root).unwrap();
         let key = create_key_file(&root.join(".dohc/engine")).unwrap();
         let mut store = EngineStore::open(&db, 1).unwrap();
@@ -52,18 +49,15 @@ impl Workspace {
     async fn write(
         &self,
         actor: &ActorHandle,
-        version: &str,
-        path: &str,
         text: &str,
         moment: &str,
-        disk: SecretWriteDisk,
     ) -> Result<bool, RuntimeError> {
         actor
             .write_secret_file(
                 SecretWrite {
                     workspace_id: WS.into(),
-                    version_id: version.into(),
-                    path: path.into(),
+                    version_id: "main".into(),
+                    path: ".env".into(),
                     text: text.into(),
                     moment_id: moment.into(),
                     metadata_origin: "api".into(),
@@ -71,46 +65,15 @@ impl Workspace {
                     metadata_correlation_id: None,
                     now_ms: 3,
                 },
-                disk,
+                SecretWriteDisk::Queue {
+                    root_dir: self.root.path().into(),
+                },
                 self.key.clone(),
                 Arc::new(NoFaults),
                 CancellationToken::new(),
             )
             .await
             .map(|result| result.changed)
-    }
-
-    fn queue(&self) -> SecretWriteDisk {
-        SecretWriteDisk::Queue {
-            root_dir: self.root.path().into(),
-        }
-    }
-
-    async fn delete(
-        &self,
-        actor: &ActorHandle,
-        version: &str,
-        path: &str,
-        moment: &str,
-    ) -> Result<(), RuntimeError> {
-        actor
-            .delete_secret_file(
-                self.root.path().into(),
-                SecretDelete {
-                    workspace_id: WS.into(),
-                    version_id: version.into(),
-                    path: path.into(),
-                    moment_id: moment.into(),
-                    metadata_origin: "api".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms: 3,
-                },
-                Arc::new(NoFaults),
-                CancellationToken::new(),
-            )
-            .await
-            .map(|moment| assert!(moment.is_some()))
     }
 
     async fn replay(&self, actor: &ActorHandle) {
@@ -173,14 +136,7 @@ async fn a_skipped_older_write_removes_the_temp_its_crash_left() {
     let workspace = Workspace::new();
     let actor = workspace.open(2);
     workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=first\n",
-            "first",
-            workspace.queue(),
-        )
+        .write(&actor, "VALUE=first\n", "first")
         .await
         .unwrap();
     workspace.close();
@@ -212,14 +168,7 @@ async fn a_skipped_older_write_removes_the_temp_its_crash_left() {
 
     let actor = workspace.open(4);
     workspace
-        .write(
-            &actor,
-            "main",
-            ".env",
-            "VALUE=second\n",
-            "second",
-            workspace.queue(),
-        )
+        .write(&actor, "VALUE=second\n", "second")
         .await
         .unwrap();
     workspace.replay(&actor).await;
@@ -237,18 +186,7 @@ async fn a_refused_write_records_nothing() {
     std::fs::write(workspace.root.join(".env"), [0xff, 0xfe, b'\n']).unwrap();
     let actor = workspace.open(2);
 
-    refused(
-        workspace
-            .write(
-                &actor,
-                "main",
-                ".env",
-                "VALUE=new\n",
-                "new",
-                workspace.queue(),
-            )
-            .await,
-    );
+    refused(workspace.write(&actor, "VALUE=new\n", "new").await);
     workspace.close();
 
     assert_eq!(workspace.recorded(), 0);
@@ -258,39 +196,14 @@ async fn a_refused_write_records_nothing() {
     );
 }
 
-async fn fence_settles_a_conflict(delete: bool) {
+#[tokio::test]
+async fn a_fence_settles_a_protected_write_over_a_newer_edit() {
     let workspace = Workspace::new();
     let actor = workspace.open(2);
-    if delete {
-        std::fs::write(workspace.root.join(".env"), "VALUE=first\n").unwrap();
-        workspace
-            .write(
-                &actor,
-                "main",
-                ".env",
-                "VALUE=first\n",
-                "first",
-                SecretWriteDisk::AlreadyOnDisk,
-            )
-            .await
-            .unwrap();
-        workspace
-            .delete(&actor, "main", ".env", "queued")
-            .await
-            .unwrap();
-    } else {
-        workspace
-            .write(
-                &actor,
-                "main",
-                ".env",
-                "VALUE=queued\n",
-                "queued",
-                workspace.queue(),
-            )
-            .await
-            .unwrap();
-    }
+    workspace
+        .write(&actor, "VALUE=queued\n", "queued")
+        .await
+        .unwrap();
     std::fs::write(workspace.root.join(".env"), "VALUE=edited\n").unwrap();
 
     actor
@@ -307,9 +220,4 @@ async fn fence_settles_a_conflict(delete: bool) {
     assert_eq!(workspace.file(".env").as_deref(), Some("VALUE=edited\n"));
     assert_eq!(workspace.names(), [".env"]);
     assert_eq!(workspace.job("queued").status, JobStatus::Conflict);
-}
-
-#[tokio::test]
-async fn a_fence_settles_a_protected_write_over_a_newer_edit() {
-    fence_settles_a_conflict(false).await;
 }
