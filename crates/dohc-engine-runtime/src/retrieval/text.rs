@@ -302,30 +302,22 @@ pub fn fts_quote(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
 
-pub fn fts_match_and(terms: &[String]) -> Option<String> {
-    if terms.is_empty() {
-        return None;
-    }
-    Some(
+fn fts_match(terms: &[String], joiner: &str) -> Option<String> {
+    (!terms.is_empty()).then(|| {
         terms
             .iter()
             .map(|term| fts_quote(term))
             .collect::<Vec<_>>()
-            .join(" AND "),
-    )
+            .join(joiner)
+    })
+}
+
+pub fn fts_match_and(terms: &[String]) -> Option<String> {
+    fts_match(terms, " AND ")
 }
 
 pub fn fts_match_or(terms: &[String]) -> Option<String> {
-    if terms.is_empty() {
-        return None;
-    }
-    Some(
-        terms
-            .iter()
-            .map(|term| fts_quote(term))
-            .collect::<Vec<_>>()
-            .join(" OR "),
-    )
+    fts_match(terms, " OR ")
 }
 
 pub fn escape_like_pattern(term: &str) -> String {
@@ -452,7 +444,7 @@ fn collect_json_scalars(
             }
             if let Some(title) = record_titles.get(trimmed) {
                 out.push(title.clone());
-            } else if !is_opaque_record_id(trimmed) {
+            } else if !dohc_engine_domain::is_record_id(trimmed) {
                 out.push(truncate_chars(trimmed, MAX_FIELD_VALUE_CHARS));
             }
         }
@@ -488,14 +480,6 @@ fn collect_json_scalars(
             }
         }
     }
-}
-
-fn is_opaque_record_id(value: &str) -> bool {
-    value.len() == 30
-        && value.starts_with("rec_")
-        && value[4..]
-            .bytes()
-            .all(|b| matches!(b, b'a'..=b'z' | b'2'..=b'7'))
 }
 
 pub fn collapse_whitespace(text: &str) -> String {
