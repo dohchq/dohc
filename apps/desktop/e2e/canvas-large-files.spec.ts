@@ -29,16 +29,14 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
     await createCanvas(page);
     // Cancel first, then Add.
     const questions = await desktop.app.evaluateHandle(({ dialog }) => {
-      const messages: string[] = [];
+      const messages: { message: string; detail?: string }[] = [];
       dialog.showMessageBox = async (
         owner: Electron.BaseWindow | Electron.MessageBoxOptions,
         options?: Electron.MessageBoxOptions,
       ) => {
         const box = options ?? owner;
         if (!("message" in box)) throw Error("Missing question");
-        if (!box.detail?.includes("They stay on this computer"))
-          throw Error("Missing local-only warning");
-        messages.push(box.message);
+        messages.push({ message: box.message, detail: box.detail });
         return { response: messages.length === 1 ? 1 : 0, checkboxChecked: false };
       };
       return messages;
@@ -65,10 +63,17 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
     await expect(card.getByText("Only on this computer.")).toBeVisible();
     const [path] = await imported();
     expect((await readFile(join(temp.rootPath, path!))).equals(bytes)).toBe(true);
-    expect(await questions.jsonValue()).toEqual([
+    const prompts = await questions.jsonValue();
+    expect(prompts.map((prompt) => prompt.message)).toEqual([
       "Add files over 10 MB to this workspace?",
       "Add files over 10 MB to this workspace?",
     ]);
+    for (const { detail } of prompts) {
+      expect(detail).toContain("They stay on this computer");
+      expect(detail).toContain("turn on sync");
+      expect(detail).toContain("the copy a draft started with");
+      expect(detail).toContain("replace or delete it");
+    }
 
     await desktop.close();
     desktop = await launchDesktopApp({ workspace: temp, env });

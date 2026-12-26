@@ -128,6 +128,72 @@ it.each([{ versionId: "draft" }, { sha256: "b".repeat(64) }])(
   },
 );
 
+it("shows the copy a draft needs first, then forgets its refusal once that copy is sent", async () => {
+  const requiredCopy = { versionId: "draft", sha256: "b".repeat(64), byteLength: 60 * MB };
+  const original = { ...file, ...requiredCopy };
+  const current = { ...file, versionId: "draft", path: "film.mov", byteLength: 12 * MB };
+  const check = async (blocked: boolean, hasRoom: boolean) => {
+    const result = await readLargeFileSync({
+      workspaceId: "home",
+      files: { unsent: [blocked ? { ...current, requiredCopy } : current], missing: [] },
+      lastSent: {
+        ...nothingSent,
+        refused: [
+          ...(blocked ? [{ ...current, code: "INVALID_PARAMS" }] : []),
+          { ...original, versionId: "main", code: "INVALID_PARAMS" },
+          ...(!hasRoom ? [{ ...original, code: "QUOTA_EXCEEDED" }] : []),
+        ],
+      },
+      relay: {
+        baseUrl: "https://server.test/",
+        token: "token",
+        fetch: async () => server({ uploads: [{ ...original, storedBytes: 15 * MB }] })(),
+      },
+    });
+    return largeFileNote(result.files[0]!.sync);
+  };
+  expect(await check(true, false)).toBe(
+    "Not enough storage for the 60 MB copy this draft started with. 1012 MB of 1 GB used.",
+  );
+  expect(await check(true, true)).toBe("Syncing the copy this draft started with… 25%");
+  expect(await check(false, false)).toBe("Waiting to sync");
+});
+
+it("shows why a smaller replacement waits, including a copy needed by another version", async () => {
+  const smaller = { ...file, path: "film.mov", byteLength: 2 * MB };
+  const other = { ...file, versionId: "draft", sha256: "b".repeat(64) };
+  const check = async (blocked: boolean, accepted: boolean, code?: string) => {
+    const copy = blocked ? other : smaller;
+    const refused = code ? [{ ...copy, code }] : [];
+    const result = await readLargeFileSync({
+      workspaceId: "home",
+      files: { unsent: [blocked ? { ...smaller, requiredCopy: other } : smaller], missing: [] },
+      lastSent: accepted ? { ...nothingSent, refused } : { accepted: false, refused },
+      relay: {
+        baseUrl: "https://server.test/",
+        token: "token",
+        fetch: async (url) => {
+          expect(new URL(String(url)).searchParams.get("version")).toBe(copy.versionId);
+          return server({ accepted, uploads: [{ ...other, storedBytes: 12 * MB }] })();
+        },
+      },
+    });
+    return largeFileNote(result.files[0]!.sync);
+  };
+  expect(await check(true, false)).toContain("another version");
+  expect(await check(true, true, "QUOTA_EXCEEDED")).toBe(
+    "Not enough storage for a 48 MB copy in another version. 1012 MB of 1 GB used.",
+  );
+  expect(await check(true, true)).toBe("Syncing a copy in another version… 25%");
+  expect(await check(true, true, "INVALID_PARAMS")).toContain("copy in another version");
+  for (const accepted of [true, false]) {
+    expect(await check(false, accepted, "QUOTA_EXCEEDED")).toBe(
+      "Not enough storage to sync this 2 MB file. 1012 MB of 1 GB used.",
+    );
+    expect(await check(false, accepted)).toBe("Waiting to sync");
+  }
+});
+
 it("ignores partial uploads from other versions and earlier edits", async () => {
   expect(await read(server({ uploads: [{ ...upload, versionId: "draft" }] }))).toEqual([
     "Waiting to sync",

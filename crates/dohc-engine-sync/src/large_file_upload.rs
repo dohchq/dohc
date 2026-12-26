@@ -70,6 +70,9 @@ impl FileRounds {
 #[derive(Default)]
 pub(crate) struct RelayContent {
     pub(crate) blobs: BTreeSet<String>,
+    /// Stop asking for multipart uploads during this scan. Previously
+    /// published files can still shrink to an ordinary upload or be deleted.
+    pub(crate) parts_unsupported: bool,
     /// Earlier refusals in this scan, by version, object and content. A
     /// changed file gets a fresh attempt even when its old manifest failed.
     pub(crate) refused: BTreeMap<Revision, RelayError>,
@@ -107,6 +110,9 @@ pub(crate) struct LargeFilePass {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LargeFilesSent {
+    /// The server declined multipart uploads but also refused a separate
+    /// file. Keep that refusal so its own card can say why.
+    pub parts_unsupported: bool,
     /// There are new changes to push.
     pub has_changes: bool,
     /// Files whose content the relay did not take.
@@ -194,7 +200,8 @@ impl RelayError {
 impl<T: RelayTransport> RelaySyncClient<T> {
     /// Upload what changed in large files, and put those changes in the log
     /// for the next push. Files already here when this first runs are sent as
-    /// they are now. While it answers `has_more`, call it again with a new
+    /// they are now, along with the copies named versions began with.
+    /// While it answers `has_more`, call it again with a new
     /// `progress`.
     pub fn send_large_files(
         &self,
@@ -314,6 +321,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                                 ..pass.sent.clone()
                             });
                         }
+                        Err(RelayError::LargeFilesUnsupported) => {
+                            content.parts_unsupported = true;
+                            content.file = None;
+                            pass.files.pop_front();
+                            pass.uploaded = None;
+                        }
                         Err(error) if error.is_file_refusal() => {
                             content.file = None;
                             content.refused.insert(key, error.clone());
@@ -345,6 +358,10 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
+        if content.parts_unsupported && pass.sent.refused.is_empty() {
+            return Err(RelayError::LargeFilesUnsupported);
+        }
+        pass.sent.parts_unsupported = content.parts_unsupported;
         Ok(pass.sent.clone())
     }
 
@@ -364,6 +381,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             .and_then(|length| u64::try_from(length).ok())
             .ok_or(RelayError::BlobInvalid)?;
         if goes_in_parts(length) {
+            if content.parts_unsupported {
+                return Err(RelayError::LargeFilesUnsupported);
+            }
             return self.upload_file_parts(store, identity, file, sha256, until, content);
         }
         content.rounds.sending = None;

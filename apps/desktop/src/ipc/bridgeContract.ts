@@ -7968,25 +7968,33 @@ export const CurrentWorkTarget = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
-/** Where a file over 10 MB is on its way between computers. */
+const RequiredCopy = z.enum(["starting-copy", "other-version"]).optional();
+/** Where a file that needs a large transfer is on its way between computers. */
 export const LargeFileSync = z.discriminatedUnion("state", [
   z.object({ state: z.literal("local") }).strict(),
   z.object({ state: z.literal("paused") }).strict(),
   z.object({ state: z.literal("unknown") }).strict(),
   // The relay has no upload for this file yet.
   z.object({ state: z.literal("waiting") }).strict(),
-  z.object({ state: z.literal("moving"), percent: z.number().int().min(0).max(100) }).strict(),
+  z
+    .object({
+      state: z.literal("moving"),
+      percent: z.number().int().min(0).max(100),
+      requiredCopy: RequiredCopy,
+    })
+    .strict(),
   // The server has it, and this computer doesn't yet.
   z.object({ state: z.literal("sent") }).strict(),
-  z.object({ state: z.literal("unsupported") }).strict(),
+  z.object({ state: z.literal("unsupported"), requiredCopy: RequiredCopy }).strict(),
   z
     .object({
       state: z.literal("no-room"),
       byteLength: USAGE_COUNT,
+      requiredCopy: RequiredCopy,
       usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
     })
     .strict(),
-  z.object({ state: z.literal("refused") }).strict(),
+  z.object({ state: z.literal("refused"), requiredCopy: RequiredCopy }).strict(),
 ]);
 export type LargeFileSync = z.infer<typeof LargeFileSync>;
 export const MAX_MISSING_WIDGETS = 512;

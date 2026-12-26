@@ -566,8 +566,9 @@ export function createShareReadQueries(
     workspaceId: string,
     selector: ShareSelector,
     epochLogFloor: number,
+    owner: boolean,
   ): LinkFreshness => {
-    const key = freshnessKey(workspaceId, selector, epochLogFloor);
+    const key = freshnessKey(workspaceId, selector, epochLogFloor, owner);
     const checked = key === null ? undefined : freshnessChecked.get(key);
     const afterRelaySeq = checked?.checkedTo ?? epochLogFloor;
     let checkedTo = afterRelaySeq;
@@ -590,9 +591,25 @@ export function createShareReadQueries(
             continue;
           if (!FILE_FRESHNESS_OP_KINDS.has(logged.opKind)) continue;
           const row = storage.largeFiles.asApplied(logged);
-          if (readDecision(selector, row, chatResolver, "accountless").allowed) {
-            return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
-          }
+          const decision = readDecision(selector, row, chatResolver, "accountless");
+          if (!decision.allowed) continue;
+          // Only the owner sees files stored in parts. A link still sees
+          // the removal of a smaller file replaced by a large one.
+          const payload = decision.payload as Record<string, unknown>;
+          const visible =
+            !owner && storage.largeFiles.present
+              ? withoutLargeFiles(workspaceId, row, payload)
+              : payload;
+          if (!visible) continue;
+          // A draft can send a starting copy long after a visible edit.
+          // An empty snapshot list changes no files for this reader.
+          if (
+            row.opKind === "version.create" &&
+            Array.isArray(visible.forkSnapshots) &&
+            visible.forkSnapshots.length === 0
+          )
+            continue;
+          return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
         }
         // Every newer row is checked, so the earlier answer stands.
         if (rows.length < linkFreshnessPageSize) {
@@ -620,6 +637,7 @@ export function createShareReadQueries(
     workspaceId: string,
     selector: ShareSelector,
     epochLogFloor: number,
+    owner: boolean,
   ): string | null => {
     const leavesOutLists = leavesOutCanvasLists(selector);
     // Which records a shared list holds follows where each file is now.
@@ -629,7 +647,7 @@ export function createShareReadQueries(
     }
     const lists = leavesOutLists ? storage.canvasListFolders(workspaceId).sort() : null;
     return createHash("sha256")
-      .update(JSON.stringify([workspaceId, epochLogFloor, selector, lists]))
+      .update(JSON.stringify([workspaceId, epochLogFloor, selector, lists, owner]))
       .digest("base64");
   };
 
@@ -846,9 +864,10 @@ export function createShareReadQueries(
       workspaceId: string,
       authorize: () => ShareSelector,
       epochLogFloor: number,
+      owner = false,
     ) =>
       readAuthorized(storage, authorize, (selector) =>
-        newestFilteredOpFreshness(workspaceId, selector, epochLogFloor),
+        newestFilteredOpFreshness(workspaceId, selector, epochLogFloor, owner),
       ),
     namedShareBlob: (workspaceId: string, authorize: () => AnyShareSelector, sha256: string) =>
       readAuthorized(storage, authorize, (selector) =>

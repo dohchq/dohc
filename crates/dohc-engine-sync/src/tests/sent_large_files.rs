@@ -22,6 +22,7 @@ struct Held {
     /// Answers every upload from this one on with an error.
     cut_off_after: Option<usize>,
     no_large_files: bool,
+    unsupported_requests: usize,
     /// A file it has no room for.
     too_much: Option<String>,
     /// A file it asks for again each time.
@@ -156,6 +157,9 @@ impl RelayTransport for Relay {
 
     fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError> {
         let mut held = self.held();
+        if held.too_much.as_ref() == Some(&req.sha256) {
+            return Err(RelayError::QuotaExceeded);
+        }
         if held.cut_off_after == Some(0) {
             return Err(RelayError::Partitioned);
         }
@@ -170,6 +174,7 @@ impl RelayTransport for Relay {
     fn upload_file(&self, req: FileUploadRequest) -> Result<FileUploadResponse, RelayError> {
         let mut held = self.held();
         if held.no_large_files {
+            held.unsupported_requests += 1;
             return Err(RelayError::LargeFilesUnsupported);
         }
         if held.too_much.as_ref() == Some(&req.sha256) {
@@ -959,6 +964,122 @@ fn a_slow_relay_gets_a_part_in_each_call() {
 }
 
 #[test]
+fn activation_sends_only_the_draft_base_after_a_file_was_deleted_in_both_versions() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 2);
+    desk.save("film.mov", 1);
+    desk.fork();
+    desk.save_in("draft", "film.mov", 3);
+    desk.delete("film.mov");
+    desk.delete_and("draft", "film.mov", "");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    for computer in [&desk, &laptop] {
+        assert_eq!(computer.files_in("draft"), "");
+        assert_eq!(computer.files_in("main"), "");
+        assert_eq!(computer.text("SELECT binary_sha256 FROM fork_base_snapshots WHERE version_id='draft' AND path='film.mov'"), film_sha(1));
+    }
+    assert_eq!(
+        relay
+            .held()
+            .files
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [film_sha(1)]
+    );
+    assert_eq!(relay.uploads(), [FILE_PART_BYTES; 11]);
+}
+
+#[test]
+fn activation_when_the_draft_starting_copy_does_not_fit() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    let pending = |computer: &Computer| {
+        computer
+            .engine
+            .read_with(|conn| crate::large_file_send::unsent_large_files(conn, "ws", "draft"))
+            .unwrap()
+    };
+    desk.save("film.mov", 1);
+    desk.fork();
+    desk.save("film.mov", 2);
+    desk.save_in("draft", "film.mov", 3);
+    relay.held().too_much = Some(film_sha(1).to_owned());
+    let sent = desk.send().unwrap();
+    let files = pending(&desk);
+    assert_eq!(sent.refused.len(), 1);
+    assert_eq!(sent.refused[0].error, RelayError::QuotaExceeded);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].sha256, film_sha(3));
+    assert_eq!(
+        files[0].required_copy,
+        Some(crate::RequiredFileCopy {
+            version_id: "draft".to_owned(),
+            sha256: sent.refused[0].sha256.clone(),
+            byte_length: 11 * FILE_PART_BYTES as u64,
+        })
+    );
+    // Even a small replacement has to wait for the starting copy.
+    desk.save_in("draft", "film.mov", 0);
+    let smaller = pending(&desk);
+    assert_eq!(smaller[0].sha256, film_sha(0));
+    assert_eq!(smaller[0].required_copy, files[0].required_copy);
+    relay.held().too_much = None;
+    desk.sync();
+    laptop.pull();
+    assert!(pending(&desk).is_empty());
+    assert_eq!(laptop.files_in("draft"), "film.mov 0");
+    assert_eq!(laptop.files_in("main"), "film.mov 2");
+}
+
+#[test]
+fn activation_can_be_reversed_without_blocking_a_smaller_replacement() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("a.mov", 1);
+    desk.save("b.mov", 1);
+    desk.sync();
+    laptop.pull();
+    relay.uploads();
+    relay.held().no_large_files = true;
+    let first =
+        desk.text("SELECT path FROM snapshots WHERE version_id='main' ORDER BY object_id LIMIT 1");
+    let second = if first == "a.mov" { "b.mov" } else { "a.mov" };
+    desk.save(&first, 2);
+    desk.save(second, 0);
+    desk.save("c.mov", 3);
+    relay.held().too_much = Some(film_sha(0).to_owned());
+    let mixed = desk.send().unwrap();
+    assert!(mixed.parts_unsupported);
+    assert_eq!(mixed.refused.len(), 1);
+    assert_eq!(mixed.refused[0].sha256, film_sha(0));
+    assert_eq!(mixed.refused[0].error, RelayError::QuotaExceeded);
+    relay.held().too_much = None;
+    relay.held().unsupported_requests = 0;
+    assert_eq!(desk.send(), Err(RelayError::LargeFilesUnsupported));
+    assert_eq!(relay.held().unsupported_requests, 1);
+    desk.push();
+    laptop.pull();
+    let expected = if first == "a.mov" {
+        "a.mov 1, b.mov 0"
+    } else {
+        "a.mov 0, b.mov 1"
+    };
+    assert_eq!(laptop.files_in("main"), expected);
+    assert_eq!(relay.uploads(), [film(0).len()]);
+    relay.held().no_large_files = false;
+    desk.sync();
+    laptop.pull();
+    assert_eq!(laptop.files_in("main"), desk.files_in("main"));
+}
+
+#[test]
 fn a_relay_without_large_files_is_sent_none_of_one() {
     let relay = Relay::default();
     relay.held().no_large_files = true;
@@ -1015,6 +1136,91 @@ fn a_film_goes_right_after_the_version_it_waits_for() {
     laptop.pull();
     assert_eq!(laptop.files(), "film.mov 0");
     assert_eq!(laptop.files_in("draft"), "film.mov 1");
+}
+
+#[test]
+fn activation_shows_a_small_main_file_waiting_for_a_deleted_drafts_base() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
+    desk.fork();
+    desk.save("film.mov", 0);
+    desk.delete_and("draft", "film.mov", "");
+    let pending = |computer: &Computer| {
+        computer
+            .engine
+            .read_with(|conn| crate::large_file_send::unsent_large_files(conn, "ws", "main"))
+            .unwrap()
+    };
+    relay.held().no_large_files = true;
+    assert_eq!(desk.send(), Err(RelayError::LargeFilesUnsupported));
+    desk.push();
+    laptop.pull();
+    assert_eq!(laptop.files_in("main"), "");
+    assert_eq!(pending(&desk).len(), 1);
+    relay.held().no_large_files = false;
+    relay.held().too_much = Some(film_sha(1).to_owned());
+    let sent = desk.send().unwrap();
+    assert_eq!(sent.refused[0].file.version_id, "draft");
+    assert_eq!(sent.refused[0].sha256, film_sha(1));
+    let files = pending(&desk);
+    let required = files[0].required_copy.as_ref().unwrap();
+    assert_eq!(required.version_id, "draft");
+    assert_eq!(required.sha256, film_sha(1));
+    assert_eq!(required.byte_length, 11 * FILE_PART_BYTES as u64);
+    relay.held().too_much = Some(film_sha(0).to_owned());
+    let sent = desk.send().unwrap();
+    assert_eq!(sent.refused[0].sha256, film_sha(0));
+    assert!(pending(&desk)[0].required_copy.is_none());
+    relay.held().too_much = None;
+    desk.send().unwrap();
+    assert_eq!(pending(&desk).len(), 1);
+    desk.push();
+    assert!(pending(&desk).is_empty());
+    laptop.pull();
+    assert_eq!(laptop.files_in("main"), "film.mov 0");
+    assert_eq!(laptop.files_in("draft"), "");
+}
+
+#[test]
+fn activation_resumes_in_order_after_an_unpublished_upload_expires_during_opt_out() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
+    desk.send().unwrap();
+    relay.uploads();
+    {
+        let mut held = relay.held();
+        held.blobs.clear();
+        held.files.clear();
+        held.no_large_files = true;
+    }
+    desk.write_in("main", "note.md", "later");
+    let blocked = desk.relay.push_workspace(
+        &mut desk.engine,
+        "ws",
+        &NoFaults,
+        &NoLiveLeases,
+        3_000,
+        usize::MAX,
+    );
+    assert!(matches!(blocked, Err(RelayError::LargeFilesUnsupported)));
+    assert!(relay.uploads().is_empty());
+    laptop.pull();
+    assert_eq!(laptop.files_in("main"), "");
+    // Incoming edits are independent of this computer's push cursor.
+    laptop.write_in("main", "incoming.md", "incoming");
+    laptop.push();
+    desk.pull();
+    assert!(desk.files_in("main").contains("incoming.md"));
+    relay.held().no_large_files = false;
+    desk.push();
+    laptop.pull();
+    assert_eq!(laptop.files_in("main"), desk.files_in("main"));
+    let files = laptop.files_in("main");
+    assert!(files.contains("note.md") && files.contains("film.mov 1"));
 }
 
 #[test]

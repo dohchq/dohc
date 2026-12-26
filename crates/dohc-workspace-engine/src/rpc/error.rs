@@ -416,6 +416,14 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::Collab(CollabError::IdempotencyKeyReused) => {
             return WireError::new(ErrorCode::InvalidParams, "idempotency-key-reuse-mismatch");
         }
+        // A normal send handles an unsupported server itself. A push
+        // can also need to replace a completed upload the relay reclaimed.
+        RuntimeError::Relay(RelayError::LargeFilesUnsupported) => {
+            return WireError::new(
+                ErrorCode::RelayMethodNotAllowed,
+                "relay-large-files-unsupported",
+            );
+        }
         RuntimeError::Relay(RelayError::ApiVersionTooOld) => {
             return WireError::new(
                 ErrorCode::ProtocolVersionUnsupported,
@@ -968,6 +976,15 @@ mod tests {
     use dohc_engine_runtime::SearchError;
     use dohc_engine_sync::RelayError;
     use dohc_engine_sync::SyncError;
+
+    #[test]
+    fn a_large_file_needed_by_a_push_names_what_the_server_does_not_take() {
+        let wire = map_runtime(RuntimeError::Relay(RelayError::LargeFilesUnsupported));
+        assert_eq!(wire.code, ErrorCode::RelayMethodNotAllowed);
+        assert_eq!(wire.message, "relay-large-files-unsupported");
+        let other = map_runtime(RuntimeError::Relay(RelayError::MethodNotAllowed));
+        assert_ne!(other.message, wire.message);
+    }
 
     #[test]
     fn internal_refusal_logs_only_its_code_words() {

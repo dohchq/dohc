@@ -45,6 +45,14 @@ describe("error words", () => {
     expect(engineCodes.filter((code) => !Object.hasOwn(refusals, code))).toEqual([]);
   });
 
+  it("explains what a pending upload needs before an action can finish", () => {
+    const error = Object.assign(new Error("relay-large-files-unsupported"), {
+      name: "DaemonRefusalError",
+      wireCode: "RELAY_METHOD_NOT_ALLOWED",
+    });
+    expect(readError(acrossIpc(error)).words).toContain("allow files over 10 MB");
+  });
+
   it("tells a refused action from one that failed after crossing IPC", () => {
     const refused = acrossIpc(actionRefusedError("You need Edit access."));
     expect(isActionRefused(refused)).toBe(true);

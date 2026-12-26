@@ -168,6 +168,7 @@ export function createLinkReadRoutes(
         share.workspaceId,
         () => requireFresh().effectiveSelector,
         epochLogFloor,
+        owner,
       );
       const fresh = requireFresh();
       const presentation = createAccountlessPathProjection(fresh.effectiveSelector);
@@ -214,6 +215,7 @@ export function createLinkReadRoutes(
           share.workspaceId,
           () => requireFresh().effectiveSelector,
           snapshot.epochLogFloor,
+          owner,
         );
         const fresh = requireFresh();
         const presentation = createAccountlessPathProjection(fresh.effectiveSelector);

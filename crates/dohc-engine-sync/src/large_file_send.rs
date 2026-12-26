@@ -2,8 +2,9 @@
 //!
 //! A change can only name content that a relay has in full, so a large file's
 //! changes are not sent as they are made. What is sent is built from two
-//! states: the file as the log last left it, and as it is here now. Versions
-//! in between stay in this computer's History.
+//! states: the file as the log last left it, and as it is here now. A named
+//! version also needs the copy it began with for merging. Other intermediate
+//! changes stay in this computer's History.
 
 use dohc_engine_storage::{MAX_ORDINARY_FILE_BYTES, hex_sha256};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
@@ -989,6 +990,37 @@ pub struct UnsentLargeFile {
     pub version_id: String,
     pub sha256: String,
     pub byte_length: u64,
+    /// The upload that must go first, even if the other version has
+    /// since deleted the file it began with.
+    pub required_copy: Option<RequiredFileCopy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequiredFileCopy {
+    pub version_id: String,
+    pub sha256: String,
+    pub byte_length: u64,
+}
+
+/// Follow the same order as the sender. A small replacement can have to
+/// wait until *some* version first publishes this object as a large file.
+fn first_upload_elsewhere(
+    conn: &Connection,
+    file: &LargeFile,
+) -> Result<Option<(String, String)>, SyncError> {
+    for version_id in version_ids(conn, &file.workspace_id)? {
+        if version_id == file.version_id {
+            continue;
+        }
+        let other = LargeFile {
+            version_id,
+            ..file.clone()
+        };
+        if let Next::Upload(sha256) = next(conn, &other, None)? {
+            return Ok(Some((other.version_id, sha256)));
+        }
+    }
+    Ok(None)
 }
 
 /// Count locally journaled changes until the relay accepts them.
@@ -1020,25 +1052,38 @@ pub fn unsent_large_files(
         else {
             continue;
         };
-        let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
-        if !goes_in_parts(byte_length) {
+        let queued = pending.contains(&file.object_id);
+        if !queued && unchanged.contains(&(file.version_id.clone(), file.object_id.clone())) {
             continue;
         }
-        if pending.contains(&file.object_id) {
-            if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? {
+        let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
+        let required = match next(conn, &file, None)? {
+            Next::Nothing | Next::Ordinary if !queued => continue,
+            Next::Nothing
+                if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? =>
+            {
                 continue;
             }
-        } else if unchanged.contains(&(file.version_id.clone(), file.object_id.clone()))
-            || matches!(next(conn, &file, None)?, Next::Nothing | Next::Ordinary)
-        {
-            continue;
-        }
+            Next::Later => first_upload_elsewhere(conn, &file)?,
+            Next::Upload(first) if first != sha256 => Some((file.version_id.clone(), first)),
+            _ => None,
+        };
+        let required_copy = if let Some((version_id, sha256)) = required {
+            Some(RequiredFileCopy {
+                version_id,
+                byte_length: stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64,
+                sha256,
+            })
+        } else {
+            None
+        };
         unsent.push(UnsentLargeFile {
             path,
             object_id: file.object_id,
             version_id: file.version_id,
             sha256,
             byte_length,
+            required_copy,
         });
     }
     unsent.sort_unstable_by(|a, b| a.path.cmp(&b.path));

@@ -1566,7 +1566,7 @@ const WorkspaceResultSchemas = {
     paths: Schema.mutable(Schema.Array(Schema.String)),
   }),
   /**
-   * Files over 10 MB that other computers don't have as they are here, and the references
+   * Files waiting on a large upload (including a draft's starting copy), and the references
    * that name a file which never reached this computer.
    */
   [WORKSPACE_METHOD.filesLargeSync]: mutableStruct({
@@ -1578,6 +1578,13 @@ const WorkspaceResultSchemas = {
           versionId: Schema.String,
           sha256: Schema.String,
           byteLength: Schema.Number,
+          requiredCopy: Schema.optionalKey(
+            mutableStruct({
+              versionId: Schema.String,
+              sha256: Schema.String,
+              byteLength: Schema.Number,
+            }),
+          ),
         }),
       ),
     ),

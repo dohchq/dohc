@@ -1762,6 +1762,8 @@ impl PushWorkspaceProgress {
     /// The first read checks the identity again and forgets an older feed.
     pub fn take_file_scan(&mut self, previous: &mut Self) {
         self.confirmed_identity = previous.confirmed_identity.take();
+        self.relay_content.parts_unsupported =
+            std::mem::take(&mut previous.relay_content.parts_unsupported);
         self.relay_content.refused = std::mem::take(&mut previous.relay_content.refused);
         self.relay_content.rounds = std::mem::take(&mut previous.relay_content.rounds);
     }

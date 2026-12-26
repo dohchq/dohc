@@ -62,6 +62,23 @@ test("auth, relay, and share links advertise the same public origin and exchange
   );
 });
 
+test("syncing files over 10 MB needs an explicit server opt-in", () => {
+  const env = settings();
+  assert.equal(env.DOHC_RELAY_LARGE_FILES, "0");
+  assert.equal(
+    compose.services["sync-relay"].environment.DOHC_RELAY_LARGE_FILES,
+    "${DOHC_RELAY_LARGE_FILES:-0}",
+  );
+  for (const value of [undefined, "0", "1"]) {
+    assert.deepEqual(validateSettings({ ...env, DOHC_RELAY_LARGE_FILES: value }), []);
+  }
+  assert.ok(
+    validateSettings({ ...env, DOHC_RELAY_LARGE_FILES: "yes" }).includes(
+      "Set DOHC_RELAY_LARGE_FILES to 0 or 1.",
+    ),
+  );
+});
+
 test("the Node services check their health every 30 seconds, and a start still succeeds or fails within its wait", () => {
   const seconds = (value) => Number(/^(\d+)s$/.exec(value)?.[1]);
   const waits = rollingUpdateSteps(settings(), new Set());

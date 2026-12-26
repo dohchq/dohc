@@ -25,17 +25,24 @@ import { startRelayWatch } from "./relayWatch";
 import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
 
-// The files a received change waits for, once a person can free them.
+// Files a person or server operator can unblock.
 function blockedFilesWords(error: unknown): string | null {
-  for (let at = error; at instanceof Error; at = at.cause)
+  for (let at = error; at instanceof Error; at = at.cause) {
     if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
+    if (
+      at instanceof DaemonRefusalError &&
+      at.wireCode === "RELAY_METHOD_NOT_ALLOWED" &&
+      at.message === "relay-large-files-unsupported"
+    )
+      return "Uploads are waiting. Ask the server operator to allow files over 10 MB. dohc will retry.";
+  }
   return null;
 }
 
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
-  sendLargeFiles?(): Promise<LargeFilesSent>;
+  sendLargeFiles(): Promise<LargeFilesSent>;
   pull(
     runBatch: RunRelayPullBatch,
     filesArriving: () => Promise<void>,
@@ -122,9 +129,9 @@ export interface CloudSyncEngineOptions {
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
 // refused setup; "workspace-unavailable" means the server answered that it
 // doesn't have the workspace for this account, whether it lost its storage or
-// access ended, and sync retries in case it comes back; "files-blocked" means
-// a received change can't be written because of files here that a person can
-// free, and its detail names them. Other failures are "unknown"; their detail
+// access ended, and sync retries in case it comes back. "files-blocked" names
+// a file a person can free or an upload that needs the server operator.
+// Other failures are "unknown". Their detail
 // is the only account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
@@ -288,7 +295,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // this flag, even if an ordinary push drains the backlog during a pull.
   // The pending count can also mean the last pull failed, which should
   // not bypass a refusal.
-  let largeFilesPending = !!operations.sendLargeFiles;
+  let largeFilesPending = true;
   let largeFilesSent: LargeFilesSent | undefined;
   let referenceRevision = 0;
   // The pull a quiet engine makes on its own after `idlePullMs`.
@@ -729,11 +736,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
-    // Files over 10 MB go up a few seconds at a time, once everything else is
-    // sent. They never hold up or fail the pass. Whoever waits for this pass
-    // waits for the rest only.
+    // New large uploads can wait without blocking the pass. Once a change
+    // names a completed upload, a push must restore it if the server lost it.
     const sendLargeFiles = async () => {
-      if (!operations.sendLargeFiles || pushed || guard || uploadRefused || stopped) return;
+      if (pushed || guard || uploadRefused || stopped) return;
       if (largeFilesTimer !== undefined && !retrying && !largeFilesPending) return;
       if (pushHasMore) {
         largeFilesPending = true;
@@ -1115,7 +1121,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
     queueSync() {
       if (stopped) return;
-      if (operations.sendLargeFiles) largeFilesPending = true;
+      largeFilesPending = true;
       pendingChangeCount += 1;
       emitChange();
       if (backoffTimer !== undefined) return;

@@ -32,7 +32,7 @@ import { createTestScratch } from "./testTemp";
 // exactly like the real capture implementation.
 const claimMock = vi.fn<() => Promise<void>>();
 const pushMock = vi.fn<RelaySyncOperations["push"]>();
-const sendLargeFilesMock = vi.fn<NonNullable<RelaySyncOperations["sendLargeFiles"]>>();
+const sendLargeFilesMock = vi.fn<RelaySyncOperations["sendLargeFiles"]>();
 const pullMock =
   vi.fn<(materializePage: MaterializeRelayPullPage) => Promise<PullWorkspaceFromRelayResult>>();
 const recoverMock = vi.fn<RelaySyncOperations["recoverOrigin"]>();
@@ -206,12 +206,11 @@ describe("large files", () => {
   };
   const pushed = { pushed: 1, hasMore: false, originsPushed: [], ownerAdmissionPending: [] };
 
-  it("leave ordinary sync alone when the desktop has no large-file sender", async () => {
-    const operations = mockOperations();
-    delete operations.sendLargeFiles;
-    const sync = engine({ capture: capture(), operations });
+  it("checks existing files at startup without repeating ordinary sync when none need sending", async () => {
+    const sync = engine({ capture: capture() });
     await sync.start();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
     expect(pushMock).toHaveBeenCalledTimes(1);
     expect(pullMock).toHaveBeenCalledTimes(1);
     await sync.stop();
@@ -917,6 +916,35 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("keeps receiving and retries a queued upload that needs large files back on", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      pushMock.mockRejectedValueOnce(
+        new DaemonRefusalError(
+          {
+            code: "RELAY_METHOD_NOT_ALLOWED",
+            message: "relay-large-files-unsupported",
+            retry: "no",
+          },
+          null,
+        ),
+      );
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: {
+          cause: "files-blocked",
+          detail:
+            "Uploads are waiting. Ask the server operator to allow files over 10 MB. dohc will retry.",
+        },
+      });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
     it("receives when a large upload drops the connection", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();
@@ -1306,30 +1334,29 @@ describe("relaySyncEngine", () => {
 
   describe("while large files take several fetches to arrive", () => {
     it.each([false, true])(
-      "sends edits made meanwhile and counts them after every sender has run, large files=%s",
-      async (large) => {
-        const operations = mockOperations();
-        if (!large) delete operations.sendLargeFiles;
+      "sends edits made meanwhile and counts them after every sender has run, server accepts large files=%s",
+      async (accepts) => {
+        if (!accepts) sendLargeFilesMock.mockResolvedValue({ accepted: false });
         let first = true;
         const sync = engine({
           capture: capture(),
-          operations: beforePull(operations, async (filesArriving) => {
+          operations: beforePull(mockOperations(), async (filesArriving) => {
             if (first) {
               first = false;
+              // A refusal also flushes any changes recorded before it.
+              expect(pushMock).toHaveBeenCalledTimes(accepts ? 1 : 2);
               sync.queueSync();
               expect(sync.snapshot().pendingChangeCount).toBe(1);
               await filesArriving();
-              expect(pushMock).toHaveBeenCalledTimes(2);
+              expect(pushMock).toHaveBeenCalledTimes(accepts ? 2 : 3);
             }
           }),
         });
         await sync.start();
-        if (large) {
-          expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
-          expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
-          await vi.advanceTimersByTimeAsync(100);
-          expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
-        }
+        expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+        expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
         expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
         await sync.stop();
       },
