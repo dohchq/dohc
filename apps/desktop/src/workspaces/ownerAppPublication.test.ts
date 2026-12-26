@@ -441,6 +441,26 @@ describe("owner dataset publication", () => {
     expect((await h.prepare()).candidate.sourceRevision).toBe(first.candidate.sourceRevision);
   });
 
+  it.each(["oversized", "live"])(
+    "keeps unrelated %s dataset.json out of static captures",
+    async (kind) => {
+      const h = harness();
+      h.sources.clear();
+      h.sources.set("app/index.html", "<!doctype html><h1>Events</h1>");
+      h.sources.set("app/dataset.json", kind === "oversized" ? " ".repeat(262145) : "{}");
+      if (kind === "live") {
+        const list = h.adapter.listTextFileMetadata.bind(h.adapter);
+        vi.spyOn(h.adapter, "listTextFileMetadata").mockImplementation(async (input) =>
+          (await list(input)).map((file) =>
+            file.path === "app/dataset.json" ? { ...file, hasYdocMarker: true } : file,
+          ),
+        );
+      }
+      await h.prepare();
+      expect(h.capturePaths).toEqual([["app/index.html"]]);
+    },
+  );
+
   it("reports the offending descriptor and its actual capture bound", async () => {
     const h = harness();
     h.sources.clear();

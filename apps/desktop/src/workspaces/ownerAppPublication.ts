@@ -26,6 +26,7 @@ import {
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import {
   APP_DATASET_MAX_BINDINGS,
+  DATASET_METADATA_MAX_BYTES,
   parseAppDatasetReference,
   parseDatasetAlias,
   parseDatasetDefinition,
@@ -509,7 +510,8 @@ async function selectAppSources(
         under: input.appRoot,
       })
     ).filter((file) => !shared || allowed(file.path));
-  const folder = (await listFolder()).map((file) => file.path);
+  const listedFiles = await listFolder();
+  const folder = listedFiles.map((file) => file.path);
   assertCurrent();
   signal.throwIfAborted();
   const hasManifest = folder.includes(manifestPath);
@@ -569,9 +571,10 @@ async function selectAppSources(
   const manifest = first && (await adapter.hydrateCapturedSources(first, signal))[0]!;
   assertCurrent();
   let extraExcluded: Set<string> | undefined;
-  let colocatedDescriptorSha256: string | undefined;
-  let autoDiscovered = !manifest && folder.includes(`${input.appRoot}/index.html`);
   const colocatedDescriptor = `${input.appRoot}/dataset.json`;
+  const descriptor = listedFiles.find((file) => file.path === colocatedDescriptor);
+  let colocatedDescriptorSha256 = descriptor?.sha256;
+  let autoDiscovered = !manifest && folder.includes(`${input.appRoot}/index.html`);
   if (manifest) {
     let parsedManifest: unknown;
     try {
@@ -591,13 +594,20 @@ async function selectAppSources(
       !Array.isArray(parsedManifest) &&
       !Object.hasOwn(parsedManifest, "inputs");
   }
-  if (autoDiscovered && folder.includes(colocatedDescriptor)) {
+  // A static site can have unrelated data that cannot be a Collection descriptor.
+  // Keep its listed digest for the check after capture without reading its contents.
+  if (
+    autoDiscovered &&
+    descriptor &&
+    (manifest ||
+      (!descriptor.hasYdocMarker && (descriptor.byteLength ?? 0) <= DATASET_METADATA_MAX_BYTES))
+  ) {
     if (!allowed(colocatedDescriptor)) {
       throw new Error(
         `${colocatedDescriptor} is outside this link's shared files. List explicit inputs in ${manifestPath}.`,
       );
     }
-    const descriptorMeta = await capture([colocatedDescriptor], 256 * 1024);
+    const descriptorMeta = await capture([colocatedDescriptor], DATASET_METADATA_MAX_BYTES);
     const descriptorFile = (await adapter.hydrateCapturedSources(descriptorMeta, signal))[0];
     assertCurrent();
     signal.throwIfAborted();
@@ -659,7 +669,7 @@ async function selectAppSources(
     metadata.files.find((file) => file.path === manifestPath)?.sha256 !== manifest.sha256
   )
     throw new Error("The app declaration changed. Prepare the app again.");
-  if (autoDiscovered && (manifest || colocatedDescriptorSha256 !== undefined)) {
+  if (autoDiscovered && (manifest || descriptor)) {
     const afterList = await listFolder();
     assertCurrent();
     signal.throwIfAborted();
