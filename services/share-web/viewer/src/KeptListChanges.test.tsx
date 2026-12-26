@@ -1680,6 +1680,32 @@ describe("record actions across a refresh", () => {
     expect(button("Save")).toBeUndefined();
   });
 
+  it("copies an existing selection named only by the picker after a lost answer", async () => {
+    labelField = "relation";
+    manyRelations = true;
+    rows[0]!.values.detail = ["person-id"];
+    await openTrip();
+    await press("Edit Detail: person-id");
+    await shows("Maya");
+    const options = host.querySelectorAll<HTMLInputElement>(
+      '.named-cell-editor input[type="checkbox"]',
+    );
+    expect(options[0]!.checked).toBe(true);
+    await act(async () => options[1]!.click());
+    fates = ["lost-answer"];
+    await press("Save");
+    await shows(LOST);
+    expect(host.querySelector(".named-kept-value")?.textContent).toBe("Maya, Ana");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    await press("Copy unsent change");
+    expect(writeText).toHaveBeenCalledWith("Maya, Ana");
+    expect(writes[0]?.value).toEqual(["person-id", "other-id"]);
+    await press("Try again");
+    await settle(() => !!button("Edit Detail: Maya, Ana"));
+    expect(writes[1]).toEqual(writes[0]);
+  });
+
   it.each([false, true])(
     "keeps the selected name through reopening until deselected (reselect %s)",
     async (reselect) => {

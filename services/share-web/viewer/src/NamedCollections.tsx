@@ -410,8 +410,6 @@ function RelationPicker(props: {
   const [failed, setFailed] = useState(false);
   const [nextCursor, setNextCursor] = useState<unknown>(null);
   const reads = useRef<AbortController | null>(null);
-  const reportLabels = useRef(onOptionLabels);
-  reportLabels.current = onOptionLabels;
 
   useEffect(() => {
     setSearch("");
@@ -453,7 +451,7 @@ function RelationPicker(props: {
         const incoming = (page.options as RelationOption[] | undefined) ?? [];
         const labels: Record<string, string> = {};
         for (const opt of incoming) labels[JSON.stringify(opt.value)] = opt.label;
-        if (Object.keys(labels).length > 0) reportLabels.current?.(labels);
+        if (Object.keys(labels).length > 0) onOptionLabels?.(labels);
         setOptions((current) => {
           if (!after) return incoming;
           const seen = new Set(current.map((opt) => JSON.stringify(opt.value)));
@@ -2063,27 +2061,36 @@ export function CollectionTable(props: {
           selected={Array.isArray(draft) ? (draft as Array<string | number>) : []}
           onChange={onChange}
           onOptionLabels={
-            creating
+            editing
               ? (incoming) => {
-                  // Only a default selection can need a label before the person picks one.
-                  setCreating((current) => {
-                    const draft = current?.drafts[field.fieldId];
-                    if (!current || current.saving || !Array.isArray(draft) || !draft.length)
+                  // A row can arrive with selected IDs that only the picker names.
+                  // Fill gaps on the original edit, leaving captured names and the table alone.
+                  setEditing((current) => {
+                    if (
+                      !current ||
+                      current.id !== editing.id ||
+                      current.saving ||
+                      current.copy !== undefined
+                    )
                       return current;
                     const names = selectedNames(
                       field,
-                      draft,
-                      {
-                        [field.fieldId]: { ...latestRelations.current[field.fieldId], ...incoming },
-                      },
-                      current.createLabels?.[field.fieldId],
+                      current.draft,
+                      { [field.fieldId]: incoming },
+                      current.relationLabels,
                     );
-                    return names
-                      ? {
-                          ...current,
-                          createLabels: { ...current.createLabels, [field.fieldId]: names },
-                        }
-                      : current;
+                    if (
+                      !names ||
+                      !Object.keys(names).some((key) => current.relationLabels?.[key] === undefined)
+                    )
+                      return current;
+                    return {
+                      ...current,
+                      relationLabels: names,
+                      draftText: shown(current.draft, field, latestFiles.current, {
+                        [field.fieldId]: names,
+                      }),
+                    };
                   });
                 }
               : undefined
