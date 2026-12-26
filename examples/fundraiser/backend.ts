@@ -317,7 +317,7 @@
       nextOffset: rows.length > limit ? offset + limit : null,
     };
   }
-  function setStatus(ctx, input) {
+  function setStatus(ctx, input, restoreSubmittedMethod = true) {
     organizer(ctx);
     object(ctx, input);
     const nextStatus = status(ctx, input.status);
@@ -326,7 +326,7 @@
       ctx.refuse("conflict", "This registration changed. Reload it before updating.");
     let method = row.payment_method;
     if (input.paymentMethod !== undefined) method = payment(ctx, input.paymentMethod, true);
-    else if (nextStatus === "pending_verification" && method === "cash" && row.submission_json)
+    else if (restoreSubmittedMethod && nextStatus === "pending_verification" && method === "cash" && row.submission_json)
       method = JSON.parse(row.submission_json).contact.paymentMethod;
     if (nextStatus === "pay_at_venue" && method !== "cash")
       invalid(ctx, "Use cash for a pay-at-venue reservation.");
@@ -765,11 +765,12 @@
     )
       invalid(ctx, "Use the status field to update this record.");
     const before = ctx.db.query("SELECT status FROM registrations WHERE id=?", [input.id])[0];
+    // Collection undo records only status. Keep the current payment method on both edits.
     const changed = setStatus(ctx, {
       id: input.id,
       expectedVersion: input.expectedVersion,
       status: input.values[fieldId],
-    });
+    }, false);
     return { id: changed.id, version: changed.version, priorValues: { [fieldId]: before.status } };
   }
   globalThis.operations = {

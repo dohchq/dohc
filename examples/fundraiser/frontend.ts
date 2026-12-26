@@ -1397,7 +1397,7 @@ function createOrganizerView(client: FundraiserClient): View {
           notice(
             describe(error, ORGANIZER_MESSAGES),
             "error",
-            button("Try again", { class: "secondary", click: () => void loadList(offset) }),
+            button("Try again", { class: "secondary", click: () => void loadList(offset === 0 ? 0 : (nextOffset ?? 0)) }),
           ),
         );
         if (offset === 0) {
@@ -1471,11 +1471,14 @@ function createOrganizerView(client: FundraiserClient): View {
     }
     function replaceRow(updated: RegistrationRow): void {
       const keep = filter === "all" || updated.status === filter;
+      if (!rows.some(row => row.id === updated.id)) {
+        // The search may have changed while the registration was open.
+        void loadList(0);
+        return;
+      }
       rows = keep
-        ? rows.some((row) => row.id === updated.id)
-          ? rows.map((row) => (row.id === updated.id ? updated : row))
-          : [updated, ...rows]
-        : rows.filter((row) => row.id !== updated.id);
+        ? rows.map(row => row.id === updated.id ? updated : row)
+        : rows.filter(row => row.id !== updated.id);
       if (nextOffset !== null) nextOffset = rows.length;
       renderList();
       // Restart a pending read at the new boundary so it cannot undo this change.

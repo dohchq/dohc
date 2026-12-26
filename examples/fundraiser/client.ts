@@ -57,7 +57,7 @@ export interface BackendPort {
 export function connectBackend(): BackendPort {
   const client = createAppClient();
   return {
-    invoke: (operation, input, key) => client.invoke(operation, input, key),
+    invoke: client.invoke.bind(client),
     upload: (receipt, key) => client.upload({
       name: receipt.name,
       contentType: receipt.contentType,
