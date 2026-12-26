@@ -63,6 +63,7 @@ export interface CollectionFieldsDialogProps {
   addType?: FieldType;
   /** A change to prepare as the dialog opens: a failed one's Try again, after the page read the Collection again. */
   retry?: { change: DatasetSchemaChange } | null;
+  onRetryHandled(): void;
   /** Try again on a failed change. The Collection may have changed since this dialog opened, so the page reads it first. */
   onRetry(change: DatasetSchemaChange): void;
   reviewer?: CollectionMigrationReviewDialogProps["reviewer"];
@@ -520,6 +521,8 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   const { retry } = props;
   useEffect(() => {
     if (!retry || locked.current || review) return;
+    // A later revision remounts this dialog. Never replay a refused retry on that revision.
+    props.onRetryHandled();
     const { change } = retry;
     setError(null);
     // The notice can reopen this dialog after a refresh. Keep the submitted values visible if the change is refused.

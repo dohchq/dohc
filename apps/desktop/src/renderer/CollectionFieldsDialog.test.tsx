@@ -142,6 +142,7 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
     onError: vi.fn(),
     onReviewSource: vi.fn(),
     onRetry: vi.fn(),
+    onRetryHandled: vi.fn(),
     onNotice: vi.fn(),
     ...overrides,
   };
@@ -218,6 +219,33 @@ it("requires a new selection when a retried rename lost its field", () => {
     { ...change, fieldId: id(3), name: "Surname" },
     expect.any(AbortSignal),
   );
+});
+it("does not replay a refused retry when a later revision restores its field", () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(27),
+    name: "Given name",
+  };
+  let retry: CollectionFieldsDialogProps["retry"] = { change };
+  const { props, rerender } = setup({
+    retry,
+    onRetryHandled: () => {
+      retry = null;
+    },
+  });
+  const restored = structuredClone(dataset);
+  restored.revision++;
+  restored.revisionSha256 = "c".repeat(64);
+  restored.tables[0]!.fields.push({
+    fieldId: change.fieldId,
+    name: "First",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  rerender(<CollectionFieldsDialog {...props} dataset={restored} retry={retry} />);
+  expect(props.onPrepare).not.toHaveBeenCalled();
 });
 function calendar(saving = Promise.resolve()) {
   const { result } = renderHook(

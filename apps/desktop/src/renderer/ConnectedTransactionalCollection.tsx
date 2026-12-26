@@ -1558,6 +1558,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onChooseButton={table ? chooseButton : undefined}
           onLoadPreview={loadMigrationPreview}
           retry={fieldRetry}
+          onRetryHandled={() => setFieldRetry(null)}
           onRetry={(change) => {
             void retryFieldChange(change);
           }}
@@ -1571,7 +1572,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             setReviewingSchema(true);
           }}
           onPrepare={async (change, signal, checkUnused) => {
-            setFieldRetry(null);
             signal.throwIfAborted();
             const result = await bridge().dataset({
               action: "prepareSchemaChange",
