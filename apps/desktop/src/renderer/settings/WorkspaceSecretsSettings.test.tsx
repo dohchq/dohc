@@ -43,6 +43,7 @@ const render = (ui: ReactElement) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  bridgeMock.listWorkspaceSecrets.mockReset();
   (window as unknown as { dohcDesktop: typeof bridgeMock }).dohcDesktop = bridgeMock;
 });
 
@@ -51,6 +52,22 @@ afterEach(() => {
 });
 
 describe("WorkspaceSecretsSettings", () => {
+  it("reports a failed re-read over the previous answer and retries it", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listWorkspaceSecrets
+      .mockResolvedValueOnce({
+        kind: "unavailable",
+        storage: "server",
+        message: "Server unavailable",
+      })
+      .mockRejectedValueOnce(Error("Offline"))
+      .mockResolvedValueOnce({ kind: "ready", storage: "server", secrets: [], limit: 50 });
+    render(<WorkspaceSecretsSettings workspaceId="ws-1" />);
+    await user.click(await screen.findByRole("button", { name: "Check again" }));
+    await screen.findByTestId("workspace-secrets-retry");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("workspace-secrets-empty")).toBeTruthy();
+  });
   it("deletes a damaged local vault only after the person confirms", async () => {
     const user = userEvent.setup();
     bridgeMock.listWorkspaceSecrets.mockResolvedValue({

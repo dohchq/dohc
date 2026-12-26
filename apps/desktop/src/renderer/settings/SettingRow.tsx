@@ -494,9 +494,7 @@ export function SwitchControl(props: {
         aria-checked={props.checked}
         aria-busy={props.busy || undefined}
         disabled={props.disabled}
-        onClick={() => {
-          if (!props.disabled) props.onChange(!props.checked);
-        }}
+        onClick={() => props.onChange(!props.checked)}
         className={`relative h-5 w-9 shrink-0 rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-busy:cursor-progress ${
           props.checked ? "border-accent bg-accent" : "border-subtle enabled:hover:bg-hover"
         }`}

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { deferred } from "../../testing/deferred";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../../workspaces/workspaceSettings";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -11,6 +12,51 @@ afterEach(() => {
 });
 
 describe("ReportsPrivacyContent external links toggle", () => {
+  it.each(["refused", "rejected"])(
+    "shows the last saved value when the second rapid toggle is %s",
+    async (failure) => {
+      const first = deferred<void>();
+      let stored = true;
+      const read = () => ({
+        settings: { ...DEFAULT_WORKSPACE_SETTINGS, privacy: { confirmExternalLinks: stored } },
+        source: "stored" as const,
+      });
+      const save = vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          await first.promise;
+          stored = false;
+          return read();
+        })
+        .mockImplementationOnce(async () => {
+          if (failure === "rejected") throw Error("Unavailable");
+          return { ...read(), refusal: "Not saved" };
+        });
+      window.dohcDesktop = {
+        getWorkspaceSettings: async () => read(),
+        setWorkspaceSettings: save,
+        readUsageRecord: vi.fn(async () => ({ enabled: false, entries: [] })),
+      } as unknown as typeof window.dohcDesktop;
+      const onError = vi.fn();
+      render(
+        <WorkspaceSessionProvider workspaceId="ws-1">
+          <ReportsPrivacyContent workspaceId="ws-1" onError={onError} />
+        </WorkspaceSessionProvider>,
+      );
+      const toggle = await screen.findByRole("switch", {
+        name: "Ask before opening external links",
+      });
+      await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      fireEvent.click(toggle);
+      expect(toggle.getAttribute("aria-checked")).toBe("true");
+      await act(async () => first.resolve());
+      await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+      expect(stored).toBe(false);
+      await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+    },
+  );
   it("loads and saves privacy.confirmExternalLinks and rolls back on refusal", async () => {
     let storedConfirm = false;
     const getWorkspaceSettings = vi.fn(async () => ({
@@ -46,10 +92,15 @@ describe("ReportsPrivacyContent external links toggle", () => {
       readUsageRecord: vi.fn(async () => ({ enabled: false, entries: [] })),
     } as unknown as typeof window.dohcDesktop;
 
+    const onWorkspaceSettingsRead = vi.fn();
     const onError = vi.fn();
     render(
       <WorkspaceSessionProvider workspaceId="ws-1">
-        <ReportsPrivacyContent workspaceId="ws-1" onError={onError} />
+        <ReportsPrivacyContent
+          workspaceId="ws-1"
+          onError={onError}
+          onWorkspaceSettingsRead={onWorkspaceSettingsRead}
+        />
       </WorkspaceSessionProvider>,
     );
 
@@ -71,6 +122,15 @@ describe("ReportsPrivacyContent external links toggle", () => {
     fireEvent.click(toggle);
     await waitFor(() =>
       expect(onError).toHaveBeenCalledWith("dohc could not read workspace settings."),
+    );
+    expect(onWorkspaceSettingsRead).toHaveBeenCalledWith(
+      expect.objectContaining({ source: "default" }),
+    );
+    expect(onWorkspaceSettingsRead).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: "recovered",
+        refusal: "dohc could not read workspace settings.",
+      }),
     );
     expect(toggle.getAttribute("aria-checked")).toBe("true");
   });

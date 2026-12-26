@@ -1,6 +1,7 @@
 import { WORKSPACE_SETTINGS_DEFAULTS } from "@dohc/workspace-contracts/workspace-settings-values";
 import { X } from "lucide-react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import type { WorkspaceSettingsResult } from "../../ipc/bridgeContract";
 import type { PrivacySettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { Overlay } from "../Overlay";
@@ -13,6 +14,7 @@ import { UsageRecordSettings } from "./UsageRecordSettings";
 
 export interface ReportsPrivacyProps {
   workspaceId?: string | undefined;
+  onWorkspaceSettingsRead?: (read: WorkspaceSettingsResult) => void;
   privacy?: PrivacySettings | null | undefined;
   onChange?: ((privacy: PrivacySettings) => void) | undefined;
   onError(message: string, cause?: unknown, retry?: () => Promise<void>): void;
@@ -56,66 +58,52 @@ export function ReportsPrivacyDialog(props: ReportsPrivacyProps & { onClose(): v
 function WorkspaceLinksSettings({
   workspaceId,
   onError,
-}: {
-  workspaceId: string;
-  onError: ReportsPrivacyProps["onError"];
-}) {
+  onWorkspaceSettingsRead,
+}: Pick<ReportsPrivacyProps, "onError" | "onWorkspaceSettingsRead"> & { workspaceId: string }) {
   const query = useWorkspaceQuery(useWorkspaceSession(), {
     key: `workspace-settings:${workspaceId}`,
     load: () => bridge().getWorkspaceSettings({ workspaceId }),
   });
-  const [pending, setPending] = useState<{
-    workspaceId: string;
-    confirm: boolean;
-    queryValue: typeof query.value;
-  } | null>(null);
-  const [confirmed, setConfirmed] = useState<{
-    workspaceId: string;
-    confirm: boolean;
-    queryValue: typeof query.value;
-  } | null>(null);
+  useEffect(() => {
+    if (query.value) onWorkspaceSettingsRead?.(query.value);
+  }, [onWorkspaceSettingsRead, query.value]);
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const saves = useRef(Promise.resolve());
   const requests = useRequestSequence([workspaceId]);
   const fallback = WORKSPACE_SETTINGS_DEFAULTS.privacy.confirmExternalLinks;
   const recovered = query.value?.source === "recovered";
   const unreadable = recovered || query.error !== null;
   const loaded = query.value?.settings.privacy.confirmExternalLinks;
-  const pendingValue =
-    pending?.workspaceId === workspaceId && pending.queryValue === query.value
-      ? pending.confirm
-      : undefined;
-  const confirmedValue =
-    confirmed?.workspaceId === workspaceId && confirmed.queryValue === query.value
-      ? confirmed.confirm
-      : undefined;
-  const effective = unreadable ? true : (pendingValue ?? confirmedValue ?? loaded ?? fallback);
-
-  const save = async (confirmExternalLinks: boolean) => {
+  const effective = unreadable ? true : (chosen ?? loaded ?? fallback);
+  function save(confirmExternalLinks: boolean): Promise<void> {
     const token = requests.next();
-    const queryValue = query.value;
-    setPending({ workspaceId, confirm: confirmExternalLinks, queryValue });
-    try {
-      const result = await bridge().setWorkspaceSettings({
-        workspaceId,
-        patch: { privacy: { confirmExternalLinks } },
-      });
-      if (!requests.isCurrent(token)) return;
-      if (result.refusal) {
-        setPending(null);
-        return onError(result.refusal);
+    setChosen(confirmExternalLinks);
+    // Apply rapid clicks in order. On refusal the previous click may
+    // already have been stored, so read back the saved choice either way.
+    const commit = async () => {
+      try {
+        const result = await bridge().setWorkspaceSettings({
+          workspaceId,
+          patch: { privacy: { confirmExternalLinks } },
+        });
+        if (!requests.isCurrent(token)) return;
+        onWorkspaceSettingsRead?.(result);
+        setChosen(result.settings.privacy.confirmExternalLinks);
+        if (result.refusal) onError(result.refusal);
+      } catch (error) {
+        if (requests.isCurrent(token))
+          onError("dohc could not save your link setting.", error, () =>
+            save(confirmExternalLinks),
+          );
       }
-      setConfirmed({
-        workspaceId,
-        confirm: result.settings.privacy.confirmExternalLinks,
-        queryValue,
-      });
-      setPending(null);
-      void query.retry();
-    } catch (error) {
-      if (!requests.isCurrent(token)) return;
-      setPending(null);
-      onError("dohc could not save your link setting.", error, () => save(confirmExternalLinks));
-    }
-  };
+      if (requests.isCurrent(token))
+        void query.retry().then(() => {
+          if (requests.isCurrent(token)) setChosen(null);
+        });
+    };
+    saves.current = saves.current.then(commit, commit);
+    return saves.current;
+  }
 
   const description = unreadable
     ? (query.value?.warning ??
@@ -144,6 +132,7 @@ export function ReportsPrivacyContent({
   workspaceId,
   privacy,
   onChange,
+  onWorkspaceSettingsRead,
   onError,
 }: ReportsPrivacyProps) {
   const titleId = useId();
@@ -155,7 +144,12 @@ export function ReportsPrivacyContent({
             Links
           </h3>
           <SettingsSection>
-            <WorkspaceLinksSettings workspaceId={workspaceId} onError={onError} />
+            <WorkspaceLinksSettings
+              key={workspaceId}
+              workspaceId={workspaceId}
+              onError={onError}
+              onWorkspaceSettingsRead={onWorkspaceSettingsRead}
+            />
           </SettingsSection>
         </section>
       ) : null}

@@ -10,7 +10,7 @@ import {
 } from "@dohc/workspace-contracts/incoming-webhooks";
 import { AUTOMATION_SERVER_INSTALL_ID } from "@dohc/workspace-contracts/relay";
 import { Pause, Play, Plus, RefreshCw, Server, ShieldAlert, Trash2, Webhook } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ScheduleHostResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -29,6 +29,7 @@ import {
 } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
+import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { SettingRow, SettingsSection, SwitchControl } from "./SettingRow";
@@ -61,14 +62,6 @@ function formatFormExample(endpointUrl: string, form: IncomingWebhookForm): stri
   ].join("\n");
 }
 
-function hostFromOrigin(origin: string): string {
-  try {
-    return new URL(origin).host;
-  } catch {
-    return origin;
-  }
-}
-
 interface WebhookHostSwitchPrompt {
   canSwitch: boolean;
   switching: boolean;
@@ -83,21 +76,9 @@ function WebhookHostSwitchNotice(props: {
 }) {
   const { prompt, disabled, layout } = props;
   if (!prompt.canSwitch && !prompt.waitingFromLabel) return null;
-  const promptTestId =
-    layout === "dialog" ? "incoming-webhook-dialog-host-prompt" : "incoming-webhooks-host-prompt";
-  const buttonTestId =
-    layout === "dialog"
-      ? "incoming-webhook-dialog-switch-host"
-      : "incoming-webhooks-switch-host-server";
-  const handoverTestId =
-    layout === "dialog" ? "incoming-webhook-dialog-host-prompt" : "incoming-webhooks-host-handover";
-
   if (!prompt.canSwitch) {
     return (
-      <p
-        data-testid={handoverTestId}
-        className="m-0 rounded-md border border-line bg-bg px-3 py-2 text-[12px] text-muted"
-      >
+      <p className="m-0 rounded-md border border-line bg-bg px-3 py-2 text-[12px] text-muted">
         {`Waiting for ${prompt.waitingFromLabel} to hand over schedules before webhooks can run.`}
       </p>
     );
@@ -105,7 +86,6 @@ function WebhookHostSwitchNotice(props: {
 
   return (
     <div
-      data-testid={promptTestId}
       className={
         layout === "dialog"
           ? "flex flex-col gap-2 rounded-md border border-line bg-bg px-3 py-2.5 text-[12px] text-muted"
@@ -119,7 +99,6 @@ function WebhookHostSwitchNotice(props: {
       <div>
         <SecondaryButton
           size="compact"
-          data-testid={buttonTestId}
           disabled={disabled || prompt.switching}
           onClick={() => void prompt.onSwitchToServer()}
         >
@@ -133,7 +112,7 @@ function WebhookHostSwitchNotice(props: {
 function CreateWebhookDialog(props: {
   onCancel: () => void;
   onCreate: (input: IncomingWebhookCreateInput) => Promise<void>;
-  hostPrompt?: WebhookHostSwitchPrompt;
+  hostPrompt: WebhookHostSwitchPrompt;
 }) {
   const [name, setName] = useState("");
   const [collectionPath, setCollectionPath] = useState(INBOX_COLLECTION_PATH);
@@ -342,10 +321,7 @@ function CreateWebhookDialog(props: {
             ) : null}
           </div>
 
-          {props.hostPrompt ? (
-            <WebhookHostSwitchNotice prompt={props.hostPrompt} disabled={saving} layout="dialog" />
-          ) : null}
-
+          <WebhookHostSwitchNotice prompt={props.hostPrompt} disabled={saving} layout="dialog" />
           {submitError ? (
             <FieldError id={`${id}-submit-error`} testId="incoming-webhook-submit-error">
               {submitError}
@@ -519,7 +495,7 @@ export function WorkspaceWebhooksSettings(props: {
   });
   const retryQuery = query.retry;
   const retryHostQuery = hostQuery.retry;
-  const reloadWebhooks = useCallback(() => {
+  function reloadWebhooks() {
     requests.next();
     hostRequests.next();
     setOverrideState(null);
@@ -527,19 +503,7 @@ export function WorkspaceWebhooksSettings(props: {
     setSwitchingHost(false);
     void retryQuery();
     void retryHostQuery();
-  }, [hostRequests, requests, retryHostQuery, retryQuery]);
-
-  useEffect(() => {
-    setOverrideState(null);
-    setHostOverride(null);
-    setSwitchingHost(false);
-    setCreateOpen(false);
-    setRevealed(null);
-    setRotatingHook(null);
-    setDeletingHook(null);
-    setBusyWebhookId(null);
-  }, [workspaceId]);
-
+  }
   // Another account's answer never fills the panel: a session change starts
   // over, and reads again once the new session is ready.
   useEffect(
@@ -599,7 +563,7 @@ export function WorkspaceWebhooksSettings(props: {
         : "the previous computer"
       : null;
 
-  const handleSwitchHostToServer = useCallback(async () => {
+  async function handleSwitchHostToServer() {
     if (hostState?.kind !== "relay" || !serverHost) return;
     const token = hostRequests.next();
     setSwitchingHost(true);
@@ -620,113 +584,101 @@ export function WorkspaceWebhooksSettings(props: {
     } finally {
       if (hostRequests.isCurrent(token)) setSwitchingHost(false);
     }
-  }, [hostRequests, hostState, onError, serverHost, workspaceId]);
+  }
 
-  const handleCreate = useCallback(
-    async (input: IncomingWebhookCreateInput) => {
-      const token = requests.next();
-      const created = await bridge().createIncomingWebhook({ workspaceId, input });
+  async function handleCreate(input: IncomingWebhookCreateInput) {
+    const token = requests.next();
+    const created = await bridge().createIncomingWebhook({ workspaceId, input });
+    if (!requests.isCurrent(token)) return;
+    const origin = serverOrigin ?? new URL(created.endpointUrl).origin;
+    setOverrideState({
+      kind: "ready",
+      serverOrigin: origin,
+      webhooks: created.webhooks,
+      limit: created.limit,
+    });
+    hostRequests.next();
+    setHostOverride(null);
+    void retryHostQuery();
+    setCreateOpen(false);
+    setRevealed({ result: created, wasRotated: false });
+  }
+
+  async function handleTogglePaused(webhook: IncomingWebhookSummary) {
+    const token = requests.next();
+    setBusyWebhookId(webhook.webhookId);
+    try {
+      const input: IncomingWebhookUpdateInput = {
+        webhookId: webhook.webhookId,
+        paused: !webhook.paused,
+      };
+      const next = await bridge().updateIncomingWebhook({ workspaceId, input });
       if (!requests.isCurrent(token)) return;
-      const origin = serverOrigin ?? new URL(created.endpointUrl).origin;
+      setOverrideState(next);
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      onError?.(
+        ipcErrorMessage(
+          error,
+          webhook.paused
+            ? "dohc could not resume this incoming webhook."
+            : "dohc could not pause this incoming webhook.",
+        ),
+        error,
+      );
+    } finally {
+      if (requests.isCurrent(token)) setBusyWebhookId(null);
+    }
+  }
+
+  async function handleRotate(webhook: IncomingWebhookSummary) {
+    const token = requests.next();
+    setBusyWebhookId(webhook.webhookId);
+    try {
+      const rotated = await bridge().rotateIncomingWebhook({
+        workspaceId,
+        webhookId: webhook.webhookId,
+      });
+      if (!requests.isCurrent(token)) return;
+      const origin = serverOrigin ?? new URL(rotated.endpointUrl).origin;
       setOverrideState({
         kind: "ready",
         serverOrigin: origin,
-        webhooks: created.webhooks,
-        limit: created.limit,
+        webhooks: rotated.webhooks,
+        limit: rotated.limit,
       });
-      hostRequests.next();
-      setHostOverride(null);
-      void retryHostQuery();
-      setCreateOpen(false);
-      setRevealed({ result: created, wasRotated: false });
-    },
-    [hostRequests, requests, retryHostQuery, serverOrigin, workspaceId],
-  );
+      setRotatingHook(null);
+      setRevealed({ result: rotated, wasRotated: true });
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      onError?.(ipcErrorMessage(error, "dohc could not rotate this incoming webhook."), error);
+    } finally {
+      if (requests.isCurrent(token)) setBusyWebhookId(null);
+    }
+  }
 
-  const handleTogglePaused = useCallback(
-    async (webhook: IncomingWebhookSummary) => {
-      const token = requests.next();
-      setBusyWebhookId(webhook.webhookId);
-      try {
-        const input: IncomingWebhookUpdateInput = {
-          webhookId: webhook.webhookId,
-          paused: !webhook.paused,
-        };
-        const next = await bridge().updateIncomingWebhook({ workspaceId, input });
-        if (!requests.isCurrent(token)) return;
-        setOverrideState(next);
-      } catch (error) {
-        if (!requests.isCurrent(token)) return;
-        onError?.(
-          ipcErrorMessage(
-            error,
-            webhook.paused
-              ? "dohc could not resume this incoming webhook."
-              : "dohc could not pause this incoming webhook.",
-          ),
-          error,
-        );
-      } finally {
-        if (requests.isCurrent(token)) setBusyWebhookId(null);
-      }
-    },
-    [onError, requests, workspaceId],
-  );
-
-  const handleRotate = useCallback(
-    async (webhook: IncomingWebhookSummary) => {
-      const token = requests.next();
-      setBusyWebhookId(webhook.webhookId);
-      try {
-        const rotated = await bridge().rotateIncomingWebhook({
-          workspaceId,
-          webhookId: webhook.webhookId,
-        });
-        if (!requests.isCurrent(token)) return;
-        const origin = serverOrigin ?? new URL(rotated.endpointUrl).origin;
-        setOverrideState({
-          kind: "ready",
-          serverOrigin: origin,
-          webhooks: rotated.webhooks,
-          limit: rotated.limit,
-        });
-        setRotatingHook(null);
-        setRevealed({ result: rotated, wasRotated: true });
-      } catch (error) {
-        if (!requests.isCurrent(token)) return;
-        onError?.(ipcErrorMessage(error, "dohc could not rotate this incoming webhook."), error);
-      } finally {
-        if (requests.isCurrent(token)) setBusyWebhookId(null);
-      }
-    },
-    [onError, requests, serverOrigin, workspaceId],
-  );
-
-  const handleDelete = useCallback(
-    async (webhook: IncomingWebhookSummary) => {
-      const token = requests.next();
-      setBusyWebhookId(webhook.webhookId);
-      try {
-        const next = await bridge().deleteIncomingWebhook({
-          workspaceId,
-          webhookId: webhook.webhookId,
-        });
-        if (!requests.isCurrent(token)) return;
-        setOverrideState(next);
-        setDeletingHook(null);
-      } catch (error) {
-        if (!requests.isCurrent(token)) return;
-        onError?.(ipcErrorMessage(error, "dohc could not delete this incoming webhook."), error);
-      } finally {
-        if (requests.isCurrent(token)) setBusyWebhookId(null);
-      }
-    },
-    [onError, requests, workspaceId],
-  );
+  async function handleDelete(webhook: IncomingWebhookSummary) {
+    const token = requests.next();
+    setBusyWebhookId(webhook.webhookId);
+    try {
+      const next = await bridge().deleteIncomingWebhook({
+        workspaceId,
+        webhookId: webhook.webhookId,
+      });
+      if (!requests.isCurrent(token)) return;
+      setOverrideState(next);
+      setDeletingHook(null);
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      onError?.(ipcErrorMessage(error, "dohc could not delete this incoming webhook."), error);
+    } finally {
+      if (requests.isCurrent(token)) setBusyWebhookId(null);
+    }
+  }
 
   if (sessionChanging) return null;
 
-  if (query.error && !state) {
+  if (query.error && state?.kind !== "ready") {
     return (
       <SettingsSection title="Incoming webhooks">
         <div className="py-4">
@@ -773,6 +725,14 @@ export function WorkspaceWebhooksSettings(props: {
   }
 
   const atLimit = state.webhooks.length >= state.limit;
+  // Each change returns the whole list. Finish one before starting another.
+  const busy = busyWebhookId !== null;
+  const hostPrompt = {
+    canSwitch: canSwitchToServer,
+    switching: switchingHost,
+    waitingFromLabel: waitingHandoverLabel,
+    onSwitchToServer: handleSwitchHostToServer,
+  };
 
   return (
     <div data-testid="incoming-webhooks-panel" className="flex flex-col gap-4">
@@ -781,7 +741,7 @@ export function WorkspaceWebhooksSettings(props: {
           <h3 className="m-0 text-[13px] font-semibold text-ink">Incoming webhooks</h3>
           <div className="flex items-center gap-2 text-[12px] text-muted">
             <Server size={13} strokeWidth={1.9} aria-hidden className="shrink-0 text-subtle" />
-            <span data-testid="incoming-webhooks-origin">{hostFromOrigin(state.serverOrigin)}</span>
+            <span data-testid="incoming-webhooks-origin">{serverName(state.serverOrigin)}</span>
             <span aria-hidden className="text-subtle">
               ·
             </span>
@@ -792,7 +752,7 @@ export function WorkspaceWebhooksSettings(props: {
         </div>
         <SecondaryButton
           data-testid="incoming-webhooks-add"
-          disabled={atLimit}
+          disabled={atLimit || busy}
           title={atLimit ? `Limit of ${state.limit} webhooks reached` : undefined}
           onClick={() => setCreateOpen(true)}
           className="inline-flex items-center gap-2"
@@ -802,15 +762,7 @@ export function WorkspaceWebhooksSettings(props: {
         </SecondaryButton>
       </div>
 
-      <WebhookHostSwitchNotice
-        prompt={{
-          canSwitch: canSwitchToServer,
-          switching: switchingHost,
-          waitingFromLabel: waitingHandoverLabel,
-          onSwitchToServer: handleSwitchHostToServer,
-        }}
-        layout="panel"
-      />
+      <WebhookHostSwitchNotice prompt={hostPrompt} layout="panel" />
 
       {state.webhooks.length === 0 ? (
         <SettingsSection>
@@ -825,7 +777,6 @@ export function WorkspaceWebhooksSettings(props: {
       ) : (
         <SettingsSection>
           {state.webhooks.map((webhook) => {
-            const busy = busyWebhookId === webhook.webhookId;
             return (
               <SettingRow
                 key={webhook.webhookId}
@@ -888,12 +839,7 @@ export function WorkspaceWebhooksSettings(props: {
         <CreateWebhookDialog
           onCancel={() => setCreateOpen(false)}
           onCreate={handleCreate}
-          hostPrompt={{
-            canSwitch: canSwitchToServer,
-            switching: switchingHost,
-            waitingFromLabel: waitingHandoverLabel,
-            onSwitchToServer: handleSwitchHostToServer,
-          }}
+          hostPrompt={hostPrompt}
         />
       ) : null}
 

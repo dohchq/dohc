@@ -11,7 +11,7 @@ import {
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
 import { KeyRound, Laptop, Plus, Server, ShieldAlert, Trash2, Upload } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
@@ -69,16 +69,12 @@ type FieldErrors = {
 };
 
 function parseHostList(raw: string): { hosts: string[]; error?: string } {
-  const parts = raw
-    .split(/[\s,]+/u)
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const parts = raw.split(/[\s,]+/u).filter(Boolean);
   if (parts.length === 0) return { hosts: [], error: "Add at least one allowed website." };
   if (parts.length > MAX_SECRET_ALLOWED_HOSTS) {
     return { hosts: [], error: `Enter at most ${MAX_SECRET_ALLOWED_HOSTS} websites.` };
   }
-  const normalized: string[] = [];
-  const seen = new Set<string>();
+  const hosts = new Set<string>();
   for (const part of parts) {
     const host = normalizeSecretAllowedHost(part);
     if (host === null) {
@@ -87,12 +83,9 @@ function parseHostList(raw: string): { hosts: string[]; error?: string } {
         error: `"${part}" is not a public website. Enter one like api.resend.com.`,
       };
     }
-    if (!seen.has(host)) {
-      seen.add(host);
-      normalized.push(host);
-    }
+    hosts.add(host);
   }
-  return { hosts: normalized.sort() };
+  return { hosts: [...hosts].sort() };
 }
 
 export function SecretEditorDialog(props: {
@@ -130,13 +123,6 @@ export function SecretEditorDialog(props: {
 
   useOpeningFocus(() =>
     isEditHosts ? hostsRef.current : isReplace || draft?.name ? valueRef.current : nameRef.current,
-  );
-
-  useEffect(
-    () => () => {
-      if (valueRef.current) valueRef.current.value = "";
-    },
-    [],
   );
 
   const validateNameField = (raw: string): string | undefined => {
@@ -470,32 +456,20 @@ export function WorkspaceSecretsSettings(props: {
   });
   const retryQuery = query.retry;
   const refreshedAt = useRef<number | null>(null);
-  const refreshSecrets = useCallback(() => {
+  function refreshSecrets() {
     refreshedAt.current = requests.current();
     void retryQuery();
-  }, [requests, retryQuery]);
+  }
   useEffect(() => {
     const token = refreshedAt.current;
     refreshedAt.current = null;
     if (token !== null && requests.isCurrent(token)) setOverrideState(null);
   }, [query.value, requests]);
-  const reloadSecrets = useCallback(() => {
+  function reloadSecrets() {
     requests.next();
     setOverrideState(null);
     void retryQuery();
-  }, [requests, retryQuery]);
-
-  useEffect(() => {
-    setOverrideState(null);
-    setEditorMode(null);
-    setDeletingSecret(null);
-    setDeletingBusy(false);
-    setConfirmingClear(false);
-    setConfirmingCopy(false);
-    setCopyingBusy(false);
-    setCopySummary(null);
-  }, [workspaceId]);
-
+  }
   useEffect(
     () =>
       bridge().onCloudSessionChanged(() => {
@@ -514,45 +488,40 @@ export function WorkspaceSecretsSettings(props: {
   );
 
   const state = overrideState ?? query.value;
+  const copyableLocalNames = copyableLocalSecretNames(state);
 
-  const handleSave = useCallback(
-    async (secret: WorkspaceSecretWriteInput) => {
-      const token = requests.next();
-      try {
-        const next = await bridge().setWorkspaceSecret({ workspaceId, secret });
-        if (!requests.isCurrent(token)) return;
-        setOverrideState(next);
-        setCopySummary(null);
-        setEditorMode(null);
-      } catch (error) {
-        if (requests.isCurrent(token)) refreshSecrets();
-        throw error;
-      }
-    },
-    [refreshSecrets, requests, workspaceId],
-  );
+  async function handleSave(secret: WorkspaceSecretWriteInput) {
+    const token = requests.next();
+    try {
+      const next = await bridge().setWorkspaceSecret({ workspaceId, secret });
+      if (!requests.isCurrent(token)) return;
+      setOverrideState(next);
+      setCopySummary(null);
+      setEditorMode(null);
+    } catch (error) {
+      if (requests.isCurrent(token)) refreshSecrets();
+      throw error;
+    }
+  }
 
-  const handleDelete = useCallback(
-    async (name: string) => {
-      const token = requests.next();
-      setDeletingBusy(true);
-      try {
-        const next = await bridge().deleteWorkspaceSecret({ workspaceId, name });
-        if (!requests.isCurrent(token)) return;
-        setOverrideState(next);
-        setCopySummary(null);
-        setDeletingSecret(null);
-      } catch (error) {
-        if (!requests.isCurrent(token)) return;
-        onError?.(ipcErrorMessage(error, "dohc could not delete this secret."), error);
-      } finally {
-        if (requests.isCurrent(token)) setDeletingBusy(false);
-      }
-    },
-    [onError, requests, workspaceId],
-  );
+  async function handleDelete(name: string) {
+    const token = requests.next();
+    setDeletingBusy(true);
+    try {
+      const next = await bridge().deleteWorkspaceSecret({ workspaceId, name });
+      if (!requests.isCurrent(token)) return;
+      setOverrideState(next);
+      setCopySummary(null);
+      setDeletingSecret(null);
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      onError?.(ipcErrorMessage(error, "dohc could not delete this secret."), error);
+    } finally {
+      if (requests.isCurrent(token)) setDeletingBusy(false);
+    }
+  }
 
-  const handleClearLocal = useCallback(async () => {
+  async function handleClearLocal() {
     const token = requests.next();
     setDeletingBusy(true);
     try {
@@ -567,15 +536,10 @@ export function WorkspaceSecretsSettings(props: {
     } finally {
       if (requests.isCurrent(token)) setDeletingBusy(false);
     }
-  }, [onError, requests, workspaceId]);
+  }
 
-  const handleCopyLocal = useCallback(async () => {
+  async function handleCopyLocal() {
     if (state?.kind !== "ready" || !state.serverUrl) return;
-    const names = copyableLocalSecretNames(state);
-    if (names.length === 0) {
-      setConfirmingCopy(false);
-      return;
-    }
     const token = requests.next();
     setCopyingBusy(true);
     try {
@@ -584,7 +548,7 @@ export function WorkspaceSecretsSettings(props: {
         input: {
           expectedServerUrl: state.serverUrl,
           ...(state.accountEmail ? { expectedAccountEmail: state.accountEmail } : {}),
-          names,
+          names: copyableLocalNames,
         },
       });
       if (!requests.isCurrent(token)) return;
@@ -613,24 +577,20 @@ export function WorkspaceSecretsSettings(props: {
     } finally {
       if (requests.isCurrent(token)) setCopyingBusy(false);
     }
-  }, [onError, requests, state, workspaceId]);
+  }
 
-  if (query.error && !state) {
+  const readError = query.error ? (
+    <RetryRow testId="workspace-secrets-retry" disabled={query.pending} onRetry={refreshSecrets}>
+      {ipcErrorMessage(query.error, "dohc could not load this workspace's secrets.")}
+    </RetryRow>
+  ) : null;
+  if (readError && (!state || state.kind === "none")) {
     return (
       <SettingsSection>
-        <div className="py-4">
-          <RetryRow
-            testId="workspace-secrets-retry"
-            disabled={query.pending}
-            onRetry={reloadSecrets}
-          >
-            {ipcErrorMessage(query.error, "dohc could not load this workspace's secrets.")}
-          </RetryRow>
-        </div>
+        <div className="py-4">{readError}</div>
       </SettingsSection>
     );
   }
-
   if (!state) {
     return <PendingState layout="panel" label="Loading workspace secrets…" />;
   }
@@ -696,9 +656,11 @@ export function WorkspaceSecretsSettings(props: {
               title={state.message}
               data-testid="workspace-secrets-unavailable"
             >
-              <SecondaryButton disabled={query.pending} onClick={reloadSecrets}>
-                Check again
-              </SecondaryButton>
+              {readError ?? (
+                <SecondaryButton disabled={query.pending} onClick={reloadSecrets}>
+                  Check again
+                </SecondaryButton>
+              )}
               {state.canDelete ? (
                 <SecondaryButton
                   data-testid="workspace-secrets-clear-local"
@@ -723,10 +685,10 @@ export function WorkspaceSecretsSettings(props: {
     query.pending || query.error !== null || query.value?.kind !== "ready"
       ? undefined
       : query.value.uses?.[name];
-  const copyableLocalNames = copyableLocalSecretNames(state);
 
   return (
     <div data-testid="workspace-secrets-panel" className="flex flex-col gap-6">
+      {readError}
       <p className="m-0 text-[13px] text-muted">
         Secrets keep API keys and private webhook links out of your automation files. An API key
         goes only to the websites you allow, and dohc doesn't show a secret again after you save it.

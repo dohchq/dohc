@@ -1,5 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
-import { deviceKind, deviceName, type DeviceKind } from "@dohc/interface-words/devices";
+import { deviceKind, deviceName, signedInAt, type DeviceKind } from "@dohc/interface-words/devices";
 import { Globe, Laptop, Smartphone, Tablet, type LucideIcon } from "../src/icons";
 import { useState } from "react";
 import { useSignIn } from "../src/account/AccountProvider";
@@ -24,16 +24,6 @@ const DEVICE_ICONS: Record<DeviceKind, LucideIcon> = {
   computer: Laptop,
   unknown: Globe,
 };
-
-// The time tells two sign-ins of one kind of device apart.
-const signedInAt = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 function SessionsScreen() {
   const signIn = useSignIn();
