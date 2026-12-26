@@ -1516,7 +1516,13 @@ impl Ydoc {
         for (k, v) in map.iter(&txn) {
             let value = match v {
                 Out::Any(any) => any_to_json(&any),
-                other => out_json(&txn, other),
+                shared => {
+                    // Decode shared maps, arrays and text exactly as settlement
+                    // does. Retain the old representation on unprojectable data.
+                    let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
+                    projection_frontmatter_value(&txn, shared.clone(), 0, &mut nodes, &mut bytes)
+                        .unwrap_or_else(|_| out_json_attr(&txn, shared))
+                }
             };
             entries.insert(k.to_string(), value);
         }
@@ -7238,6 +7244,19 @@ fn projection_frontmatter_value<T: ReadTxn>(
             }
             Ok(Value::Array(items))
         }
+        Out::YText(text) => {
+            // Foreign Y.Text properties settle as their visible string, as in yjs.
+            consume_projection_value_node(depth, remaining_nodes)?;
+            let mut value = String::new();
+            text.try_visit_items(txn, |item| -> ProjectionResult<()> {
+                if let yrs::types::text::TextItem::Letters(text) = item {
+                    *source_bytes = checked_projection_len(*source_bytes, text.len())?;
+                    append_admitted_projection_text(&mut value, text);
+                }
+                Ok(())
+            })?;
+            Ok(Value::String(value))
+        }
         Out::Any(any) => frontmatter_any(&any, depth, remaining_nodes, source_bytes),
         other => projection_out_json(txn, other, depth, remaining_nodes, source_bytes),
     }
@@ -7250,7 +7269,9 @@ fn frontmatter_any(
     bytes: &mut usize,
 ) -> ProjectionResult<Value> {
     match any {
-        Any::Number(value) => {
+        // YAML preserves negative zero. Other numbers use the same safe integer
+        // conversion as top-level Collection values via projection_any_to_json.
+        Any::Number(value) if *value == 0.0 && value.is_sign_negative() => {
             consume_projection_value_node(depth, nodes)?;
             Ok(json!(value))
         }
@@ -12007,6 +12028,62 @@ mod projection_tests {
                     .is_err());
             }
         }
+    }
+
+    #[test]
+    fn shared_frontmatter_values_match_the_saved_properties() {
+        let doc = Ydoc::wire();
+        doc.richdoc_append_paragraph("body");
+        let fields = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);
+        {
+            let mut txn = doc.doc.transact_mut();
+            let nested = fields.insert(&mut txn, "settings", yrs::MapPrelim::default());
+            nested.insert(&mut txn, "constructor", "sample");
+            nested.insert(&mut txn, "list", yrs::ArrayPrelim::from([true, false]));
+            nested.insert(&mut txn, "count", 1_i32);
+            let title = fields.insert(&mut txn, "title", yrs::TextPrelim::new("Shared title"));
+            title.format(
+                &mut txn,
+                0,
+                6,
+                yrs::types::Attrs::from([(Arc::from("bold"), Any::Bool(true))]),
+            );
+            title.insert_embed(&mut txn, 6, Any::Bool(true));
+        }
+        let markdown = doc.project(ContentKind::Richdoc).unwrap().content;
+        let saved = dohc_engine_domain::collections::markdown_frontmatter_json(&markdown).unwrap();
+        assert_eq!(saved["title"], "Shared title");
+        assert_eq!(
+            saved["settings"],
+            json!({"constructor":"sample","list":[true,false],"count":1})
+        );
+        assert_eq!(doc.frontmatter_json(), saved);
+    }
+
+    #[test]
+    fn shared_frontmatter_preserves_non_integer_number_encodings() {
+        for value in [-0.0, 0.25, 9_007_199_254_740_992.0] {
+            let mut nodes = 1;
+            let mut bytes = 0;
+            let number = frontmatter_any(&Any::Number(value), 0, &mut nodes, &mut bytes).unwrap();
+            assert!(number.is_f64());
+            assert_eq!(number.as_f64().unwrap().to_bits(), value.to_bits());
+            assert_eq!(nodes, 0);
+        }
+    }
+
+    #[test]
+    fn shared_frontmatter_text_obeys_the_remaining_byte_budget() {
+        let doc = Ydoc::wire();
+        let fields = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);
+        let mut txn = doc.doc.transact_mut();
+        let title = fields.insert(&mut txn, "title", yrs::TextPrelim::new("é"));
+        let mut nodes = MAX_PROJECTION_NODES;
+        let mut bytes = MAX_PROJECTION_BYTES - 1;
+        assert!(matches!(
+            projection_frontmatter_value(&txn, Out::YText(title), 0, &mut nodes, &mut bytes),
+            Err(CollabError::ProjectionTooLarge { actual, max }) if actual == MAX_PROJECTION_BYTES + 1 && max == MAX_PROJECTION_BYTES
+        ));
     }
 
     #[test]
