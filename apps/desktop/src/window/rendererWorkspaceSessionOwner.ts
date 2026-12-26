@@ -123,7 +123,8 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
 
     const session = this.#createSession(state, workspace, rendererDocumentId);
     state.active = session;
-    const membership = this.#workspaceMembers.get(workspace.attachmentId) ?? new Set<SenderState<Sender>>();
+    const membership =
+      this.#workspaceMembers.get(workspace.attachmentId) ?? new Set<SenderState<Sender>>();
     membership.add(state);
     this.#workspaceMembers.set(workspace.attachmentId, membership);
     return session;

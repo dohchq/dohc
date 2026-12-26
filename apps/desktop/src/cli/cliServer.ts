@@ -1019,10 +1019,7 @@ function cliNoticeOpens(opens: AgentNoticeOpens): CliNoticeOpens {
 // A history row carries only facts the path admission checked. The moment's
 // free-form summary is not sent: a rename's reads "Renamed <before> to <after>",
 // and its before path may be one current policy no longer admits.
-function rawMomentSummary(
-  moment: ChangeList["changes"][number],
-  includeFiles: boolean,
-) {
+function rawMomentSummary(moment: ChangeList["changes"][number], includeFiles: boolean) {
   return {
     id: moment.id,
     ...(HistoryOperationId.safeParse(moment.metadata.correlationId).success
@@ -1045,7 +1042,8 @@ function mcpFailure(error: unknown, fallback: string) {
 }
 
 function ownerSetup(context: CliWorkspaceContext, options: CliServerOptions) {
-  if (context.readOnly) return "Only the owner's own agents can do this. Run it from your own workspace's folder.";
+  if (context.readOnly)
+    return "Only the owner's own agents can do this. Run it from your own workspace's folder.";
   if (!options.agentSetup) return "Workspace setup is unavailable here.";
   if (agentRunActive("ownerSetup", context, options)) return AGENT_RUN_REFUSED.ownerSetup;
   return options.agentSetup;

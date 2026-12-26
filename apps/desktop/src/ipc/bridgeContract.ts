@@ -164,16 +164,12 @@ import {
   DesktopUserSettings as DesktopUserSettingsSchema,
   DesktopUserSettingsResult as DesktopUserSettingsResultSchema,
 } from "../settings/userSettings";
-import type {
-  DesktopUserSettingsResult as DesktopUserSettingsResultType,
-} from "../settings/userSettings";
+import type { DesktopUserSettingsResult as DesktopUserSettingsResultType } from "../settings/userSettings";
 import {
   WorkspaceSettingsPatch as WorkspaceSettingsPatchSchema,
   WorkspaceSettingsResult as WorkspaceSettingsResultSchema,
 } from "../workspaces/workspaceSettings";
-import type {
-  WorkspaceSettingsResult as WorkspaceSettingsResultType,
-} from "../workspaces/workspaceSettings";
+import type { WorkspaceSettingsResult as WorkspaceSettingsResultType } from "../workspaces/workspaceSettings";
 import {
   newFileTextLimitReason,
   utf8ByteLength,
@@ -3601,7 +3597,9 @@ export const SwitchWorkspaceVersionResult = z.object({
   changedFileCount: z.number().int().min(0),
 });
 
-const ConflictBinarySide = z.object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) }).nullish();
+const ConflictBinarySide = z
+  .object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) })
+  .nullish();
 
 export const WorkspaceVersionConflict = z.object({
   conflictId: OPAQUE_ID,
@@ -5665,8 +5663,11 @@ export type ShareProposalState = z.infer<typeof ShareProposalState>;
 export const ShareProposalOperation = z.enum(["write", "delete"]);
 export type ShareProposalOperation = z.infer<typeof ShareProposalOperation>;
 
-
-const ShareProposalOpIndex = z.number().int().nonnegative().max(MAX_SHARE_PROPOSAL_OPS - 1);
+const ShareProposalOpIndex = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(MAX_SHARE_PROPOSAL_OPS - 1);
 const ShareProposalFileRow = z.object({
   // Position in the submit, dense from 0, so the last valid index is one
   // below the number of files a submit may carry.
@@ -5764,13 +5765,7 @@ export const SettleShareProposalPayload = z.object({
   decision: z.enum(["accept", "decline"]),
   // Optional subset of op indices to accept. Omitted means all remaining open
   // files (accept) or declining the remaining open proposal (decline).
-  opIndices: z
-    .array(
-      ShareProposalOpIndex,
-    )
-    .min(1)
-    .max(MAX_SHARE_PROPOSAL_OPS)
-    .optional(),
+  opIndices: z.array(ShareProposalOpIndex).min(1).max(MAX_SHARE_PROPOSAL_OPS).optional(),
 });
 export type SettleShareProposalPayload = z.infer<typeof SettleShareProposalPayload>;
 
@@ -5778,7 +5773,6 @@ export const SettleShareProposalResult = z.object({
   state: z.enum(["open", "accepted", "declined"]),
 });
 export type SettleShareProposalResult = z.infer<typeof SettleShareProposalResult>;
-
 
 // What a successful submit did. The new proposal's id is not among these
 // facts: the surface re-reads its own sent changes right after, and an id that
@@ -5838,7 +5832,6 @@ export async function resolveSubmitShareChangesResult(
     });
   }
 }
-
 
 // A new Collection's batch is the largest write: its schema, an automations
 // file, and 500 records.
@@ -5924,7 +5917,6 @@ export interface ShareDirectWriteAnswerDelivery {
   acknowledge(): Promise<boolean>;
   release(): Promise<boolean>;
 }
-
 
 export const MyShareChangeRow = z.object({
   proposalId: SHARE_PROPOSAL_ID,
@@ -6553,15 +6545,17 @@ export const KeptAutomationFieldShape = z
     recordId: z.union([z.string(), z.number()]).nullable(),
   })
   .strict();
-const RestoredFile = z.object({ path: PATH_STRING, restoredMomentId: OPAQUE_ID, removed: z.boolean().optional() });
+const RestoredFile = z.object({
+  path: PATH_STRING,
+  restoredMomentId: OPAQUE_ID,
+  removed: z.boolean().optional(),
+});
 export const StopAndRestoreResult = z.discriminatedUnion("status", [
   z
     .object({
       status: z.literal("restored"),
       // Each file put back, with the forward moment its Undo restores before.
-      restored: z.array(
-        RestoredFile,
-      ),
+      restored: z.array(RestoredFile),
       // Files left for the owner to check, each with why.
       review: z.array(
         z.discriminatedUnion("reason", [
@@ -6625,9 +6619,7 @@ export const PendingStopAndRestoresResult = z.array(
     label: z.string(),
     filesUndone: z.boolean(),
     undoingFiles: z.boolean().optional(),
-    receipts: z.array(
-      RestoredFile,
-    ),
+    receipts: z.array(RestoredFile),
     result: StopAndRestoreResult,
   }),
 );
@@ -6666,11 +6658,7 @@ export type UndoStopAndRestorePayload = z.infer<typeof UndoStopAndRestorePayload
 export const UndoStopAndRestoreResult = z
   .object({
     errorMessage: z.string().max(2_000).nullable(),
-    recovered: z
-      .array(
-        RestoredFile,
-      )
-      .optional(),
+    recovered: z.array(RestoredFile).optional(),
     // Outcomes identify the submitted restore moment, newest first.
     files: z.array(
       z.discriminatedUnion("kind", [
@@ -8674,7 +8662,11 @@ export const WaitingAgentQuestions = z.strictObject({
   complete: z.boolean(),
 });
 export type WaitingAgentQuestions = z.infer<typeof WaitingAgentQuestions>;
-const canvasThreadGuard = { scope: "workspace", guard: "active-workspace", inactiveMessage: "Open this home to use its agent threads." } as const;
+const canvasThreadGuard = {
+  scope: "workspace",
+  guard: "active-workspace",
+  inactiveMessage: "Open this home to use its agent threads.",
+} as const;
 export const canvasThreadOperations = {
   listCanvasThreads: {
     capabilityId: "agent.thread.canvas.read",
@@ -8734,7 +8726,6 @@ export const canvasThreadOperations = {
     }),
     // False when `from` no longer holds.
     result: z.boolean(),
-
   },
   unlinkCanvasThread: {
     capabilityId: "agent.thread.canvas.manage",
@@ -8748,7 +8739,6 @@ export const canvasThreadOperations = {
       // With this, the thread goes only while it still lies here.
       from: CanvasThreadBounds.optional(),
     }),
-
   },
   readCanvasThread: {
     capabilityId: "agent.thread.canvas.read",
@@ -8766,14 +8756,12 @@ export const canvasThreadOperations = {
       message: z.string().trim().min(1),
       requestId: z.uuid(),
     }),
-
   },
   openCanvasThread: {
     capabilityId: "agent.thread.canvas.open",
     ...canvasThreadGuard,
     channel: "desktop:open-canvas-thread",
     payload: z.strictObject(CanvasThreadTarget),
-
   },
   readCanvasThreadQuestion: {
     capabilityId: "agent.thread.canvas.read",
@@ -9421,8 +9409,7 @@ const ARTIFACT_ASSET_DESCRIPTOR: z.ZodType<ArtifactAssetDescriptor> = z.object({
 });
 
 export const OpenEngineYDocSessionPayload = z.object({
-  allowLossySourceSha256: Sha256Hex
-    .optional(),
+  allowLossySourceSha256: Sha256Hex.optional(),
   workspaceId: WORKSPACE_ID,
   sessionId: ENGINE_YDOC_SESSION_ID,
   path: PATH_STRING,
@@ -9446,8 +9433,7 @@ export const engineYDocAdmissionOperations = {
 } satisfies OperationTable;
 
 export const RetryEngineYDocSavePayload = z.object({
-  allowLossySourceSha256: Sha256Hex
-    .optional(),
+  allowLossySourceSha256: Sha256Hex.optional(),
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
   // Save it again, on a document whose file was deleted outside dohc: main
@@ -10246,9 +10232,7 @@ export interface DohcDesktopBridge
     payload: ConfirmCollectionAutomationStepPayload,
   ): Promise<ConfirmCollectionAutomationStepResult>;
   listAutomationHolds(payload: ListAutomationHoldsPayload): Promise<ListAutomationHoldsResult>;
-  listServerAutomationHolds(
-    payload: WorkspaceIdPayload,
-  ): Promise<ListServerAutomationHoldsResult>;
+  listServerAutomationHolds(payload: WorkspaceIdPayload): Promise<ListServerAutomationHoldsResult>;
   resetAutomationHolds(payload: WorkspaceIdPayload): Promise<ResetAutomationHoldsResult>;
   revealAutomationHolds(payload: WorkspaceIdPayload): Promise<void>;
   dismissAutomationStops(payload: DismissAutomationStopsPayload): Promise<void>;

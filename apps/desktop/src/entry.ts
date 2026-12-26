@@ -32,8 +32,8 @@ await runLaunchEntry({
     } catch (recordError) {
       console.error("[desktop] Could not keep a crash report:", recordError);
     }
-    const {title,content}=startupFailureBox(error);
-    dialog.showErrorBox(title,content);
+    const { title, content } = startupFailureBox(error);
+    dialog.showErrorBox(title, content);
   },
   checkForUpdate: async (failure) => {
     const { checkForUpdateBeforeMain } = await import("./launch/launchRecovery");

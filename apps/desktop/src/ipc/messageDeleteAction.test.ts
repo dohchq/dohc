@@ -49,9 +49,7 @@ function harness(options: { shareView?: unknown } = {}) {
         deleteMessage(operation as Parameters<typeof deleteMessage>[0], { threadId, messageId }),
     },
   );
-  const bridge = operationTablesBridge((channel, payload) =>
-    listeners.get(channel)!({}, payload),
-  );
+  const bridge = operationTablesBridge((channel, payload) => listeners.get(channel)!({}, payload));
   return { bridge, deleteMessage, workspace, relay, remote, serverAnswered };
 }
 

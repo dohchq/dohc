@@ -13,12 +13,7 @@ function fakeSettingsWatch() {
   let fail: ((error: Error) => void) | null = null;
   const close = vi.fn();
   const watchSettings = vi.fn(
-    (
-      _directory: string,
-      _fileName: string,
-      next: () => void,
-      onError: (error: Error) => void,
-    ) => {
+    (_directory: string, _fileName: string, next: () => void, onError: (error: Error) => void) => {
       listener = next;
       fail = onError;
       return { close };

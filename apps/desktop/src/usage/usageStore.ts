@@ -307,7 +307,14 @@ export function createUsageStore(deps: {
     return loading;
   }
   function snapshot(cleanExit = false): UsageSnapshot {
-    return structuredClone<UsageSnapshot>({ version: 1, enabled, cleanExit, days: [...days.values()], counts: [...counts.values()], coverage: [...coverage.values()] });
+    return structuredClone<UsageSnapshot>({
+      version: 1,
+      enabled,
+      cleanExit,
+      days: [...days.values()],
+      counts: [...counts.values()],
+      coverage: [...coverage.values()],
+    });
   }
   function storedSnapshot(cleanExit = false): StoredSnapshot {
     const current: StoredSnapshot = snapshot(cleanExit);

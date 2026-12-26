@@ -92,12 +92,7 @@ export function watchSettingsFile(options: {
   };
   const open = (): boolean => {
     try {
-      watcher = start(
-        options.directory,
-        options.fileName,
-        changed,
-        restartLater,
-      );
+      watcher = start(options.directory, options.fileName, changed, restartLater);
       return true;
     } catch (error) {
       restartLater(error instanceof Error ? error : new Error(String(error)));

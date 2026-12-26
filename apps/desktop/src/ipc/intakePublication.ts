@@ -108,18 +108,18 @@ export async function settleTogether<const T extends readonly unknown[]>(
   const signal = AbortSignal.any([parentSignal, controller.signal]);
   let failure: { error: unknown } | undefined;
   const results = await Promise.allSettled(
-      tasks.map(async (task: (signal: AbortSignal) => Promise<unknown>) => {
-        try {
-          return await task(signal);
-        } catch (error) {
-          failure ??= { error };
-          controller.abort(error);
-          throw error;
-        }
-      }),
-    );
-    if (failure) throw failure.error;
-    return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as never;
+    tasks.map(async (task: (signal: AbortSignal) => Promise<unknown>) => {
+      try {
+        return await task(signal);
+      } catch (error) {
+        failure ??= { error };
+        controller.abort(error);
+        throw error;
+      }
+    }),
+  );
+  if (failure) throw failure.error;
+  return results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as never;
 }
 
 export const UPLOAD_CONCURRENCY = 4;
@@ -150,8 +150,8 @@ export async function uploadFiles<File>(
     }
   };
   await Promise.allSettled(
-      Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker),
-    );
+    Array.from({ length: Math.min(UPLOAD_CONCURRENCY, files.length) }, worker),
+  );
   if (failure) throw failure.error;
 }
 

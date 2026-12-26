@@ -72,15 +72,8 @@ function lastOpenedWorkspaceId(workspaces: WorkspaceSummary[]): string | undefin
 }
 
 export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
-  const {
-    app,
-    Menu,
-    dialog,
-    process,
-    workspaceSummaries,
-    currentUpdateState,
-    createMainWindow,
-  } = dependencies;
+  const { app, Menu, dialog, process, workspaceSummaries, currentUpdateState, createMainWindow } =
+    dependencies;
 
   let applicationMenuCanInstallUpdate: boolean | null = null;
   type MenuOffers = CreateOffers & { workspaceOpen: boolean };
@@ -173,7 +166,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     // Chromium can reset zoom during navigation. Reapply the current level,
     // including any change made while the window was loading.
     const apply = () => {
-      if (knownZoomLevel !== null && !window.isDestroyed()) window.webContents.setZoomLevel(knownZoomLevel);
+      if (knownZoomLevel !== null && !window.isDestroyed())
+        window.webContents.setZoomLevel(knownZoomLevel);
     };
     apply();
     window.once("ready-to-show", apply);
@@ -333,11 +327,7 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     if (!app.isReady()) return;
     const offers = targetCreateOffers();
     const applied = applicationMenuCreateOffers;
-    if (
-      applied &&
-      applied.write === offers.write &&
-      applied.workspaceOpen === offers.workspaceOpen
-    )
+    if (applied && applied.write === offers.write && applied.workspaceOpen === offers.workspaceOpen)
       return;
     refreshApplicationMenu();
   }

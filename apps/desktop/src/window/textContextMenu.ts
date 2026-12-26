@@ -62,10 +62,15 @@ function textMenuTemplate(
             label: suggestion,
             click: () => contents.replaceMisspelling(suggestion),
           })),
-          { label: "Add to dictionary", click: () => contents.session.addWordToSpellCheckerDictionary(misspelled) },
+          {
+            label: "Add to dictionary",
+            click: () => contents.session.addWordToSpellCheckerDictionary(misspelled),
+          },
         ]
       : [],
-    mac && words ? [{ label: lookUpLabel(words), click: () => contents.showDefinitionForSelection() }] : [],
+    mac && words
+      ? [{ label: lookUpLabel(words), click: () => contents.showDefinitionForSelection() }]
+      : [],
     ...(params.isEditable
       ? [
           mac
@@ -99,9 +104,7 @@ function textMenuTemplate(
 // facts about the right-click. The renderer's workbench menus cancel the DOM
 // event, and a cancelled event never reaches this handler, so the two never
 // both open.
-export function installTextContextMenu(
-  window: BrowserWindow,
-): void {
+export function installTextContextMenu(window: BrowserWindow): void {
   const contents = window.webContents;
   contents.on("context-menu", (_event, params) => {
     // Only the window's own page gets the menu. Any other frame, such as an

@@ -4,7 +4,10 @@
 // automations it names them from; nothing here touches Electron or process
 // state.
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
-import type { VersionedTextMomentSummary, VersionedTextConflictRecord } from "@dohc/workspace-contracts/engine";
+import type {
+  VersionedTextMomentSummary,
+  VersionedTextConflictRecord,
+} from "@dohc/workspace-contracts/engine";
 import type {
   WorkspaceEngineCapture,
   WorkspaceEngineMomentDetail,
@@ -279,7 +282,9 @@ export function engineMomentDetailForIpc(
   };
 }
 
-export function versionConflictForIpc(conflict: VersionedTextConflictRecord): WorkspaceVersionConflict {
+export function versionConflictForIpc(
+  conflict: VersionedTextConflictRecord,
+): WorkspaceVersionConflict {
   // Record-level kind answers one question: can these two sides be combined as
   // text? Only the live sides decide it. A binary BASE is history, and keying
   // on it would hide two readable texts behind a binary notice; a binary

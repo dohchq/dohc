@@ -8,7 +8,11 @@ import {
   type RendererWorkspaceSender,
 } from "./rendererWorkspaceSessionOwner";
 
-vi.mock("node:fs", async (load) => ({ ...await load<typeof import("node:fs")>(), readFileSync: () => null, writeFileSync: vi.fn() }));
+vi.mock("node:fs", async (load) => ({
+  ...(await load<typeof import("node:fs")>()),
+  readFileSync: () => null,
+  writeFileSync: vi.fn(),
+}));
 vi.mock("electron", () => ({
   app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
   BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn() }),

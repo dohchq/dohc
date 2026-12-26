@@ -4901,7 +4901,9 @@ describe("CLI socket server", () => {
     await context.store.startChannelThread({
       workspaceId: WORKSPACE_ID,
       channelId: channels.find((channel) => channel.slug === "general")!.id,
-      title: "Orchards", body: "A question", authorActorKey: null,
+      title: "Orchards",
+      body: "A question",
+      authorActorKey: null,
       author: { kind: "human", displayName: "Sam" },
     });
     const search = (filter: { from?: string; since?: string }) =>

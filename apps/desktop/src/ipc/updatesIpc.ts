@@ -98,15 +98,14 @@ export function createUpdateActions(dependencies: {
   return {
     check: async () => {
       const controller = dependencies.autoUpdateController;
-      if (!controller)
-        return { checked: false, state: currentUpdateState() };
+      if (!controller) return { checked: false, state: currentUpdateState() };
       return controller.checkForUpdates(true);
     },
     download: async () =>
       dependencies.autoUpdateController?.downloadUpdate() ?? {
-          accepted: false,
-          state: currentUpdateState(),
-        },
+        accepted: false,
+        state: currentUpdateState(),
+      },
     install: () => dependencies.installUpdate(),
   };
 }

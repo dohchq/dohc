@@ -1,8 +1,5 @@
 import type { SetChatArchivedPayload } from "../ipc/bridgeContract";
-import {
-  MAX_ARCHIVED_CHATS,
-  type DesktopUserSettings,
-} from "./userSettings";
+import { MAX_ARCHIVED_CHATS, type DesktopUserSettings } from "./userSettings";
 
 /**
  * Where one chat sits in this person's sidebar: in its list, in Archived, or

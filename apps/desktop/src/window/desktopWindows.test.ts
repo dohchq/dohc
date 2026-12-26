@@ -151,8 +151,7 @@ function fixture(
     currentUpdateState: vi.fn(() => ({ canInstall })),
     focusedWindow: () => focused?.native ?? null,
     focusedWebContents: () => focusedContents?.native ?? null,
-    createOffersFor: (workspaceId) =>
-      offers[workspaceId] ?? { write: true },
+    createOffersFor: (workspaceId) => offers[workspaceId] ?? { write: true },
     stepWindowZoom: vi.fn(async () => structuredClone(stored)),
     createMainWindow: vi.fn((options) => {
       createdOptions.push(options);

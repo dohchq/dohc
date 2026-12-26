@@ -17,20 +17,38 @@ describe("desktop relay helpers", () => {
   // version is "the whole tracked workspace" to the engine — so a relay that
   // merely omits or corrupts the field would disarm the containment.
   it("refuses a share whose selector it cannot read, instead of widening the grant", async () => {
-    const valid = {shareId: "share-a", genericChatWritable: true, access: "view", selector: { paths: ["docs"], versionId: null }};
-    const {selector, ...withoutSelector} = valid;
-    const {access: _access, ...withoutAccess} = valid;
-    const {genericChatWritable: _writable, ...withoutWritable} = valid;
-    await expect(fetchShareViewInfo({ relay: relay(vi.fn<typeof globalThis.fetch>(async () => Response.json(valid))), shareId: valid.shareId })).resolves.toMatchObject({selector});
+    const valid = {
+      shareId: "share-a",
+      genericChatWritable: true,
+      access: "view",
+      selector: { paths: ["docs"], versionId: null },
+    };
+    const { selector, ...withoutSelector } = valid;
+    const { access: _access, ...withoutAccess } = valid;
+    const { genericChatWritable: _writable, ...withoutWritable } = valid;
+    await expect(
+      fetchShareViewInfo({
+        relay: relay(vi.fn<typeof globalThis.fetch>(async () => Response.json(valid))),
+        shareId: valid.shareId,
+      }),
+    ).resolves.toMatchObject({ selector });
     const unreadable = [
       withoutSelector,
-      ...[null, "docs", {versionId: "v1"}, {paths: ["docs", 7], versionId: null}, {paths: [""], versionId: null}, {paths: ["docs"], versionId: ""}, {paths: [], versionId: null}].map(selector => ({...valid, selector})),
+      ...[
+        null,
+        "docs",
+        { versionId: "v1" },
+        { paths: ["docs", 7], versionId: null },
+        { paths: [""], versionId: null },
+        { paths: ["docs"], versionId: "" },
+        { paths: [], versionId: null },
+      ].map((selector) => ({ ...valid, selector })),
       withoutAccess,
       // A retired nested level cannot substitute for the required top-level access.
-      {...withoutAccess, selector: {...selector, access:"edit"}},
-      ...["View"," view","read-only",null].map(access => ({...valid, access})),
+      { ...withoutAccess, selector: { ...selector, access: "edit" } },
+      ...["View", " view", "read-only", null].map((access) => ({ ...valid, access })),
       withoutWritable,
-      {...valid, genericChatWritable: "yes"},
+      { ...valid, genericChatWritable: "yes" },
     ];
     for (const body of unreadable) {
       await expect(

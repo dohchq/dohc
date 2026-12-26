@@ -1,9 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import {
-  hasPrimaryModifier,
-  matchShellShortcut,
-} from "./shortcutRegistry";
+import { hasPrimaryModifier, matchShellShortcut } from "./shortcutRegistry";
 
 describe("shell shortcut matching", () => {
   const press = (key: string, init: KeyboardEventInit = {}) =>

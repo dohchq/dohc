@@ -571,7 +571,12 @@ export function createWorkspaceFilesIpc<
           event.sender,
           input.workspaceId,
           "File import stopped because this window changed workspaces.",
-          (operation) => importInto(operation, droppedPaths, listWorkspaces().map((ws) => ws.rootPath)),
+          (operation) =>
+            importInto(
+              operation,
+              droppedPaths,
+              listWorkspaces().map((ws) => ws.rootPath),
+            ),
         );
       }
       const inactiveMessage = "File import stopped because this window changed workspaces.";
@@ -603,11 +608,11 @@ export function createWorkspaceFilesIpc<
       const read = () => readOwnedWorkspaceTextFor(operation.workspace, input.relativePath);
       if (input.expectedVersionId !== undefined && withVersionLock) {
         return withVersionLock(operation.workspace, async (activeVersionId) => {
-            if (activeVersionId !== input.expectedVersionId) {
-              throw peekVersionMismatchError();
-            }
-            return await read();
-          });
+          if (activeVersionId !== input.expectedVersionId) {
+            throw peekVersionMismatchError();
+          }
+          return await read();
+        });
       }
       return read();
     },
@@ -686,7 +691,13 @@ export function createWorkspaceFilesIpc<
           const files: PickImageFilesResult["files"] = [];
           const warnings: string[] = [];
           if (picked.length > MAX_PICKED_IMAGES)
-            warnings.push("You chose " + picked.length + " images. Only the first " + MAX_PICKED_IMAGES + " can be added at once.");
+            warnings.push(
+              "You chose " +
+                picked.length +
+                " images. Only the first " +
+                MAX_PICKED_IMAGES +
+                " can be added at once.",
+            );
           for (const path of picked.slice(0, MAX_PICKED_IMAGES)) {
             try {
               const info = await stat(path);
@@ -695,7 +706,14 @@ export function createWorkspaceFilesIpc<
                 continue;
               }
               if (info.size > WRITE_ASSET_MAX_BYTES) {
-                warnings.push(basename(path) + " is " + info.size + " bytes. The limit is " + WRITE_ASSET_MAX_BYTES + " bytes per image.");
+                warnings.push(
+                  basename(path) +
+                    " is " +
+                    info.size +
+                    " bytes. The limit is " +
+                    WRITE_ASSET_MAX_BYTES +
+                    " bytes per image.",
+                );
                 continue;
               }
               files.push({

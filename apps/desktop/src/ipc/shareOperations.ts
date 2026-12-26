@@ -96,7 +96,11 @@ import {
 import type { OperationTable } from "./operationTable";
 
 function activeShareGuard(action: string) {
-  return {scope: "workspace", guard: "active-workspace", inactiveMessage: action + " stopped because this window changed workspaces."} as const;
+  return {
+    scope: "workspace",
+    guard: "active-workspace",
+    inactiveMessage: action + " stopped because this window changed workspaces.",
+  } as const;
 }
 const sharingGuard = activeShareGuard("Sharing");
 const shareChangesGuard = activeShareGuard("Share changes");

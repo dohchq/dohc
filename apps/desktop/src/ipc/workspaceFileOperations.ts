@@ -32,18 +32,17 @@ import {
 import type { OperationTable } from "./operationTable";
 import { DocumentPreviewResult } from "./documentPreview";
 
-const mutationReason = "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.";
+const mutationReason =
+  "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.";
 const mutationCheck = {
-      check:
-        "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
-      reason:
-        mutationReason,
-    } as const;
+  check: "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
+  reason: mutationReason,
+} as const;
 const dialogCheck = {
-      check: "exactRendererWorkspaceReferences.capture/withReference",
-      reason:
-        "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
-    } as const;
+  check: "exactRendererWorkspaceReferences.capture/withReference",
+  reason:
+    "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
+} as const;
 
 export const workspaceFileOperations = {
   listWorkspaceFiles: {
@@ -82,8 +81,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + moveWorkspacePathByHand/withExclusiveWorkspaceOperation",
-      reason:
-        mutationReason,
+      reason: mutationReason,
     },
     payload: MoveWorkspacePathPayload,
     result: MoveWorkspacePathResult,
@@ -96,8 +94,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + deleteWorkspacePathByHand/withExclusiveWorkspaceOperation",
-      reason:
-        mutationReason,
+      reason: mutationReason,
     },
     payload: DeleteWorkspacePathPayload,
     result: DeleteWorkspacePathResult,
@@ -110,8 +107,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + undoWorkspaceHistoryOperation/withExclusiveWorkspaceOperation",
-      reason:
-        mutationReason,
+      reason: mutationReason,
     },
     payload: UndoHistoryOperationPayload,
     result: UndoHistoryOperationResult,

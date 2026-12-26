@@ -301,13 +301,18 @@ describe("registered workspace file handlers", () => {
     await writeFile(small, "ok");
     await writeFile(large, "");
     await truncate(large, WRITE_ASSET_MAX_BYTES + 1);
-    h.openDialog.mockResolvedValueOnce({ canceled: false, filePaths: [large, ...Array<string>(MAX_PICKED_IMAGES).fill(small)] });
+    h.openDialog.mockResolvedValueOnce({
+      canceled: false,
+      filePaths: [large, ...Array<string>(MAX_PICKED_IMAGES).fill(small)],
+    });
     const result = await h.invoke(workspaceFileOperations.pickImageFiles.channel);
     expect(result).toMatchObject({
       files: Array.from({ length: MAX_PICKED_IMAGES - 1 }, () => ({ name: "small.png" })),
       warning: expect.stringContaining("You chose " + (MAX_PICKED_IMAGES + 1) + " images"),
     });
-    expect(result).toMatchObject({ warning: expect.stringContaining("large.png is " + (WRITE_ASSET_MAX_BYTES + 1) + " bytes") });
+    expect(result).toMatchObject({
+      warning: expect.stringContaining("large.png is " + (WRITE_ASSET_MAX_BYTES + 1) + " bytes"),
+    });
   });
 
   it("asks about files too large to sync before a canvas import copies anything", async () => {

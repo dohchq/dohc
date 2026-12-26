@@ -10,11 +10,16 @@ export const LIVE_STOP_EDITS_PENDING_RESUME =
 
 const HOST_STOP_REFUSALS = {
   "host-paused": LIVE_STOP_EDITS_PENDING_RESUME,
-  "host-diverged": "Live editing did not stop. The server's copy of this workspace no longer matches the synced one. Contact the server's operator.",
-  "host-no-edit-grant": "Live editing did not stop. The server may hold recent edits, but it only loads documents shared with Edit access. Share this one with Edit access again, then try again.",
-  "host-moved": "Live editing did not stop. The server may hold recent edits, but it only loads this document from {path}. Put it back there, then try again.",
-  "host-start-failed": "Live editing did not stop. The server could not load this document and may hold recent edits. Contact the server's operator, then try again.",
-  "host-not-loaded": "Live editing did not stop. The server has not loaded this document yet and may hold recent edits to it. Try again in a moment.",
+  "host-diverged":
+    "Live editing did not stop. The server's copy of this workspace no longer matches the synced one. Contact the server's operator.",
+  "host-no-edit-grant":
+    "Live editing did not stop. The server may hold recent edits, but it only loads documents shared with Edit access. Share this one with Edit access again, then try again.",
+  "host-moved":
+    "Live editing did not stop. The server may hold recent edits, but it only loads this document from {path}. Put it back there, then try again.",
+  "host-start-failed":
+    "Live editing did not stop. The server could not load this document and may hold recent edits. Contact the server's operator, then try again.",
+  "host-not-loaded":
+    "Live editing did not stop. The server has not loaded this document yet and may hold recent edits to it. Try again in a moment.",
 } as const;
 
 type HostStopCode = keyof typeof HOST_STOP_REFUSALS;

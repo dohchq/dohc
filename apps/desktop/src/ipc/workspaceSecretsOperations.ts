@@ -11,7 +11,14 @@ import type { OperationTable } from "./operationTable";
 const WorkspaceSecretWorkspace = z.object({ workspaceId: z.string().min(1).max(256) }).strict();
 
 function secretGuard(reason: string) {
-  return { scope: "workspace", guard: "trusted-sender", handlerCheck: { check: "workspaceSecretsHandlers.currentRendererSession", reason: "The sender must show this workspace; " + reason } } as const;
+  return {
+    scope: "workspace",
+    guard: "trusted-sender",
+    handlerCheck: {
+      check: "workspaceSecretsHandlers.currentRendererSession",
+      reason: "The sender must show this workspace; " + reason,
+    },
+  } as const;
 }
 const relaySecretGuard = secretGuard("relay calls run without a workspace lease.");
 

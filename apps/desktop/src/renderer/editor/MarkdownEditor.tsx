@@ -767,7 +767,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       // write+insert path paste and drop use.
       pickImages: async () => {
         const context = imageContextRef.current;
-        const { files, warning } = await bridge().pickImageFiles({ workspaceId: context.workspaceId });
+        const { files, warning } = await bridge().pickImageFiles({
+          workspaceId: context.workspaceId,
+        });
         if (imageContextRef.current !== context) return [];
         if (warning) reportErrorRef.current?.({ message: warning, retry: null });
         return files;

@@ -267,7 +267,12 @@ describe("share changes IPC contract", () => {
   // would be a client claiming which grant it is writing through.
   it("takes no share id from the renderer on either recipient channel", () => {
     expect(
-      Object.keys(shareProposalOperations.submitShareChanges.payload.parse({ workspaceId: "ws-1", shareId: "share-9" })),
+      Object.keys(
+        shareProposalOperations.submitShareChanges.payload.parse({
+          workspaceId: "ws-1",
+          shareId: "share-9",
+        }),
+      ),
     ).toEqual(["workspaceId"]);
     expect(
       Object.keys(

@@ -17,12 +17,8 @@ export function createDesktopTray(dependencies: {
   linuxTrayShown(): Promise<boolean>;
   hasWindow(): boolean;
 }) {
-  const {
-    readCachedUserSettingsFile,
-    stateDir,
-    chatDispatchService,
-    showOrCreateMainWindow,
-  } = dependencies;
+  const { readCachedUserSettingsFile, stateDir, chatDispatchService, showOrCreateMainWindow } =
+    dependencies;
 
   let dispatchTray: Tray | null = null;
   let dispatchEnabled = false;

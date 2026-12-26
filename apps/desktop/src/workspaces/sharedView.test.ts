@@ -947,17 +947,18 @@ describe("a shared view refresh that stops partway", () => {
     failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
     const events: string[] = [];
     const outcome = await share.refresh({
-      pull: request => share.pull({
-        ...request,
-        recordChangedPaths: async paths => {
-          events.push("changed");
-          await request.recordChangedPaths?.(paths);
-        },
-        recordCollisions: async paths => {
-          events.push("collisions");
-          await request.recordCollisions?.(paths);
-        },
-      }),
+      pull: (request) =>
+        share.pull({
+          ...request,
+          recordChangedPaths: async (paths) => {
+            events.push("changed");
+            await request.recordChangedPaths?.(paths);
+          },
+          recordCollisions: async (paths) => {
+            events.push("collisions");
+            await request.recordCollisions?.(paths);
+          },
+        }),
     });
     expect(outcome).toMatchObject({ ok: false });
     expect(events).toEqual(["changed"]);

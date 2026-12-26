@@ -133,10 +133,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         deps.queueCloudSync(operation.workspace.workspaceId);
       }
     },
-    archive: (
-      operation: VersionOperation,
-      input: { versionId: string; archived: boolean },
-    ) =>
+    archive: (operation: VersionOperation, input: { versionId: string; archived: boolean }) =>
       change(
         operation,
         "agent",

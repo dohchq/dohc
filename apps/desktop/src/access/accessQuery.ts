@@ -86,9 +86,7 @@ function accessPage(
   return {
     rows: selected,
     nextCursor:
-      lo + selected.length < rows.length
-        ? encodeAccessCursor(query, key(selected.at(-1)!))
-        : null,
+      lo + selected.length < rows.length ? encodeAccessCursor(query, key(selected.at(-1)!)) : null,
   };
 }
 

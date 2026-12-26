@@ -1,6 +1,5 @@
 import { posthogProject } from "@dohc/service-http/telemetry";
 
-
 // The PostHog project a release build reports to. electron.vite.config.ts
 // compiles it in from DOHC_POSTHOG_KEY, DOHC_POSTHOG_HOST and
 // DOHC_DESKTOP_DIST; an empty value names no project.

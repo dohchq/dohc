@@ -185,7 +185,9 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
       throw new Error("Invalid share id.");
     }
     const base = defaultWorkspaceRoot(effectiveHome());
-    const root = (input.unused ? await freeFolder(`${base}/shared`, input.shareId) : null) ?? `${base}/shared/${input.shareId}`;
+    const root =
+      (input.unused ? await freeFolder(`${base}/shared`, input.shareId) : null) ??
+      `${base}/shared/${input.shareId}`;
     approveRoot(root);
     return DefaultShareRootResult.parse(root);
   });

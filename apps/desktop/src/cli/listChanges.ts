@@ -9,7 +9,13 @@ const MAX_PAGES_WITH_CHANGES = 40;
 const MAX_SCAN_MS = 15_000;
 
 /** The changes one list answer holds, newest first, and whether older ones follow. */
-export type ChangeList = { changes: Pick<VersionedTextMomentSummary, "id" | "recordedAtMs" | "operation" | "path" | "versionId" | "metadata" | "authors">[]; more: boolean };
+export type ChangeList = {
+  changes: Pick<
+    VersionedTextMomentSummary,
+    "id" | "recordedAtMs" | "operation" | "path" | "versionId" | "metadata" | "authors"
+  >[];
+  more: boolean;
+};
 
 // This list never shows protected files or version markers, so past the first
 // page their streams start at the end. Otherwise they would take rows from each page.

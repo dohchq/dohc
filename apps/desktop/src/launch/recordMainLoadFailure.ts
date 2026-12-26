@@ -16,7 +16,7 @@ export function recordMainLoadFailure(error: unknown): void {
     path: join(stateDir(), "crash-report.json"),
     endpoint: null,
     facts: crashFacts,
-    codeFrame: createCodeFrames(codeRoots,process.platform),
+    codeFrame: createCodeFrames(codeRoots, process.platform),
     onChanged: () => undefined,
   }).record({ kind: "main-exception", error, origin: "module-load" });
 }
