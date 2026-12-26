@@ -180,7 +180,7 @@ test("keeps the viewer bearer and authored credential probes outside page reach"
       hasPositiveMaxAge: true,
       valueHasOpaqueShape: true,
     };
-    expect(cookieEvidence).toHaveLength(2);
+    expect(cookieEvidence.length).toBe(2);
     expect(
       Object.fromEntries(
         cookieEvidence.map(({ name, attributes, hasPositiveMaxAge, valueHasOpaqueShape }) => [
