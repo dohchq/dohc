@@ -3101,10 +3101,21 @@ export function createWorkspaceEngineCapture(
     }
   }
 
+  // A later write in the same batch can take a kept name, even through
+  // another spelling of its parent. Reserve the names across all folders,
+  // including those that arrive separately after the ordinary writes.
+  function reserveCopyNames(batch: readonly { path: string }[]) {
+    let names: Set<string> | undefined;
+    return (path: string) => {
+      names ??= new Set(batch.flatMap((entry) => entry.path.split("/").map(pathCollisionKey)));
+      return names.has(pathCollisionKey(basename(path)));
+    };
+  }
+
   // Applies engine-owned state to the workspace folder, registering each
   // delete as an expected removal so the watcher does not read it as a user
-  // edit. Throws on the first failed operation; that operation's registration
-  // is cancelled so it can never swallow a later real user edit.
+  // edit. Throws on the first failed operation. Its registration is cancelled
+  // so it can never swallow a later real user edit.
   async function materialize(
     operations: readonly MaterializeOperation[],
     policy: WorkspaceEnginePolicySnapshot,
@@ -3112,6 +3123,7 @@ export function createWorkspaceEngineCapture(
     copy: "unrecorded" | "always" = "unrecorded",
     // Only sync passes this. It waits for a file it can't write, and names it.
     engineHeads?: { path: string; diskSha256: string | null }[],
+    nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
     let context:
       | Promise<{ engine: Awaited<ReturnType<typeof engineStore>>; versionId: string }>
@@ -3267,7 +3279,10 @@ export function createWorkspaceEngineCapture(
               : operation.kind === "write"
                 ? Buffer.from(operation.text)
                 : operation.bytes,
-            (path) => assertEngineWritablePath(path, policy, { fits: operation.fits }),
+            (path) => {
+              assertEngineWritablePath(path, policy, { fits: operation.fits });
+              return !nameTaken(path);
+            },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
             stored
               ? async (diskSha256, keepAs) => {
@@ -3282,6 +3297,9 @@ export function createWorkspaceEngineCapture(
             engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
             continue;
           }
+          // An aliased parent can make the engine leave the arrival pending.
+          // A replay that finds the same bytes has no disk work to repeat.
+          if (stored && checked.diskSha256 === stored.sha256) continue;
           if (operation.kind === "write-binary") {
             const { bytes } = operation;
             await diskWriter.writeBinaryFile(
@@ -9638,9 +9656,10 @@ export function createWorkspaceEngineCapture(
               return materializeBinaryWrite(engine, snapshot.versionId, snapshot.path, target.fits);
             return { path: snapshot.path, kind: "write", text: snapshot.text, fits: target.fits };
           };
+          const nameTaken = reserveCopyNames(changed);
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: { path: string; diskSha256: string | null }[] = [];
-            await materialize(operations, policy, "unrecorded", heads);
+            await materialize(operations, policy, "unrecorded", heads, nameTaken);
             if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;

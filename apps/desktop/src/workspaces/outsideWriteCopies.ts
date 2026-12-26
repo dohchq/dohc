@@ -222,7 +222,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
   async function keepCopy(
     path: string,
     source: CopySource,
-    admitCopy: (path: string) => void,
+    admitCopy: (path: string) => boolean,
     keepOriginal?: KeepOriginal,
   ) {
     const { absolute, entry, sha256 } = source;
@@ -301,7 +301,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         shortStem = candidate;
       }
       copy = posix.join(posix.dirname(path), `${shortStem}${suffix}`);
-      admitCopy(copy);
+      if (!admitCopy(copy)) continue;
       destination = await checked(copy);
       if (keepOriginal) {
         // The engine moves the original itself, so an editor that still has
@@ -368,7 +368,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     beforeWrite(
       path: string,
       incoming: Uint8Array | StoredContent | null,
-      admitCopy: (path: string) => void,
+      admitCopy: (path: string) => boolean,
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
       keepOriginal?: KeepOriginal,
     ): Promise<{ kept: boolean; useHead: boolean; diskSha256: string | null }> {
@@ -378,10 +378,9 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         const diskSha256 = source.sha256;
         // History failures stop the write without suggesting a folder-access fix.
         if (
-          (!keepOriginal || plain) &&
-          ((incoming !== null &&
+          (incoming !== null &&
             (incoming instanceof Uint8Array ? sha256Hex(incoming) : incoming.sha256) === diskSha256) ||
-            (await isRecorded(path, diskSha256)))
+          ((!keepOriginal || plain) && (await isRecorded(path, diskSha256)))
         )
           return { kept: false, useHead: plain, diskSha256 };
         return {

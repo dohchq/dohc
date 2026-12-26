@@ -28,12 +28,12 @@ describe("materialization keeps outside bytes before replacement", () => {
     const { rootPath, workspace, copies, recorded, isRecorded } = await setup();
     await writeFile(join(rootPath, "n.md"), Buffer.from([65, 255, 0, 10]));
     recorded.set("n.md", hash("BASE"));
-    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
+    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => true, isRecorded);
     const rows = await outsideWriteCopies(workspace).list();
     expect(rows).toEqual([["n.md", "n (kept copy).md", expect.any(String)]]);
     expect(await readFile(join(rootPath, rows[0]![1]))).toEqual(Buffer.from([65, 255, 0, 10]));
     expect(await readFile(join(rootPath, "n.md"))).toEqual(Buffer.from([65, 255, 0, 10]));
-    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
+    await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => true, isRecorded);
     expect(await copies.list()).toEqual(rows);
   });
 
@@ -48,7 +48,7 @@ describe("materialization keeps outside bytes before replacement", () => {
         copies.beforeWrite(
           "film.mov",
           { sha256: hash("incoming") },
-          () => undefined,
+          () => true,
           isRecorded,
           async (_, name) => {
             const destination = join(rootPath, name);
@@ -76,7 +76,7 @@ describe("materialization keeps outside bytes before replacement", () => {
       new Error("receipt flush failed"),
     );
     const cause = await copies
-      .beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded)
+      .beforeWrite("n.md", Buffer.from("OWNER-1"), () => true, isRecorded)
       .catch((error) => error as unknown);
     expect(cause).toBeInstanceOf(Error);
     const error = await OutsideWriteCopyError.from("n.md", cause, rootPath);

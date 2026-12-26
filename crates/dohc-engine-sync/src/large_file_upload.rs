@@ -72,6 +72,21 @@ pub struct LargeFileRefusal {
     pub error: RelayError,
 }
 
+impl PushWorkspaceProgress {
+    /// The caller stopped waiting for parts. Report the files that already
+    /// finished or were refused before this one, just as at the send budget.
+    pub fn unfinished_large_files(&self) -> LargeFilesSent {
+        LargeFilesSent {
+            has_more: true,
+            ..self
+                .large_files
+                .as_ref()
+                .map(|pass| pass.sent.clone())
+                .unwrap_or_default()
+        }
+    }
+}
+
 /// A file can change here while its home does not sync. A question about it
 /// can't be answered until it shows that.
 fn show_files_in_questions(

@@ -286,8 +286,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let backoffDueAtMs: number | null = null;
   // Set while large files wait for their next try.
   let largeFilesTimer: ReturnType<typeof setTimeout> | undefined;
-  // Sharing and waiting moves can take the next pass without sending parts.
-  let largeFilesHaveMore = false;
+  // A queued edit or an unfinished batch needs a send. A pending count alone
+  // can also mean the last pull failed, which should not bypass a refusal.
+  let largeFilesPending = false;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -738,10 +739,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const sendLargeFiles = async () => {
       if (!operations.sendLargeFiles || pushed || guard || uploadRefused || pushHasMore || stopped)
         return;
-      if (largeFilesTimer !== undefined && !retrying && beforePending === 0) return;
+      if (largeFilesTimer !== undefined && !retrying && !largeFilesPending) return;
       clearTimeout(largeFilesTimer);
       largeFilesTimer = undefined;
-      largeFilesHaveMore = false;
+      largeFilesPending = false;
       let retryMs = LARGE_FILES_RETRY_MS;
       let sent: LargeFilesSent | undefined;
       try {
@@ -766,7 +767,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         largeFilesTimer = timer;
       }
       if (!sent?.accepted) return;
-      largeFilesHaveMore = sent.hasMore;
+      largeFilesPending ||= sent.hasMore;
       if (sent.hasChanges) await push();
     };
     let pageWritten = false;
@@ -909,8 +910,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     ]);
     standing = { ...standing, sharingDeclined };
     if (uploadRefused) throw uploadRefused;
-    // An ordinary push during a long pull says nothing about unfinished parts.
-    pushHasMore ||= largeFilesHaveMore;
+    // Sharing and waiting moves can take the next pass without sending parts.
+    // A later edit may already have its own debounce.
+    pushHasMore ||= largeFilesPending && debounceTimer === undefined;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(
@@ -1104,6 +1106,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
     queueSync() {
       if (authExpired || stopped) return;
+      if (operations.sendLargeFiles) largeFilesPending = true;
       pendingChangeCount += 1;
       emitChange();
       if (backoffTimer !== undefined) {

@@ -1757,13 +1757,12 @@ impl ActorHandle {
                             };
                             let Some(sent) = sent else {
                                 if matches!(operation, RelayOperation::SendLargeFiles { .. }) {
-                                    // What it logged so far goes with the next push.
-                                    return Ok(RelayOperationOutcome::LargeFilesSent(Some(
-                                        LargeFilesSent {
-                                            has_more: true,
-                                            ..LargeFilesSent::default()
-                                        },
-                                    )));
+                                    let sent = transport
+                                        .push_progress
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .unfinished_large_files();
+                                    return Ok(RelayOperationOutcome::LargeFilesSent(Some(sent)));
                                 }
                                 // The push sends what comes before the files, if
                                 // anything does, and else asks for them again.
@@ -1801,6 +1800,13 @@ impl ActorHandle {
                             () = io_token.cancelled() => return Err(RuntimeError::Cancelled),
                             result = execute_io(io_request, io_token.clone()) => result,
                         };
+                        // An edit can change which manifest or blob probe a
+                        // replay needs. A sign-in failure applies to them all.
+                        if matches!(operation, RelayOperation::SendLargeFiles { .. })
+                            && matches!(result, Err(RelayError::Unauthorized))
+                        {
+                            return Err(RuntimeError::Relay(RelayError::Unauthorized));
+                        }
                         transport.complete(request, result);
                     }
                     // The attempt's transaction ended and the actor is free. The

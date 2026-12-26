@@ -343,6 +343,35 @@ describe("large files", () => {
   });
 
   it.each(["pushRecorded", "drainRecorded"] as const)(
+    "check a new file after %s runs before the first send",
+    async (method) => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      sync.queueSync();
+      await sync[method]();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
+
+  it("do not mistake a failed pull's pending count for a new edit after a refusal", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true }).mockResolvedValue(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    pullMock.mockRejectedValueOnce(new RelayUnreachableError());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pullMock).toHaveBeenCalledTimes(3);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(3);
+    await sync.stop();
+  });
+
+  it.each(["pushRecorded", "drainRecorded"] as const)(
     "resume after %s without making it wait for parts",
     async (method) => {
       sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });

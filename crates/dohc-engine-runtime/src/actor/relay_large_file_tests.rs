@@ -717,18 +717,22 @@ async fn a_long_upload_answers_in_time_and_the_next_call_goes_on() {
 async fn change_film(actor: &ActorHandle) -> Vec<String> {
     // A home sends large files once it has synced.
     pull(actor, &[film(1)], false).await;
-    let film = film(0);
+    save_film(actor, "film.mov", 0).await
+}
+
+async fn save_film(actor: &ActorHandle, name: &str, cut: u8) -> Vec<String> {
+    let film = film(cut);
     let parts: Vec<String> = film.chunks(FILE_PART_BYTES).map(hex_sha256).collect();
     let capture = dohc_engine_domain::CaptureIngestBinary {
         workspace_id: "ws".into(),
         version_id: "main".into(),
-        path: "film.mov".into(),
+        path: name.into(),
         bytes: film,
         metadata_origin: "capture".into(),
         metadata_summary: None,
         metadata_correlation_id: None,
         author_json: None,
-        now_ms: 1_200,
+        now_ms: 1_200 + i64::from(cut),
         request_id: None,
         claim_foreign_head: true,
         track_large: true,
@@ -744,6 +748,93 @@ async fn change_film(actor: &ActorHandle) -> Vec<String> {
         .unwrap();
 
     parts
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_edit_during_manifest_staging_cannot_hide_an_expired_sign_in() {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    change_film(&actor).await;
+    let relay = Relay::new(Duration::ZERO);
+    let first = std::cell::Cell::new(true);
+    let sent = actor.relay_with_io(
+        AnsweredBy::default(),
+        RelayOperation::SendLargeFiles {
+            workspace_id: "ws".into(),
+        },
+        LeaseRegistry::default(),
+        CancellationToken::new(),
+        None,
+        |request, _| {
+            let stage = matches!(request, RelayIoRequest::UploadFile(_)) && first.replace(false);
+            let actor = actor.clone();
+            let relay = Arc::clone(&relay);
+            async move {
+                if stage {
+                    save_film(&actor, "film.mov", 2).await;
+                    return Err(RelayError::Unauthorized);
+                }
+                relay.answer(request).await
+            }
+        },
+    );
+    let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+    assert!(
+        matches!(sent, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+        "{sent:?}"
+    );
+    assert!(relay.taken.lock().unwrap().is_empty());
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_slow_second_file_still_reports_the_first_files_result() {
+    for refused in [true, false] {
+        let _held = relay_slow_link_tests::hold_clock();
+        let (_scratch, path) = home();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&path, 1_100).unwrap().actor;
+        change_film(&actor).await;
+        save_film(&actor, "second.mov", 2).await;
+        let relay = Relay::new(Duration::ZERO);
+        *relay.parts_take.lock().unwrap() = Duration::from_secs(25);
+        let first = std::cell::Cell::new(true);
+        let sent = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::SendLargeFiles {
+                workspace_id: "ws".into(),
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |request, _| {
+                let stage =
+                    matches!(request, RelayIoRequest::UploadFile(_)) && first.replace(false);
+                let relay = Arc::clone(&relay);
+                async move {
+                    if stage {
+                        if refused {
+                            return Err(RelayError::QuotaExceeded);
+                        }
+                        return Ok(RelayIoResponse::UploadFile(FileUploadResponse {
+                            missing: vec![],
+                        }));
+                    }
+                    relay.answer(request).await
+                }
+            },
+        );
+        let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+        let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+            panic!("{sent:?}");
+        };
+        assert!(sent.has_more, "{sent:?}");
+        assert_eq!(sent.has_changes, !refused, "{sent:?}");
+        assert_eq!(sent.refused.len(), usize::from(refused), "{sent:?}");
+        supervisor.close(&path).unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -5825,7 +5825,14 @@ pub fn replace_file_whole(
             WholeFileTarget::Replace => {}
             WholeFileTarget::Absent => return move_exclusively(&tmp, &target, None),
             WholeFileTarget::Keep { sha256, name } => {
-                if !creation_segment_is_safe(&name) || owner_only {
+                // Keep a single sibling under the rules for this disk. An
+                // existing Unix filename can contain a colon.
+                let safe = if cfg!(windows) {
+                    creation_segment_is_safe(&name)
+                } else {
+                    !name.contains('/') && materialize_segment_is_safe(&name)
+                };
+                if !safe || owner_only {
                     return Err(MaterializeError::UnsafeTargetPath);
                 }
                 let copy = match rel.rsplit_once('/') {
@@ -6298,6 +6305,29 @@ mod tests {
             now_ms: 1,
             faults: &NoFaults,
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_existing_file_with_a_colon_can_be_kept_beside_a_large_file() {
+        let scratch = Scratch::new("large-replacement-colon");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film:cut.mov");
+        let kept = "film:cut (kept copy).mov";
+        std::fs::write(&path, b"local").unwrap();
+        replace_file_whole(
+            &root,
+            "film:cut.mov",
+            ".dohc-write-1.tmp",
+            b"incoming",
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"local"),
+                name: kept.into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(root.join(kept)).unwrap(), b"local");
     }
 
     #[test]
