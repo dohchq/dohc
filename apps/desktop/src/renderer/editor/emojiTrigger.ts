@@ -28,26 +28,6 @@ const EMOJI_TRIGGER_RE = /(?<=^|\s):([a-zA-Z0-9_+-]{2,})$/;
 // Completion trigger: same, but the closing `:` has just been typed.
 const EMOJI_COMPLETE_RE = /(?<=^|\s):([a-zA-Z0-9_+-]{2,}):$/;
 
-/** Pure: detect an incomplete `:shortcode` at the cursor, same shape and
- *  strategy as wikilinkPlugin's `detectAutocomplete` / mentionTrigger's
- *  `detectMentionAutocomplete`. */
-export function detectEmojiAutocomplete(
-  doc: ProseMirrorNode,
-  cursorPos: number,
-  position?: ResolvedPos,
-): AutocompleteState {
-  const run = cursorText(doc, cursorPos, position);
-  if (!run) return { active: false };
-  const before = run.text;
-  const m = EMOJI_TRIGGER_RE.exec(before);
-  if (!m) return { active: false };
-  return {
-    active: true,
-    from: run.from + before.length - m[0].length,
-    query: m[1] ?? "",
-  };
-}
-
 type CompleteEmojiShortcode = {
   from: number;
   to: number;
@@ -143,7 +123,7 @@ export function makeEmojiPlugin(onAutocompleteChange: (s: AutocompleteState) => 
         return newState.tr.insertText(entry.emoji, found.from, found.to);
       },
     },
-    detectEmojiAutocomplete,
+    EMOJI_TRIGGER_RE,
     onAutocompleteChange,
   );
 }

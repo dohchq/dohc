@@ -1,5 +1,3 @@
-import { cursorText } from "./cursorText";
-import { makeTriggerPlugin } from "./triggerPlugin";
 // Notion-style `@`-mention trigger for page wikilinks.
 //
 // A second trigger surface over the same wikilink node used by the
@@ -10,17 +8,9 @@ import { makeTriggerPlugin } from "./triggerPlugin";
 // display name, so it reads like a mention pill. Pill rendering,
 // click-to-open, and broken-link styling all come from the existing
 // node — this module only detects the trigger.
-//
-// Detection mirrors wikilinkPlugin's `detectAutocomplete`: resolve
-// the text node under the cursor, look at the text before it, apply
-// the same code-block / inline-code-mark exclusions. The one added
-// rule `@` doesn't need: a WORD-BOUNDARY check before the `@` —
-// `[[` is unambiguous on its own, but a bare `@` shows up constantly
-// in prose (emails, handles), so it must not fire mid-word (e.g.
-// `user@example`).
 
-import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model";
 import { PluginKey } from "@tiptap/pm/state";
+import { makeTriggerPlugin } from "./triggerPlugin";
 import { type AutocompleteState } from "./wikilinkPlugin";
 
 export const mentionPluginKey = new PluginKey("dohc-mention");
@@ -34,27 +24,6 @@ export const mentionPluginKey = new PluginKey("dohc-mention");
 // instead of being swallowed as mention text).
 const MENTION_RE = /(?<=^|\s)@([^\s@[]*)$/;
 
-/** Pure: detect an incomplete `@mention` at the cursor. Same shape
- *  and strategy as wikilinkPlugin's `detectAutocomplete` — reused
- *  here so the picker component doesn't need to know which trigger
- *  fired it. */
-export function detectMentionAutocomplete(
-  doc: ProseMirrorNode,
-  cursorPos: number,
-  position?: ResolvedPos,
-): AutocompleteState {
-  const run = cursorText(doc, cursorPos, position);
-  if (!run) return { active: false };
-  const before = run.text;
-  const m = MENTION_RE.exec(before);
-  if (!m) return { active: false };
-  return {
-    active: true,
-    from: run.from + before.length - m[0].length,
-    query: m[1] ?? "",
-  };
-}
-
 /** Build the mention-trigger plugin. Detection-only — no
  *  decorations of its own. Once a file is picked, the inserted
  *  `wikilink` node is rendered by the extension's own node view, and
@@ -66,7 +35,7 @@ export function makeMentionPlugin(onAutocompleteChange: (s: AutocompleteState) =
     {
       key: mentionPluginKey,
     },
-    detectMentionAutocomplete,
+    MENTION_RE,
     onAutocompleteChange,
   );
 }

@@ -1,4 +1,4 @@
-import type { Node, ResolvedPos } from "@tiptap/pm/model";
+import { cursorText } from "./cursorText";
 import {
   Plugin,
   PluginKey,
@@ -18,7 +18,7 @@ export function dismissTrigger(view: EditorView, from: number): void {
 
 export function makeTriggerPlugin<State>(
   spec: PluginSpec<State> & { view?: never },
-  detect: (doc: Node, cursorPos: number, position?: ResolvedPos) => AutocompleteState,
+  trigger: RegExp,
   onChange: (state: AutocompleteState) => void,
 ): Plugin<State> {
   let last: AutocompleteState = { active: false };
@@ -72,16 +72,15 @@ export function makeTriggerPlugin<State>(
     view(view) {
       const recompute = () => {
         dismissedDirty = false;
-        const detected = detect(
-          view.state.doc,
-          view.state.selection.from,
-          view.state.selection.$from,
-        );
-        if (!detected.active) {
+        const {doc,selection} = view.state;
+        const run = cursorText(doc, selection.from, selection.$from);
+        const match = run && trigger.exec(run.text);
+        if (!run || !match) {
           dismissedFrom = null;
-          notify(detected);
+          notify({active:false});
           return;
         }
+        const detected = {active:true as const, from:run.from+match.index, query:match[1] ?? ""};
         if (dismissedFrom !== null && detected.from === dismissedFrom) {
           notify({ active: false });
           return;

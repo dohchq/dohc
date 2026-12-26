@@ -1,30 +1,13 @@
-// Inline-atom parser — the single source of truth for the v0 grammar.
-//
-// Contract: docs/strategy/inline-atom-format-v0.md (FROZEN v0).
-// This module is intentionally pure and dependency-free so the same
-// parser is used by both the editor (decoration plugin) and the LLM
-// eval harness — never a second, drifting implementation. It never
-// throws: anything that does not match is simply not an atom.
-
-export type InlineAtomValueType = "number" | "boolean" | "date" | "string";
-
-export type InlineAtom = {
+// Prose spans the editor decorates. Offsets are UTF-16 code units.
+type InlineAtom = {
   kind: "value";
   /** doc offset of the opening `{` within the parsed text */
   start: number;
   /** doc offset just past the closing `}` */
   end: number;
-  /** exact source substring, `{`…`}` inclusive — preserved verbatim */
-  raw: string;
-  key: string;
-  value: string | number | boolean;
-  valueType: InlineAtomValueType;
 };
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const NUMBER = /^-?\d+(\.\d+)?$/;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
-
 // ASCII punctuation (incl. braces) — used to recognise an escaped
 // punctuation char in prose so it never opens an atom.
 const ASCII_PUNCT = /[!-/:-@[-`{-~]/;
@@ -37,9 +20,6 @@ const ASCII_PUNCT = /[!-/:-@[-`{-~]/;
 // them, and an escaped brace inside a body is handled by the contract
 // rule (only `\}` is a literal `}` in a string; `\{` ⇒ not an atom).
 const ESCAPABLE = /[!-/:-@[-`|~]/;
-/** True if text[i] is a backslash escaping an ASCII-punct at i+1.
- *  Exported so the eval scorer's brace-scan uses the same prose-escape
- *  rule (no parser/scorer drift). */
 function isEscaped(text: string, i: number): boolean {
   return text[i] === "\\" && i + 1 < text.length && ASCII_PUNCT.test(text[i + 1]);
 }
@@ -123,8 +103,7 @@ export function parseInlineAtoms(text: string): InlineAtom[] {
       continue;
     }
 
-    const atom = parseInner(inner, i, closed + 1, text.slice(i, closed + 1));
-    if (atom) out.push(atom);
+    if (isValue(inner)) out.push({kind:"value",start:i,end:closed+1});
     // Whether it matched or not, the `{…}` span had no nested braces,
     // so there is nothing else to find inside it.
     i = closed + 1;
@@ -133,63 +112,10 @@ export function parseInlineAtoms(text: string): InlineAtom[] {
   return out;
 }
 
-function parseInner(inner: string, start: number, end: number, raw: string): InlineAtom | null {
-  const body = inner.trim();
-  if (body.length === 0) return null;
-
-  const colon = body.indexOf(":");
-
-  // Only explicit key/value captures are structured; bare identifiers and
-  // expression-like braces remain ordinary prose.
-  if (colon === -1) return null;
-
-  const key = body.slice(0, colon).trim();
-  const rawValue = body.slice(colon + 1).trim();
-  if (!IDENT.test(key) || rawValue.length === 0) return null;
-
-  // Contract: a value is exactly one scalar — never an array/object.
-  // An unquoted value that looks like a list/array (`[a,b]`) is
-  // structure → not an atom (block views handle structure).
-  if (rawValue[0] === "[") return null;
-
-  // Quoted string — explicit string, no scalar coercion.
-  const q = rawValue[0];
-  if ((q === '"' || q === "'") && rawValue.length >= 2 && rawValue[rawValue.length - 1] === q) {
-    return {
-      kind: "value",
-      start,
-      end,
-      raw,
-      key,
-      value: rawValue.slice(1, -1),
-      valueType: "string",
-    };
-  }
-
-  if (NUMBER.test(rawValue)) {
-    return {
-      kind: "value",
-      start,
-      end,
-      raw,
-      key,
-      value: Number(rawValue),
-      valueType: "number",
-    };
-  }
-  if (rawValue === "true" || rawValue === "false") {
-    return {
-      kind: "value",
-      start,
-      end,
-      raw,
-      key,
-      value: rawValue === "true",
-      valueType: "boolean",
-    };
-  }
-  if (DATE.test(rawValue)) {
-    return { kind: "value", start, end, raw, key, value: rawValue, valueType: "date" };
-  }
-  return { kind: "value", start, end, raw, key, value: rawValue, valueType: "string" };
+function isValue(inner:string):boolean {
+  const colon = inner.indexOf(":");
+  if (colon === -1 || !IDENT.test(inner.slice(0, colon).trim())) return false;
+  const value = inner.slice(colon+1).trim();
+  // Only scalar key/value captures are decorated. Lists stay ordinary prose.
+  return value.length > 0 && !value.startsWith("[");
 }

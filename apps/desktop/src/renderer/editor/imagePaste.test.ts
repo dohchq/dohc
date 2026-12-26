@@ -92,7 +92,6 @@ describe("placeImageFiles", () => {
         },
       ],
       {
-        workspaceId: "ws1",
         docPath: "notes/plan.md",
         writeAsset: async () => {
           state = EditorState.create({
@@ -129,7 +128,6 @@ describe("handleImagePaste", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     const handled = handleImagePaste(view as never, event, {
-      workspaceId: "ws1",
       docPath: "notes/plan.md",
       writeAsset,
     });

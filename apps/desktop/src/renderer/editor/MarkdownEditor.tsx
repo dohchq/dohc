@@ -246,7 +246,6 @@ export type MarkdownEditorProps = {
   blockTarget?: BlockNavigationTarget;
   onBlockTargetConsumed?: (nonce: number) => void;
   resolveWorkspaceAssetUrl?: (workspacePath: string) => string | null;
-  autoFocus?: boolean;
   readOnly?: boolean;
   collab?: MarkdownEditorCollab | null;
   changeMarks?: readonly BlockChangeMark[];
@@ -281,7 +280,7 @@ const CODE_MARK_OPTIONS = { HTMLAttributes: { spellcheck: "false" } };
 // same: highlight above bold, italic, strike, underline, and code.
 // Both kits leave the link to the projection's DohcLink, which carries a
 // file link's short spelling.
-const LOCAL_STARTER_KIT = StarterKit.configure({
+const STARTER_OPTIONS = {
   trailingNode: false,
   bulletList: false,
   orderedList: false,
@@ -289,17 +288,9 @@ const LOCAL_STARTER_KIT = StarterKit.configure({
   dropcursor: DROP_CURSOR_OPTIONS,
   link: false,
   code: CODE_MARK_OPTIONS,
-});
-const COLLAB_STARTER_KIT = StarterKit.configure({
-  trailingNode: false,
-  undoRedo: false,
-  bulletList: false,
-  orderedList: false,
-  listItem: false,
-  dropcursor: DROP_CURSOR_OPTIONS,
-  link: false,
-  code: CODE_MARK_OPTIONS,
-});
+} as const;
+const LOCAL_STARTER_KIT = StarterKit.configure(STARTER_OPTIONS);
+const COLLAB_STARTER_KIT = StarterKit.configure({...STARTER_OPTIONS,undoRedo:false});
 const LINK_EXTENSION = DohcLink.configure(LINK_MARK_OPTIONS);
 const TRAILING_NODE_EXTENSION = SafeTrailingNode.configure({
   node: "paragraph",
@@ -637,7 +628,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       blockTarget,
       onBlockTargetConsumed,
       resolveWorkspaceAssetUrl,
-      autoFocus,
       readOnly,
       collab,
       collaborationExtensions,
@@ -738,8 +728,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const reportError = useContext(ShellErrorReporter);
     const reportErrorRef = useRef(reportError);
     reportErrorRef.current = reportError;
-    const pathRef = useRef(path);
-    pathRef.current = path;
     const positions = useMemo(
       () =>
         collab?.ydoc && collaborationExtensions
@@ -767,7 +755,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       resolveWorkspaceAssetUrl,
     });
     const pasteContextRef = useRef<ImagePasteContext>({
-      workspaceId,
       docPath: path,
       writeAsset: (relativePath, bytes) =>
         bridge().writeWorkspaceAsset({
@@ -784,14 +771,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             workspaceId: imageContextRef.current.workspaceId,
           })
         ).files,
-      // Read WHEN an image is written, not once when the editor mounts. The
-      // setting is workspace state the user can change from the settings dialog
-      // without this editor ever remounting — a cached copy would keep saving to
-      // the old location — and it is per-workspace, so a copy taken before a
-      // workspace switch would be the wrong workspace's. Reading through
-      // imageContextRef (kept current below) makes the current workspace's
-      // setting the only one this can ever apply. A failed read falls back to
-      // the per-document default inside placeImageFiles.
       readAttachments: async () => {
         const result = await bridge().getWorkspaceSettings({
           workspaceId: imageContextRef.current.workspaceId,
@@ -812,14 +791,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       };
       pasteContextRef.current = {
         ...pasteContextRef.current,
-        workspaceId,
         docPath: path,
       };
     }, [workspaceId, path, resolveWorkspaceAssetUrl]);
-
-    useEffect(() => {
-      linkMenuStateRef.current = linkMenuState;
-    }, [linkMenuState]);
 
     useEffect(() => {
       blockMenuStateRef.current = blockMenuState;
@@ -877,10 +851,10 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               makeOffscreenBlocksPlugin(),
               makeWikilinkPlugin(
                 () => knownFilesRef.current,
-                (state) => setAcState(state),
+                setAcState,
               ),
-              makeMentionPlugin((state) => setMentionState(state)),
-              makeEmojiPlugin((state) => setEmojiState(state)),
+              makeMentionPlugin(setMentionState),
+              makeEmojiPlugin(setEmojiState),
               wikilinkClickPlugin,
               makeHeadingFlashPlugin(),
               makeCommentHighlightPlugin({
@@ -969,7 +943,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                         ? "Someone else's change reached the note first, so dohc put it back as it was. Make your change again."
                         : "dohc can't save this change in a live note yet, so it put the note back as it was.",
                     retry: null,
-                    identity: `unwritten-note-change:${pathRef.current}`,
+                    identity: `unwritten-note-change:${commentFileRef.current.path}`,
                   }),
               }),
               Extension.create({
@@ -1132,18 +1106,15 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       const view = editor?.view;
       if (!container || !view) return;
       const pane = container.closest<HTMLElement>("[data-dohc-doc-pane]") ?? container;
-      const onDragOver = (event: DragEvent) => {
-        handlePaneImageDragOver(event);
-      };
       const onDrop = (event: DragEvent) => {
         handlePaneImageDrop(view, event, pasteContextRef.current);
       };
-      pane.addEventListener("dragenter", onDragOver);
-      pane.addEventListener("dragover", onDragOver);
+      pane.addEventListener("dragenter", handlePaneImageDragOver);
+      pane.addEventListener("dragover", handlePaneImageDragOver);
       pane.addEventListener("drop", onDrop);
       return () => {
-        pane.removeEventListener("dragenter", onDragOver);
-        pane.removeEventListener("dragover", onDragOver);
+        pane.removeEventListener("dragenter", handlePaneImageDragOver);
+        pane.removeEventListener("dragover", handlePaneImageDragOver);
         pane.removeEventListener("drop", onDrop);
       };
     }, [editor]);
@@ -1174,13 +1145,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const dismissUrlOffer = useCallback(() => {
       if (editor && !editor.isDestroyed) dismissUrlPasteOffer(editor.view);
     }, [editor]);
-
-    const insertBlockAfter = useCallback(
-      (pos: number) => {
-        insertBlockAfterCore(editor, pos);
-      },
-      [editor],
-    );
 
     // The handle of the block whose menu is open closes it, like any trigger.
     const openBlockMenu = useCallback(
@@ -1237,9 +1201,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     );
 
     useEffect(() => {
-      blockInsertRef.current = insertBlockAfter;
+      blockInsertRef.current = (pos) => insertBlockAfterCore(editor, pos);
       blockMenuOpenRef.current = openBlockMenu;
-    }, [insertBlockAfter, openBlockMenu]);
+    }, [editor, openBlockMenu]);
 
     const insertImageAtSlash = useCallback((view: EditorView, pos: number) => {
       void pickAndInsertImages(view, pos, pasteContextRef.current);
@@ -1261,12 +1225,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     useEffect(() => {
       slashCommandRunnerRef.current = runSlashCommand;
     }, [runSlashCommand]);
-
-    useEffect(() => {
-      if (!autoFocus || !editor) return;
-      const frame = requestAnimationFrame(() => editor.commands.focus("end"));
-      return () => cancelAnimationFrame(frame);
-    }, [autoFocus, editor]);
 
     // Where a search line jump lands. Same shape as the heading jump in
     // OutlinePanel: two frames for the editor's decorations to settle, then
