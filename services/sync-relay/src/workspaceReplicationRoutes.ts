@@ -31,6 +31,7 @@ import {
 import {
   parseCursor,
   parseLimit,
+  parseLinkLogHold as parseLogHold,
   parseString,
   parseWorkspaceId,
   readJsonObject,
@@ -43,7 +44,6 @@ import type {
 } from "./storage";
 import { readRefusal } from "./storage/relayAdmission";
 import {
-  MAX_DISCUSSION_ACTIVITY_HOLD_MS,
   MAX_HELD_READ_KNOWN_ROWS,
   MAX_OPS_PER_REQUEST,
   MAX_ORIGIN_ID_CHARS,
@@ -406,7 +406,7 @@ export function createWorkspaceReplicationRoutes(
         // rolls back a first-adopt claim together with the batch.
         guard: ({ enforceWorkspaceIdentity: enforceInAppend }) => {
           guard();
-          enforceWorkspaceIdentity(storage, route.workspaceId, identity, enforceInAppend);
+          assertWorkspaceIdentityResult(enforceInAppend(identity));
         },
       });
       const refusals = route.serviceHost
@@ -683,18 +683,7 @@ export function logCoordinateAnswer(row: SyncRelayLogRow | null, epochLogFloor: 
   };
 }
 
-export function parseLogHold(value: string): number {
-  if (!/^(?:0|[1-9]\d*)$/u.test(value)) {
-    throw badRequest("hold must be a non-negative integer");
-  }
-  const hold = Number(value);
-  if (!Number.isSafeInteger(hold) || hold > MAX_DISCUSSION_ACTIVITY_HOLD_MS) {
-    throw badRequest(
-      `hold must be a non-negative integer no greater than ${String(MAX_DISCUSSION_ACTIVITY_HOLD_MS)}`,
-    );
-  }
-  return hold;
-}
+export { parseLogHold };
 
 function parseHeldReadKnown(value: string): number {
   if (!/^(?:0|[1-9]\d*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -754,12 +743,7 @@ export function enforceWorkspaceIdentity(
   >,
   workspaceId: string,
   identity: OptionalWorkspaceIdentity | null,
-  claimInAppend?: (identity: OptionalWorkspaceIdentity | null) => EnforceWorkspaceIdentityResult,
 ): number {
-  if (claimInAppend) {
-    assertWorkspaceIdentityResult(claimInAppend(identity));
-    return 0;
-  }
   if (identity === null) {
     if (storage.getWorkspaceIdentity(workspaceId) !== null) {
       throw relayError("identity_required");

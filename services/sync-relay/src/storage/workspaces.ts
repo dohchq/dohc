@@ -130,6 +130,14 @@ export function getWorkspaceIdentity(
   storage: StorageContext,
   workspaceId: string,
 ): WorkspaceSyncIdentity | null {
+  return readWorkspaceIdentity(storage, workspaceId);
+}
+
+function readWorkspaceIdentity(
+  storage: StorageContext,
+  workspaceId: string,
+  action?: "claim" | "verify" | "enforce",
+): WorkspaceSyncIdentity | null {
   const row = storage.db
     .prepare(
       `SELECT replication_epoch, stream_identity
@@ -137,14 +145,9 @@ export function getWorkspaceIdentity(
          WHERE workspace_id = ?`,
     )
     .get(workspaceId);
-  if (row === undefined) return null;
-  const replicationEpoch = row.replication_epoch;
-  const streamIdentity = row.stream_identity;
-  if (replicationEpoch == null && streamIdentity == null) return null;
-  if (typeof replicationEpoch !== "string" || typeof streamIdentity !== "string") {
-    throw new Error("sync relay workspace identity is partially populated");
-  }
-  return { replicationEpoch, streamIdentity };
+  if (row !== undefined) return workspaceIdentityFromRow(row);
+  if (action) throw new Error(`cannot ${action} identity for an absent workspace`);
+  return null;
 }
 
 export function getWorkspaceBootstrap(
@@ -201,17 +204,7 @@ export function verifyWorkspaceIdentity(
     streamIdentity: string;
   },
 ): VerifyWorkspaceIdentityResult {
-  const row = storage.db
-    .prepare(
-      `SELECT replication_epoch, stream_identity
-         FROM sync_relay_workspaces
-         WHERE workspace_id = ?`,
-    )
-    .get(input.workspaceId);
-  if (row === undefined) {
-    throw new Error("cannot verify identity for an absent workspace");
-  }
-  const current = workspaceIdentityFromRow(row);
+  const current = readWorkspaceIdentity(storage, input.workspaceId, "verify");
   // Reads never establish identity. An identity-bearing GET against an
   // unset workspace has no coordinate to match and is therefore unknown.
   if (current === null) return "epoch-unknown";
@@ -229,17 +222,7 @@ export function claimWorkspaceIdentity(
   // The common path is verification only. Do this SELECT before taking a
   // write lock so matched identity-bearing pulls/claims do not serialize
   // against relay writers.
-  const initial = storage.db
-    .prepare(
-      `SELECT replication_epoch, stream_identity
-         FROM sync_relay_workspaces
-         WHERE workspace_id = ?`,
-    )
-    .get(input.workspaceId);
-  if (initial === undefined) {
-    throw new Error("cannot claim identity for an absent workspace");
-  }
-  const initialIdentity = workspaceIdentityFromRow(initial);
+  const initialIdentity = readWorkspaceIdentity(storage, input.workspaceId, "claim");
   if (initialIdentity !== null) {
     return classifyWorkspaceIdentity(storage, input.workspaceId, initialIdentity, input);
   }
@@ -247,30 +230,34 @@ export function claimWorkspaceIdentity(
   // Only first adoption needs a write transaction. Re-read after acquiring
   // the lock to close the race with another claimant.
   return storage.tx(() => {
-    const row = storage.db
-      .prepare(
-        `SELECT replication_epoch, stream_identity
-           FROM sync_relay_workspaces
-           WHERE workspace_id = ?`,
-      )
-      .get(input.workspaceId);
-    if (row === undefined) {
-      throw new Error("cannot claim identity for an absent workspace");
-    }
-    const current = workspaceIdentityFromRow(row);
-    if (current === null) {
-      storage.db
-        .prepare(
-          `UPDATE sync_relay_workspaces
-             SET replication_epoch = ?, stream_identity = ?, epoch_log_floor = 0
-             WHERE workspace_id = ?`,
-        )
-        .run(input.replicationEpoch, input.streamIdentity, input.workspaceId);
-      return "claimed";
-    }
-    const result = classifyWorkspaceIdentity(storage, input.workspaceId, current, input);
-    return result;
+    const current = readWorkspaceIdentity(storage, input.workspaceId, "claim");
+    return claimOrMatchIdentityInTransaction(storage, input.workspaceId, current, input);
   });
+}
+
+function sameWorkspaceIdentity(
+  a: WorkspaceSyncIdentity | null,
+  b: WorkspaceSyncIdentity | null,
+): boolean {
+  if (a === null || b === null) return a === b;
+  return a.replicationEpoch === b.replicationEpoch && a.streamIdentity === b.streamIdentity;
+}
+
+function epochWasSuperseded(
+  storage: StorageContext,
+  workspaceId: string,
+  replicationEpoch: string,
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 AS ok
+         FROM sync_relay_epoch_supersessions
+         WHERE workspace_id = ? AND replication_epoch = ?
+         LIMIT 1`,
+      )
+      .get(workspaceId, replicationEpoch) !== undefined
+  );
 }
 
 function workspaceMaxRelaySeq(storage: StorageContext, workspaceId: string): number {
@@ -307,23 +294,10 @@ export function inspectWorkspaceIdentityRotation(
       return "not-owner";
     }
     const current = workspaceIdentityFromRow(row);
-    if (
-      current !== null &&
-      current.replicationEpoch === input.replicationEpoch &&
-      current.streamIdentity === input.streamIdentity
-    ) {
+    if (sameWorkspaceIdentity(current, input)) {
       return "unchanged";
     }
-    const targetEpochWasSuperseded =
-      storage.db
-        .prepare(
-          `SELECT 1 AS ok
-             FROM sync_relay_epoch_supersessions
-             WHERE workspace_id = ? AND replication_epoch = ?
-             LIMIT 1`,
-        )
-        .get(input.workspaceId, input.replicationEpoch) !== undefined;
-    if (targetEpochWasSuperseded) {
+    if (epochWasSuperseded(storage, input.workspaceId, input.replicationEpoch)) {
       return "epoch-superseded";
     }
     if (workspaceHasUnwrittenLivePause(storage, input.workspaceId)) {
@@ -362,51 +336,32 @@ export function rotateWorkspaceIdentity(
     if (row === undefined || row.owner_user_id !== input.ownerUserId) {
       return "not-owner";
     }
-    const replicationEpoch = row.replication_epoch;
-    const streamIdentity = row.stream_identity;
-    if (replicationEpoch == null && streamIdentity != null) {
-      throw new Error("sync relay workspace identity is partially populated");
-    }
-    if (replicationEpoch != null && typeof replicationEpoch !== "string") {
+    if (row.replication_epoch != null && typeof row.replication_epoch !== "string") {
       throw new Error("sync relay workspace identity has an invalid epoch");
     }
-    if (streamIdentity == null && replicationEpoch != null) {
-      throw new Error("sync relay workspace identity is partially populated");
-    }
-    if (streamIdentity != null && typeof streamIdentity !== "string") {
+    if (
+      row.replication_epoch != null &&
+      row.stream_identity != null &&
+      typeof row.stream_identity !== "string"
+    ) {
       throw new Error("sync relay workspace identity has an invalid stream");
     }
-    if (replicationEpoch === input.replicationEpoch && streamIdentity === input.streamIdentity) {
+    const currentIdentity = workspaceIdentityFromRow(row);
+    if (sameWorkspaceIdentity(currentIdentity, input)) {
       return "unchanged";
     }
 
     // An epoch number that has entered history must never become active
     // again, even under a freshly minted stream id. This prevents a reset
     // generation from being resurrected by changing only half the coordinate.
-    const targetEpochWasSuperseded =
-      storage.db
-        .prepare(
-          `SELECT 1 AS ok
-             FROM sync_relay_epoch_supersessions
-             WHERE workspace_id = ? AND replication_epoch = ?
-             LIMIT 1`,
-        )
-        .get(input.workspaceId, input.replicationEpoch) !== undefined;
-    if (targetEpochWasSuperseded) {
+    if (epochWasSuperseded(storage, input.workspaceId, input.replicationEpoch)) {
       return "epoch-superseded";
     }
-    if (input.expectedPreviousIdentity !== undefined) {
-      const currentIdentity =
-        typeof replicationEpoch === "string" && typeof streamIdentity === "string"
-          ? { replicationEpoch, streamIdentity }
-          : null;
-      const matchesPrevious =
-        currentIdentity === null
-          ? input.expectedPreviousIdentity === null
-          : input.expectedPreviousIdentity !== null &&
-            currentIdentity.replicationEpoch === input.expectedPreviousIdentity.replicationEpoch &&
-            currentIdentity.streamIdentity === input.expectedPreviousIdentity.streamIdentity;
-      if (!matchesPrevious) return "epoch-superseded";
+    if (
+      input.expectedPreviousIdentity !== undefined &&
+      !sameWorkspaceIdentity(currentIdentity, input.expectedPreviousIdentity)
+    ) {
+      return "epoch-superseded";
     }
     if (liveSessions.size > 0 || workspaceHasLiveNote(storage, input.workspaceId))
       return "live-notes";
@@ -414,7 +369,8 @@ export function rotateWorkspaceIdentity(
     if (input.expectedMaxRelaySeq !== undefined && floor > input.expectedMaxRelaySeq) {
       return "edits-pending";
     }
-    if (typeof replicationEpoch === "string" && typeof streamIdentity === "string") {
+    if (currentIdentity !== null) {
+      const { replicationEpoch, streamIdentity } = currentIdentity;
       const alreadyRecorded =
         storage.db
           .prepare(
@@ -475,10 +431,7 @@ export function classifyWorkspaceIdentity(
   current: WorkspaceSyncIdentity,
   presented: WorkspaceSyncIdentity,
 ): VerifyWorkspaceIdentityResult {
-  if (
-    current.replicationEpoch === presented.replicationEpoch &&
-    current.streamIdentity === presented.streamIdentity
-  ) {
+  if (sameWorkspaceIdentity(current, presented)) {
     return "matched";
   }
   const coordinateWasSuperseded =
@@ -501,20 +454,19 @@ export function enforceWorkspaceIdentityInTransaction(
   workspaceId: string,
   presented: WorkspaceSyncIdentity | null,
 ): EnforceWorkspaceIdentityResult {
-  const row = storage.db
-    .prepare(
-      `SELECT replication_epoch, stream_identity
-         FROM sync_relay_workspaces
-         WHERE workspace_id = ?`,
-    )
-    .get(workspaceId);
-  if (row === undefined) {
-    throw new Error("cannot enforce identity for an absent workspace");
-  }
-  const current = workspaceIdentityFromRow(row);
+  const current = readWorkspaceIdentity(storage, workspaceId, "enforce");
   if (presented === null) {
     return current === null ? "matched" : "identity-required";
   }
+  return claimOrMatchIdentityInTransaction(storage, workspaceId, current, presented);
+}
+
+function claimOrMatchIdentityInTransaction(
+  storage: StorageContext,
+  workspaceId: string,
+  current: WorkspaceSyncIdentity | null,
+  presented: WorkspaceSyncIdentity,
+): ClaimWorkspaceIdentityResult {
   if (current !== null) {
     return classifyWorkspaceIdentity(storage, workspaceId, current, presented);
   }
