@@ -838,6 +838,77 @@ async fn a_slow_second_file_still_reports_the_first_files_result() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn the_third_file_arrives_after_both_a_fast_and_a_slow_refusal() {
+    for slow_first in [false, true] {
+        send_past_two_refusals(slow_first).await;
+    }
+}
+
+async fn send_past_two_refusals(slow_first: bool) {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let first = change_film(&actor).await;
+    save_film(&actor, "second.mov", 2).await;
+    save_film(&actor, "third.mov", 3).await;
+    let relay = Relay::new(Duration::ZERO);
+    // The files differ in just their first part. Refuse the first two in
+    // scan order, with the second answer coming after the caller's deadline.
+    relay
+        .taken
+        .lock()
+        .unwrap()
+        .extend(first.into_iter().skip(1));
+    let order = std::cell::RefCell::new(Vec::new());
+    let mut finished = false;
+    for _ in 0..4 {
+        let sent = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::SendLargeFiles {
+                workspace_id: "ws".into(),
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |request, _| {
+                let index = request.uploads().first().map(|part| {
+                    let mut order = order.borrow_mut();
+                    if !order.contains(&part.sha256) {
+                        order.push(part.sha256.clone());
+                    }
+                    order.iter().position(|sha| *sha == part.sha256).unwrap()
+                });
+                let relay = Arc::clone(&relay);
+                async move {
+                    if index == Some(1) || (slow_first && index == Some(0)) {
+                        tokio::time::sleep(Duration::from_secs(25)).await;
+                    }
+                    if matches!(index, Some(0 | 1)) {
+                        return Err(RelayError::QuotaExceeded);
+                    }
+                    relay.answer(request).await
+                }
+            },
+        );
+        let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+        let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+            panic!("{sent:?}");
+        };
+        if !sent.has_more {
+            assert!(sent.has_changes, "{sent:?}");
+            assert_eq!(sent.refused.len(), 2, "{sent:?}");
+            finished = true;
+            break;
+        }
+    }
+    assert_eq!(order.borrow().len(), 3, "the last file never got a turn");
+    assert!(finished);
+    assert_eq!(relay.taken.lock().unwrap().len(), PARTS);
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_quick_refusal_is_heard_before_the_next_batch_can_grow() {
     for refusal in [RelayError::Unauthorized, RelayError::QuotaExceeded] {
         let _held = relay_slow_link_tests::hold_clock();

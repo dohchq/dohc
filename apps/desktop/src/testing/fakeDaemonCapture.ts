@@ -103,7 +103,7 @@ export async function replaceFileOnScratchDisk(
       : Buffer.from(String(params.bytesBase64), "base64");
   if (!bytes) throw new Error("file-not-found");
   await mkdir(dirname(target), { recursive: true });
-  if (typeof params.sha256 === "string") {
+  if (typeof params.sha256 === "string" || typeof params.keepAs === "string") {
     if ((await scratchDigest(target)) !== params.diskSha256)
       throw new Error("conflict-stale-target");
     if (typeof params.keepAs === "string") {

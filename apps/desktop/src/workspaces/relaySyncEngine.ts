@@ -761,6 +761,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           void chain.then(() => {
             if (largeFilesTimer !== timer) return;
             largeFilesTimer = undefined;
+            // A queued sharing pass can take this pull without sending parts.
+            largeFilesPending = true;
             queuePull();
           });
         }, retryMs);

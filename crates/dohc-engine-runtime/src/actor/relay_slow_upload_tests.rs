@@ -316,13 +316,13 @@ impl Lane {
         self.send_on(files, epoch, began, &mut None).await
     }
 
-    /// For a push that heard its last failure at `heard`.
+    /// For an ordinary push or a large-file scan that can span pushes.
     async fn send_on(
         &self,
         files: &str,
         epoch: &str,
         began: Instant,
-        heard: &mut Option<Instant>,
+        scan: &mut Option<Instant>,
     ) -> Option<Result<(), RelayError>> {
         let files: Vec<_> = files
             .chars()
@@ -350,7 +350,7 @@ impl Lane {
             }
         };
         self.uploads
-            .send(&files, None, began, heard, &self.stop, &execute_io)
+            .send(&files, None, began, scan, &self.stop, &execute_io)
             .await
     }
 
@@ -419,14 +419,60 @@ async fn an_operation_that_heard_of_a_refusal_goes_on_with_its_other_files() {
     let lane = Lane::default();
     *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
     assert_eq!(lane.send("a", "epoch").await, None);
-    let (began, mut heard) = (Instant::now(), None);
+    let began = Instant::now();
+    let mut scan = Some(began);
     let refused = Some(Err(RelayError::QuotaExceeded));
-    let first = lane.send_on("a", "epoch", began, &mut heard).await;
+    let first = lane.send_on("a", "epoch", began, &mut scan).await;
     assert_eq!(first, refused);
-    let next = lane.send_on("b", "epoch", began, &mut heard).await;
+    let next = lane.send_on("b", "epoch", began, &mut scan).await;
     assert_eq!(next, None);
     assert_eq!(lane.send("b", "epoch").await, Some(Ok(())));
     assert_eq!(lane.requests(), [answered("a"), answered("b")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scan_longer_than_two_minutes_still_reaches_its_last_file() {
+    let lane = Lane::default();
+    // Every reply takes 25 seconds. The first six are refusals and the
+    // seventh succeeds. Each new call asks about all seven in order.
+    let mut finished = false;
+    for _ in 0..10 {
+        let began = Instant::now();
+        let mut scan = Some(began);
+        for file in ["a", "b", "c", "d", "e", "f", "g"] {
+            let expected = (file != "g").then_some(RelayError::QuotaExceeded);
+            *lane.refusal.lock().unwrap() = expected.clone();
+            let Some(sent) = lane.send_on(file, "epoch", began, &mut scan).await else {
+                break;
+            };
+            assert_eq!(sent, expected.map_or(Ok(()), Err));
+            finished = file == "g";
+        }
+        if finished {
+            break;
+        }
+    }
+    assert!(finished, "{:?}", lane.requests());
+    assert_eq!(lane.requests().len(), 7);
+    // An independent new scan can retry straight away.
+    assert_eq!(lane.send("a", "epoch").await, None);
+    assert_eq!(lane.send("a", "epoch").await, Some(Ok(())));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_scan_forgets_an_unclaimed_file_refusal_after_two_idle_minutes() {
+    let lane = Lane::default();
+    *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
+    assert_eq!(lane.send("a", "epoch").await, None);
+    // The refusal arrives while the second file waits for the link.
+    assert_eq!(lane.send("b", "epoch").await, None);
+    tokio::time::sleep(Duration::from_secs(121)).await;
+    assert_eq!(lane.send("a", "epoch").await, None);
+    assert_eq!(lane.send("a", "epoch").await, Some(Ok(())));
+    assert_eq!(
+        lane.requests(),
+        [answered("a"), answered("b"), answered("a")]
+    );
 }
 
 #[tokio::test(start_paused = true)]

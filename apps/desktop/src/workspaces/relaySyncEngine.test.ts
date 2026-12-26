@@ -343,6 +343,27 @@ describe("large files", () => {
   });
 
   it.each(["pushRecorded", "drainRecorded"] as const)(
+    "keep a retry that comes due while a pull runs and %s queues behind it",
+    async (method) => {
+      sendLargeFilesMock.mockResolvedValueOnce(refused);
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 100);
+      const held = Promise.withResolvers<PullWorkspaceFromRelayResult>();
+      pullMock.mockReturnValueOnce(held.promise);
+      sync.queuePull();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pullMock).toHaveBeenCalledTimes(2);
+      const queued = sync[method]();
+      held.resolve(pullResult());
+      await queued;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
+  it.each(["pushRecorded", "drainRecorded"] as const)(
     "check a new file after %s runs before the first send",
     async (method) => {
       const sync = engine({ capture: capture() });

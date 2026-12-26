@@ -620,9 +620,24 @@ describe("VersionedLiveAdapter", () => {
       temporary: "film.tmp",
       data: { sha256, diskSha256, keepAs },
     });
+    await adapter.replaceFile({
+      path: keepAs,
+      temporary: "next.tmp",
+      data: { bytes: Buffer.from("other"), diskSha256, keepAs: "film (kept copy 2).mov" },
+    });
     expect(requests.map(({ method, params }) => [method, params])).toEqual([
       [VERSIONED_METHOD.binaryRead, { versionId: "main", path: "film.mov" }],
       ["files.replace", { path: "film.mov", temporary: "film.tmp", sha256, diskSha256, keepAs }],
+      [
+        "files.replace",
+        {
+          path: keepAs,
+          temporary: "next.tmp",
+          bytesBase64: "b3RoZXI=",
+          diskSha256,
+          keepAs: "film (kept copy 2).mov",
+        },
+      ],
     ]);
   });
 

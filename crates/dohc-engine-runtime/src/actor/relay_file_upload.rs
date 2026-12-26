@@ -38,26 +38,21 @@ struct Uploads {
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
     arrived: HashMap<String, Instant>,
-    /// Other pushes already waiting for the same upload hear its failure too.
-    failed: Option<FailedUpload>,
+    /// An ended sign-in or a link failure reaches every waiting push.
+    failed: Option<(Instant, RelayError)>,
+    /// A refusal applies only to the exact batch. Another file might share
+    /// just one part with it, or hear the answer while waiting for the link.
+    refused: HashMap<Vec<String>, Refusal>,
+    /// The large-file scan that ran out of time waiting for a batch.
+    interrupted: Option<Instant>,
 }
 
-struct FailedUpload {
+struct Refusal {
     at: Instant,
     error: RelayError,
-    sha256s: Vec<String>,
-}
-
-impl FailedUpload {
-    fn applies_to(&self, missing: &[&BlobUploadRequest]) -> bool {
-        // Two files can share some parts. Only the same batch can take the
-        // refusal, but an ended sign-in stops every upload.
-        !self.error.is_file_refusal()
-            || self
-                .sha256s
-                .iter()
-                .eq(missing.iter().map(|file| &file.sha256))
-    }
+    // Keep it while the same scan still needs it. A long series of slow
+    // refusals can take longer than the idle timeout.
+    last_claim: Option<Instant>,
 }
 
 /// The files that the pushes of one store are sending, one request at a time.
@@ -68,15 +63,15 @@ pub(super) struct FileUploads(Arc<tokio::sync::Mutex<Uploads>>);
 impl FileUploads {
     /// Sends `files` for the push that began at `began`, except those that are
     /// on their way or have arrived since. None if they are not all there when
-    /// the push has to answer. They then go on until `stop`. `heard` is when the
-    /// last failure came that this push heard. It hears each once, as it can go on
-    /// with its other files.
+    /// the push has to answer. They then go on until `stop`. A large-file scan
+    /// can span several pushes. It needs earlier refusals as well as the one
+    /// that took too long, or each new push can time out on an earlier file.
     pub(super) async fn send<F, Fut>(
         &self,
         files: &[BlobUploadRequest],
         account: Option<&RelayConfiguration>,
         began: Instant,
-        heard: &mut Option<Instant>,
+        scan: &mut Option<Instant>,
         stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<(), RelayError>>
@@ -105,7 +100,20 @@ impl FileUploads {
             };
         }
         uploads.arrived.retain(|_, at| at.elapsed() < UNCLAIMED_FOR);
+        uploads
+            .refused
+            .retain(|_, r| r.last_claim.unwrap_or(r.at).elapsed() < UNCLAIMED_FOR);
+        if let Some(since) = scan
+            && let Some(earlier) = uploads.interrupted.take()
+        {
+            *since = (*since).min(earlier);
+        }
         loop {
+            if let Some((at, error)) = &uploads.failed
+                && *at >= began
+            {
+                return Some(Err(error.clone()));
+            }
             let missing: Vec<_> = files
                 .iter()
                 .filter(|file| {
@@ -116,13 +124,12 @@ impl FileUploads {
             if missing.is_empty() {
                 return Some(Ok(()));
             }
-            if let Some(failed) = &uploads.failed
-                && failed.at >= began
-                && heard.is_none_or(|heard| failed.at > heard)
-                && failed.applies_to(&missing)
+            let batch: Vec<_> = missing.iter().map(|file| file.sha256.clone()).collect();
+            if let Some(refusal) = uploads.refused.get_mut(&batch)
+                && (refusal.last_claim.is_none() || refusal.at >= scan.unwrap_or(began))
             {
-                *heard = Some(failed.at);
-                return Some(Err(failed.error.clone()));
+                refusal.last_claim = Some(Instant::now());
+                return Some(Err(refusal.error.clone()));
             }
             // One that was stopped starts over.
             let running = match &mut uploads.running {
@@ -133,22 +140,35 @@ impl FileUploads {
                 .asked_at
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-            let sent = tokio::time::timeout_at(answer_by, &mut running.sent)
-                .await
-                .ok()?;
+            let Ok(sent) = tokio::time::timeout_at(answer_by, &mut running.sent).await else {
+                if scan.is_some() {
+                    uploads.interrupted = *scan;
+                }
+                return None;
+            };
             let sha256s = std::mem::take(&mut running.sha256s);
             uploads.running = None;
             let (at, sent) = sent.unwrap_or_else(|_| (Instant::now(), Err(relay_io_aborted())));
             match sent {
-                Ok(()) => uploads
-                    .arrived
-                    .extend(sha256s.into_iter().map(|sha256| (sha256, at))),
+                Ok(()) => {
+                    uploads.refused.remove(&sha256s);
+                    uploads
+                        .arrived
+                        .extend(sha256s.into_iter().map(|sha256| (sha256, at)));
+                }
                 Err(error) if at.elapsed() < UNCLAIMED_FOR => {
-                    let failed = uploads.failed.insert(FailedUpload { at, error, sha256s });
-                    if failed.applies_to(&missing) {
-                        *heard = Some(at);
-                        return Some(Err(failed.error.clone()));
+                    if !error.is_file_refusal() {
+                        uploads.failed = Some((at, error.clone()));
+                        return Some(Err(error));
                     }
+                    uploads.refused.insert(
+                        sha256s,
+                        Refusal {
+                            at,
+                            error,
+                            last_claim: None,
+                        },
+                    );
                 }
                 Err(_) => {}
             }

@@ -395,8 +395,16 @@ impl EngineService {
         }
         let invalid = || WireError::new(ErrorCode::InvalidParams, "invalid-input");
         use dohc_engine_files::materialize::WholeFileTarget;
-        let (bytes, approved) = match (params.bytes_base64, params.sha256) {
-            (Some(bytes), None) if params.disk_sha256.is_none() && params.keep_as.is_none() => {
+        // A later arrival can take a kept original's name. Move it again
+        // before writing even when this arrival fits in one message.
+        let approved = match (params.disk_sha256, params.keep_as) {
+            (Some(sha256), Some(name)) => WholeFileTarget::Keep { sha256, name },
+            (None, None) if params.sha256.is_some() => WholeFileTarget::Absent,
+            (None, None) => WholeFileTarget::Replace,
+            _ => return Err(invalid()),
+        };
+        let bytes = match (params.bytes_base64, params.sha256) {
+            (Some(bytes), None) => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(&bytes)
                     .map_err(|_| invalid())?;
@@ -406,23 +414,15 @@ impl EngineService {
                         "content-exceeds-capture-cap",
                     ));
                 }
-                (bytes, WholeFileTarget::Replace)
+                bytes
             }
-            (None, Some(sha256)) => {
-                let bytes = open
-                    .actor
-                    .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
-                    .await
-                    .map_err(map_runtime)?
-                    .and_then(|blob| blob.bytes)
-                    .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-                let expected = match (params.disk_sha256, params.keep_as) {
-                    (None, None) => WholeFileTarget::Absent,
-                    (Some(sha256), Some(name)) => WholeFileTarget::Keep { sha256, name },
-                    _ => return Err(invalid()),
-                };
-                (bytes, expected)
-            }
+            (None, Some(sha256)) => open
+                .actor
+                .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
+                .await
+                .map_err(map_runtime)?
+                .and_then(|blob| blob.bytes)
+                .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?,
             _ => return Err(invalid()),
         };
         let root = open.root.clone();

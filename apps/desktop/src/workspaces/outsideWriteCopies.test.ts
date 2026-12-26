@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFile, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -68,6 +68,77 @@ describe("materialization keeps outside bytes before replacement", () => {
       if (!moved) expect(await readFile(film, "utf8")).toBe("local");
     },
   );
+
+  it.each([true, false])(
+    "keeps both notices for identical originals, interrupted=%s",
+    async (interrupted) => {
+      const { rootPath, workspace, copies, isRecorded } = await setup();
+      const film = join(rootPath, "film.mov");
+      const first = "film (kept copy).mov";
+      const second = "film (kept copy 2).mov";
+      for (const copy of [first, second]) {
+        await writeFile(film, "local");
+        const move = copies.beforeWrite(
+          "film.mov",
+          { sha256: hash("incoming") },
+          () => true,
+          isRecorded,
+          async (_, name) => {
+            expect(name).toBe(copy);
+            await rename(film, join(rootPath, name));
+            if (interrupted && copy === second) throw new Error("no reply");
+          },
+        );
+        if (interrupted && copy === second) await expect(move).rejects.toThrow("no reply");
+        else await move;
+      }
+      await appendFile(join(rootPath, first), " edit");
+      const rows = await copies.list();
+      expect(rows.map(([, copy]) => copy).sort()).toEqual([first, second].sort());
+      const reopened = outsideWriteCopies(workspace);
+      expect(await reopened.list()).toEqual(expect.arrayContaining(rows));
+      await unlink(join(rootPath, second));
+      const remaining = rows.filter(([, copy]) => copy === first);
+      expect(await reopened.list()).toEqual(remaining);
+      expect(await outsideWriteCopies(workspace).list()).toEqual(remaining);
+      expect(await readdir(join(rootPath, ".dohc/local/outside-write-copies"))).toHaveLength(1);
+    },
+  );
+
+  it("recovers the same notice if a later arrival moves an original again", async () => {
+    const { rootPath, workspace, copies, isRecorded } = await setup();
+    const first = "film (kept copy).mov";
+    const second = "film (kept copy 2).mov";
+    await writeFile(join(rootPath, "film.mov"), "local");
+    await copies.beforeWrite(
+      "film.mov",
+      { sha256: hash("incoming") },
+      () => true,
+      isRecorded,
+      async (_, name) => rename(join(rootPath, "film.mov"), join(rootPath, name)),
+    );
+    const id = (await copies.list())[0]![2];
+    const reopened = outsideWriteCopies(workspace);
+    await expect(
+      reopened.beforeWrite(
+        first,
+        Buffer.from("other"),
+        () => true,
+        async () => true,
+        async (_, name) => {
+          await rename(join(rootPath, first), join(rootPath, name));
+          await writeFile(join(rootPath, first), "other");
+          throw new Error("no reply");
+        },
+      ),
+    ).rejects.toThrow("no reply");
+    const recovered = outsideWriteCopies(workspace);
+    expect(await recovered.list()).toEqual([["film.mov", second, id]]);
+    await expect(recovered.beforeWrite(second, null, () => true, isRecorded)).rejects.toThrow(
+      "Move the kept copy",
+    );
+    expect(await readFile(join(rootPath, second), "utf8")).toBe("local");
+  });
 
   it("does not replace the original if the durable receipt fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();

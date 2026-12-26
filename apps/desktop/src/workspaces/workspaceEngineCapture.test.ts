@@ -474,40 +474,89 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     }
   });
 
-  it("keeps an open original away from another arrival, even through a folder alias", async () => {
-    const root = await createTestScratch("relay-kept-name-");
-    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
-    const large = "real/film.mov";
-    const small = "link/film (kept copy).mov";
-    await write(root, large, "local");
-    await symlink(
-      join(root, "real"),
-      join(root, "link"),
-      process.platform === "win32" ? "junction" : "dir",
-    );
-    const loopback = new VersionedLoopbackEngine();
-    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
-    for (const [path, bytes] of [
-      [large, film],
-      [small, Buffer.from("other")],
-    ] as const)
-      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...bytes], origin: "sync" });
-    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
-    const editor = await open(join(root, large), "a");
-    try {
-      const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
-      await engine.runRelaySync((page) =>
-        page([
-          { ...change, path: large },
-          { ...change, path: small, placement: "arriving" },
-        ]),
+  it.each([false, true])(
+    "keeps an open original away from another arrival through a folder alias, later page=%s",
+    async (later) => {
+      const root = await createTestScratch("relay-kept-name-");
+      await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+      const large = "real/film.mov";
+      const small = "link/film (kept copy).mov";
+      await write(root, large, "local");
+      await symlink(
+        join(root, "real"),
+        join(root, "link"),
+        process.platform === "win32" ? "junction" : "dir",
       );
-      await editor.write(" edit");
-      expect(film.equals(await readFile(join(root, large)))).toBe(true);
-      expect(await readFile(join(root, small), "utf8")).toBe("other");
-      expect(await readFile(join(root, "real/film (kept copy 2).mov"), "utf8")).toBe("local edit");
+      const loopback = new VersionedLoopbackEngine();
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+      for (const [path, bytes] of [
+        [large, film],
+        [small, Buffer.from("other")],
+      ] as const)
+        loopback.seedBinaryFile({
+          workspace: WORKSPACE_ID,
+          path,
+          bytes: [...bytes],
+          origin: "sync",
+        });
+      const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
+      const editor = await open(join(root, large), "a");
+      try {
+        const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+        const a = { ...change, path: large };
+        const b = { ...change, path: small, placement: "arriving" } as const;
+        if (later) {
+          await engine.runRelaySync((page) => page([a]));
+          await engine.runRelaySync((page) => page([b]));
+        } else await engine.runRelaySync((page) => page([a, b]));
+        await editor.write(" edit");
+        expect(film.equals(await readFile(join(root, large)))).toBe(true);
+        expect(await readFile(join(root, small), "utf8")).toBe("other");
+        expect(await readFile(join(root, "real/film (kept copy 2).mov"), "utf8")).toBe(
+          "local edit",
+        );
+      } finally {
+        await editor.close();
+        await engine.stop();
+      }
+    },
+  );
+
+  it("leaves competing large arrivals through two aliases pending on replay", async () => {
+    const root = await createTestScratch("relay-competing-aliases-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    const loopback = new VersionedLoopbackEngine();
+    const updates: RelayMaterializedPath[] = [];
+    for (const [link, byte] of [
+      ["a", 0xfe],
+      ["b", 0xff],
+    ] as const) {
+      await symlink(
+        join(root, "real"),
+        join(root, link),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const path = link + "/film.mov";
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, byte);
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+      updates.push({
+        versionId: "main",
+        operation: "write",
+        contentKind: "binary",
+        placement: "arriving",
+        path,
+      } as const);
+    }
+    const onError = vi.fn();
+    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback), onError });
+    try {
+      for (let i = 0; i < 2; i++) {
+        await engine.runRelaySync((page) => page(updates));
+      }
+      expect(await readdir(join(root, "real"))).toEqual([]);
+      expect(onError).toHaveBeenCalledTimes(4);
     } finally {
-      await editor.close();
       await engine.stop();
     }
   });

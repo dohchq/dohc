@@ -1068,11 +1068,13 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
 
 export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
-type StoredReplacement = StoredContent & { diskSha256: string | null; keepAs: string | null };
+type EngineReplacement =
+  | (StoredContent & { diskSha256: string | null; keepAs: string | null })
+  | { bytes: Uint8Array; diskSha256: string; keepAs: string };
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
-  writeBinaryFile(absolutePath: string, bytes: Uint8Array | StoredReplacement): Promise<void>;
+  writeBinaryFile(absolutePath: string, bytes: Uint8Array | EngineReplacement): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -2011,7 +2013,7 @@ function assertEngineWritablePath(
 type EngineReplaceFile = (
   path: string,
   temporary: string,
-  data: string | Uint8Array | StoredReplacement,
+  data: string | Uint8Array | EngineReplacement,
 ) => Promise<void>;
 
 // Exported for direct regression tests of the containment invariants below;
@@ -2136,7 +2138,7 @@ export function createDefaultDiskWriter(
   // new ones, never a cut-off file, even if the app stops mid-write.
   async function writeEngineFile(
     absolutePath: string,
-    data: string | Uint8Array | StoredReplacement,
+    data: string | Uint8Array | EngineReplacement,
   ): Promise<void> {
     await assertContainedNearestAncestor(dirname(absolutePath));
     // Entry mode, so this is the resolved parent chain plus the held-back
@@ -2159,12 +2161,12 @@ export function createDefaultDiskWriter(
         await rmdir(folder);
       }
     }
-    const stored = typeof data !== "string" && !(data instanceof Uint8Array);
-    if (replaceFile && (stored || platform === "darwin" || platform === "win32")) {
+    const needsEngine = typeof data !== "string" && !(data instanceof Uint8Array);
+    if (replaceFile && (needsEngine || platform === "darwin" || platform === "win32")) {
       await replaceFile(workspacePath, basename(temporaryFor(target)), data);
       return;
     }
-    if (stored) throw new Error("Only the engine can write a file this large.");
+    if (needsEngine) throw new Error("Only the engine can replace this file safely.");
     await atomicReplaceFile(
       target,
       async (temporary) => {
@@ -3268,37 +3270,40 @@ export function createWorkspaceEngineCapture(
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
-          const stored =
-            operation.kind === "write-binary" && !(operation.bytes instanceof Uint8Array)
-              ? operation.bytes
-              : undefined;
-          const checked = await outsideCopies.beforeWrite(
-            operation.path,
+          const incoming =
             operation.kind === "delete"
               ? null
               : operation.kind === "write"
                 ? Buffer.from(operation.text)
-                : operation.bytes,
+                : operation.bytes;
+          const stored = incoming instanceof Uint8Array ? null : incoming;
+          const checked = await outsideCopies.beforeWrite(
+            operation.path,
+            incoming,
             (path) => {
               assertEngineWritablePath(path, policy, { fits: operation.fits });
               return !nameTaken(path);
             },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
-            stored
+            incoming
               ? async (diskSha256, keepAs) => {
                   copied = true;
-                  await diskWriter.writeBinaryFile(absolute, { ...stored, diskSha256, keepAs });
+                  await diskWriter.writeBinaryFile(
+                    absolute,
+                    incoming instanceof Uint8Array
+                      ? { bytes: incoming, diskSha256, keepAs }
+                      : { ...incoming, diskSha256, keepAs },
+                  );
                 }
               : undefined,
           );
+          if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          if (stored && copied) continue;
           if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
             engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
             continue;
           }
-          // An aliased parent can make the engine leave the arrival pending.
-          // A replay that finds the same bytes has no disk work to repeat.
+          // Outside a pull, the engine has no head to acknowledge on replay.
           if (stored && checked.diskSha256 === stored.sha256) continue;
           if (operation.kind === "write-binary") {
             const { bytes } = operation;

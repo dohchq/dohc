@@ -1616,7 +1616,7 @@ impl ActorHandle {
             // runs to its answer and the fetch stays cancellable.
             let mut preparation_attempt = 0;
             let mut out_of_time = false;
-            let mut heard = None;
+            let mut scan = matches!(operation, RelayOperation::SendLargeFiles { .. }).then_some(started);
             loop {
                 if token.is_cancelled() {
                     return Err(RuntimeError::Cancelled);
@@ -1753,7 +1753,7 @@ impl ActorHandle {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
                                 () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
-                                sent = self.pulls.uploads.send(files, account, started, &mut heard, &stop, &execute_io) => sent,
+                                sent = self.pulls.uploads.send(files, account, started, &mut scan, &stop, &execute_io) => sent,
                             };
                             let Some(sent) = sent else {
                                 if matches!(operation, RelayOperation::SendLargeFiles { .. }) {

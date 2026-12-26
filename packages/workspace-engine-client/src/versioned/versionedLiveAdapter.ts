@@ -1930,6 +1930,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     data:
       | string
       | Uint8Array
+      | { bytes: Uint8Array; diskSha256: string; keepAs: string }
       | (StoredContent & { diskSha256: string | null; keepAs: string | null });
   }): Promise<void> {
     const { data } = input;
@@ -1938,7 +1939,13 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       temporary: input.temporary,
       ...(typeof data === "string" || data instanceof Uint8Array
         ? { bytesBase64: Buffer.from(data).toString("base64") }
-        : { sha256: data.sha256, diskSha256: data.diskSha256, keepAs: data.keepAs }),
+        : "bytes" in data
+          ? {
+              bytesBase64: Buffer.from(data.bytes).toString("base64"),
+              diskSha256: data.diskSha256,
+              keepAs: data.keepAs,
+            }
+          : { sha256: data.sha256, diskSha256: data.diskSha256, keepAs: data.keepAs }),
     });
   }
 
