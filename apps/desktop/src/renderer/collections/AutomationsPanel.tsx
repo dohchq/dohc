@@ -731,7 +731,11 @@ function OwnerAutomationsPanel(props: {
   );
   const editingRef = useRef(editing);
   editingRef.current = editing;
-  const latestDraft = useRef<{ automation: Automation; dirty: boolean } | null>(null);
+  const latestDraft = useRef<{
+    automation: Automation;
+    dirty: boolean;
+    reach: Editing["reach"];
+  } | null>(null);
   // A switched-off automation's notice, and Try again on its run, go to its
   // switch in the list, which takes focus once its row shows.
   const [switchOf, setSwitchOf] = useState<{ automationId: string } | null>(null);
@@ -746,6 +750,7 @@ function OwnerAutomationsPanel(props: {
             ...open,
             initialWhen: open.initialWhen ?? open.start.when,
             start: latestDraft.current.automation,
+            reach: latestDraft.current.reach,
           },
         ]);
       keptDrafts.put(

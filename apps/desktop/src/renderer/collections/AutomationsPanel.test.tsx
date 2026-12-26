@@ -439,7 +439,10 @@ describe("the builder", () => {
   it("shows each saved verdict on its own step when checks were grouped by target", async () => {
     const set = stamp.do[0]!;
     const post = { kind: "post" as const, group: "Trip", text: "Hi" };
-    const mixed = { ...stamp, do: [set, post, set, post] };
+    const mixed = {
+      ...stamp,
+      do: [set, post, set, post, { kind: "run-file" as const, file: "step.js", as: null }],
+    };
     makeBridge(
       read([
         summary(mixed, {
@@ -451,27 +454,37 @@ describe("the builder", () => {
               { verdict: "allowed" },
               { verdict: "stopped", reason: "Cannot change the record." },
             ],
-            byStep: [[2, 3], [0], [2, 3], [1]],
+            byStep: [[2, 3], [0], [2, 3], [1], [2, 3]],
           },
         }),
       ]),
     );
     const user = userEvent.setup();
-    render(
+    const panel = (
       <Panel
         table={{
           name: "Tasks",
           tables: new Map([["Tasks", { fields: FIELDS, operations: [] }]]),
           actions: [],
         }}
-      />,
+      />
     );
+    const view = render(panel);
     await openBuilder(user);
     const step = (at: number) => screen.getByTestId("builder-step-" + at).textContent;
     expect(step(0)).toContain("Cannot change the record.");
     expect(step(1)).toContain("Cannot post in Trip.");
     expect(step(2)).toContain("Cannot change the record.");
     expect(step(3)).not.toContain("Does not run");
+    expect(step(4)).toContain("Cannot change the record.");
+
+    await user.click(screen.getByRole("button", { name: "Move step 2 up" }));
+    expect(step(0)).toContain("Cannot post in Trip.");
+    view.unmount();
+    render(panel);
+    await screen.findByTestId("builder-step-0");
+    expect(step(0)).toContain("Cannot post in Trip.");
+    expect(step(1)).toContain("Cannot change the record.");
   });
 
   it("updates the fields offered by an Add step as this Collection changes", async () => {

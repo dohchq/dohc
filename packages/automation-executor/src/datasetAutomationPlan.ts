@@ -494,7 +494,7 @@ function invokedOperations(
   definition: DatasetDefinition,
   { trigger, steps, rereads }: DatasetSteps,
   codeTable: DatasetTable | undefined,
-): DatasetOperation[] {
+) {
   const code =
     codeTable === undefined
       ? []
@@ -512,7 +512,7 @@ function invokedOperations(
   ]) {
     if (operation !== null) operations.set(operation.operationId, operation);
   }
-  return [...operations.values()];
+  return { operations: [...operations.values()], codeOperations: code };
 }
 
 /**
@@ -585,12 +585,13 @@ export function datasetReachSteps(
   const { trigger, steps } = resolved;
   const ownCollection = isOwnCollection(rules);
   // A code step on a generated dataset reads and changes its table's records, so their fields count too.
-  const code =
-    ownCollection &&
-    rules.generated &&
-    stepsInOrder(automation).some(({ step }) => step.kind === "run" || step.kind === "run-file")
-      ? datasetCodeTable(automation, definition)
-      : undefined;
+  const codeSteps =
+    ownCollection && rules.generated
+      ? stepsInOrder(automation).filter(
+          ({ step }) => step.kind === "run" || step.kind === "run-file",
+        )
+      : [];
+  const code = codeSteps.length > 0 ? datasetCodeTable(automation, definition) : undefined;
   const tables = new Map(
     [
       ...(trigger === null ? [] : [trigger.table]),
@@ -599,7 +600,7 @@ export function datasetReachSteps(
     ].map((table) => [table.tableId, table] as const),
   );
   const reads = definition.operations.filter((operation) => operation.kind === "read");
-  const operations = invokedOperations(definition, resolved, code);
+  const { operations, codeOperations } = invokedOperations(definition, resolved, code);
   // Index within this destination only. Trigger reads and formula fields
   // have no step of their own, but a Set may also need the trigger's read.
   const ordinals = new Map<string, number[]>();
@@ -610,6 +611,8 @@ export function datasetReachSteps(
   };
   for (const [ordinal, { operation }] of steps) recordUse(operation, ordinal);
   for (const [ordinal, read] of resolved.rereads) recordUse(read, ordinal);
+  for (const { ordinal } of codeSteps)
+    for (const operation of codeOperations) recordUse(operation, ordinal);
   const invokedReads = operations.filter((operation) => operation.kind === "read");
   return [
     ...operations.map((operation): ReachStep => ({

@@ -303,6 +303,9 @@ describe("dataset automation steps", () => {
         grants: [],
       }).flatMap((step) => (step.kind === "dataset-field" ? [step.field.name] : [])),
     ).toEqual(["ID", "Status", "Notes", "Finished on"]);
+    expect(
+      reachByStep(nightly, automationInventory(nightly, "Budget", resolve, null).reach),
+    ).toEqual([[0, 1, 2, 3]]);
     // Code never picks an action, so a press of its button has none to warn about.
     expect(datasetIrreversibleActions(code, definition)).toEqual([]);
   });

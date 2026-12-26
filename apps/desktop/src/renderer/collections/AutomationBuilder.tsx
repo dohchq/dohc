@@ -909,7 +909,7 @@ interface StepEntry {
   key: number;
   step: AutomationStep;
   rows: Row[];
-  verdict: string | null;
+  places: number[];
   /** An If's Do and Otherwise steps, which the draft holds instead of the step's own lists; null for any other step. */
   branches: Record<Branch, StepEntry[]> | null;
   /** A code step's other source while the step uses this one: its code while it runs a file, or its file while it runs code. */
@@ -953,7 +953,7 @@ function findConditionOf(step: FindStep, dataset: boolean): ConditionDraft {
 
 function entryOf(
   step: AutomationStep,
-  verdict: string | null,
+  places: number[],
   findKind: FindKind,
   branches: StepEntry["branches"] = null,
 ): StepEntry {
@@ -978,7 +978,7 @@ function entryOf(
     key: newKey(),
     step,
     rows: values.map((value) => ({ key: newKey(), value })),
-    verdict,
+    places,
     branches,
     condition,
   };
@@ -993,14 +993,14 @@ function entriesOf(automation: Automation, reach: Reach | null, findKind: FindKi
     steps.map((step) => {
       const ordinal = next++;
       if (step.kind === "if")
-        return entryOf(step, null, findKind, {
+        return entryOf(step, [], findKind, {
           do: visit(step.do),
           otherwise: visit(step.otherwise),
         });
       const places =
         byStep === undefined ? reachPlaces([step], legacyPlace)[0]! : (byStep[ordinal] ?? []);
       legacyPlace += places.length;
-      return entryOf(step, verdictOf(places, reach), findKind);
+      return entryOf(step, places, findKind);
     });
   return visit(automation.do);
 }
@@ -1401,7 +1401,7 @@ export function AutomationBuilder(props: {
   leaveRequested: boolean;
   onLeave: () => void;
   onStay: () => void;
-  onDraftChange: (draft: { automation: Automation; dirty: boolean }) => void;
+  onDraftChange: (draft: { automation: Automation; dirty: boolean; reach: Reach | null }) => void;
   onSave: (automation: Automation) => void;
   onCancel: () => void;
   /** Opens a workspace file: the automations file, or a file a code step runs. */
@@ -1810,8 +1810,14 @@ export function AutomationBuilder(props: {
   const latestCandidate = useRef(candidate);
   latestCandidate.current = candidate;
   useEffect(() => {
-    props.onDraftChange({ automation, dirty });
-  }, [draftKey, dirty]);
+    // A kept draft can move or remove steps. Keep each surviving step's
+    // saved checks with it, just as we do while the builder stays open.
+    const reach =
+      props.reach?.kind === "checked"
+        ? { ...props.reach, byStep: ordered.map(({ entry }) => entry.places) }
+        : props.reach;
+    props.onDraftChange({ automation, dirty, reach });
+  }, [draftKey, dirty, draft.steps, props.reach]);
 
   // A schedule's next run moves on once it comes due, and when the window
   // gets focus, as after the computer sleeps or changes time zone. A wait
@@ -2391,7 +2397,7 @@ export function AutomationBuilder(props: {
     setDraft((current) => ({ ...current, steps: changeList(current.steps, id, change) }));
   const setStep = (key: number, change: (entry: StepEntry) => StepEntry) =>
     setSteps(placedByKey.get(key)!.listId, (list) =>
-      list.map((entry) => (entry.key === key ? { ...change(entry), verdict: null } : entry)),
+      list.map((entry) => (entry.key === key ? { ...change(entry), places: [] } : entry)),
     );
   const moveStep = (key: number, by: -1 | 1) => {
     const { list, listId, index } = placedByKey.get(key)!;
@@ -2421,13 +2427,13 @@ export function AutomationBuilder(props: {
     const added: StepEntry =
       step.kind === "if"
         ? {
-            ...entryOf(step, null, findKind, { do: [], otherwise: [] }),
+            ...entryOf(step, [], findKind, { do: [], otherwise: [] }),
             // A trigger with no record has no fields to compare, so its If starts as a formula.
             condition: noRecord
               ? { mode: "formula", formula: "", rows: [], saved: null }
               : { mode: "rows", formula: "", rows: [newCondition()], saved: null },
           }
-        : entryOf(step, null, findKind);
+        : entryOf(step, [], findKind);
     focusAfter(step.kind === "if" ? `if-${added.key}-mode` : `step-${added.key}-first`, () =>
       setSteps(id, (current) => [...current, added]),
     );
@@ -2751,6 +2757,7 @@ export function AutomationBuilder(props: {
     const destination = destinationAt(targetPath);
     const tables = destination?.kind === "dataset" ? destination.tables : null;
     const target = targetPath === collectionPath ? undefined : targetAt(targetPath);
+    const verdict = verdictOf(entry.places, props.reach);
     // Why main says a step cannot reach its Collection, or the operation it names there, which shows even while the step reads as its sentence.
     const targetStopped =
       targetPath === collectionPath || targets === null
@@ -3029,9 +3036,9 @@ export function AutomationBuilder(props: {
           <StatusLine tone="warning" icon={AlertTriangle} label="Out of reach">
             {targetStopped}
           </StatusLine>
-        ) : entry.verdict !== null ? (
+        ) : verdict !== null ? (
           <StatusLine tone="warning" icon={AlertTriangle} label="Does not run">
-            {entry.verdict}
+            {verdict}
           </StatusLine>
         ) : null}
         {editable?.kind === "add-record" && keepsAdded(targetPath, datasetTableOf(entry)) ? (
