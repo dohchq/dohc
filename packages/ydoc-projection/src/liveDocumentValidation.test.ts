@@ -5,7 +5,7 @@ import * as Y from "yjs";
 import { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
 import * as projection from "./import-export.js";
 import { formatOneNote } from "./import-export.js";
-import { type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
+import { fixturePolicy } from "./liveValidationTestPolicy.js";
 import {
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
@@ -14,16 +14,6 @@ import {
   type LiveMarkdownRegistrationEvidence,
 } from "./liveDocumentValidation.js";
 import { WORKER_LIVE_VALIDATION_POLICY } from "./liveValidationPolicy.js";
-
-const fixturePolicy: OrderedLiveUpdateCutPolicy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
 
 const document = {
   workspaceId: "workspace",
@@ -112,17 +102,8 @@ describe("public Markdown schema", () => {
     const node = structuredClone(schema.nodes[name].create().toJSON());
     Object.assign(node.attrs, attributes);
     const paragraph = { type: "paragraph", content: [{ type: "text", text: "Text" }] };
-    if (["callout", "taskItem", "tableCell", "tableHeader"].includes(name))
-      node.content = [paragraph];
-    if (name === "orderedList") node.content = [{ type: "listItem", content: [paragraph] }];
-    if (name === "tableRow") node.content = [{ type: "tableCell", content: [paragraph] }];
-    if (name === "heading" || name === "codeBlock") node.content = [{ type: "text", text: "Text" }];
-    let child = node;
-    if (schema.nodes[name].isInline) child = { type: "paragraph", content: [node] };
-    if (name === "taskItem") child = { type: "taskList", content: [node] };
-    if (name === "tableCell" || name === "tableHeader")
-      child = { type: "table", content: [{ type: "tableRow", content: [node] }] };
-    if (name === "tableRow") child = { type: "table", content: [node] };
+    node.content = name === "taskItem" ? [paragraph] : paragraph.content;
+    const child = name === "taskItem" ? { type: "taskList", content: [node] } : node;
     return encode("", (doc) =>
       prosemirrorJSONToYXmlFragment(
         schema,
@@ -136,8 +117,7 @@ describe("public Markdown schema", () => {
     ["heading", "level"],
     ["taskItem", "checked"],
   ])("refuses malformed scalar %s.%s without coercion", (name, key) => {
-    const malformed = name === "taskItem" || ["level", "colwidth"].includes(key) ? "wrong" : 5;
-    refused(nodeCheckpoint(name, { [key]: malformed }));
+    refused(nodeCheckpoint(name, { [key]: "wrong" }));
   });
 
   it("rejects topology-hidden keyed body and active unknown roots", () => {

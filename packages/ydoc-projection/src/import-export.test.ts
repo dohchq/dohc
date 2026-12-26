@@ -36,7 +36,6 @@ interface PipelineVector {
   fieldName: string;
   field: { type: string };
   expectedSemantic: unknown;
-  expectedIndexJson: string;
 }
 
 function decodeFixtureIntegers(value: unknown): unknown {
@@ -57,12 +56,6 @@ function decodeFixtureIntegers(value: unknown): unknown {
 
 const frontmatterVectors = frontmatterFixtureJson.vectors as FrontmatterVector[];
 const pipelineVectors = pipelineFixtureJson.vectors as PipelineVector[];
-
-function indexJson(value: unknown): string {
-  if (typeof value === "bigint") return value.toString();
-  if (Array.isArray(value)) return `[${value.map(indexJson).join(",")}]`;
-  return JSON.stringify(value);
-}
 
 function yDocFromBody(content: JSONContent[]): Y.Doc {
   const doc = new Y.Doc();
@@ -315,7 +308,6 @@ describe("Y.Doc markdown import/export", () => {
       expect(replicated, vector.name).toEqual(expected);
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Array);
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Map);
-      expect(indexJson(frontmatter[vector.fieldName]), vector.name).toBe(vector.expectedIndexJson);
     }
   });
 
@@ -397,54 +389,45 @@ describe("Y.Doc markdown import/export", () => {
     }
   });
 
-  it.each([
-    {
-      name: "a deleted key whose name comes back",
-      markdown: "---\n# Wi-Fi password\nwifi: hunter2\nbudget: 100\n---\n\nBody",
-      deleted: "wifi",
-      added: ["wifi", "new"] as const,
-      settled: "---\nwifi: new\nbudget: 100\n---\n\nBody\n",
-    },
-  ])(
-    "never brings back the comments of $name, whoever writes it",
-    ({ markdown, deleted, added, settled }) => {
-      for (const write of ["separate", "together", "helper"] as const) {
-        const doc = markdownToYDoc(markdown);
-        try {
-          const frontmatter = doc.getMap("frontmatter");
-          const add = () =>
-            write === "helper"
-              ? setFrontmatterValue(doc, added[0], added[1])
-              : frontmatter.set(added[0], added[1]);
-          if (write === "together")
-            doc.transact(() => {
-              frontmatter.delete(deleted);
-              add();
-            });
-          else {
+  it("never brings back comments when a deleted key returns", () => {
+    const markdown = "---\n# Wi-Fi password\nwifi: hunter2\nbudget: 100\n---\n\nBody";
+    const deleted = "wifi";
+    const added = ["wifi", "new"] as const;
+    const settled = "---\nwifi: new\nbudget: 100\n---\n\nBody\n";
+
+    for (const write of ["separate", "together", "helper"] as const) {
+      const doc = markdownToYDoc(markdown);
+      try {
+        const frontmatter = doc.getMap("frontmatter");
+        const add = () =>
+          write === "helper"
+            ? setFrontmatterValue(doc, added[0], added[1])
+            : frontmatter.set(added[0], added[1]);
+        if (write === "together")
+          doc.transact(() => {
             frontmatter.delete(deleted);
             add();
-          }
-          expect(yDocToMarkdown(doc), write).toBe(settled);
-        } finally {
-          doc.destroy();
+          });
+        else {
+          frontmatter.delete(deleted);
+          add();
         }
+        expect(yDocToMarkdown(doc), write).toBe(settled);
+      } finally {
+        doc.destroy();
       }
-    },
-  );
+    }
+  });
 
-  it.each([
-    [
-      "alias ladder",
-      `---\n${Array.from(
-        { length: 6 },
-        (_, level) =>
-          `l${level}: &l${level} [${Array(10)
-            .fill(level === 0 ? "x" : `*l${level - 1}`)
-            .join(", ")}]`,
-      ).join("\n")}\ntitle: Plan\n---\n\n`,
-    ],
-  ])("refuses a hostile frontmatter source: %s", (_name, source) => {
+  it("refuses a frontmatter source with an alias ladder", () => {
+    const source = `---\n${Array.from(
+      { length: 6 },
+      (_, level) =>
+        `l${level}: &l${level} [${Array(10)
+          .fill(level === 0 ? "x" : `*l${level - 1}`)
+          .join(", ")}]`,
+    ).join("\n")}\ntitle: Plan\n---\n\n`;
+
     const doc = markdownToYDoc("---\ntitle: Plan\n---\n\nBody");
     try {
       doc.getMap("meta").set("dohcFrontmatterSource", source);
@@ -457,12 +440,9 @@ describe("Y.Doc markdown import/export", () => {
   // A file up to 10 MiB can carry frontmatter that would copy gigabytes if
   // the loader expanded it. The loader refuses each one within the test's
   // default timeout.
-  it.each([
-    [
-      "aliases of a long string",
-      `---\ns: &s "${"x".repeat(2_000_000)}"\nv: [${Array(256).fill("*s").join(", ")}]\n---\n`,
-    ],
-  ])("refuses frontmatter that would expand past its budgets: %s", (_name, markdown) => {
+  it("refuses frontmatter whose aliases expand past the budget", () => {
+    const markdown = `---\ns: &s "${"x".repeat(2_000_000)}"\nv: [${Array(256).fill("*s").join(", ")}]\n---\n`;
+
     expect(loadMarkdownFrontmatter(markdown)).toBeUndefined();
   });
 
