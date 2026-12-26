@@ -4,63 +4,37 @@ import {
   parseDohcSiteConfig,
   sameFsEntry,
   type SiteDiagnostic,
-  type SitePackageManager,
   type SiteScripts,
   type WorkspaceSite,
   type WorkspaceSiteSource,
 } from "@dohc/workspace-core";
 import { lstat, open, readFile, stat } from "node:fs/promises";
 import { join, posix } from "node:path";
-import type { ListWorkspaceFilesResult, WorkspaceFileEntry } from "../ipc/bridgeContract";
+import type {
+  ListWorkspaceFilesResult,
+  SitePackageInfo,
+  WorkspaceFileEntry,
+} from "../ipc/bridgeContract";
 import { readFileHandleExact } from "./boundedFileRead";
 import { parseAppPublicationDeclaration } from "./ownerAppPublication";
 import { assertLoopbackOnlyDevServerCommand, splitCommandLine } from "./siteCommandValidation";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 
-export type SiteAuthority = { kind: "workspace" } | { kind: "share"; mountRoot: string };
-
-export interface SiteDeclaredCollections {
-  datasetPaths: string[];
-  collectionPaths: string[];
-}
-
-export interface SitePackageInfo {
-  root: string;
-  title: string;
-  icon?: string;
-  summary?: string;
-  kind: "static" | "package" | "configured";
-  confidence: "high" | "medium" | "low";
-  entryPath: string | null;
-  configPath: string | null;
-  packagePath: string | null;
-  packageManager: SitePackageManager | null;
-  scripts: Record<string, string>;
-  configuredScripts: SiteScripts;
-  configuredPreviewMode: "static" | "dev" | "build" | null;
-  configuredBuildOutput: string | null;
-  buildOutputs: string[];
-  sourceFiles: string[];
-  diagnostics: SiteDiagnostic[];
-  authority: SiteAuthority;
-  declaredCollections?: SiteDeclaredCollections;
-}
+export type { SitePackageInfo };
 
 function normalizeRoot(root: string): string {
   return root === "" ? "." : root;
 }
 
 function joinSitePath(root: string, relativePath: string): string {
-  const normalized = normalizeRoot(root);
-  return normalized === "." ? relativePath : `${normalized}/${relativePath}`;
+  return root === "." ? relativePath : `${root}/${relativePath}`;
 }
 
 function isUnder(root: string, path: string): boolean {
-  const normalized = normalizeRoot(root);
   // `shared-with-me` is a real local folder, not hidden metadata; shared sites
   // under it should be detected and previewed like any other local website.
-  if (normalized === ".") return !path.startsWith(".dohc/");
-  return path === normalized || path.startsWith(`${normalized}/`);
+  if (root === ".") return !path.startsWith(".dohc/");
+  return path === root || path.startsWith(`${root}/`);
 }
 
 /**
@@ -69,8 +43,8 @@ function isUnder(root: string, path: string): boolean {
  * the detected package lets preview/runtime surfaces preserve that authority
  * without treating the shared files as an owned workspace site.
  */
-export function shareMountRootForSite(root: string): string | null {
-  const parts = normalizeRoot(root).split("/");
+function shareMountRootForSite(root: string): string | null {
+  const parts = root.split("/");
   if (
     parts.length < 2 ||
     !isSharedWithMePath(root) ||
@@ -96,8 +70,7 @@ function packagePathFor(root: string, sourceFiles: string[]): string | null {
 
 function entryPathFor(root: string, entry?: string): string | null {
   if (!entry) return null;
-  const normalized = normalizeRoot(root);
-  if (normalized !== "." && (entry === normalized || entry.startsWith(`${normalized}/`))) {
+  if (root !== "." && (entry === root || entry.startsWith(`${root}/`))) {
     return entry;
   }
   return joinSitePath(root, entry);
@@ -125,7 +98,7 @@ async function declaredCollectionsForSite(
   sourceFiles: readonly string[],
   shareMountRoot: string | null,
   skipDeclaredCollections: boolean,
-): Promise<SiteDeclaredCollections | undefined> {
+): Promise<SitePackageInfo["declaredCollections"]> {
   if (skipDeclaredCollections || shareMountRoot !== null) return undefined;
   const manifestPath = joinSitePath(root, "app.publish.json");
   if (!sourceFiles.includes(manifestPath)) return undefined;
@@ -211,7 +184,8 @@ async function mapWorkspaceSite(
     configuredBuildOutput: site.configuredBuildOutput ?? null,
     buildOutputs: site.buildOutputs,
     sourceFiles,
-    diagnostics: [...site.diagnostics, ...scriptDiagnostics],
+    // The bridge validates at most 100 diagnostics per site in the listing.
+    diagnostics: [...site.diagnostics, ...scriptDiagnostics].slice(0, 100),
     authority: shareMountRoot
       ? { kind: "share", mountRoot: shareMountRoot }
       : { kind: "workspace" },
@@ -364,15 +338,12 @@ function isSiteMetadataFile(path: string): boolean {
 export async function sourceForFile(
   rootPath: string,
   path: string,
-  metadata?: () => Promise<{ size: number; read(): Promise<string> }>,
 ): Promise<string | WorkspaceSiteSource> {
   if (!isSiteMetadataFile(path)) return path;
   const name = posix.basename(path);
   const absolute = join(rootPath, path);
   try {
-    const info = metadata
-      ? await metadata()
-      : { size: (await stat(absolute)).size, read: () => readFile(absolute, "utf8") };
+    const info = await stat(absolute);
     if (info.size > MAX_METADATA_FILE_BYTES) {
       return {
         path,
@@ -387,7 +358,7 @@ export async function sourceForFile(
         ],
       };
     }
-    return { path, body: await info.read() };
+    return { path, body: await readFile(absolute, "utf8") };
   } catch {
     return { path, body: null };
   }

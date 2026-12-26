@@ -3,6 +3,7 @@ import {
   sortAppExternalOperations,
   type AppExternalOperation,
 } from "@dohc/security-contract/app-external";
+import type { AppAccess } from "@dohc/security-contract/app-access";
 import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { resolveDatasetAddress } from "./datasetAddress";
 import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
@@ -96,9 +97,7 @@ function discoverAppInputs(
   const discovered = folder.filter(
     (path) => isAppSourcePath(path) && staticAppFile.test(path) && !excluded(path),
   );
-  return [...new Set([entryPath, ...discovered, ...packageMapTargets])].sort((a, b) =>
-    a < b ? -1 : a > b ? 1 : 0,
-  );
+  return [...new Set([entryPath, ...discovered, ...packageMapTargets])].sort();
 }
 /**
  * Whether the app in `appRoot` is built from `path`: publishing's own answer for that one file.
@@ -133,10 +132,7 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 /** What an app's captured source says before it compiles: its revision and everything it asks to use. */
-export type AppSourceAccess = Pick<
-  AppPublicationCandidate,
-  "sourceRevision" | "capabilities" | "external" | "workSummary" | "agent" | "signIn"
->;
+export type AppSourceAccess = AppAccess & Pick<AppPublicationCandidate, "sourceRevision">;
 export interface AppPublicationPreparationDependencies {
   deferredWrites: readonly string[];
   adapter: SourceAdapter;
@@ -372,6 +368,7 @@ export function parseAppPublicationDeclaration(
 function staticDeclaration(
   appRoot: string,
   paths: readonly string[],
+  extraExcluded?: ReadonlySet<string>,
 ): ReturnType<typeof parseAppPublicationDeclaration> {
   const entryPath = `${appRoot}/index.html`;
   if (!paths.includes(entryPath))
@@ -379,7 +376,7 @@ function staticDeclaration(
       `dohc found no index.html or app.publish.json in ${appRoot}. Add one to publish this app.`,
     );
   // The same files an app.publish.json without inputs selects, so a Collection's files stay out.
-  const inputs = discoverAppInputs(appRoot, entryPath, paths, []);
+  const inputs = discoverAppInputs(appRoot, entryPath, paths, [], extraExcluded);
   if (inputs.length >= inputBounds.maxInputFiles)
     throw new Error(
       `${appRoot} has more than ${inputBounds.maxInputFiles - 1} files to publish. List the files to publish in an app.publish.json.`,
@@ -559,13 +556,11 @@ async function selectAppSources(
     const live = paths.find((path) => listed.get(path)!.hasYdocMarker);
     if (live)
       return new Error(`${live} is a live document. Published apps cannot include live documents.`);
-    if (
-      paths.reduce((total, path) => total + (listed.get(path)!.byteLength ?? 0), 0) > maxInputBytes
-    ) {
+    const bytes = paths.reduce((total, path) => total + (listed.get(path)!.byteLength ?? 0), 0);
+    if (bytes > maxInputBytes) {
+      const subject = paths.length === 1 ? paths[0] : `The total size of files in ${input.appRoot}`;
       return new Error(
-        paths.length === 1
-          ? `${manifestPath} is larger than 64 KB.`
-          : `The files in ${input.appRoot} are larger than 128 MB together.`,
+        `${subject} exceeds the ${maxInputBytes} byte limit (${bytes} bytes observed).`,
       );
     }
     return error;
@@ -575,7 +570,7 @@ async function selectAppSources(
   assertCurrent();
   let extraExcluded: Set<string> | undefined;
   let colocatedDescriptorSha256: string | undefined;
-  let autoDiscovered = false;
+  let autoDiscovered = !manifest && folder.includes(`${input.appRoot}/index.html`);
   const colocatedDescriptor = `${input.appRoot}/dataset.json`;
   if (manifest) {
     let parsedManifest: unknown;
@@ -595,38 +590,40 @@ async function selectAppSources(
       typeof parsedManifest === "object" &&
       !Array.isArray(parsedManifest) &&
       !Object.hasOwn(parsedManifest, "inputs");
-    if (autoDiscovered && folder.includes(colocatedDescriptor)) {
-      if (!allowed(colocatedDescriptor)) {
-        throw new Error(
-          `${colocatedDescriptor} is outside this link's shared files. List explicit inputs in ${manifestPath}.`,
-        );
-      }
-      const descriptorMeta = await capture([colocatedDescriptor], 256 * 1024);
-      const descriptorFile = (await adapter.hydrateCapturedSources(descriptorMeta, signal))[0];
-      assertCurrent();
-      signal.throwIfAborted();
-      if (!descriptorFile) {
-        throw new Error(
-          `${colocatedDescriptor} changed while dohc prepared the app. Prepare the app again.`,
-        );
-      }
-      colocatedDescriptorSha256 = descriptorFile.sha256;
-      try {
-        const def = parseDatasetDefinition(
-          JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(descriptorFile.bytes)),
-          { descriptorPath: colocatedDescriptor },
-        );
-        extraExcluded = new Set([def.operationsPath, def.schemaPath]);
-      } catch {
+  }
+  if (autoDiscovered && folder.includes(colocatedDescriptor)) {
+    if (!allowed(colocatedDescriptor)) {
+      throw new Error(
+        `${colocatedDescriptor} is outside this link's shared files. List explicit inputs in ${manifestPath}.`,
+      );
+    }
+    const descriptorMeta = await capture([colocatedDescriptor], 256 * 1024);
+    const descriptorFile = (await adapter.hydrateCapturedSources(descriptorMeta, signal))[0];
+    assertCurrent();
+    signal.throwIfAborted();
+    if (!descriptorFile) {
+      throw new Error(
+        `${colocatedDescriptor} changed while dohc prepared the app. Prepare the app again.`,
+      );
+    }
+    colocatedDescriptorSha256 = descriptorFile.sha256;
+    try {
+      const def = parseDatasetDefinition(
+        JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(descriptorFile.bytes)),
+        { descriptorPath: colocatedDescriptor },
+      );
+      extraExcluded = new Set([def.operationsPath, def.schemaPath]);
+    } catch {
+      // A plain static site may use dataset.json for unrelated page data.
+      if (manifest)
         throw new Error(
           `dohc could not read ${colocatedDescriptor} while selecting files for ${input.appRoot}. Fix ${colocatedDescriptor} or list explicit inputs in ${manifestPath}.`,
         );
-      }
     }
   }
   const declared = manifest
     ? parseAppPublicationDeclaration(manifest.bytes, input.appRoot, { folder, extraExcluded })
-    : staticDeclaration(input.appRoot, folder);
+    : staticDeclaration(input.appRoot, folder, extraExcluded);
   const schemaPath = declared.collection && `${declared.collection.collectionPath}/collection.yaml`;
   // A received share's Collection rules may be outside it. Preparation reads them after compiling.
   if (declared.collection && !shared && !allowed(declared.collection.collectionPath))
@@ -662,7 +659,7 @@ async function selectAppSources(
     metadata.files.find((file) => file.path === manifestPath)?.sha256 !== manifest.sha256
   )
     throw new Error("The app declaration changed. Prepare the app again.");
-  if (autoDiscovered) {
+  if (autoDiscovered && (manifest || colocatedDescriptorSha256 !== undefined)) {
     const afterList = await listFolder();
     assertCurrent();
     signal.throwIfAborted();

@@ -23,6 +23,22 @@ afterEach(async () => {
 });
 
 describe("listSitePackages", () => {
+  it("keeps the app listing readable when one package has too many script warnings", async () => {
+    await mkdir(join(root, "demo"));
+    const scripts = Object.fromEntries(
+      Array.from({ length: 101 }, (_, i) => ["x".repeat(201) + i, "unused"]),
+    );
+    await writeFile(
+      join(root, "demo", "package.json"),
+      JSON.stringify({ scripts: { ...scripts, dev: "vite" } }),
+    );
+    const sites = await listSitePackages(root);
+    const demo = sites.find((site) => site.root === "demo");
+    expect(demo?.scripts).toEqual({ dev: "vite" });
+    expect(demo?.diagnostics).toHaveLength(100);
+    expect(ListSitesResult.parse({ sites }).sites).toEqual(sites);
+  });
+
   it("marks mounted sites with share authority and keeps owned sites unrestricted", async () => {
     await mkdir(join(root, "owned"), { recursive: true });
     await writeFile(join(root, "owned", "index.html"), "owned");

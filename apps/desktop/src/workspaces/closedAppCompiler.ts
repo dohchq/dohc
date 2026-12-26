@@ -12,6 +12,8 @@ import {
   appSourceNameAdvice,
   compileClosedAppPage,
   documentWrite,
+  scriptNodes,
+  imageTypes,
   pageInput,
   pageNamespace,
 } from "./closedAppPage.ts";
@@ -74,30 +76,15 @@ const scriptLoaders = new Map<string, esbuild.Loader>([
   [".ts", "ts"],
   [".tsx", "tsx"],
 ]);
-const passiveExtensions = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".woff2"]);
-const passiveMimeTypes = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/avif",
-  "font/woff2",
-]);
-let tailwindModule: Promise<typeof import("./closedAppTailwind.ts")> | undefined;
-function loadTailwind() {
-  return (tailwindModule ??= import("./closedAppTailwind.ts"));
-}
+const passiveExtensions = new Set([...imageTypes.keys(), ".woff2"]);
+const passiveMimeTypes = new Set([...imageTypes.values(), "font/woff2"]);
+const loadTailwind = () => import("./closedAppTailwind.ts");
 const recordDigest = (domain: string, value: unknown) => sha256Hex(JSON.stringify([domain, value]));
 const extension = (path: string) => posix.extname(path).toLowerCase();
 const text = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 function canonicalPath(path: string): string {
-  if (
-    typeof path !== "string" ||
-    !isAppSourcePath(path) ||
-    path.startsWith("/") ||
-    path.split("/").some((part) => part === "" || part === "." || part === "..")
-  )
+  if (typeof path !== "string" || !isAppSourcePath(path))
     throw new Error("Invalid closed app path.");
   return path;
 }
@@ -115,11 +102,7 @@ function loaderFor(path: string): esbuild.Loader {
 
 function assertStaticModuleSyntax(source: string): ReturnType<typeof parse> {
   const ast = parse(source, { ecmaVersion: "latest", sourceType: "module" });
-  const pending: unknown[] = [ast];
-  while (pending.length) {
-    const value = pending.pop();
-    if (!value || typeof value !== "object") continue;
-    const node = value as Record<string, unknown>;
+  for (const node of scriptNodes(ast)) {
     if (node.type === "MetaProperty" && (node.meta as { name?: string }).name === "import")
       throw new Error("App import.meta is unsupported.");
     if (node.type === "ImportExpression") {
@@ -131,10 +114,6 @@ function assertStaticModuleSyntax(source: string): ReturnType<typeof parse> {
       const args = node.arguments as Array<{ type?: string; value?: unknown }>;
       if (args.length !== 1 || args[0]?.type !== "Literal" || typeof args[0].value !== "string")
         throw new Error("App require must name one declared source.");
-    }
-    for (const child of Object.values(node)) {
-      if (Array.isArray(child)) for (const item of child) pending.push(item);
-      else if (child && typeof child === "object") pending.push(child);
     }
   }
   return ast;
@@ -169,8 +148,7 @@ async function assertScript(
     );
 }
 
-const size = (bytes: number) =>
-  bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+const size = (bytes: number) => `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
 const acceptedTypes = new Set([...scriptLoaders.keys(), ".json", ".css", ...passiveExtensions]);
 
 /** A page publishes bundle.js and page.json; its stylesheets and module CSS go into the page, where the browser parses them. */
@@ -250,7 +228,7 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
   // The binary and kit checks read their files while the inputs are checked. Nothing builds until both pass.
   const checks = Promise.all([
     verifiedEsbuildBinarySha256(),
-    loadClosedAppBuiltins(import.meta.url, esbuild),
+    loadClosedAppBuiltins(import.meta.url),
   ]);
   checks.catch(() => {});
   const { maxInputFiles, maxInputBytes, maxOutputBytes } = request.bounds;
@@ -380,352 +358,339 @@ export async function compileClosedApp(request: ClosedAppBuildRequest): Promise<
     }
   };
   // No temporary directory: one would stay behind whenever the OS job ends the worker mid-build.
-  {
-    const result = await esbuild
-      .build({
-        // A page's stylesheets are their own entries, so each keeps its place and identity in the page.
-        absWorkingDir: compilerDirectory,
-        entryPoints: [
-          { in: entry, out: "bundle" },
-          ...(page?.stylesheets ?? []).map((sheet, index) => ({
-            in: sheet,
-            out: `page-style-${index}`,
-          })),
-        ],
-        outdir: "out",
-        bundle: true,
-        write: false,
-        metafile: true,
-        platform: "browser",
-        format: "iife",
-        target: "es2022",
-        tsconfigRaw,
-        ...scriptOptions,
-        // Names stay as written, so a stack from a running app still reads.
-        minifyWhitespace: true,
-        minifySyntax: true,
-        sourcemap: false,
-        legalComments: "none",
-        logLevel: "silent",
-        logOverride: {
-          "unsupported-dynamic-import": "error",
-          "unsupported-require-call": "error",
-          "empty-import-meta": "error",
-        },
-        plugins: [
-          {
-            name: "dohc-closed-inputs",
-            setup(build) {
-              build.onResolve({ filter: /.*/ }, (args) => {
-                if (args.kind === "entry-point") {
-                  if (page?.inline.has(args.path))
-                    return { path: args.path, namespace: pageNamespace };
-                  if (
-                    page &&
-                    args.path.startsWith(pageInput) &&
-                    inputs.has(args.path.slice(pageInput.length))
-                  )
-                    return { path: args.path.slice(pageInput.length), namespace };
-                  return { path: canonicalPath(args.path), namespace };
-                }
-                const inPage = args.namespace === pageNamespace;
-                const importer = inPage ? entry : args.importer;
-                // Only the generated entry names inline sources and resolved files; page code cannot.
-                const generated = page && args.namespace === namespace && args.importer === entry;
-                if (generated && page.inline.has(args.path))
+  const result = await esbuild
+    .build({
+      // A page's stylesheets are their own entries, so each keeps its place and identity in the page.
+      absWorkingDir: compilerDirectory,
+      entryPoints: [
+        { in: entry, out: "bundle" },
+        ...(page?.stylesheets ?? []).map((sheet, index) => ({
+          in: sheet,
+          out: `page-style-${index}`,
+        })),
+      ],
+      outdir: "out",
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: "browser",
+      format: "iife",
+      target: "es2022",
+      tsconfigRaw,
+      ...scriptOptions,
+      // Names stay as written, so a stack from a running app still reads.
+      minifyWhitespace: true,
+      minifySyntax: true,
+      sourcemap: false,
+      legalComments: "none",
+      logLevel: "silent",
+      logOverride: {
+        "unsupported-dynamic-import": "error",
+        "unsupported-require-call": "error",
+        "empty-import-meta": "error",
+      },
+      plugins: [
+        {
+          name: "dohc-closed-inputs",
+          setup(build) {
+            build.onResolve({ filter: /.*/ }, (args) => {
+              // Only the generated entry names inline sources and resolved files; page code cannot.
+              if (
+                page &&
+                (args.kind === "entry-point" ||
+                  (args.namespace === namespace && args.importer === entry))
+              ) {
+                if (page.inline.has(args.path))
                   return { path: args.path, namespace: pageNamespace };
                 if (
-                  generated &&
                   args.path.startsWith(pageInput) &&
                   inputs.has(args.path.slice(pageInput.length))
                 )
                   return { path: args.path.slice(pageInput.length), namespace };
-                if (args.namespace === BUILTIN_NAMESPACE) {
-                  const target = resolveBuiltinImport(args.path, true);
-                  if (target && builtins.files.has(target)) {
-                    return { path: target, namespace: BUILTIN_NAMESPACE };
+              }
+              if (args.kind === "entry-point") return { path: canonicalPath(args.path), namespace };
+              const inPage = args.namespace === pageNamespace;
+              const importer = inPage ? entry : args.importer;
+              if (args.namespace === BUILTIN_NAMESPACE) {
+                const target = resolveBuiltinImport(args.path, true);
+                if (target) {
+                  return { path: target, namespace: BUILTIN_NAMESPACE };
+                }
+                return {
+                  errors: [
+                    {
+                      text: `Built-in kit module ${args.importer} imports unsupported target ${args.path}.`,
+                    },
+                  ],
+                };
+              }
+              if (args.namespace !== namespace && !inPage)
+                return {
+                  errors: [{ text: `${importer} imports ${args.path}, which is outside the app.` }],
+                };
+              // CSS names files by URL: a bare name is relative to the stylesheet, and #fragment points into the document.
+              const css =
+                args.kind === "url-token" ||
+                args.kind === "import-rule" ||
+                args.kind === "composes-from";
+              if (css && args.path.startsWith("#")) return { path: args.path, external: true };
+              if (css && /^data:/i.test(args.path)) {
+                const type = /^data:([^;,]*)/i.exec(args.path)![1]!.toLowerCase();
+                return passiveMimeTypes.has(type)
+                  ? { path: args.path, external: true }
+                  : {
+                      errors: [
+                        {
+                          text: `${importer} embeds a data URL of type ${type || "unknown"}. Use an image or a WOFF2 font instead.`,
+                        },
+                      ],
+                    };
+              }
+              const specifier = css ? args.path.split(/[?#]/, 1)[0]! : args.path;
+              const relative =
+                specifier.startsWith(".") ||
+                (css && !/^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/)/.test(specifier));
+              if (!relative) {
+                if (!css) {
+                  const builtinTarget = resolveBuiltinImport(specifier, false);
+                  if (builtinTarget) {
+                    return { path: builtinTarget, namespace: BUILTIN_NAMESPACE };
                   }
-                  return {
-                    errors: [
-                      {
-                        text: `Built-in kit module ${args.importer} imports unsupported target ${args.path}.`,
-                      },
-                    ],
-                  };
-                }
-                if (args.namespace !== namespace && !inPage)
-                  return {
-                    errors: [
-                      { text: `${importer} imports ${args.path}, which is outside the app.` },
-                    ],
-                  };
-                // CSS names files by URL: a bare name is relative to the stylesheet, and #fragment points into the document.
-                const css =
-                  args.kind === "url-token" ||
-                  args.kind === "import-rule" ||
-                  args.kind === "composes-from";
-                if (css && args.path.startsWith("#")) return { path: args.path, external: true };
-                if (css && /^data:/i.test(args.path)) {
-                  const type = /^data:([^;,]*)/i.exec(args.path)![1]!.toLowerCase();
-                  return passiveMimeTypes.has(type)
-                    ? { path: args.path, external: true }
-                    : {
-                        errors: [
-                          {
-                            text: `${importer} embeds a data URL of type ${type || "unknown"}. Use an image or a WOFF2 font instead.`,
-                          },
-                        ],
-                      };
-                }
-                const specifier = css ? args.path.split(/[?#]/, 1)[0]! : args.path;
-                const relative =
-                  specifier.startsWith(".") ||
-                  (css && !/^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/)/.test(specifier));
-                if (!relative) {
-                  if (!css) {
-                    const builtinTarget = resolveBuiltinImport(specifier, false);
-                    if (builtinTarget && builtins.files.has(builtinTarget)) {
-                      return { path: builtinTarget, namespace: BUILTIN_NAMESPACE };
-                    }
-                    if (isReservedAppPackage(specifier)) {
-                      return {
-                        errors: [
-                          {
-                            text: `${importer} imports ${args.path}, which is reserved by dohc's built-in kit. dohc provides ${[...BUILTIN_SPECIFIERS.keys()].join(", ")}.`,
-                          },
-                        ],
-                      };
-                    }
+                  if (isReservedAppPackage(specifier)) {
+                    return {
+                      errors: [
+                        {
+                          text: `${importer} imports ${args.path}, which is reserved by dohc's built-in kit. dohc provides ${[...BUILTIN_SPECIFIERS.keys()].join(", ")}.`,
+                        },
+                      ],
+                    };
                   }
-                  const path = css ? undefined : packages.get(specifier);
-                  if (path && inputs.has(path)) return { path, namespace };
-                  return {
-                    errors: [
-                      {
-                        text: css
-                          ? `${importer} loads ${args.path} from outside the app. Save a copy in the app folder and link to that instead.`
-                          : `${importer} imports the package ${args.path}, which app.publish.json does not map.`,
-                      },
-                    ],
-                  };
                 }
-                let decoded = specifier;
-                try {
-                  if (css) decoded = decodeURIComponent(specifier);
-                } catch {
-                  /* reported below as a missing file */
-                }
-                const path = posix.normalize(
-                  posix.join(inPage ? page!.base : posix.dirname(args.importer), decoded),
-                );
-                const refuse = (text: string) => ({
-                  errors: [{ text: `${importer} imports ${args.path}${text}` }],
-                });
-                if (path === ".." || path.startsWith("../"))
-                  return refuse(", which is outside the workspace.");
-                if (!css && !inputs.has(path) && !acceptedTypes.has(extension(path))) {
-                  const dirOnly = path.endsWith("/");
-                  const base = dirOnly ? path.slice(0, -1) : path;
-                  const indexTarget = base === "" || base === "." ? "index" : `${base}/index`;
-                  const candidates = [...inputs.keys()]
-                    .filter((candidate) => {
-                      const ext = extension(candidate);
-                      if (!scriptLoaders.has(ext)) return false;
-                      const stem = candidate.slice(0, -ext.length);
-                      return (
-                        (!dirOnly && base !== "" && base !== "." && stem === base) ||
-                        stem === indexTarget
-                      );
-                    })
-                    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-                  if (candidates.length === 1) return { path: candidates[0]!, namespace };
-                  if (candidates.length > 1) {
-                    return refuse(
-                      `, which matches multiple files (${candidates.join(", ")}). Add the file extension to choose one.`,
+                const path = css ? undefined : packages.get(specifier);
+                if (path) return { path, namespace };
+                return {
+                  errors: [
+                    {
+                      text: css
+                        ? `${importer} loads ${args.path} from outside the app. Save a copy in the app folder and link to that instead.`
+                        : `${importer} imports the package ${args.path}, which app.publish.json does not map.`,
+                    },
+                  ],
+                };
+              }
+              let decoded = specifier;
+              try {
+                if (css) decoded = decodeURIComponent(specifier);
+              } catch {
+                /* reported below as a missing file */
+              }
+              const path = posix.normalize(
+                posix.join(inPage ? page!.base : posix.dirname(args.importer), decoded),
+              );
+              const refuse = (text: string) => ({
+                errors: [{ text: `${importer} imports ${args.path}${text}` }],
+              });
+              if (path === ".." || path.startsWith("../"))
+                return refuse(", which is outside the workspace.");
+              if (!css && !inputs.has(path) && !acceptedTypes.has(extension(path))) {
+                const dirOnly = path.endsWith("/");
+                const base = dirOnly ? path.slice(0, -1) : path;
+                const indexTarget = base === "" || base === "." ? "index" : `${base}/index`;
+                const candidates = [...inputs.keys()]
+                  .filter((candidate) => {
+                    const ext = extension(candidate);
+                    if (!scriptLoaders.has(ext)) return false;
+                    const stem = candidate.slice(0, -ext.length);
+                    return (
+                      (!dirOnly && base !== "" && base !== "." && stem === base) ||
+                      stem === indexTarget
                     );
-                  }
-                  if (extension(path) === "") {
-                    if (base !== "" && base !== "." && !isAppSourcePath(base)) {
-                      return refuse(`. ${appSourceNameAdvice(base)}`);
-                    }
-                    return refuse(
-                      ", which is not in the app. Add the file, or list it in app.publish.json.",
-                    );
-                  }
-                }
-                if (!isAppSourcePath(path)) return refuse(`. ${appSourceNameAdvice(path)}`);
-                if (!acceptedTypes.has(extension(path)))
+                  })
+                  .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+                if (candidates.length === 1) return { path: candidates[0]!, namespace };
+                if (candidates.length > 1) {
                   return refuse(
-                    `. Published apps can include only JavaScript, TypeScript, JSON, CSS, images, and WOFF2 fonts, not ${extension(path) || "files without a type"}.`,
+                    `, which matches multiple files (${candidates.join(", ")}). Add the file extension to choose one.`,
                   );
-                if (!inputs.has(path))
+                }
+                if (extension(path) === "") {
+                  if (base !== "" && base !== "." && !isAppSourcePath(base)) {
+                    return refuse(`. ${appSourceNameAdvice(base)}`);
+                  }
                   return refuse(
                     ", which is not in the app. Add the file, or list it in app.publish.json.",
                   );
-                return { path, namespace };
-              });
-              build.onLoad({ filter: /.*/, namespace }, async (args) => {
-                if (page && args.path === entry) return { contents: page.module, loader: "js" };
-                const file = inputs.get(args.path);
-                if (!file) return { errors: [{ text: "App source is unavailable." }] };
-                const loader = loaderFor(file.path);
-                if (scriptLoaders.has(extension(file.path)))
-                  await assertScript(
-                    text(file.bytes),
-                    loader,
-                    file.path,
-                    page ? file.path : undefined,
-                  );
-                if (loader === "css") {
-                  // Not fatal: esbuild has always taken a stylesheet's bytes as they are.
-                  const css = new TextDecoder().decode(file.bytes);
-                  if (css.includes("@") && (await loadTailwind()).usesTailwind(css))
-                    return tailwind(css, file.path);
                 }
-                return { contents: file.bytes, loader };
-              });
-              build.onLoad({ filter: /.*/, namespace: pageNamespace }, async (args) => {
-                const inline = page?.inline.get(args.path);
-                if (!inline) return { errors: [{ text: "App source is unavailable." }] };
-                if (inline.loader === "js")
-                  await assertScript(inline.contents, "js", entry, `A module script in ${entry}`);
-                if (
-                  inline.loader === "css" &&
-                  inline.contents.includes("@") &&
-                  (await loadTailwind()).usesTailwind(inline.contents)
-                )
-                  return tailwind(inline.contents, entry, page!.base);
-                return inline;
-              });
-              build.onLoad({ filter: /.*/, namespace: BUILTIN_NAMESPACE }, (args) => {
-                const asset = builtins.files.get(args.path as BuiltinFileName);
-                if (!asset) {
-                  return { errors: [{ text: "Built-in app kit asset is unavailable." }] };
-                }
-                return {
-                  contents: asset.bytes,
-                  loader: args.path.endsWith(".css") ? "css" : "js",
-                };
-              });
-            },
+              }
+              if (!isAppSourcePath(path)) return refuse(`. ${appSourceNameAdvice(path)}`);
+              if (!acceptedTypes.has(extension(path)))
+                return refuse(
+                  `. Published apps can include only JavaScript, TypeScript, JSON, CSS, images, and WOFF2 fonts, not ${extension(path) || "files without a type"}.`,
+                );
+              if (!inputs.has(path))
+                return refuse(
+                  ", which is not in the app. Add the file, or list it in app.publish.json.",
+                );
+              return { path, namespace };
+            });
+            build.onLoad({ filter: /.*/, namespace }, async (args) => {
+              if (page && args.path === entry) return { contents: page.module, loader: "js" };
+              const file = inputs.get(args.path);
+              if (!file) return { errors: [{ text: "App source is unavailable." }] };
+              const loader = loaderFor(file.path);
+              if (scriptLoaders.has(extension(file.path)))
+                await assertScript(
+                  text(file.bytes),
+                  loader,
+                  file.path,
+                  page ? file.path : undefined,
+                );
+              if (loader === "css") {
+                // Not fatal: esbuild has always taken a stylesheet's bytes as they are.
+                const css = new TextDecoder().decode(file.bytes);
+                if (css.includes("@") && (await loadTailwind()).usesTailwind(css))
+                  return tailwind(css, file.path);
+              }
+              return { contents: file.bytes, loader };
+            });
+            build.onLoad({ filter: /.*/, namespace: pageNamespace }, async (args) => {
+              const inline = page?.inline.get(args.path);
+              if (!inline) return { errors: [{ text: "App source is unavailable." }] };
+              if (inline.loader === "js")
+                await assertScript(inline.contents, "js", entry, `A module script in ${entry}`);
+              if (
+                inline.loader === "css" &&
+                inline.contents.includes("@") &&
+                (await loadTailwind()).usesTailwind(inline.contents)
+              )
+                return tailwind(inline.contents, entry, page!.base);
+              return inline;
+            });
+            build.onLoad({ filter: /.*/, namespace: BUILTIN_NAMESPACE }, (args) => {
+              const asset = builtins.files.get(args.path as BuiltinFileName)!;
+              return {
+                contents: asset.bytes,
+                loader: args.path.endsWith(".css") ? "css" : "js",
+              };
+            });
           },
-        ],
-      })
-      .catch((error) => {
-        throw buildFailure(error, entry);
-      });
-    // Inline page modules derive from the entry, and pinned built-in modules derive from compilerIdentity.
-    const known = (key: string) =>
-      key.startsWith(namespace + ":")
-        ? inputs.has(key.slice(namespace.length + 1))
-        : key.startsWith(BUILTIN_NAMESPACE + ":")
-          ? builtins.files.has(key.slice(BUILTIN_NAMESPACE.length + 1) as BuiltinFileName)
-          : !!page &&
-            key.startsWith(pageNamespace + ":") &&
-            page.inline.has(key.slice(pageNamespace.length + 1));
-    const locked = new Set(page?.used.keys());
-    // esbuild lists an import that TypeScript drops, such as one used only as a type, as external.
-    // It never reaches the output, so only an external import an output keeps is refused.
-    const retained = new Set(
-      Object.values(result.metafile.outputs).flatMap((output) =>
-        output.imports.map((imported) => imported.path),
-      ),
-    );
-    for (const [key, input] of Object.entries(result.metafile.inputs)) {
-      if (!known(key)) throw new Error("App compiler used an undeclared input.");
-      for (const imported of input.imports)
-        if (
-          imported.external
-            ? !writtenAsIs(imported) && retained.has(imported.path)
-            : !known(imported.path)
-        )
-          throw new Error("App compiler retained an external import.");
-      if (key.startsWith(namespace + ":")) locked.add(key.slice(namespace.length + 1));
-    }
-    for (const path of tailwindRead) locked.add(path);
-    const dependencyLock = [...locked].sort().map((path) => ({
-      path,
-      sha256: inputs.get(path)!.sha256,
-      byteLength: inputs.get(path)!.bytes.byteLength,
-    }));
-    const built = new Map(
-      result.outputFiles.map((file) => [
-        posix.basename(file.path.replaceAll("\\", "/")),
-        file.contents,
-      ]),
-    );
-    const outputs = page
-      ? pageOutputs(page, built, entry)
-      : [...built].map(([path, bytes]) => ({ path, bytes }));
-    const outputBytes = outputs.reduce((total, output) => total + output.bytes.byteLength, 0);
-    const oversized = outputs.find((output) => output.bytes.byteLength > maxOutputFileBytes);
-    if (outputBytes > maxOutputBytes || oversized) {
-      const image = page && [...page.images].sort((a, b) => b[1] - a[1])[0];
-      const largestImage = image
-        ? ` The largest image is ${image[0]} (${size(image[1])}). Use smaller images.`
-        : "";
-      if (oversized?.path === "page.json" && image) {
-        throw new Error(
-          `${entry} is ${size(oversized.bytes.byteLength)} once its images are embedded. A published page can be at most ${size(maxOutputFileBytes)}.${largestImage}`,
-        );
-      }
-      const [bytes, limit] = oversized
-        ? [oversized.bytes.byteLength, maxOutputFileBytes]
-        : [outputBytes, maxOutputBytes];
+        },
+      ],
+    })
+    .catch((error) => {
+      throw buildFailure(error, entry);
+    });
+  // Inline page modules derive from the entry, and pinned built-in modules derive from compilerIdentity.
+  const known = (key: string) =>
+    key.startsWith(namespace + ":")
+      ? inputs.has(key.slice(namespace.length + 1))
+      : key.startsWith(BUILTIN_NAMESPACE + ":")
+        ? builtins.files.has(key.slice(BUILTIN_NAMESPACE.length + 1) as BuiltinFileName)
+        : !!page &&
+          key.startsWith(pageNamespace + ":") &&
+          page.inline.has(key.slice(pageNamespace.length + 1));
+  const locked = new Set(page?.used.keys());
+  // esbuild lists an import that TypeScript drops, such as one used only as a type, as external.
+  // It never reaches the output, so only an external import an output keeps is refused.
+  const retained = new Set(
+    Object.values(result.metafile.outputs).flatMap((output) =>
+      output.imports.map((imported) => imported.path),
+    ),
+  );
+  for (const [key, input] of Object.entries(result.metafile.inputs)) {
+    if (!known(key)) throw new Error("App compiler used an undeclared input.");
+    for (const imported of input.imports)
+      if (
+        imported.external
+          ? !writtenAsIs(imported) && retained.has(imported.path)
+          : !known(imported.path)
+      )
+        throw new Error("App compiler retained an external import.");
+    if (key.startsWith(namespace + ":")) locked.add(key.slice(namespace.length + 1));
+  }
+  for (const path of tailwindRead) locked.add(path);
+  const dependencyLock = [...locked].sort().map((path) => ({
+    path,
+    sha256: inputs.get(path)!.sha256,
+    byteLength: inputs.get(path)!.bytes.byteLength,
+  }));
+  const built = new Map(
+    result.outputFiles.map((file) => [
+      posix.basename(file.path.replaceAll("\\", "/")),
+      file.contents,
+    ]),
+  );
+  const outputs = page
+    ? pageOutputs(page, built, entry)
+    : [...built].map(([path, bytes]) => ({ path, bytes }));
+  const outputBytes = outputs.reduce((total, output) => total + output.bytes.byteLength, 0);
+  const oversized = outputs.find((output) => output.bytes.byteLength > maxOutputFileBytes);
+  if (outputBytes > maxOutputBytes || oversized) {
+    const image = page && [...page.images].sort((a, b) => b[1] - a[1])[0];
+    const largestImage = image
+      ? ` The largest image is ${image[0]} (${size(image[1])}). Use smaller images.`
+      : "";
+    if (oversized?.path === "page.json" && image) {
       throw new Error(
-        `The built app is ${size(bytes)}. A published app can be at most ${size(limit)}.${largestImage || " Remove files and dependencies the app does not use."}`,
+        `${entry} is ${size(oversized.bytes.byteLength)} once its images are embedded. A published page can be at most ${size(maxOutputFileBytes)}.${largestImage}`,
       );
     }
-    const files = outputs
-      .map(({ path, bytes }) => {
-        if (path !== "bundle.js" && path !== "bundle.css" && path !== "page.json")
-          throw new Error("Unexpected app compiler output.");
-        return {
-          path,
-          bytes,
-          sha256: sha256Hex(bytes),
-          byteLength: bytes.byteLength,
-          contentType: APP_BUNDLE_CONTENT_TYPES[path]!,
-        };
-      })
-      .sort((a, b) => (a.path < b.path ? -1 : 1));
-    const passiveDigests = new Set(
-      [...inputs.values()]
-        .filter((file) => passiveExtensions.has(extension(file.path)))
-        .map((file) => file.sha256),
+    const [bytes, limit] = oversized
+      ? [oversized.bytes.byteLength, maxOutputFileBytes]
+      : [outputBytes, maxOutputBytes];
+    throw new Error(
+      `The built app is ${size(bytes)}. A published app can be at most ${size(limit)}.${largestImage || " Remove files and dependencies the app does not use."}`,
     );
-    for (const output of Object.values(result.metafile.outputs)) {
-      for (const imported of output.imports) {
-        if (imported.external && writtenAsIs(imported)) continue;
-        const embedded = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(imported.path);
-        if (imported.kind !== "url-token" || !embedded || !passiveMimeTypes.has(embedded[1]!))
-          throw new Error("App compiler retained an output import.");
-        const bytes = embedded[2]
-          ? Buffer.from(embedded[3]!, "base64")
-          : Buffer.from(decodeURIComponent(embedded[3]!), "utf8");
-        if (!passiveDigests.has(sha256Hex(bytes)))
-          throw new Error("App compiler emitted an undeclared passive asset.");
-      }
-    }
-    const dependencyLockDigest = recordDigest("dohc-app-dependencies-v1", dependencyLock);
-    const bundleDigest = recordDigest(
-      "dohc-app-bundle-v1",
-      files.map(({ bytes: _, ...file }) => file),
-    );
-    const buildDigest = recordDigest("dohc-app-build-v1", {
-      sourceDigest,
-      dependencyLockDigest,
-      compiler,
-      bundleDigest,
-    });
-    return {
-      sourceDigest,
-      dependencyLock,
-      dependencyLockDigest,
-      compiler,
-      files,
-      bundleDigest,
-      buildDigest,
-    };
   }
+  const files = outputs
+    .map(({ path, bytes }) => {
+      if (path !== "bundle.js" && path !== "bundle.css" && path !== "page.json")
+        throw new Error("Unexpected app compiler output.");
+      return {
+        path,
+        bytes,
+        sha256: sha256Hex(bytes),
+        byteLength: bytes.byteLength,
+        contentType: APP_BUNDLE_CONTENT_TYPES[path]!,
+      };
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
+  const passiveDigests = new Set(
+    [...inputs.values()]
+      .filter((file) => passiveExtensions.has(extension(file.path)))
+      .map((file) => file.sha256),
+  );
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const imported of output.imports) {
+      if (imported.external && writtenAsIs(imported)) continue;
+      const embedded = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(imported.path);
+      if (imported.kind !== "url-token" || !embedded || !passiveMimeTypes.has(embedded[1]!))
+        throw new Error("App compiler retained an output import.");
+      const bytes = embedded[2]
+        ? Buffer.from(embedded[3]!, "base64")
+        : Buffer.from(decodeURIComponent(embedded[3]!), "utf8");
+      if (!passiveDigests.has(sha256Hex(bytes)))
+        throw new Error("App compiler emitted an undeclared passive asset.");
+    }
+  }
+  const dependencyLockDigest = recordDigest("dohc-app-dependencies-v1", dependencyLock);
+  const bundleDigest = recordDigest(
+    "dohc-app-bundle-v1",
+    files.map(({ bytes: _, ...file }) => file),
+  );
+  const buildDigest = recordDigest("dohc-app-build-v1", {
+    sourceDigest,
+    dependencyLockDigest,
+    compiler,
+    bundleDigest,
+  });
+  return {
+    sourceDigest,
+    dependencyLock,
+    dependencyLockDigest,
+    compiler,
+    files,
+    bundleDigest,
+    buildDigest,
+  };
 }

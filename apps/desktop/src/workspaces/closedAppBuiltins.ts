@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
@@ -153,6 +152,24 @@ function pureLucideIconsPlugin(): Esbuild.Plugin {
   };
 }
 
+async function bundleKit(
+  esbuild: typeof Esbuild,
+  absWorkingDir: string,
+  options: Esbuild.BuildOptions,
+): Promise<Uint8Array> {
+  const result = await esbuild.build({
+    ...options,
+    absWorkingDir,
+    bundle: true,
+    write: false,
+    platform: "browser",
+    target: "es2022",
+    legalComments: "none",
+    logLevel: "silent",
+  });
+  return result.outputFiles[0]!.contents;
+}
+
 async function bundleVirtualModule(
   esbuild: typeof Esbuild,
   absWorkingDir: string,
@@ -160,21 +177,13 @@ async function bundleVirtualModule(
   contents: string,
   externals: readonly string[],
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     stdin: { contents, resolveDir, loader: "js" },
-    bundle: true,
     minify: true,
-    write: false,
-    platform: "browser",
     format: "esm",
-    target: "es2022",
     define: { "process.env.NODE_ENV": '"production"' },
-    legalComments: "none",
-    logLevel: "silent",
     plugins: externals.length > 0 ? [esmExternalBridge(externals)] : [],
   });
-  return result.outputFiles[0]!.contents;
 }
 
 async function bundleKitEntry(
@@ -185,25 +194,17 @@ async function bundleKitEntry(
   plugins: Esbuild.Plugin[],
   keepPureAnnotations = false,
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     entryPoints: [entryPoint],
-    bundle: true,
     minifyIdentifiers: true,
     minifySyntax: true,
     minifyWhitespace: !keepPureAnnotations,
-    write: false,
-    platform: "browser",
     format: "esm",
-    target: "es2022",
     jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
-    legalComments: "none",
-    logLevel: "silent",
     external: [...externals],
     plugins,
   });
-  return result.outputFiles[0]!.contents;
 }
 
 async function bundleKitCss(
@@ -211,18 +212,10 @@ async function bundleKitCss(
   absWorkingDir: string,
   entryPoint: string,
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     entryPoints: [entryPoint],
-    bundle: true,
     minify: true,
-    write: false,
-    platform: "browser",
-    target: "es2022",
-    legalComments: "none",
-    logLevel: "silent",
   });
-  return result.outputFiles[0]!.contents;
 }
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -243,42 +236,14 @@ function cjsNamedReexportModule(
   return lines.join("\n");
 }
 
-function resolveRuntimePackageDir(
-  desktopRoot: string,
-  repoRoot: string,
-  desktopRequire: NodeRequire,
-  pkg: "react" | "react-dom",
-  runtimeEntry: string,
-): string {
-  for (const candidate of [
-    join(desktopRoot, "node_modules", pkg),
-    join(repoRoot, "packages/app-kit/node_modules", pkg),
-  ]) {
-    if (existsSync(join(candidate, "cjs"))) return realpathSync(candidate);
-  }
-  return dirname(desktopRequire.resolve(runtimeEntry));
-}
-
 export async function buildClosedAppBuiltins(
   esbuild: typeof Esbuild,
   desktopRoot: string,
 ): Promise<ClosedAppBuiltins> {
   const repoRoot = resolve(desktopRoot, "../..");
   const desktopRequire = createRequire(join(desktopRoot, "package.json"));
-  const reactDir = resolveRuntimePackageDir(
-    desktopRoot,
-    repoRoot,
-    desktopRequire,
-    "react",
-    "react/jsx-runtime",
-  );
-  const reactDomDir = resolveRuntimePackageDir(
-    desktopRoot,
-    repoRoot,
-    desktopRequire,
-    "react-dom",
-    "react-dom/client",
-  );
+  const reactDir = dirname(desktopRequire.resolve("react/package.json"));
+  const reactDomDir = dirname(desktopRequire.resolve("react-dom/package.json"));
   const reactKeys = Object.keys(
     desktopRequire(join(reactDir, "cjs/react.production.js")) as Record<string, unknown>,
   );
@@ -424,10 +389,7 @@ export async function memoizedForFiles<T>(
   return value;
 }
 
-export async function loadClosedAppBuiltins(
-  moduleUrl: string,
-  esbuild?: typeof Esbuild,
-): Promise<ClosedAppBuiltins> {
+export async function loadClosedAppBuiltins(moduleUrl: string): Promise<ClosedAppBuiltins> {
   const selfPath = fileURLToPath(moduleUrl);
   if (typeof __DOHC_STAGED_BUILTINS__ !== "undefined") {
     const expected = __DOHC_STAGED_BUILTINS__;
@@ -452,7 +414,7 @@ export async function loadClosedAppBuiltins(
   if (!cachedDevBuiltins) {
     const desktopRoot = resolve(dirname(selfPath), "../..");
     const tracked = (async () => {
-      const bundler = esbuild ?? (await import("esbuild"));
+      const bundler = await import("esbuild");
       return buildClosedAppBuiltins(bundler, desktopRoot);
     })().catch((error) => {
       if (cachedDevBuiltins === tracked) cachedDevBuiltins = undefined;
