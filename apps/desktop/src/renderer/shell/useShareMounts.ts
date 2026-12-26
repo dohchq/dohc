@@ -6,8 +6,12 @@ import {
   shareUnjournalableTitle,
 } from "../shareUnjournalableNotice";
 import { bridge } from "../bridge";
-import { SHELL_ERROR_MAX_CHARS, type ShellErrorKind, type ReportShellFailure } from "./useShellError";
-import {shareRefreshSummary} from "./shareProjection";
+import {
+  SHELL_ERROR_MAX_CHARS,
+  type ShellErrorKind,
+  type ReportShellFailure,
+} from "./useShellError";
+import { shareRefreshSummary } from "./shareProjection";
 
 // A mount keeps its refresh records where every shared view does, in its own
 // .dohc/local/share-refresh, so the person finds this one under its label.
@@ -233,7 +237,6 @@ export function useShareMounts(
     commitShareMounts(workspaceShareMounts);
   }, [commitShareMounts, workspaceShareMounts]);
 
-
   // A failed removal's Try again runs against the mounts the shell holds at
   // that moment, so a share removed meanwhile is not looked up stale.
   const unmountShareRef = useRef<(path: string) => Promise<void>>(async () => undefined);
@@ -288,12 +291,6 @@ export function useShareMounts(
       refreshShareMounts,
       unmountShare,
     }),
-    [
-      shareMounts,
-      mountContentEpoch,
-      reloadShareMounts,
-      refreshShareMounts,
-      unmountShare,
-    ],
+    [shareMounts, mountContentEpoch, reloadShareMounts, refreshShareMounts, unmountShare],
   );
 }

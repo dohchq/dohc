@@ -1486,10 +1486,7 @@ function EndedGrantedRow(props: {
   const confirmKey = endConfirmKey(group.shareId);
   const canEnd = endable(group);
   const people = [...new Set(group.rows.filter((row) => row.via !== "link").map(recipientOf))];
-  const who =
-    people.length > 0
-      ? `With ${namesOf(people, "")}`
-      : "With anyone who had the link";
+  const who = people.length > 0 ? `With ${namesOf(people, "")}` : "With anyone who had the link";
   return (
     <li
       data-testid="sharing-granted-row"
@@ -1524,14 +1521,14 @@ function EndedGrantedRow(props: {
             </span>
           ) : null}
         </div>
-          <UnderName chevron={false}>
-            <span className={`${SECOND_LINE} flex flex-wrap items-center gap-y-1`}>
-              {damaged ? <DamagedPill /> : null}
-                <span data-testid="sharing-row-who" className="line-clamp-2 min-w-0 wrap-anywhere">
-                  {who}
-                </span>
+        <UnderName chevron={false}>
+          <span className={`${SECOND_LINE} flex flex-wrap items-center gap-y-1`}>
+            {damaged ? <DamagedPill /> : null}
+            <span data-testid="sharing-row-who" className="line-clamp-2 min-w-0 wrap-anywhere">
+              {who}
             </span>
-          </UnderName>
+          </span>
+        </UnderName>
       </div>
       {props.confirmKey === confirmKey && group.rows.some(endsOnEnd) ? (
         <ConfirmCard
@@ -2371,11 +2368,7 @@ function useSharingLane(
   sessionChanging: boolean,
 ) {
   const laneKey = `${workspaceId}\0${lane}\0${sessionEpoch}`;
-  const read = useSectionRead<SharingLaneView>(
-    laneKey,
-    `sharing-${lane}`,
-    notices,
-  );
+  const read = useSectionRead<SharingLaneView>(laneKey, `sharing-${lane}`, notices);
   const { begin, cancel } = read;
   const [settledKey, setSettledKey] = useState<string | null>(null);
   const sessionChangingRef = useRef(sessionChanging);
@@ -2508,8 +2501,22 @@ export function SharingView(props: {
         ),
     };
   }, [workspaceId]);
-  const granted = useSharingLane(workspaceId, "granted", props.notices, refresh, sessionEpoch, sessionChanging);
-  const received = useSharingLane(workspaceId, "received", props.notices, refresh, sessionEpoch, sessionChanging);
+  const granted = useSharingLane(
+    workspaceId,
+    "granted",
+    props.notices,
+    refresh,
+    sessionEpoch,
+    sessionChanging,
+  );
+  const received = useSharingLane(
+    workspaceId,
+    "received",
+    props.notices,
+    refresh,
+    sessionEpoch,
+    sessionChanging,
+  );
   const [confirmKey, setConfirmKey] = useState<string | null>(null);
   const confirmNow = useRef(confirmKey);
   confirmNow.current = confirmKey;
@@ -2714,8 +2721,7 @@ export function SharingView(props: {
   ) {
     if (busyNow.current.has(link.shareId)) return;
     const token = epoch.current();
-    const level =
-      isShareAccess(link.access) ? `${link.access} ` : "";
+    const level = isShareAccess(link.access) ? `${link.access} ` : "";
     const subject = `the ${level}link to ${title}`;
     setBusy(link.shareId, true);
     try {

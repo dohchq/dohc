@@ -103,11 +103,7 @@ const LOADING = { status: "loading" } as const;
 // A read for the current workspace and object. Its answer lands only while it
 // is the newest read still on screen. A failure files one Notices row, and
 // the row clears when the key changes or unmounts.
-export function useSectionRead<View>(
-  key: string,
-  identity: string,
-  notices: AboutNotices,
- ) {
+export function useSectionRead<View>(key: string, identity: string, notices: AboutNotices) {
   const [state, setState] = useState<Keyed<View | typeof LOADING>>({ key: "", view: LOADING });
   const token = useRef(0);
   const currentKey = useRef(key);

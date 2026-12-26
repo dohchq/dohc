@@ -2,7 +2,10 @@ import { engineSaveState } from "../../workspaces/engineYDocSaveState";
 import { act } from "@testing-library/react";
 import * as Y from "yjs";
 import { declareSceneRoots, insertElementRevision } from "@dohc/excalidraw-scene";
-import type { EngineYDocLineageReplacementEvent, EngineYDocSaveStateEvent } from "../../ipc/bridgeContract";
+import type {
+  EngineYDocLineageReplacementEvent,
+  EngineYDocSaveStateEvent,
+} from "../../ipc/bridgeContract";
 import type { EngineYDocSaveStateName } from "../../ipc/channels";
 import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
 
@@ -142,7 +145,9 @@ export function harnessBridge(seed?: "scene" | Uint8Array) {
     mainText: () => doc.getText("plainText").toString(),
     acknowledgedGenerations,
     openCount: () => openCount,
-    rejectUpdates() { rejectUpdates = true; },
+    rejectUpdates() {
+      rejectUpdates = true;
+    },
     deferNextApplyFailure() {
       let rejectFailure!: (error: Error) => void;
       deferredApplyFailure = new Promise<never>((_resolve, reject) => {

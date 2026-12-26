@@ -682,12 +682,15 @@ export function CsvView({
     rowOffsets?: number[];
   }>({ text: draft.draft, delimiter, newline: grid.newline });
 
-  const loadTable = useCallback((text: string) => {
-    const { rows, newline } = parseDelimitedRows(text, delimiter);
-    tableDraftIdentity.current = { text, delimiter, newline };
-    retirePendingUndos();
-    setGrid({ rows, newline, columns: csvColumns(rows) });
-  }, [delimiter, retirePendingUndos]);
+  const loadTable = useCallback(
+    (text: string) => {
+      const { rows, newline } = parseDelimitedRows(text, delimiter);
+      tableDraftIdentity.current = { text, delimiter, newline };
+      retirePendingUndos();
+      setGrid({ rows, newline, columns: csvColumns(rows) });
+    },
+    [delimiter, retirePendingUndos],
+  );
 
   useEffect(() => {
     if (raw) return;
@@ -726,7 +729,8 @@ export function CsvView({
       ) {
         const start = rowOffsets[changedRowIndex]!;
         const end =
-          rowOffsets[changedRowIndex + 1]! - (changedRowIndex < nextRows.length - 1 ? newline.length : 0);
+          rowOffsets[changedRowIndex + 1]! -
+          (changedRowIndex < nextRows.length - 1 ? newline.length : 0);
         const row = stringifyDelimitedRow(nextRows[changedRowIndex]!, delimiter);
         nextDraft = [previous.text.slice(0, start), row, previous.text.slice(end)].join("");
         const delta = row.length - (end - start);
@@ -1162,30 +1166,28 @@ export function CsvTable(props: {
   );
 }
 
-function CsvPreviewBound(props: {
-  rowCount: number;
-  importing?: boolean;
-  onImport?: () => void;
-}) {
+function CsvPreviewBound(props: { rowCount: number; importing?: boolean; onImport?: () => void }) {
   return (
     <p
       data-testid="csv-preview-bound"
       className="mb-0 mt-2 flex items-center gap-2 text-[12px] text-subtle"
     >
       Showing the first {MAX_CSV_PREVIEW_ROWS} of {props.rowCount} rows.
-      {props.onImport && <SecondaryButton
-        size="row"
-        data-testid="csv-bound-import"
-        aria-busy={props.importing || undefined}
-        onClick={props.onImport}
-      >
-        {props.importing ? (
-          <LoaderCircle size={12} aria-hidden className="animate-spin" />
-        ) : (
-          <Database size={12} aria-hidden />
-        )}
-        Import to SQLite
-      </SecondaryButton>}
+      {props.onImport && (
+        <SecondaryButton
+          size="row"
+          data-testid="csv-bound-import"
+          aria-busy={props.importing || undefined}
+          onClick={props.onImport}
+        >
+          {props.importing ? (
+            <LoaderCircle size={12} aria-hidden className="animate-spin" />
+          ) : (
+            <Database size={12} aria-hidden />
+          )}
+          Import to SQLite
+        </SecondaryButton>
+      )}
     </p>
   );
 }
@@ -1309,7 +1311,8 @@ function stringifyDelimitedRows(
   rowOffsets: number[],
 ): string {
   let position = 0;
-  return rows.map((row, index) => {
+  return rows
+    .map((row, index) => {
       const serialized = stringifyDelimitedRow(row, delimiter);
       if (index <= MAX_CSV_PREVIEW_ROWS) {
         rowOffsets[index] = position;

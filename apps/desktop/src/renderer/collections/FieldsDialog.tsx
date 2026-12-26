@@ -1,6 +1,11 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import type { CollectionFieldType, CollectionSchema, FieldDefinition, OptionColor } from "@dohc/workspace-contracts";
+import type {
+  CollectionFieldType,
+  CollectionSchema,
+  FieldDefinition,
+  OptionColor,
+} from "@dohc/workspace-contracts";
 import { OptionColorPicker } from "@dohc/collection-views/color-picker";
 import { FieldTypeIcon, OptionPill, optionColor } from "@dohc/collection-views/values";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
@@ -66,7 +71,7 @@ export function useSchemaRun(apply: SchemaApply) {
   return { pending, error, setError, run };
 }
 
-type OptionField = Extract<FieldDefinition, {type:"select"|"multi-select"}>;
+type OptionField = Extract<FieldDefinition, { type: "select" | "multi-select" }>;
 
 // Quote only options that would lose their spelling in a comma-separated input.
 function optionText(value: string) {

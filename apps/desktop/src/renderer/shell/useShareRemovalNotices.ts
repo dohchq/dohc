@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useReducer, useRef } from "react";
 import type { RelayShareUndoReceipt } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
-import type {ReportShellFailure} from "./useShellError";
+import type { ReportShellFailure } from "./useShellError";
 import { bridge } from "../bridge";
 
 export const SHARE_UNDO_MS = 10 * 60_000;

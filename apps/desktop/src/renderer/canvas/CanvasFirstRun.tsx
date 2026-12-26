@@ -46,7 +46,14 @@ export function CanvasFirstRun(props: {
     () => void openExisting(),
   );
 
-  const {privacyOpen,setPrivacyOpen,savePrivacy,effectivePrivacy,reportsNoticeShown,openNoticeTarget} = useStandalonePrivacy(props,connectionNotices);
+  const {
+    privacyOpen,
+    setPrivacyOpen,
+    savePrivacy,
+    effectivePrivacy,
+    reportsNoticeShown,
+    openNoticeTarget,
+  } = useStandalonePrivacy(props, connectionNotices);
   const reopen = useCallback((target: "share" | "join") => {
     return (serverUrl: string | null) => {
       setRetryServerUrl(serverUrl ?? "");

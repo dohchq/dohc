@@ -72,15 +72,19 @@ export function makeTriggerPlugin<State>(
     view(view) {
       const recompute = () => {
         dismissedDirty = false;
-        const {doc,selection} = view.state;
+        const { doc, selection } = view.state;
         const run = cursorText(doc, selection.from, selection.$from);
         const match = run && trigger.exec(run.text);
         if (!run || !match) {
           dismissedFrom = null;
-          notify({active:false});
+          notify({ active: false });
           return;
         }
-        const detected = {active:true as const, from:run.from+match.index, query:match[1] ?? ""};
+        const detected = {
+          active: true as const,
+          from: run.from + match.index,
+          query: match[1] ?? "",
+        };
         if (dismissedFrom !== null && detected.from === dismissedFrom) {
           notify({ active: false });
           return;

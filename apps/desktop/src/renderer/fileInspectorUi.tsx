@@ -12,10 +12,7 @@ import type { EngineRemovalInProgress } from "./collab/useEngineDoc";
 import { DocumentMenu } from "./DocumentMenu";
 import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
 import { IconButton, SecondaryButton } from "./ui/controls";
-import {
-  NARROW_GROUP_HIDDEN,
-  useTabRowActionsSlot,
-} from "./workbench/tabRowActions";
+import { NARROW_GROUP_HIDDEN, useTabRowActionsSlot } from "./workbench/tabRowActions";
 import { SegmentedControl } from "./ui/SegmentedControl";
 import { useShownAfter } from "./ui/useShownAfter";
 import { PROPERTIES_READ_ONLY_REASON } from "./markdown/frontmatter";

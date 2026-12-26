@@ -230,9 +230,7 @@ export function CollectionFrame({
       className={`@container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
       {!widget && (
-        <header
-          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4"
-        >
+        <header className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4">
           <div className="flex min-w-0 flex-[999_1_224px] items-center gap-x-2.5 @max-[520px]/collection:grid @max-[520px]/collection:flex-[999_1_125px] @max-[520px]/collection:grid-cols-[auto_minmax(0,1fr)] @max-[520px]/collection:gap-x-2">
             {onSetIcon ? (
               <>

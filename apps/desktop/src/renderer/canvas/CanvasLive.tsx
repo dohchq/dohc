@@ -414,7 +414,9 @@ function CanvasApp({
       report: (failure) => {
         const { message, cause, retry, identity, details, action } = failure;
         if (reportFailure) {
-          reportFailure(cause === undefined ? failure : { ...failure, message: withErrorWords(message, cause) });
+          reportFailure(
+            cause === undefined ? failure : { ...failure, message: withErrorWords(message, cause) },
+          );
         } else {
           report(message, cause, retry, identity, details, action);
         }

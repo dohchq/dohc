@@ -1499,7 +1499,9 @@ export function CollectionPage({
     setViewsOpen(false);
   }, [setupReadOnly]);
   const applySchemaChange = useCallback(
-    async (mutate: (schema: CollectionSchema) => CollectionSchema | null): Promise<string | null> => {
+    async (
+      mutate: (schema: CollectionSchema) => CollectionSchema | null,
+    ): Promise<string | null> => {
       const request = schemaWrites.current();
       const dialog = currentSchemaDialog.current;
       const result = await rewriteCollectionSchema({

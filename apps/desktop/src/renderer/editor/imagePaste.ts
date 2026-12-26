@@ -1,5 +1,8 @@
-import { type ATTACHMENT_LOCATIONS, WORKSPACE_SETTINGS_DEFAULTS } from "@dohc/workspace-contracts/workspace-settings-values";
-import {WRITE_ASSET_MAX_BYTES} from "../../ipc/bridgeConstants";
+import {
+  type ATTACHMENT_LOCATIONS,
+  WORKSPACE_SETTINGS_DEFAULTS,
+} from "@dohc/workspace-contracts/workspace-settings-values";
+import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { validateUserWritePath } from "@dohc/workspace-core/paths";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";

@@ -282,7 +282,14 @@ export function WorkspaceManager(props: {
     crash: crashReportNotice,
     keptTyping,
   } = useWindowNotices(null, connectionNotices);
-  const {privacyOpen,setPrivacyOpen,savePrivacy,effectivePrivacy,reportsNoticeShown,openNoticeTarget} = useStandalonePrivacy(props,connectionNotices);
+  const {
+    privacyOpen,
+    setPrivacyOpen,
+    savePrivacy,
+    effectivePrivacy,
+    reportsNoticeShown,
+    openNoticeTarget,
+  } = useStandalonePrivacy(props, connectionNotices);
   // Without the workspace shell, the manager answers the menu commands that
   // need no workspace. Open workspace asks for a folder, as Open folder does.
   useMenuCommandsWithoutWorkspace(

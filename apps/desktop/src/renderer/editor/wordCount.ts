@@ -64,7 +64,7 @@ export function useDebouncedWordCount(editor: Editor | null): WordCharCount {
     recompute();
     const onUpdate = () => {
       clearTimeout(timer);
-      timer = setTimeout(recompute,WORD_COUNT_DEBOUNCE_MS);
+      timer = setTimeout(recompute, WORD_COUNT_DEBOUNCE_MS);
     };
     editor.on("update", onUpdate);
     return () => {

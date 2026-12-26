@@ -317,7 +317,7 @@ export function FileCommentsColumn(props: {
   const draftBox = useRef<HTMLElement>(null);
   const startComment = useCallback((quote: string | null) => {
     // Return to an unfinished comment with its original selection and retry target.
-    setDraft((current) => current?.text || current?.threadId ? current : { quote, text: "" });
+    setDraft((current) => (current?.text || current?.threadId ? current : { quote, text: "" }));
     requestAnimationFrame(() => draftBox.current?.querySelector("textarea")?.focus());
   }, []);
 

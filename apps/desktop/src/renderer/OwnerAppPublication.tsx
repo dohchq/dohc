@@ -425,11 +425,20 @@ type Phones =
 type LocalReview = { status: "loading" } | { status: "failed" } | (Checked & { status: "ready" });
 
 function isFolderView(link: ActiveLink, folder: string) {
-  return link.access === "view" && link.selector.versionId === null && link.selector.paths.length === 1 && link.selector.paths[0] === folder;
+  return (
+    link.access === "view" &&
+    link.selector.versionId === null &&
+    link.selector.paths.length === 1 &&
+    link.selector.paths[0] === folder
+  );
 }
 
-function ActionFailure({reason,children}: {reason: string; children?: ReactNode}) {
-  return <p role="alert" title={reason} className="m-0 text-right text-[13px] text-danger">{children ?? reason}</p>;
+function ActionFailure({ reason, children }: { reason: string; children?: ReactNode }) {
+  return (
+    <p role="alert" title={reason} className="m-0 text-right text-[13px] text-danger">
+      {children ?? reason}
+    </p>
+  );
 }
 
 export function OwnerAppReviewDialog(
@@ -663,7 +672,7 @@ export function OwnerAppReviewDialog(
             const prev = previous.find((link) => link.grantId === value);
             if (match && (!prev || prev.access === match.access)) return value;
           }
-          const exactFolderView = rows.find((link)=>isFolderView(link, props.appRoot));
+          const exactFolderView = rows.find((link) => isFolderView(link, props.appRoot));
           const anyView = rows.find((link) => link.access === "view");
           return exactFolderView?.grantId ?? anyView?.grantId ?? "";
         });
@@ -1074,9 +1083,7 @@ export function OwnerAppReviewDialog(
     </SecondaryButton>
   );
 
-  const previewFailure = previewFailed !== null && (
-    <ActionFailure reason={previewFailed} />
-  );
+  const previewFailure = previewFailed !== null && <ActionFailure reason={previewFailed} />;
   // Why the preview's example data left some out.
   const previewNote = previewNotes.length > 0 && (
     <p role="status" className="m-0 text-right text-[13px] text-warning">
@@ -1673,14 +1680,17 @@ export function OwnerAppReviewDialog(
   // A link made for this folder alone. The quick path reuses it instead of making another.
   const folderLink =
     links
-      .filter((link)=>isFolderView(link, props.appRoot))
+      .filter((link) => isFolderView(link, props.appRoot))
       .sort((a, b) => Number(!a.url) - Number(!b.url))[0] ?? null;
   // A link to the app folder alone cannot carry files outside it, so those apps choose a wider link.
   const outsideFolder = !!review?.source?.sourcePaths.some(
     (path) => !path.startsWith(`${props.appRoot}/`),
   );
-  const liveLink = preparedGrantId ? links.find(item => item.grantId === preparedGrantId) : undefined;
-  const accessChanged = !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
+  const liveLink = preparedGrantId
+    ? links.find((item) => item.grantId === preparedGrantId)
+    : undefined;
+  const accessChanged =
+    !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
   const rowBusy = !!busy || responsesBusy || candidateState === "loading";
   // The relay keeps one record per revision, so the source it once published returns through its stored review.
   const withdrawn = (grantId: string | null) =>
@@ -1998,9 +2008,7 @@ export function OwnerAppReviewDialog(
               ) : null}
               {status}
               <div className="sticky -bottom-6 -mx-6 -mb-6 flex flex-col gap-2 border-t border-line bg-panel px-6 py-4">
-                {approveFailed !== null ? (
-                  <ActionFailure reason={approveFailed} />
-                ) : null}
+                {approveFailed !== null ? <ActionFailure reason={approveFailed} /> : null}
                 {previewFailure}
                 {previewNote}
                 <footer className="flex items-center gap-2">
@@ -2354,10 +2362,14 @@ export function OwnerAppReviewDialog(
                 /* A failed action shows right above the button that retries it, so the two stay one part. */
                 <div className="flex flex-col gap-2">
                   {approveFailed !== null ? (
-                    <ActionFailure reason={approveFailed}>dohc could not approve this app. Try again.</ActionFailure>
+                    <ActionFailure reason={approveFailed}>
+                      dohc could not approve this app. Try again.
+                    </ActionFailure>
                   ) : null}
                   {openFailed !== null && approval?.active && !changed ? (
-                    <ActionFailure reason={openFailed}>dohc could not open this app in your browser. Try again.</ActionFailure>
+                    <ActionFailure reason={openFailed}>
+                      dohc could not open this app in your browser. Try again.
+                    </ActionFailure>
                   ) : null}
                   {previewFailure}
                   {previewNote}
@@ -2581,28 +2593,28 @@ export function OwnerAppReviewDialog(
                   </div>
                 </dl>
               </details>
-                    {accessChanged ? (
-                      <p role="alert" className="m-0 text-[13px] text-warning">
-                        This link’s access changed to {liveLink.access}. Go back and choose a link
-                        again before publishing.
-                      </p>
-                    ) : null}
-                    <footer className="flex justify-end gap-2">
-                      <SecondaryButton disabled={!!busy || responsesBusy} onClick={back}>
-                        Back
-                      </SecondaryButton>
-                      <PrimaryButton
-                        data-testid="app-publication-approve"
-                        disabled={!!busy || responsesBusy || accessChanged}
-                        onClick={() => void approve()}
-                      >
-                        {busy === "approve"
-                          ? "Publishing…"
-                          : reactivating
-                            ? "Republish this revision"
-                            : "Publish"}
-                      </PrimaryButton>
-                    </footer>
+              {accessChanged ? (
+                <p role="alert" className="m-0 text-[13px] text-warning">
+                  This link’s access changed to {liveLink.access}. Go back and choose a link again
+                  before publishing.
+                </p>
+              ) : null}
+              <footer className="flex justify-end gap-2">
+                <SecondaryButton disabled={!!busy || responsesBusy} onClick={back}>
+                  Back
+                </SecondaryButton>
+                <PrimaryButton
+                  data-testid="app-publication-approve"
+                  disabled={!!busy || responsesBusy || accessChanged}
+                  onClick={() => void approve()}
+                >
+                  {busy === "approve"
+                    ? "Publishing…"
+                    : reactivating
+                      ? "Republish this revision"
+                      : "Publish"}
+                </PrimaryButton>
+              </footer>
             </>
           ) : (
             <>
@@ -2888,12 +2900,7 @@ export function OwnerAppReviewDialog(
                   <SecondaryButton
                     disabled={!!busy || responsesBusy || loading || !!loadError}
                     onClick={() =>
-                      void prepareWith(
-                        newAppLink(),
-                        `New view link to ${folder}`,
-                        [],
-                        newLinkNote,
-                      )
+                      void prepareWith(newAppLink(), `New view link to ${folder}`, [], newLinkNote)
                     }
                   >
                     Create view link

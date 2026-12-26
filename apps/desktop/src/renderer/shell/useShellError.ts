@@ -1,5 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {SyncFailureNotice} from "./useSyncFailureNotice";
+import type { SyncFailureNotice } from "./useSyncFailureNotice";
 import { shareCaptureNoticeState } from "../../workspaces/shareCaptureNotice";
 import type { ShareUnconfirmedChanges } from "../../workspaces/shareViewInfo";
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
@@ -761,11 +761,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   // One sync failure at a time: a new report replaces the last one. A toast
   // interrupts; otherwise the row keeps whatever toast its predecessor had.
   const reportSyncFailure = useCallback(
-    (
-      notice: SyncFailureNotice,
-      retry: () => void,
-      action?: ShellError["action"],
-    ) =>
+    (notice: SyncFailureNotice, retry: () => void, action?: ShellError["action"]) =>
       push(
         {
           ...(notice.title ? { title: notice.title } : {}),

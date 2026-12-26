@@ -103,7 +103,7 @@ export function parseInlineAtoms(text: string): InlineAtom[] {
       continue;
     }
 
-    if (isValue(inner)) out.push({kind:"value",start:i,end:closed+1});
+    if (isValue(inner)) out.push({ kind: "value", start: i, end: closed + 1 });
     // Whether it matched or not, the `{…}` span had no nested braces,
     // so there is nothing else to find inside it.
     i = closed + 1;
@@ -112,10 +112,10 @@ export function parseInlineAtoms(text: string): InlineAtom[] {
   return out;
 }
 
-function isValue(inner:string):boolean {
+function isValue(inner: string): boolean {
   const colon = inner.indexOf(":");
   if (colon === -1 || !IDENT.test(inner.slice(0, colon).trim())) return false;
-  const value = inner.slice(colon+1).trim();
+  const value = inner.slice(colon + 1).trim();
   // Only scalar key/value captures are decorated. Lists stay ordinary prose.
   return value.length > 0 && !value.startsWith("[");
 }

@@ -750,18 +750,22 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
     [{ kind: "file", path: "orders/info.md" }],
     [{ kind: "table", path: "orders/dataset.json", datasetId: "stock", tableId: "item" }],
   ]);
-  act(() => emit({viewId,kind:"download-blocked",filename:"report.csv"}));
-  expect(reportFailure).toHaveBeenCalledWith(expect.objectContaining({
-    identity: `app-view-download:${viewId}`,
-    title:"dohc did not download report.csv",
-    action:expect.objectContaining({label:"Open in browser",run:expect.any(Function)}),
-  }));
-  act(() => emit({viewId,kind:"app-crashed",message:"Order unavailable"}));
-  expect(reportFailure).toHaveBeenCalledWith(expect.objectContaining({
-    identity: `app-view:${viewId}`,
-    details:[["App error","Order unavailable"]],
-    retry:expect.any(Function),
-  }));
+  act(() => emit({ viewId, kind: "download-blocked", filename: "report.csv" }));
+  expect(reportFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      identity: `app-view-download:${viewId}`,
+      title: "dohc did not download report.csv",
+      action: expect.objectContaining({ label: "Open in browser", run: expect.any(Function) }),
+    }),
+  );
+  act(() => emit({ viewId, kind: "app-crashed", message: "Order unavailable" }));
+  expect(reportFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      identity: `app-view:${viewId}`,
+      details: [["App error", "Order unavailable"]],
+      retry: expect.any(Function),
+    }),
+  );
   clear.mockClear();
   unmount();
   expect(clear).toHaveBeenCalledWith(`app-view:${viewId}`);

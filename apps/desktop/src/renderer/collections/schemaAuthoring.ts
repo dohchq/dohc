@@ -37,19 +37,23 @@ function keptColors(
  */
 export function setFieldOptions(
   schema: CollectionSchema,
-  original: Extract<FieldDefinition, {type: "select"|"multi-select"}>,
+  original: Extract<FieldDefinition, { type: "select" | "multi-select" }>,
   options: string[],
   colors?: Readonly<Record<string, OptionColor>>,
 ): CollectionSchema | null {
-  const current = schema.fields.find(field => field.name === original.name);
-  if (!current || current.type !== original.type ||
-      current.options.length !== original.options.length ||
-      current.options.some((option, i) => option !== original.options[i])) return null;
+  const current = schema.fields.find((field) => field.name === original.name);
+  if (
+    !current ||
+    current.type !== original.type ||
+    current.options.length !== original.options.length ||
+    current.options.some((option, i) => option !== original.options[i])
+  )
+    return null;
   const { colors: previous, ...rest } = current;
   const updated = { ...rest, options, ...keptColors(options, { ...previous, ...colors }) };
   return {
     ...schema,
-    fields: schema.fields.map((field) => field === current ? updated : field),
+    fields: schema.fields.map((field) => (field === current ? updated : field)),
   };
 }
 

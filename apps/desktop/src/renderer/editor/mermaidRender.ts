@@ -4,7 +4,7 @@ import {
   normalizeLanguage,
   stopEditorMouseEvent,
 } from "./pmHelpers";
-import {readColorScheme} from "../useColorScheme";
+import { readColorScheme } from "../useColorScheme";
 import { CSS_TOKEN_NAMES, palette, type ThemeTokens } from "../tokens";
 import { throughEdit } from "./widgetOwnership";
 
@@ -64,7 +64,7 @@ export function isMermaidBlockCollapsed(
  *  and the render scheduler key are derived from, so a fence that merely
  *  shifts position (an edit above it) keeps its painted widget instead of
  *  having ProseMirror destroy and remint it. */
-export type MermaidWidgetEntry = MermaidBlock & {id:string};
+export type MermaidWidgetEntry = MermaidBlock & { id: string };
 
 /** Pure: reconcile the previous frame's widget entries against the freshly
  *  computed blocks, reusing an id whenever a block's (mapped) start position
@@ -209,9 +209,7 @@ class MermaidRenderScheduler {
   private readonly lastSource = new Map<string, string>();
   private readonly generation = new Map<string, number>();
 
-  constructor(
-    private readonly onResult: (key: string, result: MermaidRenderResult) => void,
-  ) {}
+  constructor(private readonly onResult: (key: string, result: MermaidRenderResult) => void) {}
 
   /** Schedule a debounced render for `key` if `source` changed since the
    *  last call — or unconditionally when `force` (a theme change
@@ -297,7 +295,6 @@ type MermaidModule = {
 
 let mermaidModulePromise: Promise<MermaidModule> | null = null;
 let initializedThemeKey: string | null = null;
-
 
 /** Map dohc's warm-paper/graphite CSS tokens onto mermaid's `base` theme
  *  variables so diagrams read as part of the document instead of a

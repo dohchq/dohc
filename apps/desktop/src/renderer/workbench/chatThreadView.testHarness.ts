@@ -12,12 +12,7 @@ import type { ChatThreadPort } from "./chatThreadView";
 
 // The Room also starts threads and follows the signed-in account.
 type Port = ChatThreadPort &
-  Pick<
-    DohcDesktopBridge,
-    | "listChatChannels"
-    | "startChannelThread"
-    | "onCloudSessionChanged"
-  >;
+  Pick<DohcDesktopBridge, "listChatChannels" | "startChannelThread" | "onCloudSessionChanged">;
 type Method = keyof Port;
 
 interface Thread {

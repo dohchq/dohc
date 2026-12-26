@@ -14,7 +14,11 @@ import {
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
-import { editorHoldsDraft, saveShareDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
+import {
+  editorHoldsDraft,
+  saveShareDrafts,
+  settlePendingEditorDrafts,
+} from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;

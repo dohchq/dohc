@@ -219,8 +219,7 @@ function insertBounded(
   tier: number,
   limit: number,
 ): void {
-  if (selected.length === limit && compareCandidate(path, tier, selected[limit - 1]) >= 0)
-    return;
+  if (selected.length === limit && compareCandidate(path, tier, selected[limit - 1]) >= 0) return;
   let low = 0;
   let high = selected.length;
   while (low < high) {

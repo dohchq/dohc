@@ -290,7 +290,7 @@ const STARTER_OPTIONS = {
   code: CODE_MARK_OPTIONS,
 } as const;
 const LOCAL_STARTER_KIT = StarterKit.configure(STARTER_OPTIONS);
-const COLLAB_STARTER_KIT = StarterKit.configure({...STARTER_OPTIONS,undoRedo:false});
+const COLLAB_STARTER_KIT = StarterKit.configure({ ...STARTER_OPTIONS, undoRedo: false });
 const LINK_EXTENSION = DohcLink.configure(LINK_MARK_OPTIONS);
 const TRAILING_NODE_EXTENSION = SafeTrailingNode.configure({
   node: "paragraph",
@@ -849,10 +849,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                 onOpenMenuRef: blockMenuOpenRef,
               }),
               makeOffscreenBlocksPlugin(),
-              makeWikilinkPlugin(
-                () => knownFilesRef.current,
-                setAcState,
-              ),
+              makeWikilinkPlugin(() => knownFilesRef.current, setAcState),
               makeMentionPlugin(setMentionState),
               makeEmojiPlugin(setEmojiState),
               wikilinkClickPlugin,

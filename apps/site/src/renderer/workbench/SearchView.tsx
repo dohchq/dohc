@@ -15,7 +15,10 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import type { SearchResultsEventEntry, WorkspaceListingVisibility } from "../../../../desktop/src/ipc/bridgeContract";
+import type {
+  SearchResultsEventEntry,
+  WorkspaceListingVisibility,
+} from "../../../../desktop/src/ipc/bridgeContract";
 import type { DemoFile } from "../../demoFile";
 import { rendererMarks } from "../../../../desktop/src/performance/rendererMarks";
 import {

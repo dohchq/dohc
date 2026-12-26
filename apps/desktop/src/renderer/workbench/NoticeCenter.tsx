@@ -1504,7 +1504,10 @@ export function NoticeCenter(props: {
   }, [open]);
 
   // For equal timestamps, the last row filed comes first.
-  const newestErrors = useMemo(() => [...(props.workspaceErrors ?? [])].reverse().sort((a,b) => b.atMs - a.atMs), [props.workspaceErrors]);
+  const newestErrors = useMemo(
+    () => [...(props.workspaceErrors ?? [])].reverse().sort((a, b) => b.atMs - a.atMs),
+    [props.workspaceErrors],
+  );
   const notices = useMemo<Notice[]>(() => {
     const next: Notice[] = [];
 
@@ -1899,7 +1902,7 @@ export function NoticeCenter(props: {
   // The newest error whose toast is still open. One at a time: the rest
   // wait in Notices with the count. The list is in arrival order, so two
   // messages in the same millisecond show the later one.
-  const errorToast = newestErrors.find(error => !error.seen) ?? null;
+  const errorToast = newestErrors.find((error) => !error.seen) ?? null;
   const { workspaceErrors, onHideWorkspaceError } = props;
   const lastToast = useRef(errorToast);
   useEffect(() => {

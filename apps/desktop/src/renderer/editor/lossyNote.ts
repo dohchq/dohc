@@ -213,14 +213,8 @@ export function useLossyNote(input: {
       ? input.contentHash
       : null;
   const markdown = input.markdown;
-  const verdict = useVerdict(
-    input.open,
-    hash,
-    hash === null ? undefined : verdicts.get(hash),
-    () =>
-      hash === null || markdown === null
-        ? Promise.resolve("lossy")
-        : checkLossyNote(hash, markdown),
+  const verdict = useVerdict(input.open, hash, hash === null ? undefined : verdicts.get(hash), () =>
+    hash === null || markdown === null ? Promise.resolve("lossy") : checkLossyNote(hash, markdown),
   );
   if (!input.applies) return { state: "clear", checkedHash: null };
   if (verdict === "clear" && hash !== null) current.clear = hash;

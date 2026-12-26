@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {DesktopUserSettingsResult} from "../../ipc/bridgeContract";
-import type {NoticeTarget} from "../../notices/noticeTarget";
-import type {PrivacySettings} from "../../settings/userSettings";
-import {bridge} from "../bridge";
-import {ipcErrorMessage} from "../ipcError";
-import type {useConnectionNotices} from "./connectionNotices";
-import {reportInstallationFailure} from "./installationNotices";
-import {useStandaloneReportsNotice} from "./useReportsNotice";
+import type { DesktopUserSettingsResult } from "../../ipc/bridgeContract";
+import type { NoticeTarget } from "../../notices/noticeTarget";
+import type { PrivacySettings } from "../../settings/userSettings";
+import { bridge } from "../bridge";
+import { ipcErrorMessage } from "../ipcError";
+import type { useConnectionNotices } from "./connectionNotices";
+import { reportInstallationFailure } from "./installationNotices";
+import { useStandaloneReportsNotice } from "./useReportsNotice";
 
 function reportCutOffPrivacySave(
   change: {
@@ -28,10 +28,13 @@ function reportCutOffPrivacySave(
   });
 }
 
-export function useStandalonePrivacy(props: {
-  userSettings?: DesktopUserSettingsResult | null;
-  onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
-}, connectionNotices: ReturnType<typeof useConnectionNotices>) {
+export function useStandalonePrivacy(
+  props: {
+    userSettings?: DesktopUserSettingsResult | null;
+    onUserSettingsChange?: (result: DesktopUserSettingsResult) => void;
+  },
+  connectionNotices: ReturnType<typeof useConnectionNotices>,
+) {
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
   const committedSettingsRef = useRef(props.userSettings ?? null);
@@ -183,5 +186,12 @@ export function useStandalonePrivacy(props: {
     return Promise.resolve(null);
   }, []);
 
-  return {privacyOpen,setPrivacyOpen,savePrivacy,effectivePrivacy,reportsNoticeShown,openNoticeTarget};
+  return {
+    privacyOpen,
+    setPrivacyOpen,
+    savePrivacy,
+    effectivePrivacy,
+    reportsNoticeShown,
+    openNoticeTarget,
+  };
 }

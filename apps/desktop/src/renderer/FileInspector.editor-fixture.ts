@@ -119,7 +119,10 @@ export function stubEditorGlobals() {
     Number(setTimeout(() => callback(performance.now()), 16)),
   );
   vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
-  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable:true,value:vi.fn() });
+  Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+    configurable: true,
+    value: vi.fn(),
+  });
 }
 
 // The edit toggle is `disabled={readOnly || opening}`, and a click on a

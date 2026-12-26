@@ -30,9 +30,7 @@ export function EditorGroupFrame(props: {
   return (
     <>
       {props.tabs(setSlot)}
-      <TabRowActionsSlot.Provider value={slot}>
-        {props.children}
-      </TabRowActionsSlot.Provider>
+      <TabRowActionsSlot.Provider value={slot}>{props.children}</TabRowActionsSlot.Provider>
     </>
   );
 }

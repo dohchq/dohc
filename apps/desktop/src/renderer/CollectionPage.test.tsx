@@ -616,33 +616,34 @@ describe("records read alongside the schema", () => {
 describe("collection authoring", () => {
   const statusSchema = (options: string[]): CollectionSchema => ({
     ...SCHEMA,
-    fields:[...SCHEMA.fields, {name:"Status",type:"select",options}],
+    fields: [...SCHEMA.fields, { name: "Status", type: "select", options }],
   });
   async function editStatus() {
-    const bridge = makeBridge([record("rec-1","Plan")], statusSchema(["Ready, set", "Done"]));
+    const bridge = makeBridge([record("rec-1", "Plan")], statusSchema(["Ready, set", "Done"]));
     renderPage(bridge);
     await screen.findByText("Plan");
     runAction("collection-fields-button");
-    fireEvent.click(screen.getByRole("button",{name:"Edit field Status"}));
+    fireEvent.click(screen.getByRole("button", { name: "Edit field Status" }));
     return bridge;
   }
   it("keeps commas inside existing options when adding another option", async () => {
     const bridge = await editStatus();
     const options = screen.getByLabelText("Options") as HTMLInputElement;
-    fireEvent.change(options,{target:{value: options.value + ", Later"}});
-    fireEvent.click(screen.getByRole("button",{name:"Save field"}));
+    fireEvent.change(options, { target: { value: options.value + ", Later" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save field" }));
     await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
     const written = parseCollectionSchema(bridge.writeWorkspaceText.mock.calls[0]![0].text);
-    expect(written.schema.fields).toEqual(statusSchema(["Ready, set","Done","Later"]).fields);
+    expect(written.schema.fields).toEqual(statusSchema(["Ready, set", "Done", "Later"]).fields);
   });
 
   it("does not overwrite options another editor added while Fields was open", async () => {
     const bridge = await editStatus();
     bridge.readWorkspaceText.mockResolvedValueOnce({
-      text:serializeCollectionSchema(statusSchema(["Ready, set","Done","Added elsewhere"])),
-      truncated:false,contentHash:hashFor(0)
+      text: serializeCollectionSchema(statusSchema(["Ready, set", "Done", "Added elsewhere"])),
+      truncated: false,
+      contentHash: hashFor(0),
     });
-    fireEvent.click(screen.getByRole("button",{name:"Save field"}));
+    fireEvent.click(screen.getByRole("button", { name: "Save field" }));
     expect(await screen.findByText(/changed while you were editing/)).toBeTruthy();
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
