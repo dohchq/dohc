@@ -1,20 +1,8 @@
-//! The refusal `MAX_IDENTIFIER_BYTES` produces, and the bounds on moment
-//! metadata and author fields.
-//!
-//! Identifiers a caller mints are ECHOED. A `versionedText.write` answer
-//! repeats the object id across `object.id`, `snapshot.objectId` and
-//! `moment.objectId`, and the moment id across the snapshot and the moment,
-//! and reserves no response bytes for either. So an identifier no rule bounds
-//! turns a request that fits its 8 MiB control frame into a response that
-//! cannot — after the write has committed.
-//!
-//! This is not the bound on a conflict row's identifiers.
-//! `CONFLICT_METADATA_BUDGET_BYTES` owns those, derived from what one
-//! `conflicts.list` page can serve, and it admits a far longer id on purpose.
+//! Object and moment identifier length refusals on text writes.
 
 use dohc_engine_domain::{DomainError, NoFaults, VersionedTextStore, WriteText};
-use dohc_engine_storage::{EngineStore, MAX_IDENTIFIER_BYTES};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_storage::MAX_IDENTIFIER_BYTES;
+use dohc_engine_testkit::open_main_store;
 
 const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-identifier-bounds";
@@ -36,22 +24,9 @@ fn write(object: &str, moment: &str) -> WriteText {
     }
 }
 
-fn open(scratch: &ScratchDir) -> EngineStore {
-    let mut store = EngineStore::open(&engine_db_path(scratch).expect("db"), 1).expect("open");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("ensure main");
-    store
-}
-
-/// One byte past the bound is refused, and the refusal names the field, the
-/// constraint, the limit, the unit and the observed length — everything an
-/// agent needs to shorten the id it sent.
-///
 #[test]
 fn an_over_long_identifier_is_refused_with_its_measurements() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open(&scratch);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let over_cap = "x".repeat(MAX_IDENTIFIER_BYTES + 1);
 
     for (field, input) in [
@@ -61,25 +36,12 @@ fn an_over_long_identifier_is_refused_with_its_measurements() {
         let error = VersionedTextStore::new(&mut store)
             .write_text(&input, &NO_FAULTS)
             .expect_err("an identifier past the bound is refused");
-        match error {
-            DomainError::IdentifierTooLong {
-                field: reported,
-                limit_bytes,
-                observed_bytes,
-            } => {
-                assert_eq!(reported, field);
-                assert_eq!(limit_bytes, MAX_IDENTIFIER_BYTES);
-                assert_eq!(observed_bytes, MAX_IDENTIFIER_BYTES + 1);
-            }
-            other => panic!("{field} must name its bound, got {other:?}"),
-        }
+        assert!(
+            matches!(error, DomainError::IdentifierTooLong { .. }),
+            "{field}: {error:?}"
+        );
         assert_eq!(
-            DomainError::IdentifierTooLong {
-                field,
-                limit_bytes: MAX_IDENTIFIER_BYTES,
-                observed_bytes: MAX_IDENTIFIER_BYTES + 1,
-            }
-            .to_string(),
+            error.to_string(),
             format!(
                 "identifier {field} exceeds MAX_IDENTIFIER_BYTES: limit {MAX_IDENTIFIER_BYTES} \
                  bytes, observed {} bytes",

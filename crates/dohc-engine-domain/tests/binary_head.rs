@@ -3,19 +3,9 @@ use dohc_engine_domain::{
     WriteText, write_binary_file_in_tx,
 };
 use dohc_engine_storage::{Preimage, hex_sha256, put_binary_blob};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
 const WS: &str = "binhead-rev2";
-
-fn open() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db path");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .expect("main version");
-    (scratch, store)
-}
 
 fn write_binary(
     store: &mut EngineStore,
@@ -53,7 +43,7 @@ fn write_binary(
 
 #[test]
 fn rollback_text_over_binary_restores_the_binary_head() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let binary_sha = write_binary(
         &mut store,
         "obj-doc",

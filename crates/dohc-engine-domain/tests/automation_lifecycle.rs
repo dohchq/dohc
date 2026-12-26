@@ -4,7 +4,7 @@ use dohc_engine_domain::{
     collections::add_created_record_in_tx, reconcile_collections_in_tx, subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 use serde_json::json;
 
 const WS: &str = "ws-automation-lifecycle";
@@ -12,14 +12,6 @@ const MAIN: &str = "main";
 const LIFECYCLE: &str = "collection:tasks#lifecycle";
 const ALPHA: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BETA: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
-fn open_store(scratch: &ScratchDir) -> EngineStore {
-    let db = engine_db_path(scratch).expect("engine db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, MAIN, 1, &NoFaults)
-        .expect("main version");
-    store
-}
 
 fn subscribe(store: &mut EngineStore, automation_id: &str, now_ms: i64) {
     subscribe_automation(
@@ -49,32 +41,12 @@ fn write_as(
     now_ms: i64,
     author_json: Option<String>,
 ) {
-    write_object(
-        store,
-        (MAIN, &format!("object:{path}")),
-        path,
-        text,
-        moment_id,
-        now_ms,
-        author_json,
-    );
-}
-
-fn write_object(
-    store: &mut EngineStore,
-    (version, object): (&str, &str),
-    path: &str,
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-    author_json: Option<String>,
-) {
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
                 workspace_id: WS.to_owned(),
-                version_id: version.to_owned(),
-                object_id: object.to_owned(),
+                version_id: MAIN.to_owned(),
+                object_id: format!("object:{path}"),
                 path: path.to_owned(),
                 text: text.to_owned(),
                 moment_id: moment_id.to_owned(),
@@ -95,14 +67,10 @@ fn record(id: &str, status: &str) -> String {
 }
 
 fn reconcile(store: &mut EngineStore, now_ms: i64) -> Vec<AutomationClaim> {
-    reconcile_version(store, MAIN, now_ms)
-}
-
-fn reconcile_version(store: &mut EngineStore, version: &str, now_ms: i64) -> Vec<AutomationClaim> {
     match store
         .write_with(&NoFaults, |tx| {
-            let reconciliation = reconcile_collections_in_tx(tx, WS, version)?;
-            claim_record_lifecycle_in_tx(tx, WS, version, &reconciliation.lifecycle, now_ms)
+            let reconciliation = reconcile_collections_in_tx(tx, WS, MAIN)?;
+            claim_record_lifecycle_in_tx(tx, WS, MAIN, &reconciliation.lifecycle, now_ms)
         })
         .expect("reconcile")
     {
@@ -123,8 +91,7 @@ fn seed_collection(store: &mut EngineStore) {
 
 #[test]
 fn an_automation_authored_creation_keeps_the_self_skip_and_the_depth_cap() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     subscribe(&mut store, LIFECYCLE, 5);
     subscribe(&mut store, "collection:tasks#other", 5);
     seed_collection(&mut store);
@@ -247,8 +214,7 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
         ("a received share", "tasks/new.md", id_only(NEW), false),
     ] {
         let run = |with_write: bool| {
-            let scratch = ScratchDir::new().expect("scratch");
-            let mut store = open_store(&scratch);
+            let (_scratch, _, mut store) = open_main_store(WS, 1);
             subscribe(&mut store, LIFECYCLE, 5);
             write(
                 &mut store,

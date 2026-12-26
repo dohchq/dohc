@@ -1,8 +1,3 @@
-#![allow(
-    clippy::drop_non_drop,
-    reason = "explicit drops end mutable EngineStore fixture borrows between test phases"
-)]
-
 use dohc_engine_domain::{
     ConflictChoice, ConflictFileState, ConflictMetadata, ConflictStatus, CreateNamedVersion,
     DeleteTextFile, DomainError, MergeTextFileFromVersion, MergeTextFileResult,
@@ -13,7 +8,7 @@ use dohc_engine_files::{
     DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer, run_pending_jobs,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, JobStatus, MaterializationOperation, Preimage};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_testkit::{ScriptedFaults, open_main_store};
 
 const WS: &str = "ws-r06";
 const NO_FAULTS: NoFaults = NoFaults;
@@ -50,10 +45,10 @@ fn delete(version: &str, path: &str, moment: &str) -> DeleteTextFile {
     }
 }
 
-fn fork(vt: &mut VersionedTextStore<'_>) {
+pub(super) fn fork(vt: &mut VersionedTextStore<'_>, workspace_id: &str) {
     vt.create_named_version(
         &CreateNamedVersion {
-            workspace_id: WS.to_owned(),
+            workspace_id: workspace_id.to_owned(),
             new_version_id: "feat".to_owned(),
             name: "feature".to_owned(),
             from_version_id: "main".to_owned(),
@@ -65,17 +60,12 @@ fn fork(vt: &mut VersionedTextStore<'_>) {
     .expect("fork");
 }
 
-fn open() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("main");
-    (scratch, store)
-}
-
-fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeTextFileFromVersion {
+pub(super) fn merge_input(
+    path: &str,
+    moment: &str,
+    conflict: &str,
+    object: &str,
+) -> MergeTextFileFromVersion {
     MergeTextFileFromVersion {
         workspace_id: WS.to_owned(),
         target_version_id: "main".to_owned(),
@@ -95,7 +85,7 @@ fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeT
 
 #[test]
 fn merge_conflict_preserves_each_summary_and_correlation_on_replay() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
     let path = "draft.md";
     for (version, label) in [("main", "base"), ("main", "local"), ("feat", "incoming")] {
@@ -104,7 +94,7 @@ fn merge_conflict_preserves_each_summary_and_correlation_on_replay() {
         change.metadata_correlation_id = Some(format!("edit-{label}"));
         vt.write_text(&change, &NO_FAULTS).unwrap();
         if label == "base" {
-            fork(&mut vt);
+            fork(&mut vt, WS);
         }
     }
     let mut input = merge_input(path, "merge", "conflict", "new-object");
@@ -156,8 +146,8 @@ fn merge_conflict_preserves_each_summary_and_correlation_on_replay() {
 
 #[test]
 fn unchanged_merge_replays_a_ledger_written_before_metadata_was_recorded() {
-    let (_scratch, mut store) = open();
-    fork(&mut VersionedTextStore::new(&mut store));
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    fork(&mut VersionedTextStore::new(&mut store), WS);
     let mut input = merge_input("absent.md", "merge", "conflict", "object");
     input.request_id = Some("legacy".into());
     input.metadata_summary = Some("Merge draft".into());
@@ -191,7 +181,7 @@ fn unchanged_merge_replays_a_ledger_written_before_metadata_was_recorded() {
 
 #[test]
 fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
     let bases = [
         ("same.md", "same"),
@@ -214,7 +204,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
         )
         .expect("base");
     }
-    fork(&mut vt);
+    fork(&mut vt, WS);
     vt.write_text(
         &write("main", "source-unchanged.md", "local", "m-su", "ignored"),
         &NO_FAULTS,
@@ -333,7 +323,6 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
         1
     );
 
-    drop(vt);
     let write_job = store
         .load_materialization_job("merge-mat_merge-fw")
         .expect("job")
@@ -371,7 +360,7 @@ fn conflict(
     }
 }
 
-fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConflict {
+pub(super) fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConflict {
     ResolveTextConflict {
         workspace_id: WS.to_owned(),
         conflict_id: id.to_owned(),
@@ -392,7 +381,7 @@ fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConf
 
 #[test]
 fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let paths = [
         "same.md",
         "move.md",
@@ -415,7 +404,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
         )
         .expect("base");
     }
-    fork(&mut vt);
+    fork(&mut vt, WS);
     for (index, path) in paths.iter().enumerate() {
         vt.write_text(
             &write(
@@ -465,7 +454,6 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
         }
         records.push(record);
     }
-    drop(vt);
     store
         .write_with(&NO_FAULTS, |tx| {
             for record in &records {
@@ -574,14 +562,14 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
 #[test]
 fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
-    let (scratch, mut store) = open();
+    let (scratch, db, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
     vt.write_text(
         &write("main", "a.md", "base", "mat-base", "mat-o"),
         &NO_FAULTS,
     )
     .expect("base");
-    fork(&mut vt);
+    fork(&mut vt, WS);
     vt.write_text(
         &write("feat", "a.md", "merged-content", "mat-incoming", "ignored"),
         &NO_FAULTS,
@@ -593,7 +581,6 @@ fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
         |_, _| Ok(()),
     )
     .expect("merge");
-    drop(vt);
 
     let target = scratch.join("a.md");
     std::fs::write(&target, "base").expect("materialized preimage");
@@ -615,7 +602,6 @@ fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
     std::fs::write(&target, "external-newer").expect("external editor");
 
     drop(store);
-    let db = engine_db_path(&scratch).expect("db");
     let store = EngineStore::open(&db, 700).expect("reopen");
     let recovered = run_pending_jobs(
         &store,
