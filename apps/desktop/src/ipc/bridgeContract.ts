@@ -1050,64 +1050,6 @@ export const CreateCollectionRecordPayload = z
   .strict();
 export type CreateCollectionRecordPayload = z.infer<typeof CreateCollectionRecordPayload>;
 
-// One page of a document record's field history, newest first. Main names
-// each change's agent or automation author, and says whether the person can
-// open the automation run that made it without asking the server. `beforeHistoryId` is the
-// `nextBeforeHistoryId` of the page before; that is null after the oldest.
-export const RECORD_HISTORY_PAGE = 50;
-export const GetCollectionRecordHistoryPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    collectionPath: PATH_STRING,
-    recordId: OPAQUE_ID,
-    beforeHistoryId: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-export type GetCollectionRecordHistoryPayload = z.infer<typeof GetCollectionRecordHistoryPayload>;
-
-const RecordHistoryValue = z.object({ present: z.boolean(), value: CollectionValueSchema });
-// Whether the person reading History can open a run on this computer:
-// "available" when this computer keeps it, "unchecked" otherwise.
-const RecordHistoryRunLocation = z.enum(["available", "unchecked"]);
-const RecordHistoryAuthor = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("link"), agentName: z.string().min(1).max(4096).optional() }).strict(),
-  z.object({ kind: z.literal("human"), name: z.string().min(1).max(4096) }),
-  z.object({
-    kind: z.literal("agent"),
-    name: z.string().min(1).max(4096),
-    person: z.string().min(1).max(4096).optional(),
-  }),
-  z.object({
-    kind: z.literal("automation"),
-    automationId: z.string().min(1).max(4096),
-    // The automation's name when it ran, or its name now for a change recorded without its run.
-    name: z.string().min(1).max(4096),
-    person: z.string().min(1).max(4096).optional(),
-    // The run that made the change, or null for a change recorded without it.
-    run: z
-      .object({ claimId: z.string().min(1).max(256), location: RecordHistoryRunLocation })
-      .nullable(),
-  }),
-]);
-export const GetCollectionRecordHistoryResult = z.object({
-  entries: z
-    .array(
-      z.object({
-        historyId: z.number().int(),
-        field: z.string().min(1).max(4096),
-        previous: RecordHistoryValue,
-        next: RecordHistoryValue,
-        recordedAtMs: z.number().int(),
-        // Null for a person's change and an unattributed one.
-        author: RecordHistoryAuthor.nullable(),
-      }),
-    )
-    .max(RECORD_HISTORY_PAGE),
-  nextBeforeHistoryId: z.number().int().nullable(),
-});
-export type GetCollectionRecordHistoryResult = z.infer<typeof GetCollectionRecordHistoryResult>;
-export type RecordHistoryEntry = GetCollectionRecordHistoryResult["entries"][number];
-
 // A live document starts within the editor's limit. Any other new file, such
 // as a CSV export, may be larger.
 export const CreateWorkspaceFilePayload = z
@@ -2026,12 +1968,9 @@ export const captureRecoveryOperations = {
       retried: z.boolean(),
       heldFiles: z.array(CaptureFileHold),
     }),
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "Only the sending window's active workspace can retry a held file.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   getCaptureRecoveryStatus: {
     capabilityId: "capture.recovery.read",
@@ -2039,23 +1978,17 @@ export const captureRecoveryOperations = {
     reads: true,
     payload: WorkspaceIdPayload,
     result: CaptureRecoveryStatusResult,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "The handler reads only the sending window's active workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   clearCaptureRecovery: {
     capabilityId: "capture.recovery.clear",
     channel: "desktop:clear-capture-recovery",
     payload: ClearCaptureRecoveryPayload,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "The handler clears recovery only in the sending window's active workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   // Keep a copy, from a live note's outside change Notices row.
   keepOutsideChange: {
@@ -2063,12 +1996,9 @@ export const captureRecoveryOperations = {
     channel: "desktop:keep-outside-change",
     payload: WorkspaceIdPayload.extend({ path: PATH_STRING }),
     result: z.object({ kept: z.boolean() }),
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "Only the sending window's active workspace keeps its outside change.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   // Restarts History recording that stopped. Rejects while it is still paused.
   retryHistoryCapture: {
@@ -2089,12 +2019,9 @@ export const captureRecoveryOperations = {
     capabilityId: "capture.secret.retry",
     channel: "desktop:retry-secret-key",
     payload: WorkspaceIdPayload,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation + assertWritableWorkspace",
-      reason: "The rescan runs only in the sending window's active, writable workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
 } satisfies OperationTable;
 
@@ -2395,9 +2322,7 @@ export type ListEngineMomentsPayload = z.infer<typeof ListEngineMomentsPayload>;
 export const ListEngineMomentsResult = z
   .object({
     moments: z.array(EngineMomentRecord),
-    startCursor: HistoryCursor,
     nextCursor: HistoryCursor.nullable(),
-    versionMarkers: z.array(HistoryVersionMarker),
     latestMomentOrder: z.number().int().min(-1),
     activeVersionId: OPAQUE_ID,
   })
@@ -10273,9 +10198,6 @@ export interface DohcDesktopBridge
   queryCollectionRecords(
     payload: QueryCollectionRecordsPayload,
   ): Promise<QueryCollectionRecordsResult>;
-  getCollectionRecordHistory(
-    payload: GetCollectionRecordHistoryPayload,
-  ): Promise<GetCollectionRecordHistoryResult>;
   readWorkspaceDatabase(payload: ReadWorkspaceDatabasePayload): Promise<DatabaseSnapshotResult>;
   readWorkspaceDatabasePage(payload: ReadWorkspaceDatabasePagePayload): Promise<DatabasePageResult>;
   applyDatabaseEdit(payload: ApplyDatabaseEditPayload): Promise<DatabaseEditResult>;

@@ -131,9 +131,7 @@ export async function listEngineMomentsForIpc(
     names.prepare?.(page.moments.flatMap((moment) => moment.authors ?? []));
     return ListEngineMomentsResponseSchema.parse({
       moments: page.moments.map((moment) => engineMomentForIpc(moment, names)),
-      startCursor: page.startCursor,
       nextCursor: page.nextCursor,
-      versionMarkers: page.versionMarkers,
       latestMomentOrder: page.latestMomentOrder,
       activeVersionId: page.activeVersionId,
     });

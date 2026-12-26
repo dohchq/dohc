@@ -32,6 +32,15 @@ function names(): CollectionHistoryNames {
 }
 
 describe("collectionHistoryAuthors", () => {
+  it("names a link without account lookups", async () => {
+    const lookup = names();
+    const [row] = await collectionHistoryAuthors([entry(1, { kind: "link" })], lookup);
+    expect(row?.by).toEqual({ kind: "link", name: "Link holder" });
+    expect(row).not.toHaveProperty("actor");
+    expect(lookup.person).not.toHaveBeenCalled();
+    expect(lookup.prepare).toHaveBeenCalledExactlyOnceWith([]);
+  });
+
   it("names people, agents, link holders, and apps, and leaves no ids", async () => {
     const lookup = names();
     const result = await collectionHistoryAuthors(

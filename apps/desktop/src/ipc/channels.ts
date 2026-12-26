@@ -230,7 +230,6 @@ export const CHANNELS = {
   getCollection: "desktop:get-collection",
   queryCollectionRecords: "desktop:query-collection-records",
   historyNamesChanged: "desktop:history-names-changed",
-  getCollectionRecordHistory: "desktop:get-collection-record-history",
   readWorkspaceDatabase: "desktop:read-workspace-database",
   readWorkspaceDatabasePage: "desktop:read-workspace-database-page",
   applyDatabaseEdit: "desktop:apply-database-edit",

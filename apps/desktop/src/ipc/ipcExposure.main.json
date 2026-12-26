@@ -145,7 +145,6 @@
     "desktop:get-chat-thread-revision",
     "desktop:get-collection",
     "desktop:get-collection-automation-run",
-    "desktop:get-collection-record-history",
     "desktop:get-default-share-root",
     "desktop:get-default-workspace-root",
     "desktop:get-mcp-config",

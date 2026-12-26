@@ -11829,10 +11829,6 @@ function registerIpcHandlers(): AgentDoors {
         if (current.attachmentId !== workspace.attachmentId) return;
         workspaceActivity.recordHeldFiles(current, lease.state.activity, files);
       }),
-    // A shared view keeps no runs: its automations run on the owner's computer.
-    automationRunOnThisComputer: async (workspaceId, automationId, claimId) =>
-      !sharedViewOf(workspaceId) &&
-      ((await collectionAutomationsOf(workspaceId)?.hasRun(automationId, claimId)) ?? false),
     assertWritableWorkspace,
     syncStatusWithOwnedProjection,
     activity,

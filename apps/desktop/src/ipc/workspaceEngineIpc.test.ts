@@ -316,9 +316,6 @@ async function harness(
       groups: null,
       nextCursor: null,
     })),
-    getCollectionRecord: vi.fn<VersionedLiveAdapter["getCollectionRecord"]>(async () => {
-      throw new Error("record boundary");
-    }),
   };
   const capture = {
     filePathForObjectId: vi.fn<WorkspaceEngineCapture["filePathForObjectId"]>(async () => null),
@@ -389,10 +386,6 @@ async function harness(
   const retryCloudSync = vi.fn(
     async (_workspaceId: string, _reason: "person" | "reconnect") => undefined,
   );
-  const automationRunOnThisComputer = vi.fn(
-    async (_workspaceId: string, _automationId: string, claimId: string) =>
-      claimId === "claim-here",
-  );
   const readPolicy = vi.fn<(rootPath: string) => Promise<WorkspaceEnginePolicySnapshot>>(
     async () => ({ filesPolicy: null, visibilityPolicy: null, errors: [], unreadable: [] }),
   );
@@ -445,7 +438,6 @@ async function harness(
     requireEngineCapture,
     agentName: displayName,
     automationAuthor: (_workspaceId, automationId) => ({ name: automationId, collection: "Tasks" }),
-    automationRunOnThisComputer,
     notifyRenderer: notify,
     recordHeldFiles,
     namedAuthorLabels: () => ({ prepare: prepareNamed, named: () => "Someone you shared with" }),
@@ -516,7 +508,6 @@ async function harness(
     retryOwnerLiveDelivery,
     retryCloudSync,
     retryFileObservation,
-    automationRunOnThisComputer,
     setMissingAdapter: () => {
       missingAdapter = true;
     },
@@ -539,7 +530,6 @@ const channels = [
   CHANNELS.listCollections,
   CHANNELS.getCollection,
   CHANNELS.queryCollectionRecords,
-  CHANNELS.getCollectionRecordHistory,
   historyOperations.listHistory.channel,
   CHANNELS.listEngineMoments,
   CHANNELS.readEngineMoment,
@@ -614,6 +604,8 @@ describe("workspace engine IPC registrations", () => {
     const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
       moments: EngineMomentRecord[];
     };
+    expect(listed).not.toHaveProperty("startCursor");
+    expect(listed).not.toHaveProperty("versionMarkers");
     expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["Ice", undefined]);
     expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["Ice", "Restore"]);
   });

@@ -139,8 +139,6 @@ const bridge: DohcDesktopBridge = {
   getCollection: (payload) => ipcRenderer.invoke(CHANNELS.getCollection, payload),
   queryCollectionRecords: (payload) => ipcRenderer.invoke(CHANNELS.queryCollectionRecords, payload),
   createCollectionRecord: (payload) => ipcRenderer.invoke(CHANNELS.createCollectionRecord, payload),
-  getCollectionRecordHistory: (payload) =>
-    ipcRenderer.invoke(CHANNELS.getCollectionRecordHistory, payload),
   // OS drag-in: sandboxed renderers lost File.path in Electron 32+;
   // webUtils.getPathForFile in the preload is the sanctioned resolver.
   // TRUST DELTA flagged in the contract: these paths are renderer-supplied
