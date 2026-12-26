@@ -356,6 +356,60 @@ describe("workspaceEngineCapture batch capture", () => {
 });
 
 describe("workspaceEngineCapture relay sync materialization", () => {
+  it("places even an empty binary through the engine on a pull and replay", async () => {
+    const root = await createTestScratch("relay-empty-file-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    const path = "empty.bin";
+    loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [], origin: "sync" });
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
+    try {
+      const change = {
+        versionId: "main",
+        path,
+        operation: "write",
+        contentKind: "binary",
+      } as const;
+      for (const diskSha256 of [null, sha256Utf8("")]) {
+        await engine.runRelaySync((page) => page([change]));
+        expect(await readFile(join(root, path))).toEqual(Buffer.alloc(0));
+        expect(
+          requests.filter((r) => r.method === "files.materializeHeads").map((r) => r.params),
+        ).toEqual([{ files: [{ path, diskSha256 }] }]);
+        requests.length = 0;
+      }
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("does not mistake a directory or a linked folder for a missing file", async () => {
+    const root = await createTestScratch("relay-delete-entry-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    await symlink(
+      join(root, "real"),
+      join(root, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const diskWriter = createDefaultDiskWriter(root);
+    const remove = vi.spyOn(diskWriter, "deletePath").mockRejectedValue(new Error("blocked"));
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { diskWriter });
+    try {
+      for (const path of ["real", "link/missing.bin"]) {
+        await expect(
+          engine.runRelaySync((page) =>
+            page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
+          ),
+        ).rejects.toThrow("blocked");
+        expect(remove).toHaveBeenCalledWith(join(root, path));
+      }
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it.each([false, true])(
     "preserves the outside write before relay commit, copyFails=%s",
     async (copyFails) => {

@@ -17,6 +17,7 @@ import {
   type RelaySyncOperations,
 } from "./relaySyncEngine";
 import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
+import { IncomingFileChangedError } from "./syncFailureWords";
 import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
 import { sentEverything } from "./ownerOnlyThreads";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -821,6 +822,38 @@ describe("relaySyncEngine", () => {
       await sync.retryNow({ countsAsAttempt: true });
       expect(sync.snapshot().sharingDeclined).toEqual([]);
       await sync.stop();
+    });
+
+    it.each([
+      [["photo.png"], "photo.png changed during sync"],
+      [["one.png", "two.png"], "A file changed while dohc was syncing 2 files"],
+    ] as const)("waits before retrying a changed target in %j", async (paths, detail) => {
+      const sync = engine({ capture: capture() });
+      const changed = new IncomingFileChangedError(
+        paths.map((path) => ({ path })),
+        new Error("conflict-stale-target"),
+      );
+      pullMock.mockRejectedValueOnce(changed).mockRejectedValueOnce(changed);
+      try {
+        await expect(sync.start()).rejects.toBe(changed);
+        expect(sync.snapshot().syncFailure).toMatchObject({
+          cause: "files-blocked",
+          detail: `${detail}. Finish saving your changes. dohc will keep trying to sync this workspace.`,
+        });
+        for (const [attempts, delay] of [
+          [1, 500],
+          [2, 1000],
+        ] as const) {
+          await vi.advanceTimersByTimeAsync(delay - 1);
+          expect(pullMock).toHaveBeenCalledTimes(attempts);
+          expect(sync.snapshot().syncFailure?.attempts).toBe(attempts);
+          await vi.advanceTimersByTimeAsync(1);
+        }
+        expect(pullMock).toHaveBeenCalledTimes(3);
+        expect(sync.snapshot().syncFailure).toBeNull();
+      } finally {
+        await sync.stop();
+      }
     });
 
     it("names the file a received change waits for", async () => {

@@ -150,6 +150,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
+import { IncomingFileChangedError } from "./syncFailureWords";
 import {
   MAX_PROTECTED_HISTORY_BYTES,
   PROTECTED_COPIES_PATH,
@@ -3263,10 +3264,7 @@ export function createWorkspaceEngineCapture(
         fits: operation.fits,
       });
       const absolute = join(rootPath, operation.path);
-      const cancel =
-        operation.kind === "delete"
-          ? registerExpectedEngineEvents([{ path: operation.path }])
-          : () => undefined;
+      let cancel: (() => void) | undefined;
       let copied = false;
       let keptProtected = false;
       try {
@@ -3306,9 +3304,14 @@ export function createWorkspaceEngineCapture(
           );
           if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
-            engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
-            continue;
+          if (engineHeads && checked.useHead) {
+            if (operation.kind !== "delete") {
+              engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
+              continue;
+            }
+            // A plain path was already absent. Removing it now could delete
+            // a new file created after the check.
+            if (checked.diskSha256 === null) continue;
           }
           // Outside a pull, the engine has no head to acknowledge on replay.
           if (stored && checked.diskSha256 === stored.sha256) continue;
@@ -3322,19 +3325,17 @@ export function createWorkspaceEngineCapture(
           }
         } else {
           const kept = await keepProtectedChange(operation);
-          if (kept === "skip") {
-            cancel();
-            continue;
-          }
+          if (kept === "skip") continue;
           keptProtected = kept;
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
         } else {
+          cancel = registerExpectedEngineEvents([{ path: operation.path }]);
           await diskWriter.deletePath(absolute);
         }
       } catch (error) {
-        cancel();
+        cancel?.();
         const cause = engineHeads ? blockedByFile(operation.path, error) : error;
         if (cause instanceof OutsideWriteCopyError) throw cause;
         throw new Error(`Could not update ${operation.path} on disk: ${errorMessage(error)}`, {
@@ -9673,6 +9674,11 @@ export function createWorkspaceEngineCapture(
             await materialize(operations, policy, "unrecorded", heads, nameTaken);
             if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
+              if (
+                error instanceof VersionedTextStoreError &&
+                error.code === "conflict-stale-target"
+              )
+                throw new IncomingFileChangedError(heads, error);
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
               throw new Error(`Could not update ${target} on disk: ${errorMessage(error)}`, {
                 cause: error,
