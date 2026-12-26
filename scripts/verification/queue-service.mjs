@@ -571,21 +571,18 @@ export async function runService({
 
   async function finish(entry, attempt, outcome, { cleanup = false } = {}) {
     const status = readJson(statusPath(entry.id)) ?? entry.status;
+    const recorded = {
+      awakeMs: attempt?.awakeMs,
+      load: attempt?.load ?? null,
+      flaky: attempt?.flaky ?? [],
+      failed: attempt?.failed ?? [],
+      steps: attempt?.steps ?? {},
+      slowest: attempt?.slowest ?? [],
+      strays: attempt?.strays,
+      ...outcome,
+    };
     const attempts = status.attempts.map((row) =>
-      row.n === attempt?.n
-        ? {
-            ...row,
-            endedAt: new Date().toISOString(),
-            awakeMs: attempt.awakeMs,
-            load: attempt.load ?? null,
-            flaky: attempt.flaky ?? [],
-            failed: attempt.failed ?? [],
-            steps: attempt.steps ?? {},
-            slowest: attempt.slowest ?? [],
-            strays: attempt.strays,
-            ...outcome,
-          }
-        : row,
+      row.n === attempt?.n ? { ...row, endedAt: new Date().toISOString(), ...recorded } : row,
     );
     // Only the JavaScript gate starts containers.
     if (cleanup && entry.request.gates?.js) status.cleanupPending = await cleanUp(entry.id);
@@ -635,19 +632,7 @@ export async function runService({
         reason: outcome.reason ?? null,
       });
     }
-    history({
-      event: "finished",
-      id: entry.id,
-      attempt: attempt?.n,
-      awakeMs: attempt?.awakeMs,
-      load: attempt?.load ?? null,
-      flaky: attempt?.flaky ?? [],
-      failed: attempt?.failed ?? [],
-      steps: attempt?.steps ?? {},
-      slowest: attempt?.slowest ?? [],
-      strays: attempt?.strays,
-      ...outcome,
-    });
+    history({ event: "finished", id: entry.id, attempt: attempt?.n, ...recorded });
   }
 
   async function recover(requests) {
@@ -690,12 +675,41 @@ export async function runService({
     }
   }
 
-  async function ingest() {
-    for (const name of names(paths.inbox)
-      .filter((name) => name.endsWith(".json"))
-      .sort()) {
+  // The answer is durable before the client file is removed. A later tick retries a locked file.
+  function pendingAnswer(path) {
+    const key = join(paths.keys, basename(path, ".json"));
+    const discard = () => {
       try {
-        await accept(name);
+        rmSync(path, { force: true });
+      } catch {
+        /* Removed later. */
+      }
+    };
+    if (existsSync(key)) {
+      discard();
+      return null;
+    }
+    return async (value) => {
+      await writeJson(key, value);
+      discard();
+    };
+  }
+
+  async function ingest() {
+    // A newer commit replaces the waiting one on its line. The inbox names are random UUIDs.
+    const inbox = names(paths.inbox)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(paths.inbox, name);
+        const submission = readJson(path);
+        const at =
+          typeof submission?.submittedAt === "string" ? Date.parse(submission.submittedAt) : NaN;
+        return { name, path, submission, at: Number.isFinite(at) ? at : 0 };
+      })
+      .sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
+    for (const { name, path, submission } of inbox) {
+      try {
+        await accept(path, submission);
       } catch (error) {
         log(`submission ${name} could not be accepted: ${error.stack ?? error.message}`);
         // An answer is never replaced: its client may already follow the request it names.
@@ -716,125 +730,106 @@ export async function runService({
     }
   }
 
-  async function accept(name) {
-    {
-      const path = join(paths.inbox, name);
-      const key = name.slice(0, -5);
-      const submission = readJson(path);
-      if (!submission) {
-        // A torn submission is still being written, or its writer died.
-        try {
-          if (Date.now() - statSync(path).mtimeMs > 60_000) rmSync(path, { force: true });
-        } catch {
-          /* Gone. */
-        }
-        return;
-      }
-      // Antivirus can hold the file for a moment; a later tick removes an answered submission.
-      const discard = () => {
-        try {
-          rmSync(path, { force: true });
-        } catch {
-          /* Removed later. */
-        }
-      };
-      const answer = async (value) => {
-        await writeJson(join(paths.keys, key), value);
-        discard();
-      };
-      if (existsSync(join(paths.keys, key))) {
-        discard();
-        return;
-      }
-      const rejection =
-        submission.protocol !== protocol
-          ? `This service speaks queue protocol ${protocol}, not ${submission.protocol}. Run pnpm verify:queue upgrade from a checkout of origin/main.`
-          : !sha.test(submission.head ?? "") || !sha.test(submission.base ?? "")
-            ? "The submission has no full head and base commit."
-            : !["all", "js", "rust"].includes(submission.scope)
-              ? `Unknown scope ${submission.scope}.`
-              : typeof submission.checkout !== "string" ||
-                  !(
-                    submission.branch === null ||
-                    submission.branch === undefined ||
-                    typeof submission.branch === "string"
-                  )
-                ? "The submission names no checkout."
-                : (() => {
-                    try {
-                      git(["cat-file", "-e", `${submission.head}^{commit}`], repo);
-                      git(["cat-file", "-e", `${submission.base}^{commit}`], repo);
-                      return null;
-                    } catch {
-                      return "The head or base commit is not in this host's repository.";
-                    }
-                  })();
-      if (rejection) {
-        await answer({ rejected: rejection });
-        return;
-      }
-      const requests = load();
-      const place = placeSubmission(requests, submission);
-      // A request whose attempt is starting is no longer waiting; it finishes like a running one.
-      if (place.supersede) {
-        place.supersede = place.supersede.filter((id) => !running.has(id));
-        place.sequence =
-          requests.find((candidate) => candidate.id === place.supersede[0])?.request.sequence ??
-          null;
-      }
-      if (place.attach) {
-        await answer({
-          id: place.attach,
-          owner: ownerOf(requests.find((candidate) => candidate.id === place.attach).request),
-        });
-        return;
-      }
-      // A newer commit takes the place of the request it replaces that is furthest ahead, its owner, and the record of any move that put it there.
-      const ahead = requests
-        .filter((candidate) => place.supersede.includes(candidate.id))
-        .sort(lineOrder)[0];
-      const order = place.sequence ?? ++sequence;
-      const id = `${String(order).padStart(9, "0")}-${randomBytes(3).toString("hex")}`;
-      // Pin both commits before accepting, so an accepted request can always be verified.
-      git(["update-ref", `refs/verification-queue/${id}/head`, submission.head], repo);
-      git(["update-ref", `refs/verification-queue/${id}/base`, submission.base], repo);
-      const { key: _key, protocol: _protocol, ownerName: _ownerName, ...fields } = submission;
-      const owner = ahead ? ownerOf(ahead.request) : ownerFor(submission, threadOf);
-      await writeJson(join(paths.request(id), "request.json"), {
-        ...fields,
-        owner,
-        id,
-        sequence: order,
-        acceptedAt: new Date().toISOString(),
-        supersedes: place.supersede,
-      });
+  async function accept(path, submission) {
+    const answer = pendingAnswer(path);
+    if (!answer) return;
+    if (!submission) {
+      // A torn submission is still being written, or its writer died.
       try {
-        await setStatus(id, {
-          state: "queued",
-          attempts: [],
-          order: ahead && orderOf(ahead),
-          moved: ahead?.status.moved,
-        });
-        for (const old of place.supersede)
-          await setStatus(old, {
-            ...requests.find((entry) => entry.id === old).status,
-            state: "superseded",
-            supersededBy: id,
-          });
-        await answer({ id, owner });
-      } catch (error) {
-        error.acceptedId = id;
-        throw error;
+        if (Date.now() - statSync(path).mtimeMs > 60_000) rmSync(path, { force: true });
+      } catch {
+        /* Gone. */
       }
-      history({
-        event: "accepted",
-        id,
-        head: submission.head,
-        scope: submission.scope,
-        supersedes: place.supersede,
-        owner: owner.key,
-      });
+      return;
     }
+    const rejection =
+      submission.protocol !== protocol
+        ? `This service speaks queue protocol ${protocol}, not ${submission.protocol}. Run pnpm verify:queue upgrade from a checkout of origin/main.`
+        : !sha.test(submission.head ?? "") || !sha.test(submission.base ?? "")
+          ? "The submission has no full head and base commit."
+          : !["all", "js", "rust"].includes(submission.scope)
+            ? `Unknown scope ${submission.scope}.`
+            : typeof submission.checkout !== "string" ||
+                !(
+                  submission.branch === null ||
+                  submission.branch === undefined ||
+                  typeof submission.branch === "string"
+                )
+              ? "The submission names no checkout."
+              : (() => {
+                  try {
+                    git(["cat-file", "-e", `${submission.head}^{commit}`], repo);
+                    git(["cat-file", "-e", `${submission.base}^{commit}`], repo);
+                    return null;
+                  } catch {
+                    return "The head or base commit is not in this host's repository.";
+                  }
+                })();
+    if (rejection) {
+      await answer({ rejected: rejection });
+      return;
+    }
+    // A cancel can arrive before this tick has updated the status or stopped the worker.
+    const requests = load().filter(
+      (entry) =>
+        terminalStates.has(entry.status.state) ||
+        !existsSync(join(paths.request(entry.id), "cancel")),
+    );
+    const place = placeSubmission(requests, submission);
+    if (place.attach) {
+      await answer({
+        id: place.attach,
+        owner: ownerOf(requests.find((candidate) => candidate.id === place.attach).request),
+      });
+      return;
+    }
+    // An attempt that is starting already owns its request, even before its status changes.
+    place.supersede = place.supersede.filter((id) => !running.has(id));
+    // A newer commit takes the place of the request it replaces that is furthest ahead, its owner, and the record of any move that put it there.
+    const ahead = requests
+      .filter((candidate) => place.supersede.includes(candidate.id))
+      .sort(lineOrder)[0];
+    const order = ahead?.request.sequence ?? ++sequence;
+    const id = `${String(order).padStart(9, "0")}-${randomBytes(3).toString("hex")}`;
+    // Pin both commits before accepting, so an accepted request can always be verified.
+    git(["update-ref", `refs/verification-queue/${id}/head`, submission.head], repo);
+    git(["update-ref", `refs/verification-queue/${id}/base`, submission.base], repo);
+    const { key: _key, protocol: _protocol, ownerName: _ownerName, ...fields } = submission;
+    const owner = ahead ? ownerOf(ahead.request) : ownerFor(submission, threadOf);
+    await writeJson(join(paths.request(id), "request.json"), {
+      ...fields,
+      owner,
+      id,
+      sequence: order,
+      acceptedAt: new Date().toISOString(),
+      supersedes: place.supersede,
+    });
+    try {
+      await setStatus(id, {
+        state: "queued",
+        attempts: [],
+        order: ahead && orderOf(ahead),
+        moved: ahead?.status.moved,
+      });
+      for (const old of place.supersede)
+        await setStatus(old, {
+          ...requests.find((entry) => entry.id === old).status,
+          state: "superseded",
+          supersededBy: id,
+        });
+      await answer({ id, owner });
+    } catch (error) {
+      error.acceptedId = id;
+      throw error;
+    }
+    history({
+      event: "accepted",
+      id,
+      head: submission.head,
+      scope: submission.scope,
+      supersedes: place.supersede,
+      owner: owner.key,
+    });
   }
 
   // A move changes only the order of queued requests. One this service has started cannot move, even before its status says so.
@@ -861,23 +856,8 @@ export async function runService({
 
   async function applyMove(name) {
     const path = join(paths.moves, name);
-    const key = join(paths.keys, name.slice(0, -5));
-    // A later tick removes an answered move that antivirus held.
-    const discard = () => {
-      try {
-        rmSync(path, { force: true });
-      } catch {
-        /* Removed later. */
-      }
-    };
-    const answer = async (value) => {
-      await writeJson(key, value);
-      discard();
-    };
-    if (existsSync(key)) {
-      discard();
-      return;
-    }
+    const answer = pendingAnswer(path);
+    if (!answer) return;
     const raw = readJson(path);
     if (raw === null) {
       // Antivirus can hold a new file for a moment. One that stays unreadable for a minute is answered and removed.
@@ -1246,7 +1226,6 @@ export async function runService({
       const now = Date.now();
       tickAt = now;
       try {
-        // Preparation has its own deadline. Waiting for the host lane has no limit; only cancel or a stop ends it.
         // Recovered first, so a submission that arrived during a restart replaces the interrupted request.
         await recover(load());
         if (fatal) continue;
