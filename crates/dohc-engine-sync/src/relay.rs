@@ -65,11 +65,15 @@ pub struct PushRequest {
     pub ops: Vec<ReplicationEnvelope>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushResponse {
+    #[serde(default)]
     pub registered_references: Vec<String>,
+    #[serde(default)]
     pub settlement_refusals: Vec<SettlementPublicationRefusal>,
     /// Ops the scoped feed refused one at a time. Only a hosted push has any.
+    #[serde(default, rename = "refusals")]
     pub hosted_refusals: Vec<HostedPushRefusal>,
     pub accepted: usize,
     pub inserted: usize,
@@ -145,13 +149,15 @@ pub struct HostedPullResponse {
 }
 
 /// The documents the host may read, under the token that names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostedScope {
     pub token: String,
     pub documents: Vec<HostedScopeDocument>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostedScopeDocument {
     pub object_id: String,
     pub path: String,
@@ -229,7 +235,8 @@ pub struct EpochRequest {
     pub stream_identity: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EpochResponse {
     pub rotated: bool,
     pub replication_epoch: String,
@@ -244,7 +251,8 @@ pub struct BlobHaveRequest {
     pub sha256s: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BlobHaveResponse {
     pub missing: Vec<String>,
 }
@@ -324,7 +332,8 @@ pub struct BlobDownloadResponse {
 
 /// How a file over the ordinary limit is made of parts. Untrusted until
 /// `put_file_from_parts` has read every one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileParts {
     pub byte_length: u64,
     pub part_sha256s: Vec<String>,
@@ -502,7 +511,8 @@ pub struct ShareProposalSubmitRequest {
     pub ops: Vec<ShareProposalChange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShareProposalSubmitResponse {
     pub proposal_id: String,
     pub ops: usize,
