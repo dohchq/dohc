@@ -7,7 +7,7 @@ export interface TransactionalRecordFocusRequest {
   datasetPath: string;
   expectedDatasetId?: string;
   tableId: string;
-  lookup: TransactionalRecordLookup;
+  lookup: TransactionalRecordLookup | { kind: "history" };
   targetGroupId?: string | null;
   owner?: symbol;
   /** An app asked to edit the record: its first field that edits takes focus, and a record not here shows nothing. */
@@ -27,6 +27,8 @@ interface Subscriber {
   groupId(): string | null;
 }
 
+// A mounted widget for the same table must not steal a file dialog's request.
+export const FILE_TABLE_GROUP = "file-table";
 const FOCUS_TTL_MS = 10_000;
 const pending = new Map<
   string,

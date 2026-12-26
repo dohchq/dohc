@@ -1,15 +1,13 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { id, operation, stockList } from "../sharedList.testSupport";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { CanvasView } from "../../canvasLayout";
 import { DATASET_RATE_LIMITED, ipcWireError } from "../../ipc/errorWords";
 import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
-import { hearListAccount, resetListAccountForTests } from "../listAccount";
-import {
-  resetKeptCollectionEditsForTests,
-  type TransactionalCollectionPageProps,
-} from "../TransactionalCollectionPage";
+import { resetListPages } from "../../testing/listPage";
+import { hearListAccount } from "../listAccount";
+import { type TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { SharedCanvasList } from "./SharedCanvasList";
@@ -37,38 +35,13 @@ vi.mock(import("../TransactionalCollectionPage"), async (importOriginal) => {
   };
 });
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const operation = (n: number, kind: "read" | "edit") => ({
-  operationId: id(n),
-  tableId: id(2),
-  name: kind,
-  label: kind,
-  kind,
-  access: "owner" as const,
-  readOnly: kind === "read",
-  fieldIds: [id(3)],
-});
-const stock: DatasetDescription = {
-  datasetId: id(1),
-  name: "Stock",
-  revision: 1,
-  revisionSha256: "a".repeat(64),
-  tables: [
-    {
-      tableId: id(2),
-      name: "Prints",
-      fields: [{ fieldId: id(3), name: "Name", type: "text", required: true, unique: false }],
-    },
-  ],
-  operations: [operation(4, "read"), operation(5, "edit")],
-};
-afterEach(() => {
+const stock = stockList("Prints");
+afterEach(async () => {
   cleanup();
   vi.clearAllMocks();
   page.props = null;
   page.real = false;
-  resetKeptCollectionEditsForTests();
-  resetListAccountForTests();
+  await resetListPages();
 });
 
 const change = {
@@ -118,7 +91,7 @@ const described = (extra: object = {}) => ({
 it("reads and changes a granted list by its id through the share, never by a path", async () => {
   backend.dataset.mockImplementation(async (request: { action: string }) =>
     request.action === "describe"
-      ? { kind: "description", dataset: { ...stock, datasetPath: null } }
+      ? described()
       : { kind: "invoked", result: [], revision: 1, replayed: false },
   );
   const onTitle = vi.fn();
@@ -132,15 +105,6 @@ it("reads and changes a granted list by its id through the share, never by a pat
   await waitFor(() => expect(onTitle).toHaveBeenCalledWith("Prints"));
   // The page offers what the relay listed for this person's grant.
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
-  const change = {
-    workspaceId: "received",
-    datasetId: id(1),
-    revision: 1,
-    revisionSha256: stock.revisionSha256,
-    operationId: id(5),
-    input: {},
-    idempotencyKey: "change-1",
-  };
   await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: null });
   expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
@@ -172,10 +136,7 @@ it("sends a change for its account after the list stops taking changes of its ki
 });
 
 it("offers no changes on a share below Edit, even when the grant lists one", async () => {
-  backend.dataset.mockResolvedValue({
-    kind: "description",
-    dataset: { ...stock, datasetPath: null },
-  });
+  backend.dataset.mockResolvedValue(described());
   show(false);
   await screen.findByTestId("records");
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);

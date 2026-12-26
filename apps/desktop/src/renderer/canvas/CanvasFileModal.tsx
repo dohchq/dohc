@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { ExcalidrawPresenceFactory } from "../collab/excalidrawPresence";
+import { FILE_TABLE_GROUP } from "../collections/transactionalRecordFocus";
 import type { AutomationFocus } from "../collections/AutomationsPanel";
 import type { CollectionTableView } from "../collectionTableViews";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
@@ -361,7 +362,10 @@ function DatasetList(props: {
           ))}
         </div>
       ) : null}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div
+        data-editor-group-id={FILE_TABLE_GROUP}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden"
+      >
         <PreloadableFallback fallback={<p role="status">Opening list…</p>}>
           <LazyTransactionalCollection
             key={table.tableId}

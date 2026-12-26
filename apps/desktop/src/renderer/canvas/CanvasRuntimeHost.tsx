@@ -537,6 +537,15 @@ export function CanvasRuntimeHost(props: {
     setTableFocus(null);
     setHomeFileModal(path);
   }, []);
+  const openTable = useCallback(
+    (path: string, tableId: string) => {
+      if (stoppedRef.current) return false;
+      openHomeFile(path);
+      setTableFocus({ path, tableId, seq: Date.now() });
+      return true;
+    },
+    [openHomeFile],
+  );
   const openAutomation = useCallback(
     (place: NoticeAutomationPlace, automationId: string, run: string | null, controls: boolean) => {
       if (stoppedRef.current) return;
@@ -1433,8 +1442,8 @@ export function CanvasRuntimeHost(props: {
               if (failed) return openHomeFile(collectionFile(failed.collectionPath));
               if (openSavedChanges) {
                 const { path, tableId } = openSavedChanges;
-                openHomeFile(path);
-                return setTableFocus({ path, tableId, seq: Date.now() });
+                openTable(path, tableId);
+                return;
               }
               tables.showTableChanges(workspaceId);
               notices.openNotices();
@@ -1462,6 +1471,7 @@ export function CanvasRuntimeHost(props: {
       openSavedChanges?.tableId,
       workspaceId,
       openHomeFile,
+      openTable,
       notices.syncFailureNotice.retry,
       syncStatus,
       notices.failedSaves,
@@ -1708,6 +1718,7 @@ export function CanvasRuntimeHost(props: {
       retryHeldCapture: (path: string) => void retryHeldCapture(path),
       historyEnabled: facts.history,
       openMomentDiff: (momentId: string, path: string) => openHomeHistory({ momentId, path }),
+      openTable,
       markNotices: aboutNotices,
     };
   }, [
@@ -1715,6 +1726,7 @@ export function CanvasRuntimeHost(props: {
     fileViewFacts,
     retryRefusedPage,
     retryHeldCapture,
+    openTable,
     openHomeHistory,
     aboutNotices,
   ]);

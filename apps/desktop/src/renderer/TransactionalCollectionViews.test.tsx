@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { sizeListTable, resetListPages } from "../testing/listPage";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
@@ -8,7 +9,6 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import { WidgetFrame } from "./canvas/WidgetSettings";
 import {
-  resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalInvoke,
   type TransactionalDatasetDescription,
@@ -187,21 +187,10 @@ const enabled = (name: string) =>
   waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false),
   );
-// The table's virtualizer reads offsetWidth and offsetHeight, which jsdom reports as 0, so every element
-// gets a nonzero box and a table view's rows render.
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
-afterEach(() => {
+beforeEach(() => sizeListTable(900));
+afterEach(async () => {
   cleanup();
-  resetKeptCollectionEditsForTests();
-  for (const [key, descriptor] of Object.entries(offsetDescriptors))
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+  await resetListPages();
 });
 function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Todo", "Done"]) {
   const writes: AppBackendJson[] = [];
@@ -1076,6 +1065,119 @@ function telling(view: CollectionTableView, answer: (input: AppBackendJson) => P
 }
 const rose = { id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } };
 
+it.each(["0050-05-06", "0202-05-06", "0001-01-01"])(
+  "opens the calendar at the nearest date %s",
+  async (date) => {
+    const { props } = setup(
+      async ({ input }): Promise<{ result: AppBackendJson }> => {
+        const { range } = input as { range: { fieldId: string; start: string; end: string } };
+        if (!range) return { result: empty };
+        const { start, end } = range;
+        if (start.length !== 10 || end.length !== 10 || start >= end)
+          throw Error("Invalid calendar range");
+        return {
+          result: {
+            ...empty,
+            range,
+            rows: start <= date && date < end ? [{ ...rose, values: { date } }] : [],
+          },
+        };
+      },
+      { ...table, kind: "calendar", dateField: "date" },
+    );
+    expect(await screen.findByRole("button", { name: "Show 1" })).toBeTruthy();
+    expect(props.onError).not.toHaveBeenCalled();
+  },
+);
+it("pages through December 9999 including its last day with the host's exclusive date ranges", async () => {
+  const last = "9999-12-31",
+    date = "9999-12-14";
+  const groupReads: unknown[] = [];
+  const { props } = setup(
+    async ({ input }): Promise<{ result: AppBackendJson }> => {
+      const { range, group, after, limit } = input as {
+        range?: { fieldId: string; start: string; end: string };
+        group?: { fieldId: string; value: string };
+        after?: { id: number };
+        limit: number;
+      };
+      if (group) {
+        groupReads.push(input);
+        if (group.value !== last || group.fieldId !== "date") throw Error("Wrong day");
+        const rows = [51, 52]
+          .filter((id) => id > (after?.id ?? 0))
+          .slice(0, limit)
+          .map((id) => ({ id, version: 1, values: { date: last } }));
+        return {
+          result: {
+            rows,
+            group,
+            nextCursor: rows.at(-1)?.id === 51 ? { id: 51, value: 51 } : null,
+          },
+        };
+      }
+      if (!range) return { result: empty };
+      if (range.end.length !== 10 || range.end > last || range.start >= range.end)
+        throw Error("Invalid calendar range");
+      const rows =
+        range.start <= date && range.end > date
+          ? Array.from({ length: Math.min(49, limit) }, (_, index) => ({
+              id: index + 1,
+              version: 1,
+              values: { date },
+            }))
+          : [];
+      return { result: { ...empty, range, rows } };
+    },
+    { ...table, kind: "calendar", dateField: "date" },
+  );
+  await screen.findByRole("button", { name: "Show 51" });
+  expect(screen.queryByRole("button", { name: "Show 52" })).toBeNull();
+  expect(groupReads[0]).toMatchObject({ limit: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 52" });
+  expect(groupReads[1]).toMatchObject({ limit: 50, after: { id: 51, value: 51 } });
+  fireEvent.click(screen.getByRole("button", { name: "Previous records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 51" });
+  expect(props.onError).not.toHaveBeenCalled();
+});
+it("reports only whether another page exists when December's last day is beyond this page", async () => {
+  const day = "9999-12-02",
+    last = "9999-12-31";
+  const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
+    const { group, range, limit } = input as {
+      group?: { value: unknown };
+      range?: { start: string; end: string };
+      limit: number;
+    };
+    if (group)
+      return {
+        ...empty,
+        group,
+        rows:
+          group.value === last
+            ? [{ id: 51, version: 1, values: { name: "Unseen", date: last } }]
+            : [],
+      };
+    if (!range) throw Error("Expected a date range");
+    const rows =
+      range.start <= day && day < range.end
+        ? Array.from({ length: limit }, (_, index) => ({
+            id: index + 1,
+            version: 1,
+            values: { date: day },
+          }))
+        : [];
+    return { ...empty, range, rows };
+  });
+  await screen.findByRole("button", { name: "Show 50" });
+  await waitFor(() =>
+    expect(JSON.stringify(list.mock.calls.map(([, reply]) => reply))).toContain('"more":true'),
+  );
+  expect(JSON.stringify(list.mock.calls)).not.toContain("Unseen");
+  fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 51" });
+});
 it("tells a widget only the part of a read that its calendar shows", async () => {
   const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
     const { range, group } = input as Record<string, AppBackendJson>;

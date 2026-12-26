@@ -1,3 +1,8 @@
+import { useFileViewHost } from "../fileViewHost";
+import {
+  FILE_TABLE_GROUP,
+  requestTransactionalRecordFocus,
+} from "../collections/transactionalRecordFocus";
 import {
   memo,
   useCallback,
@@ -391,6 +396,7 @@ function CanvasApp({
   const roomAgentId = useRoomAgentId(workspaceId, ctx.channel, ctx.settings);
   const reportFailure = useContext(ShellErrorReporter);
   const clearNotice = useContext(ShellNoticeClear);
+  const openTable = useFileViewHost(workspaceId)?.openTable;
   const view = useAppView({
     workspaceId,
     appRoot,
@@ -404,8 +410,22 @@ function CanvasApp({
     approvals,
     holdFocus: review,
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
-    onOpenCollection: ({ datasetPath: path, datasetId, tableId }) =>
-      ctx.open({ kind: "table", path, datasetId, tableId }),
+    onOpenCollection: ({ datasetPath, datasetId, tableId, history, recordKey }) => {
+      if (!openTable || (!history && !recordKey)) {
+        ctx.open({ kind: "table", path: datasetPath, datasetId, tableId });
+        return;
+      }
+      if (!openTable(datasetPath, tableId)) return;
+      requestTransactionalRecordFocus({
+        workspaceId,
+        datasetPath,
+        tableId,
+        expectedDatasetId: datasetId,
+        targetGroupId: FILE_TABLE_GROUP,
+        lookup: recordKey ? { kind: "key", recordKey } : { kind: "history" },
+        edit: !!recordKey,
+      });
+    },
     onOpenAccess: showReview,
     onAgentSetup: (agentId) => ctx.openSettings(agentId ? { agentId } : "add"),
     onOpenChat: (channelId) => ctx.openChat?.({ channelId }),

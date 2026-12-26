@@ -26,6 +26,8 @@ export type FileViewHost = {
   // change, and where a mark's full change opens.
   historyEnabled: boolean;
   openMomentDiff: (momentId: string, path: string) => void;
+  // Opens a table in the file dialog, leaving canvas placements alone.
+  openTable?(path: string, tableId: string): boolean;
   // Where a page reports that it could not read its marks.
   markNotices: AboutNotices;
 };

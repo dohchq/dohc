@@ -146,8 +146,6 @@ export interface WriteQueueHost
    */
   denied?(write: QueuedWrite, fields: readonly string[]): void;
   unconfirmed(write: QueuedWrite): void;
-  /** An in-flight write moved into the offline queue after a never-sent refusal, so a waiting form can close. */
-  queuedOffline?(write: QueuedWrite): void;
   /** The records the page shows are older than a change, so it reads them again. */
   read(): void;
   /** The host answered under other rules than the page's, so the page describes the Collection again. */
@@ -1994,7 +1992,7 @@ export class WriteQueue {
       if (this.keepNow(write)) held = true;
       if (write.request || write.offlineQueued) continue;
       write.offlineQueued = held = true;
-      for (const page of this.pages) page.host?.queuedOffline?.(write);
+      for (const page of this.pages) page.host?.unconfirmed(write);
     }
     if (held) this.changed();
   }
