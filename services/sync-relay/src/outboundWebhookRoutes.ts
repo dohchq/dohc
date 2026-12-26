@@ -3,7 +3,6 @@ import {
   jsonResponse,
   parseSafeOutboundHttpsUrl,
   parseSafeOutboundJson,
-  readBoundedJson,
   readSafeOutboundHttps,
   resolveSafeOutboundDestination,
   SafeOutboundError,
@@ -57,6 +56,7 @@ import {
 import { checkAutomationReach } from "@dohc/automation-executor/automation-reach";
 import { listRosterGrants, ownerRoster } from "@dohc/automation-executor/roster-listing";
 import { badRequest, notFound, relayError } from "./errors";
+import { readRequestJson } from "./requestInputs";
 import {
   effectiveShareSelector,
   fileSideOf,
@@ -1084,13 +1084,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
       if (request.method !== "POST") {
         throw relayError("method_not_allowed");
       }
-      let rawBody: unknown;
-      try {
-        rawBody = await readBoundedJson(request, MAX_HTTP_APPROVAL_BODY_BYTES, request.signal);
-      } catch (error) {
-        if (error instanceof RangeError) throw relayError("payload_too_large");
-        throw badRequest("request body must be valid JSON");
-      }
+      const rawBody = await readRequestJson(request, MAX_HTTP_APPROVAL_BODY_BYTES);
       await recheckSession();
       const parsed = HttpStepApprovalWriteInput.safeParse(rawBody);
       if (!parsed.success) {
@@ -1136,13 +1130,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
     if (request.method !== "POST") {
       throw relayError("method_not_allowed");
     }
-    let rawBody: unknown;
-    try {
-      rawBody = await readBoundedJson(request, MAX_OUTBOUND_DISPATCH_BODY_BYTES, request.signal);
-    } catch (error) {
-      if (error instanceof RangeError) throw relayError("payload_too_large");
-      throw badRequest("request body must be valid JSON");
-    }
+    const rawBody = await readRequestJson(request, MAX_OUTBOUND_DISPATCH_BODY_BYTES);
     await recheckSession();
     const parsed = OutboundWebhookDispatchRequest.safeParse(rawBody);
     if (!parsed.success) {

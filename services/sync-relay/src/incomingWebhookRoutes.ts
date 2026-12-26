@@ -1,10 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  jsonResponse,
-  readBoundedJson,
-  senderAddressKey,
-  TokenBucketLimiter,
-} from "@dohc/service-http";
+import { jsonResponse, senderAddressKey, TokenBucketLimiter } from "@dohc/service-http";
 import {
   extractAllowedIncomingWebhookHeaders,
   INCOMING_WEBHOOK_BURST_CAPACITY,
@@ -34,6 +29,7 @@ import type { RelayDatasetHost } from "./datasetHost";
 import { postIncomingWebhookNotice } from "./incomingWebhookDrain";
 import type { AutomationServer } from "./storage/automationHosts";
 import { badRequest, notFound, relayError } from "./errors";
+import { readRequestJson } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
 import {
@@ -504,9 +500,16 @@ export function createIncomingWebhookRoutes(options: {
       now,
       deliveryKey,
     );
-    if (!precheck.ok) {
-      if (precheck.reason === "daily-cap") {
-        if (precheck.shouldNotifyDailyCap) {
+    const budgetRefusal = (
+      reason: "daily-cap" | "pending-count" | "pending-bytes" | "form-pending-count",
+      {
+        shouldNotifyDailyCap,
+        current,
+        limit,
+      }: { shouldNotifyDailyCap?: boolean; current?: number; limit?: number },
+    ) => {
+      if (reason === "daily-cap") {
+        if (shouldNotifyDailyCap) {
           postDailyCapNotice({
             workspaceId: resolved.workspaceId,
             ownerUserId: resolved.ownerUserId,
@@ -519,16 +522,14 @@ export function createIncomingWebhookRoutes(options: {
         return webhookJson(
           {
             ok: false,
-            error: `daily webhook delivery limit reached (${precheck.current} of ${precheck.limit} deliveries/day)`,
+            error: `daily webhook delivery limit reached (${current ?? INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} of ${limit ?? INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} deliveries/day)`,
           },
           429,
         );
       }
-      return webhookJson(
-        { ok: false, error: pendingError(precheck.reason, precheck.current, precheck.limit) },
-        429,
-      );
-    }
+      return webhookJson({ ok: false, error: pendingError(reason, current, limit) }, 429);
+    };
+    if (!precheck.ok) return budgetRefusal(precheck.reason, precheck);
 
     if (payload === null) {
       const read = await readPayload();
@@ -595,30 +596,10 @@ export function createIncomingWebhookRoutes(options: {
             409,
           );
         case "daily-cap":
-          if (queued.shouldNotifyDailyCap) {
-            postDailyCapNotice({
-              workspaceId: resolved.workspaceId,
-              ownerUserId: resolved.ownerUserId,
-              webhookId: resolved.webhookId,
-              webhookName: resolved.name,
-              collectionPath: resolved.collectionPath,
-              nowMs: now,
-            });
-          }
-          return webhookJson(
-            {
-              ok: false,
-              error: `daily webhook delivery limit reached (${queued.current ?? INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} of ${queued.limit ?? INCOMING_WEBHOOK_DAILY_DELIVERY_CAP} deliveries/day)`,
-            },
-            429,
-          );
         case "pending-count":
         case "pending-bytes":
         case "form-pending-count":
-          return webhookJson(
-            { ok: false, error: pendingError(queued.reason, queued.current, queued.limit) },
-            429,
-          );
+          return budgetRefusal(queued.reason, queued);
       }
     }
 
@@ -696,14 +677,11 @@ export function createIncomingWebhookRoutes(options: {
         );
       }
       if (request.method === "POST") {
-        const body = await readBoundedJson(
+        const body = await readRequestJson(
           request,
           MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES,
-          request.signal,
-        ).catch((error: unknown) => {
-          if (error instanceof RangeError) throw relayError("payload_too_large");
-          throw badRequest("Request body must be valid JSON.");
-        });
+          "Request body must be valid JSON.",
+        );
         const parsed = IncomingWebhookCreateInput.safeParse(body);
         if (!parsed.success) {
           throw badRequest(parsed.error.issues[0]?.message ?? "Invalid webhook payload.");
@@ -865,14 +843,11 @@ export function createIncomingWebhookRoutes(options: {
     }
 
     if (request.method === "PATCH") {
-      const body = await readBoundedJson(
+      const body = await readRequestJson(
         request,
         MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES,
-        request.signal,
-      ).catch((error: unknown) => {
-        if (error instanceof RangeError) throw relayError("payload_too_large");
-        throw badRequest("Request body must be valid JSON.");
-      });
+        "Request body must be valid JSON.",
+      );
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         throw badRequest("Request body must be a JSON object.");
       }

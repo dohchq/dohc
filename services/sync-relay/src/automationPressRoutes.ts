@@ -1,4 +1,4 @@
-import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
 import {
   AUTOMATION_DEFINITION_HASH_PATTERN,
   AUTOMATION_PRESS_ERROR_MAX_CHARS,
@@ -20,6 +20,7 @@ import {
 import { computerInstallId } from "./automationHostRoutes";
 import type { DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
+import { readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import {
   AUTOMATION_PRESS_LIST_LIMIT,
@@ -138,7 +139,7 @@ export function createAutomationPressRoutes(input: {
     const inspecting = url.searchParams.get("inspect") === "true";
     if (!(inspecting ? rateLimiters.inspection : rateLimiters.press).allow(grant.grantId, nowMs()))
       throw relayError("automation_press_rate_limited");
-    const body = await readBody(request, automationPressBodyBytes(url));
+    const body = await readJsonObject(request, automationPressBodyBytes(url));
     if (inspecting) {
       if (
         Object.keys(body).some((key) => key !== "targets") ||
@@ -281,7 +282,7 @@ export function createAutomationPressRoutes(input: {
       route.action === "inspection-answer";
     if (!(accessCheck ? rateLimiters.authority : rateLimiters.host).allow(ownerUserId, nowMs()))
       throw relayError("automation_press_rate_limited");
-    const body = await readBody(request);
+    const body = await readJsonObject(request, AUTOMATION_PRESS_MAX_BODY_BYTES);
     const installId = computerInstallId(body.installId);
     if (accessCheck) {
       if (
@@ -379,22 +380,6 @@ function irreversibleActions(value: unknown): Array<{ name: string; label: strin
       label: line((item as Record<string, unknown>).label, "label", 1024),
     };
   });
-}
-
-async function readBody(
-  request: Request,
-  limit = AUTOMATION_PRESS_MAX_BODY_BYTES,
-): Promise<Record<string, unknown>> {
-  let value: unknown;
-  try {
-    value = await readBoundedJson(request, limit, request.signal);
-  } catch (error) {
-    if (error instanceof RangeError) throw relayError("payload_too_large");
-    throw badRequest("request body must be valid JSON");
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw badRequest("request body must be a JSON object");
-  return value as Record<string, unknown>;
 }
 
 function line(value: unknown, name: string, max: number): string {
