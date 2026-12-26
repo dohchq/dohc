@@ -11,10 +11,9 @@ import {
 import { atomicWriteFile } from "../atomicReplaceFile";
 
 /**
- * A Stop that took a document's refused edits out of their queue and into the
- * document, but has not written them to its file. Once the release commits,
- * the queue is gone, so only this record says the file still needs them, and
- * the recovery package saved before the release still holds them.
+ * A Stop that takes refused edits out of their queue before the original
+ * file holds them. A release can still write them. A pause writes only the
+ * accepted note, so its recovery package is always for Save recovery copy.
  *
  * `headDeliveryId` names the refused queue the package came from, and
  * `snapshot` the edits it holds: a queue rebuilt under the same binding, or
@@ -107,7 +106,7 @@ export function recoverySnapshot(queue: OwnerYDocOutboxRecovery): string {
  */
 export const keptEarlierRelease = (
   records: readonly UnwrittenRelease[],
-  release: Pick<UnwrittenRelease, "workspaceId" | "objectId"> &
+  release: Pick<UnwrittenRelease, "workspaceId" | "objectId" | "retry"> &
     QueueIdentity & { snapshot?: string },
 ) =>
   records.find(
@@ -115,7 +114,9 @@ export const keptEarlierRelease = (
       row.workspaceId === release.workspaceId &&
       row.objectId === release.objectId &&
       !(
-        row.retry &&
+        // A repeated pause can reuse its exact saved package. It must never
+        // turn a save-only record into a retryable release.
+        row.retry === release.retry &&
         sameQueue(row, release) &&
         (release.snapshot === undefined || row.snapshot === release.snapshot)
       ),

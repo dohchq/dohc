@@ -988,6 +988,90 @@ describe("what a pass asks the server", () => {
     }
   });
 
+  it("keeps refused edits before pausing and reuses the saved snapshot on retry", async () => {
+    const { queue } = recoveryQueue(keptBinding, "accepted", "kept on this computer");
+    const snapshot = recoverySnapshot(queue);
+    const bytes = queue.checkpoint;
+    const copy = { sha256: digest(bytes), byteLength: bytes.byteLength };
+    const livePauseCopyWritten = vi.fn(async () => {});
+    const f = await owner(() => [ready(pause.path, pause.objectId)], {
+      livePauses: async () => [{ ...pause, copy }],
+      livePauseCopy: async () => bytes,
+      livePauseCopyWritten,
+    });
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { client } = f.engine;
+    const paused = {
+      ...hold,
+      keptSnapshot: snapshot,
+      paused: { ...hold.paused!, copyWritten: false },
+      materialized: true,
+    };
+    let applied = false;
+    f.engine.readQuarantines.mockImplementation(async () =>
+      applied
+        ? []
+        : [
+            {
+              objectId: pause.objectId,
+              path: pause.path,
+              reason: "old queue",
+              outboxId: "before-restore",
+              binding: { ...keptBinding, restoreFenceGeneration: 0 },
+              headDeliveryId: null,
+              recovery: "unreadable",
+            },
+            {
+              objectId: pause.objectId,
+              path: pause.path,
+              reason: "capacity-refused",
+              outboxId: queue.outboxId,
+              binding: keptBinding,
+              headDeliveryId: "delivery",
+              recovery: "paused",
+            },
+          ],
+    );
+    f.engine.readQueue.mockResolvedValue(queue);
+    client.ownerYDocPause.mockImplementation(async (_request, input) => {
+      if (!f.recoveries.has(pause.objectId) || input.keptSnapshot !== snapshot)
+        throw new Error("missing saved edits");
+      if (client.ownerYDocPause.mock.calls.length === 1) throw new Error("pause interrupted");
+      applied = true;
+      return paused;
+    });
+    client.ownerYDocPausedCopy.mockImplementation(async () =>
+      applied ? { stop: paused, bytes: Buffer.from("copy") } : null,
+    );
+    client.ownerYDocPausedCopyWritten.mockResolvedValue({
+      ...paused,
+      paused: { ...paused.paused, copyWritten: true },
+    });
+    try {
+      await f.start();
+      await vi.waitFor(() => expect(client.ownerYDocPause).toHaveBeenCalled());
+      expect(client.ownerYDocPause.mock.calls[0]![1].keptSnapshot).toBe(snapshot);
+      expect(f.unwritten).toMatchObject([{ snapshot, retry: false }]);
+      expect(livePauseCopyWritten).not.toHaveBeenCalled();
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(livePauseCopyWritten).toHaveBeenCalled(), { timeout: 5000 });
+      expect(client.ownerYDocPause.mock.calls[1]![1].keptSnapshot).toBe(snapshot);
+      const doc = new Y.Doc();
+      try {
+        for (const part of liveRecoveryUpdates(
+          parseLiveRecoveryPackage(f.recoveries.get(pause.objectId)!),
+        ))
+          Y.applyUpdate(doc, part);
+        expect(doc.getMap("frontmatter").get("note")).toBe("kept on this computer");
+      } finally {
+        doc.destroy();
+      }
+    } finally {
+      report.mockRestore();
+      await f.close();
+    }
+  });
+
   it("clears a pause resumed on another computer once the list names none, without asking for them", async () => {
     let said: object = { hasPauses: true };
     const livePauses = vi.fn(async () => [pause]);

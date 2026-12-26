@@ -440,6 +440,60 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     if (JSON.stringify(rows) !== before) notifyRenderer({ workspaceId });
     return rows;
   }
+  // Both transitions consume this generation's queue. If its head is unreadable,
+  // fail before the engine takes the edits out of the queue.
+  async function keepRefusedEdits(
+    workspaceId: string,
+    outbox: OwnerOutbox,
+    binding: LiveObjectBinding,
+    action: "release" | "pause",
+  ) {
+    const kept = (
+      await readOwnerQuarantinesInto(
+        workspaceId,
+        outbox,
+        (queue) => queue.objectId === binding.objectId && sameGeneration(queue, binding),
+      )
+    ).find(
+      (row) =>
+        row.objectId === binding.objectId &&
+        !row.saveOnly &&
+        row.outboxId !== null &&
+        sameGeneration(row.binding, binding),
+    );
+    if (kept?.recovery === "unreadable")
+      throw new Error(`dohc could not read the edits it kept for ${kept.path}.`);
+    if (!kept?.outboxId) return undefined;
+    const release = {
+      workspaceId,
+      objectId: binding.objectId,
+      path: kept.path,
+      reason: kept.reason,
+      binding,
+      headDeliveryId: kept.headDeliveryId,
+      retry: action === "release",
+    };
+    // Checked before the whole queue is read; the put checks its edits too, under its lock.
+    const earlier = keptEarlierRelease(
+      await dependencies.ownerLiveReleases.list(workspaceId),
+      release,
+    );
+    if (earlier) throw keptEarlierError(earlier.path);
+    const { liveRecoveryPackage } = await import("./ownerLiveRecoveryCopy");
+    const queue = await outbox.readQueue(kept);
+    const snapshot = recoverySnapshot(queue);
+    await dependencies.ownerLiveReleases.put(
+      { ...release, snapshot },
+      JSON.stringify(
+        liveRecoveryPackage(queue, {
+          path: kept.path,
+          reason: kept.reason,
+          storedOn: "this-computer",
+        }),
+      ),
+    );
+    return { binding, headDeliveryId: kept.headDeliveryId, snapshot };
+  }
   /**
    * Releases a Stop's queue into the document. For refused edits, a recovery
    * package and a record are written first: once the release commits, the
@@ -488,54 +542,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
           console.error("[desktop] owner journal catch-up failed:", binding.objectId, error);
         });
     }
-    // Only the queue of the generation this release takes. If the engine refuses
-    // to read this document's queue head, the release fails: nothing would keep its edits.
-    const kept = (
-      await readOwnerQuarantinesInto(
-        workspaceId,
-        outbox,
-        (queue) => queue.objectId === binding.objectId && sameGeneration(queue, binding),
-      )
-    ).find(
-      (row) =>
-        row.objectId === binding.objectId &&
-        !row.saveOnly &&
-        row.outboxId !== null &&
-        sameGeneration(row.binding, binding),
-    );
-    if (kept?.recovery === "unreadable")
-      throw new Error(`dohc could not read the edits it kept for ${kept.path}.`);
-    let keptSnapshot: string | undefined;
-    if (kept?.outboxId) {
-      const release = {
-        workspaceId,
-        objectId: binding.objectId,
-        path: kept.path,
-        reason: kept.reason,
-        binding,
-        headDeliveryId: kept.headDeliveryId,
-        retry: true,
-      };
-      // Checked before the whole queue is read; the put checks its edits too, under its lock.
-      const earlier = keptEarlierRelease(
-        await dependencies.ownerLiveReleases.list(workspaceId),
-        release,
-      );
-      if (earlier) throw keptEarlierError(earlier.path);
-      const { liveRecoveryPackage } = await import("./ownerLiveRecoveryCopy");
-      const queue = await outbox.readQueue(kept);
-      keptSnapshot = recoverySnapshot(queue);
-      await dependencies.ownerLiveReleases.put(
-        { ...release, snapshot: keptSnapshot },
-        JSON.stringify(
-          liveRecoveryPackage(queue, {
-            path: kept.path,
-            reason: kept.reason,
-            storedOn: "this-computer",
-          }),
-        ),
-      );
-    }
+    const kept = await keepRefusedEdits(workspaceId, outbox, binding, "release");
+    const keptSnapshot = kept?.snapshot;
     // The engine's Stop keeps the snapshot of the edits its release took, which names this record.
     const released = await client.ownerYDocRelease(
       { id: 0, workspace: workspaceHandle, deadlineMs: 30_000 },
@@ -546,13 +554,9 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     );
     // A release that waits leaves the edits in their queue, whose row speaks for them.
     if (released.state !== "released") {
-      if (kept && keptSnapshot !== undefined)
+      if (kept)
         await dependencies.ownerLiveReleases
-          .remove(workspaceId, binding.objectId, {
-            binding,
-            headDeliveryId: kept.headDeliveryId,
-            snapshot: keptSnapshot,
-          })
+          .remove(workspaceId, binding.objectId, kept)
           .catch((error: unknown) =>
             console.error(
               "[desktop] owner kept-edits record cleanup failed:",
@@ -1024,6 +1028,9 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                           pauses,
                           previous: ownerLivePauses.get(workspaceId) ?? [],
                           tried: ownerLivePausesTried,
+                          keepRefusedEdits: async (binding) =>
+                            (await keepRefusedEdits(workspaceId, outbox, binding, "pause"))
+                              ?.snapshot,
                           documents: listed,
                           client: outbox.client,
                           workspaceHandle: outbox.handle,

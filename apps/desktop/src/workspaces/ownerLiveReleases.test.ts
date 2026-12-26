@@ -104,6 +104,21 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
   }
 });
 
+it("reuses a paused recovery package only for the same edits and never retries it as a release", async () => {
+  const file = join(await createTestScratch("dohc-paused-edits-"), "owner-live-releases.json");
+  const kept = { ...release("plan"), retry: false };
+  await createUnwrittenReleases(() => file).put(kept, "original");
+  const reopened = createUnwrittenReleases(() => file);
+  await reopened.put(kept, "later read");
+  await expect(
+    reopened.put({ ...kept, snapshot: "e".repeat(64) }, "different edits"),
+  ).rejects.toThrow("Save a recovery copy");
+  await expect(reopened.put(release("plan"), "retry")).rejects.toThrow("Save a recovery copy");
+  await reopened.written("owner", "plan", kept);
+  expect(await reopened.recovery("owner", "plan")).toBe("original");
+  expect(await reopened.list("owner")).toEqual([kept]);
+});
+
 it("refuses a package of other edits under the identical binding and head, and keeps the stored one", async () => {
   const file = join(
     await createTestScratch("dohc-unwritten-restored-"),

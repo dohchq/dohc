@@ -105,6 +105,7 @@ function fixture() {
       documents: options.listed === false ? [] : [{ binding, relayDatabaseNamespace: "ns" }],
       client: client as never,
       workspaceHandle: "handle",
+      keepRefusedEdits: async () => undefined,
       relay,
       writes,
       render,
@@ -129,6 +130,37 @@ function fixture() {
 }
 
 describe("settleOwnerLivePauses", () => {
+  it("continues clearing eligible Stops after one fails and retries the failed Stop later", async () => {
+    const f = fixture();
+    const paused = { copyPath: "copy.md", copyWritten: true, leftOut: false };
+    const first = { document, binding, paused };
+    const second = { ...first, document: { ...document, objectId: "next" } };
+    const report = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      f.client.ownerYDocStopList
+        .mockResolvedValueOnce([first, second])
+        .mockResolvedValueOnce([first]);
+      f.client.ownerYDocStopClear.mockRejectedValueOnce(new Error("busy"));
+      await f.settle([]);
+      expect(f.client.ownerYDocStopClear).toHaveBeenNthCalledWith(
+        2,
+        expect.anything(),
+        second.document,
+        expect.anything(),
+      );
+      expect(report).toHaveBeenCalledOnce();
+      await f.settle([]);
+      expect(f.client.ownerYDocStopClear).toHaveBeenNthCalledWith(
+        3,
+        expect.anything(),
+        first.document,
+        expect.anything(),
+      );
+    } finally {
+      report.mockRestore();
+    }
+  });
+
   it("pauses with the room's copy, writes the copy next to the note, then lets the server delete its own", async () => {
     const f = fixture();
     expect(await f.settle()).toEqual([
