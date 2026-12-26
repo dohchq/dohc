@@ -11,7 +11,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { MAX_PICKED_IMAGES } from "./bridgeContract";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { registerWorkspaceHeadingsIpcHandlers, createWorkspaceFilesIpc } from "./workspaceFilesIpc";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { registerOperations } from "./operationTable";
@@ -20,15 +20,13 @@ import { explorerMenuOperations } from "./explorerMenuOperations";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { WorkspaceFileListingCache } from "../workspaces/workspaceFileListingCache";
-import { createWorkspaceFileMutationOwner } from "../workspaces/workspaceFileMutationOwner";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 import { createExactRendererWorkspaceReferenceOwner } from "../window/exactRendererWorkspaceReference";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
 import { createOwnedWorkspaceFileReader } from "../workspaces/ownedWorkspaceFileReader";
 import { listFiles } from "../workspaces/workspaceFiles";
-import { workspaceWriteRefusal, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
+import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { createTestScratch } from "../workspaces/testTemp";
-import type { OperationHistory } from "../workspaces/workspaceHistoryOperations";
 import { systemMarkedCopies, type MarkedCopies } from "../workspaces/markedCopies";
 import { isInside } from "../security/pathContainment";
 
@@ -36,9 +34,7 @@ type Sender = { id: number };
 type Event = { sender: Sender; trusted: boolean };
 type Workspace = RegistryEntry & { attachmentId: symbol };
 
-afterEach(() => vi.unstubAllEnvs());
-
-async function harness(history?: OperationHistory) {
+async function harness() {
   const rootPath = await createTestScratch("workspace-ipc-");
   const workspace: Workspace = {
     workspaceId: "workspace",
@@ -47,18 +43,14 @@ async function harness(history?: OperationHistory) {
     kind: "personal",
     mode: "local-first",
   };
-  let generation = 1;
-  let physicalCurrent = true;
-  let rendererCurrent = true;
   const state = {};
   const withOperation = createRendererWorkspaceOperationRunner({
     currentSession: (_sender: Sender) => {
-      const captured = generation;
       return {
         workspaceId: workspace.workspaceId,
         attachmentId: workspace.attachmentId,
-        generation: captured,
-        isCurrent: () => rendererCurrent && generation === captured,
+        generation: 1,
+        isCurrent: () => true,
       };
     },
     withPhysicalOperation: async <Result>(
@@ -79,9 +71,7 @@ async function harness(history?: OperationHistory) {
         workspace: selectedWorkspace,
         state,
         signal: new AbortController().signal,
-        assertCurrent: () => {
-          if (!physicalCurrent) throw new Error("physical retired");
-        },
+        assertCurrent: () => undefined,
       });
     },
   });
@@ -112,46 +102,9 @@ async function harness(history?: OperationHistory) {
       throw new Error("unexpected shared read");
     },
   };
-  const mutations = createWorkspaceFileMutationOwner<Event, Workspace>({
-    historyFor: () =>
-      history ?? {
-        resolveFiles: async () => {
-          throw new Error("Unexpected file resolution");
-        },
-        readHistoryOperation: async () => {
-          throw new Error("Unexpected History kind read");
-        },
-        readHistoryPage: async () => {
-          throw new Error("Unexpected History read");
-        },
-        undoHistoryOperation: async () => {
-          throw new Error("Unexpected Undo");
-        },
-      },
-    assertTrustedSender: trusted,
-    withRendererWorkspaceOperation: (event, id, work) =>
-      withOperation(event.sender, id, "mutation retired", async (operation) =>
-        work({
-          assertCurrent: () => operation.assertCurrent(),
-          authorityId: operation.workspace.attachmentId,
-          workspace: operation.workspace,
-          capture: null,
-          signal: operation.signal,
-          yDocSessions: {
-            withDocumentUnowned: async (_authority, _path, run) => run(),
-            markDeletedUnderPath: () => undefined,
-          },
-        }),
-      ),
-    shareViewFiles: shareFiles,
-    trashItem: async () => {
-      throw new Error("trash unavailable");
-    },
-    localPerson: async () => ({ kind: "human", humanId: "local:test" }),
-    notifyRenderer: () => undefined,
-    shareViewEdited: () => undefined,
-    logError: () => undefined,
-  });
+  function unexpectedMutation(): never {
+    throw new Error("Unexpected workspace file mutation");
+  }
   const openDialog = vi.fn(async () => ({ canceled: true, filePaths: [] as string[] }));
   const saveDialog = vi.fn<() => Promise<{ canceled: boolean; filePath?: string }>>(async () => ({
     canceled: true,
@@ -187,7 +140,6 @@ async function harness(history?: OperationHistory) {
     copied: vi.fn((_workspace: Workspace, _paths: readonly string[]) => {}),
   };
   const listings = new WorkspaceFileListingCache();
-  let allowCachedListings = true;
   const fileOwner = createWorkspaceFilesIpc<Sender, Event, Workspace, Operation>({
     app: { isPackaged: false },
     dialog: { showOpenDialog: openDialog, showSaveDialog: saveDialog },
@@ -196,8 +148,18 @@ async function harness(history?: OperationHistory) {
     withRendererWorkspaceOperation: withOperation,
     exactRendererWorkspaceReferences: references,
     workspaceFileListings: listings,
-    canUseCachedFileListing: () => allowCachedListings,
-    workspaceFileMutations: mutations,
+    canUseCachedFileListing: () => true,
+    workspaceFileMutations: {
+      createFile: unexpectedMutation,
+      createFolder: unexpectedMutation,
+      duplicateFile: unexpectedMutation,
+      movePath: unexpectedMutation,
+      deletePath: unexpectedMutation,
+      undoHistoryOperation: unexpectedMutation,
+      readHistoryOperation: unexpectedMutation,
+      writeText: unexpectedMutation,
+      writeAsset: unexpectedMutation,
+    },
     listOwnedWorkspaceFilesFor: listing,
     readOwnedWorkspaceTextFor: readText,
     readOwnedWorkspaceAssetFor: (workspace, path) =>
@@ -229,7 +191,6 @@ async function harness(history?: OperationHistory) {
     readOwnedWorkspaceTextFor: readText,
   });
 
-  let sharedScope: ShareViewWriteScope | null = null;
   registerOperations<typeof explorerMenuOperations, Event, Operation>(
     {
       handle: registerHandler,
@@ -239,7 +200,7 @@ async function harness(history?: OperationHistory) {
     },
     explorerMenuOperations,
     createExplorerMenuIpc<Event, Workspace, Operation>({
-      sharedViewOf: () => sharedScope,
+      sharedViewOf: () => null,
       ensureOwnedProjectionCurrent: repair,
       shell: { showItemInFolder: reveal },
       platform: "linux",
@@ -257,38 +218,15 @@ async function harness(history?: OperationHistory) {
   return {
     workspace,
     shareFiles,
-    registered,
-    lookup,
-    listings,
-    handlers,
     invoke,
-    change,
     openDialog,
-    saveDialog,
     listing,
     readText,
     repair,
     openPath,
     markedCopies,
     reveal,
-    renderPdf,
-    notify,
     largeFiles,
-    retireRenderer: () => {
-      rendererCurrent = false;
-    },
-    retirePhysical: () => {
-      physicalCurrent = false;
-    },
-    reenterWorkspace: () => {
-      generation += 1;
-    },
-    setSharedScope: (scope: ShareViewWriteScope | null) => {
-      sharedScope = scope;
-    },
-    setAllowCachedListings: (allowed: boolean) => {
-      allowCachedListings = allowed;
-    },
   };
 }
 

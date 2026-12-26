@@ -3,13 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import { type Automation } from "@dohc/workspace-contracts/automations";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
-import { createServerRuns, type ServerAnswer, type ServerRequest } from "../automations/serverRuns";
-
-type ServerReply = Omit<NonNullable<ServerAnswer>, "asker"> | null;
+import { createServerRuns } from "../automations/serverRuns";
 import { automationPlaceOperations } from "./bridgeContract";
 import { CHANNELS } from "./channels";
 import { registerCollectionAutomationsIpc } from "./collectionAutomationsIpc";
-import { createAutomationControls } from "../workspaces/automationControls";
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -38,11 +35,6 @@ function fixture(
   options: {
     file?: string;
     sharedView?: boolean;
-    access?: "view" | "comment" | "edit";
-    version?: boolean;
-    fileOnly?: boolean;
-    /** The relay's answers to the owner's server routes; null: this computer cannot ask as the owner. */
-    server?: (request: ServerRequest) => ServerReply | Promise<ServerReply>;
     /** The incoming webhooks main says a share would pause. */
     webhookStops?: (
       workspaceId: string,
@@ -59,67 +51,6 @@ function fixture(
     status: "written" as const,
     contentHash: sha256(payload.text),
   }));
-  const reindexed: unknown[] = [];
-  const fieldMarks = vi.fn(async (collectionPath: string) => [
-    { field: "Finished on", automations: [`Stamp in ${collectionPath}`] },
-  ]);
-  const datasetFieldMarks = vi.fn(async (datasetId: string, table: string) => [
-    { field: "Status", automations: [`Close in ${datasetId} ${table}`] },
-  ]);
-  const datasetCollection = vi.fn(async () => ({
-    status: "found" as const,
-    collectionPath: "Budget",
-  }));
-  const pinOperations = vi.fn(
-    async (_path: string, automations: readonly Automation[], _saved: readonly Automation[]) => [
-      ...automations,
-    ],
-  );
-  const draftCannotRun = vi.fn(
-    async (_path: string, _automation: Automation): Promise<string | null> =>
-      "Budget has no approved operation named gone.",
-  );
-  const missingCodeFiles = vi.fn(
-    async (_path: string, _automation: Automation): Promise<string[]> => [],
-  );
-  const draftFindProblems = vi.fn(
-    async (
-      _path: string,
-      _automation: Automation,
-    ): Promise<Array<{ path: string; problem: string }>> => [],
-  );
-  const groupsFor = vi.fn(async (_path: string) => [
-    {
-      name: "Trip",
-      slug: "trip",
-      ref: "Trip",
-      readStopped: null,
-      postStopped: "ana@dohc.test cannot post in Trip.",
-    },
-  ]);
-  const peopleFor = vi.fn(async (_path: string) => ({
-    status: "listed" as const,
-    people: [
-      {
-        userId: "user-ana",
-        name: "ana@dohc.test",
-        you: false,
-        noticeStopped: "ana@dohc.test cannot view Tasks.",
-      },
-    ],
-  }));
-  const stop = {
-    automationId: "collection:Trip#spend",
-    automationName: "Spend",
-    definitionHash: "0123456789abcdef",
-    step: "0",
-    seq: 3,
-    collection: "Trip",
-    target: "Budget",
-    action: "change" as const,
-    stoppedFor: "ana@dohc.test",
-  };
-  const dismissStops = vi.fn(async () => undefined);
   const shareStop = {
     automationId: "collection:Trip#spend",
     automationName: "Spend",
@@ -128,46 +59,13 @@ function fixture(
     action: "change" as const,
   };
   const pushRecorded = vi.fn(async () => {});
-  const shareImpact = vi.fn(async (_share: unknown, roster: ReachRoster) =>
-    roster.kind === "unknown" ? ("unknown" as const) : [shareStop],
-  );
-  const oldRun = { claimId: "atc_old", state: "done" as const, writes: [] };
-  const runs = vi.fn(async () => ({ runs: [], next: null }));
-  const listedRun = vi.fn(async (_automationId: string, claimId: string) =>
-    claimId === oldRun.claimId ? oldRun : null,
-  );
-  const retry = vi.fn(async () => ({ status: "queued" as const, press: false }));
-  const undo = vi.fn(async () => ({ status: "refused" as const, reason: "here" }));
-  const confirmReach = vi.fn(async () => "confirmed" as const);
-  const asked: Array<[string, ServerRequest]> = [];
-  const serverRuns = createServerRuns(async (workspaceId, request) => {
-    asked.push([workspaceId, request]);
-    const reply = options.server ? await options.server(request) : null;
-    return reply && { ...reply, asker: { account: "owner", current: () => true } };
-  });
   const executor = {
-    runs,
-    listedRun,
-    retry,
-    undo,
-    confirmReach,
-    pinOperations,
-    draftCannotRun,
-    missingCodeFiles,
-    draftFindProblems,
-    groupsFor,
-    peopleFor,
-    handleWatcherEvents: (events: unknown) => {
-      reindexed.push(events);
-    },
-    fieldMarks,
-    datasetFieldMarks,
-    datasetCollection,
+    pinOperations: async (_path: string, automations: readonly Automation[]) => [...automations],
+    handleWatcherEvents: () => undefined,
     whereIs: async (automationId: string) =>
       automationId === "collection:Tasks#stamp" ? { collectionPath: "Tasks", dataset: null } : null,
-    holdState: () => ({ holds: [], stops: [stop], unreadable: false, unprovenPaths: [] }),
-    dismissStops,
-    shareImpact,
+    shareImpact: async (_share: unknown, roster: ReachRoster) =>
+      roster.kind === "unknown" ? "unknown" : [shareStop],
   } as unknown as CollectionAutomations;
   registerCollectionAutomationsIpc<
     string,
@@ -185,18 +83,9 @@ function fixture(
         state: { collectionAutomations: executor },
       }),
     sharedViewOf: () => (options.sharedView ? {} : null),
-    controls: () =>
-      createAutomationControls({
-        resolve: async () => ({
-          content:
-            options.file === undefined || options.fileOnly
-              ? null
-              : { text: options.file, truncated: false, contentHash: sha256(options.file) },
-          canSwitch: options.access === "edit" && !options.version && !options.fileOnly,
-          delivery: null,
-        }),
-        write: async () => ({ status: "written", sync: "pending" }),
-      }),
+    controls: () => {
+      throw new Error("Unexpected automation controls request");
+    },
     readText: async () =>
       options.file === undefined
         ? null
@@ -206,61 +95,22 @@ function fixture(
     showItemInFolder: () => undefined,
     deletePath: async () => undefined,
     watchPress: () => undefined,
-    serverRuns,
+    serverRuns: createServerRuns(async () => null),
     relayUnreachable: (error) => error instanceof TypeError,
     pushRecorded,
     rosterForShare: async () =>
       options.roster ?? { kind: "owner", ownerUserId: "u-owner", grants: [] },
     incomingWebhookShareStops: options.webhookStops ?? (async () => []),
   });
-  const write = (payload: Record<string, unknown>) =>
-    handlers.get(CHANNELS.writeCollectionAutomations)!(
-      { sender: "window" },
-      {
-        workspaceId: WORKSPACE_ID,
-        collectionPath: "Tasks",
-        reformat: false,
-        ...payload,
-      },
-    );
   const call = (channel: string, payload: Record<string, unknown>) =>
     handlers.get(channel)!({ sender: "window" }, { workspaceId: WORKSPACE_ID, ...payload });
-  const marks = (collectionPath: string) =>
-    handlers.get(CHANNELS.listCollectionFieldMarks)!(
-      { sender: "window" },
-      { workspaceId: WORKSPACE_ID, collectionPath },
-    );
-  const check = (payload: Record<string, unknown>) =>
-    call(CHANNELS.checkCollectionAutomation, payload);
-  return {
-    asked,
-    retry,
-    undo,
-    confirmReach,
-    write,
-    call,
-    marks,
-    runs,
-    oldRun,
-    stop,
-    shareStop,
-    fieldMarks,
-    datasetFieldMarks,
-    datasetCollection,
-    pinOperations,
-    draftCannotRun,
-    missingCodeFiles,
-    draftFindProblems,
-    groupsFor,
-    peopleFor,
-    dismissStops,
-    shareImpact,
-    pushRecorded,
-    check,
-    createFile,
-    writeText,
-    reindexed,
-  };
+  const write = (payload: Record<string, unknown>) =>
+    call(CHANNELS.writeCollectionAutomations, {
+      collectionPath: "Tasks",
+      reformat: false,
+      ...payload,
+    });
+  return { write, call, pushRecorded, createFile, writeText };
 }
 
 describe("writing automations.yaml from the panel", () => {

@@ -5,13 +5,11 @@ import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
-import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
+import { id, manifest, setupResponsesDataset } from "../testing/publicationDataset";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { waitingApps } from "../testing/waitingApps";
 import * as remoteDataset from "../workspaces/remoteDataset";
-import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { keptRule, type KeptRules } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
@@ -20,10 +18,6 @@ import { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-const manifest = (extra: object = {}) =>
-  Buffer.from(
-    JSON.stringify({ entryPath: "index.js", inputs: ["index.js"], packageMap: {}, ...extra }),
-  );
 const collection = {
   kind: "collection-create",
   collectionPath: "responses",
@@ -384,9 +378,22 @@ function harness(
     share,
     publishFirst,
     edit,
-    operationId,
   };
 }
+
+const useCollection = (h: ReturnType<typeof harness>) => {
+  h.source.set("app/app.publish.json", manifest({ collection }));
+  h.source.set("app/responses/collection.yaml", Buffer.from("fields:\n  name:\n    type: text\n"));
+};
+const prepareDirectApproval = async (h: ReturnType<typeof harness>) => {
+  const { shareId, grantId } = h.server.links[0]!;
+  const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
+  if (prepared.kind !== "prepared") throw new Error("not prepared");
+  const { approvalId, candidateDigest } = prepared;
+  return { action: "approve" as const, approvalId, candidateDigest };
+};
+const approveDirectly = async (h: ReturnType<typeof harness>) =>
+  h.call(await prepareDirectApproval(h));
 
 describe("deploy", () => {
   it("reviews a first publication locally and creates its link only once the owner confirms", async () => {
@@ -500,23 +507,8 @@ describe("deploy", () => {
     expect(h.server.mutations()).toHaveLength(before);
   });
 
-  const useCollection = (h: ReturnType<typeof harness>) => {
-    h.source.set("app/app.publish.json", manifest({ collection }));
-    h.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
-  };
   const ONLY_A_PERSON =
     "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
-  /** The other door: a link, then prepare and approve. */
-  const approveDirectly = async (h: ReturnType<typeof harness>) => {
-    const { shareId, grantId } = h.server.links[0]!;
-    const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
-    if (prepared.kind !== "prepared") throw new Error("not prepared");
-    const { approvalId, candidateDigest } = prepared;
-    return h.call({ action: "approve", approvalId, candidateDigest });
-  };
 
   it("leaves the first version of an app that uses data to a person, and makes no link for it", async () => {
     const h = harness();
@@ -878,11 +870,7 @@ describe("rollback", () => {
 describe("rollback to an earlier version", () => {
   it("leaves one that uses more than the live version to a person", async () => {
     const h = harness();
-    h.source.set("app/app.publish.json", manifest({ collection }));
-    h.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
+    useCollection(h);
     await h.share();
     h.source.set("app/app.publish.json", manifest());
     // Using less needs no person, only the usual look.
@@ -911,126 +899,13 @@ describe("first-publish review", () => {
 });
 
 describe("dataset linkReads, schema migrations, and binding authority", () => {
-  const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   function setupDatasetApp(
     h: ReturnType<typeof harness>,
-    options: { revision?: number; includeRead?: boolean; includeNameField?: boolean } = {},
+    options?: Parameters<typeof setupResponsesDataset>[1],
   ) {
-    const rev = options.revision ?? 1;
-    const includeRead = options.includeRead ?? true;
-    const includeNameField = options.includeNameField ?? true;
-    const fields: DatasetDefinition["tables"][number]["fields"] = [
-      {
-        fieldId: id(3),
-        name: "ID",
-        sqlColumn: "id",
-        type: "text",
-        required: true,
-        unique: true,
-      },
-      {
-        fieldId: id(4),
-        name: "Title",
-        sqlColumn: "title",
-        type: "text",
-        required: true,
-        unique: false,
-      },
-      ...(includeNameField
-        ? [
-            {
-              fieldId: id(7),
-              name: "Name",
-              sqlColumn: "name",
-              type: "text" as const,
-              required: false,
-              unique: false,
-            },
-          ]
-        : []),
-    ];
-    const definition: DatasetDefinition = {
-      formatVersion: 1,
-      datasetId: id(1),
-      name: "Responses",
-      schemaPath: "private/schema.sql",
-      operationsPath: "private/actions.js",
-      tables: [
-        {
-          tableId: id(2),
-          name: "Responses",
-          sqlName: "responses",
-          primaryKey: "id",
-          fields,
-        },
-      ],
-      operations: [
-        {
-          operationId: id(5),
-          name: "submit",
-          label: "Submit",
-          tableId: id(2),
-          kind: "create",
-          access: "link",
-          readOnly: false,
-          fieldIds: [id(4)],
-        },
-        ...(includeRead
-          ? [
-              {
-                operationId: id(6),
-                name: "list",
-                label: "List",
-                tableId: id(2),
-                kind: "read" as const,
-                access: "helper" as const,
-                readOnly: true,
-                fieldIds: includeNameField ? [id(3), id(4), id(7)] : [id(3), id(4)],
-              },
-            ]
-          : []),
-      ],
-    };
-    const schemaSql = generateDatasetSchema(definition);
-    const operationSource = generateDatasetOperations(definition);
-    const revision = describeDatasetRevision({
-      definition,
-      revision: rev,
-      schemaSql,
-      operationSource,
-    });
-    h.server.datasetArtifacts.set(id(1), {
-      revision,
-      schemaSql,
-      operationSource,
-      active: true,
-      cursor: {
-        workspaceId: "w",
-        datasetId: id(1),
-        hostEpoch: "epoch",
-        approvedRevisionHash: revision.revisionSha256,
-        revision: 0,
-        digest: "0".repeat(64),
-      },
-      checkpointSha256: "2".repeat(64),
-    });
-    h.source.set("private/dataset.json", Buffer.from(JSON.stringify(definition)));
-    h.source.set(
-      "app/app.publish.json",
-      manifest({
-        dataset: {
-          kind: "dataset",
-          datasetPath: "private/dataset.json",
-          revision: rev,
-          revisionSha256: revision.revisionSha256,
-          operationIds: includeRead ? [id(5), id(6)] : [id(5)],
-          createFields: [{ operationId: id(5), fieldIds: [id(4)] }],
-        },
-      }),
-    );
+    const approved = setupResponsesDataset(h.source, options);
+    h.server.datasetArtifacts.set(id(1), approved);
     return {
-      datasetId: id(1),
-      submitId: id(5),
       listId: id(6),
       idFieldId: id(3),
       titleFieldId: id(4),
@@ -1040,7 +915,7 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
 
   it("does not discard inherited reads when the server cannot check the rules", async () => {
     const h = harness();
-    const ds = setupDatasetApp(h, { includeNameField: false });
+    const ds = setupDatasetApp(h, { fields: "title" });
     await h.share([{ operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId] }]);
     h.edit("document.body.textContent='v2';");
     const mutations = h.server.mutations();
@@ -1057,7 +932,7 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
 
   it("keeps the link reads a person chose across updates, and drops stale ones on schema migration", async () => {
     const h = harness();
-    const ds = setupDatasetApp(h, { revision: 1, includeRead: true, includeNameField: true });
+    const ds = setupDatasetApp(h, { revision: 1, includeRead: true, fields: "title-and-name" });
     const chosenReads = [
       { operationId: ds.listId, fieldIds: [ds.idFieldId, ds.titleFieldId, ds.nameFieldId] },
     ];
@@ -1100,7 +975,7 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     });
 
     // Changed list rules wait for a person, unless they give the app the same reach.
-    setupDatasetApp(h, { revision: 2, includeRead: true, includeNameField: false });
+    setupDatasetApp(h, { revision: 2, includeRead: true, fields: "title" });
     await expect(h.deploy()).rejects.toThrow("asks to use the changed rules of Responses");
     h.keptRules.mockResolvedValueOnce({ kept: new Set(), unread: ["Responses"] });
     await expect(h.deploy()).rejects.toThrow(
@@ -1127,7 +1002,7 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     expect(h.server.mutations()).toHaveLength(mutationsBeforeMigration);
 
     // Removing the read operation altogether also drops stale inherited linkReads cleanly.
-    setupDatasetApp(h, { revision: 3, includeRead: false, includeNameField: false });
+    setupDatasetApp(h, { revision: 3, includeRead: false, fields: "title" });
     const removedOpReview = await h.deploy();
     expect(removedOpReview).toMatchObject({
       kind: "deployReview",
@@ -1146,13 +1021,8 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     const refusal = 'asks to show "list" in Responses to anyone with its link, which the version';
     const before = h.server.mutations().length;
     await expect(h.deploy({ linkReads })).rejects.toThrow(refusal);
-    const { shareId, grantId } = h.server.links[0]!;
-    const prepared = await h.call({ action: "prepare", appRoot: "app", shareId, grantId });
-    if (prepared.kind !== "prepared") throw new Error("not prepared");
-    const { approvalId, candidateDigest } = prepared;
-    await expect(
-      h.call({ action: "approve", approvalId, candidateDigest, linkReads }),
-    ).rejects.toThrow(refusal);
+    const approval = await prepareDirectApproval(h);
+    await expect(h.call({ ...approval, linkReads })).rejects.toThrow(refusal);
     expect(h.server.mutations()).toHaveLength(before);
   });
 
@@ -1234,11 +1104,7 @@ describe("Room agents", () => {
     await expect(room.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
       "A Room agent can't publish this: likelySecrets",
     );
-    room.source.set("app/app.publish.json", manifest({ collection }));
-    room.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
+    useCollection(room);
     const before = room.server.mutations().length;
     await expect(room.deploy()).rejects.toThrow(
       "which the version people have now can't. Only a person can publish it",

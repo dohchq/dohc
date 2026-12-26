@@ -1,24 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import type { WorkspaceSecretsState } from "@dohc/workspace-contracts/workspace-secrets";
 import { workspaceSecretsHandlers } from "./workspaceSecretsIpc";
 
 describe("workspaceSecretsHandlers", () => {
   it("refuses calls for a workspace other than the sender's active workspace", () => {
-    const listWorkspaceSecrets = vi.fn(async (): Promise<WorkspaceSecretsState> => ({
-      kind: "ready",
-      storage: "local",
-      secrets: [],
-      limit: 50,
-    }));
-    const setWorkspaceSecret = vi.fn(listWorkspaceSecrets);
-    const deleteWorkspaceSecret = vi.fn(listWorkspaceSecrets);
-    const clearLocalWorkspaceSecrets = vi.fn(listWorkspaceSecrets);
-    const copyLocalWorkspaceSecretsToServer = vi.fn(async () => ({
-      state: { kind: "ready" as const, storage: "server" as const, secrets: [], limit: 50 },
-      copied: [],
-      skipped: [],
-      failed: [],
-    }));
+    const listWorkspaceSecrets = vi.fn();
+    const setWorkspaceSecret = vi.fn();
+    const deleteWorkspaceSecret = vi.fn();
+    const clearLocalWorkspaceSecrets = vi.fn();
+    const copyLocalWorkspaceSecretsToServer = vi.fn();
     const handlers = workspaceSecretsHandlers({
       currentRendererSession: () => ({ workspaceId: "ws-active" }),
       listWorkspaceSecrets,

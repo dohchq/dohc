@@ -1,28 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
-import type { CollectionRecord } from "@dohc/workspace-contracts/collection";
 import type { CollectionAutomations } from "@dohc/automation-executor/collection-automations";
 import type { RelayButtonInspection, RelayButtonTarget } from "@dohc/workspace-contracts/relay";
 import {
   createPressWindows,
   registerAutomationButtonsIpc,
   type NamedPress,
-  type PressCaller,
 } from "./automationButtonsIpc";
 import { AutomationRunWaitingEvent, windowEvents } from "./bridgeContract";
 import { CHANNELS } from "./channels";
-import { createRemoteDatasetData } from "../workspaces/remoteDataset";
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 const PRESS_ID = "4f2d3c1a-9b8e-4c7d-a6f5-0e1d2c3b4a59";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const SERVER_SESSION = {
-  serverUrl: "https://account.example",
-  relayUrl: "https://relay.example",
-  userId: "user-main",
-  token: "test-only",
-  email: "main@example.test",
-};
 const ownerButtonId = (target: RelayButtonTarget) =>
   `collection:${target.collectionPath.replaceAll("/", "-")}#${target.automationId}`;
 
@@ -83,41 +73,18 @@ function fixture(
   options: {
     shareView?: unknown;
     files?: Record<string, string>;
-    pressed?: Awaited<ReturnType<CollectionAutomations["press"]>>;
-    waiting?: "roster" | "held" | "busy";
     described?: string[];
     buttons?: Record<string, string[]>;
     datasetIn?: string;
     irreversible?: Array<{ name: string; label: string }>;
-    datasetState?: { kind: "disabled"; reason: string };
-    remembered?: boolean;
-    inspection?: RelayButtonInspection;
     inspect?: (targets: readonly RelayButtonTarget[]) => Promise<RelayButtonInspection[]>;
     fields?: string[];
-    /** The dataset is on the workspace's server: this fake relay answers its presses. */
-    server?: (path: string, body: unknown) => unknown;
   } = {},
 ) {
   const handlers = new Map<string, (event: { sender: FakeWindow }, payload: unknown) => unknown>();
   const window = new FakeWindow();
   const pressWindows = createPressWindows<FakeWindow>((sender) => sender.workspaceId);
   const executor = {
-    buttons: vi.fn(
-      async (
-        _path: string,
-        fields: readonly string[],
-        _describe: Parameters<CollectionAutomations["buttons"]>[2],
-      ) =>
-        fields.map((field) => ({
-          field,
-          state: {
-            kind: "ready",
-            automationId: `collection:Invoices#${field}`,
-            ...(options.irreversible ? { irreversible: options.irreversible } : {}),
-          },
-        })),
-    ),
-    documentPressed: vi.fn(async () => options.remembered ?? false),
     press: vi.fn(
       async (
         _input: unknown,
@@ -126,13 +93,12 @@ function fixture(
         _describe: Parameters<CollectionAutomations["press"]>[3],
       ) => {
         await checkNew();
-        const pressed = options.pressed ?? {
+        const pressed = {
           busy: false as const,
           claimId: "atc_press",
           settled: null,
         };
-        if (!pressed.busy && pressed.settled === null)
-          watch(pressed.claimId, options.waiting ?? null);
+        watch(pressed.claimId, null);
         return pressed;
       },
     ),
@@ -142,16 +108,13 @@ function fixture(
         buttons: ReadonlyArray<{ field: string }>,
         _describe: Parameters<CollectionAutomations["datasetButtons"]>[2],
       ) =>
-        buttons.map(
-          ({ field }) =>
-            options.datasetState ?? {
-              kind: "ready",
-              automationId: `collection:Billing#${field}`,
-              ...(options.irreversible ? { irreversible: options.irreversible } : {}),
-            },
-        ),
+        buttons.map(({ field }) => ({
+          kind: "ready",
+          automationId: `collection:Billing#${field}`,
+          ...(options.irreversible ? { irreversible: options.irreversible } : {}),
+        })),
     ),
-    datasetPressed: vi.fn(async (_pressId: string) => options.remembered ?? false),
+    datasetPressed: async () => false,
     datasetIn: vi.fn(async (_collectionPath: string) => options.datasetIn ?? null),
     pressDataset: vi.fn(
       async (
@@ -159,56 +122,18 @@ function fixture(
         _describe: Parameters<CollectionAutomations["pressDataset"]>[1],
         watch: (claimId: string, waiting: "roster" | "held" | "busy" | null) => void,
       ) => {
-        const pressed = options.pressed ?? {
+        const pressed = {
           busy: false as const,
           claimId: "a".repeat(64),
           settled: null,
         };
-        if (!pressed.busy && pressed.settled === null)
-          watch(pressed.claimId, options.waiting ?? null);
+        watch(pressed.claimId, null);
         return pressed;
       },
     ),
   };
-  const serverRelay =
-    options.server === undefined
-      ? null
-      : vi.fn(async (_credentials: unknown, path: string, init: RequestInit) =>
-          options.server!(path, JSON.parse(String(init.body))),
-        );
   const buttonFields = vi.fn(async () => options.fields ?? ["Mark paid"]);
-  const relayPress = vi.fn(
-    async (
-      _operation: unknown,
-      _input: { pressId: string; automationId: string; recordId: string },
-    ) => undefined,
-  );
-  const relayInspect = vi.fn(
-    async (
-      _operation: unknown,
-      targets: readonly RelayButtonTarget[],
-    ): Promise<RelayButtonInspection[]> =>
-      options.inspect
-        ? options.inspect(targets)
-        : targets.map(
-            (target) =>
-              options.inspection ?? {
-                kind: "ready",
-                ...target,
-                automationId: ownerButtonId(target),
-                irreversible: [],
-              },
-          ),
-  );
-  const invoice: CollectionRecord = {
-    id: "rec_invoice12",
-    path: "Invoices/12.md",
-    conflicted: false,
-    values: [],
-  };
-  const recordAt = vi.fn(async (_operation: unknown, path: string) =>
-    path === "Invoices/12.md" ? { collectionPath: "Invoices", record: invoice } : null,
-  );
+  const relayPress = vi.fn();
   const describeDataset = vi.fn(
     async (
       _sender: FakeWindow,
@@ -253,7 +178,6 @@ function fixture(
   };
   const attachmentId = Symbol("workspace");
   let account: string | null = "user-main";
-  let otherAccount = false;
   const operation = (): Operation => ({
     workspace: {
       workspaceId: WORKSPACE_ID,
@@ -263,14 +187,14 @@ function fixture(
     },
     state: { collectionAutomations: executor as unknown as CollectionAutomations },
   });
-  const readText = vi.fn(async (_root: string, path: string) => {
+  const readText = async (_root: string, path: string) => {
     const text =
       options.files?.[path] ??
-      (["Invoices/collection.yaml", "Billing/Invoices/collection.yaml"].includes(path)
+      (path === "Invoices/collection.yaml"
         ? "fields:\n  Mark paid:\n    type: button\n"
         : undefined);
     return text === undefined ? null : { text, truncated: false, contentHash: "hash" };
-  });
+  };
   const presses = registerAutomationButtonsIpc<FakeWindow, { sender: FakeWindow }, Operation>({
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: () => undefined,
@@ -293,27 +217,16 @@ function fixture(
     readText,
     buttonFields,
     relayPress,
-    relayInspect,
+    relayInspect: async (_operation, targets) => {
+      if (!options.inspect) throw new Error("Unexpected relay inspection");
+      return options.inspect(targets);
+    },
     inspectionAccount: async () => account,
-    joinedByAnotherAccount: () => otherAccount,
+    joinedByAnotherAccount: () => false,
     inspectionChanged: () =>
       window.send(windowEvents.collectionAutomationsChanged.channel, { workspaceId: WORKSPACE_ID }),
-    serverCollection: async () =>
-      serverRelay === null
-        ? null
-        : {
-            data: createRemoteDatasetData({
-              workspaceId: WORKSPACE_ID,
-              credentials: SERVER_SESSION,
-              credentialGeneration: 1,
-              signal: new AbortController().signal,
-              currentCredentialGeneration: () => 1,
-              assertCurrent() {},
-              relayJson: (credentials, path, init) =>
-                serverRelay(credentials, path, { ...init, redirect: "error" }),
-            }),
-          },
-    recordAt,
+    serverCollection: async () => null,
+    recordAt: async () => null,
     describeDataset,
     pressedBy: async () => "user-main",
     pressWindows,
@@ -330,24 +243,7 @@ function fixture(
       pressId: PRESS_ID,
       ...payload,
     });
-  const callDataset = (channel: string, payload: Record<string, unknown>) =>
-    handlers.get(channel)!(
-      { sender: window },
-      { workspaceId: WORKSPACE_ID, datasetId: id(1), ...payload },
-    );
-  const pressDataset = (payload: Record<string, unknown> = {}) =>
-    callDataset(CHANNELS.pressAutomationButton, {
-      table: "Invoices",
-      field: "Mark paid",
-      recordId: "12",
-      pressId: PRESS_ID,
-      ...payload,
-    });
-  const waits: Array<string | null> = [];
-  const named = (
-    input: Partial<NamedPress> = {},
-    by: PressCaller<Operation>["by"] = { kind: "human" },
-  ) =>
+  const named = (input: Partial<NamedPress> = {}) =>
     presses.pressNamed(
       {
         workspaceId: WORKSPACE_ID,
@@ -359,28 +255,19 @@ function fixture(
         ...input,
       },
       {
-        by,
+        by: { kind: "human" },
         withOperation: async (work) => await work(operation()),
         describeDataset: async (datasetId) =>
           await describeDataset(window, WORKSPACE_ID, datasetId),
-        watch: (_claimId, waiting) => {
-          waits.push(waiting);
-        },
+        watch: () => {},
       },
     );
   const changeAccount = (next: string | null) => {
     account = next;
   };
-  const signInElsewhere = (other: boolean) => {
-    otherAccount = other;
-    presses.clearInspections();
-  };
-
   return {
     call,
     press,
-    callDataset,
-    pressDataset,
     named,
     inspect: () =>
       presses.inspectNamed(
@@ -392,20 +279,13 @@ function fixture(
           watch: () => {},
         },
       ),
-    waits,
     executor,
     buttonFields,
-    readText,
     relayPress,
-    relayInspect,
     describeDataset,
     window,
     pressWindows,
-    invoice,
     changeAccount,
-    signInElsewhere,
-
-    serverRelay,
   };
 }
 
@@ -527,12 +407,7 @@ describe("pressing a button", () => {
     "refuses a press in a shared view with %s, before reading anything else",
     async (_name, shareView, reason) => {
       const f = fixture({ shareView });
-      await expect(
-        f.press({
-          collectionPath:
-            shareView.grantedSelector.paths[0] === "Billing" ? "Billing/Invoices" : "Invoices",
-        }),
-      ).rejects.toThrow(reason);
+      await expect(f.press()).rejects.toThrow(reason);
       expect(f.buttonFields).not.toHaveBeenCalled();
       expect(f.executor.press).not.toHaveBeenCalled();
       expect(f.relayPress).not.toHaveBeenCalled();

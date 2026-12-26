@@ -154,41 +154,8 @@ function fixture(
         truncated: false,
       }),
     ),
-    listThreadAttachments: vi.fn<DesktopLinkedChatStore["listThreadAttachments"]>(async () => []),
-    listFollows: vi.fn<DesktopLinkedChatStore["listFollows"]>(async () => []),
-    listChannelThreads: vi.fn<DesktopLinkedChatStore["listChannelThreads"]>(async () => []),
-    markThreadRead: vi.fn<DesktopLinkedChatStore["markThreadRead"]>(async (input) => ({
-      ...input,
-      lastReadSequence: input.upToSequence,
-      revision: 7,
-      updatedAtMs: 5,
-    })),
     listMessages: vi.fn<DesktopLinkedChatStore["listMessages"]>(async () => [message]),
-    listThreads: vi.fn<DesktopLinkedChatStore["listThreads"]>(async () => [thread]),
     listThreadsForFile: vi.fn<DesktopLinkedChatStore["listThreadsForFile"]>(async () => [thread]),
-    linksPage: vi.fn<DesktopLinkedChatStore["linksPage"]>(async () => ({
-      versionId: "main",
-      subject: { channelWireId: "wire" },
-      entries: [],
-      unchecked: [],
-      complete: true,
-      indexBuilding: false,
-      mountsCovered: true,
-      sharedChannelRowsUncovered: 0,
-      nextCursor: "sealed",
-    })),
-    fileMentionsPage: vi.fn<DesktopLinkedChatStore["fileMentionsPage"]>(async () => ({
-      versionId: "main",
-      subject: null,
-      entries: [],
-      unchecked: [],
-      complete: true,
-      indexBuilding: false,
-      mountsCovered: true,
-      sharedChannelRowsUncovered: 0,
-      nextCursor: null,
-    })),
-    getThreadRevision: vi.fn<DesktopLinkedChatStore["getThreadRevision"]>(async () => 7),
     listChannels: vi.fn<DesktopLinkedChatStore["listChannels"]>(async () => []),
     ensureGeneralChannel: vi.fn<DesktopLinkedChatStore["ensureGeneralChannel"]>(async () => ({
       id: "general",
@@ -216,45 +183,6 @@ function fixture(
       createdAtMs: 1,
       updatedAtMs: 1,
     })),
-    startChannelThread: vi.fn<DesktopLinkedChatStore["startChannelThread"]>(
-      async ({ automation: _automation, authorActorKey, ...input }) => ({
-        thread: {
-          id: thread.id,
-          workspaceId: thread.workspaceId,
-          title: thread.title,
-          createdAtMs: 1,
-          updatedAtMs: 2,
-          channelId: input.channelId,
-        },
-        message: {
-          ...message,
-          ...input,
-          ...(authorActorKey !== null ? { authorActorKey } : {}),
-          attachments: storedAttachments(input.attachments),
-        },
-      }),
-    ),
-    listBookmarks: vi.fn<DesktopLinkedChatStore["listBookmarks"]>(async () => [bookmark]),
-    ensureDefaultChannelFollows: vi.fn<DesktopLinkedChatStore["ensureDefaultChannelFollows"]>(
-      async () => undefined,
-    ),
-    listPersonalFeed: vi.fn<DesktopLinkedChatStore["listPersonalFeed"]>(async () => ({
-      items: [],
-    })),
-    saveBookmark: vi.fn<DesktopLinkedChatStore["saveBookmark"]>(async (input) => ({
-      ...bookmark,
-      ...input,
-    })),
-    setFollow: vi.fn<DesktopLinkedChatStore["setFollow"]>(async (input) => ({
-      ...input,
-      updatedAtMs: 5,
-    })),
-    markPersonalFeedSeen: vi.fn<DesktopLinkedChatStore["markPersonalFeedSeen"]>(async (input) => ({
-      ...input,
-      lastSeenCreatedAtMs: 3,
-      lastSeenMessageId: "message",
-      updatedAtMs: 5,
-    })),
   };
   const store = new Proxy(storeMethods, {
     get(target, key) {
@@ -265,19 +193,10 @@ function fixture(
   const captureMethods = {
     fileObjectIdForPath: vi.fn(async (_path: string) => "object" as string | null),
     captureUnreported: vi.fn(async () => {}),
-    resolveFileForPath: vi.fn<WorkspaceEngineCapture["resolveFileForPath"]>(async () => ({
-      objectId: "object",
-      path: "notes/a.md",
-    })),
   };
   const capture = captureMethods as unknown as WorkspaceEngineCapture;
   const authorities = createWorkspaceAuthorityOwner({
-    findWorkspace: (id) =>
-      id === workspace.workspaceId
-        ? workspace
-        : id === "other"
-          ? { ...workspace, workspaceId: "other", rootPath: "/other" }
-          : null,
+    findWorkspace: (id) => (id === workspace.workspaceId ? workspace : null),
     canonicalizeRoot: (root) => root,
     createState: () => ({}),
   });
@@ -359,11 +278,7 @@ function fixture(
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const chatRelayIdentityFor = vi.fn<
     Parameters<typeof registerChatsIpcHandlers>[0]["chatRelayIdentityFor"]
-  >(async (_workspaceId, target) =>
-    "threadId" in target && target.threadId === "thread-joined"
-      ? { joinedChannel: null, authorUserId: "recipient" }
-      : { joinedChannel: null, authorUserId: "verified-owner" },
-  );
+  >(async () => ({ joinedChannel: null, authorUserId: "verified-owner" }));
   const chatCredentials: CloudCredentials = {
     serverUrl: "https://cloud.test",
     userId: "verified-owner",
@@ -516,13 +431,11 @@ const mutations = [
     name: "create",
     channel: chatOperations.createFileChat.channel,
     payload: { workspaceId: "workspace", path: "notes/a.md" },
-    method: "createThread",
   },
   {
     name: "send",
     channel: chatOperations.sendChatMessage.channel,
     payload: { workspaceId: "workspace", threadId: "thread", body: "Hello" },
-    method: "sendMessage",
   },
   {
     name: "answer",
@@ -533,7 +446,6 @@ const mutations = [
       body: "Monday",
       resolves: [{ messageId: "question", chosenOption: "Monday" }],
     },
-    method: "resolveChatDecision",
   },
   {
     name: "reaction",
@@ -545,7 +457,6 @@ const mutations = [
       emoji: "👍",
       state: "added",
     },
-    method: "setReaction",
   },
 ] as const;
 

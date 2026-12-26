@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { describe, expect, it, vi } from "vitest";
@@ -20,37 +19,32 @@ import {
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
-import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
+import { DatasetResult } from "@dohc/cli/dataset";
 import { AppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
 import { LET_GO, NothingSent } from "./changeAccount";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
 
-function fixture(
-  remote?: OwnerDatasetData,
-  named?: NamedDatasetData,
-  automationName?: (
-    workspace: { workspaceId: string },
-    automationId: string,
-  ) => Promise<string | null>,
-  // Main's own host, which export opens first as main's does.
-  localHost?: () => Promise<LocalDatasetHost>,
-  collectionPlace?: () => Promise<DatasetPlace>,
-  extra: Pick<
-    Parameters<typeof createDatasetHandler>[0],
-    | "historyPeople"
-    | "readShareLinkPublication"
-    | "withMainVersionLock"
-    | "governanceForWorkspace"
-    | "callerKey"
-    | "signedInAccount"
-    | "dataForWorkspace"
-    | "collectionRulesChanged"
-    | "approvals"
-    | "recorded"
-  > = {},
-) {
+type Overrides = Pick<
+  Parameters<typeof createDatasetHandler>[0],
+  | "readShareLinkPublication"
+  | "signedInAccount"
+  | "dataForWorkspace"
+  | "collectionRulesChanged"
+  | "approvals"
+  | "recorded"
+>;
+function fixture({
+  remote,
+  named,
+  localHost,
+  ...extra
+}: Overrides & {
+  remote?: OwnerDatasetData;
+  named?: NamedDatasetData;
+  localHost?: () => Promise<LocalDatasetHost>;
+} = {}) {
   const abort = new AbortController();
   const workspace = { workspaceId: "workspace", shareView: undefined as unknown };
   let current = true;
@@ -120,7 +114,6 @@ function fixture(
       revision,
     })),
     claimRecovery: vi.fn(),
-    discardRecovery: vi.fn(async () => {}),
     list: vi.fn(() => ({ datasets: [], nextCursor: null })),
     invoke: vi.fn(async (_request: { signal: AbortSignal }) => ({
       result: [],
@@ -134,34 +127,12 @@ function fixture(
       operationSource: "OPERATIONS",
     })),
   };
-  const createSources = vi.fn(
-    async (
-      _workspace: typeof workspace,
-      files: Record<string, string>,
-      _signal: AbortSignal,
-      _progress?: SourceCreationProgress,
-    ) => {
-      for (const [path, source] of Object.entries(files)) sources.set(path, source);
-      invalidateDatasetAddresses({ workspaceId: "workspace" });
-    },
-  );
-  const flushSourceCapture = vi.fn(
-    async (
-      _workspace: typeof workspace,
-      _signal: AbortSignal,
-    ): Promise<import("../workspaces/datasetSourceCapture").SourceCaptureStatus> => ({
-      heldFiles: [],
-      deferredWrites: [],
-    }),
-  );
   const sources = new Map([["data/dataset.json", JSON.stringify(definition)]]);
-  const sourceRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const adapter = sourceCaptureAdapter(sources, {
-    workspaceId: "workspace",
-    onRequest(method, params) {
-      sourceRequests.push({ method, params });
-    },
+  const createSources = vi.fn(async (target: typeof workspace, files: Record<string, string>) => {
+    for (const [path, source] of Object.entries(files)) sources.set(path, source);
+    invalidateDatasetAddresses(target);
   });
+  const adapter = sourceCaptureAdapter(sources, { workspaceId: "workspace" });
   // Production reads null as an unavailable engine.
   const withAdapter = vi.fn(async (_workspace, work) => {
     const result = await work(adapter);
@@ -169,7 +140,7 @@ function fixture(
     return result;
   });
   const handler = createDatasetHandler({
-    flushSourceCapture,
+    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
     async withWorkspaceOperation(_caller: string, workspaceId, work) {
       if (workspaceId !== workspace.workspaceId) throw Error("wrong workspace");
       const result = await work({
@@ -195,33 +166,15 @@ function fixture(
     ...(named ? { namedDataForWorkspace: async () => named } : {}),
     withAdapter,
     createSources,
-    ...(automationName ? { automationName } : {}),
-    ...(collectionPlace ? { collectionPlace } : {}),
     ...extra,
   });
-  const createForm = {
-    action: "createForm",
-    workspaceId: "workspace",
-    datasetPath: "data/dataset.json",
-    revision: 1,
-    revisionSha256: revision.revisionSha256,
-    tableId: definition.tables[0]!.tableId,
-    createOperationId: definition.operations[0]!.operationId,
-    appRoot: "apps/form",
-    fieldIds: definition.operations[0]!.fieldIds,
-  };
   return {
     revision,
     sources,
-    sourceRequests,
     handler,
     host,
     workspace,
-    abort,
     createSources,
-    createForm,
-    flushSourceCapture,
-    withAdapter,
     stale() {
       current = false;
     },
@@ -231,7 +184,7 @@ function fixture(
 it("writes no file of a new Collection until a new home's files are recorded", async () => {
   let settle!: PromiseWithResolvers<void>;
   const recorded = vi.fn(() => (settle = Promise.withResolvers<void>()).promise);
-  const f = fixture(undefined, undefined, undefined, undefined, undefined, { recorded });
+  const f = fixture({ recorded });
   const definition = datasetDefinitionFromDrafts({
     name: "Tasks",
     schemaPath: "Tasks/schema.sql",
@@ -258,7 +211,7 @@ it("does not treat a descriptor's ID as a grant", async () => {
       throw Error("Dataset access denied");
     }),
   } as unknown as OwnerDatasetData;
-  const f = fixture(remote);
+  const f = fixture({ remote });
   await expect(
     f.handler("agent", {
       action: "invoke",
@@ -279,7 +232,7 @@ it("refuses a Collection named by a path under shared-with-me, even when that pa
   const exportHost = vi.fn(async () => {
     throw Error("export opened the host");
   });
-  for (const f of [fixture(), fixture(undefined, undefined, undefined, exportHost)]) {
+  for (const f of [fixture(), fixture({ localHost: exportHost })]) {
     f.sources.set(shared, f.sources.get("data/dataset.json")!);
     f.sources.delete("data/dataset.json");
     invalidateDatasetAddresses({ workspaceId: "workspace" });
@@ -315,7 +268,7 @@ it("routes pending submission review to current authority and rejects acknowledg
     pendingAttempts: vi.fn(async () => ({ datasetId, entries: [], nextAfter: null })),
     reconcileAttempt: vi.fn(async () => ({ cleared: true })),
   } as unknown as OwnerDatasetData;
-  const f = fixture(remote);
+  const f = fixture({ remote });
   expect(
     await f.handler("window", {
       workspaceId: "workspace",
@@ -458,7 +411,7 @@ describe("a call by name", () => {
   function calls(
     invoke: (input: LocalDatasetInvocation) => Promise<unknown>,
     rules = approved,
-    extra: Parameters<typeof fixture>[5] = {},
+    extra: Overrides = {},
   ) {
     const remote = {
       approvedRules: vi.fn(async () => rules),
@@ -468,7 +421,7 @@ describe("a call by name", () => {
       invoke: vi.fn(invoke),
     };
     const data = remote as unknown as OwnerDatasetData;
-    return { remote, f: fixture(data, undefined, undefined, undefined, undefined, extra) };
+    return { remote, f: fixture({ remote: data, ...extra }) };
   }
 
   it("runs the approved operation with ids and answers with names", async () => {
@@ -863,7 +816,7 @@ it("keeps a recovered Collection addressable when indentation would put its desc
 
 it("says a Collection changed when a recovery brings back an earlier one", async () => {
   const collectionRulesChanged = vi.fn();
-  const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+  const f = fixture({
     collectionRulesChanged,
   });
   const prepared = await f.handler("window", {
@@ -975,7 +928,7 @@ it("names a list by its id only in a received share, where the share's own data 
       replayed: false,
     })),
   };
-  const f = fixture(undefined, named as unknown as NamedDatasetData);
+  const f = fixture({ named: named as unknown as NamedDatasetData });
   const byId = { workspaceId: "workspace", datasetId };
   const invoke = {
     ...byId,
@@ -1054,8 +1007,8 @@ it("checks the connected apps on every page of a Collection's access, not just t
     grantId: "grant-1",
     candidate: appCandidate(publicationId === first ? "apps/first" : "apps/second", [capability]),
   }));
-  const f = fixture(
-    {
+  const f = fixture({
+    remote: {
       permissions,
       approvedArtifacts: vi.fn(async () => ({
         active: true,
@@ -1064,12 +1017,8 @@ it("checks the connected apps on every page of a Collection's access, not just t
         operationSource: "OPERATIONS",
       })),
     } as unknown as OwnerDatasetData,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { readShareLinkPublication },
-  );
+    readShareLinkPublication,
+  });
   const read = (after?: string) =>
     f.handler("window", {
       action: "permissions",
@@ -1130,7 +1079,7 @@ describe("a change and the account it was made in", () => {
     const invoke = vi.fn(async (_input: object) => answer);
     const invokeMany = vi.fn(async (_input: object) => ({ rows: [] }));
     const upload = vi.fn();
-    const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+    const f = fixture({
       signedInAccount: () => state.signedIn,
       dataForWorkspace:
         data ?? (async () => ({ invoke, invokeMany, upload }) as unknown as OwnerDatasetData),

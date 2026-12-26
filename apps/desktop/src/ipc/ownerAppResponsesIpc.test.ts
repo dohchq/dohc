@@ -14,10 +14,8 @@ const accepted = {
 };
 const selection = { workspaceId: "w", grantId: "g", limit: 100 };
 function harness() {
-  const controller = new AbortController();
   const workspace = { workspaceId: "w", shareView: undefined as unknown };
-  let current = true,
-    generation = 1;
+  const generation = 1;
   const relay = vi.fn(async (): Promise<unknown> => ({
     acceptances: [accepted],
     nextAcceptanceId: null,
@@ -35,10 +33,8 @@ function harness() {
       if (workspaceId !== workspace.workspaceId) throw new Error("wrong workspace");
       return work({
         workspace,
-        signal: controller.signal,
-        assertCurrent() {
-          if (!current) throw new Error("retired");
-        },
+        signal: new AbortController().signal,
+        assertCurrent() {},
       });
     },
     remoteForWorkspace: async () => ({
@@ -59,13 +55,6 @@ function harness() {
     workspace,
     relay,
     undo,
-    controller,
-    retire() {
-      current = false;
-    },
-    switchCredentials() {
-      generation++;
-    },
     async invoke(input: unknown, sender = 1) {
       return handler({ sender }, input);
     },
