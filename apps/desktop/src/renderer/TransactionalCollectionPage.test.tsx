@@ -877,9 +877,10 @@ it.each([true, false])(
     await screen.findByText("Alice");
   },
 );
-it.each([true, false])(
-  "keeps an open record lookup independent of a background refresh (lookup first: %s)",
-  async (lookupFirst) => {
+it.each(["failed refresh", "different rows", "older page first", "older page last"])(
+  "keeps an open record lookup independent of a background refresh (%s)",
+  async (scenario) => {
+    const lookupFirst = scenario === "failed refresh";
     const answer = deferred<{ result: AppBackendJson }>(),
       refresh = deferred<{ result: AppBackendJson }>();
     const data = dataset();
@@ -921,22 +922,32 @@ it.each([true, false])(
       open();
     }
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
-    await act(async () => {
-      if (lookupFirst) refresh.reject(Error("Offline"));
+    const completePage = () =>
+      act(async () => {
+        if (lookupFirst) refresh.reject(Error("Offline"));
+        else
+          refresh.resolve({
+            result: {
+              rows: [
+                { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
+                ...(scenario === "different rows"
+                  ? []
+                  : [{ id: 2, version: 2, values: { [name]: "Older", [amount]: 2 } }]),
+              ],
+              nextCursor: null,
+            },
+          });
+      });
+    if (scenario === "older page first" || lookupFirst) await completePage();
+    await act(async () =>
       answer.resolve({
         result: {
-          rows: [{ id: 2, version: 2, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
+          rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
           nextCursor: null,
         },
-      });
-      if (!lookupFirst)
-        refresh.resolve({
-          result: {
-            rows: [{ id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } }],
-            nextCursor: null,
-          },
-        });
-    });
+      }),
+    );
+    if (scenario === "older page last" || scenario === "different rows") await completePage();
     if (!lookupFirst) await screen.findByText("Alicia");
     await screen.findByRole("complementary", { name: "Bea" });
   },
@@ -1036,10 +1047,12 @@ it("retries a transient peek failure without closing the related record preview"
     options: [{ value: 105, label: "Oak" }],
     hasMore: false,
   }));
-  const chip = await screen.findByRole("link", { name: "Open Oak" });
+  const chip = await screen.findByText("Oak");
   invoke.mockRejectedValueOnce(Object.assign(new Error("Busy"), { code: "EBUSY" }));
   fireEvent.focus(chip);
-  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  // jsdom treats the popover as hidden even after showPopover.
+  const error = await screen.findByTestId("peek-read-error");
+  fireEvent.click(within(error).getByText("Try again"));
   await waitFor(() =>
     expect(screen.getByTestId("relation-peek-card").textContent).toContain("Oak"),
   );
@@ -1054,6 +1067,37 @@ it("resolves a linked name beyond the initial page of choices by its exact key",
   expect(sent(invoke, id(34)).map((call) => call.input)).toEqual([
     { limit: 1, filters: [{ fieldId: key, value: 105 }] },
   ]);
+});
+it("opens an app edit waiting for the first page when the primary field is hidden", async () => {
+  const path = "people/dataset.json";
+  const first = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = secret;
+  Object.assign(data.tables[0]!.fields[3]!, { type: "number", required: true, unique: true });
+  const { container, props } = setup({
+    owner: true,
+    dataset: data,
+    datasetPath: path,
+    invoke: () => first.promise,
+  });
+  container.dataset.editorGroupId = "file-table";
+  act(() =>
+    requestTransactionalRecordFocus({
+      workspaceId: props.workspaceId,
+      datasetPath: path,
+      tableId: id(2),
+      expectedDatasetId: id(1),
+      targetGroupId: "file-table",
+      lookup: { kind: "key", recordKey: "1" },
+      edit: true,
+    }),
+  );
+  await act(async () =>
+    first.resolve({
+      result: { rows: [{ id: 1, version: 1, values: { [name]: "Alice" } }], nextCursor: null },
+    }),
+  );
+  expect(screen.getByRole("complementary", { name: "Alice" })).toBeTruthy();
 });
 it("opens History for the requested table in the file dialog", async () => {
   const onOpen = vi.fn();

@@ -249,7 +249,7 @@ export function CanvasRuntimeHost(props: {
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
-  const automationFocusSeq = useRef(0);
+  const fileFocusSeq = useRef(0);
   const [tableFocus, setTableFocus] = useState<(TableFocus & { path: string }) | null>(null);
   // Where a section link asked the open page to start. Each open replaces it.
   const [homeFileHeading, setHomeFileHeading] = useState<HeadingTarget | null>(null);
@@ -541,7 +541,7 @@ export function CanvasRuntimeHost(props: {
     (path: string, tableId: string) => {
       if (stoppedRef.current) return false;
       openHomeFile(path);
-      setTableFocus({ path, tableId, seq: Date.now() });
+      setTableFocus({ path, tableId, seq: ++fileFocusSeq.current });
       return true;
     },
     [openHomeFile],
@@ -550,13 +550,13 @@ export function CanvasRuntimeHost(props: {
     (place: NoticeAutomationPlace, automationId: string, run: string | null, controls: boolean) => {
       if (stoppedRef.current) return;
       openHomeFile(place.path);
-      automationFocusSeq.current += 1;
+      fileFocusSeq.current += 1;
       setAutomationFocus({
         ...place,
         automationId,
         run,
         controls,
-        seq: automationFocusSeq.current,
+        seq: fileFocusSeq.current,
       });
     },
     [openHomeFile],

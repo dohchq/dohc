@@ -1070,8 +1070,11 @@ it.each(["0050-05-06", "0202-05-06", "0001-01-01"])(
   async (date) => {
     const { props } = setup(
       async ({ input }): Promise<{ result: AppBackendJson }> => {
-        const { range } = input as { range: { fieldId: string; start: string; end: string } };
-        if (!range) return { result: empty };
+        const { range, group } = input as {
+          range?: { fieldId: string; start: string; end: string };
+          group: AppBackendJson;
+        };
+        if (!range) return { result: { ...empty, group } };
         const { start, end } = range;
         if (start.length !== 10 || end.length !== 10 || start >= end)
           throw Error("Invalid calendar range");
@@ -1089,6 +1092,25 @@ it.each(["0050-05-06", "0202-05-06", "0001-01-01"])(
     expect(props.onError).not.toHaveBeenCalled();
   },
 );
+it("finds a lone record on the last date an exclusive range cannot include", async () => {
+  const date = "9999-12-31";
+  setup(
+    async ({ input }) => {
+      const { range, group } = input as { range?: AppBackendJson; group?: { value: string } };
+      if (range) return { result: { ...empty, range } as AppBackendJson };
+      return {
+        result: {
+          ...empty,
+          group,
+          rows: group?.value === date ? [{ ...rose, values: { date } }] : [],
+        } as AppBackendJson,
+      };
+    },
+    { ...table, kind: "calendar", dateField: "date" },
+  );
+  await screen.findByRole("button", { name: "Show 1" });
+  expect(screen.getByTestId("calendar").dataset.month).toBe("9999-12");
+});
 it("pages through December 9999 including its last day with the host's exclusive date ranges", async () => {
   const last = "9999-12-31",
     date = "9999-12-14";

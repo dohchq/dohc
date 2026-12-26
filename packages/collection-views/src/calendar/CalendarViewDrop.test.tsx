@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { CalendarRecordEvent } from "./CalendarView";
 import { indexedValue, makeRecord, makeSchema, statusStore } from "../testSupport";
 
 type Calendar = {
+  components: { month: { dateHeader: React.ComponentType<{ date: Date; label: string }> } };
   events: CalendarRecordEvent[];
   onEventDrop: (args: { event: CalendarRecordEvent; start: Date; end: Date }) => void;
 };
@@ -45,6 +46,34 @@ it("does not revive a title cleared while offline", () => {
   expect(calendar.events[0]?.title).toBe("fair");
 });
 
+it.each([0, 10000])("offers no new record or move to a spillover in year %i", (year) => {
+  const create = vi.fn(),
+    change = vi.fn();
+  render(
+    <CalendarView
+      schema={makeSchema()}
+      records={[makeRecord("fair", [indexedValue("due", "2026-03-10")])]}
+      dateField="due"
+      onNewRecord={create}
+      onCellChange={change}
+    />,
+  );
+  const Header = calendar.components.month.dateHeader;
+  const spill = new Date(2026, 0, 1);
+  spill.setFullYear(year, year === 0 ? 11 : 0, year === 0 ? 31 : 1);
+  const day = render(<Header date={spill} label={String(spill.getDate())} />);
+  expect.soft(screen.queryByTitle("New record")).toBeNull();
+  const adjacent = new Date(2026, 1, 28);
+  day.rerender(<Header date={adjacent} label="28" />);
+  fireEvent.click(screen.getByTitle("New record"));
+  expect(create).toHaveBeenCalledWith("2026-02-28");
+  const drop = (start: Date) =>
+    calendar.onEventDrop({ event: calendar.events[0]!, start, end: start });
+  drop(spill);
+  expect.soft(change).not.toHaveBeenCalled();
+  drop(adjacent);
+  expect(change).toHaveBeenCalledWith(expect.objectContaining({ value: "2026-02-28" }));
+});
 it("says which date a record had when it was picked up, though another came meanwhile", () => {
   const change = vi.fn();
   const view = (due: string) => (

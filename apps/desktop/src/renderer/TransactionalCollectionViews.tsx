@@ -235,8 +235,22 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         ).rows.length > 0;
       const canBeUndated = !fields.find((field) => field.fieldId === range.fieldId)?.required;
       const undatedRead = widget && canBeUndated ? hasUndated().catch(() => false) : false;
+      const group = { fieldId: range.fieldId, value: lastDay };
+      const parseFinalDay = (result: AppBackendJson, limit: number) => {
+        const reply = object(result).group,
+          ack = reply && object(reply);
+        const page = parsePage(result, fieldIds, limit);
+        if (
+          !ack ||
+          ack.fieldId !== group.fieldId ||
+          ack.value !== lastDay ||
+          page.rows.some((row) => row.values[range.fieldId] !== lastDay)
+        )
+          throw Error("This Collection's read action did not return the requested calendar day.");
+        return page;
+      };
       const after = calendarPosition.after;
-      const sort = view.sort ? { sort: view.sort } : {};
+      const sort: Record<string, AppBackendJson> = view.sort ? { sort: view.sort } : {};
       if (after && "lastDay" in after) calendar = { rows: [], nextCursor: null };
       else {
         const result = await readPage({
@@ -254,21 +268,11 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         const cursor = after && "lastDay" in after ? after.lastDay : null;
         const room = 50 - calendar.rows.length,
           limit = Math.max(1, room);
-        const group = { fieldId: range.fieldId, value: lastDay };
         const result = await readPage(
           { ...base, ...sort, limit, group, ...(cursor ? { after: { ...cursor } } : {}) },
           room ? undefined : (raw) => ({ more: parsePage(raw, fieldIds, 1).rows.length > 0 }),
         );
-        const reply = object(result).group,
-          ack = reply && object(reply);
-        const page = parsePage(result, fieldIds, limit);
-        if (
-          !ack ||
-          ack.fieldId !== group.fieldId ||
-          ack.value !== lastDay ||
-          page.rows.some((row) => row.values[range.fieldId] !== lastDay)
-        )
-          throw Error("This Collection's read action did not return the requested calendar day.");
+        const page = parseFinalDay(result, limit);
         const shown = calendar.rows;
         if (page.rows.some((row) => shown.some((prior) => prior.id === row.id)))
           throw Error("Records changed while loading this calendar. Refresh to reload.");
@@ -297,7 +301,15 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             sides,
           ),
         );
-        return typeof value === "string" ? [value] : [];
+        if (typeof value === "string") return [value];
+        if (direction === "desc") return [];
+        // A forward exclusive range omits the final possible date.
+        const final = await readPage(
+          { ...base, limit: 1, group },
+          (raw) => ({ nearest: parseFinalDay(raw, 1).rows.length ? lastDay : null }),
+          sides,
+        );
+        return parseFinalDay(final, 1).rows.length ? [lastDay] : [];
       };
       if (!calendar.rows.length && !calendarPosition.after) {
         try {
@@ -637,7 +649,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               onViewModeChange={setCalendarMode}
               nearbyDates={loaded.nearby}
               onNavigate={(date) => {
-                if (!disabled && date.getFullYear() >= 1 && date.getFullYear() <= 9999) {
+                if (!disabled) {
                   setMonth(date);
                   setCalendarPosition(beginning());
                 }

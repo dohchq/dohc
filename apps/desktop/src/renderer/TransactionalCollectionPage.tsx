@@ -1423,6 +1423,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const abort = new AbortController();
     readActive.current = abort;
     const mine = ++sequence.current,
+      recordAtStart = openRecordRead.current,
       { query: next, previous: history } = currentQuery.current,
       shows = view.readStarted(),
       since = keptRows?.start() ?? 0;
@@ -1437,7 +1438,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       keepRows(next, loaded, since);
       setPageReadVersion((value) => value + 1);
       settle();
-      showOpenRecord(loaded.rows);
+      // A lookup started later owns the panel, even if this page also
+      // contains an older copy of that record.
+      if (recordAtStart === openRecordRead.current) showOpenRecord(loaded.rows);
       showRead(response.copy?.offline ? -1 : shows, loaded.rows);
     } catch (cause) {
       // Otherwise nothing to say: the change happened elsewhere, and the page still shows its last read.
@@ -2914,8 +2917,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setDetailsUnavailable(null);
     });
   };
+  // A read can omit the primary field. Wait for its rows before trying
+  // to find an app's record by the id the page always receives.
+  const canFocus = visual || page !== null;
   useEffect(() => {
-    if (!props.datasetPath) return;
+    if (!props.datasetPath || !canFocus) return;
     const focusScope = {
       workspaceId,
       datasetPath: props.datasetPath,
@@ -2937,7 +2943,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       tryConsume,
       groupId,
     });
-  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId]);
+  }, [workspaceId, props.datasetPath, tableId, dataset.datasetId, canFocus]);
   useEffect(() => {
     if (
       pendingLookup !== null &&

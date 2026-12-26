@@ -77,11 +77,12 @@ export function CanvasFileModal(props: {
   const collectionLineage = useCollectionWriteLineage(workspaceId);
   const allows = pathAllows({ shareView: false }, path);
   const [showSchema, setShowSchema] = useState(false);
-  // A Notice's automation shows in the Collection view, not in its source.
-  const focusSeq = props.automationFocus?.seq;
+  // A request for a record, History or an automation needs the list visible.
+  const automationSeq = props.automationFocus?.seq,
+    tableSeq = props.tableFocus?.seq;
   useEffect(() => {
-    if (focusSeq !== undefined) setShowSchema(false);
-  }, [focusSeq]);
+    if (automationSeq !== undefined || tableSeq !== undefined) setShowSchema(false);
+  }, [automationSeq, tableSeq]);
   const [activeViewName, setActiveViewName] = useState<string | null>(null);
   const kind = fileKindForPath(path).displayKind;
   const causes = useMemo<RefreshCauses>(
