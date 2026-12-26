@@ -585,11 +585,8 @@ mod tests {
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
     }
 
-    #[test]
-    fn pinned_reader_does_not_block_shutdown_or_lose_commits() {
-        let scratch = ScratchDir::new().unwrap();
-        let path = scratch.path().join("engine.db");
-        let mut s = EngineStore::open_for_actor(&path, 1, None, None).unwrap();
+    fn store_with_pinned_reader(path: &Path) -> (EngineStore, EngineStore) {
+        let mut s = EngineStore::open_for_actor(path, 1, None, None).unwrap();
         s.read_with(|c| c.pragma_update(None, "wal_autocheckpoint", 0))
             .unwrap();
         s.write_with(&NoFaults, |tx| {
@@ -601,10 +598,18 @@ mod tests {
         for n in 0..64 {
             write(&mut s, n, 32 * 1024);
         }
-        let reader = EngineStore::open_read_only(&path).unwrap();
+        let reader = EngineStore::open_read_only(path).unwrap();
         reader
             .read_with(|c| c.execute_batch("BEGIN; SELECT * FROM checkpoint_load"))
             .unwrap();
+        (s, reader)
+    }
+
+    #[test]
+    fn pinned_reader_does_not_block_shutdown_or_lose_commits() {
+        let scratch = ScratchDir::new().unwrap();
+        let path = scratch.path().join("engine.db");
+        let (mut s, reader) = store_with_pinned_reader(&path);
         assert_eq!(reader.table_row_count("checkpoint_load").unwrap(), 64);
         for n in 64..1024 {
             s.read_with(|c| {
@@ -679,22 +684,7 @@ mod tests {
         const CHILD: &str = "DOHC_CHECKPOINT_CRASH_CHILD";
         if let Some(root) = std::env::var_os(CHILD) {
             let path = std::path::PathBuf::from(root).join("engine.db");
-            let mut s = EngineStore::open_for_actor(&path, 1, None, None).unwrap();
-            s.read_with(|c| c.pragma_update(None, "wal_autocheckpoint", 0))
-                .unwrap();
-            s.write_with(&NoFaults, |tx| {
-                tx.execute_batch("CREATE TABLE checkpoint_load(id INTEGER PRIMARY KEY, body BLOB)")
-                    .map_err(StorageError::persist)?;
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-            for n in 0..64 {
-                write(&mut s, n, 32 * 1024);
-            }
-            let reader = EngineStore::open_read_only(&path).unwrap();
-            reader
-                .read_with(|c| c.execute_batch("BEGIN; SELECT * FROM checkpoint_load"))
-                .unwrap();
+            let (mut s, reader) = store_with_pinned_reader(&path);
             for n in 64..128 {
                 write(&mut s, n, 32 * 1024);
             }

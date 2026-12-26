@@ -1528,7 +1528,7 @@ mod pages_checked_tests {
         }
     }
 
-    fn store_one_migration_behind(db: &Path, passive: bool) -> &'static str {
+    fn store_one_migration_behind(db: &Path) -> &'static str {
         use crate::migration::{BASELINE_MIGRATIONS, MigrationContext, run_migrations};
         let (last, earlier) = BASELINE_MIGRATIONS.split_last().unwrap();
         let mut conn = Connection::open(db).unwrap();
@@ -1539,13 +1539,6 @@ mod pages_checked_tests {
             &crate::faults::NoFaults,
         )
         .unwrap();
-        if passive {
-            conn.execute(
-                "UPDATE engine_ownership SET store_role='passive' WHERE rowid_guard=1",
-                [],
-            )
-            .unwrap();
-        }
         last.id
     }
 
@@ -1566,7 +1559,7 @@ mod pages_checked_tests {
     fn an_open_that_checks_first_refuses_to_migrate_a_damaged_store() {
         let root = ScratchDir::new_named("check-then-migrate").unwrap();
         let db = root.join("engine.db");
-        let pending = store_one_migration_behind(&db, false);
+        let pending = store_one_migration_behind(&db);
         damage_a_page(&db);
         assert!(matches!(
             EngineStore::open(&db, 2),
@@ -1607,7 +1600,7 @@ mod pages_checked_tests {
     fn a_marked_store_is_checked_before_it_migrates() {
         let root = ScratchDir::new_named("marked-then-migrate").unwrap();
         let db = root.join("engine.db");
-        let pending = store_one_migration_behind(&db, false);
+        let pending = store_one_migration_behind(&db);
         damage_a_page(&db);
         std::fs::write(crate::page_check::check_first_marker(&db), b"").unwrap();
         let never: crate::PagesDamaged = Box::new(|| panic!("no check runs after a refusal"));
