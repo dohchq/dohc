@@ -1618,6 +1618,95 @@
           }
         }
       ]
+    },
+    {
+      "name": "message pages keep write order while agent cursors break time ties by Unicode code point",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "asks",
+            "messageId": "😀",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "@agent question 0",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "z",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "@agent question 1",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "@agent question 2",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.list",
+          "params": {
+            "threadId": "asks",
+            "afterMessageOrder": 0
+          },
+          "expect": {
+            "result": {
+              "messages": [
+                {
+                  "id": "z"
+                },
+                {
+                  "id": ""
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listRequestsPage",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "after": {
+              "createdAtMs": 7,
+              "messageId": ""
+            },
+            "pageLimit": 10
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "😀"
+                }
+              ],
+              "more": false
+            }
+          }
+        }
+      ]
     }
   ]
 }

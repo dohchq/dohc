@@ -1057,50 +1057,33 @@ describe("listTextFileMetadata under a folder", () => {
 
 describe("shared file update states", () => {
   it("looks up only recorded outboxes, batching at the wire limit", async () => {
-    const requests: string[] = [];
-    const draft = (path: string, nativeUnsettled: boolean, pendingBytes = 0) => ({
-      binding: {
-        workspaceId: WORKSPACE,
-        mainVersionId: "main",
-        objectId: path,
-        lineageClaimId: "a".repeat(64),
-        currentPath: path,
-        selectorPaths: [path],
-        restoreFenceGeneration: 0,
-      },
-      relayDatabaseNamespace: "relay",
-      revision: 1,
-      acceptedCursor: 1,
-      nativeHeadSequence: 2,
-      nativeUnsettled,
-      outboxId: pendingBytes ? "outbox" : null,
-      pendingBytes,
-      state: pendingBytes ? "active" : null,
-    });
+    const path = "renamed.md";
+    const binding = {
+      workspaceId: WORKSPACE,
+      mainVersionId: "main",
+      objectId: path,
+      lineageClaimId: "a".repeat(64),
+      currentPath: path,
+      selectorPaths: [path],
+      restoreFenceGeneration: 0,
+    };
     const writes = Array.from({ length: 65 }, (_, sequence) => ({
       outboxId: `outbox-${sequence}`,
       appendKey: `write-${sequence}`,
-      binding: draft("renamed.md", false).binding,
+      binding,
       nativeHeadSequence: 2,
     }));
+    const batches: (typeof writes)[] = [];
     const adapter = new VersionedLiveAdapter(
       {
         close() {},
         async sendRequest(request: Request): Promise<Response> {
-          requests.push(request.method);
-          if (request.method !== "ydoc.ownerDelivery.listDrafts")
-            throw new Error("ydoc-session-busy");
+          expect(request.method).toBe("ydoc.ownerDelivery.listDrafts");
           const params = request.params as Record<string, unknown>;
           expect(params.limit).toBe(64);
           const batch = params.writes as typeof writes;
           expect(batch.length).toBeLessThanOrEqual(64);
-          expect(
-            batch.every(
-              (write) =>
-                writes.includes(write) ||
-                writes.some((original) => original.outboxId === write.outboxId),
-            ),
-          ).toBe(true);
+          batches.push(batch);
           return {
             id: request.id,
             result: {
@@ -1115,7 +1098,8 @@ describe("shared file update states", () => {
     const expected = Array(65).fill("pending");
     expected[1] = "absent";
     expect(await adapter.sharedFileUpdateStates(writes)).toEqual(expected);
-    expect(requests).toEqual(Array(2).fill("ydoc.ownerDelivery.listDrafts"));
+    expect(batches).toHaveLength(2);
+    expect(batches.flat()).toEqual(writes);
   });
 });
 
