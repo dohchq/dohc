@@ -61,7 +61,7 @@ function pick(query: string, name: RegExp) {
   editor.commands.setTextSelection(1 + `[[${query}`.length);
   render(
     createElement(WikilinkPicker, {
-      state: { open: true, from: 1, query },
+      state: { active: true, from: 1, query },
       files: canvasPages(files, [fair, shop], `${fair}/Notes.md`, titles),
       view: editor.view,
       onDismiss: vi.fn(),
