@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { LINE_END } from "./helpers/keys";
 import { runDohcCli, waitForCliEndpoint, type DohcCliFailure } from "./helpers/dohcCli";
 import {
   cleanupDesktopWorkspace,
@@ -107,7 +108,7 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
 
     // The person keeps typing in the workspace, which shows none of this.
     await plan.getByText("Dinner at eight", { exact: true }).click();
-    await page.keyboard.press("End");
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(", picnic");
     await expect(plan).toContainText("Train at nine");
 

@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { DOCUMENT_END } from "./helpers/keys";
+import { DOCUMENT_END, LINE_END } from "./helpers/keys";
 import {
   cameraStill,
   cleanupDesktopWorkspace,
@@ -53,7 +53,6 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
     await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
     await cameraStill(page);
     await waitForVisibleAnimations(page);
-    const modifier = process.platform === "darwin" ? "Meta" : "Control";
     const guides = page.locator("[data-current-canvas] [data-cv-guide]:not([hidden])");
     // Drag Shed until it is `off` screen pixels past one gap below Garden, level with its left edge.
     const drag = async (off: number, during: () => Promise<void>) => {
@@ -80,9 +79,9 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
     const snapped = await drag(5, () => expect(guides).toHaveCount(2));
     expect(snapped.x).toBeCloseTo(0, 3);
     expect(snapped.y).toBeCloseTo(20, 3);
-    await page.keyboard.down(modifier);
+    await page.keyboard.down("ControlOrMeta");
     const exact = await drag(5, () => expect(guides).toHaveCount(0));
-    await page.keyboard.up(modifier);
+    await page.keyboard.up("ControlOrMeta");
     expect(exact.x * exact.zoom).toBeCloseTo(5, 0);
     expect((exact.y - 20) * exact.zoom).toBeCloseTo(5, 0);
     // A click moves nothing, however close the neighbor is.
@@ -132,7 +131,7 @@ test("@canvas-feel the Undo and Redo keys take back moves and removals, and typi
     const editor = garden.getByTestId("markdown-editor");
     await editor.getByText("Garden plan").click();
     await expect(editor).toBeFocused();
-    await page.keyboard.press("End");
+    await page.keyboard.press(LINE_END);
     await page.keyboard.type(" for spring");
     await expect(editor).toContainText("Garden plan for spring");
     await undo();
@@ -801,7 +800,6 @@ test("@canvas-feel sound is off until chosen, rests when idle, and the choice ho
   const workspace = await createTempWorkspace();
   const other = await createSiblingWorkspaceDir(workspace, "Other");
   const switches = ["--mute-audio"];
-  const modifier = process.platform === "darwin" ? "Meta" : "Control";
   let desktop: LaunchedDesktopApp | null = null;
   try {
     await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
@@ -832,10 +830,10 @@ test("@canvas-feel sound is off until chosen, rests when idle, and the choice ho
       await page.mouse.move(x, y);
       await page.mouse.down();
       // Held, this keeps the drag from snapping, so only the drop can sound.
-      await page.keyboard.down(modifier);
+      await page.keyboard.down("ControlOrMeta");
       await page.mouse.move(x + 60, y + 40, { steps: 6 });
       await page.mouse.up();
-      await page.keyboard.up(modifier);
+      await page.keyboard.up("ControlOrMeta");
       await expect.poll(() => placed(garden)).not.toEqual(from);
     };
     await drag();

@@ -55,10 +55,10 @@ test("profiles pointer-frame dragging in the largest Excalidraw scene", async ()
       buttons: 1,
       clickCount: 1,
     });
-    const startedAt = Date.now();
+    const startedAt = performance.now();
     let pointerFrames = 0;
-    while (Date.now() - startedAt < durationMs) {
-      const progress = (Date.now() - startedAt) / durationMs;
+    while (performance.now() - startedAt < durationMs) {
+      const progress = (performance.now() - startedAt) / durationMs;
       await session.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
         x: x + 120 * progress,
@@ -69,6 +69,7 @@ test("profiles pointer-frame dragging in the largest Excalidraw scene", async ()
       pointerFrames += 1;
       await page.waitForTimeout(16);
     }
+    const actualDragDurationMs = performance.now() - startedAt;
     await session.send("Input.dispatchMouseEvent", {
       type: "mouseReleased",
       x: x + 120,
@@ -103,7 +104,7 @@ test("profiles pointer-frame dragging in the largest Excalidraw scene", async ()
       },
       measurements: {
         requestedDragDurationMs: durationMs,
-        actualDragDurationMs: Date.now() - startedAt,
+        actualDragDurationMs,
         pointerFrames,
         saveTransitions,
         rendererMarks: await readRendererMarks(page),
