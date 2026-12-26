@@ -152,6 +152,14 @@ export function noticeIdFrom(senderUserId: string, noticeId: string): string {
   return `${NOTICE_FROM_PREFIX}${encodeURIComponent(senderUserId)}:${noticeId}`;
 }
 
+function noticeStored(storage: StorageContext, recipientUserId: string, noticeId: string): boolean {
+  return (
+    storage.db
+      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
+      .get(recipientUserId, noticeId) !== undefined
+  );
+}
+
 /**
  * Adds a notice to its recipient's list. A notice for someone else needs a
  * "readers" kind, a sender who owns the workspace or holds a named grant, and
@@ -173,16 +181,12 @@ export function postNotice(storage: StorageContext, input: PostNoticeInput): voi
     if (input.kind === "schedule-skipped") {
       const skipped = skippedScheduleNotice(noticeId, input.nowMs);
       if (skipped === null) throw badRequest("noticeId is not a skipped schedule's notice");
-      if (reclaimedFor(storage, input.recipientUserId, skipped) !== null)
-        throw relayError("notice_refused");
+      if (wasReclaimed(storage, input.recipientUserId, skipped)) throw relayError("notice_refused");
     }
     const { list, ...placement }: SharedPlacement = self
       ? ownPlacement(storage, input)
       : sharedPlacement(storage, input);
-    const existing = storage.db
-      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-      .get(input.recipientUserId, noticeId);
-    if (existing) return;
+    if (noticeStored(storage, input.recipientUserId, noticeId)) return;
 
     sweepExpiredNotices(storage, input.recipientUserId, input.nowMs);
     makeRoom(storage, input.recipientUserId, self ? null : input.senderUserId, input.nowMs);
@@ -304,13 +308,7 @@ export function postAutomationWake(
         .get(input.ownerUserId, noticeId)
     )
       return result();
-    if (
-      storage.db
-        .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-        .get(input.ownerUserId, noticeId)
-    )
-      return result();
-    const nextSeq = changeSequence(storage, input.ownerUserId);
+    if (noticeStored(storage, input.ownerUserId, noticeId)) return result();
     const older = storage.db
       .prepare(
         `SELECT n.notice_id, w.claim_id, w.key_seed FROM sync_relay_notices n JOIN sync_relay_automation_wakes w
@@ -325,13 +323,7 @@ export function postAutomationWake(
        (recipient_user_id, notice_id, workspace_id, claim_id, key_seed, superseded_by, dismissed_at_ms, winner_install_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
     );
-    const remove = storage.db.prepare(
-      `UPDATE sync_relay_notices SET removed_at_ms = ?, body = '', target_json = NULL, expires_at_ms = ?, change_seq = ?
-       WHERE recipient_user_id = ? AND notice_id = ?`,
-    );
-    const removeWake = storage.db.prepare(
-      "DELETE FROM sync_relay_automation_wakes WHERE recipient_user_id = ? AND notice_id = ?",
-    );
+    const remove = noticeRemover(storage, input.ownerUserId, input.nowMs);
     for (const row of older) {
       supersede.run(
         input.ownerUserId,
@@ -342,14 +334,7 @@ export function postAutomationWake(
         noticeId,
         input.nowMs,
       );
-      remove.run(
-        input.nowMs,
-        input.nowMs + NOTICE_REMOVED_RETENTION_MS,
-        nextSeq(),
-        input.ownerUserId,
-        row.notice_id,
-      );
-      removeWake.run(input.ownerUserId, row.notice_id);
+      remove(String(row.notice_id), true);
     }
     sweepExpiredNotices(storage, input.ownerUserId, input.nowMs);
     makeRoom(storage, input.ownerUserId, null, input.nowMs);
@@ -495,9 +480,7 @@ export function noticeShareReceived(
       const senderLabel = shareNoticeSender(input.senderLabel, input.senderEmail);
       const title = found.title(senderLabel);
       const noticeId = noticeIdFrom(share.granterUserId, `share-received:${input.grantId}`);
-      const existing = storage.db
-        .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-        .get(recipientUserId, noticeId);
+      const existing = noticeStored(storage, recipientUserId, noticeId);
       settle();
       if (existing) return;
       sweepExpiredNotices(storage, recipientUserId, input.nowMs);
@@ -546,12 +529,7 @@ export function noticePersonalAgentSignedIn(
   input: NoticePersonalAgentSignedInInput,
 ): void {
   const noticeId = `personal-agent-signed-in:${input.connectionId}`;
-  if (
-    storage.db
-      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-      .get(input.ownerUserId, noticeId)
-  )
-    return;
+  if (noticeStored(storage, input.ownerUserId, noticeId)) return;
   sweepExpiredNotices(storage, input.ownerUserId, input.nowMs);
   try {
     makeRoom(storage, input.ownerUserId, null, input.nowMs);
@@ -599,12 +577,7 @@ export function noticeChatMessage(storage: StorageContext, input: NoticeChatMess
   const authorUserId = message.authorUserId;
   if (message.authorKind !== "human" || authorUserId === null) return;
   const noticeId = noticeIdFrom(authorUserId, `chat-message:${message.relaySeq}`);
-  if (
-    storage.db
-      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-      .get(recipientUserId, noticeId)
-  )
-    return;
+  if (noticeStored(storage, recipientUserId, noticeId)) return;
   const senderLabel = cutText(
     accountName(storage, authorUserId) ?? "Someone",
     NOTICE_SENDER_LABEL_MAX_CHARS,
@@ -877,11 +850,7 @@ export function agentRunEnded(
   storage: StorageContext,
   input: { accountId: string; workspaceId: string; runId: string },
 ): boolean {
-  return (
-    storage.db
-      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
-      .get(input.accountId, `agent-run:${input.workspaceId}:${input.runId}`) !== undefined
-  );
+  return noticeStored(storage, input.accountId, `agent-run:${input.workspaceId}:${input.runId}`);
 }
 
 // The whole list gives the owner's computers each automation wake's payload.
@@ -1183,7 +1152,7 @@ export function markNotices(
     // whose earlier receipt went: its dismissal is never first.
     const floored = (noticeId: string) => {
       const skipped = skippedScheduleNotice(noticeId, Number.MAX_SAFE_INTEGER);
-      return skipped !== null && reclaimedFor(storage, input.recipientUserId, skipped) !== null;
+      return skipped !== null && wasReclaimed(storage, input.recipientUserId, skipped);
     };
     const read = storage.db.prepare(
       `SELECT read_at_ms, dismissed_at_ms, kind, workspace_id FROM sync_relay_notices
@@ -1263,8 +1232,7 @@ export function markNotices(
           !storage.workspaces.isOwnedBy(String(held.workspace_id), input.recipientUserId)
         )
           throw relayError("notice_refused");
-        const authorized = !wake || !!held;
-        if (held?.winner_install_id === input.installId && authorized && !floored(noticeId))
+        if (held?.winner_install_id === input.installId && !floored(noticeId))
           dismissed.push(noticeId);
       }
       if (input.receiptOnly) continue;
@@ -1393,21 +1361,19 @@ function skippedScheduleNotice(
 
 // A notice for a schedule first skipped at or before that schedule's floor
 // may be one whose receipt went, and a repost of it could be dismissed first
-// again. Answers the floor that refuses it, or null.
-function reclaimedFor(
+// again.
+function wasReclaimed(
   storage: StorageContext,
   recipientUserId: string,
   skipped: { schedule: string; firstMs: number },
-): number | null {
+): boolean {
   const floor = storage.db
     .prepare(
       `SELECT reclaimed_through_ms FROM sync_relay_notice_dismissal_floors
        WHERE recipient_user_id = ? AND schedule_key = ?`,
     )
     .get(recipientUserId, skipped.schedule) as { reclaimed_through_ms: number } | undefined;
-  return floor !== undefined && skipped.firstMs <= floor.reclaimed_through_ms
-    ? floor.reclaimed_through_ms
-    : null;
+  return floor !== undefined && skipped.firstMs <= floor.reclaimed_through_ms;
 }
 
 // A post to yourself is placed where you said. A share must be one you
@@ -1602,24 +1568,8 @@ function settleLostWakeOwnership(
   if (storage.readTx(() => readLost.all(recipientUserId)).length === 0) return;
   storage.tx(() => {
     const lost = readLost.all(recipientUserId);
-    const remove = storage.db.prepare(
-      `UPDATE sync_relay_notices SET removed_at_ms = ?, body = '', target_json = NULL, expires_at_ms = ?, change_seq = ?
-       WHERE recipient_user_id = ? AND notice_id = ?`,
-    );
-    const removeWake = storage.db.prepare(
-      "DELETE FROM sync_relay_automation_wakes WHERE recipient_user_id = ? AND notice_id = ?",
-    );
-    const nextSeq = changeSequence(storage, recipientUserId);
-    for (const row of lost) {
-      remove.run(
-        nowMs,
-        nowMs + NOTICE_REMOVED_RETENTION_MS,
-        nextSeq(),
-        recipientUserId,
-        row.notice_id,
-      );
-      removeWake.run(recipientUserId, row.notice_id);
-    }
+    const remove = noticeRemover(storage, recipientUserId, nowMs);
+    for (const row of lost) remove(String(row.notice_id), true);
   });
 }
 
@@ -1793,6 +1743,18 @@ const NOTICE_TOMBSTONE_SQL = `UPDATE sync_relay_notices
      SET removed_at_ms = ?, body = '', target_json = NULL, expires_at_ms = ?, change_seq = ?
      WHERE recipient_user_id = ? AND notice_id = ?`;
 
+function noticeRemover(storage: StorageContext, recipientUserId: string, nowMs: number) {
+  const tombstone = storage.db.prepare(NOTICE_TOMBSTONE_SQL);
+  const removeWake = storage.db.prepare(
+    "DELETE FROM sync_relay_automation_wakes WHERE recipient_user_id = ? AND notice_id = ?",
+  );
+  const nextSeq = changeSequence(storage, recipientUserId);
+  return (noticeId: string, wake: boolean) => {
+    tombstone.run(nowMs, nowMs + NOTICE_REMOVED_RETENTION_MS, nextSeq(), recipientUserId, noticeId);
+    if (wake) removeWake.run(recipientUserId, noticeId);
+  };
+}
+
 /**
  * Removes every recipient's Notice of one deleted chat message, read or not,
  * so no stored Notice body keeps its text. Each row becomes a tombstone with a
@@ -1849,17 +1811,8 @@ function removeRows(
   const noticeIds = pick(markedSender, MARKED, needed);
   if (noticeIds.length < needed)
     noticeIds.push(...pick(unreadSender, UNREAD, needed - noticeIds.length));
-  const tombstone = storage.db.prepare(NOTICE_TOMBSTONE_SQL);
-  const removeWake = storage.db.prepare(
-    "DELETE FROM sync_relay_automation_wakes WHERE recipient_user_id = ? AND notice_id = ?",
-  );
-  const nextSeq = changeSequence(storage, recipientUserId);
-  for (const noticeId of noticeIds) {
-    tombstone.run(nowMs, nowMs + NOTICE_REMOVED_RETENTION_MS, nextSeq(), recipientUserId, noticeId);
-    if (noticeId.startsWith(AUTOMATION_WAKE_PREFIX)) {
-      removeWake.run(recipientUserId, noticeId);
-    }
-  }
+  const remove = noticeRemover(storage, recipientUserId, nowMs);
+  for (const noticeId of noticeIds) remove(noticeId, noticeId.startsWith(AUTOMATION_WAKE_PREFIX));
   return noticeIds.length;
 }
 

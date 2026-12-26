@@ -20,18 +20,33 @@ export function hasRelayWriteObservers(storage: object): boolean {
   return observers.has(storage);
 }
 
-/** Each shared host owns one observer, released with its connection. */
-export function observeRelayWrites(storage: object, changed: RelayWriteObserver): () => void {
-  let listeners = observers.get(storage);
+function subscribe<T>(groups: WeakMap<object, Set<T>>, storage: object, listener: T) {
+  let listeners = groups.get(storage);
   if (!listeners) {
     listeners = new Set();
-    observers.set(storage, listeners);
+    groups.set(storage, listeners);
   }
-  listeners.add(changed);
+  listeners.add(listener);
+  let subscribed = true;
   return () => {
-    listeners.delete(changed);
-    if (listeners.size === 0) observers.delete(storage);
+    if (!subscribed) return;
+    subscribed = false;
+    if (listeners.delete(listener) && listeners.size === 0) groups.delete(storage);
   };
+}
+
+function notify<T>(groups: WeakMap<object, Set<(value: T) => void>>, storage: object, value: T) {
+  for (const listener of [...(groups.get(storage) ?? [])]) {
+    try {
+      listener(value);
+    } catch {
+      // One listener cannot suppress another's wake.
+    }
+  }
+}
+
+export function observeRelayWrites(storage: object, changed: RelayWriteObserver): () => void {
+  return subscribe(observers, storage, changed);
 }
 
 const acceptedObservers = new WeakMap<object, Set<(workspaceId: string) => void>>();
@@ -41,30 +56,13 @@ export function observeAcceptedLiveUpdates(
   storage: object,
   accepted: (workspaceId: string) => void,
 ): () => void {
-  let listeners = acceptedObservers.get(storage);
-  if (!listeners) {
-    listeners = new Set();
-    acceptedObservers.set(storage, listeners);
-  }
-  listeners.add(accepted);
-  return () => {
-    listeners.delete(accepted);
-    if (listeners.size === 0) acceptedObservers.delete(storage);
-  };
+  return subscribe(acceptedObservers, storage, accepted);
 }
 
 /** Called where the journal accepts an edit. Listeners hear it after the write leaves SQLite; one rolled back wakes them for nothing. */
 export function notifyAcceptedLiveUpdate(storage: object, workspaceId: string): void {
   if (!acceptedObservers.has(storage)) return;
-  queueMicrotask(() => {
-    for (const listener of [...(acceptedObservers.get(storage) ?? [])]) {
-      try {
-        listener(workspaceId);
-      } catch {
-        /* One listener cannot suppress another's wake. */
-      }
-    }
-  });
+  queueMicrotask(() => notify(acceptedObservers, storage, workspaceId));
 }
 
 const logObservers = new WeakMap<object, Set<(workspaceId: string) => void>>();
@@ -74,16 +72,7 @@ export function observeLogAppends(
   storage: object,
   appended: (workspaceId: string) => void,
 ): () => void {
-  let listeners = logObservers.get(storage);
-  if (!listeners) {
-    listeners = new Set();
-    logObservers.set(storage, listeners);
-  }
-  listeners.add(appended);
-  return () => {
-    listeners.delete(appended);
-    if (listeners.size === 0) logObservers.delete(storage);
-  };
+  return subscribe(logObservers, storage, appended);
 }
 
 /** Called by storage once a write that appended to these Workspaces' logs has committed. */
@@ -107,30 +96,13 @@ export function observeChatWakeChanges(
   storage: object,
   changed: (accountId: string) => void,
 ): () => void {
-  let listeners = chatWakeObservers.get(storage);
-  if (!listeners) {
-    listeners = new Set();
-    chatWakeObservers.set(storage, listeners);
-  }
-  listeners.add(changed);
-  return () => {
-    listeners.delete(changed);
-    if (listeners.size === 0) chatWakeObservers.delete(storage);
-  };
+  return subscribe(chatWakeObservers, storage, changed);
 }
 
 /** Called where a chat wake changes. Listeners hear it after the write leaves SQLite; one rolled back wakes them for nothing. */
 export function notifyChatWakeChange(storage: object, accountId: string): void {
   if (!chatWakeObservers.has(storage)) return;
-  queueMicrotask(() => {
-    for (const listener of [...(chatWakeObservers.get(storage) ?? [])]) {
-      try {
-        listener(accountId);
-      } catch {
-        /* One listener cannot suppress another's wake. */
-      }
-    }
-  });
+  queueMicrotask(() => notify(chatWakeObservers, storage, accountId));
 }
 
 const noticeObservers = new WeakMap<object, Set<(recipientUserId: string) => void>>();
@@ -141,16 +113,7 @@ export function observeNoticeChanges(
   storage: object,
   changed: (recipientUserId: string) => void,
 ): () => void {
-  let listeners = noticeObservers.get(storage);
-  if (!listeners) {
-    listeners = new Set();
-    noticeObservers.set(storage, listeners);
-  }
-  listeners.add(changed);
-  return () => {
-    listeners.delete(changed);
-    if (listeners.size === 0) noticeObservers.delete(storage);
-  };
+  return subscribe(noticeObservers, storage, changed);
 }
 
 /**
@@ -168,15 +131,7 @@ export function notifyNoticeChange(storage: object, recipientUserId: string): vo
   pendingNoticeChanges.set(storage, recipients);
   queueMicrotask(() => {
     pendingNoticeChanges.delete(storage);
-    for (const recipient of recipients) {
-      for (const listener of [...(noticeObservers.get(storage) ?? [])]) {
-        try {
-          listener(recipient);
-        } catch {
-          /* One listener cannot suppress another's wake. */
-        }
-      }
-    }
+    for (const recipient of recipients) notify(noticeObservers, storage, recipient);
   });
 }
 
@@ -195,13 +150,7 @@ export function notifyRelayWrite(storage: object, document?: RelayWriteScope): v
       pending.delete(storage);
       const scope =
         documents === "any" || documents === undefined ? undefined : [...documents.values()];
-      for (const listener of [...(observers.get(storage) ?? [])]) {
-        try {
-          listener(scope);
-        } catch {
-          /* One host cannot suppress another host's wake. */
-        }
-      }
+      notify(observers, storage, scope);
     });
   }
   const documents = pending.get(storage)!;

@@ -721,17 +721,17 @@ export function phoneChatWakes(
 ): PhoneChatWake[] {
   return storage.readTx(() => {
     // The agent's current name, by the wake row's own full key. Enabled or not, leased or not.
-    const declared = storage.db.prepare(
-      `SELECT display_name FROM sync_relay_chat_runners
-       WHERE account_id = ? AND workspace_id = ? AND install_id = ? AND agent_id = ?`,
-    );
     const agentName = (row: Row): string | null => {
       const { installId, agentId } =
         row.winner_install_id === null
           ? candidatesOf(row)[0]!
           : { installId: row.winner_install_id, agentId: row.winner_agent_id };
-      const found = declared.get(row.account_id, row.workspace_id, installId, agentId);
-      return found === undefined ? null : String(found.display_name);
+      return declaredRunnerName(storage, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        installId: String(installId),
+        agentId: String(agentId),
+      });
     };
     const ids = [...input.messages.keys()];
     const hints: PhoneChatWake[] = [];

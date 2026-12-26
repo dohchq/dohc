@@ -156,7 +156,7 @@ export function initializeNativePushDeliveries(db: SqliteDb): void {
   `);
 }
 
-const firstAppendSeq = (
+export const firstAppendSeq = (
   storage: StorageContext,
   workspaceId: string,
   threadId: string,
