@@ -1,31 +1,23 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createTestScratch } from "../workspaces/testTemp";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { executeCli } from "@dohc/cli";
 import { requestDeclaredTool, requestDeclaredWriteTool, type ToolContext } from "@dohc/mcp/tools";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { startCliServer, type CliServerHandle, type CliWorkspaceContext } from "./cliServer";
 import {
   addInboxItem,
-  archiveInboxItem,
   listInboxItems,
-  moveInboxItem,
   type WorkspaceInboxHost,
 } from "../workspaces/workspaceInbox";
 
-const tempDirs: string[] = [];
 const handles: CliServerHandle[] = [];
 
 afterEach(async () => {
   while (handles.length > 0) {
     await handles.pop()!.close();
-  }
-  while (tempDirs.length > 0) {
-    await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
@@ -34,8 +26,7 @@ const localPerson: Extract<MomentWriteAuthor, { kind: "human" }> = {
   humanId: "owner-1",
 };
 
-function makeFakeHost(rootPath: string): WorkspaceInboxHost {
-  let opCounter = 0;
+function makeFakeHost(): WorkspaceInboxHost {
   return {
     capture: {
       writeAuthoredFile: async (absolutePath, content, _author, options) => {
@@ -49,48 +40,18 @@ function makeFakeHost(rootPath: string): WorkspaceInboxHost {
           deduped: false,
         };
       },
-      openRecordSession: async (relativePath) => {
-        const absolutePath = join(rootPath, relativePath);
-        const doc = markdownToYDoc(await readFile(absolutePath, "utf8"));
-        return {
-          applyDecidedLocalUpdate: async (decide, onArmed) => {
-            onArmed();
-            const update = decide(doc);
-            if (!update) return false;
-            Y.applyUpdate(doc, update);
-            return true;
-          },
-          settleNow: async () => {
-            await writeFile(absolutePath, yDocToMarkdown(doc), "utf8");
-          },
-          close: async () => {
-            doc.destroy();
-          },
-        };
-      },
+      openRecordSession: vi.fn(),
     },
     withAdapter: async () => null,
     onCaptureSettled: () => () => undefined,
-    moveFile: async ({ fromPath, toPath }) => {
-      const toAbs = join(rootPath, toPath);
-      await mkdir(dirname(toAbs), { recursive: true });
-      await rename(join(rootPath, fromPath), toAbs);
-      opCounter += 1;
-      return {
-        fromPath,
-        toPath,
-        operationId: `dohc-operation:22222222-2222-4222-8222-${String(opCounter).padStart(12, "0")}`,
-      };
-    },
-    registeredRoots: () => [rootPath],
+    moveFile: vi.fn(),
   };
 }
 
 async function startInboxServer(options: { readOnly?: boolean } = {}) {
-  const stateDir = await mkdtemp(join(tmpdir(), "dohc-inbox-cli-state-"));
-  const rootPath = await mkdtemp(join(tmpdir(), "dohc-inbox-cli-ws-"));
-  tempDirs.push(stateDir, rootPath);
-  const host = makeFakeHost(rootPath);
+  const stateDir = await createTestScratch("dohc-inbox-cli-state-");
+  const rootPath = await createTestScratch("dohc-inbox-cli-ws-");
+  const host = makeFakeHost();
   const workspace = {
     workspaceId: "ws-inbox-cli",
     rootPath,
@@ -125,33 +86,8 @@ async function startInboxServer(options: { readOnly?: boolean } = {}) {
             source,
             host,
           ),
-        archive: (input, origin) =>
-          archiveInboxItem(
-            operation,
-            input,
-            origin
-              ? {
-                  kind: "agent",
-                  agentId: origin.actorOriginId ?? "agent-1",
-                  onBehalfOf: localPerson.humanId,
-                }
-              : localPerson,
-            localPerson,
-            host,
-          ),
-        move: (input, origin) =>
-          moveInboxItem(
-            operation,
-            input,
-            origin
-              ? {
-                  kind: "agent",
-                  agentId: origin.actorOriginId ?? "agent-1",
-                  onBehalfOf: localPerson.humanId,
-                }
-              : localPerson,
-            host,
-          ),
+        archive: vi.fn(),
+        move: vi.fn(),
       };
       return {
         workspaceId: workspace.workspaceId,

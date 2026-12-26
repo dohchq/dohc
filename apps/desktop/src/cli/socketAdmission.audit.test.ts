@@ -217,7 +217,6 @@ const OPTIONAL_CONTEXT = new Set([
   "ownerAppResponses",
   "appPublication",
   "accountReadOwner",
-  "admin",
   "makeWorkReference",
   "canvasLink",
   "receivedFiles",
