@@ -22,7 +22,7 @@ import {
   RelayTransportRouteGuard,
 } from "./engineRelayClient";
 import { createReceivedShareEngineAccess } from "./receivedShareEngineAccess";
-import { createDesktopLinkedChatStore } from "./liveLinkedChatStore";
+import { createLiveLinkedChatStore } from "./liveLinkedChatStore";
 import {
   createCaptureLiveStores,
   type CaptureVersionedTextStore,
@@ -130,9 +130,7 @@ export async function harness(
     ? receivedShareEngine.workspaceFor(receivedShareLocation)
     : workspace;
   if (options.chatFirst) {
-    await createDesktopLinkedChatStore(engineWorkspace, {
-      sessions,
-    }).ensureOpen();
+    await createLiveLinkedChatStore(engineWorkspace, sessions).ensureOpen();
   }
   let directClient: EngineRelayWorkspaceClient | undefined;
   if (access) {

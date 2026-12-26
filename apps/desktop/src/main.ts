@@ -832,6 +832,7 @@ import {
   accountReadReplicationOwner,
   resolveChatRelayIdentity,
   resolveWorkspaceRelayAuthorId,
+  assertSyncEnrollmentCredentials,
   workspaceRemoteMatchesCredentials,
   type ChatRelayIdentityTarget,
 } from "./workspaces/chatRelayIdentity";
@@ -1024,7 +1025,7 @@ import {
   type EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
 import {
-  createDesktopLinkedChatStore,
+  createLiveLinkedChatStore,
   type DesktopLinkedChatStore,
 } from "./workspaces/liveLinkedChatStore";
 import {
@@ -2359,12 +2360,7 @@ async function remoteForWorkspace(workspace: RegistryEntry, options?: { allowPau
       code: WORKSPACE_NOT_SYNCED,
     });
   const credentials = requireCredentials(cachedCredentials);
-  if (!workspaceRemoteMatchesCredentials(remote, credentials)) {
-    if (normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(remote.serverUrl)) {
-      throw new Error("Sign in to the server this workspace uses.");
-    }
-    throw new Error("Sign in to the account that synced this workspace.");
-  }
+  assertSyncEnrollmentCredentials({ remote }, credentials);
   await recordSyncedIfNeeded(workspace);
   return { credentials, credentialGeneration };
 }
@@ -4618,18 +4614,21 @@ function linkedChatStoreFor(
     const existing = lease.state.linkedChatStore;
     if (existing) return existing;
     const binding = lease.binding;
-    const store = createDesktopLinkedChatStore(engineWorkspaceForAuthority(lease), {
-      sessions: requireEngineSessions(),
-      runWithAuthority: (work) => workspaceAuthorities.withBinding(binding, () => work()),
-      // Only the owner's own synced workspace reads by account. A received
-      // share or a local-only workspace keeps its local counts.
-      accountReadOwner: () => {
-        const entry = findWorkspace(binding.workspaceId);
-        return entry && !shareViewIsPresent(entry.shareView)
-          ? resolveWorkspaceRelayAuthorId(entry, cachedCredentials)
-          : undefined;
+    const store = createLiveLinkedChatStore(
+      engineWorkspaceForAuthority(lease),
+      requireEngineSessions(),
+      {
+        runWithAuthority: (work) => workspaceAuthorities.withBinding(binding, () => work()),
+        // Only the owner's own synced workspace reads by account. A received
+        // share or a local-only workspace keeps its local counts.
+        accountReadOwner: () => {
+          const entry = findWorkspace(binding.workspaceId);
+          return entry && !shareViewIsPresent(entry.shareView)
+            ? resolveWorkspaceRelayAuthorId(entry, cachedCredentials)
+            : undefined;
+        },
       },
-    });
+    );
     lease.state.linkedChatStore = store;
     return store;
   } finally {

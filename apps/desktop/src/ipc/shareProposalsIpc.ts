@@ -20,7 +20,7 @@ import {
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
-import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
+import { assertSyncEnrollmentCredentials } from "../workspaces/chatRelayIdentity";
 import { ReceivedByAnotherAccountError, receivedShareSignIn } from "../workspaces/shareWriteGate";
 import { assertShareChangesJournalable } from "../workspaces/shareViewRecords";
 import { relayFetchWithTimeout, RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
@@ -192,12 +192,7 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       const remote = workspace.remote;
       if (!remote) throw new Error("Sync this workspace before sharing.");
       const credentials = requireCredentials(currentCredentials());
-      if (!workspaceRemoteMatchesCredentials(remote, credentials)) {
-        if (normalizeServerUrl(credentials.serverUrl) !== normalizeServerUrl(remote.serverUrl)) {
-          throw new Error("Sign in to the server this workspace uses.");
-        }
-        throw new Error("Sign in to the account that synced this workspace.");
-      }
+      assertSyncEnrollmentCredentials({ remote }, credentials);
       if (!credentials.relayUrl) {
         throw new Error(
           "Reconnect your server to refresh its connection settings, then try again.",

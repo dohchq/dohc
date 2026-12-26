@@ -1,3 +1,4 @@
+import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -23,8 +24,6 @@ export type DescribeWorkRefAdapter = Pick<
   | "workspace"
 >;
 
-type Resolution = Awaited<ReturnType<DescribeWorkRefAdapter["resolveWorkReference"]>>;
-
 /**
  * The same file or app in the open version, for a reference made in another.
  * A file keeps its id in every version it reaches, by a fork, a merge or an
@@ -34,9 +33,9 @@ async function inOpenVersion(
   adapter: DescribeWorkRefAdapter,
   workspaceId: string,
   versionId: string | null,
-  resolution: Resolution,
+  resolution: WorkReferenceResolution,
   signal: AbortSignal,
-): Promise<Resolution> {
+): Promise<WorkReferenceResolution> {
   if (versionId === null || resolution.status !== "found") return resolution;
   const { target } = resolution;
   if ((target.kind !== "file" && target.kind !== "app") || target.versionId === versionId)
@@ -66,7 +65,7 @@ async function isStillThatApp(
   adapter: DescribeWorkRefAdapter,
   workspaceId: string,
   { objectId, ...here }: { objectId: string; versionId: string; path: string },
-  made: Resolution,
+  made: WorkReferenceResolution,
   signal: AbortSignal,
 ): Promise<boolean> {
   const name = here.path.split("/").at(-1)!;
@@ -197,7 +196,7 @@ export function createDescribeWorkReferencesHandler<
             made,
             operation.signal,
           ));
-        const resolution: Resolution = moved ? { ...here, state: "deleted" } : here;
+        const resolution: WorkReferenceResolution = moved ? { ...here, state: "deleted" } : here;
         // A received share opens a list by its id, so it never looks for a dataset.json.
         const isData =
           resolution?.status === "found" &&
