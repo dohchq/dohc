@@ -1,7 +1,6 @@
+import { listen, html } from "./helpers/htmlServer";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
@@ -46,12 +45,10 @@ test("widget lineup", async () => {
     await expect(page.locator(".cv-saving")).toBeEmpty();
     await page.screenshot({ path: join(SHOT_DIR, `${name}.png`), animations: "disabled" });
   };
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><title>Spring fair</title><h1>Spring fair</h1><p>12 May</p>");
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const site = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { server, base } = await listen(
+    html("<title>Spring fair</title><h1>Spring fair</h1><p>12 May</p>"),
+  );
+  const site = new URL(base).host;
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {

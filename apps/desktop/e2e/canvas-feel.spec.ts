@@ -1,7 +1,5 @@
+import { listen, html } from "./helpers/htmlServer";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -329,12 +327,7 @@ test("@canvas-feel a widget let go on the move slides on, and a held one stays",
 
 test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
   test.setTimeout(120_000);
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><title>Seeds</title><p>Seed list</p>");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  const { server, base } = await listen(html("<title>Seeds</title><p>Seed list</p>"));
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -352,9 +345,7 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     await expect(demo.getByTestId("app-view-webview")).toBeVisible();
     await button("Add").hover();
     await button("Browser").click();
-    await page
-      .getByLabel("Web address")
-      .fill(`127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await page.getByLabel("Web address").fill(new URL(base).host);
     await button("Open").click();
     const web = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
     await expect(web.getByTestId("browser-view-webview")).toBeVisible();

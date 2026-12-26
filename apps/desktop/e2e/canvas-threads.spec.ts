@@ -1,5 +1,6 @@
+import { setupShop, connectShop, shippingQuestion } from "./helpers/shopThreads";
 import { expect, test } from "@playwright/test";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -13,9 +14,7 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
   const t3 = await startFakeT3Code();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | undefined;
   try {
-    const folder = join(workspace.homeDir, ".t3", "userdata");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "server-runtime.json"), JSON.stringify({ origin: t3.origin }));
+    await setupShop(workspace, t3);
     const thread = {
       threadId: "design",
       title: "Review the launch",
@@ -37,10 +36,6 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
       pendingRequestCount: 1,
       status: "waiting",
     };
-    t3.tools.t3_project_list = () => ({
-      projects: [{ id: "shop", title: "Shop" }],
-      nextCursor: null,
-    });
     t3.tools.orchestrator_capabilities = () => ({
       providers: [
         {
@@ -103,19 +98,7 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     await page.getByRole("button", { name: "New canvas" }).click();
     const welcome = page.locator("[data-current-canvas] .cv-welcome");
     await expect(welcome.getByRole("button", { name: "New thread" })).toBeVisible();
-    const token = await app.evaluate(({ safeStorage }) =>
-      safeStorage.encryptString("token-1").toString("base64"),
-    );
-    await writeFile(
-      join(workspace.homeDir, "dohc-t3-code.json"),
-      JSON.stringify({
-        version: 2,
-        origin: t3.origin,
-        expiresAtMs: Date.now() + 3600000,
-        token,
-        access: null,
-      }),
-    );
+    await connectShop(workspace, t3, app);
     const shots = process.env.UI_AUDIT_SHOT_DIR;
     if (shots) await page.screenshot({ path: join(shots, "blank.png") });
     const id = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
@@ -224,79 +207,15 @@ test("a question on a settled canvas posts one Notice that opens its widget", as
   const t3 = await startFakeT3Code();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | undefined;
   try {
-    const folder = join(workspace.homeDir, ".t3", "userdata");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "server-runtime.json"), JSON.stringify({ origin: t3.origin }));
-    let asks = false;
-    const thread = () => ({
-      threadId: "design",
-      title: "Review the launch",
-      projectId: "shop",
-      model: "Codex",
-      activeRunId: asks ? "run" : null,
-      latestRunId: "run",
-      archived: false,
-      settled: false,
-      pendingRequestCount: asks ? 1 : 0,
-      waitingForInput: asks,
-      status: asks ? "running" : "completed",
-      updatedAt: asks ? "2026-12-21T12:01:00Z" : "2026-12-21T12:00:00Z",
-    });
-    t3.tools.t3_project_list = () => ({
-      projects: [{ id: "shop", title: "Shop" }],
-      nextCursor: null,
-    });
-    t3.tools.t3_thread_list = ({ statuses }) => ({
-      threads: [thread()].filter(
-        ({ status }) => !statuses || (statuses as string[]).includes(status),
-      ),
-      nextCursor: null,
-    });
-    t3.tools.t3_pending_request = ({ action }) => {
-      if (action === "list") return { requestIds: asks ? ["shipping"] : [] };
-      if (action === "read")
-        return {
-          requestId: "shipping",
-          questions: [{ id: "where", header: "Shipping", question: "Which country?", options: [] }],
-        };
-      asks = false;
-      return { status: "answered" };
-    };
-    t3.tools.t3_thread_read = ({ view }) => ({
-      thread: thread(),
-      recentRuns: [],
-      items:
-        view === "messages"
-          ? [
-              {
-                itemId: "1",
-                position: 1,
-                createdBy: "agent",
-                text: "The shop is ready for review.",
-                textTruncated: false,
-              },
-            ]
-          : [],
-    });
+    await setupShop(workspace, t3);
+    const askShipping = shippingQuestion(t3, "running");
     desktop = await launchDesktopApp({ workspace });
     const { page, app } = desktop;
     await page.getByRole("button", { name: "Open an existing folder" }).click();
     await page.getByRole("button", { name: "New canvas" }).click();
     const current = page.locator("[data-current-canvas]");
     await expect(current.locator(".cv-welcome")).toBeVisible();
-    const token = await app.evaluate(({ safeStorage }) =>
-      safeStorage.encryptString("token-1").toString("base64"),
-    );
-    await writeFile(
-      join(workspace.homeDir, "dohc-t3-code.json"),
-      JSON.stringify({
-        version: 2,
-        origin: t3.origin,
-        expiresAtMs: Date.now() + 3600000,
-        token,
-        access: null,
-      }),
-    );
+    await connectShop(workspace, t3, app);
     const asked = (await current.getAttribute("data-current-canvas"))!;
     await current.getByRole("button", { name: "Link thread", exact: true }).click();
     await page.getByTestId("t3-code-thread").filter({ hasText: "Review the launch" }).click();
@@ -331,7 +250,7 @@ test("a question on a settled canvas posts one Notice that opens its widget", as
         await page.screenshot({ path: join(dir, `${name}-${theme}.png`) });
       }
     };
-    asks = true;
+    askShipping();
     const said = 'A T3 Code thread on "Canvas" is waiting for your answer';
     // The count beside the tabs tells of it, so no toast does.
     await expect(page.getByTestId("needs-you-count")).toHaveAccessibleName("1 question needs you", {

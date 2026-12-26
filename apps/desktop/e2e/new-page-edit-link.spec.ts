@@ -1,3 +1,4 @@
+import { connectOwner } from "./helpers/connectOwner";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -5,13 +6,7 @@ import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { LINE_END } from "./helpers/keys";
 import { textFileTrackedByEngine } from "./helpers/engineDb";
-import {
-  approveDesktop,
-  createVerifiedAccount,
-  openDesktopApproval,
-  startSelfHostOnboardingStack,
-  trustFixtureCa,
-} from "./helpers/selfHostOnboarding";
+import { startSelfHostOnboardingStack, trustFixtureCa } from "./helpers/selfHostOnboarding";
 import {
   sharedDatasetViewerOrigin,
   startSharedDatasetBrowser,
@@ -21,7 +16,6 @@ import {
   createHomeNote,
   createTempWorkspace,
   closeCanvasSyncSettings,
-  openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
@@ -89,16 +83,7 @@ test("@new-page-edit-link a note made with New page goes live through an Edit li
     owner = await launchDesktopApp({ workspace: temp, env: stack.trustEnv });
     const page = owner.page;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
-    await openCanvasSyncSettings(page);
-    await page.getByTestId("settings-cloud-connect").click();
-    await expect(page.getByTestId("cloud-sync-panel")).toBeVisible();
-    const approvalPage = await approvalContext.newPage();
-    const approval = await openDesktopApproval(owner, approvalPage, stack.relayUrl);
-    await createVerifiedAccount(approvalPage, stack.account, ownerAccount, approval);
-    await approveDesktop(approvalPage, ownerAccount);
-    await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-    const syncSwitch = page.getByRole("switch", { name: "Sync this workspace" });
-    await expect(syncSwitch).toHaveAttribute("aria-checked", "true");
+    await connectOwner(owner, await approvalContext.newPage(), stack, ownerAccount);
     await closeCanvasSyncSettings(page);
     await waitForWorkspaceFile(page, workspaceId, existing);
 

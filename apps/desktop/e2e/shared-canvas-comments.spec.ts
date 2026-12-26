@@ -1,7 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
@@ -10,31 +9,27 @@ import {
   openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-type Access = "view" | "comment" | "edit";
 const OWNER = "e2e-comments-owner";
 const RECIPIENT = "e2e-comments-recipient";
 const OWNER_WS = "shared-comments-owner";
 const QUESTION = "Is one float enough for the fair?";
 
-// Sam shares a canvas with Kai at one level and has already commented on its
+// Sam shares a canvas with Kai for comments and has already commented on its
 // page. Kai opens the canvas in dohc's shared view and opens the page from
 // Files, where Sam's comment sits beside it. `run` gets both windows and the
 // owner's read of the page's comments.
 async function withSharedComment(
-  access: Access,
   run: (session: {
     owner: Page;
     page: Page;
-    pagePath: string;
     threadId: string;
     ownerComments: () => Promise<
-      Array<{ messages: string[]; authors: string[]; quote?: string; resolved: number; id: string }>
+      Array<{ messages: string[]; authors: string[]; resolved: number; id: string }>
     >;
     // Kai comes back to the window, which pulls the share again.
     refocus: () => Promise<void>;
@@ -48,26 +43,13 @@ async function withSharedComment(
   let recipient: LaunchedDesktopApp | null = null;
   try {
     relay = await spawnSyncRelay({ dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite") });
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
+
     owner = await launchDesktopApp({ workspace: ownerTemp });
     const ownerPage = owner.page;
     await openWorkspaceFromFirstRun(ownerPage, ownerTemp);
@@ -112,7 +94,6 @@ async function withSharedComment(
               id: each.thread.id,
               messages: each.messages.map((message) => message.body),
               authors: each.messages.map((message) => message.authorDisplayName),
-              ...(each.thread.quote ? { quote: each.thread.quote } : {}),
               resolved: each.resolvedMarks.length,
             }));
       }, onPage);
@@ -123,7 +104,7 @@ async function withSharedComment(
         workspaceId: OWNER_WS,
         recipientEmail: `${RECIPIENT}@dohc.test`,
         paths: [folder],
-        access,
+        access: "comment" as const,
       },
     );
     await seedCloudCredentials(recipientTemp, {
@@ -158,7 +139,7 @@ async function withSharedComment(
     // the account instead.
     await expect(card.getByTestId("file-comment-message").first()).toContainText(OWNER);
 
-    await run({ owner: ownerPage, page, pagePath, threadId, ownerComments, refocus, shared });
+    await run({ owner: ownerPage, page, threadId, ownerComments, refocus, shared });
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
@@ -168,7 +149,7 @@ async function withSharedComment(
 
 test("a Comment recipient replies, starts a comment and resolves, and the owner sees each", async () => {
   test.setTimeout(300_000);
-  await withSharedComment("comment", async ({ owner, page, threadId, ownerComments, refocus }) => {
+  await withSharedComment(async ({ owner, page, threadId, ownerComments, refocus }) => {
     await expect(page.getByText("You can comment. Ask")).toBeVisible();
     const card = page.locator(`[data-testid="file-comment"][data-thread-id="${threadId}"]`);
     await card.click();
@@ -218,7 +199,7 @@ test("a Comment recipient replies, starts a comment and resolves, and the owner 
 
 test("a comment posted as the owner lowers the share to View stays with Kai, who learns it was not sent", async () => {
   test.setTimeout(300_000);
-  await withSharedComment("comment", async ({ owner, page, ownerComments, refocus, shared }) => {
+  await withSharedComment(async ({ owner, page, ownerComments, refocus, shared }) => {
     const late = "Posted as the level dropped.";
     await page.getByTestId("file-comment-new").click();
     const draft = page.getByTestId("file-comment-draft-composer");

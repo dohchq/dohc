@@ -1,3 +1,4 @@
+import { claimRelayWorkspace } from "./relayPeer";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
@@ -184,6 +185,32 @@ export async function seedCloudCredentials(
   );
 }
 
+// Single-workspace owners only. Claim directly, even when the desktop connects through a proxy.
+export async function seedSyncedOwner(
+  workspace: TempWorkspace,
+  {
+    baseUrl,
+    serverUrl = baseUrl,
+    userId,
+    workspaceId,
+    email,
+  }: {
+    baseUrl: string;
+    serverUrl?: string;
+    userId: string;
+    workspaceId: string;
+    email?: string;
+  },
+): Promise<void> {
+  const token = `test:${userId}`;
+  await claimRelayWorkspace({ baseUrl, token, workspaceId });
+  await seedWorkspaceManifest(workspace, workspaceId);
+  await seedWorkspaceRegistry(workspace, [
+    { workspaceId, rootPath: workspace.rootPath, remote: { serverUrl, ownerUserId: userId } },
+  ]);
+  await seedCloudCredentials(workspace, { serverUrl, relayUrl: serverUrl, userId, token, email });
+}
+
 export async function writeWorkspaceFiles(
   workspace: Pick<TempWorkspace, "rootPath">,
   files: WorkspaceFileWrite[],
@@ -228,6 +255,15 @@ export async function chooseJoinFolder(page: Page): Promise<void> {
   const chip = page.getByTestId("join-choose-folder");
   await chip.click();
   await expect(chip).toHaveAttribute("title", /.+/);
+}
+
+export async function joinByCode(page: Page, workspaceId: string, relayUrl: string) {
+  await page.getByTestId("first-run-join-synced").click();
+  await page.getByRole("button", { name: "Use a workspace code" }).click();
+  await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
+  await chooseJoinFolder(page);
+  await page.getByTestId("join-workspace-start").click();
+  await waitForWorkspaceReady(page);
 }
 
 export async function waitForWorkspaceReady(page: Page): Promise<void> {
@@ -505,11 +541,15 @@ export async function createCanvasList(
 }
 
 /** Picks an item from a widget's Widget settings menu, or from the rows its More row opens. */
-export async function widgetMenu(widget: Locator, item: string): Promise<void> {
+export async function widgetMenu(
+  widget: Locator,
+  item: string,
+  role: "menuitem" | "menuitemradio" = "menuitem",
+): Promise<void> {
   await widget.getByRole("button", { name: "Widget settings", exact: true }).click();
   const menu = widget.page().getByRole("menu", { name: "Widget settings", exact: true });
   await expect(menu).toBeVisible();
-  const entry = menu.getByRole("menuitem", { name: item, exact: true });
+  const entry = menu.getByRole(role, { name: item, exact: true });
   const more = menu.getByRole("menuitem", { name: "More", exact: true });
   await expect(entry.or(more).first()).toBeVisible();
   if (!(await entry.isVisible())) await more.click();

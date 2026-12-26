@@ -1,4 +1,4 @@
-import { expect } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +12,6 @@ import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
 import { datasetDefinitionFromDrafts } from "../../src/renderer/collections/datasetDefinitionFromDrafts";
 import { installPrivateAgent } from "./agentTools";
 import { runDohcCli, waitForCliEndpoint } from "./dohcCli";
-import { claimRelayWorkspace } from "./relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./syncRelay";
 import {
   canvasWidget,
@@ -24,13 +23,12 @@ import {
   openWorkspaceFromFirstRun,
   placeCanvasTable,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
 } from "./workspace";
 
-export type Described = {
+type Described = {
   dataset: {
     datasetId: string;
     revision: number;
@@ -49,6 +47,85 @@ type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha25
   fields: Record<string, string>;
   op(kind: string): { operationId: string };
 };
+
+export function canvasGrant(desk: Page, folder: string, user: string) {
+  return desk.evaluate(
+    async ({ path, user }) => {
+      const api = window.dohcDesktop!;
+      const row = (await api.listRelayShares()).granted.find(
+        (entry) =>
+          entry.revokedAtMs === null &&
+          entry.recipientUserId === user &&
+          JSON.stringify(entry.selector) === JSON.stringify({ paths: [path], versionId: null }),
+      )!;
+      const details = await api.getShareCopyDetails({
+        shareId: row.shareId,
+        grantId: row.grantId,
+      });
+      return {
+        shareId: row.shareId,
+        grantId: row.grantId,
+        shareCode: details.status === "active" ? details.shareCode : "",
+        subjectName: row.subjectName,
+      };
+    },
+    { path: folder, user },
+  );
+}
+
+export function canvasLists(page: () => Page, workspaceId: string, folder: string) {
+  const dataset = <T>(input: Record<string, unknown>) =>
+    page().evaluate(
+      async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
+      { workspaceId, ...input },
+    );
+
+  async function seedLists(handoff = false) {
+    // Each list keeps its Collection in the Library, outside the shared folder.
+    const pathOf = async (name: string) =>
+      (
+        await dataset<{ datasets: Array<{ datasetPath: string; name: string }> }>({
+          action: "list",
+        })
+      ).datasets.find((entry) => entry.name === name)?.datasetPath;
+    const seeded = async (name: string, value: string) => {
+      await expect.poll(() => pathOf(name), { timeout: 30_000 }).toBeTruthy();
+      const datasetPath = (await pathOf(name))!;
+      expect(datasetPath.startsWith(folder)).toBe(false);
+      const { dataset: described } = await dataset<Described>({ action: "describe", datasetPath });
+      const op = (kind: string) => described.operations.find((entry) => entry.kind === kind)!;
+      const pinned = {
+        datasetPath,
+        revision: described.revision,
+        revisionSha256: described.revisionSha256,
+      };
+      const fields = Object.fromEntries(
+        described.tables[0]!.fields.map((entry) => [entry.name, entry.fieldId]),
+      );
+      const values =
+        handoff && name === "Stock"
+          ? {
+              [fields.Name!]: "Medium shirts",
+              [fields.Available!]: 18,
+              [fields["Draft order"]!]: 20,
+            }
+          : { [fields.Name!]: value };
+      await dataset({
+        action: "invoke",
+        ...pinned,
+        operationId: op("create").operationId,
+        input: { values },
+        idempotencyKey: `seed-${name}`,
+      });
+      return { ...pinned, datasetId: described.datasetId, op, field: fields.Name!, fields };
+    };
+    const stock = await seeded("Stock", "Lanterns");
+    const prices = await seeded("Prices", "Secret price");
+
+    return { stock, prices };
+  }
+  return { dataset, seedLists };
+}
 
 export async function withReceivedCanvas(
   check: (share: {
@@ -120,25 +197,12 @@ export async function withReceivedCanvas(
     });
     proxy?.routeRelayTo(relay.baseUrl);
     const origin = proxy?.origin ?? relay.baseUrl;
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: origin, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: origin,
-      relayUrl: origin,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      serverUrl: origin,
+      email: `${OWNER}@dohc.test`,
     });
 
     owner = await launchDesktopApp({ workspace: ownerTemp, env });
@@ -163,11 +227,7 @@ export async function withReceivedCanvas(
     const pagePath = `${folder}/Plan.md`;
     // New widgets cascade, so Stock, placed last, sits above Prices.
     await createCanvasList(owner.page, "Prices");
-    const dataset = <T>(input: Record<string, unknown>) =>
-      owner!.page.evaluate(
-        async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
-        { workspaceId: OWNER_WS, ...input },
-      );
+    const { dataset, seedLists } = canvasLists(() => owner!.page, OWNER_WS, folder);
     if (options.handoff) {
       const definition = datasetDefinitionFromDrafts({
         name: "Stock",
@@ -185,46 +245,7 @@ export async function withReceivedCanvas(
       expect(await dataset({ action: "create", definition })).toMatchObject({ kind: "approved" });
       await placeCanvasTable(owner.page, "Stock");
     } else await createCanvasList(owner.page, "Stock");
-    // Each list keeps its Collection in the Library, outside the shared folder.
-    const pathOf = async (name: string) =>
-      (
-        await dataset<{ datasets: Array<{ datasetPath: string; name: string }> }>({
-          action: "list",
-        })
-      ).datasets.find((entry) => entry.name === name)?.datasetPath;
-    const seeded = async (name: string, value: string) => {
-      await expect.poll(() => pathOf(name), { timeout: 30_000 }).toBeTruthy();
-      const datasetPath = (await pathOf(name))!;
-      expect(datasetPath.startsWith(folder)).toBe(false);
-      const { dataset: described } = await dataset<Described>({ action: "describe", datasetPath });
-      const op = (kind: string) => described.operations.find((entry) => entry.kind === kind)!;
-      const pinned = {
-        datasetPath,
-        revision: described.revision,
-        revisionSha256: described.revisionSha256,
-      };
-      const fields = Object.fromEntries(
-        described.tables[0]!.fields.map((entry) => [entry.name, entry.fieldId]),
-      );
-      const values =
-        options.handoff && name === "Stock"
-          ? {
-              [fields.Name!]: "Medium shirts",
-              [fields.Available!]: 18,
-              [fields["Draft order"]!]: 20,
-            }
-          : { [fields.Name!]: value };
-      await dataset({
-        action: "invoke",
-        ...pinned,
-        operationId: op("create").operationId,
-        input: { values },
-        idempotencyKey: `seed-${name}`,
-      });
-      return { ...pinned, datasetId: described.datasetId, op, field: fields.Name!, fields };
-    };
-    const stock = await seeded("Stock", "Lanterns");
-    const prices = await seeded("Prices", "Secret price");
+    const { stock, prices } = await seedLists(options.handoff);
     const plan = options.handoff
       ? "Avoid backorders. Check the draft against available stock."
       : "Bring the float to the fair.";

@@ -1,3 +1,4 @@
+import { connectOwner } from "./helpers/connectOwner";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -7,18 +8,11 @@ import {
   launchDesktopApp,
   type LaunchedDesktopApp,
 } from "./helpers/desktopApp";
-import {
-  approveDesktop,
-  createVerifiedAccount,
-  openDesktopApproval,
-  startSelfHostOnboardingStack,
-  trustFixtureCa,
-} from "./helpers/selfHostOnboarding";
+import { startSelfHostOnboardingStack, trustFixtureCa } from "./helpers/selfHostOnboarding";
 import {
   closeCanvasSyncSettings,
   createCanvas,
   createTempWorkspace,
-  openCanvasSyncSettings,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
   waitForWorkspaceFile,
@@ -91,16 +85,7 @@ test("@canvas-cutover-shares an owner signs in on a browser, lands on their canv
     const desk = desktop.page;
     const title = await test.step("the desktop syncs a canvas with a page", async () => {
       const opened = await openWorkspaceFromFirstRun(desk, temp);
-      await openCanvasSyncSettings(desk);
-      await desk.getByTestId("settings-cloud-connect").click();
-      const approval = await openDesktopApproval(desktop!, approvalPage, stack!.relayUrl);
-      await createVerifiedAccount(approvalPage, stack!.account, account, approval);
-      await approveDesktop(approvalPage, account);
-      await expect(desk.getByTestId("settings-row-account")).toContainText(account.email);
-      await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
-        "aria-checked",
-        "true",
-      );
+      await connectOwner(desktop!, approvalPage, stack!, account);
       await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
       await closeCanvasSyncSettings(desk);
       await waitForWorkspaceFile(desk, opened.workspaceId, PATH);
