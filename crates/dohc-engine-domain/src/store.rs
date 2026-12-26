@@ -1462,22 +1462,29 @@ pub fn get_active_version_in(
     })
 }
 
-/// Whether `version_id` is the workspace version mirrored by the working tree.
-/// A missing explicit active row falls back to the canonical main version.
+/// Fall back to main when there is no explicit active version. Callers that
+/// allow an uninitialized workspace read an Option<String> for the SQL NULL.
+pub(crate) fn active_version_id<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<T, DomainError> {
+    conn.query_row(
+        "SELECT COALESCE(\
+           (SELECT version_id FROM active_versions WHERE workspace_id=?1),\
+           (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))",
+        [workspace_id],
+        |row| row.get(0),
+    )
+    .map_err(DomainError::sql_corrupt)
+}
+
+/// Whether the version is mirrored by the working tree.
 pub(crate) fn version_is_active(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<bool, DomainError> {
-    let active_version: Option<String> = conn
-        .query_row(
-            "SELECT COALESCE(                (SELECT version_id FROM active_versions WHERE workspace_id = ?1),                (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
-            params![workspace_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(active_version.as_deref() == Some(version_id))
+    Ok(active_version_id::<String>(conn, workspace_id)? == version_id)
 }
 
 pub(crate) fn write_result_from_moment(
@@ -1764,20 +1771,17 @@ fn workspace_main_version_id(
     .map_err(DomainError::sql_corrupt)
 }
 
-fn version_exists(
+pub(crate) fn version_exists(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<bool, DomainError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2",
-            params![workspace_id, version_id],
-            |row| row.get(0),
-        )
+    conn.prepare_cached("SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2")
+        .map_err(DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id], |_| Ok(()))
         .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(found.is_some())
+        .map(|row| row.is_some())
+        .map_err(DomainError::sql_corrupt)
 }
 
 fn name_taken(conn: &Connection, workspace_id: &str, name: &str) -> Result<bool, DomainError> {

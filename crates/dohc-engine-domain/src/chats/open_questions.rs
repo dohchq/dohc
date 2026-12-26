@@ -166,15 +166,7 @@ fn read(
     let mut files = Files {
         conn,
         workspace_id,
-        active_version: conn
-            .query_row(
-                "SELECT COALESCE( \
-                   (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
-                   (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
-                [workspace_id],
-                |row| row.get(0),
-            )
-            .map_err(DomainError::sql_corrupt)?,
+        active_version: crate::store::active_version_id(conn, workspace_id)?,
         shown: HashMap::new(),
         paths_left: MAX_PATHS,
     };
