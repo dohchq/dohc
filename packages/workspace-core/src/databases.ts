@@ -1,18 +1,11 @@
-import { isDohcMetadataPath } from "@dohc/workspace-contracts/workspace-paths";
+import { classifyPath, isDohcMetadataPath } from "./paths";
 
 // Local-first database rules. The on-disk .sqlite IS the user's canonical
 // artifact — visible and inspectable. Its raw bytes never travel through CRDT
 // text sync; structured edits flow as an append-only operation log, and the
 // transient WAL/journal sidecars are never synced as standalone files.
 
-const DB_EXT = /\.(?:db|sqlite|sqlite3)$/i;
 const SIDECAR = /^(.*\.(?:db|sqlite|sqlite3))-(?:wal|shm|journal)$/i;
-
-export type PathClassification = { kind: "database" } | { kind: "file" };
-
-export function classifyPath(path: string): PathClassification {
-  return DB_EXT.test(path) ? { kind: "database" } : { kind: "file" };
-}
 
 export function isDatabaseSidecar(path: string): boolean {
   return SIDECAR.test(path);
@@ -27,7 +20,7 @@ type DatabaseSyncStrategy = "operation-log" | "ignore" | "file-content";
 
 export function databaseSyncStrategy(path: string): DatabaseSyncStrategy {
   if (isDatabaseSidecar(path)) return "ignore";
-  if (!DB_EXT.test(path)) return "file-content";
+  if (classifyPath(path).kind === "file") return "file-content";
   return isDohcMetadataPath(path) ? "ignore" : "operation-log";
 }
 

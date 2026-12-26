@@ -1,6 +1,5 @@
 import { isAbsolutePathLike } from "@dohc/workspace-contracts/workspace-paths";
 import { SITE_SOURCE_CODE_EXT_RE } from "@dohc/workspace-contracts/domain-values";
-export { classifyPath, type PathClassification } from "./databases";
 
 export function defaultWorkspaceRoot(homeDir: string): string {
   return `${homeDir.replace(/\/+$/, "")}/dohc`;
@@ -159,6 +158,12 @@ export function stateFolderOverlap(
     path.startsWith(folder.endsWith("/") ? folder : `${folder}/`);
   if (state === root || within(state, root)) return "holds";
   return within(root, state) ? "inside" : null;
+}
+
+export type PathClassification = { kind: "database" } | { kind: "file" };
+
+export function classifyPath(relativePath: string): PathClassification {
+  return /\.(?:db|sqlite|sqlite3)$/i.test(relativePath) ? { kind: "database" } : { kind: "file" };
 }
 
 // The one extension -> media-type table (check-architecture-debt single-owner
