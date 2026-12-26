@@ -133,9 +133,8 @@ export interface ChatsHost {
   provisioned(change: ProvisionedChannel): void | Promise<void>;
   // How much of an engine failure a failed result reports (results.ts).
   errorDetail: ErrorDetail;
-  // One thread or message by its id, for a host whose store lists every
-  // thread and message these reads can reach. A host that hides some leaves
-  // this out, and every lookup reads its store's lists.
+  // Direct lookups must apply the same visibility rules as the lists.
+  // Hosts without direct lookups resolve handles through their lists.
   exact?: Pick<LinkedChatStore, "getThread" | "getMessage">;
 }
 
