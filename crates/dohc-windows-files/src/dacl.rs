@@ -2,21 +2,17 @@
 
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
-use windows_sys::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1,
-    SE_FILE_OBJECT,
-};
+use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
 use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileBasicInfo, GetFileInformationByHandleEx, READ_CONTROL,
+    CREATE_NEW, CreateFileW, FILE_BASIC_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+    GetFileInformationByHandleEx, READ_CONTROL,
 };
 
 use crate::private_dir::{Local, current_user, keeps_dacl, open, unsupported};
@@ -30,21 +26,11 @@ impl Dacl {
     /// gives `None`. Reading needs `READ_CONTROL`, which a file's owner has
     /// unless an OWNER RIGHTS entry takes it away.
     pub fn of_file_at(path: &Path) -> io::Result<Option<Self>> {
-        // Neither right is subject to another handle's sharing.
-        let file = match std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
-            .open(path)
-        {
-            Ok(file) => file,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        let kind = file.metadata()?.file_type();
-        if kind.is_symlink() || !kind.is_file() {
+        let Some(file) =
+            crate::staged::open_regular_file(path, READ_CONTROL | FILE_READ_ATTRIBUTES, 0)?
+        else {
             return Ok(None);
-        }
+        };
         let mut descriptor = std::ptr::null_mut();
         // SAFETY: The handle is open for this synchronous call. `descriptor`
         // is freed once, by `Local`.
@@ -82,23 +68,7 @@ impl Dacl {
             return Ok(None);
         }
         let sddl = format!("D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;{})", current_user()?);
-        let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
-        let mut descriptor = std::ptr::null_mut();
-        // SAFETY: The string ends with one null and outlives this synchronous
-        // call. The descriptor it returns is freed once, by `Local`.
-        #[allow(unsafe_code)]
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        if converted == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Some(Self(Local(descriptor))))
+        Ok(Some(Self(crate::private_dir::descriptor_from_sddl(&sddl)?)))
     }
 }
 
@@ -115,6 +85,10 @@ pub fn change_time_at(path: &Path) -> io::Result<Option<i64>> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
+    change_time(&file).map(Some)
+}
+
+pub(crate) fn change_time(file: &File) -> io::Result<i64> {
     let mut info = FILE_BASIC_INFO::default();
     // SAFETY: The handle is open and the output is writable for this
     // synchronous call, which retains neither.
@@ -130,7 +104,7 @@ pub fn change_time_at(path: &Path) -> io::Result<Option<i64>> {
     if read == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(Some(info.ChangeTime))
+    Ok(info.ChangeTime)
 }
 
 /// Create a file at `path`, open for writing, with `dacl` from the moment it
@@ -141,14 +115,7 @@ pub fn change_time_at(path: &Path) -> io::Result<Option<i64>> {
 /// new file has. Anything already at `path`, a link included, fails with
 /// `AlreadyExists`.
 pub fn create_new_with_dacl(path: &Path, dacl: Option<&Dacl>) -> io::Result<File> {
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if wide.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a file path contains a null character",
-        ));
-    }
-    wide.push(0);
+    let wide = crate::private_dir::wide(path)?;
     let attributes = dacl.map(|dacl| SECURITY_ATTRIBUTES {
         nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
         lpSecurityDescriptor: dacl.0.0,

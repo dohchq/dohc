@@ -37,25 +37,12 @@ pub fn volume_and_file_id(item: &File) -> io::Result<(u64, [u8; 16])> {
 /// exFAT volume, or a network share, does not count.
 pub fn keeps_file_ids(item: &File) -> io::Result<bool> {
     let handle = item.as_raw_handle() as HANDLE;
-    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
-    // SAFETY: The handle is open and the output is writable for this
-    // synchronous call, which retains neither. Only an item on a network
-    // share has a remote protocol.
-    #[allow(unsafe_code)]
-    let on_share = unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileRemoteProtocolInfo,
-            std::ptr::from_mut(&mut remote).cast(),
-            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
-        )
-    } != 0;
-    if on_share {
+    if on_share(item) {
         return Ok(false);
     }
     // The longest name Windows gives a file system, with its terminator.
     let mut name = [0u16; 261];
-    // SAFETY: As above. Windows writes at most `name.len()` characters.
+    // SAFETY: The handle remains open. Windows writes at most `name.len()` characters.
     #[allow(unsafe_code)]
     let read = unsafe {
         GetVolumeInformationByHandleW(
@@ -78,6 +65,24 @@ pub fn keeps_file_ids(item: &File) -> io::Result<bool> {
         .unwrap_or(name.len());
     let name = String::from_utf16_lossy(&name[..length]);
     Ok(matches!(name.as_str(), "NTFS" | "ReFS"))
+}
+
+pub(crate) fn on_share(item: &File) -> bool {
+    let handle = item.as_raw_handle() as HANDLE;
+    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
+    // SAFETY: The handle is open and the output is writable for this
+    // synchronous call, which retains neither. Only an item on a network
+    // share has a remote protocol.
+    #[allow(unsafe_code)]
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileRemoteProtocolInfo,
+            std::ptr::from_mut(&mut remote).cast(),
+            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
+        )
+    };
+    read != 0
 }
 
 #[cfg(test)]
