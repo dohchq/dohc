@@ -1,4 +1,4 @@
-//! Adversarial database builders and WAL helpers for the crash tier. A crash
+//! Foreign database fixture and WAL helpers for the crash tier. A crash
 //! is simulated by arming a single-shot fault at a named storage point and then
 //! dropping the store; "restart" is a fresh `EngineStore::open` on the same
 //! path. Durability is proven by what the reopened store contains.
@@ -6,25 +6,8 @@
 use rusqlite::Connection;
 use std::path::Path;
 
-/// Error type for the adversarial-fixture builders (they mix filesystem and
-/// raw-SQLite failures; neither is a storage-domain error).
+/// Fixture creation can fail in the filesystem or in SQLite.
 pub type FixtureResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
-
-/// Materialize an adversarial database stamped with a foreign schema version
-/// (default: the v1 TS fingerprint) and one table, so the fingerprint fence
-/// has something concrete to reject. The file is fully closed on return.
-pub fn write_fingerprint_db(db_path: &Path, schema_version: i64) -> FixtureResult {
-    if let Some(parent) = db_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let conn = Connection::open(db_path)?;
-    conn.execute_batch("CREATE TABLE legacy_marker (x INTEGER)")?;
-    conn.pragma_update(None, "user_version", schema_version)?;
-    // Explicit close so no handle lingers (Windows: an open handle blocks the
-    // subsequent fence open).
-    conn.close().map_err(|(_, err)| err)?;
-    Ok(())
-}
 
 /// Materialize a version-0 database that already holds a user table — a
 /// "foreign" store the initializer must refuse to write over.

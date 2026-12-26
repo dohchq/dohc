@@ -21,9 +21,8 @@
 //!    [`crate::harness::open_readonly_keeper`] across the writer's close and
 //!    assert with [`EngineDbScan::assert_scanned_wal`] that the WAL really was
 //!    among the bytes read.
-//! 3. **Ciphertext is stored as base64 `TEXT`.** A scan for the raw plaintext
-//!    bytes alone would miss a plaintext that was base64-encoded on the way in,
-//!    so [`EngineDbScan::assert_secret_plaintext_absent`] looks for both forms.
+//! 3. A raw UTF-8 search misses encoded text. [`EngineDbScan::assert_secret_plaintext_absent`]
+//!    also checks standard base64 and UTF-16LE.
 
 use crate::harness::{shm_sidecar, wal_sidecar};
 use dohc_engine_crypto::base64::encode_standard;
@@ -157,10 +156,7 @@ impl EngineDbScan {
     /// byte is a NUL, so the UTF-8 needle never matches.
     ///
     /// Use this for markers as well as whole bodies. A whole-body needle only
-    /// matches a leak of the entire file: a site that persisted just the secret
-    /// value, or one line of it, defeats it. That was the hole here — the body
-    /// gained all three forms while the distinctive marker assertions beside it
-    /// stayed UTF-8-only, so a UTF-16LE leak of the marker alone still passed.
+    /// matches a leak of the entire file and misses a single persisted line.
     ///
     /// # Panics
     ///
