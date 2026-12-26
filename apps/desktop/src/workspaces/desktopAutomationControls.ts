@@ -3,7 +3,10 @@ import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daem
 import { z } from "zod";
 import { createAutomationControls, type AutomationDeliveryStatus } from "./automationControls";
 import type { AutomationFileContent } from "@dohc/workspace-contracts/automation-controls";
-import { createOwnedWorkspaceFileReader } from "./ownedWorkspaceFileReader";
+import {
+  createOwnedWorkspaceFileReader,
+  resolveOwnedWorkspaceSharePath,
+} from "./ownedWorkspaceFileReader";
 import { engineGrantedSelector, recordedShareSelector } from "./shareViewRecords";
 import { resolveRegisteredShareViewFilesTarget } from "./shareViewFilesTarget";
 import type {
@@ -38,7 +41,7 @@ export function createDesktopAutomationControls<State>(input: {
   });
   async function shared(path: string) {
     operation.assertCurrent();
-    const found = await reader.resolveShare(path);
+    const found = await resolveOwnedWorkspaceSharePath(operation.workspace, path);
     operation.assertCurrent();
     if (!found) return null;
     const target = resolveRegisteredShareViewFilesTarget(operation.workspace, found.target);

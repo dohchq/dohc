@@ -1090,7 +1090,7 @@ import {
   storedShareMounts,
 } from "./workspaces/shareViewFilesTarget";
 import { createOwnedProjectionRepairer } from "./workspaces/ownedProjectionRepair";
-import { createOwnedWorkspaceFileReader } from "./workspaces/ownedWorkspaceFileReader";
+import { resolveOwnedWorkspaceSharePath } from "./workspaces/ownedWorkspaceFileReader";
 import {
   createDesktopWorkspaceReads,
   type DesktopWorkspaceReadsDependencies,
@@ -5919,10 +5919,10 @@ async function createShareViewRecord(
   input: CreateCollectionRecordPayload,
 ) {
   const files = createShareViewFilesForOperation(operation);
-  const found = await createOwnedWorkspaceFileReader({
-    workspace: operation.workspace,
-    files,
-  }).resolveShare(`${input.collectionPath}/collection.yaml`);
+  const found = await resolveOwnedWorkspaceSharePath(
+    operation.workspace,
+    `${input.collectionPath}/collection.yaml`,
+  );
   operation.assertCurrent();
   if (found) {
     const resolved = resolveRegisteredShareViewFilesTarget(operation.workspace, found.target);
@@ -10417,10 +10417,7 @@ async function ensureOwnedProjectionCurrent(
   relativePath: string,
 ): Promise<void> {
   await withPhysicalWorkspaceOperation(workspace.workspaceId, async (operation) => {
-    const routed = await createOwnedWorkspaceFileReader({
-      workspace: operation.workspace,
-      files: shareViewFiles,
-    }).resolveShare(relativePath);
+    const routed = await resolveOwnedWorkspaceSharePath(operation.workspace, relativePath);
     if (routed === null) return;
     await ensureOwnedProjectionTargetCurrent({
       rootPath: operation.workspace.rootPath,
@@ -15112,7 +15109,6 @@ function registerIpcHandlers(): AgentDoors {
             operation.assertCurrent();
             return work({
               workspace: operation.workspace,
-              attachmentId: operation.workspace.attachmentId,
               signal: operation.signal,
               isCurrent: operation.isCurrent,
             });

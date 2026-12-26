@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { recordIdFromBytes } from "@dohc/automation-executor/record-ids";
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath, rmdir, stat, unlink } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative } from "node:path";
@@ -79,7 +80,6 @@ import {
 import { extractInboxAttachmentLinks, rewriteInboxMovedNoteMarkdown } from "./workspaceInboxLinks";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 
-const BASE32_ALPHABET = "abcdefghijklmnopqrstuvwxyz234567";
 const MAX_FALLBACK_SCAN_FILES = 250;
 const MAX_FRONTMATTER_HEAD_BYTES = 16 * 1024;
 const MAX_INBOX_NOTE_READ_BYTES = 2 * 1024 * 1024;
@@ -143,20 +143,7 @@ class SourceTooLargeError extends Error {
 }
 
 export function mintInboxRecordId(): string {
-  const bytes = randomBytes(16);
-  let id = "rec_";
-  let buffer = 0;
-  let bits = 0;
-  for (const byte of bytes) {
-    buffer = ((buffer << 8) | byte) & 0xfff;
-    bits += 8;
-    while (bits >= 5) {
-      bits -= 5;
-      id += BASE32_ALPHABET[(buffer >>> bits) & 31];
-    }
-  }
-  if (bits > 0) id += BASE32_ALPHABET[(buffer << (5 - bits)) & 31];
-  return id;
+  return recordIdFromBytes(randomBytes(16));
 }
 
 function assertWritableInboxWorkspace(operation: InboxOperationLike): void {
@@ -421,22 +408,11 @@ function asString(value: CollectionValue | undefined): string | null {
   return typeof value === "string" ? value : null;
 }
 
-function asStatus(value: string | null): InboxStatus | null {
-  return value !== null && (INBOX_STATUSES as readonly string[]).includes(value)
-    ? (value as InboxStatus)
-    : null;
-}
-
-function asSource(value: string | null): InboxSource | null {
-  return value !== null && (INBOX_SOURCES as readonly string[]).includes(value)
-    ? (value as InboxSource)
-    : null;
-}
-
-function asKind(value: string | null): InboxKind | null {
-  return value !== null && (INBOX_KINDS as readonly string[]).includes(value)
-    ? (value as InboxKind)
-    : null;
+function inboxOption<T extends string>(
+  options: readonly T[],
+  value: CollectionValue | undefined,
+): T | null {
+  return options.find((option) => option === value) ?? null;
 }
 
 function recordToInboxSummary(record: CollectionRecord): InboxItemSummary {
@@ -446,9 +422,9 @@ function recordToInboxSummary(record: CollectionRecord): InboxItemSummary {
     id: record.id,
     path: record.path,
     title,
-    status: asStatus(asString(values.get("Status"))),
-    source: asSource(asString(values.get("Source"))),
-    kind: asKind(asString(values.get("Kind"))),
+    status: inboxOption(INBOX_STATUSES, values.get("Status")),
+    source: inboxOption(INBOX_SOURCES, values.get("Source")),
+    kind: inboxOption(INBOX_KINDS, values.get("Kind")),
     received: asString(values.get("Received")),
     url: asString(values.get("URL")),
     attachment: asString(values.get("Attachment")),
@@ -524,7 +500,9 @@ async function scanInboxRecordsFromDisk(
   const markdownNames = entries
     .filter((entry) => !entry.isSymbolicLink() && entry.isFile() && /\.md$/iu.test(entry.name))
     .map((entry) => entry.name)
+    // Incoming prefixes names with the capture date. Scan the newest dates first.
     .sort()
+    .reverse()
     .slice(0, MAX_FALLBACK_SCAN_FILES);
 
   const items: InboxItemSummary[] = [];
@@ -542,7 +520,7 @@ async function scanInboxRecordsFromDisk(
         "Incoming record",
       );
       const fields = await readFrontmatterMap(absolutePath);
-      const status = asStatus(asString(fields.get("Status")));
+      const status = inboxOption(INBOX_STATUSES, fields.get("Status"));
       if (statusFilter !== undefined && status !== statusFilter) continue;
       const id = asString(fields.get("id")) ?? relativePath;
       const title = asString(fields.get("Title")) ?? basename(name, extname(name));
@@ -551,8 +529,8 @@ async function scanInboxRecordsFromDisk(
         path: relativePath,
         title,
         status,
-        source: asSource(asString(fields.get("Source"))),
-        kind: asKind(asString(fields.get("Kind"))),
+        source: inboxOption(INBOX_SOURCES, fields.get("Source")),
+        kind: inboxOption(INBOX_KINDS, fields.get("Kind")),
         received: asString(fields.get("Received")),
         url: asString(fields.get("URL")),
         attachment: asString(fields.get("Attachment")),
@@ -615,8 +593,6 @@ export async function listInboxItems(
   };
 }
 
-const defaultTitleForCapture = defaultInboxCaptureTitle;
-
 async function waitForInboxIndexed(
   operation: InboxOperationLike,
   host: WorkspaceInboxHost,
@@ -662,19 +638,15 @@ async function waitForInboxIndexed(
         return;
       }
       checking = true;
-      void probe()
-        .then((status) => {
-          checking = false;
-          if (status !== "pending") {
-            finish();
-          } else if (rerun && !done) {
-            rerun = false;
-            check();
-          }
-        })
-        .catch(() => {
-          checking = false;
-        });
+      void probe().then((status) => {
+        checking = false;
+        if (status !== "pending") {
+          finish();
+        } else if (rerun && !done) {
+          rerun = false;
+          check();
+        }
+      });
     };
     const timer = setTimeout(finish, INBOX_RECONCILE_TIMEOUT_MS);
     operation.signal.addEventListener("abort", finish, { once: true });
@@ -699,7 +671,7 @@ export async function addInboxItem(
     throw new Error("Enter a title, link, or note to add to Incoming.");
   }
 
-  const title = defaultTitleForCapture({ title: cleanedTitle, url: validatedUrl, body });
+  const title = defaultInboxCaptureTitle({ title: cleanedTitle, url: validatedUrl, body });
   const kind: InboxKind = input.kind ?? (validatedUrl ? "link" : "note");
   const nowIso = new Date().toISOString();
   const datePrefix = nowIso.slice(0, 10);
@@ -1141,7 +1113,7 @@ export async function captureFilesToInbox(
         }
 
         await ensureInboxReady(false);
-        const title = defaultTitleForCapture({
+        const title = defaultInboxCaptureTitle({
           title: cleanedTitle,
           url: validatedUrl,
           body,
@@ -1537,7 +1509,6 @@ export async function moveInboxItem(
       author,
     });
     completedMoves.push(movedNote);
-    reserved.add(movedNote.toPath.toLowerCase());
 
     const settledNoteText = (
       await readBoundedRegularFile(
@@ -1643,13 +1614,13 @@ async function rewriteNoteWithHashGuard(
   author: MomentWriteAuthor,
   signal: AbortSignal,
   host: WorkspaceInboxHost,
-): Promise<string | undefined> {
+): Promise<void> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const currentText = (
       await readBoundedRegularFile(absolutePath, MAX_INBOX_NOTE_READ_BYTES, false)
     ).toString("utf8");
     const rewritten = transform(currentText);
-    if (rewritten === currentText) return undefined;
+    if (rewritten === currentText) return;
     const expectedContentHash = createHash("sha256").update(currentText, "utf8").digest("hex");
     try {
       const written = await host.capture.writeAuthoredFile(absolutePath, rewritten, author, {
@@ -1657,11 +1628,10 @@ async function rewriteNoteWithHashGuard(
         expectedContentHash,
       });
       requirePublishedWrite(relativePath, written);
-      return written.momentId;
+      return;
     } catch (error) {
       if (error instanceof AuthoredTextChangedError && attempt === 0) continue;
       throw error;
     }
   }
-  return undefined;
 }

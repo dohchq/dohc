@@ -32,10 +32,6 @@ export interface OwnedWorkspaceDatabaseReader {
 }
 
 export interface OwnedWorkspaceFileReader {
-  resolveShare(path: string): Promise<{
-    target: ShareViewFilesTarget;
-    path: string;
-  } | null>;
   readText(path: string): Promise<WorkspaceTextReadResult>;
   readAsset(
     path: string,
@@ -87,7 +83,6 @@ export function createOwnedWorkspaceFileReader(input: {
   type PreparedRead =
     | { kind: "local"; source: PreparedWorkspaceFileRead }
     | { kind: "share"; target: ShareViewFilesTarget; path: string };
-  const resolveShare = (path: string) => resolveOwnedWorkspaceSharePath(input.workspace, path);
 
   async function prepareRead(path: string): Promise<PreparedRead> {
     if (shareViewIsPresent(input.workspace.shareView)) {
@@ -135,39 +130,20 @@ export function createOwnedWorkspaceFileReader(input: {
         mediaType: source.mediaType,
       };
     }
-    const read = await input.files.read(prepared.target, {
-      kind: "asset",
-      path: prepared.path,
-    });
+    return { path: prepared.path, ...(await readShareAsset(prepared)) };
+  }
+
+  async function readShareAsset(prepared: Extract<PreparedRead, { kind: "share" }>) {
+    const read = await input.files.read(prepared.target, { kind: "asset", path: prepared.path });
     if (read.kind !== "asset") {
       throw new Error("Shared asset read returned an invalid result.");
     }
-    return { path: prepared.path, ...read };
+    return read;
   }
 
   const databaseReader = input.databaseReader ?? defaultDatabaseReader;
 
-  async function preparedDatabase(
-    path: string,
-  ): Promise<
-    | { kind: "local"; source: PreparedWorkspaceFileRead }
-    | { kind: "share"; path: string; bytes: Uint8Array }
-  > {
-    const prepared = await prepareRead(path);
-    if (prepared.kind === "local") return prepared;
-    const read = await input.files.read(prepared.target, {
-      kind: "asset",
-      path: prepared.path,
-    });
-    if (read.kind !== "asset") {
-      throw new Error("Shared database read returned an invalid result.");
-    }
-    return { kind: "share", path: prepared.path, bytes: read.bytes };
-  }
-
   return {
-    resolveShare,
-
     async readText(path) {
       const prepared = await prepareRead(path);
       if (prepared.kind === "local") {
@@ -186,19 +162,24 @@ export function createOwnedWorkspaceFileReader(input: {
     readAsset,
 
     async readDatabase(path) {
-      const prepared = await preparedDatabase(path);
+      const prepared = await prepareRead(path);
       if (prepared.kind === "local") {
         return databaseReader.readPrepared(path, prepared.source);
       }
-      return databaseReader.readBytes(path, prepared.bytes);
+      return databaseReader.readBytes(path, (await readShareAsset(prepared)).bytes);
     },
 
     async readDatabasePage(path, table, offset) {
-      const prepared = await preparedDatabase(path);
+      const prepared = await prepareRead(path);
       if (prepared.kind === "local") {
         return databaseReader.readPagePrepared(path, prepared.source, table, offset);
       }
-      return databaseReader.readPageBytes(path, prepared.bytes, table, offset);
+      return databaseReader.readPageBytes(
+        path,
+        (await readShareAsset(prepared)).bytes,
+        table,
+        offset,
+      );
     },
   };
 }

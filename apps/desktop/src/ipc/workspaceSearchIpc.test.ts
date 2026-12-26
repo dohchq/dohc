@@ -20,7 +20,6 @@ function harness() {
     workspaceId: "workspace-1",
     rootPath: "C:/workspace-1",
   };
-  const attachmentId = Symbol("workspace-1");
   const signal = new AbortController().signal;
   const owner = {
     start: vi.fn(async () => ({ settled: Promise.resolve() })),
@@ -37,7 +36,6 @@ function harness() {
       }
       return work({
         workspace,
-        attachmentId,
         signal,
         isCurrent: () => rendererSessionCurrent && activeWorkspaceId === workspace.workspaceId,
       });

@@ -79,6 +79,24 @@ describe("startRipgrepSearch (real rg)", () => {
     });
   }
 
+  it("distinguishes an unavailable search tool from a search with no matches", async () => {
+    const realRoot = await makeRoot();
+    for (const binary of [rgPath, join(realRoot, "missing-rg")]) {
+      const batches: SearchBatch[] = [];
+      const handle = startRipgrepSearch({
+        realRoot,
+        rgPath: binary,
+        searchId: "missing",
+        request: { query: "needle" },
+        onBatch: (batch) => batches.push(batch),
+      });
+      await handle.settled;
+      expect(batches).toHaveLength(1);
+      expect(batches[0]?.done).toBe(true);
+      expect(Boolean(batches[0]?.notice)).toBe(binary !== rgPath);
+    }
+  });
+
   it("finds matches, excludes .dohc/.git/node_modules content, ignores symlinks", async () => {
     const root = await makeRoot();
     await mkdir(join(root, ".dohc"), { recursive: true });
@@ -137,8 +155,6 @@ describe("startRipgrepSearch (real rg)", () => {
 });
 
 describe("createSearchRegistry", () => {
-  const attachmentId = Symbol("workspace-attachment");
-
   it("applies a path allowance through the registry and local runner", async () => {
     const registry = createSearchRegistry({ rgPath });
     const root = await createTestScratch("dohc-reg-");
@@ -159,7 +175,6 @@ describe("createSearchRegistry", () => {
           },
           {
             isCurrent: () => true,
-            attachmentId,
             signal: new AbortController().signal,
             allowPath: (path) => path === "canonical.md",
           },

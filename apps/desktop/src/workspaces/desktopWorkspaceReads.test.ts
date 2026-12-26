@@ -3,6 +3,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
+import { resolveOwnedWorkspaceSharePath } from "./ownedWorkspaceFileReader";
 import { createDesktopWorkspaceReads } from "./desktopWorkspaceReads";
 import { createOwnedProjectionRepairer } from "./ownedProjectionRepair";
 import type { RegistryEntry, ShareMountRecord } from "./registryStore";
@@ -193,10 +194,7 @@ describe("desktop workspace reads", () => {
     try {
       await test.startupAccessed.promise;
       expect(test.store.ensureMainVersion).not.toHaveBeenCalled();
-      const target = await test.reads.shareViewFilesTargetForPath(
-        test.workspace,
-        test.path("note.md"),
-      );
+      const target = await resolveOwnedWorkspaceSharePath(test.attached, test.path("note.md"));
       expect(target).toEqual({
         path: "note.md",
         target: { kind: "standalone", workspaceId: "workspace-a" },
@@ -278,7 +276,7 @@ describe("desktop workspace reads", () => {
     if (!ignoresCase) context.skip("this disk keeps case apart");
     // As main's ensureOwnedProjectionCurrent composes them for open and reveal.
     const open = async (requested: string) => {
-      const routed = await test.reads.shareViewFilesTargetForPath(test.workspace, requested);
+      const routed = await resolveOwnedWorkspaceSharePath(test.attached, requested);
       if (routed === null) throw new Error("Expected a shared path");
       return test.repair.run({
         rootPath: test.rootPath,

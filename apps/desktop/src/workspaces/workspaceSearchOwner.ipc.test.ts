@@ -76,7 +76,6 @@ function harness(input: { capture: boolean; rootPath: string }) {
         throw new Error("This workspace is not open. Open it again.");
       return work({
         workspace,
-        attachmentId: Symbol.for("workspace-1"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       });
@@ -137,7 +136,6 @@ describe("workspace search IPC handlers", () => {
       sender,
       {
         workspace: { workspaceId: "workspace-a", rootPath },
-        attachmentId: Symbol.for("workspace-a"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       },
@@ -154,7 +152,6 @@ describe("workspace search IPC handlers", () => {
       sender,
       {
         workspace: { workspaceId: "workspace-b", rootPath },
-        attachmentId: Symbol.for("workspace-b"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       },

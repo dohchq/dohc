@@ -54,6 +54,31 @@ describe("workspaceInboxLinks (CommonMark AST)", () => {
     expect(moved).toContain("[r1]: referenced.txt");
   });
 
+  it("keeps CRLF and reads quoted Attachment values as YAML", () => {
+    for (const value of [
+      "'Incoming/files/Bob''s notes.pdf'",
+      '"Incoming/files/Bob\\u0027s notes.pdf"',
+    ]) {
+      const markdown = ["---", "Status: New", "Attachment: " + value, "---", "Body"].join("\r\n");
+      expect(
+        rewriteInboxMovedNoteMarkdown(markdown, [
+          { fromPath: "Incoming/files/Bob's notes.pdf", toPath: "Filed/notes.pdf" },
+        ]),
+      ).toBe("---\r\nStatus: New\r\nAttachment: Filed/notes.pdf\r\n---\r\nBody");
+    }
+  });
+
+  it("distinguishes spaces from literal percent escapes when moving attachments", () => {
+    const moved = rewriteInboxMovedNoteMarkdown(
+      "[one](files/a%20b.pdf#one) [two](files/a%2520b.pdf) [three](files/a%20b.pdf)",
+      [
+        { fromPath: "Incoming/files/a b.pdf", toPath: "Filed/space.pdf" },
+        { fromPath: "Incoming/files/a%20b.pdf", toPath: "Filed/percent.pdf" },
+      ],
+    );
+    expect(moved).toBe("[one](space.pdf#one) [two](percent.pdf) [three](space.pdf)");
+  });
+
   it("rebases ordinary relative Markdown links and images across folder depths", () => {
     const markdown = [
       "---",

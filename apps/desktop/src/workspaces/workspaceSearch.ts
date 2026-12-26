@@ -9,6 +9,7 @@ import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-pa
 import { spawn } from "node:child_process";
 import { realpath, stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { SEARCH_EVENT_MAX_ENTRIES, SEARCH_EVENT_MAX_PREVIEW_CHARS } from "../ipc/channels";
 
 // Phase E5.0 content-search engine: spawns the bundled ripgrep
 // (@vscode/ripgrep — the exact engine VS Code uses) rooted at the real
@@ -21,12 +22,8 @@ import { createInterface } from "node:readline";
 // A new search, an explicit cancel, the renderer going away, and app quit
 // each kill the specific tracked child — never a pattern kill.
 
-// Bounds. The two the tests/renderer share are exported; the rest are pinned
-// through buildRipgrepArgs' visible argv in the unit tests.
-export const SEARCH_MAX_TOTAL_MATCHES = 2000;
-export const SEARCH_MAX_PREVIEW_CHARS = 250;
+const SEARCH_MAX_TOTAL_MATCHES = 2000;
 const SEARCH_MAX_MATCHES_PER_FILE = 200;
-const SEARCH_BATCH_MAX_ENTRIES = 50;
 const SEARCH_BATCH_FLUSH_MS = 30;
 const SEARCH_MAX_FILESIZE = "2M";
 const SEARCH_TERMINATION_GRACE_MS = 1_000;
@@ -67,7 +64,7 @@ export interface SearchResultEntry {
   line: number;
   column: number;
   // The matched line, trimmed of its newline and bounded to
-  // SEARCH_MAX_PREVIEW_CHARS — windowed around the match when the line is
+  // SEARCH_EVENT_MAX_PREVIEW_CHARS — windowed around the match when the line is
   // longer, with matchStart/matchEnd re-based into the window. The renderer
   // highlights with these offsets and never re-executes the pattern.
   preview: string;
@@ -80,10 +77,11 @@ export interface SearchBatch {
   entries: SearchResultEntry[];
   done: boolean;
   limitHit: boolean;
+  notice?: string;
 }
 
-// Builds the rg argv. Pure — unit tests pin the security-relevant shape:
-// structured --json output, the ALWAYS-on exclusions (defense in depth beyond
+// Build the rg arguments with structured --json output, the always-on
+// exclusions (defense in depth beyond
 // rg's own gitignore handling; `**/` so a nested .git/.dohc prunes too), the
 // file-size and per-file caps, and the `--` terminator so the user's query is
 // always a pattern, never a flag. --no-ignore + --hidden make search results
@@ -162,7 +160,7 @@ export function parseRipgrepLine(line: string): RgMatchData | null {
 // instead of off-by-N). The line's buffer is computed once by the caller —
 // a long line can carry hundreds of submatches, and re-encoding it per
 // submatch was a measurable main-process hot spot on prose fixtures.
-function byteToCharOffset(line: string, bytes: Buffer, byteOffset: number): number {
+export function byteToCharOffset(line: string, bytes: Buffer, byteOffset: number): number {
   if (byteOffset <= 0) return 0;
   if (byteOffset >= bytes.length) return line.length;
   if (bytes.length === line.length) return byteOffset;
@@ -208,12 +206,12 @@ export function toSearchEntries(data: RgMatchData): SearchResultEntry[] {
     const charEnd = byteToCharOffset(line, lineBytes, end);
     if (charStart >= line.length && line.length > 0) continue;
     let windowStart = 0;
-    if (line.length > SEARCH_MAX_PREVIEW_CHARS) {
+    if (line.length > SEARCH_EVENT_MAX_PREVIEW_CHARS) {
       // Lead-in of ~1/3 keeps the match visible with context on both sides.
-      windowStart = Math.max(0, charStart - Math.floor(SEARCH_MAX_PREVIEW_CHARS / 3));
-      windowStart = Math.min(windowStart, line.length - SEARCH_MAX_PREVIEW_CHARS);
+      windowStart = Math.max(0, charStart - Math.floor(SEARCH_EVENT_MAX_PREVIEW_CHARS / 3));
+      windowStart = Math.min(windowStart, line.length - SEARCH_EVENT_MAX_PREVIEW_CHARS);
     }
-    const preview = line.slice(windowStart, windowStart + SEARCH_MAX_PREVIEW_CHARS);
+    const preview = line.slice(windowStart, windowStart + SEARCH_EVENT_MAX_PREVIEW_CHARS);
     const matchStart = Math.max(0, Math.min(charStart - windowStart, preview.length));
     const matchEnd = Math.max(matchStart, Math.min(charEnd - windowStart, preview.length));
     entries.push({
@@ -241,7 +239,7 @@ export interface SearchExecution {
 
 // Spawns rg for one search and streams bounded batches to onBatch. The
 // final batch always carries done:true (even on error/kill) so the renderer
-// can settle its spinner. Batches flush at SEARCH_BATCH_MAX_ENTRIES or
+// can settle its spinner. Batches flush at SEARCH_EVENT_MAX_ENTRIES or
 // SEARCH_BATCH_FLUSH_MS, whichever first. Hitting SEARCH_MAX_TOTAL_MATCHES
 // kills the child by its tracked handle and flags limitHit.
 export function startRipgrepSearch(options: {
@@ -263,13 +261,14 @@ export function startRipgrepSearch(options: {
   });
 
   let total = 0;
+  let cancelled = false;
   let limitHit = false;
   let finished = false;
   let pending: SearchResultEntry[] = [];
   let flushTimer: NodeJS.Timeout | null = null;
   const settled = Promise.withResolvers<void>();
 
-  function flush(done: boolean): void {
+  function flush(done: boolean, notice?: string): void {
     if (flushTimer) {
       clearTimeout(flushTimer);
       flushTimer = null;
@@ -277,13 +276,18 @@ export function startRipgrepSearch(options: {
     if (pending.length === 0 && !done) return;
     const entries = pending;
     pending = [];
-    onBatch({ searchId, entries, done, limitHit });
+    onBatch({ searchId, entries, done, limitHit, ...(notice ? { notice } : {}) });
   }
 
-  function finish(): void {
+  function finish(code: number | null): void {
     if (finished) return;
     finished = true;
-    flush(true);
+    // ripgrep exits with 1 for a successful search with no matches.
+    const failed = !cancelled && !limitHit && code !== 0 && code !== 1;
+    flush(
+      true,
+      failed ? "Search could not finish. Some matches may be missing. Try again." : undefined,
+    );
     settled.resolve();
   }
 
@@ -304,7 +308,7 @@ export function startRipgrepSearch(options: {
       if (total >= SEARCH_MAX_TOTAL_MATCHES) break;
       pending.push(entry);
       total += 1;
-      if (pending.length >= SEARCH_BATCH_MAX_ENTRIES) flush(false);
+      if (pending.length >= SEARCH_EVENT_MAX_ENTRIES) flush(false);
     }
     if (total >= SEARCH_MAX_TOTAL_MATCHES) {
       limitHit = true;
@@ -318,7 +322,7 @@ export function startRipgrepSearch(options: {
   // ignore-file noise; permission errors on individual files are not results).
   child.stderr.resume();
   child.on("close", finish);
-  child.on("error", finish);
+  child.on("error", () => finish(null));
 
   return {
     searchId,
@@ -326,36 +330,27 @@ export function startRipgrepSearch(options: {
     kill: (signal = "SIGTERM") => {
       // Idempotent after exit. The registry starts with SIGTERM, then uses
       // SIGKILL if the child does not emit its final close event in time.
+      cancelled = true;
       child.kill(signal);
     },
   };
 }
 
 async function settlesWithin(settled: Promise<void>, timeoutMs: number): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    let finished = false;
-    const finish = (didSettle: boolean): void => {
-      if (finished) return;
-      finished = true;
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    void settled.then(() => {
       clearTimeout(timer);
-      resolve(didSettle);
-    };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    void settled.then(
-      () => finish(true),
-      () => finish(true),
-    );
+      resolve(true);
+    });
   });
 }
 
-async function terminateSearch(search: {
-  handle: SearchHandle;
-  settled: Promise<void>;
-}): Promise<void> {
-  search.handle.kill("SIGTERM");
-  if (await settlesWithin(search.settled, SEARCH_TERMINATION_GRACE_MS)) return;
-  search.handle.kill("SIGKILL");
-  await settlesWithin(search.settled, SEARCH_TERMINATION_FINAL_MS);
+async function terminateSearch(handle: SearchHandle): Promise<void> {
+  handle.kill("SIGTERM");
+  if (await settlesWithin(handle.settled, SEARCH_TERMINATION_GRACE_MS)) return;
+  handle.kill("SIGKILL");
+  await settlesWithin(handle.settled, SEARCH_TERMINATION_FINAL_MS);
 }
 
 // Tracks at most one active search per owner (an owner is a renderer
@@ -364,9 +359,7 @@ async function terminateSearch(search: {
 // unit-testable; main.ts adapts webContents ids and quit hooks onto it.
 export function createSearchRegistry(deps: { rgPath: string; start?: typeof startRipgrepSearch }) {
   interface ActiveSearch {
-    readonly attachmentId: symbol;
     readonly handle: SearchHandle;
-    readonly childSettled: Promise<void>;
     readonly settled: Promise<void>;
     readonly completeTermination: () => void;
     termination?: Promise<void>;
@@ -376,10 +369,7 @@ export function createSearchRegistry(deps: { rgPath: string; start?: typeof star
   const stopActive = async (ownerId: number, search: ActiveSearch): Promise<void> => {
     search.termination ??= (async () => {
       try {
-        await terminateSearch({
-          handle: search.handle,
-          settled: search.childSettled,
-        });
+        await terminateSearch(search.handle);
       } finally {
         search.completeTermination();
         if (active.get(ownerId) === search) active.delete(ownerId);
@@ -399,13 +389,12 @@ export function createSearchRegistry(deps: { rgPath: string; start?: typeof star
       request: WorkspaceSearchRequest,
       onBatch: (batch: SearchBatch) => void,
       options: {
-        attachmentId: symbol;
         signal: AbortSignal;
         isCurrent: () => boolean;
         allowPath?: (path: string) => boolean;
       },
     ): Promise<SearchExecution | null> {
-      const { attachmentId, signal, isCurrent, allowPath } = options;
+      const { signal, isCurrent, allowPath } = options;
       const realRoot = await realpath(rootPath);
       if (!(await stat(realRoot)).isDirectory()) {
         throw new Error("Workspace root is not a directory");
@@ -428,11 +417,7 @@ export function createSearchRegistry(deps: { rgPath: string; start?: typeof star
         allowPath,
         onBatch: (batch) => {
           const current = active.get(ownerId);
-          if (
-            signal.aborted ||
-            current?.handle !== handle ||
-            current.attachmentId !== attachmentId
-          ) {
+          if (signal.aborted || current?.handle !== handle) {
             return;
           }
           onBatch(batch);
@@ -440,7 +425,7 @@ export function createSearchRegistry(deps: { rgPath: string; start?: typeof star
       });
       const onAbort = (): void => {
         const current = active.get(ownerId);
-        if (current?.handle !== handle || current.attachmentId !== attachmentId) {
+        if (current?.handle !== handle) {
           return;
         }
         void stopActive(ownerId, current);
@@ -453,9 +438,7 @@ export function createSearchRegistry(deps: { rgPath: string; start?: typeof star
         if (active.get(ownerId) === entry) active.delete(ownerId);
       });
       entry = {
-        attachmentId,
         handle,
-        childSettled: handle.settled,
         settled,
         completeTermination: terminationComplete.resolve,
       };

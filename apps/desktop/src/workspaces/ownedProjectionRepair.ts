@@ -13,10 +13,6 @@ import { workspacePathKey } from "./workspacePathKey";
 type ProjectionOwner = Pick<ShareViewFiles, "projectionStatus" | "reconcile">;
 type RepairOutcome = Extract<ShareViewReconcileOutcome, { kind: "repair" }>;
 
-// A held file's disk file is not the share's copy, so reads skip it instead
-// of failing the view.
-const isHold = isHeldSharePath;
-
 export function createOwnedProjectionRepairer(files: ProjectionOwner) {
   /** Resolves with the share-relative paths held back from the folder. */
   return async function ensureOwnedProjectionTargetCurrent(input: {
@@ -115,14 +111,12 @@ function repairChangedNothing(
   held: ReadonlyMap<string, UnjournalablePath>,
 ): boolean {
   if (!onlyHeld(status, held)) return false;
-  const { kind, repairedPaths, unjournalablePaths, failedPaths, ...unnamed } = outcome;
+  const { kind: _kind, repairedPaths, unjournalablePaths, failedPaths, ...unnamed } = outcome;
   const unnamedFields: Record<string, never> = unnamed;
   return (
     Object.keys(unnamedFields).length === 0 &&
-    kind === "repair" &&
     repairedPaths === 0 &&
     Array.isArray(unjournalablePaths) &&
-    unjournalablePaths.every(isHold) &&
     Array.isArray(failedPaths) &&
     failedPaths.length === 0
   );
@@ -134,7 +128,8 @@ function assertOwnedProjectionRepair(
   if (outcome.kind !== "repair") {
     throw new Error("Shared file repair returned an invalid result.");
   }
-  const unrepairable = outcome.unjournalablePaths.filter((entry) => !isHold(entry));
+  // Reads skip held files because the on-disk bytes differ from the shared copy.
+  const unrepairable = outcome.unjournalablePaths.filter((entry) => !isHeldSharePath(entry));
   if (unrepairable.length > 0) {
     throw new Error(unjournalablePathMessages(unrepairable).join(" "));
   }

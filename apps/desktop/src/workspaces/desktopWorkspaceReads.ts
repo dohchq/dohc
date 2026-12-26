@@ -39,18 +39,6 @@ export interface DesktopWorkspaceReadsDependencies {
 export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsDependencies) {
   const { withPhysicalWorkspaceOperation, isRecordValue } = dependencies;
 
-  async function shareViewFilesTargetForPath(
-    workspace: { workspaceId: string },
-    relativePath: string,
-  ): Promise<{ target: ShareViewFilesTarget; path: string } | null> {
-    return withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
-      createOwnedWorkspaceFileReader({
-        workspace: operation.workspace,
-        files: dependencies.shareViewFiles,
-      }).resolveShare(relativePath),
-    );
-  }
-
   // Share-backed reads answer from the engine share store, and a restored
   // share tab's first read can precede the daemon handshake (the window loads
   // during it). Ungated, that read errors once and nothing retries it: a
@@ -247,7 +235,6 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
   }
 
   return {
-    shareViewFilesTargetForPath,
     readOwnedWorkspaceText,
     readOwnedWorkspaceTextFor,
     readOwnedWorkspaceAsset,
