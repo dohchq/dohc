@@ -593,13 +593,13 @@ export function cancelPersonalAuthorization(
   });
 }
 
-function hasAgentRoom(storage: StorageContext, ownerUserId: string): boolean {
+function rosterSize(storage: StorageContext, ownerUserId: string): number {
   const row = storage.db
     .prepare(
-      "SELECT count(*) AS active FROM sync_relay_personal_agents WHERE owner_user_id = ? AND status != 'removed'",
+      "SELECT count(*) AS size FROM sync_relay_personal_agents WHERE owner_user_id = ? AND status != 'removed'",
     )
     .get(ownerUserId);
-  return Number(row!.active) < PERSONAL_AGENTS_PER_ACCOUNT_LIMIT;
+  return Number(row!.size);
 }
 
 /**
@@ -639,7 +639,11 @@ export function allowPersonalAuthorization(
       agentEpoch = agent.epoch;
     } else {
       agentName = personalAgentName(input.agent.name);
-      if (agentName === null || !hasAgentRoom(storage, input.ownerUserId)) return null;
+      if (
+        agentName === null ||
+        rosterSize(storage, input.ownerUserId) >= PERSONAL_AGENTS_PER_ACCOUNT_LIMIT
+      )
+        return null;
     }
     storage.db
       .prepare(`UPDATE sync_relay_personal_agent_authorizations
@@ -1096,6 +1100,7 @@ export type PersonalAgentChangeResult =
       /** Parked waits here re-check, and pick up a workspace new to reach. */
       wakeWorkspaceIds: string[];
     }
+  | { ok: false; reason: "roster-full"; count: number; limit: number }
   | { ok: false; reason: "not-found" | "conflict" | "invalid" };
 
 /**
@@ -1186,12 +1191,20 @@ export function changePersonalAgent(
           .run(input.change.kind === "remove" ? "removed" : "signed_out", agent.agentId);
         ended = before;
         break;
-      case "restore":
-        if (!hasAgentRoom(storage, input.ownerUserId)) return { ok: false, reason: "conflict" };
+      case "restore": {
+        const count = rosterSize(storage, input.ownerUserId);
+        if (count >= PERSONAL_AGENTS_PER_ACCOUNT_LIMIT)
+          return {
+            ok: false,
+            reason: "roster-full",
+            count,
+            limit: PERSONAL_AGENTS_PER_ACCOUNT_LIMIT,
+          };
         storage.db
           .prepare("UPDATE sync_relay_personal_agents SET status = 'signed_out' WHERE agent_id = ?")
           .run(agent.agentId);
         break;
+      }
     }
     const revision = bumpRoster(storage, input.ownerUserId);
     return {

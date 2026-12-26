@@ -386,6 +386,11 @@ export function createPersonalAgents(input: {
         nowMs: input.nowMs(),
       });
       if (!result.ok) {
+        if (result.reason === "roster-full")
+          throw relayError(
+            "conflict",
+            `This account allows up to ${result.limit} personal agents and already has ${result.count}. Remove an agent before restoring this one.`,
+          );
         if (result.reason === "conflict") throw relayError("conflict");
         if (result.reason === "invalid") throw badRequest(`${route.action} is invalid`);
         throw notFound();

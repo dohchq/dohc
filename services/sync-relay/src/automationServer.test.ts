@@ -416,6 +416,39 @@ const payRunRecord = (claimId: string): StoredRun => ({
 });
 
 describe("a server that runs a workspace's automations", () => {
+  it("still tells the owner about a hold after a failure notice could not be posted", async () => {
+    const { storage, h } = await relay();
+    const s = await server(storage, h);
+    const { options, holds } = await s.openReplica();
+    const error = new Error("notice unavailable");
+    vi.spyOn(storage, "postNotice").mockImplementationOnce(() => {
+      throw error;
+    });
+    await expect(
+      options.reportFailure({
+        failure: {
+          automationId: PRESSED,
+          claimId: "failed-press",
+          generation: 1,
+          datasetInstance: null,
+          neverStarted: false,
+          chainStopped: false,
+          error: "Record not found",
+          updatedAtMs: clock,
+        },
+        name: "Pay",
+        collectionPath: "Tasks",
+        startedBy: null,
+        replaces: null,
+      }),
+    ).rejects.toBe(error);
+    holds.push(HELD);
+    options.onHoldsChanged();
+    await vi.waitFor(() =>
+      expect(notices(storage, OWNER)).toMatchObject([{ title: 'Automation "Pay" is waiting' }]),
+    );
+  });
+
   it("sends a notice about an included list through the canvas share that reads it", async () => {
     const { storage, h } = await relay();
     const shareId = await createShare(h, OWNER, WORKSPACE, {

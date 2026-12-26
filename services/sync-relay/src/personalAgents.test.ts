@@ -1367,9 +1367,14 @@ describe("removing a personal agent", () => {
     for (let i = 0; i < PERSONAL_AGENTS_PER_ACCOUNT_LIMIT; i++) add.run(id(i), agent.agentId);
     const client = await registerClient(f);
     const requestId = await beginRequest(f, client, WS_A);
-    expect.soft((await allow(f, requestId)).status).toBe(404);
+    expect((await allow(f, requestId)).status).toBe(404);
     const restore = () => owner(f, `/${agent.agentId}/restore`, { method: "POST" });
-    expect.soft((await restore()).status).toBe(409);
+    const full = await restore();
+    expect(full.status).toBe(409);
+    expect(await full.json()).toMatchObject({
+      code: "conflict",
+      error: `This account allows up to ${PERSONAL_AGENTS_PER_ACCOUNT_LIMIT} personal agents and already has ${PERSONAL_AGENTS_PER_ACCOUNT_LIMIT}. Remove an agent before restoring this one.`,
+    });
     await ok(
       await allow(f, await beginRequest(f, client, WS_A), {
         agent: { kind: "existing", agentId: id(0) },
