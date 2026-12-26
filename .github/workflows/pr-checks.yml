@@ -962,13 +962,18 @@ jobs:
         env:
           DOHC_DESKTOP_DIST: win-x64
         run: pnpm build:desktop
+      # A pull request compiles dohc's own crates without optimization, which takes
+      # about a quarter of the time. Every other run builds the engine that ships.
+      # This job saves no cache, so that engine never reaches another run.
       - name: Build the engine
         if: steps.windows-engine-bin.outputs.cache-hit != 'true'
-        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc
+        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }}
       - name: Verify cached engine binary
         if: steps.windows-engine-bin.outputs.cache-hit == 'true'
         shell: bash
-        run: test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+        run: |
+          test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+          echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check the package's settings
         run: pnpm smoke:package:desktop
       # The unpacked app only: no installer and no signing, which the release owns.

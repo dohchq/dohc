@@ -149,6 +149,41 @@ test("every JavaScript worker but the last, which only lints, installs the Rust 
   assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
 });
 
+test("only a pull request builds the Windows engine without optimization, and no check saves a cache", () => {
+  const { on, jobs } = load(workflow);
+  const build = jobs.windows.steps.find((step) => step.name === "Build the engine");
+  assert.equal(build.if, "steps.windows-engine-bin.outputs.cache-hit != 'true'");
+  const command = (event) =>
+    build.run
+      .replace(/\$\{\{.*?\}\}/gu, (part) => workflowExpression(part, workflowContext({ event })))
+      .trim();
+  const shipped = "pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc";
+  for (const event of Object.keys(on))
+    assert.equal(
+      command(event),
+      event === "pull_request" ? `${shipped} --unoptimized` : shipped,
+      event,
+    );
+  // The unoptimized engine sits at the path the optimized one is cached from.
+  for (const [name, job] of Object.entries(jobs))
+    for (const step of job.steps) {
+      assert.doesNotMatch(step.uses ?? "", /^actions\/cache(?:\/save)?@/u, `${name} saves a cache`);
+      if (step.uses?.startsWith("Swatinem/rust-cache@"))
+        assert.equal(step.with["save-if"], false, `${name} saves its Rust cache`);
+    }
+  // Desktop Release, Warm CI caches, and the local release and preview builds must never ask for it.
+  const { stdout } = spawnSync("git", ["grep", "-lF", "-e", "--unoptimized"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+  });
+  assert.deepEqual(stdout.trim().split("\n"), [
+    ".github/workflows/pr-checks.yml",
+    "apps/desktop/scripts/build-workspace-engine.mjs",
+    "scripts/ci-verdict-provenance.test.mjs",
+    "scripts/verification/artifact-inputs.test.mjs",
+  ]);
+});
+
 test("a push to main runs every gate and never stops a run in progress", () => {
   const { on, jobs, concurrency } = load(workflow);
   const push = workflowContext({ event: "push" });
