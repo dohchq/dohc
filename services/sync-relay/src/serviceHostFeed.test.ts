@@ -264,6 +264,8 @@ it("serves hosted rows unchanged and refuses private files, their blobs and coor
   expect(feed.nextCursor).toBeGreaterThan(feed.ops.at(-1)!.relaySeq);
   expect(feed.hasMore).toBe(false);
   expect(JSON.stringify(feed)).not.toMatch(/secret|object-private|object-view|object-b/);
+  // Only the owner's own log sends the bytes of typed updates with its rows.
+  expect(await f.read("&updates=true")).toEqual(feed);
 
   for (const sha256 of [A.sha256, Y.sha256]) expect(await f.blobStatus(sha256)).toBe(200);
   for (const sha256 of [P.sha256, YP.sha256, B.sha256, C.sha256])

@@ -6,10 +6,12 @@ mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, EpochRequest, EpochResponse,
@@ -326,6 +328,16 @@ pub struct HttpRelayTransport {
     hosted: bool,
     next_share_blobs_width: AtomicUsize,
     relay_accepts_gzip_request: std::sync::Arc<AtomicBool>,
+    /// The typed updates that came with the last log page, by digest. A download
+    /// takes them from here, and they are checked and stored like any other.
+    page_updates: std::sync::Mutex<Option<PageUpdates>>,
+}
+
+struct PageUpdates {
+    workspace_id: String,
+    replication_epoch: String,
+    stream_identity: String,
+    blobs: HashMap<String, Vec<u8>>,
 }
 
 impl std::fmt::Debug for HttpRelayTransport {
@@ -368,6 +380,7 @@ impl HttpRelayTransport {
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
                 relay_accepts_gzip_request,
+                page_updates: std::sync::Mutex::default(),
                 agent: Agent::with_parts(
                     config,
                     unix_socket::UnixConnector(socket_path.into())
@@ -473,6 +486,7 @@ impl HttpRelayTransport {
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
+            page_updates: std::sync::Mutex::default(),
         })
     }
 
@@ -617,6 +631,27 @@ impl HttpRelayTransport {
                     .limit_bytes
                     .checked_add(1)
                     .ok_or(RelayError::InvalidResponse)?;
+                let too_large = || RelayError::BlobTooLarge {
+                    constraint: "MAX_INGEST_BLOB_BYTES",
+                    limit_bytes: blob.limit_bytes,
+                    observed: ObservedBytes::AtLeast(read_limit_bytes),
+                };
+                if !self.hosted
+                    && blob.part.is_none()
+                    && let Some(page) = self.page_updates().as_ref()
+                    && page.workspace_id == req.workspace_id
+                    && page.replication_epoch == req.replication_epoch
+                    && page.stream_identity == req.stream_identity
+                    && let Some(bytes) = page.blobs.get(&blob.sha256)
+                {
+                    if bytes.len() > blob.limit_bytes {
+                        return Err(too_large());
+                    }
+                    return Ok(BlobDownloadResponse {
+                        bytes: bytes.clone(),
+                        parts: None,
+                    });
+                }
                 let url = self.workspace_url(
                     &req.workspace_id,
                     &format!("{}/blobs/{}", self.feed(), encode_segment(&blob.sha256)),
@@ -677,12 +712,7 @@ impl HttpRelayTransport {
                 let (read_limit_bytes, overflow) = if lists_parts {
                     (MAX_FILE_PARTS_LIST_BYTES, RelayError::InvalidResponse)
                 } else {
-                    let overflow = RelayError::BlobTooLarge {
-                        constraint: "MAX_INGEST_BLOB_BYTES",
-                        limit_bytes: blob.limit_bytes,
-                        observed: ObservedBytes::AtLeast(read_limit_bytes),
-                    };
-                    (read_limit_bytes, overflow)
+                    (read_limit_bytes, too_large())
                 };
                 let (bytes, _) = self.bytes_cancellable(
                     response,
@@ -713,6 +743,12 @@ impl HttpRelayTransport {
             results.push(result);
         }
         Ok(BlobDownloadBatchResponse { results })
+    }
+
+    fn page_updates(&self) -> std::sync::MutexGuard<'_, Option<PageUpdates>> {
+        self.page_updates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn authorization(&self) -> String {
@@ -1342,6 +1378,8 @@ impl RelayTransport for HttpRelayTransport {
     }
 
     fn pull(&self, req: PullRequest) -> Result<PullResponse, RelayError> {
+        // A failed pull retires the previous page too.
+        *self.page_updates() = None;
         let url = self.workspace_url(
             &req.workspace_id,
             "/log",
@@ -1352,6 +1390,8 @@ impl RelayTransport for HttpRelayTransport {
                 ("limit", req.limit.to_string()),
                 ("includeReferences", req.include_work_references.to_string()),
                 ("referenceAfter", req.reference_after.unwrap_or_default()),
+                // An older relay ignores this, and each update is downloaded.
+                ("updates", "true".to_owned()),
             ],
         )?;
         let response = self
@@ -1359,12 +1399,25 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        let mut wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        let mut remaining = 128 * 1024;
+        let blobs = wire
+            .ops
+            .iter_mut()
+            .filter_map(|row| row.take_update(&mut remaining))
+            .collect();
+        let ops = workspace_envelopes(wire.ops, &req.workspace_id)?;
+        *self.page_updates() = Some(PageUpdates {
+            workspace_id: req.workspace_id,
+            replication_epoch: req.replication_epoch,
+            stream_identity: req.stream_identity,
+            blobs,
+        });
         Ok(PullResponse {
             work_references: wire.work_references,
             next_reference_after: wire.next_reference_after,
             reference_has_more: wire.reference_has_more,
-            ops: workspace_envelopes(wire.ops, &req.workspace_id)?,
+            ops,
             next_cursor: wire.next_cursor,
             has_more: wire.has_more,
         })
@@ -2400,9 +2453,35 @@ struct WireLogRow {
     // which it serves as a delete or a write.
     #[serde(default)]
     reach_move: Option<String>,
+    // The bytes of a small typed update, in base64, on the owner's pages only.
+    #[serde(default)]
+    update: Option<String>,
 }
 
 impl WireLogRow {
+    /// The digest this row names and the bytes that came with it. Bytes that
+    /// can't be read are left out, and downloaded instead.
+    fn take_update(&mut self, remaining: &mut usize) -> Option<(String, Vec<u8>)> {
+        let update = self.update.take()?;
+        if self.op_kind != "ydoc.update" || self.payload.get("isBaseState")?.as_bool()? {
+            return None;
+        }
+        let sha256 = self.payload.get("updateBlobSha256")?.as_str()?;
+        // Mirror the relay's per-update and per-page limits before retaining bytes.
+        let limit = (*remaining).min(1024);
+        if update.len() > limit.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(update)
+            .ok()?;
+        if bytes.len() > limit {
+            return None;
+        }
+        *remaining -= bytes.len();
+        Some((sha256.to_owned(), bytes))
+    }
+
     fn into_workspace_envelope(self, workspace_id: String) -> ReplicationEnvelope {
         ReplicationEnvelope {
             settlement_admission: self.settlement_admission,
@@ -2465,7 +2544,6 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use base64::Engine as _;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
@@ -2664,6 +2742,7 @@ mod tests {
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
+            page_updates: std::sync::Mutex::default(),
         }
     }
 

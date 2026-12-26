@@ -47,6 +47,8 @@ import {
   MAX_HELD_READ_KNOWN_ROWS,
   MAX_OPS_PER_REQUEST,
   MAX_ORIGIN_ID_CHARS,
+  MAX_PAGE_UPDATE_BYTES,
+  MAX_PAGE_UPDATES_BYTES,
 } from "./wireLimits";
 
 export type WorkspaceReplicationRoute =
@@ -114,6 +116,7 @@ export function createWorkspaceReplicationRoutes(
     | "logHasMoreThan"
     | "fetchLogCoordinate"
     | "getWorkspaceIdentity"
+    | "getBlobWithin"
     | "largeFiles"
     | "verifyWorkspaceIdentity"
     | "getEpochLogFloor"
@@ -508,7 +511,10 @@ export function createWorkspaceReplicationRoutes(
                 referenceHasMore: mappings.hasMore,
               }
             : {}),
-          ops: page.rows.map(servedLogOp),
+          ops:
+            url.searchParams.get("updates") === "true"
+              ? opsWithUpdates(route.workspaceId, page.rows)
+              : page.rows.map(servedLogOp),
           // A hidden epoch floor is a read filter, not a served log row. An
           // empty response therefore cannot advance the caller's cursor: the
           // strict page contract requires nextCursor to equal the final
@@ -539,6 +545,22 @@ export function createWorkspaceReplicationRoutes(
     }
 
     throw relayError("method_not_allowed");
+  }
+
+  /** The owner's rows, with the bytes of small typed updates, so that each needs no download of its own. */
+  function opsWithUpdates(workspaceId: string, rows: SyncRelayLogRow[]) {
+    let bytesLeft = MAX_PAGE_UPDATES_BYTES;
+    return rows.map((row) => {
+      const op = servedLogOp(row);
+      if (op.opKind !== "ydoc.update" || bytesLeft === 0) return op;
+      const { isBaseState, updateBlobSha256: sha256 } = op.payload as Record<string, unknown>;
+      if (isBaseState !== false || typeof sha256 !== "string") return op;
+      const maxBytes = Math.min(MAX_PAGE_UPDATE_BYTES, bytesLeft);
+      const bytes = storage.getBlobWithin({ workspaceId, sha256, maxBytes })?.bytes;
+      if (!bytes) return op;
+      bytesLeft -= bytes.byteLength;
+      return { ...op, update: Buffer.from(bytes).toString("base64") };
+    });
   }
 
   async function waitForLogChange(

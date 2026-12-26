@@ -34,3 +34,7 @@ export const MAX_ORIGIN_ID_CHARS = 256;
 // page should hold. Raising this one would only lengthen each replication
 // stall.
 export const MAX_OPS_PER_REQUEST = 500;
+// The largest typed update the owner's log page carries beside its row, and the
+// most bytes of them in one page. A desktop downloads every other update by itself.
+export const MAX_PAGE_UPDATE_BYTES = 1024;
+export const MAX_PAGE_UPDATES_BYTES = 128 * 1024;
