@@ -1,6 +1,6 @@
 //! Bringing large files to a relay, before the changes that name them.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
@@ -24,6 +24,9 @@ const MAX_ASKS: u8 = 3;
 #[derive(Default)]
 pub(crate) struct RelayContent {
     pub(crate) blobs: BTreeSet<String>,
+    /// Earlier refusals in this scan, by version, object and content. A
+    /// changed file gets a fresh attempt even when its old manifest failed.
+    pub(crate) refused: BTreeMap<(String, String, String), RelayError>,
     file: Option<FileUpload>,
     /// Something was uploaded, so the next call goes on from more than this one
     /// did, however slow the connection is.
@@ -195,7 +198,18 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     pass.uploaded = None;
                 }
                 Next::Upload(sha256) => {
-                    match self.upload_content(store, &identity, &file, &sha256, until, content) {
+                    let key = (
+                        file.version_id.clone(),
+                        file.object_id.clone(),
+                        sha256.clone(),
+                    );
+                    let result = match content.refused.get(&key) {
+                        Some(error) => Err(error.clone()),
+                        None => {
+                            self.upload_content(store, &identity, &file, &sha256, until, content)
+                        }
+                    };
+                    match result {
                         Ok(true) => pass.uploaded = Some(sha256),
                         Ok(false) => {
                             return Ok(LargeFilesSent {
@@ -205,6 +219,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         }
                         Err(error) if error.is_file_refusal() => {
                             content.file = None;
+                            content.refused.insert(key, error.clone());
                             pass.sent.refused.push(LargeFileRefusal {
                                 file,
                                 sha256,
@@ -293,6 +308,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             blobs,
             file: slot,
             has_sent,
+            ..
         } = content;
         if slot.as_ref().is_none_or(|upload| upload.sha256 != sha256) {
             *slot = Some(FileUpload::read(store, sha256)?);

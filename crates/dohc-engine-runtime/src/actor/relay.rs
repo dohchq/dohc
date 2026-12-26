@@ -439,6 +439,8 @@ pub(super) struct PullPermit {
     stop: Arc<Mutex<CancellationToken>>,
     /// The file on its way out. A push holds no permit.
     uploads: FileUploads,
+    /// One scan at a time, independent of ordinary pushes and pulls.
+    file_scan: Arc<tokio::sync::Mutex<relay_file_upload::FileScan>>,
     /// The files of a received share's page. Its pull holds no permit.
     share_files: ShareFiles,
     /// What the fetches of one page have read so far.
@@ -486,6 +488,15 @@ struct DeferredRelayTransport {
 }
 
 impl DeferredRelayTransport {
+    fn unfinished_files(&self) -> RelayOperationOutcome {
+        let sent = self
+            .push_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unfinished_large_files();
+        RelayOperationOutcome::LargeFilesSent(Some(sent))
+    }
+
     fn resolve<T>(
         &self,
         request: RelayIoRequest,
@@ -1608,6 +1619,18 @@ impl ActorHandle {
             downloads.fetch_begins();
         }
         let started = tokio::time::Instant::now();
+        let mut file_scan = if let RelayOperation::SendLargeFiles { workspace_id } = &operation {
+            let mut scan = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                () = tokio::time::sleep(relay_file_upload::MAX_FILE_PUSH) => return Ok(transport.unfinished_files()),
+                scan = self.pulls.file_scan.lock() => scan,
+            };
+            scan.begin(relay.account.as_ref(), workspace_id, &transport);
+            Some(scan)
+        } else {
+            None
+        };
         let answer = async {
             // Each step and each effect-free read stops on cancellation until a
             // request that may change the relay goes out. From then on the operation
@@ -1620,6 +1643,17 @@ impl ActorHandle {
             loop {
                 if token.is_cancelled() {
                     return Err(RuntimeError::Cancelled);
+                }
+                if let Some(scan) = &mut file_scan {
+                    let ready = tokio::select! {
+                        biased;
+                        () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                        () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
+                        ready = scan.ready(started, &transport) => ready?,
+                    };
+                    if !ready {
+                        return Ok(transport.unfinished_files());
+                    }
                 }
                 let queued_transport = transport.clone();
                 let queued_operation = operation.clone();
@@ -1745,6 +1779,14 @@ impl ActorHandle {
                             };
                             transport.complete(request, received.map(RelayIoResponse::ShareBlobs));
                             continue;
+                        } else if let Some(scan) = &mut file_scan
+                            && matches!(request, RelayIoRequest::UploadFile(_) | RelayIoRequest::BlobsHave(_))
+                        {
+                            if started.elapsed() >= relay_file_upload::MAX_FILE_PUSH {
+                                return Ok(transport.unfinished_files());
+                            }
+                            scan.check(request, self.pulls.stop(), &execute_io);
+                            continue;
                         } else if !request.uploads().is_empty() {
                             let files = request.uploads();
                             let account = relay.account.as_ref();
@@ -1757,12 +1799,7 @@ impl ActorHandle {
                             };
                             let Some(sent) = sent else {
                                 if matches!(operation, RelayOperation::SendLargeFiles { .. }) {
-                                    let sent = transport
-                                        .push_progress
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .unfinished_large_files();
-                                    return Ok(RelayOperationOutcome::LargeFilesSent(Some(sent)));
+                                    return Ok(transport.unfinished_files());
                                 }
                                 // The push sends what comes before the files, if
                                 // anything does, and else asks for them again.
@@ -1800,13 +1837,6 @@ impl ActorHandle {
                             () = io_token.cancelled() => return Err(RuntimeError::Cancelled),
                             result = execute_io(io_request, io_token.clone()) => result,
                         };
-                        // An edit can change which manifest or blob probe a
-                        // replay needs. A sign-in failure applies to them all.
-                        if matches!(operation, RelayOperation::SendLargeFiles { .. })
-                            && matches!(result, Err(RelayError::Unauthorized))
-                        {
-                            return Err(RuntimeError::Relay(RelayError::Unauthorized));
-                        }
                         transport.complete(request, result);
                     }
                     // The attempt's transaction ended and the actor is free. The
@@ -1847,6 +1877,16 @@ impl ActorHandle {
             }
         }
         .await;
+        if let Some(mut scan) = file_scan
+            && let RelayOperation::SendLargeFiles { workspace_id } = &operation
+        {
+            if matches!(&answer, Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) if sent.has_more)
+            {
+                scan.pause(relay.account, workspace_id.clone(), &transport);
+            } else {
+                *scan = Default::default();
+            }
+        }
         if let Some(downloads) = downloads {
             downloads.fetch_ends(&answer, &transport);
         }

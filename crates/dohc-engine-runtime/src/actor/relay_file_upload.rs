@@ -3,12 +3,106 @@
 use super::relay_file_downloads::UNCLAIMED_FOR;
 use super::*;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// A push waits for its files until this long after it began. The app gives it
 /// 30 seconds, and what comes before the files must still be sent in them.
-const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
+pub(super) const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
+
+/// A large-file call can run out of time even before the relay asks for a
+/// part. Carry the outstanding manifest or presence check into the next call
+/// along with the refusals it has already heard. Never carry file bytes.
+#[derive(Default)]
+pub(super) struct FileScan {
+    resume: Option<(Option<RelayConfiguration>, String, Instant)>,
+    progress: PushWorkspaceProgress,
+    pending: Option<PendingCheck>,
+}
+
+struct PendingCheck {
+    request: RelayIoRequest,
+    answer: Pin<Box<dyn Future<Output = Result<RelayIoResponse, RelayError>> + Send>>,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+impl FileScan {
+    pub(super) fn begin(
+        &mut self,
+        account: Option<&RelayConfiguration>,
+        workspace: &str,
+        transport: &DeferredRelayTransport,
+    ) {
+        if let Some((previous, home, at)) = self.resume.take()
+            && previous.as_ref() == account
+            && home == workspace
+            && at.elapsed() < UNCLAIMED_FOR
+        {
+            transport
+                .push_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_file_refusals(&mut self.progress);
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    pub(super) fn pause(
+        &mut self,
+        account: Option<RelayConfiguration>,
+        workspace: String,
+        transport: &DeferredRelayTransport,
+    ) {
+        self.resume = Some((account, workspace, Instant::now()));
+        let mut progress = transport
+            .push_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.progress.take_file_refusals(&mut progress);
+    }
+
+    pub(super) fn check<F, Fut>(
+        &mut self,
+        request: RelayIoRequest,
+        stop: CancellationToken,
+        execute_io: &F,
+    ) where
+        F: Fn(RelayIoRequest, CancellationToken) -> Fut,
+        Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
+    {
+        let token = stop.child_token();
+        self.pending = Some(PendingCheck {
+            answer: Box::pin(execute_io(request.clone(), token.clone())),
+            request,
+            _stop: token.drop_guard(),
+        });
+    }
+
+    /// Consume a reply even if the file changed while the caller was away.
+    /// A sign-in failure applies to the account. Every other answer is only
+    /// available to a replay of the exact request, including the feed.
+    pub(super) async fn ready(
+        &mut self,
+        started: Instant,
+        transport: &DeferredRelayTransport,
+    ) -> Result<bool, RuntimeError> {
+        let Some(mut check) = self.pending.take() else {
+            return Ok(true);
+        };
+        let Ok(result) = tokio::time::timeout_at(started + MAX_FILE_PUSH, &mut check.answer).await
+        else {
+            self.pending = Some(check);
+            return Ok(false);
+        };
+        if matches!(result, Err(RelayError::Unauthorized)) {
+            return Err(RuntimeError::Relay(RelayError::Unauthorized));
+        }
+        transport.complete(check.request, result);
+        Ok(true)
+    }
+}
 
 /// Whose files these are, and the feed they go to.
 #[derive(Clone, PartialEq, Eq)]

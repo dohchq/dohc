@@ -790,6 +790,82 @@ async fn a_new_edit_during_manifest_staging_cannot_hide_an_expired_sign_in() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_interrupted_manifest_checks_the_account_and_the_current_file() {
+    for (switch, refusal) in [
+        (false, RelayError::Unauthorized),
+        (true, RelayError::Unauthorized),
+        (false, RelayError::QuotaExceeded),
+    ] {
+        let _held = relay_slow_link_tests::hold_clock();
+        let (_scratch, path) = home();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&path, 1_100).unwrap().actor;
+        change_film(&actor).await;
+        let relay = Relay::new(Duration::ZERO);
+        let send = |account: &str, delay: bool| {
+            let relay = Arc::clone(&relay);
+            let refusal = refusal.clone();
+            actor.relay_with_io(
+                AnsweredBy {
+                    account: Some(RelayConfiguration {
+                        base_url: "https://relay.example".into(),
+                        socket_path: None,
+                        bearer_token: account.into(),
+                        #[cfg(debug_assertions)]
+                        allow_insecure_loopback_for_tests: false,
+                    }),
+                    native_settlements: false,
+                },
+                RelayOperation::SendLargeFiles {
+                    workspace_id: "ws".into(),
+                },
+                LeaseRegistry::default(),
+                CancellationToken::new(),
+                None,
+                move |request, _| {
+                    let relay = Arc::clone(&relay);
+                    let refusal = refusal.clone();
+                    async move {
+                        if delay {
+                            assert!(matches!(request, RelayIoRequest::UploadFile(_)));
+                            tokio::time::sleep(Duration::from_secs(25)).await;
+                            return Err(refusal);
+                        }
+                        relay.answer(request).await
+                    }
+                },
+            )
+        };
+        let first = relay_slow_link_tests::as_time_passes(&actor, send("one", true)).await;
+        assert!(
+            matches!(first, Ok(RelayOperationOutcome::LargeFilesSent(Some(ref sent))) if sent.has_more)
+        );
+        if !switch {
+            save_film(&actor, "film.mov", 2).await;
+        }
+        let second = send(if switch { "two" } else { "one" }, false);
+        let sent = relay_slow_link_tests::as_time_passes(&actor, second).await;
+        if !switch && refusal == RelayError::Unauthorized {
+            assert!(matches!(
+                sent,
+                Err(RuntimeError::Relay(RelayError::Unauthorized))
+            ));
+            assert!(relay.taken.lock().unwrap().is_empty());
+        } else {
+            let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+                panic!("{sent:?}")
+            };
+            assert!(
+                sent.has_changes && !sent.has_more && sent.refused.is_empty(),
+                "{sent:?}"
+            );
+            assert_eq!(relay.taken.lock().unwrap().len(), PARTS);
+        }
+        supervisor.close(&path).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_slow_second_file_still_reports_the_first_files_result() {
     for refused in [true, false] {
         let _held = relay_slow_link_tests::hold_clock();
@@ -835,6 +911,70 @@ async fn a_slow_second_file_still_reports_the_first_files_result() {
         assert_eq!(sent.refused.len(), usize::from(refused), "{sent:?}");
         supervisor.close(&path).unwrap();
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_manifest_refusals_leave_time_for_a_file_that_fits() {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    change_film(&actor).await;
+    for cut in 2..=4 {
+        save_film(&actor, &format!("film-{cut}.mov"), cut).await;
+    }
+    let relay = Relay::new(Duration::ZERO);
+    let order = std::cell::RefCell::new(Vec::new());
+    let mut finished = false;
+    for _ in 0..4 {
+        let began = tokio::time::Instant::now();
+        let sent = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::SendLargeFiles {
+                workspace_id: "ws".into(),
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |request, _| {
+                let refuse = if let RelayIoRequest::UploadFile(file) = &request {
+                    let mut order = order.borrow_mut();
+                    if !order.contains(&file.sha256) {
+                        order.push(file.sha256.clone());
+                    }
+                    order.iter().take(3).any(|sha| sha == &file.sha256)
+                } else {
+                    false
+                };
+                let relay = Arc::clone(&relay);
+                async move {
+                    if refuse {
+                        tokio::time::sleep(Duration::from_secs(12)).await;
+                        return Err(RelayError::QuotaExceeded);
+                    }
+                    relay.answer(request).await
+                }
+            },
+        );
+        let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the desktop gave up after {:?}",
+            began.elapsed()
+        );
+        let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent else {
+            panic!("{sent:?}");
+        };
+        if !sent.has_more {
+            assert!(sent.has_changes, "{sent:?}");
+            assert_eq!(sent.refused.len(), 3);
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished, "the last file never got a turn");
+    assert_eq!(relay.taken.lock().unwrap().len(), PARTS);
+    supervisor.close(&path).unwrap();
 }
 
 #[tokio::test(start_paused = true)]
