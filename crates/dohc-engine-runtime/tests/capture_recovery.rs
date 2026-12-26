@@ -1,54 +1,11 @@
+use crate::support::capture::{FILE, WS, capture, input, inspect, open};
 use dohc_engine_collab::{ContentKind, DocKey, LeaseRegistry, Regime, Ydoc};
-use dohc_engine_domain::{CaptureIngest, ChangeActorKind, ChangeAttribution};
-use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor, YdocOpenState};
-use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, StorageError};
+use dohc_engine_domain::{ChangeActorKind, ChangeAttribution};
+use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor};
+use dohc_engine_storage::{FaultPoint, NoFaults, StorageError};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
-const WS: &str = "capture-recovery";
-const FILE: &str = "note.txt";
-
-fn input(text: &str, now_ms: i64) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: FILE.into(),
-        text: text.into(),
-        metadata_origin: "capture".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head: true,
-    }
-}
-async fn capture(actor: &ActorHandle, text: &str) {
-    actor
-        .capture_ingest(
-            input(text, 10),
-            LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("capture");
-}
-async fn open(actor: &ActorHandle) -> YdocOpenState {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open")
-}
 async fn append(actor: &ActorHandle, key: &DocKey, bytes: Vec<u8>) {
     actor
         .ydoc_record_update(
@@ -77,16 +34,12 @@ async fn append(actor: &ActorHandle, key: &DocKey, bytes: Vec<u8>) {
         .await
         .expect("append");
 }
-async fn dirty(actor: &ActorHandle) -> (YdocOpenState, Ydoc) {
+async fn dirty(actor: &ActorHandle) {
     capture(actor, "base\n").await;
     let state = open(actor).await;
     let doc = Ydoc::wire();
     doc.apply(&state.initial_update).expect("initial state");
     append(actor, &state.key, doc.plaintext_insert(0, "human\n")).await;
-    (state, doc)
-}
-fn inspect<T>(db: &Path, f: impl FnOnce(&mut EngineStore) -> T) -> T {
-    f(&mut EngineStore::open(db, 30).expect("inspect"))
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
