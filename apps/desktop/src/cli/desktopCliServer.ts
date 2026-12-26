@@ -1024,7 +1024,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         getRecord: async (params) => {
           const result = await withEngineAdapter(
             workspace,
-            async (adapter) => await adapter.getCollectionRecord(params),
+            async (adapter) => await adapter.getCollectionRecord({ ...params }),
           );
           if (!result) throw new Error("The workspace engine is not running.");
           return result;

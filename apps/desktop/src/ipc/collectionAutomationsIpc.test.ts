@@ -47,7 +47,7 @@ function fixture(
     webhookStops?: (
       workspaceId: string,
       paths: readonly string[],
-      options: { pushed: true; collections?: readonly string[] },
+      collections?: readonly string[],
     ) => Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown">;
     /** Who main lists as able to edit, for a share's automation check. */
     roster?: ReachRoster;

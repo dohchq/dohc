@@ -1,6 +1,6 @@
 import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
-import { createWorkspaceHandler } from "./rendererWorkspaceHandler";
+import { createWorkspaceHandler, rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import { shareRecordStatuses } from "../workspaces/shareRecordStatus";
 import { WorkspaceDaemonRequester, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type {
@@ -409,7 +409,6 @@ export function createWorkspaceEngineIpc<
         },
       );
     });
-
   }
 
   // Your agents use the Settings name of their id,, with or without a run.
@@ -773,35 +772,35 @@ export function createWorkspaceEngineIpc<
       captureRecoveryOperations,
       {
         retryHeldCapture: async (input, { operation }) => {
-              const result = await withEngineAdapter(operation.workspace, (adapter) =>
-                adapter.retryHeldCapture(input.path),
-              );
-              if (result === null) throw new Error("The workspace engine is not running.");
-              dependencies.recordHeldFiles(operation.workspace, result.heldFiles);
-              return result;
+          const result = await withEngineAdapter(operation.workspace, (adapter) =>
+            adapter.retryHeldCapture(input.path),
+          );
+          if (result === null) throw new Error("The workspace engine is not running.");
+          dependencies.recordHeldFiles(operation.workspace, result.heldFiles);
+          return result;
         },
         getCaptureRecoveryStatus: async (_input, { operation }) => {
-              const result = await withEngineAdapter(operation.workspace, async (adapter) => {
-                const { captureRecoveries, mergeRemovals } = await adapter.watcherStatus();
-                return { captureRecoveries, mergeRemovals };
-              });
-              if (result === null) throw new Error("The workspace engine is not running.");
-              return result;
+          const result = await withEngineAdapter(operation.workspace, async (adapter) => {
+            const { captureRecoveries, mergeRemovals } = await adapter.watcherStatus();
+            return { captureRecoveries, mergeRemovals };
+          });
+          if (result === null) throw new Error("The workspace engine is not running.");
+          return result;
         },
         clearCaptureRecovery: async (input, { operation }) => {
-              const result = await withEngineAdapter(operation.workspace, async (adapter) => {
-                await adapter.clearCaptureRecovery(input.momentId);
-                return true;
-              });
-              if (result === null) throw new Error("The workspace engine is not running.");
+          const result = await withEngineAdapter(operation.workspace, async (adapter) => {
+            await adapter.clearCaptureRecovery(input.momentId);
+            return true;
+          });
+          if (result === null) throw new Error("The workspace engine is not running.");
         },
         keepOutsideChange: async (input, { operation }) => {
-              assertWritableWorkspace(operation.workspace);
-              const { capture } = await requireEngineCapture(
-                operation.workspace.workspaceId,
-                "History",
-              );
-              return { kept: await capture.keepOutsideChange(input.path) };
+          assertWritableWorkspace(operation.workspace);
+          const { capture } = await requireEngineCapture(
+            operation.workspace.workspaceId,
+            "History",
+          );
+          return { kept: await capture.keepOutsideChange(input.path) };
         },
         // The restart starts inside the workspace operation and is awaited
         // outside it, so its folder scan does not hold the workspace open.
@@ -829,21 +828,21 @@ export function createWorkspaceEngineIpc<
           }
         },
         retrySecretKey: async (_input, { operation }) => {
-              assertWritableWorkspace(operation.workspace);
-              const result = await withEngineAdapter(operation.workspace, async (adapter) => {
-                const capture = await adapter.reconcileCapture();
-                return { capture, status: await adapter.watcherStatus() };
-              });
-              if (!result?.status) throw new Error("The workspace engine is not running.");
-              const { capture, status } = result;
-              notifyRenderer({ workspaceId: operation.workspace.workspaceId });
-              // Until a pass settles, a restarted engine has not tried the key, so
-              // a missing reason does not mean it works.
-              if (!capture.settled || !capture.running || capture.degraded) {
-                throw new Error("dohc is still checking this workspace's files.");
-              }
-              if (status.secretKeyUnavailable)
-                throw new Error("dohc still cannot use the workspace secret key.");
+          assertWritableWorkspace(operation.workspace);
+          const result = await withEngineAdapter(operation.workspace, async (adapter) => {
+            const capture = await adapter.reconcileCapture();
+            return { capture, status: await adapter.watcherStatus() };
+          });
+          if (!result?.status) throw new Error("The workspace engine is not running.");
+          const { capture, status } = result;
+          notifyRenderer({ workspaceId: operation.workspace.workspaceId });
+          // Until a pass settles, a restarted engine has not tried the key, so
+          // a missing reason does not mean it works.
+          if (!capture.settled || !capture.running || capture.degraded) {
+            throw new Error("dohc is still checking this workspace's files.");
+          }
+          if (status.secretKeyUnavailable)
+            throw new Error("dohc still cannot use the workspace secret key.");
         },
       },
     );
@@ -874,24 +873,30 @@ export function createWorkspaceEngineIpc<
         },
       },
     );
-    registerHandler(CHANNELS.retryFileRecovery, workspaceHandler(async (_event, _payload, operation) => {
-          assertWritableWorkspace(operation.workspace);
-          const recovered = await withEngineAdapter(operation.workspace, async (adapter) => {
-            await adapter.reconcileCapture();
-            if ((await adapter.watcherStatus()).recoveryUnavailable) {
-              throw new Error(
-                "dohc still cannot read the recovery folder. Check folder access, then try again.",
-              );
-            }
-            return true;
-          });
-          if (!recovered) throw new Error("The workspace engine is not running.");
-          notifyRenderer({ workspaceId: operation.workspace.workspaceId });
-    }));
-    registerHandler(CHANNELS.retryOwnerLiveDelivery, workspaceHandler(async (_event, _payload, operation) => {
-          assertWritableWorkspace(operation.workspace);
-          dependencies.retryOwnerLiveDelivery?.(operation.workspace.workspaceId);
-    }));
+    registerHandler(
+      CHANNELS.retryFileRecovery,
+      workspaceHandler(async (_event, _payload, operation) => {
+        assertWritableWorkspace(operation.workspace);
+        const recovered = await withEngineAdapter(operation.workspace, async (adapter) => {
+          await adapter.reconcileCapture();
+          if ((await adapter.watcherStatus()).recoveryUnavailable) {
+            throw new Error(
+              "dohc still cannot read the recovery folder. Check folder access, then try again.",
+            );
+          }
+          return true;
+        });
+        if (!recovered) throw new Error("The workspace engine is not running.");
+        notifyRenderer({ workspaceId: operation.workspace.workspaceId });
+      }),
+    );
+    registerHandler(
+      CHANNELS.retryOwnerLiveDelivery,
+      workspaceHandler(async (_event, _payload, operation) => {
+        assertWritableWorkspace(operation.workspace);
+        dependencies.retryOwnerLiveDelivery?.(operation.workspace.workspaceId);
+      }),
+    );
     // Answers with the status after the pass, so the notice that offered
     // Try again can say whether it worked. Only the renderer's own workspace
     // is admitted. The pass starts inside the operation and is awaited
@@ -978,12 +983,11 @@ export function createWorkspaceEngineIpc<
 
   function registerYDoc(): void {
     registerOperations<typeof engineYDocAdmissionOperations, Event, Operation>(
-      {
-        handle: registerHandler,
+      rendererOperationBoundary({
+        registerHandler,
         assertTrustedSender,
-        withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-          withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-      },
+        withRendererWorkspaceOperation,
+      }),
       engineYDocAdmissionOperations,
       {
         waitForEngineYDocAdmission: (payload, { event }) =>
@@ -991,12 +995,11 @@ export function createWorkspaceEngineIpc<
       },
     );
     registerOperations<typeof engineYDocSaveOperations, Event, Operation>(
-      {
-        handle: registerHandler,
+      rendererOperationBoundary({
+        registerHandler,
         assertTrustedSender,
-        withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-          withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-      },
+        withRendererWorkspaceOperation,
+      }),
       engineYDocSaveOperations,
       {
         retryEngineYDocSave: (payload, { event }) =>
@@ -1004,12 +1007,11 @@ export function createWorkspaceEngineIpc<
       },
     );
     registerOperations<typeof engineYDocImageOperations, Event, Operation>(
-      {
-        handle: registerHandler,
+      rendererOperationBoundary({
+        registerHandler,
         assertTrustedSender,
-        withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-          withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-      },
+        withRendererWorkspaceOperation,
+      }),
       engineYDocImageOperations,
       {
         addEngineYDocImage: (payload, { event }) =>

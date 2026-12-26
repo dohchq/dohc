@@ -541,9 +541,14 @@ export function registerStopAndRestoreIpc<
           );
           const followingRestore = entries.find((entry) => entry.session?.restoreGrants?.length);
           const nextRestoreId = interruptedUndo ? `${interruptedUndo.id}:next` : undefined;
-          return {entries, interruptedUndo, followingRestore, nextRestoreId};
+          return { entries, interruptedUndo, followingRestore, nextRestoreId };
         };
-        let { entries, interruptedUndo, followingRestore, nextRestoreId } = await readPending().catch(() => ({ entries: undefined, interruptedUndo: undefined, followingRestore: undefined, nextRestoreId: undefined }));
+        let {
+          entries,
+          interruptedUndo,
+          followingRestore,
+          nextRestoreId,
+        }: Partial<Awaited<ReturnType<typeof readPending>>> = await readPending().catch(() => ({}));
         const releaseTarget = async () => {
           for (const entry of await automations.pendingRestores()) {
             if (entry.session && restoreId(entry.session.target) === targetKey)
@@ -665,7 +670,8 @@ export function registerStopAndRestoreIpc<
 
         // Fresh Stop saves progress after revocation; resumed Undo also saves its next grants before it.
         try {
-          if (entries === undefined) ({entries, interruptedUndo, followingRestore, nextRestoreId} = await readPending());
+          if (entries === undefined)
+            ({ entries, interruptedUndo, followingRestore, nextRestoreId } = await readPending());
         } catch (cause) {
           throw new Error(
             "Access stopped. dohc could not read unfinished Stop and restore progress.",
@@ -729,7 +735,10 @@ export function registerStopAndRestoreIpc<
         // stops before undoing runs reports the fields earlier tries found kept.
         const target = JSON.stringify([workspaceId, input.target]);
         if (fresh && !interruptedUndo) keptByTarget.delete(target);
-        const undoHere = (definitions: typeof progress.definitions, again: boolean) =>
+        const undoHere = (
+          definitions: Parameters<CollectionAutomations["undoRunsOf"]>[0],
+          again: boolean,
+        ) =>
           automations.undoRunsOf(
             definitions,
             async (relativePath) => {
@@ -884,19 +893,19 @@ export function registerStopAndRestoreIpc<
         } catch (error) {
           const kept = knownKept(target);
           return finish({
-              ...interrupted(),
-              runChangesKept: kept.length,
-              keptFields: kept,
-              unfinished: {
-                step: progress.filesUndone ? "runs" : "files",
-                message:
-                  error instanceof z.ZodError
-                    ? "dohc could not read the relay's list of their changes."
-                    : error instanceof Error
-                      ? error.message
-                      : String(error),
-              },
-            });
+            ...interrupted(),
+            runChangesKept: kept.length,
+            keptFields: kept,
+            unfinished: {
+              step: progress.filesUndone ? "runs" : "files",
+              message:
+                error instanceof z.ZodError
+                  ? "dohc could not read the relay's list of their changes."
+                  : error instanceof Error
+                    ? error.message
+                    : String(error),
+            },
+          });
         }
 
         async function restoreGrantWrites(

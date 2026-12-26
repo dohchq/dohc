@@ -9,12 +9,14 @@ import { createChatFileMentionsReader } from "./workspaces/chatFileMentions";
 import { createWorkspaceLinksReader } from "./workspaces/workspaceLinks";
 import { createWorkspaceGraphConnections } from "./workspaces/workspaceGraphConnections";
 import { createWorkspaceRetrievalReader } from "./workspaces/workspaceRetrieval";
-import { agentRunHistoryOperations } from "./ipc/agentRunHistoryOperations";
-import { captureOperations } from "./ipc/captureOperations";
-import { drawingOperations } from "./ipc/drawingOperations";
+import {
+  agentRunHistoryOperations,
+  captureOperations,
+  drawingOperations,
+  linksOperations,
+  retrievalOperations,
+} from "./ipc/declaredOperations";
 import { readDrawing } from "./workspaces/drawingEdit";
-import { linksOperations } from "./ipc/linksOperations";
-import { retrievalOperations } from "./ipc/retrievalOperations";
 import { heldChangeOperations } from "./ipc/heldChangeOperations";
 import { privateCopyReviewOperations } from "./ipc/privateCopyReviewOperations";
 import { actionRequestOperations } from "./ipc/actionRequestOperations";
@@ -563,6 +565,7 @@ import {
   type WorkspaceSecretsState,
   type WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
+import { rendererOperationBoundary } from "./ipc/rendererWorkspaceHandler";
 import { registerOperations, type OperationBoundary } from "./ipc/operationTable";
 import { windowEventEmitter } from "./ipc/windowEventTable";
 // Refuses a repeated channel or operation name before any window opens.
@@ -1133,11 +1136,7 @@ import {
   offerMoveToApplications,
 } from "./moveToApplications";
 import { installCrashCapture } from "./crashReports/crashCapture";
-import {
-  createCodeFrames,
-  createCodeLocations,
-  type CrashEvent,
-} from "./crashReports/crashReport";
+import { createCodeFrames, createCodeLocations, type CrashEvent } from "./crashReports/crashReport";
 import { confirmCrashReportSend } from "./crashReports/crashReportConsent";
 import { createForgottenShareViews } from "./workspaces/forgottenShareViews";
 import { createCrashReportPreview } from "./crashReports/crashReportPreview";
@@ -1209,7 +1208,6 @@ function recordDesktopUsageSuccess(invocation: {
   if (invocation.door === "renderer") telemetry.markActive();
 }
 const rendererUsage = createRendererUsage<IpcMainInvokeEvent>(recordDesktopUsageSuccess);
-
 
 // Crashes are recorded on this computer before anything else can crash. A
 // detailed report leaves only when the person confirms in main's own
@@ -1517,7 +1515,6 @@ let shareDirectWrites: {
   proposeFiles: ReturnType<typeof createShareProposalsIpc>["proposeFiles"];
   shareViewEdited(workspaceId: string): void;
   pushNow(workspaceId: string): Promise<void>;
-  recordCreated(workspaceId: string): void;
 } | null = null;
 
 const {
@@ -3203,7 +3200,17 @@ async function removeWorkspaceSecrets(workspaceId: string): Promise<void> {
 
 let cachedSetAsideDrafts: ReturnType<typeof setAsideDraftFiles> | null = null;
 function anotherWindowShowsWorkspace(workspaceId: string, except?: WebContents) {
-  return workspaceWindows.allLive().some(({ webContents }) => webContents !== except && windowShowsWorkspace(rendererWorkspaceSessions.current(webContents), workspaceId, workspaceAuthorities));
+  return workspaceWindows
+    .allLive()
+    .some(
+      ({ webContents }) =>
+        webContents !== except &&
+        windowShowsWorkspace(
+          rendererWorkspaceSessions.current(webContents),
+          workspaceId,
+          workspaceAuthorities,
+        ),
+    );
 }
 
 function liveDraftDirectory() {
@@ -4478,7 +4485,7 @@ const activity = {
       workspaceActivity.agentRunSlot(lease.state.activity),
     ),
   roomHome: (workspaceId: string) => roomHome(workspaceId),
-  relistRoom: (workspaceId) => roomRosters.relistRoom(workspaceId),
+  relistRoom: (workspaceId: string) => roomRosters.relistRoom(workspaceId),
   waitRoom: (workspaceId: string) => roomRosters.waitRoom(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
@@ -4692,7 +4699,9 @@ async function withEngineAdapter<T>(
 }
 
 async function activeVersionIdFor(workspace: EngineWorkspace) {
-  const active = await withEngineAdapter(workspace, (adapter) => adapter.getActiveVersion({ workspaceId: workspace.workspaceId }));
+  const active = await withEngineAdapter(workspace, (adapter) =>
+    adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+  );
   return active?.id ?? null;
 }
 
@@ -5835,7 +5844,7 @@ async function createShareViewRecord(
           },
         ),
       shareViewEdited: () => {
-        shareDirectWrites?.recordCreated(input.workspaceId);
+        void shareDirectWrites?.pushNow(input.workspaceId);
         notifyRenderer({ workspaceId: input.workspaceId });
       },
     });
@@ -6955,25 +6964,14 @@ async function deleteIncomingWebhookState(workspaceId: string, webhookId: string
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
-  // `pushed` says the caller already sent what sync recorded, and `collections`
-  // are the Document Collections a canvas share includes.
-  options?: { pushed: true; collections?: readonly string[] },
+  collections?: readonly string[],
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
   // The server's own list folders, which a canvas share leaves out. Without
   // them every webhook within a shared path counts.
   const reached = await webhooksAShareWouldPause(
     sharePaths,
-    {
-      pushRecorded: async () => {
-        if (!options?.pushed)
-          await pushRecordedFirst(
-            () => activity.pushRecorded(workspaceId),
-            "a share's webhook check",
-          );
-      },
-      list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
-    },
-    options?.collections,
+    async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
+    collections,
   );
   if (reached === "unknown") return "unknown";
   return reached.map((webhook) => ({
@@ -9189,8 +9187,7 @@ const ownerPendingShare = createOwnerPendingShare({
   read: (workspaceId) =>
     withPhysicalWorkspaceOperation(workspaceId, async (operation) => {
       if (sharedViewOf(workspaceId)) return [];
-      const active =
-        (await activeVersionIdFor(operation.workspace)) ?? "main";
+      const active = (await activeVersionIdFor(operation.workspace)) ?? "main";
       return requireEngineSessions().run(operation.workspace, async (session) => {
         const client = desktopEngine.daemon?.currentClient();
         if (!(client instanceof EngineClient))
@@ -9250,8 +9247,7 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
         client,
         session.workspace,
         path,
-        async () =>
-          (await activeVersionIdFor(workspace)) ?? "main",
+        async () => (await activeVersionIdFor(workspace)) ?? "main",
       );
     }),
   onPendingShareMayChange: (workspaceId) => ownerPendingShare.refresh(workspaceId),
@@ -9330,11 +9326,7 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
           })
           .catch(() => null),
       preserveDraft: async (draft) => {
-        await preserveLiveDraft(
-          liveDraftDirectory(),
-          workspace.workspaceId,
-          draft,
-        );
+        await preserveLiveDraft(liveDraftDirectory(), workspace.workspaceId, draft);
       },
       credentials: {
         relayUrl: credentials.relayUrl,
@@ -10805,12 +10797,11 @@ function assertTrustedSender(event: IpcMainInvokeEvent): void {
 }
 
 const operationBoundary: OperationBoundary<IpcMainInvokeEvent, DesktopRendererWorkspaceOperation> =
-  {
-    handle: handleIpc,
+  rendererOperationBoundary({
+    registerHandler: handleIpc,
     assertTrustedSender,
-    withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-      withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-  };
+    withRendererWorkspaceOperation,
+  });
 
 const senderWorkspaceAuthority = {
   requireTrustedSender(event: IpcMainInvokeEvent): WebContents {
@@ -11333,7 +11324,7 @@ function registerIpcHandlers(): AgentDoors {
     ) {
       return true;
     }
-    if (origin === "new" && await cloudSyncConfirmations.isConfirmed(rootPath)) return true;
+    if (origin === "new" && (await cloudSyncConfirmations.isConfirmed(rootPath))) return true;
     const cloudSync = await detectCloudSyncFolder(rootPath).catch(() => null);
     if (!cloudSync) return true;
     const parent =
@@ -11345,7 +11336,8 @@ function registerIpcHandlers(): AgentDoors {
     if (confirmed) await cloudSyncConfirmations.confirm(rootPath);
     return confirmed;
   };
-  const confirmNewWorkspaceFolder = (rootPath: string, event?: IpcMainInvokeEvent) => confirmWorkspaceFolder(rootPath, event, "new");
+  const confirmNewWorkspaceFolder = (rootPath: string, event?: IpcMainInvokeEvent) =>
+    confirmWorkspaceFolder(rootPath, event, "new");
   const islandExampleRoot = app.isPackaged
     ? join(process.resourcesPath, "examples", ISLAND_APP_ROOT)
     : join(desktopPackageRootInDev(), "..", "..", "examples", ISLAND_APP_ROOT);
@@ -12156,9 +12148,13 @@ function registerIpcHandlers(): AgentDoors {
     >
   >[0];
   const mainVersionLocks = new Map<string, WorkspaceEngineCapture>();
-  async function withDatasetAdapter<T>(workspace: EngineWorkspace, work: (adapter: VersionedLiveAdapter) => Promise<T>): Promise<T> {
+  async function withDatasetAdapter<T>(
+    workspace: EngineWorkspace,
+    work: (adapter: VersionedLiveAdapter) => Promise<T>,
+  ): Promise<T> {
     const result = await withEngineAdapter(workspace, work);
-    if (result === null) throw new Error("The workspace engine is unavailable. Reopen the workspace.");
+    if (result === null)
+      throw new Error("The workspace engine is unavailable. Reopen the workspace.");
     return result;
   }
   const datasetDependencies = {
@@ -12389,7 +12385,9 @@ function registerIpcHandlers(): AgentDoors {
             await openWorkspaceActivity(workspace);
           },
           capture: async () => {
-            await withDatasetAdapter(workspace, (adapter) => flushDatasetSourceCapture(adapter, signal, Object.keys(files)));
+            await withDatasetAdapter(workspace, (adapter) =>
+              flushDatasetSourceCapture(adapter, signal, Object.keys(files)),
+            );
           },
           verify: async () => {
             await withDatasetAdapter(workspace, async (adapter) => {
@@ -13465,7 +13463,9 @@ function registerIpcHandlers(): AgentDoors {
             ...dryRunRuntime(),
             // Read where the automations panel reads: never wait for, resume or retry a Collection's move or send.
             approvedArtifacts: async (datasetId: string) => {
-              const data = (await datasetDependencies.governanceForWorkspace(workspace, datasetId, signal)) ?? await localDatasetHostFor(workspace, signal);
+              const data =
+                (await datasetDependencies.governanceForWorkspace(workspace, datasetId, signal)) ??
+                (await localDatasetHostFor(workspace, signal));
               return data.approvedArtifacts(datasetId);
             },
           };
@@ -13770,7 +13770,6 @@ function registerIpcHandlers(): AgentDoors {
     agentIntegration,
     mcpShareAccessOf,
     mcpConfigFor,
-    senderWorkspaceAuthority,
     chatDispatchService,
     assertWritableWorkspace,
     openWorkspaceActivity,
@@ -14010,7 +14009,8 @@ function registerIpcHandlers(): AgentDoors {
     DesktopRendererWorkspaceOperation,
     CloudSessionCredentials
   >({
-    hasOtherWorkspaceWindow: (sender, workspaceId) => anotherWindowShowsWorkspace(workspaceId, sender),
+    hasOtherWorkspaceWindow: (sender, workspaceId) =>
+      anotherWindowShowsWorkspace(workspaceId, sender),
     registerHandler: handleIpc,
     assertTrustedSender,
     withRendererWorkspaceOperation,
@@ -14082,7 +14082,6 @@ function registerIpcHandlers(): AgentDoors {
     currentCredentials: () => cachedCredentials,
     currentCredentialGeneration: () => credentialCacheGeneration,
     normalizeServerUrl,
-    isRecordValue,
     readOwnedWorkspaceTextFor,
     activity,
     listShareProposals,
@@ -14176,9 +14175,9 @@ function registerIpcHandlers(): AgentDoors {
       const selector = recordedShareSelector(view.grantedSelector);
       if (selector?.wholeWorkspace !== true) throw new Error("this workspace's record is damaged");
       // The rebuild saves each draft a live page kept in the recovery folder.
-      const liveDrafts = (
-        await listLiveDraftRecovery(liveDraftDirectory(), workspaceId)
-      ).map(({ recordId, path, text }) => ({ recordId, path, text }));
+      const liveDrafts = (await listLiveDraftRecovery(liveDraftDirectory(), workspaceId)).map(
+        ({ recordId, path, text }) => ({ recordId, path, text }),
+      );
       return parseShareViewRebuildAnswer(
         await shareViewRebuildEngine("share.view.rebuild", {
           rootDir: requireWorkspace(workspaceId).rootPath,
@@ -14604,8 +14603,6 @@ function registerIpcHandlers(): AgentDoors {
     subscribeChatWrites,
   });
 
-  agentRunsIpc.registerChatRunRecords();
-
   registerPresenceIpcHandlers<IpcMainInvokeEvent>({
     registerHandler: handleIpc,
     assertTrustedSender,
@@ -15013,19 +15010,12 @@ function registerIpcHandlers(): AgentDoors {
     noticeOperations,
     {
       listKeptTyping: () =>
-        listKeptTyping(
-          liveDraftDirectory(),
-          (workspaceId) => findWorkspace(workspaceId) !== null,
-        ),
+        listKeptTyping(liveDraftDirectory(), (workspaceId) => findWorkspace(workspaceId) !== null),
       dismissKeptTyping: async (input) => {
         // Joined again, the workspace recovers its typing itself.
         if (findWorkspace(input.workspaceId))
           throw new Error("This workspace is in your list again. Its typing comes back there.");
-        await removeKeptTyping(
-          liveDraftDirectory(),
-          input.workspaceId,
-          input.recordId,
-        );
+        await removeKeptTyping(liveDraftDirectory(), input.workspaceId, input.recordId);
         notifyNoticesChanged();
       },
       listNotices: () => noticeStore().list(),

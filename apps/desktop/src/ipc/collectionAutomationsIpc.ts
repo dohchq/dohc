@@ -1,3 +1,4 @@
+import { rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import { createHash } from "node:crypto";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { writeAutomationsFile } from "@dohc/workspace-contracts/automations";
@@ -115,7 +116,7 @@ export function registerCollectionAutomationsIpc<
   incomingWebhookShareStops(
     workspaceId: string,
     paths: readonly string[],
-    options: { pushed: true; collections?: readonly string[] },
+    collections?: readonly string[],
   ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
@@ -289,12 +290,11 @@ export function registerCollectionAutomationsIpc<
   });
 
   registerOperations<typeof automationChangeOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     automationChangeOperations,
     {
       applyAutomationChange: async ({ workspaceId, ...change }) =>
@@ -522,10 +522,7 @@ export function registerCollectionAutomationsIpc<
               )
             : Promise.resolve([]),
           dependencies
-            .incomingWebhookShareStops(input.workspaceId, input.paths, {
-              pushed: true,
-              ...(input.collections ? { collections: input.collections } : {}),
-            })
+            .incomingWebhookShareStops(input.workspaceId, input.paths, input.collections)
             .catch(unlessOffline([])),
         ]);
         return {
@@ -583,12 +580,11 @@ export function registerCollectionAutomationsIpc<
   });
 
   registerOperations<typeof automationPlaceOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     automationPlaceOperations,
     {
       findAutomationCollection: async ({ workspaceId, automationId }, { operation }) => {

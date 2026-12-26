@@ -1,10 +1,10 @@
 import { shownAgentName } from "@dohc/workspace-contracts/actor-presentation";
 import type {
-  AgentRunUndoKind,
+  UndoAgentRunIpcInput,
   PlanUndoAgentRunInput,
   PlanUndoAgentRunResult,
   UndoAgentRunResult,
-  UndoAgentRunTarget,
+  UndoAgentRunSocketInput,
 } from "@dohc/workspace-contracts/agent-run-undo";
 import type { MomentAuthor, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
@@ -23,10 +23,7 @@ type UndoOperation = {
   assertCurrent(): void;
 };
 
-export type UndoAgentRunInput = { agentRunId: string; kind?: AgentRunUndoKind } & (
-  | { expectedTargets: readonly UndoAgentRunTarget[]; reviewPaths?: readonly string[] }
-  | { planToken: string }
-);
+export type UndoAgentRunInput = UndoAgentRunIpcInput | UndoAgentRunSocketInput;
 
 export interface AgentRunUndoActionDependencies<Sender> {
   requireEngineCapture(

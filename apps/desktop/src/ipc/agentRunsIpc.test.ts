@@ -209,20 +209,10 @@ async function harness(shared = false, hooks: { disposeState?: () => void } = {}
     agentIntegration: integration,
     mcpShareAccessOf: shareAccess,
     mcpConfigFor: config,
-    senderWorkspaceAuthority: {
-      withActiveWorkspace: (value, id, subject, work) =>
-        withRendererWorkspaceOperation(
-          value,
-          id,
-          `The ${subject} does not target the active workspace. Open the workspace and try again.`,
-          async () => work(),
-        ),
-    },
     chatDispatchService: dispatch,
     assertWritableWorkspace: writable,
     openWorkspaceActivity: activity,
   });
-  registrations.registerChatRunRecords();
   registrations.registerAgentRuns();
   const invoke = (
     channel: string,

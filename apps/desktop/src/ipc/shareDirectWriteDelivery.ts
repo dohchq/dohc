@@ -152,8 +152,6 @@ export function createShareDirectWriteDelivery<Sender extends Target>(dependenci
     update,
     retireSender,
     report(workspaceId: string, result: PushShareDirectWritesResult): void {
-      if (result.status === "pushed" && result.writes.every((write) => write.result === "written"))
-        return;
       const answers = held.get(workspaceId) ?? [];
       answers.push({
         answerId: randomUUID(),

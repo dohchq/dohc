@@ -1,3 +1,4 @@
+import { rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import { sleepUnlessAborted } from "../sleepUnlessAborted";
 import { engineStoreRefusalRecovery } from "./bridgeConstants";
 import { randomUUID } from "node:crypto";
@@ -1066,9 +1067,9 @@ export function registerSharedViewsIpcHandlers<
             let { since } = share;
             for (let pauseMs = 0; ; pauseMs = Math.min(MOVING_LOG_PAUSE_MS, pauseMs * 2 || 500)) {
               if (pauseMs) {
-await sleepUnlessAborted(pauseMs, end);
-end.throwIfAborted();
-}
+                await sleepUnlessAborted(pauseMs, end);
+                end.throwIfAborted();
+              }
               let full = false;
               const hold = Math.max(1, deadlineMs - Date.now());
               const probe = await readLog({ ...share, since }, hold).catch((error: unknown) => {
@@ -1661,12 +1662,11 @@ end.throwIfAborted();
 
   const checks = new Set<Sender>();
   registerOperations<typeof sharedViewAccessOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     sharedViewAccessOperations,
     {
       openSharedView,

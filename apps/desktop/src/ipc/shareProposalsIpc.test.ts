@@ -154,8 +154,6 @@ async function harness() {
     currentCredentials: () => cache.snapshot().credentials,
     currentCredentialGeneration: () => cache.snapshot().generation,
     normalizeServerUrl: (url) => url.replace(/\/+$/u, ""),
-    isRecordValue: (value): value is Record<string, unknown> =>
-      typeof value === "object" && value !== null && !Array.isArray(value),
     readOwnedWorkspaceTextFor: readText,
     activity: { queueCloudSync: queue },
     listShareProposals: list,

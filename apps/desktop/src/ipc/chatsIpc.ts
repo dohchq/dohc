@@ -1,3 +1,4 @@
+import { rendererOperationBoundary } from "./rendererWorkspaceHandler";
 import type { AgentModel } from "../agents/agentToolCatalog";
 import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { othersAuthorName } from "../workspaces/shareAuthorName";
@@ -16,6 +17,11 @@ import type { RoomPostDelivery } from "../workspaces/linkedRoomPosts";
 import { type EngineFileResolver } from "../workspaces/resolveEngineFiles";
 import { createGroup } from "../workspaces/groupCreate";
 import {
+  ListChatBookmarksResult,
+  SaveChatBookmarkResult,
+  ArchiveChatBookmarkResult,
+  ListChatUnreadResult,
+  ListChannelThreadsResult,
   type ChatUnreadRow,
   CreateChatChannelResult,
   SendChatMessageResult,
@@ -497,9 +503,9 @@ export function registerChatsIpcHandlers<
       workspaceId: workspace.workspaceId,
       ownerUserId: localUserId(),
     });
-    return {
+    return ListChatBookmarksResult.parse({
       bookmarks: bookmarks.map(chatBookmarkForIpc),
-    };
+    });
   };
 
   const saveChatBookmark: ChatHandler<"saveChatBookmark"> = async (input) => {
@@ -549,9 +555,9 @@ export function registerChatsIpcHandlers<
     });
     const bookmark = await materializeChatBookmark(workspace, capture, saved);
     notifyRenderer({ workspaceId: workspace.workspaceId });
-    return {
+    return SaveChatBookmarkResult.parse({
       bookmark: chatBookmarkForIpc(bookmark),
-    };
+    });
   };
 
   const archiveChatBookmark: ChatHandler<"archiveChatBookmark"> = async (input) => {
@@ -566,9 +572,9 @@ export function registerChatsIpcHandlers<
       input.bookmarkId,
     );
     notifyRenderer({ workspaceId: workspace.workspaceId });
-    return {
+    return ArchiveChatBookmarkResult.parse({
       bookmark: chatBookmarkForIpc(projected),
-    };
+    });
   };
 
   const createFileChat: ChatHandler<"createFileChat"> = async (input) => {
@@ -1093,7 +1099,7 @@ export function registerChatsIpcHandlers<
         });
       }
     }
-    return {
+    return ListChatUnreadResult.parse({
       chats: channels
         .filter((channel) => channel.kind !== "dm")
         .map((channel) => ({
@@ -1106,7 +1112,7 @@ export function registerChatsIpcHandlers<
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
           ...(agentWork.has(channel.id) ? { agentWork: agentWork.get(channel.id) } : {}),
         })),
-    };
+    });
   };
 
   function chatFollowForIpc(follow: {
@@ -1382,7 +1388,7 @@ export function registerChatsIpcHandlers<
       channelId: input.channelId,
       ...(input.lane ? { lane: input.lane } : {}),
     });
-    return {
+    return ListChannelThreadsResult.parse({
       threads: await Promise.all(
         threads.map(async (thread) =>
           channelThreadForIpc(
@@ -1405,7 +1411,7 @@ export function registerChatsIpcHandlers<
         ),
       ),
       viewerAuthorId,
-    };
+    });
   };
   const startChannelThread: ChatHandler<"startChannelThread"> = (input, { event }) =>
     sendOnce(event, input.workspaceId, async (operation, onSaved) => {
@@ -1568,12 +1574,11 @@ export function registerChatsIpcHandlers<
   };
 
   registerOperations<typeof chatOperations, Event, Operation>(
-    {
-      handle: registerHandler,
+    rendererOperationBoundary({
+      registerHandler,
       assertTrustedSender,
-      withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
-        withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
-    },
+      withRendererWorkspaceOperation,
+    }),
     chatOperations,
     {
       listFileChats,

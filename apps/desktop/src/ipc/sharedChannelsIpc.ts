@@ -1,13 +1,7 @@
 import type { sharedChannelOperations } from "./shareOperations";
 import type { OperationHandlers } from "./operationTable";
+import { ListChatChannelSharesResult } from "./bridgeContract";
 import {
-  ShareChatChannelResult,
-  ListChatChannelSharesResult,
-  JoinSharedChannelResult,
-  ListJoinedSharedChannelsResult,
-} from "./bridgeContract";
-import {
-  awaitCredentialGeneration,
   chatShareSessionKey,
   readRelayChatShareLanes,
   RelaySessionError,
@@ -171,14 +165,14 @@ export function createSharedChannelsIpc<
     // not seen.
     // The push and the share belong to one session: a sign-out during
     // the push must not let the old credentials mint the grant.
-    const { assertCurrent: assertCurrentShareSession } = credentialScopedOperation({
+    const shareSession = credentialScopedOperation({
       assertCurrent: operation.assertCurrent,
       capturedGeneration: credentialGeneration,
       currentGeneration: () => currentCredentialGeneration(),
     });
     // Credentials can rotate between the lookup resolving and this
     // handler resuming; nothing runs on a session that is already gone.
-    assertCurrentShareSession();
+    shareSession.assertCurrent();
     if (channel.folderPath && credentials.relayUrl) {
       await pushWithIdentity(
         relayClientForWorkspace({
@@ -189,35 +183,29 @@ export function createSharedChannelsIpc<
           relay: { baseUrl: credentials.relayUrl, token: credentials.token },
         }),
       );
-      assertCurrentShareSession();
+      shareSession.assertCurrent();
     }
-    const created = await awaitCredentialGeneration({
-      capturedGeneration: credentialGeneration,
-      currentGeneration: () => currentCredentialGeneration(),
-      run: async () => {
-        operation.assertCurrent();
-        const share = await relayShareJsonWithCredentials<{ shareId: string }>(
-          credentials,
-          `/sync/${encodeURIComponent(workspace.workspaceId)}/shares`,
-          {
-            method: "POST",
-            // A channel with a folder is a group: one grant covers
-            // the channel and the folder together.
-            body: JSON.stringify({
-              recipientEmail: input.recipientEmail,
-              channelWireId: wireId,
-              ...(channel.folderPath ? { paths: [channel.folderPath] } : {}),
-              ...(input.access ? { access: input.access } : {}),
-            }),
-          },
-        );
-        // The share exists even if this window has moved on.
-        sharesChanged(workspace.workspaceId);
-        return share;
-      },
+    const created = await shareSession.run(async () => {
+      const share = await relayShareJsonWithCredentials<{ shareId: string }>(
+        credentials,
+        `/sync/${encodeURIComponent(workspace.workspaceId)}/shares`,
+        {
+          method: "POST",
+          // A channel with a folder is a group: one grant covers
+          // the channel and the folder together.
+          body: JSON.stringify({
+            recipientEmail: input.recipientEmail,
+            channelWireId: wireId,
+            ...(channel.folderPath ? { paths: [channel.folderPath] } : {}),
+            ...(input.access ? { access: input.access } : {}),
+          }),
+        },
+      );
+      // The share exists even if this window has moved on.
+      sharesChanged(workspace.workspaceId);
+      return share;
     });
-    operation.assertCurrent();
-    return ShareChatChannelResult.parse({ shareId: created.shareId });
+    return { shareId: created.shareId };
   };
 
   function joinedChannelAnswers(workspace: RegistryEntry, channelWireIds: readonly string[]) {
@@ -227,10 +215,9 @@ export function createSharedChannelsIpc<
   const listJoinedSharedChannelsHandler: Handlers["listJoinedSharedChannels"] = (
     input,
     { operation },
-  ) =>
-    ListJoinedSharedChannelsResult.parse({
-      joined: joinedChannelAnswers(operation.workspace, input.channelWireIds),
-    });
+  ) => ({
+    joined: joinedChannelAnswers(operation.workspace, input.channelWireIds),
+  });
 
   function shareIdsClaimedByOtherWorkspaces(workspaceId: string): Set<string> {
     const claimed = new Set<string>();
@@ -371,7 +358,7 @@ export function createSharedChannelsIpc<
     operation.assertCurrent();
     const credentials = currentCredentials();
     const shareCredentialGeneration = currentCredentialGeneration();
-    const { assertCurrent: assertCurrentShareSession } = credentialScopedOperation({
+    const shareSession = credentialScopedOperation({
       assertCurrent: operation.assertCurrent,
       capturedGeneration: shareCredentialGeneration,
       currentGeneration: () => currentCredentialGeneration(),
@@ -382,23 +369,23 @@ export function createSharedChannelsIpc<
         if (!credentials) {
           throw new RelaySessionError("Sign in to your server first.");
         }
-        assertCurrentShareSession();
+        shareSession.assertCurrent();
         const listing = await relayShareJsonWithCredentials<{
           granted?: Array<Record<string, unknown>>;
           received?: Array<Record<string, unknown>>;
           removed?: unknown;
         }>(credentials, "/sync/shares");
-        assertCurrentShareSession();
+        shareSession.assertCurrent();
         // Before the joined answers below are read, so a row this listing
         // resumes answers as live.
         await reconcileReceivedShares(listing);
-        assertCurrentShareSession();
+        shareSession.assertCurrent();
         return listing;
       },
       workspaceId: workspace.remote ? workspace.workspaceId : null,
       shareIdsClaimedElsewhere,
     });
-    assertCurrentShareSession();
+    shareSession.assertCurrent();
     // The caller's channels plus the invitations this answer is about to hand
     // it. The sharing surface shows both, and for each invitation it decides
     // whether this workspace has already joined that channel — a question it
@@ -460,9 +447,7 @@ export function createSharedChannelsIpc<
     const relay = {
       baseUrl: normalizeServerUrl(joinedRelayUrl),
       token: joinCredentials.token,
-      // Same timeout wrapper runSharedChannelSyncPass uses (:973): an
-      // unresponsive relay must abort the join's fetch/pull instead of leaving
-      // the renderer's "Joining…" button stuck forever.
+      // An unresponsive relay must not leave the window waiting to join forever.
       fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS),
     };
     let joined: JoinedSharedChannel;
@@ -520,9 +505,9 @@ export function createSharedChannelsIpc<
       // The new mount is in the workspace's summary, which the Group's composer reads its files from.
       notifyRenderer({ workspaceId: operation.workspace.workspaceId, summaryChanged: true });
     }
-    return JoinSharedChannelResult.parse({
+    return {
       joined: { ...joined, ended: false },
-    });
+    };
   };
 
   // Member-initiated leave: purely local — the channel stops syncing and its
@@ -603,7 +588,5 @@ export function createSharedChannelsIpc<
       leaveSharedChannel: leaveSharedChannelHandler,
       dismissShareSkips: dismissShareSkipsHandler,
     },
-    reserveAndPullSharedChannelForWorkspace,
-    endWorkspaceJoinedChannel,
   };
 }

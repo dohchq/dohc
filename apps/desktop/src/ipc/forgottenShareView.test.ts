@@ -10,6 +10,7 @@ import {
 } from "./workspaceRegistryIpc";
 import {
   canonicalWorkspaceRoot,
+  createWorkspaceFolder,
   createWorkspaceFolderWithFreshness,
   movableWorkspaceFolder,
   type CreatedWorkspace,
@@ -159,7 +160,7 @@ async function harness(home: string) {
     stateDir: () => stateDir,
     workspaceSummaries: () => workspaceSummariesFrom(registry.list()),
     prioritizePreferredWorkspace: (rows) => rows,
-    createWorkspaceFolder: createWorkspaceFolderWithFreshness,
+    createWorkspaceFolder,
     thisComputer: () => computer,
     forgetWorkspace: (workspaceId) =>
       endedCopies.removeFromList(workspaceId, () => forgetWorkspace(workspaceId)),

@@ -1,9 +1,11 @@
 import { canvasFileMoveOperations } from "./canvasFileMoveOperations";
-import { captureOperations } from "./captureOperations";
-import { linksOperations } from "./linksOperations";
-import { drawingOperations } from "./drawingOperations";
-import { retrievalOperations } from "./retrievalOperations";
-import { agentRunHistoryOperations } from "./agentRunHistoryOperations";
+import {
+  agentRunHistoryOperations,
+  captureOperations,
+  drawingOperations,
+  linksOperations,
+  retrievalOperations,
+} from "./declaredOperations";
 import { heldChangeOperations } from "./heldChangeOperations";
 import { privateCopyReviewOperations } from "./privateCopyReviewOperations";
 import { actionRequestOperations } from "./actionRequestOperations";

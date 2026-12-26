@@ -135,7 +135,7 @@ async function relayHome(input: { files: string[]; hooks: string[]; automationSe
   return {
     // The desktop's preview.
     preview: async (paths: string[]) => {
-      const paused = await webhooksAShareWouldPause(paths, { pushRecorded: async () => {}, list });
+      const paused = await webhooksAShareWouldPause(paths, list);
       return paused === "unknown" ? paused : paused.map((webhook) => webhook.name);
     },
     // What the relay pauses once the share exists.
@@ -178,10 +178,9 @@ describe("the preview against the relay's own decision", () => {
   it("knows a server without hosted automations has none, and can't tell when the listing fails", async () => {
     const none = await relayHome({ files: [], hooks: [], automationServer: false });
     expect(await none.preview([CANVAS])).toEqual([]);
-    const failing = await webhooksAShareWouldPause([CANVAS], {
-      pushRecorded: async () => undefined,
-      list: () => Promise.reject(new Error("server error")),
-    });
+    const failing = await webhooksAShareWouldPause([CANVAS], () =>
+      Promise.reject(new Error("server error")),
+    );
     expect(failing).toBe("unknown");
     expect(
       webhookListingOf({

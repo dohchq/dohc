@@ -18,28 +18,14 @@ import {
   OwnerLiveDocumentsResult,
   type OwnerLiveQuarantine,
   saveOnlyLiveDocuments,
-  SaveOwnerLiveRecoveryCopyResult,
-  ListOwnerLiveRecoveryPackagesResult,
+  type SaveOwnerLiveRecoveryCopyResult,
+  type ListOwnerLiveRecoveryPackagesResult,
   type StopOwnerLiveDocumentResult,
-  GetRelayReceivedShareResult,
   ListRelaySharesResult,
   RelayShareReceivedRow,
   RelayShareSelector,
-  RevokeRelayShareResult,
   RelayShareRevokeResponse,
   RelayShareUndoResponse,
-  UndoRelayShareResult,
-  AddRelayShareLinkResult,
-  AppendRelayShareDiscussionResult,
-  BlockRelayShareDiscussionPrincipalResult,
-  CreateRelayShareLinkResult,
-  DeleteRelayShareDiscussionMessageResult,
-  ListRelayShareDiscussionResult,
-  LeaveRelayShareResult,
-  ListRelayShareLinksResult,
-  PauseRelayShareDiscussionResult,
-  PollRelayShareDiscussionActivityResult,
-  PromoteRelayShareGrantResult,
   RelayShareDiscussionAppendResponse,
   RelayShareDiscussionActivityResponse,
   RelayShareDiscussionBlockResponse,
@@ -55,13 +41,7 @@ import {
   RelayShareLinkRotateResponse,
   RelayShareLinkRetuneNarrowResponse,
   RelayShareLinkRetuneWidenResponse,
-  RetuneRelayShareLinkResult,
-  ResumeRelayShareDiscussionResult,
-  RotateRelayShareLinkResult,
   RelayShareInvitationResendResponse,
-  ResendRelayShareInvitationResult,
-  RevokeRelayShareLinkResult,
-  UnblockRelayShareDiscussionPrincipalResult,
 } from "./bridgeContract";
 import { z } from "zod";
 import { createRelayShareGrantActions } from "./relayShareGrantActions";
@@ -74,7 +54,6 @@ import { createShareLinkAgentActions } from "./shareLinkAgentActions";
 import { awaitCredentialGeneration, RelaySessionError } from "../mainChatIpcHandlers";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
-import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { isReadableChatChannelRow, pathShareLanes } from "../workspaces/relayShareLanes";
 import { buildShareCode } from "../workspaces/syncCode";
 import type { createPresencePollRegistry } from "../collab/presencePollRegistry";
@@ -87,6 +66,15 @@ import {
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "../workspaces/workspaceTextLimits";
 
 const RELAY_SHARE_DISCUSSION_ACTIVITY_POLL_SAFETY_MS = 35_000;
+const stopResponse = (objectId: string) =>
+  z.object({
+    ok: z.literal(true),
+    objectId: z.literal(objectId),
+    path: z.string().min(1),
+    status: z.literal("retired"),
+    acceptedCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  });
+
 const liveDocumentStatus = OwnerLiveDocument.omit({ canResume: true })
   .extend({ actions: z.array(LiveNoteAction).optional() })
   .strip();
@@ -326,21 +314,18 @@ export function createOwnerLiveDocumentActions<
     body?: object,
     query = "",
   ) => {
-    const { credentials, credentialGeneration } = await remoteForWorkspace(operation.workspace);
-    if (credentialGeneration !== currentCredentialGeneration())
-      throw new Error("Sharing account changed.");
-    const result = await relayShareJsonWithCredentials<unknown>(
-      credentials,
-      `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/live-host${query}`,
-      {
-        method,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      },
+    return ownerRelayShareOperation(operation, (operation, credentials, session) =>
+      session.run(() =>
+        relayShareJsonWithCredentials<unknown>(
+          credentials,
+          `/sync/${encodeURIComponent(operation.workspace.workspaceId)}/live-host${query}`,
+          {
+            method,
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          },
+        ),
+      ),
     );
-    operation.assertCurrent();
-    if (credentialGeneration !== currentCredentialGeneration())
-      throw new Error("Sharing account changed.");
-    return result;
   };
   // Who asked for each Stop and Resume. A change is credited only when the server's own answer says
   // this request made it. The record never holds the action back: when it records nothing, the action goes on.
@@ -496,13 +481,7 @@ export function createOwnerLiveDocumentActions<
             throw error;
           }
           // The server names its document's current path, which a rename there may have changed.
-          z.object({
-            ok: z.literal(true),
-            objectId: z.literal(input.objectId),
-            path: z.string().min(1),
-            status: z.literal("retired"),
-            acceptedCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-          }).parse(result);
+          stopResponse(input.objectId).parse(result);
           const answer = changedBy(result);
           await finishChange(
             operation,
@@ -681,15 +660,7 @@ export function createOwnerLiveDocumentActions<
                 );
               throw liveStopError(refusal);
             }
-            const response = z
-              .object({
-                ok: z.literal(true),
-                objectId: z.literal(local.document.objectId),
-                path: z.string().min(1),
-                status: z.literal("retired"),
-                acceptedCursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-              })
-              .parse(result);
+            const response = stopResponse(local.document.objectId).parse(result);
             // Only this request's own answer credits it. The release's outcome changes nothing about who stopped it.
             const answer = changedBy(result);
             await finishChange(
@@ -1133,10 +1104,10 @@ export function createRelaySharesIpcHandlers<
         if (response.nextCursor !== null && response.nextCursor === input.after) {
           throw new Error("The live document list changed. Refresh the list and try again.");
         }
-        return OwnerLiveRefusalsResult.parse({
+        return {
           refusals: response.refusals,
           nextCursor: response.nextCursor,
-        });
+        };
       },
       assertOriginalWorkspace,
     );
@@ -1244,11 +1215,11 @@ export function createRelaySharesIpcHandlers<
         ),
     });
     if (result.kind === "missing") {
-      if (!result.removed) return GetRelayReceivedShareResult.parse({ found: false });
-      return GetRelayReceivedShareResult.parse({
+      if (!result.removed) return { found: false };
+      return {
         found: false,
         removed: { message: "The owner removed your access." },
-      });
+      };
     }
     const body = result.body;
     const row: Record<string, unknown> =
@@ -1257,7 +1228,7 @@ export function createRelaySharesIpcHandlers<
       throw new Error("Invalid exact received share response.");
     }
     if (isReadableChatChannelRow(row)) {
-      return GetRelayReceivedShareResult.parse({ found: true, chats: true });
+      return { found: true, chats: true };
     }
     const received = RelayShareReceivedRow.parse({
       ...readableOrDamaged(row),
@@ -1266,7 +1237,7 @@ export function createRelaySharesIpcHandlers<
         relayUrl: credentials.relayUrl!,
       }),
     });
-    return GetRelayReceivedShareResult.parse({ found: true, share: received });
+    return { found: true, share: received };
   };
 
   const revokeRelayShare: Handlers["revokeRelayShare"] = async (input) => {
@@ -1281,7 +1252,7 @@ export function createRelaySharesIpcHandlers<
     if (!parsed.success) {
       throw new Error(relayShareErrorCopy(500, null));
     }
-    return RevokeRelayShareResult.parse({ undo: parsed.data.undo });
+    return { undo: parsed.data.undo };
   };
 
   const leaveRelayShare: Handlers["leaveRelayShare"] = async (input) => {
@@ -1295,7 +1266,7 @@ export function createRelaySharesIpcHandlers<
       throw new Error(relayShareErrorCopy(500, null));
     }
     dependencies.receivedSharesChanged(parsed.data.left);
-    return LeaveRelayShareResult.parse({ left: parsed.data.left });
+    return { left: parsed.data.left };
   };
 
   // Restores what a removal ended, from the receipt the removal returned.
@@ -1318,7 +1289,7 @@ export function createRelaySharesIpcHandlers<
     if (!parsed.success || parsed.data.shareId !== input.shareId) {
       throw new Error(relayShareErrorCopy(500, null));
     }
-    return UndoRelayShareResult.parse({ shareId: parsed.data.shareId });
+    return { shareId: parsed.data.shareId };
   };
 
   const createRelayShareLink: Handlers["createRelayShareLink"] = async (input, { operation }) => {
@@ -1346,7 +1317,7 @@ export function createRelaySharesIpcHandlers<
         if (!parsed.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return CreateRelayShareLinkResult.parse(parsed.data);
+        return parsed.data;
       },
       assertOriginalWorkspace,
     );
@@ -1373,7 +1344,7 @@ export function createRelaySharesIpcHandlers<
         if (!parsed.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return AddRelayShareLinkResult.parse(parsed.data);
+        return parsed.data;
       },
       assertOriginalWorkspace,
     );
@@ -1399,12 +1370,17 @@ export function createRelaySharesIpcHandlers<
         if (!parsed.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return ListRelayShareLinksResult.parse(parsed.data);
+        return parsed.data;
       },
       assertOriginalWorkspace,
     );
   };
 
+  function dependentsChanged(result: { body: unknown; status: number }) {
+    const conflict = RelayShareLinkDependentConflict.safeParse(result.body);
+    if (!conflict.success) throw new Error(relayShareErrorCopy(result.status, null));
+    return { outcome: "dependents-changed" as const, dependents: conflict.data.dependents };
+  }
   const retuneRelayShareLink: Handlers["retuneRelayShareLink"] = async (input, { operation }) => {
     return ownerRelayShareOperation(
       operation,
@@ -1429,31 +1405,22 @@ export function createRelaySharesIpcHandlers<
             ),
           ),
         );
-        if (relayResult.kind === "dependents-changed") {
-          const conflict = RelayShareLinkDependentConflict.safeParse(relayResult.body);
-          if (!conflict.success) {
-            throw new Error(relayShareErrorCopy(relayResult.status, null));
-          }
-          return RetuneRelayShareLinkResult.parse({
-            outcome: "dependents-changed",
-            dependents: conflict.data.dependents,
-          });
-        }
+        if (relayResult.kind === "dependents-changed") return dependentsChanged(relayResult);
         const widened = RelayShareLinkRetuneWidenResponse.safeParse(relayResult.body);
         if (widened.success) {
           if (widened.data.access !== input.access) {
             throw new Error(relayShareErrorCopy(500, null));
           }
-          return RetuneRelayShareLinkResult.parse({
-            outcome: "widened",
+          return {
+            outcome: "widened" as const,
             ...(widened.data.url !== undefined ? { url: widened.data.url } : {}),
-          });
+          };
         }
         const narrowed = RelayShareLinkRetuneNarrowResponse.safeParse(relayResult.body);
         if (!narrowed.success || narrowed.data.access !== input.access) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return RetuneRelayShareLinkResult.parse({ outcome: "narrowed" });
+        return { outcome: "narrowed" as const };
       },
       assertOriginalWorkspace,
     );
@@ -1477,24 +1444,15 @@ export function createRelaySharesIpcHandlers<
             { retainDependentSetConflict: true },
           ),
         );
-        if (relayResult.kind === "dependents-changed") {
-          const conflict = RelayShareLinkDependentConflict.safeParse(relayResult.body);
-          if (!conflict.success) {
-            throw new Error(relayShareErrorCopy(relayResult.status, null));
-          }
-          return RotateRelayShareLinkResult.parse({
-            outcome: "dependents-changed",
-            dependents: conflict.data.dependents,
-          });
-        }
+        if (relayResult.kind === "dependents-changed") return dependentsChanged(relayResult);
         const rotated = RelayShareLinkRotateResponse.safeParse(relayResult.body);
         if (!rotated.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return RotateRelayShareLinkResult.parse({
-          outcome: "rotated",
+        return {
+          outcome: "rotated" as const,
           url: rotated.data.url,
-        });
+        };
       },
       assertOriginalWorkspace,
     );
@@ -1522,21 +1480,12 @@ export function createRelaySharesIpcHandlers<
             ),
           ),
         );
-        if (relayResult.kind === "dependents-changed") {
-          const conflict = RelayShareLinkDependentConflict.safeParse(relayResult.body);
-          if (!conflict.success) {
-            throw new Error(relayShareErrorCopy(relayResult.status, null));
-          }
-          return RevokeRelayShareLinkResult.parse({
-            outcome: "dependents-changed",
-            dependents: conflict.data.dependents,
-          });
-        }
+        if (relayResult.kind === "dependents-changed") return dependentsChanged(relayResult);
         const ended = RelayShareLinkEndResponse.safeParse(relayResult.body);
         if (!ended.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return RevokeRelayShareLinkResult.parse({ outcome: "ended", undo: ended.data.undo });
+        return { outcome: "ended" as const, undo: ended.data.undo };
       },
       assertOriginalWorkspace,
       { allowPaused: true },
@@ -1578,12 +1527,12 @@ export function createRelaySharesIpcHandlers<
         if (!parsed.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return ListRelayShareDiscussionResult.parse({
+        return {
           activityRevision: parsed.data.activityRevision,
           linkCommentsPaused: parsed.data.linkCommentsPaused,
           messages: parsed.data.messages,
           nextCursor: parsed.data.nextCursor,
-        });
+        };
       },
       assertOriginalWorkspace,
     );
@@ -1600,45 +1549,34 @@ export function createRelaySharesIpcHandlers<
     );
     const safety = setTimeout(() => poll.abort(), RELAY_SHARE_DISCUSSION_ACTIVITY_POLL_SAFETY_MS);
     try {
-      operation.assertCurrent();
-      if (shareViewIsPresent(operation.workspace.shareView)) {
-        throw new Error("This is a shared view. Only the original workspace can be shared.");
-      }
-      const { credentials, credentialGeneration } = await remoteForWorkspace(operation.workspace);
-      operation.assertCurrent();
-      if (poll.signal.aborted) throw new Error("aborted");
-      const relayResult = await awaitCredentialGeneration({
-        capturedGeneration: credentialGeneration,
-        currentGeneration: currentCredentialGeneration,
-        run: () => {
-          operation.assertCurrent();
-          const path = `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/activity`;
-          return relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `${path}?workspaceId=${encodeURIComponent(operation.workspace.workspaceId)}&since=${input.since}&hold=${input.hold}&limit=${input.limit}`,
-            { signal: poll.signal },
-          );
+      return await ownerRelayShareOperation(
+        operation,
+        async (operation, credentials, session) => {
+          if (poll.signal.aborted) throw new Error("aborted");
+          const relayResult = await session.run(() => {
+            const path = `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/activity`;
+            return relayShareJsonWithCredentials<unknown>(
+              credentials,
+              `${path}?workspaceId=${encodeURIComponent(operation.workspace.workspaceId)}&since=${input.since}&hold=${input.hold}&limit=${input.limit}`,
+              { signal: poll.signal },
+            );
+          });
+          if (poll.signal.aborted) throw new Error("aborted");
+          const parsed = RelayShareDiscussionActivityResponse.safeParse(relayResult);
+          if (!parsed.success) {
+            throw new Error(relayShareErrorCopy(500, null));
+          }
+          return {
+            latestRevision: parsed.data.latestRevision,
+            cursorRevision: parsed.data.cursorRevision,
+            hasMore: parsed.data.hasMore,
+            messages: parsed.data.messages,
+            principals: parsed.data.principals,
+            linkCommentsPaused: parsed.data.linkCommentsPaused,
+          };
         },
-      });
-      operation.assertCurrent();
-      if (poll.signal.aborted) throw new Error("aborted");
-      const parsed = RelayShareDiscussionActivityResponse.safeParse(relayResult);
-      if (!parsed.success) {
-        throw new Error(relayShareErrorCopy(500, null));
-      }
-      operation.assertCurrent();
-      if (currentCredentialGeneration() !== credentialGeneration) {
-        throw new Error("Your server session changed. Try again.");
-      }
-      if (poll.signal.aborted) throw new Error("aborted");
-      return PollRelayShareDiscussionActivityResult.parse({
-        latestRevision: parsed.data.latestRevision,
-        cursorRevision: parsed.data.cursorRevision,
-        hasMore: parsed.data.hasMore,
-        messages: parsed.data.messages,
-        principals: parsed.data.principals,
-        linkCommentsPaused: parsed.data.linkCommentsPaused,
-      });
+        assertOriginalWorkspace,
+      );
     } finally {
       clearTimeout(safety);
       poll.release();
@@ -1653,198 +1591,112 @@ export function createRelaySharesIpcHandlers<
     return undefined;
   };
 
+  function postDiscussion<T>(
+    operation: Operation,
+    shareId: string,
+    body: object,
+    response: z.ZodType<T>,
+  ) {
+    return ownerRelayShareOperation(
+      operation,
+      async (operation, credentials, session) => {
+        const path =
+          "/sync/shares/" +
+          encodeURIComponent(shareId) +
+          "/discussion" +
+          ("action" in body ? "/moderation" : "");
+        const result = await session.run(() =>
+          relayShareJsonWithCredentials<unknown>(credentials, path, {
+            method: "POST",
+            body: JSON.stringify({ workspaceId: operation.workspace.workspaceId, ...body }),
+          }),
+        );
+        const parsed = response.safeParse(result);
+        if (!parsed.success) throw new Error(relayShareErrorCopy(500, null));
+        return parsed.data;
+      },
+      assertOriginalWorkspace,
+    );
+  }
+
   const appendRelayShareDiscussion: Handlers["appendRelayShareDiscussion"] = async (
     input,
     { operation },
   ) => {
-    return ownerRelayShareOperation(
+    const data = await postDiscussion(
       operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/shares/${encodeURIComponent(input.shareId)}/discussion`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                workspaceId: operation.workspace.workspaceId,
-                body: input.body,
-                idempotencyKey: input.idempotencyKey,
-              }),
-            },
-          ),
-        );
-        const parsed = RelayShareDiscussionAppendResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return AppendRelayShareDiscussionResult.parse({
-          message: parsed.data.message,
-        });
-      },
-      assertOriginalWorkspace,
+      input.shareId,
+      { body: input.body, idempotencyKey: input.idempotencyKey },
+      RelayShareDiscussionAppendResponse,
     );
+    return { message: data.message };
   };
 
   const deleteRelayShareDiscussionMessage: Handlers["deleteRelayShareDiscussionMessage"] = async (
     input,
     { operation },
   ) => {
-    return ownerRelayShareOperation(
+    const data = await postDiscussion(
       operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                workspaceId: operation.workspace.workspaceId,
-                action: "delete",
-                messageId: input.messageId,
-              }),
-            },
-          ),
-        );
-        const parsed = RelayShareDiscussionDeleteResponse.safeParse(relayResult);
-        if (!parsed.success) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return DeleteRelayShareDiscussionMessageResult.parse({
-          message: parsed.data.message,
-        });
-      },
-      assertOriginalWorkspace,
+      input.shareId,
+      { action: "delete", messageId: input.messageId },
+      RelayShareDiscussionDeleteResponse,
     );
+    return { message: data.message };
   };
 
   const blockRelayShareDiscussionPrincipal: Handlers["blockRelayShareDiscussionPrincipal"] = async (
     input,
     { operation },
   ) => {
-    return ownerRelayShareOperation(
+    const data = await postDiscussion(
       operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                workspaceId: operation.workspace.workspaceId,
-                action: "block",
-                principalId: input.principalId,
-              }),
-            },
-          ),
-        );
-        const parsed = RelayShareDiscussionBlockResponse.safeParse(relayResult);
-        if (!parsed.success || !parsed.data.blocked) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return BlockRelayShareDiscussionPrincipalResult.parse({
-          blocked: true,
-        });
-      },
-      assertOriginalWorkspace,
+      input.shareId,
+      { action: "block", principalId: input.principalId },
+      RelayShareDiscussionBlockResponse,
     );
+    if (!data.blocked) throw new Error(relayShareErrorCopy(500, null));
+    return { blocked: true };
   };
 
   const unblockRelayShareDiscussionPrincipal: Handlers["unblockRelayShareDiscussionPrincipal"] =
     async (input, { operation }) => {
-      return ownerRelayShareOperation(
+      const data = await postDiscussion(
         operation,
-        async (operation, credentials, session) => {
-          const relayResult = await session.run(() =>
-            relayShareJsonWithCredentials<unknown>(
-              credentials,
-              `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
-              {
-                method: "POST",
-                body: JSON.stringify({
-                  workspaceId: operation.workspace.workspaceId,
-                  action: "unblock",
-                  principalId: input.principalId,
-                }),
-              },
-            ),
-          );
-          const parsed = RelayShareDiscussionBlockResponse.safeParse(relayResult);
-          if (!parsed.success || parsed.data.blocked) {
-            throw new Error(relayShareErrorCopy(500, null));
-          }
-          return UnblockRelayShareDiscussionPrincipalResult.parse({
-            blocked: false,
-          });
-        },
-        assertOriginalWorkspace,
+        input.shareId,
+        { action: "unblock", principalId: input.principalId },
+        RelayShareDiscussionBlockResponse,
       );
+      if (data.blocked) throw new Error(relayShareErrorCopy(500, null));
+      return { blocked: false };
     };
 
   const pauseRelayShareDiscussion: Handlers["pauseRelayShareDiscussion"] = async (
     input,
     { operation },
   ) => {
-    return ownerRelayShareOperation(
+    const data = await postDiscussion(
       operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                workspaceId: operation.workspace.workspaceId,
-                action: "pause",
-              }),
-            },
-          ),
-        );
-        const parsed = RelayShareDiscussionPauseResponse.safeParse(relayResult);
-        if (!parsed.success || !parsed.data.linkCommentsPaused) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return PauseRelayShareDiscussionResult.parse({
-          linkCommentsPaused: true,
-        });
-      },
-      assertOriginalWorkspace,
+      input.shareId,
+      { action: "pause" },
+      RelayShareDiscussionPauseResponse,
     );
+    if (!data.linkCommentsPaused) throw new Error(relayShareErrorCopy(500, null));
+    return { linkCommentsPaused: true };
   };
 
   const resumeRelayShareDiscussion: Handlers["resumeRelayShareDiscussion"] = async (
     input,
     { operation },
   ) => {
-    return ownerRelayShareOperation(
+    const data = await postDiscussion(
       operation,
-      async (operation, credentials, session) => {
-        const relayResult = await session.run(() =>
-          relayShareJsonWithCredentials<unknown>(
-            credentials,
-            `/sync/shares/${encodeURIComponent(input.shareId)}/discussion/moderation`,
-            {
-              method: "POST",
-              body: JSON.stringify({
-                workspaceId: operation.workspace.workspaceId,
-                action: "resume",
-              }),
-            },
-          ),
-        );
-        const parsed = RelayShareDiscussionPauseResponse.safeParse(relayResult);
-        if (!parsed.success || parsed.data.linkCommentsPaused) {
-          throw new Error(relayShareErrorCopy(500, null));
-        }
-        return ResumeRelayShareDiscussionResult.parse({
-          linkCommentsPaused: false,
-        });
-      },
-      assertOriginalWorkspace,
+      input.shareId,
+      { action: "resume" },
+      RelayShareDiscussionPauseResponse,
     );
+    if (data.linkCommentsPaused) throw new Error(relayShareErrorCopy(500, null));
+    return { linkCommentsPaused: false };
   };
 
   const promoteRelayShareGrant: Handlers["promoteRelayShareGrant"] = async (
@@ -1878,14 +1730,14 @@ export function createRelaySharesIpcHandlers<
         if (!parsed.success) {
           throw new Error(relayShareErrorCopy(500, null));
         }
-        return PromoteRelayShareGrantResult.parse({
+        return {
           grantId: parsed.data.grantId,
           access: parsed.data.access,
           generation: parsed.data.generation,
           status: parsed.data.status,
           revokedAtMs: parsed.data.revokedAtMs,
           parentGrantId: parsed.data.parentGrantId,
-        });
+        };
       },
       assertOriginalWorkspace,
     );
@@ -1912,9 +1764,7 @@ export function createRelaySharesIpcHandlers<
           ),
         );
         const answer = RelayShareInvitationResendResponse.safeParse(relayResult);
-        return ResendRelayShareInvitationResult.parse(
-          answer.success ? answer.data : { invitationEmail: "failed" },
-        );
+        return answer.success ? answer.data : { invitationEmail: "failed" as const };
       },
       assertOriginalWorkspace,
     );
@@ -1952,12 +1802,10 @@ export function createRelaySharesIpcHandlers<
     saveOwnerLiveRecoveryCopy: async (input, { operation }) => {
       operation.assertCurrent();
       assertOriginalWorkspace(operation.workspace);
-      const saved = SaveOwnerLiveRecoveryCopyResult.parse(
-        await dependencies.saveOwnerLiveRecoveryCopy(
-          operation.workspace,
-          input.path,
-          input.incident,
-        ),
+      const saved = await dependencies.saveOwnerLiveRecoveryCopy(
+        operation.workspace,
+        input.path,
+        input.incident,
       );
       operation.assertCurrent();
       return saved;
@@ -1965,9 +1813,7 @@ export function createRelaySharesIpcHandlers<
     listOwnerLiveRecoveryPackages: async (_input, { operation }) => {
       operation.assertCurrent();
       assertOriginalWorkspace(operation.workspace);
-      const listed = ListOwnerLiveRecoveryPackagesResult.parse(
-        await dependencies.listOwnerLiveRecoveryPackages(operation.workspace),
-      );
+      const listed = await dependencies.listOwnerLiveRecoveryPackages(operation.workspace);
       operation.assertCurrent();
       return listed;
     },

@@ -203,11 +203,16 @@ export function createOwnerAppPublicationHandler<
     operation: Operation,
   ): Promise<OwnerAppPublicationResult>;
   /** Reads a Collection's approved rules from whoever answers for it, in place of the server alone. */
+  resolveDatasetRevision?(
+    workspace: Workspace,
+    binding: AppDatasetRevisionLookup,
+    signal: AbortSignal,
+  ): Promise<DatasetRevision>;
   resolveDatasetArtifacts?(
     workspace: Workspace,
     binding: AppDatasetRevisionLookup,
     signal: AbortSignal,
-  ): Promise<{ revision: DatasetRevision; schemaSql?: string }>;
+  ): Promise<{ revision: DatasetRevision; schemaSql: string }>;
   waits?: Pick<SharedAppWaits, "mark" | "ask" | "settle">;
   /** Which lists changed rules without giving the app more reach, as `checkKeptRules` answers. */
   keptRules?(
@@ -428,10 +433,23 @@ export function createOwnerAppPublicationHandler<
               operation.signal,
             );
           }
+          if (dependencies.resolveDatasetRevision) {
+            return {
+              revision: await dependencies.resolveDatasetRevision(
+                operation.workspace,
+                binding,
+                operation.signal,
+              ),
+            };
+          }
           return await resolveRemoteDatasetArtifacts(remoteData, binding);
         });
-      const resolveDatasetRevision = async (binding: AppDatasetRevisionLookup) =>
-        (await resolveDatasetArtifacts(binding)).revision;
+      const resolveDatasetRevision = (binding: AppDatasetRevisionLookup) =>
+        session.run(() =>
+          dependencies.resolveDatasetRevision
+            ? dependencies.resolveDatasetRevision(operation.workspace, binding, operation.signal)
+            : resolveRemoteDatasetRevision(remoteData, binding),
+        );
       /** The candidate approve publishes: each Collection checked against its approved rules, with the link reads chosen. */
       const resolveApproval = async (
         source: AppPublicationCandidate,

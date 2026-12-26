@@ -1,6 +1,5 @@
 import { InvitationCopyResult, ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
 import type { OperationTable } from "./operationTable";
-export { InvitationCopyResult, ShareCopyInput } from "@dohc/workspace-contracts/share-copy";
 
 export const shareCopyOperations = {
   getShareCopyDetails: {
