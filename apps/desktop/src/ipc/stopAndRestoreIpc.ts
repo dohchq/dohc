@@ -27,6 +27,7 @@ import {
   restoreDirectWrites,
   UndoRunsStopped,
   type DirectWriteFile,
+  type RestoreReceipt,
   type StopAndRestoreDependencies,
   type UndoneRuns,
 } from "../workspaces/stopAndRestore";
@@ -84,6 +85,21 @@ export function watchReleaseOutsideFile<Workspace>(
       return result;
     },
   };
+}
+
+async function settledReceipt(
+  capture: Pick<WorkspaceEngineCapture, "findRestoreReceipt">,
+  momentId: string,
+  requestId: string,
+): Promise<RestoreReceipt | null> {
+  const found = await capture.findRestoreReceipt(momentId, requestId, { requireSettled: true });
+  return (
+    found && {
+      path: found.path,
+      restoredMomentId: found.restoredMomentId,
+      ...(found.restored === "deleted" ? { removed: true } : {}),
+    }
+  );
 }
 
 // A refused file's reason, as the person reads it. A file History no longer
@@ -944,8 +960,9 @@ export function registerStopAndRestoreIpc<
               },
               replayRequestId: previous ? (momentId) => restoreRequestId(id, momentId) : undefined,
               recordedRestores: progress.receipts,
+              pendingRestoreIds: progress.intents,
               findRestoreReceipt: (momentId, requestId) =>
-                capture.findRestoreReceipt(momentId, requestId),
+                settledReceipt(capture, momentId, requestId),
               publicationApplied: (momentId, requestId) =>
                 capture.publicationApplied(momentId, requestId),
               recordRestoreIntents: async (momentIds) => {
@@ -1047,11 +1064,7 @@ export function registerStopAndRestoreIpc<
           (entry) => entry.session && restoreId(entry.session.target) === restoreId(input.target!),
         )
       : undefined;
-    const publishedRecoveries: Array<{
-      path: string;
-      restoredMomentId: string;
-      removed?: boolean;
-    }> = [];
+    const publishedRecoveries: RestoreReceipt[] = [];
     const paths = new Map<string, string>();
     const files: UndoStopAndRestoreResult["files"] = [];
     const receipts = durableBatch<UndoStopAndRestoreResult["files"][number]>(async (batch) => {
@@ -1079,7 +1092,7 @@ export function registerStopAndRestoreIpc<
         const notWritten: string[] = [];
         const resolved = durableBatch<{
           originalId: string;
-          receipt: { path: string; restoredMomentId: string; removed?: boolean };
+          receipt: RestoreReceipt;
         }>(async (batch) => {
           const receipts = batch.map((item) => item.receipt),
             originals = batch.map((item) => item.originalId);
@@ -1099,21 +1112,14 @@ export function registerStopAndRestoreIpc<
         });
         for (const originalId of pending.session.intents ?? []) {
           operation.assertCurrent();
-          const found = await capture.findRestoreReceipt(
+          const found = await settledReceipt(
+            capture,
             originalId,
             restoreRequestId(pending.id, originalId),
-            { requireSettled: true },
           );
           if (found) {
             ids.add(found.restoredMomentId);
-            await resolved.add({
-              originalId,
-              receipt: {
-                path: found.path,
-                restoredMomentId: found.restoredMomentId,
-                ...(found.restored === "deleted" ? { removed: true } : {}),
-              },
-            });
+            await resolved.add({ originalId, receipt: found });
           } else notWritten.push(originalId);
         }
         await resolved.flush();

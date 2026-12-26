@@ -5,8 +5,10 @@ import {
   type VersionedTextStore,
 } from "@dohc/workspace-contracts/engine";
 
-export function unconfirmedRestoreMessage(path: string) {
-  return `dohc could not confirm that "${path}" was restored on disk. Try again.`;
+export class UnconfirmedRestoreError extends Error {
+  constructor(path: string) {
+    super(`dohc could not confirm that "${path}" was restored on disk. Try again.`);
+  }
 }
 
 export const restoreRequestId = (session: string, momentId: string) =>
@@ -69,9 +71,9 @@ export async function findRestoreReceipt(
               ...receipt,
               restored: saved.operation === "delete" ? ("deleted" as const) : ("text" as const),
             };
-          // Undo discards unwritten intents. A current restore may still reach disk.
+          // A current restore may still reach disk. Keep its intent through retry and Undo.
           if (options.requireSettled && !superseded)
-            throw new Error(unconfirmedRestoreMessage(receipt.path));
+            throw new UnconfirmedRestoreError(receipt.path);
           return null;
         }
         if (!saved.syncRecordOnly && !isCaptureRecoveryOrigin(saved.metadata.origin))

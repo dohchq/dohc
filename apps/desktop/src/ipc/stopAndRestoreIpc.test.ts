@@ -600,6 +600,26 @@ describe("stop and restore in main", () => {
     expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
   });
 
+  it("keeps an outstanding restore even when the owner now has local edits to review", async () => {
+    const f = await interruptedRestore();
+    const retry = () => f.call(CHANNELS.stopAndRestore, { target, reviewPaths: [SCHEMA] });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    const review = [{ path: SCHEMA, reason: "restore-refused" }];
+    await expect(retry()).resolves.toMatchObject({
+      restored: [],
+      review,
+      canUndoFiles: true,
+      unfinished: { step: "files", message: expect.stringContaining(SCHEMA) },
+    });
+    expect((await f.automations.pendingRestores())[0]?.session?.intents).toEqual([schemaMoment.id]);
+    await expect(retry()).resolves.toMatchObject({
+      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      review,
+      unfinished: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+  });
+
   it("keeps the intent when Undo arrives before disk confirmation and undoes it once confirmed", async () => {
     const f = await interruptedRestore();
     const undo = () => f.call(CHANNELS.undoStopAndRestore, { target, restoredMomentIds: [] });

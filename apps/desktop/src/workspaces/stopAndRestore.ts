@@ -2,7 +2,7 @@ import { posix } from "node:path";
 import { DATASET_DESCRIPTOR_FILENAME } from "@dohc/security-contract/dataset";
 import { durableBatch, DURABLE_BATCH_ITEMS } from "@dohc/automation-executor/durable-batch";
 import type { StopAndRestoreResult } from "../ipc/bridgeContract";
-import { restoreReceiptOf, unconfirmedRestoreMessage } from "./restoreWriteIdentity";
+import { restoreReceiptOf, UnconfirmedRestoreError } from "./restoreWriteIdentity";
 import { livePageTitle, sharedLiveRestoreDetail } from "../ipc/errorWords";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
@@ -58,6 +58,7 @@ export interface StopAndRestoreDependencies {
     originalMomentIds: readonly string[],
   ): Promise<void>;
   recordedRestores?: readonly RestoreReceipt[];
+  pendingRestoreIds?: readonly string[];
   findRestoreReceipt?(momentId: string, requestId: string): Promise<RestoreReceipt | null>;
   /** Whether the keyed restore that recorded `restoredMomentId` reached disk. */
   publicationApplied?(restoredMomentId: string, requestId: string): Promise<boolean>;
@@ -396,12 +397,23 @@ export async function restoreDirectWrites(
     );
     return null;
   };
-  let unconfirmedPath: string | undefined;
+  let pendingError: UnconfirmedRestoreError | undefined;
+  const lookup = async (momentId: string, requestId: string) => {
+    try {
+      return (await dependencies.findRestoreReceipt?.(momentId, requestId)) ?? null;
+    } catch (error) {
+      if (!(error instanceof UnconfirmedRestoreError)) throw error;
+      pendingError ??= error;
+      return null;
+    }
+  };
+  const unchecked = new Set(dependencies.pendingRestoreIds);
   for (const entry of written) {
     const after = await dependencies.momentsAfter(entry.first.objectId, entry.first.momentId);
     const readLater = laterReader();
     const requestId = dependencies.replayRequestId?.(entry.first.momentId);
     if (requestId) {
+      unchecked.delete(entry.first.momentId);
       let receipt: RestoreReceipt | null = null;
       let superseded = false;
       for (const id of after) {
@@ -419,7 +431,7 @@ export async function restoreDirectWrites(
         // The History snapshot already has the old content. It cannot prove the disk
         // write succeeded. Keep the intent unless a newer snapshot needs review.
         if (!superseded) {
-          unconfirmedPath ??= receipt.path;
+          pendingError ??= new UnconfirmedRestoreError(receipt.path);
           continue;
         }
         receipt = null;
@@ -427,8 +439,7 @@ export async function restoreDirectWrites(
         !receipt &&
         entry.moments.get(entry.first.momentId)!.payload.before?.contentKind === "binary"
       ) {
-        receipt =
-          (await dependencies.findRestoreReceipt?.(entry.first.momentId, requestId)) ?? null;
+        receipt = await lookup(entry.first.momentId, requestId);
       }
       if (receipt) {
         const folder = isCreatedSchema(entry) ? posix.dirname(entry.first.path) : undefined;
@@ -446,6 +457,16 @@ export async function restoreDirectWrites(
     const found = await headIfAllTheirs(entry, after, readLater);
     if (found === "waiting") return { status: "waiting" };
     if (found !== null) restorable.push({ entry, head: found.head });
+  }
+
+  // A review refusal blocks new writes. It cannot tell us whether an earlier
+  // attempt reached disk, even if the file is no longer in the relay ledger.
+  for (const originalMomentId of unchecked) {
+    const requestId = dependencies.replayRequestId?.(originalMomentId);
+    if (!requestId) continue;
+    const receipt = await lookup(originalMomentId, requestId);
+    if (receipt && !known.has(receipt.restoredMomentId))
+      recovered.push({ receipt, originalMomentId });
   }
 
   // The automations the person wrote: in each of their writes, each
@@ -553,7 +574,7 @@ export async function restoreDirectWrites(
     await dependencies.recordDefinitions?.(definitions);
     for (const receipt of recovered) await receipts.add(receipt);
     await receipts.flush();
-    if (unconfirmedPath !== undefined) return done(unconfirmedRestoreMessage(unconfirmedPath));
+    if (pendingError) return done(pendingError.message);
     for (let start = 0; start < restorable.length; start += DURABLE_BATCH_ITEMS) {
       const batch = restorable.slice(start, start + DURABLE_BATCH_ITEMS);
       await dependencies.recordRestoreIntents?.(batch.map(({ entry }) => entry.first.momentId));
