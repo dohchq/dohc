@@ -19,17 +19,10 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let fixture = Self::unblocked(&[("a.md", b"alpha"), ("b.md", b"bravo")]).await;
-        fixture.pin_busy();
-        fixture
-    }
-
-    async fn unblocked(files: &[(&str, &[u8])]) -> Self {
         let scratch = ScratchDir::new().unwrap();
         let root = scratch.path();
-        for (path, bytes) in files {
-            std::fs::write(root.join(path), bytes).unwrap();
-        }
+        std::fs::write(root.join("a.md"), b"alpha").unwrap();
+        std::fs::write(root.join("b.md"), b"bravo").unwrap();
         let db = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
         let mut store = EngineStore::open(&db, 1).unwrap();
         VersionedTextStore::new(&mut store)
@@ -48,7 +41,7 @@ impl Fixture {
             )
             .unwrap();
         let reader = rusqlite::Connection::open(&db).unwrap();
-        Self {
+        let fixture = Self {
             scratch,
             supervisor,
             db,
@@ -56,7 +49,9 @@ impl Fixture {
             files: FilesActorCloseGuard::new(files),
             reader: Arc::new(Mutex::new(Some(reader))),
             writer,
-        }
+        };
+        fixture.pin_busy();
+        fixture
     }
 
     fn pin_busy(&self) {
@@ -86,18 +81,15 @@ impl Fixture {
         probe: Option<CaptureApplyProbe>,
     ) -> ApplyRunContext<'a> {
         ApplyRunContext {
-            root: self.scratch.path(),
-            actor: &self.actor,
-            workspace_id: WORKSPACE_ID,
-            leases,
-            status,
-            self_writes,
-            author_json: None,
-            provenance: CaptureProvenance::default(),
-            events: EngineEvents::default(),
             apply_probe: probe,
-            import_priority: None,
-            layer_rules: None,
+            ..test_apply_context(
+                WORKSPACE_ID,
+                self.scratch.path(),
+                &self.actor,
+                leases,
+                status,
+                self_writes,
+            )
         }
     }
 
@@ -126,6 +118,55 @@ impl Fixture {
         self.supervisor.close(&self.db).unwrap();
         self.scratch
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_apply_worker_panic_releases_the_plan_for_retry() {
+    let fixture = Fixture::new().await;
+    let waits = Arc::new(AtomicUsize::new(0));
+    let observed = Arc::clone(&waits);
+    let probe = CaptureApplyProbe {
+        capture_batch_wait: Some(Arc::new(move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+            panic!("stop the worker before it can return a receipt");
+        })),
+        ..Default::default()
+    };
+    let status = Arc::new(DriverStatus::default());
+    let leases = LeaseRegistry::new();
+    let writes = SelfWriteSuppression::default();
+    let files = fixture.files.handle();
+    let outcome = apply_bound_run_with_handle(
+        fixture.context(&leases, &status, &writes, Some(probe)),
+        &files,
+        fixture.run().await,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(waits.load(Ordering::Relaxed), 1);
+    assert!(!outcome.clean && status.degraded());
+    assert!(files.stats().await.unwrap().dirty);
+
+    fixture
+        .reader
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .execute_batch("ROLLBACK")
+        .unwrap();
+    let retry = fixture.run().await;
+    assert!(matches!(&retry.run, ReconcileRun::Completed(plan) if plan.ops.len() == 2));
+    let retried = apply_bound_run_with_handle(
+        fixture.context(&leases, &status, &writes, None),
+        &files,
+        retry,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(retried.clean);
+    assert!(!files.stats().await.unwrap().dirty);
+    fixture.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
