@@ -41,6 +41,7 @@ export function validateSettings(settings) {
   for (const name of [
     "DOHC_RELAY_APP_PUBLICATIONS",
     "DOHC_RELAY_AUTOMATIONS",
+    "DOHC_RELAY_LARGE_FILES",
     "DOHC_BEHIND_CLOUDFLARE",
   ]) {
     if (settings[name] !== undefined && !["0", "1"].includes(settings[name]))

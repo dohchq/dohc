@@ -35,7 +35,7 @@ function blockedFilesWords(error: unknown): string | null {
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
-  sendLargeFiles?(): Promise<LargeFilesSent>;
+  sendLargeFiles(): Promise<LargeFilesSent>;
   pull(
     runBatch: RunRelayPullBatch,
     filesArriving: () => Promise<void>,
@@ -288,7 +288,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // this flag, even if an ordinary push drains the backlog during a pull.
   // The pending count can also mean the last pull failed, which should
   // not bypass a refusal.
-  let largeFilesPending = !!operations.sendLargeFiles;
+  let largeFilesPending = true;
   let largeFilesSent: LargeFilesSent | undefined;
   let referenceRevision = 0;
   // The pull a quiet engine makes on its own after `idlePullMs`.
@@ -733,7 +733,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // sent. They never hold up or fail the pass. Whoever waits for this pass
     // waits for the rest only.
     const sendLargeFiles = async () => {
-      if (!operations.sendLargeFiles || pushed || guard || uploadRefused || stopped) return;
+      if (pushed || guard || uploadRefused || stopped) return;
       if (largeFilesTimer !== undefined && !retrying && !largeFilesPending) return;
       if (pushHasMore) {
         largeFilesPending = true;
@@ -1115,7 +1115,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
     queueSync() {
       if (stopped) return;
-      if (operations.sendLargeFiles) largeFilesPending = true;
+      largeFilesPending = true;
       pendingChangeCount += 1;
       emitChange();
       if (backoffTimer !== undefined) return;

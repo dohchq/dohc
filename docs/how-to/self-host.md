@@ -738,6 +738,16 @@ The amd64 and arm64 images include the Markdown reader. The relay refuses to sta
 To override `DOHC_ENGINE_READER_CONFIG`, point its `node`, `bundle` and `manifest` fields at the absolute paths of root-owned regular files.
 Keep those files and their parent directories unwritable by the service user and other accounts.
 
+## Sync large canvas files
+
+By default, files over 10 MB stay on the computer that added them. To let owners sync non-text canvas files up to 64 MB between their computers, set `DOHC_RELAY_LARGE_FILES=1` in `.env.self-host` and run `node tools/self-host/bootstrap.mjs start`.
+
+Tell people before you enable this. Updated desktops automatically upload the current versions of large files already added to synced canvases, including files previously marked “Only on this computer”. After the first large file syncs in a workspace, older desktops must update to sync that workspace again. Other workspaces keep syncing.
+
+Uploads resume after an interruption. Unchanged parts are reused. [Storage limits](#workspace-storage-limit) include parts kept for History, and a new computer downloads all synced versions. Text files and shares keep the 10 MB limit. If an ordinary synced file grows past 10 MB, other computers keep its last synced version.
+
+To stop accepting new large files, set `DOHC_RELAY_LARGE_FILES=0` and run the same command. The server keeps serving files already synced. Turning this off or deleting a file doesn't restore compatibility with older desktops.
+
 ## Workspace storage limit
 
 Each workspace stores up to 2 GiB on the server, whatever its account's limit is.

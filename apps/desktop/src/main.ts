@@ -3638,11 +3638,6 @@ async function mcpConfigFor(
   };
 }
 
-// The sender, first-file warning and progress must agree about this build.
-function testsLargeFileSync() {
-  return process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged;
-}
-
 // Test-only sync timing seams (hermetic E2E: the offline-rejoin spec cannot
 // wait out production backoff). Ignored outside DOHC_DESKTOP_TEST like every
 // other DOHC_TEST_* seam.
@@ -3825,9 +3820,8 @@ function engineForWorkspace(
         await daemonRelay.claim();
       },
       push: () => daemonRelay.push(),
-      // Until rollout, a server advertising support must not start uploads
-      // of files that were added as local-only.
-      ...(testsLargeFileSync() ? { sendLargeFiles: () => daemonRelay.sendLargeFiles() } : {}),
+      // The engine checks that the server accepts file parts before sending any.
+      sendLargeFiles: () => daemonRelay.sendLargeFiles(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
       pull: async (runBatch, filesArriving) => {
@@ -11520,15 +11514,16 @@ function registerIpcHandlers(): AgentDoors {
         return await adapter.trackLargeFile(input);
       }),
     ask: async (sender, workspace) => {
-      const syncs = testsLargeFileSync() && (workspace.remote || workspace.pausedRemote);
       const when = workspace.remote ? "They sync" : "When you resume sync, they’ll upload";
+      const transfer =
+        workspace.remote || workspace.pausedRemote
+          ? `${when} if this workspace’s server takes files over 10 MB.`
+          : "They stay on this computer unless you turn on sync with a server that takes files over 10 MB.";
       const { response } = await showMessageBox(
         {
           type: "warning",
           message: "Add files over 10 MB to this workspace?",
-          detail: syncs
-            ? `${when} if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone.`
-            : "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
+          detail: `${transfer} Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone.`,
           buttons: ["Add", "Cancel"],
           defaultId: 1,
           cancelId: 1,
@@ -14406,23 +14401,16 @@ function registerIpcHandlers(): AgentDoors {
           missing: [],
         };
       }
-      // A desktop that cannot send large files can still have received one.
-      const sending = testsLargeFileSync();
-      if (!sending && !placed.size) return empty;
+      if (!placed.size && !references.length) return empty;
       const found = await withEngineAdapter(
         workspace,
-        (adapter) => adapter.largeFileSync(sending ? references : []),
+        (adapter) => adapter.largeFileSync(references),
         signal,
       );
       if (!found) return empty;
       const unsent = found.unsent.filter(
         (file) => file.versionId === versionId && placed.has(file.path),
       );
-      if (!sending)
-        return {
-          files: unsent.map(({ path }) => ({ path, sync: { state: "local" as const } })),
-          missing: [],
-        };
       const missing = found.missing.filter((file) => file.versionId === versionId);
       if (!unsent.length && !missing.length) return empty;
       // Pausing keeps the copies already delivered. Only a new edit has to wait.

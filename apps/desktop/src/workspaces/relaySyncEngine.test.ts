@@ -32,7 +32,7 @@ import { createTestScratch } from "./testTemp";
 // exactly like the real capture implementation.
 const claimMock = vi.fn<() => Promise<void>>();
 const pushMock = vi.fn<RelaySyncOperations["push"]>();
-const sendLargeFilesMock = vi.fn<NonNullable<RelaySyncOperations["sendLargeFiles"]>>();
+const sendLargeFilesMock = vi.fn<RelaySyncOperations["sendLargeFiles"]>();
 const pullMock =
   vi.fn<(materializePage: MaterializeRelayPullPage) => Promise<PullWorkspaceFromRelayResult>>();
 const recoverMock = vi.fn<RelaySyncOperations["recoverOrigin"]>();
@@ -206,12 +206,11 @@ describe("large files", () => {
   };
   const pushed = { pushed: 1, hasMore: false, originsPushed: [], ownerAdmissionPending: [] };
 
-  it("leave ordinary sync alone when the desktop has no large-file sender", async () => {
-    const operations = mockOperations();
-    delete operations.sendLargeFiles;
-    const sync = engine({ capture: capture(), operations });
+  it("checks existing files at startup without repeating ordinary sync when none need sending", async () => {
+    const sync = engine({ capture: capture() });
     await sync.start();
     await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
     expect(pushMock).toHaveBeenCalledTimes(1);
     expect(pullMock).toHaveBeenCalledTimes(1);
     await sync.stop();

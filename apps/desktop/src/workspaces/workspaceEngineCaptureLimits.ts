@@ -14,14 +14,14 @@ export function formatSize(bytes: number): string {
   return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
 }
 
-// The largest file that syncs, and the largest text a canvas can place.
+// The ordinary capture limit, also the largest text file a canvas can place.
 export const MAX_CANVAS_FILE_BYTES = Math.min(
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
 );
 
 // The largest photo, PDF, video or other file a canvas can place in a workspace
-// this computer owns. One over MAX_CANVAS_FILE_BYTES stays on this computer.
+// this computer owns. Files above the ordinary limit sync in parts on supporting servers.
 export const MAX_LARGE_CANVAS_FILE_BYTES = 64 * BYTES_PER_MB;
 
 // A file's size beside a limit. A size that rounds to the limit shows in bytes.
