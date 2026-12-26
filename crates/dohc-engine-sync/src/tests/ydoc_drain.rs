@@ -393,6 +393,7 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
 #[test]
 fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine);
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_300, &NoFaults)
         .expect("main version");
@@ -460,6 +461,10 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute(
+                "INSERT INTO replication_peers (workspace_id,origin_id,acked_seq) VALUES ('ws','deferred-base-peer',0)",
+                [],
+            ).map_err(SyncError::persist)?;
+            tx.execute(
                 "INSERT INTO replication_log \
                  (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) \
                  VALUES ('ws','deferred-base-peer',0,'ydoc.update',?1,2_000,1,'applied')",
@@ -477,7 +482,7 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         })
         .expect("deferred base row");
 
-    let drained = drain_deferred_ydoc_for_key(
+    let (drained, mut cleanup) = crate::ydoc_apply::drain_deferred_ydoc_for_key_holding_cleanup(
         &mut engine,
         &mut dohc_engine_collab::WriterDocCache::new(),
         &key,
@@ -485,6 +490,13 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     )
     .expect("drain deferred base");
     assert_eq!((drained.drained, drained.conflicts_opened), (1, 1));
+    // As for an interrupted pass, keep the drain report but not the cursor.
+    cleanup.report_durably(crate::drain_report::DrainExtras {
+        conflicts_opened: drained.conflicts_opened,
+        ..Default::default()
+    });
+    crate::ydoc_apply::complete_deferred_ydoc_drain_cleanup(&mut engine, cleanup, &NoFaults)
+        .unwrap();
     assert_eq!(
         engine
             .read_with(|conn| dohc_engine_storage::remote_changes_applied_in(conn, "ws"))
@@ -552,6 +564,87 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         ),
         "the base from elsewhere wins the lineage"
     );
+
+    // An abandoned pass sees the drain once without any replay, too.
+    let first =
+        crate::drain_report::claim(&mut engine, "ws", &mut None, &Default::default(), &NoFaults)
+            .unwrap();
+    assert_eq!(first.extras.conflicts_opened, 1);
+
+    let relay = FakeRelay::default();
+    *relay.pull.lock().unwrap() = Some(PullResponse {
+        ops: vec![envelope("deferred-base-peer", 0, "ydoc.update", payload)],
+        next_cursor: 10,
+        has_more: false,
+        work_references: Vec::new(),
+        next_reference_after: None,
+        reference_has_more: false,
+    });
+    let pass = RelaySyncClient::new(relay)
+        .pull_chat_workspace(
+            &mut engine,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            "ws",
+            &NoFaults,
+            &NoLiveLeases,
+            2_001,
+        )
+        .unwrap();
+    let SyncPassOutcome::Complete {
+        skipped,
+        conflicts_opened,
+        ..
+    } = pass
+    else {
+        panic!("expected the redelivered base to finish");
+    };
+    assert_eq!(
+        (skipped, conflicts_opened),
+        (1, 1),
+        "the drain and replay report the same conflict"
+    );
+}
+
+#[test]
+fn drain_reports_discount_only_the_replayed_base_and_keep_trailing_refusals() {
+    use crate::drain_report::{DrainExtras, claim, record_in_tx};
+
+    let (_scratch, _path, mut engine) = open_store();
+    let base = ("peer".to_owned(), 1);
+    let other = ("other".to_owned(), 1);
+    let tail = ("peer".to_owned(), 2);
+    let refusal = crate::ReplicationRefusal {
+        workspace_id: "ws".into(),
+        origin_id: tail.0.clone(),
+        origin_seq: tail.1,
+        op_kind: "ydoc.update".into(),
+        reason: crate::RefusalReason::InvalidInput {
+            reason: "unavailable".into(),
+        },
+    };
+    engine
+        .write_with(&NoFaults, |tx| {
+            record_in_tx(
+                tx,
+                "ws",
+                &[base.clone(), other.clone(), tail.clone()],
+                &[(base.clone(), 1), (other, 1)].into(),
+                &DrainExtras {
+                    conflicts_opened: 2,
+                    refusals: vec![refusal.clone()],
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let replayed = [(base, 1)].into();
+    let mut token = None;
+    let report = claim(&mut engine, "ws", &mut token, &replayed, &NoFaults).unwrap();
+    assert_eq!(report.extras.conflicts_opened, 1);
+    assert_eq!(report.extras.refusals, [refusal]);
+    let again = claim(&mut engine, "ws", &mut token, &replayed, &NoFaults).unwrap();
+    assert_eq!(again.extras.conflicts_opened, 0);
+    assert!(again.extras.refusals.is_empty());
 }
 
 /// A base from elsewhere waits in the queue, but another base already holds
