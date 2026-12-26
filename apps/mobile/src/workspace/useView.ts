@@ -4,6 +4,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useShownWorkspaces } from "../chats/Workspaces";
+import { failureNotice } from "../notices/phoneNotice";
 import { useNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
 import { serverName } from "../server/origin";
@@ -69,7 +70,9 @@ export function useProblemText(): (problem: ReadProblem) => string {
 }
 
 /** Shows one failure as a toast and a row in Notices under `id`, both with Try again when given; `clear` takes both back. */
-export function useFailureReport() {
+export function useFailureReport(
+  scope?: { readonly workspaceId: string; readonly instance: number } | null,
+) {
   const showToast = useShowToast();
   const hideToast = useHideToast();
   const { add, dismiss } = useNoticesActions();
@@ -77,27 +80,18 @@ export function useFailureReport() {
     (id: string, title: string, body: string | undefined, retry?: () => void) => {
       showToast({
         id,
+        ...(scope ? { workspaceId: scope.workspaceId } : {}),
         tone: "failure",
         title,
         body,
         ...(retry ? { action: { label: noticesWords.tryAgain, onPress: retry } } : {}),
       });
       add({
-        id,
-        senderKind: null,
-        senderLabel: "",
-        title,
-        body,
-        minutesAgo: 0,
-        atMs: Date.now(),
-        read: false,
-        retry: retry !== undefined,
-        onRetry: retry,
-        dismissible: true,
-        failed: true,
+        ...failureNotice(id, title, body, retry),
+        ...(scope ? { instance: scope.instance } : {}),
       });
     },
-    [showToast, add],
+    [showToast, add, scope],
   );
   const clear = useCallback(
     (id: string) => {

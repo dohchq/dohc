@@ -11,7 +11,7 @@ import {
 } from "react-native-keyboard-controller";
 import { useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
-import { askDiscardEdits, confirm } from "../confirm";
+import { useAskDiscardEdits, confirm } from "../confirm";
 import { useShowing } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
 import type {
@@ -29,8 +29,9 @@ import {
 import { useTheme } from "../theme";
 import {
   draftOf,
+  initialDrafts,
   draftProblem,
-  editorKind,
+  hasFieldEditor,
   draftText,
   leadField,
   recordName,
@@ -63,7 +64,7 @@ type Form = {
 };
 
 const supported = (field: CollectionField | CreateCollectionField) =>
-  editorKind(field) !== null && field.type !== "relation" && field.type !== "attachment";
+  hasFieldEditor(field) && field.type !== "relation" && field.type !== "attachment";
 
 export function useListChanges(
   shareId: string,
@@ -73,6 +74,7 @@ export function useListChanges(
 ) {
   const signIn = useSignIn();
   const theme = useTheme();
+  const askDiscardEdits = useAskDiscardEdits(visible);
   const [form, setForm] = useState<Form | null>(null);
   const [pending, setPending] = useState<ListWrite | null>(null);
   const [undo, setUndo] = useState<Extract<ListWrite, { operation: "collectionEdit" }> | null>(
@@ -132,7 +134,7 @@ export function useListChanges(
       if (answer.kind === "saved") {
         setForm(null);
         if (reversible && write.operation === "collectionEdit" && "version" in answer) {
-          const args = undoChange({ change: write.args, state: answer, reversible }, randomUUID);
+          const args = undoChange({ change: write.args, state: answer, reversible });
           if (args) setUndo({ ...write, args });
         }
       } else if (answer.kind === "rulesChanged") setProblem(fields.rulesChanged);
@@ -320,12 +322,7 @@ export function useListChanges(
         table.canCreate && table.createFields.every(supported)
           ? () => {
               const inputs = table.createFields;
-              const drafts = Object.fromEntries(
-                inputs.map((field) => [
-                  field.fieldId,
-                  draftOf(field, field.default, { emptyDate: true }),
-                ]),
-              );
+              const drafts = initialDrafts(inputs);
               setForm({ args, writeRevision, inputs, drafts, opened: JSON.stringify(drafts) });
             }
           : undefined,

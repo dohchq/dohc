@@ -23,6 +23,13 @@ const clientOf = (server: ReturnType<typeof testServer>) =>
   });
 
 describe("phoneDocumentCollections client & validation", () => {
+  it("refuses to silently clear unlisted choices when saving a property", () => {
+    const field = { name: "Tags", type: "multi-select" as const, options: ["A", "B"] };
+    expect(coerceDocumentFieldValue(field, ["Archived", "A", "B"]).ok).toBe(false);
+    expect(coerceDocumentFieldValue({ ...field, type: "select" }, ["Archived"]).ok).toBe(false);
+    expect(coerceDocumentFieldValue(field, ["A", "B"])).toEqual({ ok: true, value: ["A", "B"] });
+  });
+
   it("follows SQLite's path order across supplementary characters", async () => {
     const server = testServer();
     const paths = ["Ａ/collection.yaml", "🏝/collection.yaml", null];

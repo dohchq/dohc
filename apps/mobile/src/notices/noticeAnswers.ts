@@ -1,11 +1,11 @@
 import {
   createConversationWrites,
-  createWriteScope,
   type ConversationWrites,
   type OutboxRecord,
   type SubmitOutcome,
   type WriteOutbox,
 } from "../conversation/conversationWrites";
+import { questionId } from "./decisionStack";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import {
   answerRecords,
@@ -28,7 +28,7 @@ import {
 import type { NoticeAnswerView } from "./phoneNotice";
 
 // An agent's question answered in its Notice's row. The editor is held above the recycled rows, one per sign-in, and
-// shows at most one row's answer at a time. Each Answer press is a new visit with its own write activation, so a
+// shows at most one row's answer at a time. Each Answer press is a new visit with its own identity, so a
 // controller from an earlier visit, a recycled row, or another sign-in asks the outbox nothing. Every write checks the
 // sign-in, the visit, and that the latest list and read still verify the same question, and goes to the Notice's own
 // workspace, never the open one. What the row shows of its answers comes from the outbox's records, whatever the list
@@ -91,12 +91,6 @@ const unshown = (id: string, threadId: string): Asked => ({
   chosenOption: null,
   resolvedByMessageId: null,
 });
-
-/**
- * A record whose row needs the person: any this phone keeps that isn't saved. Each has Discard, whatever the list says
- * now, so an answer for a workspace the phone can no longer open, still sending, can always be taken back.
- */
-export const needsPerson = (mark: LocalMark) => mark.state.kind !== "saved";
 
 /**
  * Reads each question's thread again once this phone's answer to it is saved, so the reply shows and the outbox hands
@@ -231,9 +225,6 @@ export interface NoticeEditor {
 const sameTarget = (a: MessageTarget, b: MessageTarget) =>
   a.workspaceId === b.workspaceId && a.threadId === b.threadId && a.messageId === b.messageId;
 
-const questionKey = (target: MessageTarget) =>
-  JSON.stringify([target.workspaceId, target.threadId, target.messageId]);
-
 export function createNoticeEditor(options: {
   readonly signIn: Pick<SignIn, "isCurrent">;
   /** Where answers go. */
@@ -244,12 +235,10 @@ export function createNoticeEditor(options: {
   answers(target: MessageTarget): readonly OutboxRecord[];
 }): NoticeEditor {
   const { signIn, outbox, verify, answers } = options;
-  const scope = createWriteScope();
   const listeners = new Set<() => void>();
   let shown: {
     readonly visit: AnswerVisit;
     readonly writes: ConversationWrites;
-    release(): void;
     draft: string;
   } | null = null;
   let visits = 0;
@@ -263,7 +252,6 @@ export function createNoticeEditor(options: {
   };
   const close = (noticeId?: string) => {
     if (!shown || (noticeId !== undefined && shown.visit.noticeId !== noticeId)) return;
-    shown.release();
     shown = null;
     notify();
   };
@@ -286,21 +274,12 @@ export function createNoticeEditor(options: {
       close();
       visits += 1;
       const visit: AnswerVisit = { noticeId, target: question.target, question, number: visits };
-      const { workspaceId, threadId, messageId } = question.target;
-      const activation = {
-        store: editor,
-        target: JSON.stringify([noticeId, workspaceId, threadId, messageId, visit.number]),
-      };
-      const release = scope.show(activation);
       const writes = createConversationWrites({
         outbox,
         isCurrent: () =>
-          !stopped &&
-          signIn.isCurrent() &&
-          scope.shows(activation) &&
-          stillVerified(visit) !== null,
+          !stopped && signIn.isCurrent() && shown?.visit === visit && stillVerified(visit) !== null,
       });
-      shown = { visit, writes, release, draft: "" };
+      shown = { visit, writes, draft: "" };
       notify();
       return true;
     },
@@ -308,7 +287,7 @@ export function createNoticeEditor(options: {
     async submit(visit, body, option) {
       const now = shown;
       if (!now || now.visit !== visit) return { kind: "stale" };
-      const key = questionKey(visit.target);
+      const key = questionId(visit.target);
       if (submitting.has(key)) return { kind: "blocked" };
       const question = stillVerified(visit);
       if (!question || !takesAnswer(question.question, answers(visit.target)))

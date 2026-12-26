@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "react";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { ActionSheetIOS, Alert, Platform } from "react-native";
@@ -13,8 +14,6 @@ export interface Choices {
   readonly options: readonly Choice[];
   /** A menu even when only one choice is left, so `dismissChoices` can close it. */
   readonly menu?: boolean;
-  /** "Cancel", except "Go back" when leaving a screen would lose typed work, such as an unsent draft. */
-  readonly cancel?: string;
 }
 
 type Sheet = (choices: Choices, answer: (index: number | null) => void) => void;
@@ -40,13 +39,7 @@ export function dismissChoices() {
 
 // The platform's own sheet: an action sheet on iOS. On Android, a menu of two or more choices is a Material bottom
 // sheet, and a confirmation of one action an alert. Resolves the chosen option's index, or null when cancelled.
-export function choose({
-  title,
-  message,
-  options,
-  menu = false,
-  cancel = confirmWords.cancel,
-}: Choices): Promise<number | null> {
+export function choose({ title, message, options, menu = false }: Choices): Promise<number | null> {
   return new Promise((resolve) => {
     if (Platform.OS === "ios") {
       const destructive = options.flatMap((option, index) => (option.destructive ? [index] : []));
@@ -54,7 +47,7 @@ export function choose({
         {
           title,
           message,
-          options: [...options.map((option) => option.label), cancel],
+          options: [...options.map((option) => option.label), confirmWords.cancel],
           cancelButtonIndex: options.length,
           destructiveButtonIndex: destructive,
         },
@@ -63,14 +56,14 @@ export function choose({
       return;
     }
     if ((menu || options.length > 1) && sheet) {
-      sheet({ title, message, options, cancel }, resolve);
+      sheet({ title, message, options }, resolve);
       return;
     }
     Alert.alert(
       title ?? "",
       message,
       [
-        { text: cancel, style: "cancel", onPress: () => resolve(null) },
+        { text: confirmWords.cancel, style: "cancel", onPress: () => resolve(null) },
         ...options.map((option, index) => ({
           text: option.label,
           style: option.destructive ? ("destructive" as const) : ("default" as const),
@@ -87,7 +80,6 @@ export interface Confirmation {
   readonly message?: string;
   readonly confirm: string;
   readonly destructive?: boolean;
-  readonly cancel?: string;
 }
 
 /** A sheet with one action. Resolves true only on confirm. */
@@ -99,21 +91,30 @@ export async function confirm({
   return (await choose({ ...rest, options: [{ label, destructive }] })) === 0;
 }
 
-let askingDiscard = false;
-
 /** Asks before closing what holds typed work. Resolves true when the person chose to discard it, false while it already asks. */
-export async function askDiscardEdits(): Promise<boolean> {
-  if (askingDiscard) return false;
-  askingDiscard = true;
-  try {
-    const title = Platform.OS === "android" ? documentWords.discardEdits : undefined;
-    return (
-      (await choose({
-        title,
-        options: [{ label: documentWords.discardEdits, destructive: true }],
-      })) === 0
-    );
-  } finally {
-    askingDiscard = false;
-  }
+export function useAskDiscardEdits(open = true) {
+  // iOS can remove a sheet without answering it. An old screen must never block a new one.
+  const asking = useRef<object | null>(null);
+  useLayoutEffect(
+    () => () => {
+      asking.current = null;
+    },
+    [open],
+  );
+  return async (): Promise<boolean> => {
+    if (!open || asking.current) return false;
+    const prompt = {};
+    asking.current = prompt;
+    try {
+      const title = Platform.OS === "android" ? documentWords.discardEdits : undefined;
+      return (
+        (await choose({
+          title,
+          options: [{ label: documentWords.discardEdits, destructive: true }],
+        })) === 0 && asking.current === prompt
+      );
+    } finally {
+      if (asking.current === prompt) asking.current = null;
+    }
+  };
 }

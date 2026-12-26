@@ -11,22 +11,12 @@ import {
 import { useAccountStores } from "../account/AccountProvider";
 import { useWorkspaces } from "../chats/Workspaces";
 import { useShowToast } from "../notices/Toast";
-import {
-  MAX_WORKSPACE_UPLOAD_BYTES,
-  pickDocument,
-  sanitizeUploadFileName,
-} from "../server/binaryFiles";
+import { MAX_WORKSPACE_UPLOAD_BYTES, pickDocument } from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
-import {
-  canWriteFiles,
-  fileWriteOperations,
-  fileWriteRefusalText,
-  newFileRequestId,
-} from "../server/fileWrites";
+import { canWriteFiles, fileWriteOperations, fileWriteRefusalText } from "../server/fileWrites";
 import { views, type WorkspaceData } from "../server/workspaceData";
 import type { SignIn } from "../server/account";
 import { useLatest } from "../useLatest";
-import { instanceFailureState } from "../workspace/failureReports";
 import { useFailureNotice } from "../workspace/useView";
 import {
   clearedUpload,
@@ -60,9 +50,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const showToast = useShowToast();
   const canEditFiles = canWriteFiles(data, current);
   const live = useLatest({ data, signIn, canEditFiles });
-  const [failure, setFailure] = useState<UploadFailure>(() =>
-    clearedUpload(null, data?.instance ?? 0),
-  );
+  const [failure, setFailure] = useState<UploadFailure>(() => clearedUpload(data?.instance ?? 0));
   const attempt = useRef<{ upload: UploadAttempt; workspace: WorkspaceData; owner: SignIn } | null>(
     null,
   );
@@ -71,7 +59,6 @@ export function UploadProvider({ children }: { children: ReactNode }) {
   const picking = useRef(false);
   const instance = data?.instance ?? 0;
   useEffect(() => {
-    setFailure((prev) => clearedUpload(prev, instance));
     return () => {
       sending.current?.abort();
       sending.current = null;
@@ -130,7 +117,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     }
   }, [inScope, live, showToast]);
 
-  const shown = instanceFailureState(failure, instance);
+  const shown = failure.instance === instance ? failure : clearedUpload(instance);
   useFailureNotice(
     `upload:${data?.workspaceId ?? "none"}:file`,
     workspaceWords.fileUploadFailed,
@@ -153,12 +140,7 @@ export function UploadProvider({ children }: { children: ReactNode }) {
     try {
       const picked = await pickDocument(MAX_WORKSPACE_UPLOAD_BYTES);
       if (!inScope(data, signIn) || !live.current.canEditFiles || sending.current) return;
-      const next = pickedUpload(
-        picked,
-        MAX_WORKSPACE_UPLOAD_BYTES,
-        sanitizeUploadFileName,
-        newFileRequestId,
-      );
+      const next = pickedUpload(picked);
       if (next === null) return;
       if ("toast" in next) {
         showToast({ tone: "failure", title: next.toast });

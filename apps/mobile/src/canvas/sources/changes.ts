@@ -7,12 +7,11 @@ export type WidgetChange = Pick<FileChange, "by"> & {
   /** The change this person last saw, which what changed is told from. */
   readonly since: string;
 };
-type Shown = FileChange & {
-  readonly landed: boolean;
-  readonly since: string;
-  /** It has been on screen, so it counts as looked at. */
-  readonly seen: boolean;
-};
+type Shown = FileChange &
+  WidgetChange & {
+    /** It has been on screen, so it counts as looked at. */
+    readonly seen: boolean;
+  };
 
 /** How many widgets a workspace remembers, dropping the oldest. Losing one only starts it again from its next look. */
 const MAX_SEEN = 2000;

@@ -1,37 +1,13 @@
-import {
-  chatWords,
-  noticesWords,
-  relativeTime,
-  spokenRelativeTime,
-} from "@dohc/interface-words/notices";
+import { chatWords, noticesWords, spokenRelativeTime } from "@dohc/interface-words/notices";
 import { wakeWords } from "../conversation/chatWakeState";
 import { decisionWord } from "../conversation/decisionAnswers";
-import { needsPerson } from "./noticeAnswers";
 import type { PhoneNotice } from "./phoneNotice";
-
-/** A notice's arrival time from how long ago it came, in the desktop's words: "2m ago". */
-export const shortAgo = (minutes: number, nowMs = Date.now()) =>
-  relativeTime(nowMs - minutes * 60_000, nowMs);
-/** The same in full for VoiceOver: "2 minutes ago". */
-export const spokenAgo = (minutes: number, nowMs = Date.now()) =>
-  spokenRelativeTime(nowMs - minutes * 60_000, nowMs);
-
-/** How long ago the notice arrived, in whole minutes. */
-export const ageMinutes = (notice: PhoneNotice, nowMs = Date.now()) =>
-  notice.atMs === undefined
-    ? notice.minutesAgo
-    : Math.max(0, Math.floor((nowMs - notice.atMs) / 60_000));
 
 /** What Copy puts on the clipboard, as the desktop copies a notice's details. */
 export const noticeDetails = (notice: PhoneNotice) =>
   [notice.title, notice.body].filter(Boolean).join("\n");
 
 export interface RowHandlers {
-  /** Open, Open note, Reply, or Answer. */
-  open?(): void;
-  retry?(): void;
-  /** Try again on a failed read of a mention's message. */
-  retryTarget?(): void;
   /** Marks a Notice from the server read, or unread. */
   setRead?(read: boolean): void;
   copy(): void;
@@ -68,8 +44,8 @@ export function noticeRowHandlers(
 ): Partial<Record<string, () => void>> {
   const { setRead } = handlers;
   return {
-    worded: notice.retry ? handlers.retry : notice.open ? handlers.open : undefined,
-    retryTarget: notice.retryTarget ? handlers.retryTarget : undefined,
+    worded: notice.retry ? notice.onRetry : notice.open ? notice.onOpen : undefined,
+    retryTarget: notice.retryTarget,
     retryWakes: wakeRetry(notice),
     read: marksRead(notice) && setRead ? () => setRead(!notice.read) : undefined,
     copy: handlers.copy,
@@ -107,8 +83,7 @@ export function wordedLabel(notice: PhoneNotice): string | null {
  * Done and no swipe.
  */
 export const isExpanded = (notice: PhoneNotice) =>
-  notice.answer !== undefined &&
-  (notice.answer.editing !== null || notice.answer.marks.some(needsPerson));
+  notice.answer !== undefined && (notice.answer.editing !== null || notice.answer.marks.length > 0);
 
 /** The question's status a row shows, as its card says it, or null when the row shows none. */
 export const answerStatus = (notice: PhoneNotice) =>
@@ -137,7 +112,7 @@ export function noticeRowAccessibility(notice: PhoneNotice): {
     },
     ...(notice.dismissible ? [{ name: "dismiss", label: dismissLabel(notice) }] : []),
   ];
-  const time = spokenAgo(ageMinutes(notice));
+  const time = spokenRelativeTime(notice.atMs);
   const label = [
     notice.read ? null : noticesWords.unread,
     notice.senderKind ? noticesWords.fromSender[notice.senderKind] : null,

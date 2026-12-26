@@ -1376,7 +1376,6 @@ function PageScreen(props: {
         onClose={() => setCommentsOpen(false)}
       />
       <PropertyEditorSheet
-        open={editingProp !== null}
         field={editingProp?.field ?? null}
         value={editingProp?.value ?? null}
         saving={propSaving}

@@ -67,7 +67,6 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@legendapp/list/keyboard", () => ({ KeyboardAwareLegendList: () => null }));
 vi.mock("../account/AccountProvider", () => ({ useSignIn: () => world.signIn }));
 vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
-vi.mock("../confirm", () => ({ confirm: async () => false }));
 vi.mock("./Composer", () => ({
   Dock: ({ children }: { children?: ReactNode }) => h("div", null, children),
   dockOffset: () => ({ opened: 0 }),

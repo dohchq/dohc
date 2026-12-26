@@ -311,6 +311,12 @@ export type PickedAttachment =
     }
   | Exclude<PickedDocument, { readonly ok: true }>;
 
+export function discardPickedFile(file: File | null | undefined) {
+  try {
+    if (file?.exists) file.delete();
+  } catch {}
+}
+
 /** Only the first bytes are read, to decide the content type. */
 export async function pickAttachment(maxBytes: number): Promise<PickedAttachment> {
   let temp: File | null = null;
@@ -345,9 +351,7 @@ export async function pickAttachment(maxBytes: number): Promise<PickedAttachment
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {
-    try {
-      if (temp?.exists) temp.delete();
-    } catch {}
+    discardPickedFile(temp);
   }
 }
 
@@ -364,9 +368,7 @@ export async function pickDocument(maxBytes: number): Promise<PickedDocument> {
   } catch {
     return { ok: false, reason: "unreadable" };
   } finally {
-    try {
-      if (picked.file.exists) picked.file.delete();
-    } catch {}
+    discardPickedFile(picked.file);
   }
 }
 
