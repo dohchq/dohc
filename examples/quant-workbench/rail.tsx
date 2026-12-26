@@ -3,7 +3,7 @@ import type { useDatasetQuery } from "dohc/app";
 import { ArrowDown, ArrowUp, ChartLine, Minus, Upload } from "dohc/icons";
 import { Input } from "dohc/ui";
 import { Spark } from "./charts";
-import { QueryError } from "./query-error";
+import { QueryError } from "./report/query-error";
 import { AXIS_COLORS } from "./report/model";
 import {
   count,

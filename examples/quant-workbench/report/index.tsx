@@ -2,7 +2,7 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider, useDatasetQuery } from "dohc/app";
 import { ChartLine } from "dohc/icons";
-import { Button, Callout } from "dohc/ui";
+import { QueryError } from "./query-error";
 import {
   AXIS_COLORS,
   GRAIN_NAMES,
@@ -22,7 +22,7 @@ import {
   unitSuffix,
   visibleChange,
 } from "./format";
-import { Trend } from "./trend";
+import { OverlayToggles, Trend } from "./trend";
 import "./report.css";
 
 const published = new Intl.DateTimeFormat("en", { dateStyle: "long", timeZone: "UTC" });
@@ -116,17 +116,7 @@ function ReportPage() {
             </p>
           )}
           {report.error && (
-            <Callout
-              tone="danger"
-              title="Could not load this report"
-              action={
-                <Button size="sm" onClick={report.reload} variant="secondary">
-                  Try again
-                </Button>
-              }
-            >
-              {report.error.message}
-            </Callout>
+            <QueryError message="Could not load this report" error={report.error} reload={report.reload} />
           )}
           {data === null && <p className="report-empty">No report is linked</p>}
           {data && snapshot && (
@@ -180,26 +170,7 @@ function ReportPage() {
               <section className="report-figure" aria-label="Chart">
                 <div className="report-controls">
                   <p className="report-note">Averages use only the days in this range.</p>
-                  <div className="report-toggles" role="group" aria-label="Moving averages">
-                    <button
-                      type="button"
-                      className="sb-toggle"
-                      aria-pressed={overlays.ma7}
-                      onClick={() => setOverlays({ ...overlays, ma7: !overlays.ma7 })}
-                    >
-                      <span className="sb-dash" aria-hidden="true" />
-                      MA 7
-                    </button>
-                    <button
-                      type="button"
-                      className="sb-toggle"
-                      aria-pressed={overlays.ma30}
-                      onClick={() => setOverlays({ ...overlays, ma30: !overlays.ma30 })}
-                    >
-                      <span className="sb-dot" aria-hidden="true" />
-                      MA 30
-                    </button>
-                  </div>
+                  <OverlayToggles overlays={overlays} onChange={setOverlays} />
                 </div>
                 <div className="report-chart">
                   <Trend

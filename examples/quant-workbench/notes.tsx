@@ -4,7 +4,7 @@ import { Bookmark, ChartLine, ChevronLeft, ChevronRight, Globe, Share2 } from "d
 import { Button, Callout, Field, Input, Textarea } from "dohc/ui";
 import { Spark } from "./charts";
 import { useSticky } from "./hooks";
-import { QueryError } from "./query-error";
+import { QueryError } from "./report/query-error";
 import {
   AXIS_COLORS,
   DAY,
@@ -174,12 +174,6 @@ export function Notes({
       role="dialog"
       aria-modal={modal}
       aria-labelledby="notes-title"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
     >
       <header className="drawer-head">
         <h2 id="notes-title" className="sb-sr">
@@ -435,18 +429,18 @@ export function Notes({
               ))}
             </div>
             {finding?.kind === "few" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 Too few paired days ({count(finding.n)}) to estimate r at lag {lagText(finding.lag)}
               </p>
             )}
             {finding?.kind === "constant" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 No r at lag {lagText(finding.lag)}: one series is constant across {count(finding.n)}{" "}
                 paired days
               </p>
             )}
             {finding?.kind === "fit" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 r {formatR(finding.r)} at lag {lagText(finding.lag)} · {count(finding.n)} paired
                 days
                 {finding.effective !== null &&

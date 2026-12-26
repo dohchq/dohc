@@ -98,14 +98,8 @@ export function PersonalControlTower() {
   const expenseRows = expenses.data ?? [];
   const workoutRows = workouts.data ?? [];
 
-  const totalSpent = useMemo(
-    () => expenseRows.reduce((sum, row) => sum + Number(row.amount || 0), 0),
-    [expenseRows],
-  );
-  const totalMinutes = useMemo(
-    () => workoutRows.reduce((sum, row) => sum + Number(row.minutes || 0), 0),
-    [workoutRows],
-  );
+  const totalSpent = expenseRows.reduce((sum, row) => sum + Number(row.amount || 0), 0);
+  const totalMinutes = workoutRows.reduce((sum, row) => sum + Number(row.minutes || 0), 0);
   const spendByCategory = useMemo(() => {
     const totals = new Map<string, number>();
     for (const row of expenseRows) {
@@ -115,14 +109,7 @@ export function PersonalControlTower() {
       (entry) => entry.value > 0,
     );
   }, [expenseRows]);
-  const workoutTrend = useMemo(
-    () =>
-      [...workoutRows]
-        .reverse()
-        .slice(-14)
-        .map((row) => Number(row.minutes || 0)),
-    [workoutRows],
-  );
+  const workoutTrend = workoutRows.slice(0, 14).reverse().map((row) => Number(row.minutes || 0));
 
   const submitExpense = async (event: FormEvent) => {
     event.preventDefault();
@@ -229,19 +216,19 @@ export function PersonalControlTower() {
         <Grid cols={4}>
           <StatCard
             label={expenseRows.length >= 200 ? "Total spend (latest 200)" : "Total spend"}
-            value={formatCurrency(totalSpent)}
+            value={expenses.data ? formatCurrency(totalSpent) : "—"}
           />
           <StatCard
             label={expenseRows.length >= 200 ? "Expenses (latest 200)" : "Expenses"}
-            value={String(expenseRows.length)}
+            value={expenses.data ? String(expenseRows.length) : "—"}
           />
           <StatCard
             label={workoutRows.length >= 200 ? "Active minutes (latest 200)" : "Active minutes"}
-            value={`${totalMinutes} min`}
+            value={workouts.data ? `${totalMinutes} min` : "—"}
           />
           <StatCard
             label={workoutRows.length >= 200 ? "Workouts (latest 200)" : "Workouts"}
-            value={String(workoutRows.length)}
+            value={workouts.data ? String(workoutRows.length) : "—"}
           />
         </Grid>
 
@@ -250,7 +237,7 @@ export function PersonalControlTower() {
             title="Spending by category"
             subtitle={expenseRows.length >= 200 ? "From latest 200 expenses" : "From Expenses"}
           >
-            {spendByCategory.length > 0 ? (
+            {!expenses.data ? (expenses.error ? "Unavailable" : "Loading…") : spendByCategory.length > 0 ? (
               <BarChart
                 data={spendByCategory}
                 formatValue={(value) => formatCurrency(value)}
@@ -269,7 +256,7 @@ export function PersonalControlTower() {
             )}
           </Card>
           <Card title="Recent workout duration" subtitle="Minutes per session">
-            {workoutTrend.length > 0 ? (
+            {!workouts.data ? (workouts.error ? "Unavailable" : "Loading…") : workoutTrend.length > 0 ? (
               <Sparkline
                 values={workoutTrend}
                 width={280}
@@ -297,8 +284,8 @@ export function PersonalControlTower() {
             items={[
               {
                 id: "expenses",
-                label: `Expenses (${expenseRows.length})`,
-                content: (
+                label: expenses.data ? `Expenses (${expenseRows.length})` : "Expenses",
+                content: expenses.error && !expenses.data ? null : (
                   <DataTable
                     rows={expenseRows}
                     outsideChanges={expenses.outsideChanges}
@@ -345,8 +332,8 @@ export function PersonalControlTower() {
               },
               {
                 id: "workouts",
-                label: `Workouts (${workoutRows.length})`,
-                content: (
+                label: workouts.data ? `Workouts (${workoutRows.length})` : "Workouts",
+                content: workouts.error && !workouts.data ? null : (
                   <DataTable
                     rows={workoutRows}
                     outsideChanges={workouts.outsideChanges}

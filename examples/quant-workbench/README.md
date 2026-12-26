@@ -59,13 +59,7 @@ Each link serves the one snapshot assigned to its grant. The report includes the
 
 ## Run the checks
 
-From the repository root, run the Collection host tests. They import a 23,360-row CSV and check rollups, correlation, outliers, report access, and the formatting helpers.
-
-```sh
-pnpm --filter @dohc/app-backend-runtime exec vitest run src/quant-workbench-example.test.ts
-```
-
-To run the browser checks against the desktop build, use the repository's Playwright browser setup, then run these commands.
+The browser test imports a CSV, saves two snapshots, publishes one by link and checks the report controls. Set up the repository’s Playwright browsers, then run these commands from the repository root.
 
 ```sh
 pnpm qa:prepare

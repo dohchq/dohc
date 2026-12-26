@@ -4,6 +4,7 @@
   "inputs": [
     "index.tsx",
     "trend.tsx",
+    "query-error.tsx",
     "model.ts",
     "format.ts",
     "use-size.ts",

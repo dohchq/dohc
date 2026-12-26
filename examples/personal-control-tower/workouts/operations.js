@@ -12,7 +12,8 @@ globalThis.operations = {
     const minutes = Math.round(Number(input?.minutes));
     const effort = typeof input?.effort === "string" ? input.effort.trim() : "";
     const notes = typeof input?.notes === "string" ? input.notes.trim() : "";
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
+    const day = Date.parse(date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(day) || !new Date(day).toISOString().startsWith(date))
       ctx.refuse("invalid_date", "Enter a date as YYYY-MM-DD.");
     if (!activity || activity.length > 120)
       ctx.refuse("invalid_activity", "Enter an activity name.");
@@ -29,7 +30,7 @@ globalThis.operations = {
   deleteWorkout(ctx, input) {
     const id = typeof input?.id === "string" ? input.id.trim() : "";
     if (!id) ctx.refuse("invalid_id", "Choose a workout to delete.");
-    ctx.db.execute("DELETE FROM workouts WHERE id = ?", [id]);
-    return { deleted: true, id };
+    const { changes } = ctx.db.execute("DELETE FROM workouts WHERE id = ?", [id]);
+    return { deleted: changes > 0, id };
   },
 };

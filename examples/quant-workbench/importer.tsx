@@ -129,7 +129,7 @@ export function Importer({
                 value={progress.received}
                 max={progress.total}
               />
-              <span className="num">
+              <span>
                 {count(progress.received)} / {count(progress.total)}
               </span>
             </>
@@ -164,7 +164,7 @@ export function Importer({
               ? `Imported ${count(progress.inserted)} rows`
               : "CSV already imported"}
           </span>
-          <span className="num" title={`${progress.commits} requests`}>
+          <span title={`${progress.commits} requests`}>
             {progress.filename} ·{" "}
             {formatNumber(progress.elapsedMs / 1000, { maximumFractionDigits: 1 })} s
           </span>

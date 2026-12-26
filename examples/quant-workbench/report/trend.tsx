@@ -1,5 +1,4 @@
 import {
-  useEffect,
   useId,
   useMemo,
   useRef,
@@ -31,7 +30,7 @@ import {
   timeTicks,
   unitSuffix,
 } from "./format";
-import { useSize } from "./use-size";
+import { useOutsidePress, useSize } from "./use-size";
 import "./trend.css";
 
 function ohlcParts(bar: Bar, unit: string, reference: number): Array<[string, string]> {
@@ -110,6 +109,35 @@ type Plotted = Series & {
   color: string;
 };
 
+export function OverlayToggles({
+  overlays,
+  onChange,
+}: {
+  overlays: Overlays;
+  onChange: (next: Overlays) => void;
+}) {
+  return (
+    <div className="sb-overlays" role="group" aria-label="Moving averages">
+      {([7, 30] as const).map((days) => {
+        const key = `ma${days}` as const;
+        return (
+          <button
+            key={key}
+            type="button"
+            className="sb-toggle"
+            aria-pressed={overlays[key]}
+            onClick={() => onChange({ ...overlays, [key]: !overlays[key] })}
+            title={`${days}-day moving average`}
+          >
+            <span className={days === 7 ? "sb-dash" : "sb-dot"} aria-hidden="true" />
+            MA {days}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function Trend({
   snapshot,
   overlays,
@@ -136,15 +164,7 @@ export function Trend({
   const press = useRef<{ x: number; index: number; dragging: boolean } | null>(null);
   const surface = useRef<SVGSVGElement>(null);
   const tapped = pointerAt !== null && pointerAt.y === null;
-  useEffect(() => {
-    if (!tapped) return;
-    const dismiss = (event: globalThis.PointerEvent) => {
-      if (event.target instanceof Node && surface.current?.contains(event.target)) return;
-      setHover(null);
-    };
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
-  }, [tapped]);
+  useOutsidePress(tapped, surface, () => setHover(null));
   const second = snapshot.series.length > 1;
   const compact = width < 660;
   const hudWidths = useMemo(() => {
@@ -222,7 +242,6 @@ export function Trend({
   const margin = {
     top,
     right: second ? scales[1].gutter : 20,
-    bottom: 28,
     left: scales[0]?.gutter ?? 64,
   };
   const plotWidth = Math.max(0, width - margin.left - margin.right);

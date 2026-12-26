@@ -1,7 +1,7 @@
 import type { useDatasetQuery } from "dohc/app";
 import { LagProfile, Scatter } from "./charts";
 import { useSticky } from "./hooks";
-import { QueryError } from "./query-error";
+import { QueryError } from "./report/query-error";
 import { AXIS_COLORS, MIN_PAIRS, interval, type LagPoint } from "./report/model";
 import {
   count,
@@ -81,7 +81,7 @@ export function Correlation({
               aria-valuetext={`${lag} days`}
               onChange={(event) => setLag(Number(event.target.value))}
             />
-            <output htmlFor="lag" className="num">
+            <output htmlFor="lag">
               {lagText(lag)}
             </output>
           </div>
@@ -243,14 +243,14 @@ export function Outliers({
                     <i style={{ background: color }} />
                     <span className="outlier-name">{series?.name ?? row.series_id}</span>
                   </span>
-                  <span className="num">
+                  <span>
                     {formatValue(row.value, unit, reference)}
                     <small>{unitSuffix(unit)}</small>
                     <span className="outlier-gap" aria-hidden="true">
                       {versus}
                     </span>
                   </span>
-                  <span className="num">
+                  <span>
                     {gap}
                     <small>{unitSuffix(unit)}</small>
                   </span>
@@ -258,7 +258,7 @@ export function Outliers({
                     <span className="z-bar" aria-hidden="true">
                       <span style={{ width: `${8 + 92 * ((Math.abs(row.z) - 2) / spread)}%` }} />
                     </span>
-                    <span className="num">
+                    <span>
                       {row.z > 0 ? "+" : "−"}
                       {Math.abs(row.z).toFixed(2)}
                     </span>

@@ -24,7 +24,6 @@ const VIEWS = [
   { id: "done", label: "Done" },
 ] as const;
 const AREAS = { platform: "Platform", apps: "Apps", sync: "Sync", mobile: "Mobile" };
-const PAGE = 25;
 
 type View = (typeof VIEWS)[number]["id"];
 type Area = keyof typeof AREAS;
@@ -73,7 +72,6 @@ function Triage() {
   const [cursors, setCursors] = useState<Cursor[]>([]);
   const list = useDatasetQuery<Page>("listItems", {
     status: view,
-    limit: PAGE,
     ...(area ? { area } : {}),
     ...(cursors.length ? { after: cursors.at(-1) } : {}),
   });
