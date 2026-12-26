@@ -112,7 +112,13 @@ export function NewRecordSheet(props: {
     [setField],
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
-  const locked = saving || failed || kept?.waiting === true || upload.uploadingField !== null;
+  const locked =
+    saving ||
+    failed ||
+    kept?.state === "checking" ||
+    kept?.state === "saved" ||
+    kept?.waiting === true ||
+    upload.uploadingField !== null;
   const { pick: pickAttachment, clearField: clearAttachment } = upload;
   // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
   const handlers = useMemo(

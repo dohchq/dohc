@@ -440,7 +440,10 @@ export function createPhoneCanvasRoutes(
       };
       if (
         Object.keys(input).length !== (writing ? 3 : 2) ||
-        (!writing && !["collections", "collection", "collectionRecords"].includes(operation))
+        (!writing &&
+          !["collections", "collection", "collectionRecords", "collectionSaved"].includes(
+            operation,
+          ))
       )
         throw notFound();
       if (

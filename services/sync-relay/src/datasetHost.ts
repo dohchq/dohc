@@ -1761,6 +1761,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         });
       },
       describe: host.describe,
+      savedCreate: host.savedCreate,
       hostEpoch: host.hostEpoch,
       list: host.list,
       approvedArtifacts: host.approvedArtifacts,

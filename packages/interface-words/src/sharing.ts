@@ -83,6 +83,9 @@ export const sharingWords = {
   pendingListChange:
     "This change may have saved. Try again to check without making the same change twice.",
   discardListChange: "Stop checking this change?",
+  checkingRecord: "Checking whether this saved…",
+  recordAlreadySaved: "This record had already saved. Removing this copy doesn't delete it.",
+  acknowledgeRecord: "OK",
   discardListBody: "It may have saved. Check the list before making the change again.",
   /** Under a change the server refused because someone else changed the record first. */
   valueNow: (value: string) => `It now says: ${value}`,

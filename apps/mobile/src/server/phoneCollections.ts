@@ -11,7 +11,34 @@ import {
   text,
   type Model,
 } from "./api";
-import type { ServerClient, UploadSource } from "./client";
+import { ServerError, type ServerClient, type UploadSource } from "./client";
+
+/** A read tied to the sign-in, independent of whether the list is still open. */
+export async function savedCreate(
+  client: ServerClient,
+  target: { workspaceId: string } | { listsPath: string },
+  { datasetId, tableId, idempotencyKey }: RecordCreate,
+): Promise<boolean | null> {
+  const args = { datasetId, tableId, idempotencyKey };
+  const operation = "collectionSaved";
+  try {
+    return await client.send(
+      "POST",
+      "workspaceId" in target
+        ? `/sync/${segment(target.workspaceId)}/ops/${operation}`
+        : target.listsPath,
+      (body) => {
+        const result = okAnswer(body)?.result;
+        return isFields(result) && typeof result.saved === "boolean" ? result.saved : null;
+      },
+      "workspaceId" in target ? args : { operation, args },
+      { timeoutMs: 5000 },
+    );
+  } catch (error) {
+    // A server predating this read doesn't know the route.
+    return error instanceof ServerError && error.problem === "not-found" ? false : null;
+  }
+}
 
 // The account operations for a workspace's transactional Collections (the relay's phoneCollections.ts): reads, a
 // change to one field of a record, and a new record or a deletion.

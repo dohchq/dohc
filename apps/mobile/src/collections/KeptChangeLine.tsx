@@ -132,6 +132,20 @@ export function KeptChangeLine(props: {
         : collectionWords.keepOpen
       : null;
   const saving = state === "saving";
+  if (state === "checking" || state === "saved")
+    return (
+      <View style={styles.change} testID="kept-change">
+        <Text style={[styles.text, { color: theme.ink }]} accessibilityRole="alert">
+          {state === "checking" ? sharingWords.checkingRecord : sharingWords.recordAlreadySaved}
+        </Text>
+        {entry.why?.kind === "notDiscarded" && (
+          <Text style={{ color: theme.danger }}>{collectionWords.changeNotDeleted}</Text>
+        )}
+        {state === "saved" && (
+          <ActionPill label={sharingWords.acknowledgeRecord} onPress={props.onDiscard} />
+        )}
+      </View>
+    );
   if (saving && !keep) return null;
   const text = [
     saving ? null : reason(entry, props.cause),

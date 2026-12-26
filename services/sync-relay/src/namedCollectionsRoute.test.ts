@@ -517,6 +517,15 @@ it("pins phone list writes to this invitation, the original operation and the re
   await downgrade();
   expect((await describe()).writeRevision).toBeUndefined();
   expect((await write("collectionCreate", add, fresh.writeRevision)).status).toBe(404);
+  for (const [key, saved] of [
+    [104, true],
+    [105, false],
+    [101, false],
+  ] as const) {
+    const response = await call("collectionSaved", { ...tableArgs, idempotencyKey: id(key) });
+    expect(response.status).toBe(200);
+    expect((await response.json()).result).toEqual({ saved });
+  }
 });
 it("checks the phone list grant again before committing a new record", async () => {
   const { call, write, stamp, rows, reading, remove } = await phoneTrip([LIST, CREATE]);
@@ -675,6 +684,9 @@ it("lets a workspace owner list, create, edit, and delete Collection records via
     idempotencyKey: id(120),
   });
   expect(created.status).toBe(200);
+  const lookup = { ...tableArgs, idempotencyKey: id(120) };
+  expect((await ownerCall("collectionSaved", lookup)).body.result).toEqual({ saved: true });
+  expect((await f.call("collectionSaved", lookup)).body.result).toEqual({ saved: false });
   const saved = (created.body.result as { saved?: { id: string; version: number } }).saved;
   expect(saved?.id).toBeTypeOf("string");
 

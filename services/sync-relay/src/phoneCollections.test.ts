@@ -363,8 +363,13 @@ async function phone(keys = KEYS.slice(0, 2)) {
   let history = (real: string) => real;
   const reading: Pick<
     RelayDatasetHost,
-    "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
+    "list" | "describe" | "savedCreate" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
   > = {
+    savedCreate(auth, input, authorize) {
+      const saved = host.savedCreate(auth, input, authorize);
+      during();
+      return saved;
+    },
     hostEpoch: (input) => history(host.hostEpoch(input)),
     list: host.list,
     describe: (auth, input) => describing(host.describe(auth, input)),
@@ -742,6 +747,26 @@ const guests = async (f: Awaited<ReturnType<typeof phone>>) =>
   rowKeys(await f.op("collectionRecords", { datasetId: DATASET, tableId: GUESTS }));
 const historyOf = async (f: Awaited<ReturnType<typeof phone>>) =>
   ((await f.op("collection", { datasetId: DATASET })).body.result as { history: string }).history;
+
+it("reports only this table's saved creates and checks access again before answering", async () => {
+  const f = await phone();
+  const query = { datasetId: DATASET, tableId: GUESTS, idempotencyKey: id(110) };
+  const check = (extra = {}) => f.op("collectionSaved", { ...query, ...extra });
+  expect(await check()).toEqual(ok({ saved: false }));
+  expect((await addGuest(f)).status).toBe(200);
+  expect(await check()).toEqual(ok({ saved: true }));
+  expect(await check({ tableId: PEOPLE })).toEqual(ok({ saved: false }));
+  await edit(f);
+  expect(await check({ tableId: PEOPLE, idempotencyKey: id(100) })).toEqual(ok({ saved: false }));
+  expect(await f.op("collectionSaved", query, "intruder:phone-2:phone")).toEqual(notFound);
+  expect((await check({ callerKey: "owner" })).status).toBe(400);
+  f.during(() => f.showOnPhone(false));
+  expect(await check()).toEqual(notFound);
+  f.showOnPhone(true);
+  f.during(() => {});
+  f.host.archiveDataset(owner, scope);
+  expect(await check()).toEqual(notFound);
+});
 
 it("names a list's history the same way for its description and its records", async () => {
   const f = await phone();

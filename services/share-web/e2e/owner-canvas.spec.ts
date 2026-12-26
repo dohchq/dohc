@@ -262,6 +262,56 @@ test("an owner opens their canvas in a browser and works on it at laptop width",
   }
 });
 
+test("lost create answers are found after the rules change on retry and discard", async ({
+  browser,
+}, testInfo) => {
+  const home = await openHome(browser, testInfo);
+  try {
+    const page = await home.newPage();
+    await page.goto(`${home.viewer}/s/workspace/owner/${workspaceId}?canvas=${TRIP}`);
+    await home.signIn(page, "ana@example.test");
+    const list = page.locator('section.cv-card[aria-label="Trip budget"]');
+    const path = "**/api/named/collections";
+    await page.route(path, async (route) => {
+      if (route.request().postDataJSON().operation !== "collectionCreate") return route.continue();
+      const response = await route.fetch();
+      expect((await response.json()).result.saved.id).toBeTruthy();
+      await route.abort();
+    });
+    for (const name of ["Ferry", "Taxi"]) {
+      await list.getByRole("button", { name: "New record" }).click();
+      const form = list.locator(".named-create-form");
+      await form.getByLabel("Item").fill(name);
+      await form.getByLabel("Amount").fill("44");
+      await form.getByRole("button", { name: "Save record" }).click();
+      await expect(list.locator(".named-kept").filter({ hasText: name })).toContainText(
+        "dohc could not confirm this change.",
+      );
+    }
+    await page.unroute(path);
+    const rules = await home.budget.changeRules();
+    for (const [name, action] of [
+      ["Ferry", "Try again"],
+      ["Taxi", "Discard"],
+    ] as const) {
+      const change = list.locator(".named-kept").filter({ hasText: name });
+      await change.getByRole("button", { name: action }).click();
+      if (action === "Discard")
+        await page.getByRole("dialog").getByRole("button", { name: "Discard" }).click();
+      await expect(change).toContainText(
+        "This record had already saved. Removing this copy doesn't delete it.",
+      );
+      await change.getByRole("button", { name: "OK" }).click();
+      await expect(change).toHaveCount(0);
+      expect(
+        (await home.budget.ownerRows(rules)).filter((row) => row.values[ITEM] === name),
+      ).toHaveLength(1);
+    }
+  } finally {
+    await home.close();
+  }
+});
+
 test("a list change the server hasn't confirmed stays while the page is open, and never goes to another account", async ({
   browser,
 }, testInfo) => {

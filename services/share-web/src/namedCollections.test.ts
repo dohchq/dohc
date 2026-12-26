@@ -69,6 +69,7 @@ it("forwards the account sign-in alone and passes the relay's answer back", asyn
   // Supports workspaceId (owner) as well as create, delete, and relation option ops.
   for (const allowed of [
     { workspaceId: "ws-1", operation: "collectionCreate", args: { datasetId: "d" } },
+    { grantId: "grant", operation: "collectionSaved", args: { datasetId: "d" } },
     { grantId: "grant", operation: "collectionDelete", args: { datasetId: "d" } },
     { grantId: "grant", operation: "collectionRelationOptions", args: { datasetId: "d" } },
   ]) {

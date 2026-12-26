@@ -117,7 +117,7 @@ export async function namedRequest(
       if (removedResponse) {
         if (record(value) && value.code === "share_access_removed")
           throw new ShareAccessRemovedError();
-        throw new LiveAuthorityUnavailableError("Unavailable");
+        throw new LiveAuthorityUnavailableError("Unavailable", { cause: 404 });
       }
       if (linkRefused) {
         const code = parseLinkRefusal(value, response.status);

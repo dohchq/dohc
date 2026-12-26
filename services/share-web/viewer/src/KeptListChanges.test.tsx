@@ -68,6 +68,7 @@ let host: HTMLDivElement,
   /** What the rows' own answer names, when it differs from the rules. */
   rowsHistory: (() => string | undefined) | null,
   receipts: Map<string, object>,
+  lookupStatus: number,
   writes: Write[],
   fates: Fate[],
   listFails: boolean,
@@ -297,6 +298,10 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
             files: {},
           },
         });
+      if (operation === "collectionSaved")
+        return lookupStatus === 200
+          ? jsonResponse({ ok: true, result: { saved: receipts.has(String(args.idempotencyKey)) } })
+          : jsonResponse({ ok: false }, lookupStatus);
       const write = { operation, ...args } as Write;
       writes.push(write);
       const fate = fates.shift();
@@ -344,6 +349,7 @@ beforeEach(() => {
   history_ = FIRST;
   rowsHistory = null;
   receipts = new Map();
+  lookupStatus = 200;
   writes = [];
   fates = [];
   release = letGo = heldPath = null;
@@ -495,6 +501,86 @@ describe("moving to another canvas and back", () => {
       await settle(() => button("Edit Item: Ferry") !== undefined);
     },
   );
+
+  it.each(["Try again", "Discard"])(
+    "keeps the saved confirmation after %s until OK",
+    async (action) => {
+      await openTrip();
+      fates = ["lost-answer", { rulesChanged: true }];
+      await add("Ferry");
+      await shows("dohc could not confirm this change.");
+      await goTo("Work");
+      await press(action, slot()!);
+      if (action === "Discard") await press("Discard", dialog()!);
+      await shows("This record had already saved. Removing this copy doesn't delete it.");
+      expect(button("Add again", slot()!)).toBeUndefined();
+      await press("OK", slot()!);
+      await settle(() => slot() === null);
+      expect(items()).toEqual(["Hotel", "Train", "Ferry"]);
+    },
+  );
+
+  it("locks an open form while checking, then keeps the saved message through a failed refresh", async () => {
+    await openTrip();
+    fates = ["lost-request", { rulesChanged: true }];
+    await add("Ferry");
+    await press("Try again");
+    await press("Add again");
+    receipts.set(writes[0]!.idempotencyKey, {});
+    heldPath = "collectionSaved";
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await shows("Checking whether this saved…");
+    const form = host.querySelector<HTMLFormElement>(".named-create-form")!;
+    expect(form.querySelector("textarea")!.disabled).toBe(true);
+    await act(async () => form.requestSubmit());
+    expect(writes).toHaveLength(2);
+    listFails = true;
+    await act(async () => letGo!());
+    await shows("This record had already saved.");
+    expect(form.querySelector("textarea")!.disabled).toBe(true);
+    expect(text()).not.toContain("sent or discarded elsewhere");
+    await press("OK");
+    await settle(() => !host.querySelector(".named-create-form"));
+  });
+
+  it("keeps retry available when the server is busy, and supports a proxy without receipt reads", async () => {
+    await openTrip();
+    fates = ["lost-request", { rulesChanged: true }, { rulesChanged: true }];
+    await add("Ferry");
+    lookupStatus = 503;
+    await press("Try again");
+    await shows("dohc could not confirm this change.");
+    expect(button("Add again")).toBeUndefined();
+    const sessions = () =>
+      vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/api/account/session"))
+        .length;
+    const before = sessions();
+    lookupStatus = 404;
+    await press("Try again");
+    await shows("This may already be in the list.");
+    expect(sessions()).toBe(before);
+    lookupStatus = 503;
+    await press("Discard");
+    await press("Discard", dialog()!);
+    await settle(() => !text().includes("Ferry"));
+  });
+
+  it("drops an old receipt answer when another account signs in while the page is hidden", async () => {
+    await openTrip();
+    fates = ["lost-answer", { historyChanged: true }];
+    await add("Ferry");
+    heldPath = "collectionSaved";
+    await press("Try again");
+    await shows("Checking whether this saved…");
+    await sleep();
+    user = { id: "lee", name: "Lee" };
+    await wake();
+    await shows("This browser is now signed in as Lee.");
+    await act(async () => letGo!());
+    expect(text()).not.toContain("Ferry");
+    expect(text()).not.toContain("This record had already saved.");
+  });
 
   it("keeps a change still being saved, and shows it saved on the way back", async () => {
     await openTrip();
@@ -747,9 +833,9 @@ describe("one record at a time", () => {
     expect(writes).toHaveLength(2);
   });
 
-  it("asks to check the list before a record refused on a later try is added again", async () => {
+  it("asks to check the list before a record without a receipt is added again", async () => {
     await openTrip();
-    fates = ["lost-answer", { refused: { code: "invalid", message: "No." } }];
+    fates = ["lost-request", { refused: { code: "invalid", message: "No." } }];
     await add("Ferry");
     await press("Try again");
     await shows("This may already be in the list. Check before adding it again.");
