@@ -1,10 +1,10 @@
-import { closeSync, openSync, statSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { RelayFingerprint } from "../../secondCopyFingerprint";
 import type { SqliteDb } from "../../storage/types";
 import { RelayWriteOwner } from "../../storage/writeOwner";
-import { Ownership, flushWal } from "./ownership";
+import { Ownership, flushWal, withWal } from "./ownership";
 import {
   checkpoint,
   type Cut,
@@ -21,9 +21,10 @@ import {
   type State,
   verifyFiles,
 } from "./record";
-import { checkImage, coldImage, marker, transition } from "./wal";
+import { checkImage, coldImage, marker, transition, readAt } from "./wal";
 import type { Pressure } from "./pressure";
 import { checkLayout, mainSchema, sideSchema } from "./schema";
+import { verifyStage } from "./capture";
 
 export interface Pair {
   main: string;
@@ -50,16 +51,13 @@ function version(db: DatabaseSync) {
   return db.prepare("PRAGMA data_version").get()!.data_version;
 }
 function walLength(main: string) {
-  return statSync(main + "-wal", { throwIfNoEntry: false })?.size ?? 0;
+  const stat = lstatSync(main + "-wal", { throwIfNoEntry: false });
+  requireProof(!stat || (stat.isFile() && stat.nlink === 1), "WAL file");
+  return stat?.size ?? 0;
 }
 
 function replay(path: string, fp: RelayFingerprint, pageSize: number, limit: number) {
-  const fd = openSync(path + "-wal", "r");
-  try {
-    return transition(fd, fp, pageSize, limit);
-  } finally {
-    closeSync(fd);
-  }
+  return withWal(path, false, (fd) => transition(fd, fp, pageSize, limit));
 }
 
 function successor(before: Image, after: Image) {
@@ -160,6 +158,7 @@ export class Inspection {
     const s = readRecord(this.#side, key);
     requireProof(this.#original === JSON.stringify(s), "unchanged continuity");
     verifyFiles(volume, key, s);
+    verifyStage(volume, s);
     chain(s);
     budget(this.pair, s.source.pageSize * s.source.pages);
     guard.exec("BEGIN");
@@ -194,7 +193,7 @@ export class Inspection {
     );
   }
 
-  open(pressure: Pressure) {
+  open(pressure: Pressure, authority: () => void) {
     const { owner, pair, guard, file } = this;
     const { key, main, side, volume, cut } = pair;
     const before = this.prove();
@@ -210,16 +209,22 @@ export class Inspection {
     const s = this.prove();
     requireProof(JSON.stringify(before) === JSON.stringify(s), "stable recovery");
     this.#standing();
+    authority();
+    pressure.stopped.throwIfAborted();
     const writable = owner.data("side", side, true);
     const sideVersion = version(writable);
     const store = new RecordStore(writable, s, key, volume, cut, () => {
       owner.check();
+      authority();
       pressure.stopped.throwIfAborted();
       requireProof(version(writable) === sideVersion, "exclusive continuity");
       budget(pair, s.source.pageSize * s.source.pages);
     });
     this.#standing();
     store.save("recovered");
+    store.check();
+    verifyFiles(volume, key, s);
+    verifyStage(volume, s);
     requireProof(version(guard) === this.#version, "handoff version");
     const writer = owner.data("main", main, true);
     requireProof(
@@ -360,6 +365,36 @@ export class Source {
   }
   append(data: Buffer, safety: boolean) {
     this.#write(safety ? "safety" : "ordinary", data);
+  }
+
+  /** Increasing rowid INSERT into an unindexed two-column table plus
+   * the singleton update. Prove a no-split insert on the cold rightmost
+   * leaf without counting fragmented space. */
+  safetyBound(length: number) {
+    this.check();
+    const { pageSize, pages } = this.store.state.source;
+    const root = this.writer
+      .prepare("SELECT rootpage FROM sqlite_schema WHERE name='payload'")
+      .get();
+    let page = Number(root?.rootpage);
+    const header = Buffer.alloc(12);
+    for (let depth = 0; depth < pages; depth++) {
+      requireProof(page > 1 && page <= pages, "payload page");
+      readAt(this.file, header, (page - 1) * pageSize);
+      if (header[0] === 5) {
+        page = header.readUInt32BE(8);
+        continue;
+      }
+      requireProof(header[0] === 13, "payload leaf");
+      const free = (header.readUInt16BE(5) || 65536) - (8 + 2 * header.readUInt16BE(3));
+      // Header length, NULL id and blob serial type <= 7 bytes. Allow
+      // two 9-byte varints and a 2-byte cell pointer as well.
+      if (length + 7 <= pageSize - 35 && length + 27 <= free) return 2 * pageSize;
+      // Otherwise cover every old page, up to two more per split
+      // level, root growth and the whole record in overflow pages.
+      return (pages + 2 * (depth + 1) + 1 + Math.ceil((length + 7) / (pageSize - 4))) * pageSize;
+    }
+    throw new Error("Cannot verify payload depth.");
   }
   pin() {
     const s = this.store.state;

@@ -27,12 +27,15 @@ import {
   type PrivateVolume,
   writeReceipt,
   verifyReceipt,
+  verifyFiles,
 } from "./record";
 
 /** Only the test store implements this contract. Streaming must throw on an
  * incomplete response. A backend without independently established freshness
  * may never return a position, including the empty position. */
 export interface History {
+  /** Reacquiring authority cannot validate an earlier observation. */
+  standing(namespace: string, generation: number): () => void;
   tip(namespace: string, generation: number, signal: AbortSignal): Promise<number>;
   read(name: string, signal: AbortSignal): AsyncIterable<Buffer>;
   create(name: string, data: Buffer, signal: AbortSignal): Promise<"created" | "exists">;
@@ -112,6 +115,23 @@ export async function inspectHistory(
       pending && end === last + 1 && winner.hash === pending.body.hash,
       "observed winner",
     );
+  const binding = s.capture?.binding;
+  if (binding) {
+    requireProof(
+      binding.index === last + 1 &&
+        binding.previous === (head?.hash ?? "") &&
+        binding.parts.length <= s.capture!.chunks.length &&
+        binding.prefix.startsWith(fullCopyPrefix(generation, last + 1)),
+      "protected position",
+    );
+    for (const [index, part] of binding.parts.entries()) {
+      requireProof(
+        part.name === binding.prefix + String(index + 1).padStart(6, "0"),
+        "bound part name",
+      );
+      await checkBytes(remote, part.name, part.sha256, signal, partSize + MiB);
+    }
+  }
   if (pending) {
     const bytes = readLocal(volume, pending.body);
     const object = await openLogObject(key, generation, last + 1, bytes);
@@ -127,8 +147,6 @@ export async function inspectHistory(
           JSON.stringify(s.capture.binding?.parts) === JSON.stringify(object.parts),
         "protected binding",
       );
-      for (const part of object.parts)
-        await checkBytes(remote, part.name, part.sha256, signal, partSize + MiB);
     }
   }
   let prior: LogEnd | null = null;
@@ -168,6 +186,7 @@ export class Publisher {
     readonly store: RecordStore,
     readonly remote: History,
     readonly signal: AbortSignal,
+    readonly capturing: () => Promise<void> | undefined,
   ) {}
   async #retry<T>(send: () => Promise<T>) {
     for (;;) {
@@ -240,6 +259,8 @@ export class Publisher {
       const ref = b.sending!;
       await this.#putPart(name, readLocal(volume, ref, partSize + MiB), index);
       this.signal.throwIfAborted();
+      this.store.check();
+      readLocal(volume, ref, partSize + MiB);
       b.parts.push({ name, sha256: ref.hash });
       delete b.sending;
       s.retiring.push(ref);
@@ -356,11 +377,20 @@ export class Publisher {
     });
     this.signal.throwIfAborted();
     writeReceipt(this.store);
-    await this.#retry(() => inspectHistory(this.remote, key, volume, s, this.signal));
+    // A newer full can start during a prefix PUT. Its live SQLite backup
+    // can own a temporary journal. Let it close, then repeat remote proof
+    // before requiring an exact directory. Never whitelist extra files.
+    for (;;) {
+      await this.#retry(() => inspectHistory(this.remote, key, volume, s, this.signal));
+      const capture = this.capturing();
+      if (!capture) break;
+      await capture;
+    }
     this.signal.throwIfAborted();
     // Neither an earlier read nor a reservation proves the files survived
     // the remote recheck. Absence is legal only after specific retirement.
-    verifyReceipt(volume, key, s);
+    this.store.check();
+    verifyFiles(volume, key, s);
     requireProof(
       readLocal(volume, winner.reserved, 4096).equals(
         receiptBytes(key, s, { place, hash: winner.hash }),
@@ -386,5 +416,6 @@ export class Publisher {
     this.store.check();
     verifyReceipt(volume, key, s);
     this.store.cut("before-ack");
+    this.store.check();
   }
 }

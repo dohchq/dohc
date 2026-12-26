@@ -1,4 +1,4 @@
-import { protect, retireStage, verifyCapture } from "./capture";
+import { protect, recoverStaging, verifyCapture } from "./capture";
 import { Ownership } from "./ownership";
 import { CopyBusy, type Limits, Pressure, type Wait } from "./pressure";
 import { type History, inspectHistory, Publisher } from "./publication";
@@ -21,7 +21,7 @@ export class TestSender {
     readonly pressure: Pressure,
     remote: History,
   ) {
-    this.#publisher = new Publisher(source.store, remote, pressure.stopped);
+    this.#publisher = new Publisher(source.store, remote, pressure.stopped, () => this.#capture);
   }
 
   static async open(
@@ -38,16 +38,16 @@ export class TestSender {
     let sender: TestSender | undefined;
     try {
       const proof = new Inspection(owner, pair);
+      const authority = remote.standing(pair.namespace, pair.generation);
       const { state: s } = proof;
       const { key, volume } = pair;
       await inspectHistory(remote, key, volume, s, pressure.stopped);
       owner.check();
       if (s.capture?.manifest) await verifyCapture(volume, key, s, pressure.stopped);
-      else requireProof(!s.capture?.stage && !s.capture?.chunks.length, "unambiguous stage");
       proof.prove();
       await inspectHistory(remote, key, volume, s, pressure.stopped);
       pressure.stopped.throwIfAborted();
-      const source = proof.open(pressure);
+      const source = proof.open(pressure, authority);
       sender = new TestSender(source, owner, pressure, remote);
       await sender.#recover();
       sender.#check();
@@ -72,17 +72,19 @@ export class TestSender {
   async #recover() {
     const { store } = this.source;
     const { state: s, volume, key } = store;
-    if (s.capture?.manifest && s.capture.stage) {
-      if (!s.capture.stage.remove) {
-        s.capture.stage.remove = true;
-        store.save("ready");
-      }
-      retireStage(store);
+    recoverStaging(store);
+    // Protect the frozen point locally before a prefix retry can stall.
+    // The prefix still owns the sole remote publication slot.
+    const captureFirst = s.capture && !s.capture.manifest;
+    if (captureFirst) {
+      this.pressure.full("mandatory");
+      this.#startCapture();
+      await this.#capture;
+      this.#check();
     }
-    store.retire();
     if (s.pending) await this.#publisher.resume();
     if (s.capture) {
-      this.pressure.full("mandatory");
+      if (!captureFirst) this.pressure.full("mandatory");
       this.#kick();
       await this.saved({ lane: "opening" });
     }
@@ -123,23 +125,20 @@ export class TestSender {
     if (this.#writing || this.#capture) throw new CopyBusy("A local capture is in progress.");
     this.pressure.stopped.throwIfAborted();
     const urgent = safety && this.busy;
-    // The fixture accepts one blob, with a conservative bound for the two
-    // tables' changed b-tree pages. Overflow can be consumed only once.
-    const upper = Math.ceil(data.length * 1.1) + MiB;
-    const { addition, safetyBytes } = this.pressure.limits;
-    const reservation = upper > addition ? safetyBytes + 1 : upper;
-    if (
-      data.length > 256 * MiB ||
-      (this.busy && (!urgent || !this.pressure.canAddSafety(reservation)))
-    ) {
+    if (data.length > 256 * MiB || (this.busy && !urgent)) {
       throw new CopyBusy("The second copy is catching up.");
     }
     this.#writing = true;
+    let admitted = false;
     try {
+      if (urgent && !this.pressure.canAddSafety(this.source.safetyBound(data.length)))
+        throw new CopyBusy("The second copy is catching up.");
+      admitted = true;
       this.source.append(data, urgent);
       this.#kick();
       this.pressure.stopped.throwIfAborted();
     } catch (error) {
+      if (!admitted && error instanceof CopyBusy) throw error;
       this.#fail(error);
       throw error;
     } finally {

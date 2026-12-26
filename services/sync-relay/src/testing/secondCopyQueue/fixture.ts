@@ -85,7 +85,26 @@ export function fixture(pageSize = 4096) {
 
 export class MemoryHistory implements History {
   readonly objects = new Map<string, Buffer>();
-  trusted = true;
+  #authority: object | undefined = {};
+  get trusted() {
+    return this.#authority !== undefined;
+  }
+  set trusted(value: boolean) {
+    if (!value) this.#authority = undefined;
+    else this.#authority ??= {};
+  }
+  standing(namespace: string, generation: number) {
+    const authority = this.#authority;
+    return () => {
+      requireProof(
+        authority &&
+          authority === this.#authority &&
+          namespace === this.pair.namespace &&
+          generation === this.pair.generation,
+        "freshness and generation",
+      );
+    };
+  }
   before = async (_name: string, _bytes: Buffer, _signal: AbortSignal) => {};
   after = async (_name: string, _bytes: Buffer, _signal: AbortSignal) => {};
   constructor(readonly pair: Pair) {}

@@ -122,3 +122,15 @@ it("times out only the caller and bounds repeated explicit requests", async () =
   q.finish(q.take()!);
   expect(q.paused).toBe(false);
 });
+
+it("permits only one overflow when the per-addition limit is smaller than the safety allowance", () => {
+  const q = new Pressure({ ...limits, addition: 4 });
+  q.full("mandatory");
+  q.take();
+  q.add(value(1, 5), true);
+  expect(q.usage.overflow).toBe(true);
+  expect(q.canAddSafety(5)).toBe(false);
+  expect(() => q.add(value(2, 5), true)).toThrow(/capacity/);
+  q.add(value(2, 4), true);
+  expect(q.usage).toMatchObject({ safetyBytes: 4, safetyRecords: 2, waiting: 2 });
+});

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
+  constants,
   fsyncSync,
   fstatSync,
   lstatSync,
@@ -10,7 +11,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { backup, type DatabaseSync } from "node:sqlite";
-import type { Ownership } from "./ownership";
+import { cleanupAfter, type Ownership } from "./ownership";
 import { openObject, sealObject } from "../../secondCopyFormat";
 import { RelayFingerprint } from "../../secondCopyFingerprint";
 import {
@@ -25,6 +26,7 @@ import {
   type RecordStore,
   requireProof,
   type State,
+  verifyFiles,
 } from "./record";
 import { checkImage, marker, readAt } from "./wal";
 
@@ -106,39 +108,99 @@ function stagePath(volume: PrivateVolume, c: Capture) {
   requireProof(c.stage && /^[0-9a-f-]{36}$/.test(c.stage.id), "stage name");
   return join(volume.directory, c.stage.id);
 }
+/** An unfinished plaintext stage is disposable only under its original
+ * reserved identity and with a proved, still-frozen source. Once sealed,
+ * the exact digest is required too. */
+export function verifyStage(volume: PrivateVolume, s: State) {
+  const c = s.capture;
+  if (!c?.stage) return;
+  requireProof(c.point && (c.manifest || (!c.binding && !s.suffix.length)), "stage phase");
+  const path = stagePath(volume, c);
+  const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  if (!stat) {
+    requireProof(c.stage.remove || !c.stage.identity, "missing stage");
+    return;
+  }
+  const bytes = c.point.pages * c.point.pageSize;
+  requireProof(
+    stat.isFile() &&
+      stat.nlink === 1n &&
+      Number(stat.size) <= bytes &&
+      String(stat.dev) + ":" + String(stat.ino) === c.stage.identity,
+    "stage identity",
+  );
+  if (process.platform !== "win32")
+    requireProof(
+      (stat.mode & 0o077n) === 0n && stat.uid === BigInt(process.getuid!()),
+      "stage permissions",
+    );
+  if (!c.stage.digest) {
+    requireProof(!c.manifest, "stage proof");
+    return path;
+  }
+  requireProof(Number(stat.size) === bytes, "stage length");
+  const digest = createHash("sha256");
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const held = fstatSync(fd, { bigint: true });
+    requireProof(
+      held.dev === stat.dev && held.ino === stat.ino && held.size === stat.size,
+      "held stage",
+    );
+    const buffer = Buffer.allocUnsafeSlow(MiB);
+    for (let at = 0; at < Number(stat.size); at += buffer.length) {
+      digest.update(
+        readAt(fd, buffer.subarray(0, Math.min(buffer.length, Number(stat.size) - at)), at),
+      );
+    }
+  } finally {
+    closeSync(fd);
+  }
+  requireProof(c.stage.digest === digest.digest("hex"), "stage contents");
+  return path;
+}
 export function retireStage(store: RecordStore) {
   const c = store.state.capture;
   if (!c?.stage) return;
-  requireProof(c.manifest && c.stage.remove, "stage retirement");
-  const path = stagePath(store.volume, c);
-  const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true });
-  if (stat) {
-    requireProof(
-      stat.isFile() &&
-        stat.nlink === 1n &&
-        Number(stat.size) === c.point!.pages * c.point!.pageSize &&
-        String(stat.dev) + ":" + String(stat.ino) === c.stage.identity,
-      "stage identity",
-    );
-    const digest = createHash("sha256");
-    const fd = openSync(path, "r");
-    try {
-      const buffer = Buffer.allocUnsafeSlow(MiB);
-      for (let at = 0; at < Number(stat.size); at += buffer.length) {
-        digest.update(
-          readAt(fd, buffer.subarray(0, Math.min(buffer.length, Number(stat.size) - at)), at),
-        );
-      }
-    } finally {
-      closeSync(fd);
-    }
-    requireProof(c.stage.digest === digest.digest("hex"), "stage contents");
+  requireProof(c.stage.remove, "stage retirement");
+  const path = verifyStage(store.volume, store.state);
+  if (path) {
     store.check();
     unlinkSync(path);
   }
   store.volume.syncDirectory(store.volume.directory);
   delete c.stage;
   store.save("stage-retired");
+}
+
+export function recoverStaging(store: RecordStore) {
+  const { state: s } = store;
+  store.check();
+  verifyFiles(store.volume, store.key, s);
+  verifyStage(store.volume, s);
+  const c = s.capture;
+  // A put becomes dispatchable only in the transaction that clears
+  // writing. No PUT can depend on this reserved but unattached file.
+  if (s.writing) {
+    s.retiring.push(s.writing);
+    delete s.writing;
+    store.save("discard-unpublished");
+  }
+  if (c && !c.manifest && (c.stage || c.chunks.length)) {
+    requireProof(!c.binding && !s.suffix.length && c.point, "frozen stage");
+    verifyFiles(store.volume, store.key, s);
+    verifyStage(store.volume, s);
+    if (c.stage) c.stage.remove = true;
+    s.retiring.push(...c.chunks);
+    c.chunks = [];
+    store.save("discard-incomplete");
+  } else if (c?.manifest && c.stage && !c.stage.remove) {
+    verifyStage(store.volume, s);
+    c.stage.remove = true;
+    store.save("ready");
+  }
+  retireStage(store);
+  store.retire();
 }
 
 /** The caller has already raised and pinned this exact snapshot in one turn.
@@ -161,6 +223,7 @@ export async function protect(
   const path = stagePath(volume, c);
   const stage = owner.stage(path);
   const { file } = stage;
+  let failure: unknown;
   try {
     const stat = fstatSync(file, { bigint: true });
     c.stage.identity = String(stat.dev) + ":" + String(stat.ino);
@@ -213,8 +276,11 @@ export async function protect(
     recheck();
     c.stage.remove = true;
     store.save("ready");
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    stage.close();
+    cleanupAfter(failure, stage.close);
   }
   retireStage(store);
 }

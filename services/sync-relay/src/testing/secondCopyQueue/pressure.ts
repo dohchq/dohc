@@ -106,7 +106,8 @@ export class Pressure {
       return false;
     return (
       this.#safetyRecords + records <= this.limits.safetyRecords &&
-      (this.#safetyBytes + bytes <= this.limits.safetyBytes || !this.#overflow)
+      ((bytes <= this.limits.addition && this.#safetyBytes + bytes <= this.limits.safetyBytes) ||
+        !this.#overflow)
     );
   }
 
@@ -135,7 +136,9 @@ export class Pressure {
     }
     const tail = this.#pending.at(-1);
     const absorbed = safety && tail?.kind === "full" && !tail.started;
-    const overflow = safety && bytes + this.#safetyBytes > this.limits.safetyBytes;
+    const overflow =
+      safety &&
+      (bytes > this.limits.addition || bytes + this.#safetyBytes > this.limits.safetyBytes);
     if (safety) {
       this.#safetyRecords += records;
       this.#safetyPending += records;

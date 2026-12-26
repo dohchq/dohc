@@ -1,5 +1,5 @@
 import { createHmac, randomUUID } from "node:crypto";
-import {
+import fs, {
   closeSync,
   constants,
   fstatSync,
@@ -63,7 +63,7 @@ export interface State {
   head: LogEnd | null;
   receipt: Local;
   pending?: Publication;
-  winner?: LogEnd & { reserved: Local };
+  winner?: LogEnd & { reserved: Local; creating?: true };
   writing?: Local;
   retiring: Local[];
 }
@@ -145,28 +145,44 @@ function verifiedPath(volume: PrivateVolume, id: string) {
   return join(dir, id);
 }
 
-export function readLocal(volume: PrivateVolume, ref: Local, limit = maxObject) {
+export function readLocal(
+  volume: PrivateVolume,
+  ref: Local,
+  limit = maxObject,
+  flushExact?: Buffer,
+) {
   const path = verifiedPath(volume, ref.id);
-  const stat = lstatSync(path);
+  const stat = lstatSync(path, { bigint: true });
   requireProof(
     stat.isFile() &&
       !stat.isSymbolicLink() &&
-      stat.nlink === 1 &&
-      stat.size === ref.size &&
+      stat.nlink === 1n &&
+      stat.size === BigInt(ref.size) &&
       ref.size <= limit,
     "private file",
   );
   if (process.platform !== "win32")
-    requireProof((stat.mode & 0o077) === 0 && stat.uid === process.getuid!(), "file permissions");
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    const actual = fstatSync(fd);
     requireProof(
-      actual.dev === stat.dev && actual.ino === stat.ino && actual.size === ref.size,
+      (stat.mode & 0o077n) === 0n && stat.uid === BigInt(process.getuid!()),
+      "file permissions",
+    );
+  const access = flushExact && process.platform === "win32" ? constants.O_RDWR : constants.O_RDONLY;
+  const fd = openSync(path, access | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const actual = fstatSync(fd, { bigint: true });
+    requireProof(
+      actual.dev === stat.dev &&
+        actual.ino === stat.ino &&
+        actual.size === stat.size &&
+        actual.nlink === 1n,
       "private identity",
     );
     const data = readFileSync(fd);
     requireProof(data.length === ref.size && objectHash(data) === ref.hash, "private content");
+    if (flushExact) {
+      requireProof(data.equals(flushExact), "receipt before flush");
+      fs.fsyncSync(fd);
+    }
     return data;
   } finally {
     closeSync(fd);
@@ -192,10 +208,9 @@ export function verifyReceipt(volume: PrivateVolume, key: Buffer, s: State) {
   );
 }
 export function verifyFiles(volume: PrivateVolume, key: Buffer, s: State) {
-  requireProof(!s.writing, "unfinished file reservation");
   verifyReceipt(volume, key, s);
   const files = new Set([s.receipt.id]);
-  const add = (ref: Local | undefined) => {
+  const add = (ref: { id: string } | undefined) => {
     if (!ref) return;
     requireProof(!files.has(ref.id), "duplicate file reference");
     files.add(ref.id);
@@ -203,7 +218,8 @@ export function verifyFiles(volume: PrivateVolume, key: Buffer, s: State) {
   add(s.pending?.body);
   add(s.winner?.reserved);
   add(s.capture?.manifest);
-  if (s.capture?.stage) files.add(s.capture.stage.id);
+  add(s.capture?.stage);
+  add(s.writing);
   add(s.capture?.binding?.sending);
   for (const ref of s.capture?.chunks ?? []) add(ref);
   for (const ref of s.retiring) add(ref);
@@ -215,16 +231,26 @@ export function verifyFiles(volume: PrivateVolume, key: Buffer, s: State) {
   } finally {
     dir.closeSync();
   }
-  for (const ref of s.retiring) files.delete(ref.id);
+  // Still-present files require positive verification, even when their
+  // removal was already authorized. Only dispatchable files are mandatory.
+  for (const ref of s.retiring) if (!files.delete(ref.id)) readLocal(volume, ref);
+  if (s.writing && !files.delete(s.writing.id)) readLocal(volume, s.writing);
+  if (s.pending) readLocal(volume, s.pending.body);
+  if (s.capture?.binding?.sending) readLocal(volume, s.capture.binding.sending, partSize + MiB);
+  for (const ref of s.capture?.chunks ?? []) readLocal(volume, ref, partSize + MiB);
+  if (s.capture?.manifest) readLocal(volume, s.capture.manifest, MiB);
   if (s.winner) {
-    const { reserved, place, hash } = s.winner;
-    if (!files.delete(reserved.id))
+    const { reserved, place, hash, creating } = s.winner;
+    if (!creating) requireProof(files.delete(reserved.id), "unused receipt reservation");
+    else
       requireProof(
         readLocal(volume, reserved, 4096).equals(receiptBytes(key, s, { place, hash })),
         "reserved receipt",
       );
   }
-  if (s.capture?.stage?.remove) files.delete(s.capture.stage.id);
+  const stage = s.capture?.stage;
+  if (stage && !stage.identity) requireProof(files.delete(stage.id), "unused stage reservation");
+  else if (stage?.remove) files.delete(stage.id);
   requireProof(files.size === 0, "missing private evidence");
 }
 
@@ -294,6 +320,7 @@ export class RecordStore {
     const { retiring } = this.state;
     while (retiring.length) {
       this.check();
+      verifyReceipt(this.volume, this.key, this.state);
       const ref = retiring.at(-1)!;
       const path = verifiedPath(this.volume, ref.id);
       if (lstatSync(path, { throwIfNoEntry: false })) {
@@ -320,10 +347,16 @@ export function writeReceipt(store: RecordStore) {
   const path = verifiedPath(volume, reserved.id);
   store.check();
   verifyReceipt(volume, key, s);
-  if (!lstatSync(path, { throwIfNoEntry: false })) {
-    writeFileSync(path, bytes, { flag: "wx", mode: 0o600, flush: true });
+  if (!s.winner!.creating) {
+    // After this commit, even a crash before open leaves an ambiguous
+    // absence. Never recreate a receipt whose creation may have started.
+    s.winner!.creating = true;
+    store.save("receipt-creating");
+    writeFileSync(path, bytes, { flag: "wx", mode: 0o600 });
     store.cut("new-receipt");
   }
+  readLocal(volume, reserved, 4096, bytes);
+  store.cut("receipt-flushed");
   volume.syncDirectory(volume.directory);
   requireProof(readLocal(volume, reserved, 4096).equals(bytes), "new receipt");
   store.cut("receipt-durable");

@@ -1,4 +1,12 @@
-import { closeSync, fsyncSync, lstatSync, openSync, realpathSync, statSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  fsyncSync,
+  lstatSync,
+  openSync,
+  realpathSync,
+} from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { requireProof, type Cut } from "./record";
@@ -19,6 +27,16 @@ export function existing(path: string, writable: boolean) {
 }
 
 type Handle = { name: string; close: () => void; closed: () => boolean };
+export function cleanupAfter(failure: unknown, close: () => void) {
+  try {
+    close();
+  } catch (cleanup) {
+    if (failure === undefined) throw cleanup;
+    throw new AggregateError([failure, cleanup], "Storage operation and cleanup failed.", {
+      cause: failure,
+    });
+  }
+}
 // An uncertain close must keep the lock reachable even after the caller unwinds.
 const active = new Set<Ownership>();
 
@@ -70,12 +88,24 @@ export class Ownership {
   }
   #track(path: string) {
     this.check();
-    this.#identity.set(path, identity(path));
+    const id = identity(path);
+    if (this.#identity.has(path)) requireProof(this.#identity.get(path) === id, "tracked identity");
+    else this.#identity.set(path, id);
   }
   data(name: string, path: string, writable = false) {
     this.#track(path);
+    // SQLite may consult its auxiliary files during the very first read.
+    for (const suffix of ["-wal", "-shm", "-journal"]) {
+      const auxiliary = path + suffix;
+      const stat = lstatSync(auxiliary, { throwIfNoEntry: false });
+      requireProof(
+        !stat || (stat.isFile() && stat.nlink === 1 && realpathSync(auxiliary) === auxiliary),
+        "WAL path",
+      );
+    }
     const db = new DatabaseSync(existing(path, writable), { readOnly: !writable });
     this.#handles.push({ name, close: () => db.close(), closed: () => !db.isOpen });
+    this.check();
     db.exec("PRAGMA busy_timeout=0");
     requireProof(db.prepare("PRAGMA journal_mode").get()?.journal_mode === "wal", "data mode");
     if (writable) db.exec("PRAGMA synchronous=FULL");
@@ -83,7 +113,10 @@ export class Ownership {
   }
   raw(path: string, write = false) {
     this.#track(path);
-    const file = openSync(path, write ? "r+" : "r");
+    const file = openSync(
+      path,
+      (write ? constants.O_RDWR : constants.O_RDONLY) | (constants.O_NOFOLLOW ?? 0),
+    );
     let closed = false;
     this.#raw.push({
       name: "descriptor",
@@ -93,6 +126,11 @@ export class Ownership {
       },
       closed: () => closed,
     });
+    const held = fstatSync(file, { bigint: true });
+    requireProof(
+      held.nlink === 1n && String(held.dev) + ":" + String(held.ino) === this.#identity.get(path),
+      "held storage",
+    );
     return file;
   }
   flush(path: string, fd: number) {
@@ -123,12 +161,18 @@ export class Ownership {
         const copy = new DatabaseSync(uri.href, { readOnly: true });
         const handle = { name: "backup", close: () => copy.close(), closed: () => !copy.isOpen };
         this.#staging.add(handle);
+        let failure: unknown;
         try {
           inspect(copy);
+        } catch (error) {
+          failure = error;
+          throw error;
         } finally {
-          this.cut("close-backup");
-          handle.close();
-          this.#staging.delete(handle);
+          cleanupAfter(failure, () => {
+            this.cut("close-backup");
+            handle.close();
+            this.#staging.delete(handle);
+          });
         }
       },
       close: () => {
@@ -175,13 +219,26 @@ export class Ownership {
   }
 }
 
-export function flushWal(path: string) {
+export function withWal<T>(path: string, writable: boolean, operation: (fd: number) => T) {
   const wal = path + "-wal";
-  if (!statSync(wal, { throwIfNoEntry: false })?.size) return;
-  const file = openSync(wal, "r+");
+  const id = identity(wal);
+  const file = openSync(
+    wal,
+    (writable ? constants.O_RDWR : constants.O_RDONLY) | (constants.O_NOFOLLOW ?? 0),
+  );
   try {
-    fsyncSync(file);
+    const held = fstatSync(file, { bigint: true });
+    requireProof(held.nlink === 1n && String(held.dev) + ":" + String(held.ino) === id, "held WAL");
+    const result = operation(file);
+    requireProof(identity(wal) === id, "stable WAL");
+    return result;
   } finally {
     closeSync(file);
   }
+}
+export function flushWal(path: string) {
+  const stat = lstatSync(path + "-wal", { throwIfNoEntry: false });
+  if (!stat) return;
+  requireProof(stat.isFile() && stat.nlink === 1, "WAL path");
+  if (stat.size) withWal(path, true, fsyncSync);
 }

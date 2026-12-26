@@ -102,7 +102,7 @@ it("protects the oversized point during a stalled prefix and keeps the safety ta
 });
 
 it("closes before a second overflow and confirms the first full before the later full", async () => {
-  const { pair, remote } = setup();
+  const { root, pair, remote } = setup();
   const reached = Promise.withResolvers<void>(),
     resume = Promise.withResolvers<void>();
   const sender = await TestSender.open(pair, remote, limits);
@@ -114,22 +114,31 @@ it("closes before a second overflow and confirms the first full before the later
   };
   try {
     sender.append(large);
-    const first = sender.saved();
+    const first = sender.saved().catch((error) => error);
     await reached.promise;
     sender.append(large, true);
     sender.requestFull();
     expect(() => sender.append(large, true)).toThrow(/catching up/);
+    sender.append(Buffer.of(1), true);
+    expect(sender.pressure.usage).toMatchObject({
+      safetyRecords: 2,
+      safetyBytes: 8192,
+      overflow: true,
+    });
     const later = sender.saved();
     resume.resolve();
-    await first;
+    expect(await first).toBeUndefined();
     expect(sender.source.store.state.head!.place.stamp).toBe(3);
     await later;
-    expect(sender.source.store.state.head!.place.stamp).toBe(5);
+    expect(sender.source.store.state.head!.place.stamp).toBe(6);
     expect(sender.busy).toBe(false);
   } finally {
     resume.resolve();
     await sender.close();
   }
+  const copies = await remote.rebuild(root);
+  expect(copies.map((c) => c.stamp)).toEqual([1, 3, 6]);
+  expect(copies[2]!.values).toEqual([large, large, Buffer.of(1)]);
 });
 
 it("refuses a rewound, changed or incomplete remote history without replacing it", async () => {
@@ -271,7 +280,7 @@ it("retries identical parts and resolves an already stored log after a lost repl
 }, 20000);
 
 it("pins before yielding, then drains the backup on immediate shutdown", async () => {
-  const { pair, remote } = setup();
+  const { root, pair, remote } = setup();
   const sender = await TestSender.open(pair, remote, limits);
   sender.append(Buffer.alloc(2 * 1024 * 1024));
   expect(sender.source.guard.isTransaction).toBe(true);
@@ -282,7 +291,11 @@ it("pins before yielding, then drains the backup on immediate shutdown", async (
   await closing;
   expect(sender.source.guard.isOpen).toBe(false);
   expect(sender.source.writer.isOpen).toBe(false);
-  await expect(TestSender.open(pair, remote)).rejects.toThrow(/stage/);
+  const again = await TestSender.open(pair, remote);
+  await again.close();
+  expect(
+    (await remote.rebuild(root)).at(-1)!.values[0]!.equals(Buffer.alloc(2 * 1024 * 1024)),
+  ).toBe(true);
 });
 
 it("keeps the read guard until writer close if durable classification fails", async () => {
@@ -354,3 +367,118 @@ it("checks durable order before dispatch, cleanup and release", async () => {
     await sender.close();
   }
 });
+
+it.each(["empty", "before-ack", "handoff"])(
+  "rejects lost authority at %s even when trust returns",
+  async (when) => {
+    const { pair, remote } = setup();
+    let armed = false;
+    const revoke = () => {
+      remote.trusted = false;
+      remote.trusted = true;
+    };
+    pair.cut = (phase) => {
+      if (armed && phase === "before-ack") {
+        if (when === "handoff") queueMicrotask(revoke);
+        else revoke();
+      }
+    };
+    const sender = await TestSender.open(pair, remote);
+    armed = true;
+    if (when === "empty") revoke();
+    else sender.append(Buffer.of(1));
+    try {
+      await expect(sender.saved()).rejects.toThrow(/freshness/);
+    } finally {
+      await sender.close().catch(() => {});
+    }
+  },
+);
+
+it.each(["chunk", "manifest", "body"])("cannot authorize an already missing %s", async (target) => {
+  const { pair, remote } = setup();
+  const sender = await TestSender.open(pair, remote, limits);
+  const state = sender.source.store.state;
+  remote.before = async (name) => {
+    if (!name.startsWith("log/")) return;
+    const ref =
+      target === "body"
+        ? state.pending!.body
+        : target === "chunk"
+          ? state.capture!.chunks[0]!
+          : state.capture!.manifest!;
+    unlinkSync(join(pair.volume.directory, ref.id));
+  };
+  try {
+    sender.append(large);
+    await expect(sender.saved()).rejects.toThrow();
+    expect(state.head?.place.stamp).toBe(1);
+  } finally {
+    await sender.close().catch(() => {});
+  }
+});
+
+it.each(["collision", "short", "oversize"])(
+  "refuses a conflicting or incomplete remote object (%s)",
+  async (issue) => {
+    const { pair, remote } = setup();
+    const sender = await TestSender.open(pair, remote);
+    const read = remote.read.bind(remote);
+    let attempts = 0;
+    remote.before = async (name, data) => {
+      attempts++;
+      if (issue === "collision") {
+        const other = Buffer.from(data);
+        other[0] = other[0]! ^ 1;
+        remote.objects.set(name, other);
+      } else
+        remote.read = async function* (requested, signal) {
+          if (requested !== name) yield* read(requested, signal);
+          else if (issue === "short") yield data.subarray(0, -1);
+          else {
+            yield data;
+            yield Buffer.of(0);
+          }
+        };
+    };
+    try {
+      sender.append(Buffer.of(7));
+      await expect(sender.saved()).rejects.toThrow(/object/);
+      expect(attempts).toBe(1);
+      expect(sender.source.store.state.head!.place.stamp).toBe(1);
+    } finally {
+      await sender.close().catch(() => {});
+    }
+  },
+);
+
+it("confirms a returning prefix while the next full is making a SQLite backup", async () => {
+  const { root, pair, remote } = setup();
+  const entered = Promise.withResolvers<void>(),
+    resume = Promise.withResolvers<void>();
+  const sender = await TestSender.open(pair, remote, limits);
+  const payload = Buffer.alloc(8 * 1024 * 1024, 7);
+  remote.before = async (name) => {
+    if (name.startsWith("log/")) {
+      entered.resolve();
+      await resume.promise;
+    }
+  };
+  try {
+    sender.append(Buffer.of(5));
+    await entered.promise;
+    const prefix = sender.saved();
+    sender.append(payload);
+    resume.resolve();
+    await prefix;
+    expect(sender.source.store.state.head!.place.stamp).toBe(2);
+    await sender.saved();
+  } finally {
+    resume.resolve();
+    await sender.close();
+  }
+  const copies = await remote.rebuild(root);
+  expect(copies.map((c) => c.stamp)).toEqual([1, 2, 4]);
+  expect(copies[1]!.values).toEqual([Buffer.of(5)]);
+  expect(copies[2]!.values[1]!.equals(payload)).toBe(true);
+}, 45000);
