@@ -3,10 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
-} from "@dohc/security-contract/app-publication";
+import { publicationCandidate } from "./testing/publicationCandidate";
 import { PUBLICATION_FEED_KEY_HEADER } from "./publicationFeedRoutes";
 import { startRelay } from "./relay";
 import { openSyncRelayStorage, type SyncRelayStorage } from "./storage";
@@ -19,58 +16,16 @@ const script = Buffer.from("document.body.textContent='Trip poll';");
 const style = Buffer.from("body { color: red }");
 const link = { workspaceId: "w", shareId: "s", grantId: "g", generation: 1, ownerUserId: "owner" };
 
-function candidate(root: string, revision = "1"): AppPublicationCandidate {
-  const value = parseAppPublicationCandidate(
-    {
-      versionId: "main",
-      appRoot: root,
-      entryPath: `${root}/index.ts`,
-      packageMap: {},
-      sourceRevision: revision.repeat(64),
-      sourceDigest: "2".repeat(64),
-      dependencyLockDigest: "6".repeat(64),
-      bundleDigest: "7".repeat(64),
-      buildDigest: "8".repeat(64),
-      compilerIdentity: {
-        recipe: "closed-esbuild",
-        version: "0.28.1",
-        binarySha256: "3".repeat(64),
-      },
-      inputs: [{ path: `${root}/index.ts`, sha256: "4".repeat(64), byteLength: 20 }],
-      dependencies: [`${root}/index.ts`],
-      files: [
-        {
-          path: "bundle.js",
-          sha256: digest(script),
-          byteLength: script.byteLength,
-          contentType: "text/javascript; charset=utf-8",
-        },
-        {
-          path: "bundle.css",
-          sha256: digest(style),
-          byteLength: style.byteLength,
-          contentType: "text/css; charset=utf-8",
-        },
-      ],
-      capabilities: [],
-    },
+function candidate(appRoot: string, revision = "1") {
+  return publicationCandidate({
+    appRoot,
+    script,
+    style,
     limits,
-  );
-  const record = (domain: string, input: unknown) => digest(JSON.stringify([domain, input]));
-  value.sourceDigest = record("dohc-app-source-v2", {
-    entry: value.entryPath,
-    files: value.inputs,
-    packages: Object.entries(value.packageMap),
+    sourceRevision: revision.repeat(64),
+    binarySha256: "3".repeat(64),
+    inputs: [{ path: `${appRoot}/index.ts`, sha256: "4".repeat(64), byteLength: 20 }],
   });
-  value.dependencyLockDigest = record("dohc-app-dependencies-v1", value.inputs);
-  value.bundleDigest = record("dohc-app-bundle-v1", value.files);
-  value.buildDigest = record("dohc-app-build-v1", {
-    sourceDigest: value.sourceDigest,
-    dependencyLockDigest: value.dependencyLockDigest,
-    compiler: value.compilerIdentity,
-    bundleDigest: value.bundleDigest,
-  });
-  return value;
 }
 const publish = (
   storage: SyncRelayStorage,
