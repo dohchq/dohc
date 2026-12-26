@@ -127,7 +127,7 @@ export interface RelayedPressHostOptions {
 export function createRelayedPressHost(options: RelayedPressHostOptions) {
   const { host, delay } = options;
   let running: Fiber.Fiber<void, unknown> | null = null;
-  const byClaim = new Map<string, { press: RelayAutomationPress; field: string | null }>();
+  const byClaim = new Map<string, { press: RelayAutomationPress }>();
   // Presses taken this session, so a list naming them again does not press twice.
   const taken = new Set<string>();
   // Settles the relay has not taken yet; each loop sends them first.
@@ -178,7 +178,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
     let settled = held.settled;
     if (settled === null) {
       if (byClaim.has(held.claimId)) return;
-      const entry = { press, field: null };
+      const entry = { press };
       byClaim.set(held.claimId, entry);
       // A restarted executor can settle the claim while the lookup runs, and
       // that end found no entry, so look once more now that one exists.
@@ -235,7 +235,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
           // Watched before its run can start, so a run that settles at once is still told.
           (claimId) => {
             claimed = true;
-            byClaim.set(claimId, { press, field: null });
+            byClaim.set(claimId, { press });
           },
         );
       } catch (error) {
@@ -248,9 +248,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
           press,
           null,
           "failed",
-          error instanceof Error && error.message === SHARED_BUTTON_DENIED
-            ? SHARED_BUTTON_DENIED
-            : SHARED_BUTTON_FAILED,
+          error instanceof Error ? error.message : null,
           claimed,
         );
         return;
@@ -264,9 +262,6 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
         await ended(relay, press, field, pressed.settled.outcome, pressed.settled.error, true);
         return;
       }
-      // Gone already when its run settled first.
-      const watched = byClaim.get(pressed.claimId);
-      if (watched) watched.field = field;
     } finally {
       release();
     }
@@ -283,9 +278,15 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
             if (!(await host.runsHere()) || signal.aborted) return null;
             const relay = await options.transport();
             if (relay === null || signal.aborted) return null;
+            let retry: { error: unknown } | undefined;
             for (const input of [...unsent.values()]) {
               if (signal.aborted) return null;
-              await settle(relay, input);
+              try {
+                await settle(relay, input);
+              } catch (error) {
+                // A rejected settlement must not block other presses or inspections.
+                retry ??= { error };
+              }
             }
             if (signal.aborted) return null;
             const presses = await relay.list(signal);
@@ -308,7 +309,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
               }
             }
             if (signal.aborted) return null;
-            return { relay, presses };
+            return { relay, presses, retry };
           },
           catch: (error) => error,
         });
@@ -322,6 +323,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
             }),
           );
         }
+        if (listed.retry) return yield* Effect.fail(listed.retry.error);
         retryMs = RETRY_FIRST_MS;
         return true;
       }).pipe(
@@ -373,7 +375,7 @@ export function createRelayedPressHost(options: RelayedPressHostOptions) {
             });
             return;
           }
-          return ended(relay, found.press, found.field, event.outcome, event.error, true);
+          return ended(relay, found.press, null, event.outcome, event.error, true);
         })
         .catch((error: unknown) =>
           options.onError(`settle relayed press "${found.press.hostPressId}"`, error),

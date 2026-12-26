@@ -35,14 +35,28 @@ import {
 
 // A run checks reach again before each record effect, against the roster
 // last read. Unless a test changes it, that is the roster the run began with.
+type TestDefaults =
+  | "cachedRoster"
+  | "targets"
+  | "collectionPathOf"
+  | "collectionIdOf"
+  | "withReads"
+  | "withRecordWrites"
+  | "isButtonField";
 function runWithRoster(
-  dependencies: Omit<DatasetAutomationRunDependencies, "cachedRoster" | "targets"> &
-    Partial<Pick<DatasetAutomationRunDependencies, "cachedRoster" | "targets">>,
+  dependencies: Omit<DatasetAutomationRunDependencies, TestDefaults> &
+    Partial<Pick<DatasetAutomationRunDependencies, TestDefaults>>,
   input: DatasetAutomationRunInput,
 ) {
   return runDatasetAutomation(
     {
       cachedRoster: async () => input.roster,
+      collectionIdOf: () => null,
+      withReads: async () => null,
+      withRecordWrites: async () => {
+        throw new Error("Unexpected document write");
+      },
+      isButtonField: async () => false,
       collectionPathOf: () => input.collection.path,
       targets: {
         validate: async (target) => target,

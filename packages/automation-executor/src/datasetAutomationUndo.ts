@@ -13,7 +13,7 @@ import type {
   StoredRun,
 } from "./automationRunStore";
 import { unrecordedEffect } from "./automationStepRun";
-import type { CollectionAutomationUndone } from "./collectionAutomationUndo";
+import { wayBack, emptyUndone, type CollectionAutomationUndone } from "./collectionAutomationUndo";
 import {
   datasetRecordKey,
   datasetUndoDeletes,
@@ -621,38 +621,8 @@ type FieldWrite = {
 /** How one field goes back, as document Undo's wayBack works it out. */
 function fieldChange(fieldId: string, writes: readonly FieldWrite[]): FieldChange {
   const last = writes.at(-1)!;
-  let value = last.before;
-  let reversible = last.reversible;
-  // A value before an edit its run could not read is not known, so the
-  // chain stops there and the field stays.
-  let known = last.known;
-  const after = last.sure ? [last.after] : [last.after, last.before];
-  let uncertain = !last.sure;
-  for (let index = writes.length - 2; known && index >= 0; index -= 1) {
-    const earlier = writes[index]!;
-    if (isDeepStrictEqual(earlier.after, value)) {
-      uncertain &&= !earlier.sure;
-      if (uncertain && earlier.known) after.push(earlier.after, earlier.before);
-      value = earlier.before;
-      reversible &&= earlier.reversible;
-      known = earlier.known;
-    } else if (!earlier.sure && earlier.known && isDeepStrictEqual(earlier.before, value)) {
-      // An unrecorded edit the next one did not find never landed.
-      continue;
-    } else {
-      break;
-    }
-  }
-  if (!known)
-    return { fieldId, before: value, after, reversible: false, last: last.edit, sure: last.sure };
-  return {
-    fieldId,
-    before: value,
-    after: after.filter((candidate) => !isDeepStrictEqual(candidate, value)),
-    reversible,
-    last: last.edit,
-    sure: last.sure,
-  };
+  const { to, from, reversible } = wayBack(writes);
+  return { fieldId, before: to, after: from, reversible, last: last.edit, sure: last.sure };
 }
 
 /**
@@ -754,19 +724,7 @@ export async function undoDatasetAutomationRuns(
         datasetRecordId: last.recordId,
       });
   };
-  const undone: CollectionAutomationUndone = {
-    reverted: 0,
-    removed: 0,
-    deleted: 0,
-    kept: 0,
-    keptChanged: 0,
-    gone: 0,
-    changedSince: 0,
-    missing: 0,
-    irreversible: 0,
-    actions: 0,
-    actionsReversed: 0,
-  };
+  const undone: CollectionAutomationUndone = emptyUndone();
   // Each action of these runs goes back through the reverse saved for it,
   // newest commit first across every saved list. One with none, which its
   // rules gave no reverse, stays. A saved list can also hold the reverse of
@@ -961,11 +919,12 @@ export async function undoDatasetAutomationRuns(
         const sent = Object.keys(resent.values).length;
         if (!("refused" in result)) {
           undone.reverted += sent;
-          undone.changedSince += group.length - sent;
-          keep(
-            record.last,
-            group.filter((field) => !(field.fieldId in resent.values)),
+          const kept = group.filter(
+            ({ fieldId }) =>
+              resent.keptFieldIds?.includes(fieldId) ?? !Object.hasOwn(resent.values, fieldId),
           );
+          undone.changedSince += kept.length;
+          keep(record.last, kept);
           continue;
         }
         if (result.refused.code !== "stale_record" && result.refused.code !== "not_found")
@@ -1035,13 +994,11 @@ export async function undoDatasetAutomationRuns(
           isDeepStrictEqual(row.values[field.fieldId] ?? null, value);
         const still = fields.filter((field) => field.after.some((after) => holds(field, after)));
         // A field already back, from an Undo that stopped part way or an edit that never landed, is neither.
-        undone.changedSince += fields.filter(
+        const kept = fields.filter(
           (field) => !still.includes(field) && !holds(field, field.before),
-        ).length;
-        keep(
-          record.last,
-          fields.filter((field) => !still.includes(field) && !holds(field, field.before)),
         );
+        undone.changedSince += kept.length;
+        keep(record.last, kept);
         fields = still;
         version = row.version;
         if (fields.length > 0) {
@@ -1051,6 +1008,7 @@ export async function undoDatasetAutomationRuns(
             recordId,
             operationId,
             version,
+            keptFieldIds: kept.map((field) => field.fieldId),
             values: Object.fromEntries(fields.map((field) => [field.fieldId, field.before])),
           });
         }

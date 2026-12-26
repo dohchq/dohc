@@ -7,7 +7,7 @@ import {
   SHARE_ACCESS_VALUES,
   sharedCollectionFolders,
 } from "@dohc/security-contract/share-selector";
-import type { FormerEditor, ReachRoster, RosterGrant, RosterProblem } from "./automationReach";
+import type { FormerEditor, ReachRoster, RosterGrant } from "./automationReach";
 import { inCanvasFolder } from "./canvasListsLeftOut";
 
 // 50 pages of 1,000 grants or share links. Past this the listing is not one dohc can
@@ -235,21 +235,7 @@ const ProblemSchema = z.union([
  * grants that wrote automations and stopped editing, and the other revoked
  * named grants; or why dohc cannot use them.
  */
-export type RosterListing =
-  | {
-      grants: ListedGrant[];
-      links: ListedLink[];
-      formerGrants: FormerGrant[];
-      endedGrants: EndedGrant[];
-      // Ended links that wrote no automations, for a Room to know it was shared.
-      endedLinks?: EndedLink[];
-      // The list folders inside canvas folders that the relay leaves out of a
-      // canvas share, including folders that once held a list. Absent when
-      // the relay didn't list them all.
-      canvasListFolders?: string[];
-    }
-  | { grants: null; problem: Exclude<RosterProblem, { kind: "unchecked" }> };
-
+export type RosterListing = z.infer<typeof StoredRoster>;
 // A copy from before links were listed has no `links`, so it reads as
 // unchecked rather than as a workspace with no links.
 const StoredRoster = z.union([
@@ -258,7 +244,9 @@ const StoredRoster = z.union([
     links: z.array(ListedLinkSchema),
     formerGrants: z.array(FormerGrantSchema),
     endedGrants: z.array(EndedGrantSchema),
+    // Links that wrote no automations still tell a Room it was shared.
     endedLinks: z.array(EndedLinkSchema).optional(),
+    // Folders excluded from a canvas share. Absent when the list was incomplete.
     canvasListFolders: CanvasListFolders.optional(),
   }),
   z.object({ grants: z.null(), problem: ProblemSchema }),
@@ -597,7 +585,6 @@ export async function listRosterGrants(
     if (grantedCursors.has(grantedCursor)) return UNUSABLE_ROSTER;
     grantedCursors.add(grantedCursor);
   }
-  if (!granter) return UNUSABLE_ROSTER;
   const links: ListedLink[] = [];
   const endedLinks: EndedLink[] = [];
   const cursors = new Set<string>();

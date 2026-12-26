@@ -1,5 +1,5 @@
 import type { RunSource } from "./automationRecordBackend";
-import { AutomationCreationSkipped } from "./collectionRecordEdits";
+import { AutomationCreationSkipped, findRecord } from "./collectionRecordEdits";
 import { coordinateSourceRun } from "./automationStepRun";
 import { posix } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -27,6 +27,7 @@ import {
   definitionHash,
   evaluateRequest,
   runRecordOf,
+  stepsInOrder,
   stepKey,
   triggerMatches,
   type PlannedEffect,
@@ -65,7 +66,7 @@ import { KEPT_CHANGING_ERROR, type EffectMode, type StepBackend } from "./automa
 // then run the steps in order (automationStepRun.ts). The executor settles
 // the claim with the outcome.
 
-export const RECORD_NOT_FOUND = "collection-record-not-found";
+export { RECORD_NOT_FOUND } from "./collectionRecordEdits";
 
 export const DEADLINE_ERROR = "The automation did not finish within 5 minutes.";
 export const RETIRED_DIRECT_MESSAGE_ERROR =
@@ -306,15 +307,9 @@ export interface AutomationChatDependencies {
 
 /** Whether any step posts, wakes an agent, or notifies someone. */
 export function sendsMessages(automation: Automation): boolean {
-  const walk = (steps: Automation["do"]): boolean =>
-    steps.some(
-      (step) =>
-        step.kind === "post" ||
-        step.kind === "notify" ||
-        step.kind === "wake-agent" ||
-        (step.kind === "if" && (walk(step.do) || walk(step.otherwise))),
-    );
-  return walk(automation.do);
+  return stepsInOrder(automation).some(
+    ({ step }) => step.kind === "post" || step.kind === "notify" || step.kind === "wake-agent",
+  );
 }
 
 export type CollectionAutomationRunOutcome =
@@ -350,7 +345,7 @@ export interface CollectionAutomationRunInput {
   stopped: AbortSignal;
 }
 
-const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
+export const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
   kind: "failed",
   error,
   timedOut,
@@ -520,12 +515,12 @@ export function noticeReachStep(
 
 /**
  * Checks every message and notice of the steps under this roster, before
- * anything is sent, and answers the directory the step sends with. A person
+ * anything is sent. A person
  * only a formula named has no verdict from the file, so they keep one here:
  * one an editor's leaving allowed waits for Allow.
  */
 export async function checkPlannedMessages(
-  dependencies: Pick<CollectionAutomationRunDependencies, "chat" | "recipientVerdicts">,
+  dependencies: Pick<CollectionAutomationRunDependencies, "recipientVerdicts">,
   input: {
     automationId: string;
     automation: Automation;
@@ -534,8 +529,7 @@ export async function checkPlannedMessages(
     noticeList: ReachNoticeList | null;
   },
   planned: readonly StoredStep[],
-  chat: ChatDirectory | null,
-): Promise<{ chat: ChatDirectory | null } | { outcome: CollectionAutomationRunOutcome }> {
+): Promise<CollectionAutomationRunOutcome | null> {
   const { automation, collection, roster } = input;
   const effects = planned.flatMap((step) =>
     step.effects.map((effect) => ({ ordinal: step.ordinal, effect })),
@@ -573,7 +567,7 @@ export async function checkPlannedMessages(
       return [];
     },
   );
-  if (messages.length === 0) return { chat };
+  if (messages.length === 0) return null;
   const verdicts = checkAutomationReach(roster, {
     id: automation.id,
     collection,
@@ -602,9 +596,9 @@ export async function checkPlannedMessages(
           recipients,
         });
   const stoppedReach = verdicts.find((reach) => !reach.allowed);
-  if (stoppedReach && !stoppedReach.allowed) return { outcome: failed(stoppedReach.reason) };
-  if (kept.includes("held")) return { outcome: { kind: "wait", reason: "held" } };
-  return { chat };
+  if (stoppedReach && !stoppedReach.allowed) return failed(stoppedReach.reason);
+  if (kept.includes("held")) return { kind: "wait", reason: "held" };
+  return null;
 }
 
 /** A document record by its id, or null when it left the Collection. */
@@ -613,14 +607,8 @@ export async function readDocumentRecord(
   collectionPath: string,
   recordId: string,
 ): Promise<RunRecord | null> {
-  try {
-    return runRecordOf(
-      (await reads.getCollectionRecord({ collectionPath, recordId, historyLimit: 1 })).record,
-    );
-  } catch (error) {
-    if (error instanceof Error && error.message === RECORD_NOT_FOUND) return null;
-    throw error;
-  }
+  const record = await findRecord(reads, collectionPath, recordId);
+  return record ? runRecordOf(record) : null;
 }
 
 /**
@@ -640,18 +628,9 @@ export function claimPerson(claim: AutomationClaim): string | null {
  */
 export async function groupMessage(
   dependencies: Pick<CollectionAutomationRunDependencies, "readMessageBody">,
-  claim: AutomationClaim,
-  automation: Automation,
-  chat: ChatDirectory | null,
+  claimed: Extract<AutomationClaim["change"], { kind: "message" }>["message"],
+  trigger: Extract<Automation["when"], { kind: "group-message" }>,
 ): Promise<{ message: JsonObject } | { outcome: CollectionAutomationRunOutcome }> {
-  const trigger = automation.when;
-  const claimed = claim.change.kind === "message" ? claim.change.message : null;
-  if (trigger.kind !== "group-message") return { outcome: { kind: "skipped" } };
-  if (!claimed) return { outcome: failed("This run's claim did not carry its message.") };
-  const group = chat?.group(trigger.group);
-  if (!group) return { outcome: { kind: "wait", reason: "engine" } };
-  if ("problem" in group) return { outcome: failed(group.problem) };
-  if (group.channelId !== claimed.groupId) return { outcome: { kind: "skipped" } };
   let body = claimed.body;
   if (typeof body !== "string") {
     const whole = await dependencies.readMessageBody(claimed.id);
@@ -670,19 +649,11 @@ async function locate(
   collectionPath: string,
   recordId: string,
 ): Promise<string | null> {
-  const found = await dependencies.withReads(async (reads) => {
-    try {
-      return {
-        path: (await reads.getCollectionRecord({ collectionPath, recordId, historyLimit: 1 }))
-          .record.path,
-      };
-    } catch (error) {
-      if (error instanceof Error && error.message === RECORD_NOT_FOUND) return { path: null };
-      throw error;
-    }
-  });
+  const found = await dependencies.withReads(async (reads) => ({
+    record: await findRecord(reads, collectionPath, recordId),
+  }));
   if (found === null) throw new Error("The workspace engine is not running.");
-  return found.path;
+  return found.record?.path ?? null;
 }
 
 // What a field write did, from the seam's answer. A field the seam kept
@@ -732,8 +703,6 @@ export async function applyDocumentEffect(
     author: ChangeAuthor;
     signal: AbortSignal;
     ordinal: number;
-    automationName: string;
-    depth: number;
   },
   effect: Extract<PlannedEffect, { kind: "set" | "add" | "invoke" }>,
   mode: EffectMode,

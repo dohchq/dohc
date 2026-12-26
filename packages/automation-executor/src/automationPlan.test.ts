@@ -12,6 +12,9 @@ import {
   codeChangesOf,
   evaluateRequest,
   findQueryOf,
+  filterValues,
+  fieldsNamedBy,
+  shapeProblem,
   localIsoTime,
   MAX_CODE_RECORD_CHANGES,
   orderSteps,
@@ -73,6 +76,35 @@ function claim(change: Partial<RecordChange> = {}): AutomationClaim & { collecti
 const task = { id: "rec_task", path: "Tasks/one.md", values: { Status: "Done", Count: 2 } };
 
 describe("find conditions", () => {
+  it("uses the trigger identity, including a numeric dataset key, without requiring an id field", () => {
+    const query = findQueryOf("record.Project == trigger.record.id");
+    if (!("match" in query) || query.match !== "field") throw new Error("Expected a field filter");
+    expect(filterValues([query.value], task, new Map())).toEqual(["rec_task"]);
+    expect(filterValues([query.value], { ...task, key: 0 }, new Map())).toEqual([0]);
+    const find = automation(`id: related
+name: Related
+when: record-added
+do:
+  - find: record.Project == trigger.record.id
+    as: related`);
+    expect(fieldsNamedBy(find, "Tasks")).toEqual([{ collection: "Tasks", field: "Project" }]);
+    expect(
+      shapeProblem({ ...find, when: { kind: "record-removed", table: null } }, () => [query.value]),
+    ).toContain("a Find cannot compare");
+  });
+  it("checks trigger references in scheduled text webhook templates", () => {
+    const scheduled = automation(`id: daily
+name: Daily
+when:
+  schedule: day
+  timezone: UTC
+do:
+  - http:
+      secret: ALERTS
+    body: 'Task {trigger.record.Title}'`);
+    expect(shapeProblem(scheduled, () => [])).toContain("a webhook step cannot use trigger.record");
+  });
+
   it("reads one field test as the query's one filter", () => {
     expect(findQueryOf('record.Status == "Doing"')).toEqual({
       match: "field",

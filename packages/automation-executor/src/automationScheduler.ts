@@ -1,7 +1,7 @@
 import { dueTimes, nextDue } from "@dohc/workspace-contracts/automation-schedule";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 
-type AutomationScheduleMark = Awaited<
+export type AutomationScheduleMark = Awaited<
   ReturnType<VersionedLiveAdapter["listAutomationScheduleMarks"]>
 >["marks"][number];
 import type { ScheduledAutomation } from "./collectionAutomations";

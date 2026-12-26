@@ -38,7 +38,6 @@ export function skippedRunsNotice(input: {
   workspaceId: string;
   schedule: ScheduledAutomation;
   skipped: SkippedRuns;
-  formatTime?: (ms: number) => string;
 }): SkippedRunsNotice {
   const { workspaceId, schedule, skipped } = input;
   // In the schedule's own zone, which each time names.
@@ -51,7 +50,6 @@ export function skippedRunsNotice(input: {
     minute: "2-digit",
     timeZoneName: "short",
   });
-  const formatTime = input.formatTime ?? ((ms: number) => timeFormat.format(ms));
   const first = skipped.first[0]!;
   let noticeId = `schedule-skipped:${workspaceId}:${schedule.automationId}:${first}`;
   if ([...noticeId].length > NOTICE_POSTED_ID_MAX_CHARS) {
@@ -65,7 +63,7 @@ export function skippedRunsNotice(input: {
   const room = NOTICE_TITLE_MAX_CHARS - [...suffix].length;
   const title = cutText(schedule.name, room) + suffix;
   const more = skipped.count - skipped.first.length;
-  const lines = skipped.first.map(formatTime);
+  const lines = skipped.first.map(timeFormat.format);
   if (more > 0) lines.push(`and ${more.toLocaleString("en-US")} more`);
   return {
     workspaceId,

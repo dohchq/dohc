@@ -9,15 +9,13 @@ import type {
 } from "@dohc/security-contract/dataset";
 import type { Automation } from "@dohc/workspace-contracts/automations";
 import {
-  chatReachStepsOf,
+  subscriptionFor,
   datasetFindOf,
-  operationsOf,
-  shapeProblem,
   stepsInOrder,
   type DatasetFindFilter,
   type RunClaim,
 } from "./automationPlan";
-import type { ChatDirectory } from "./automationChat";
+import type { AutomationChangeKind } from "@dohc/workspace-engine-client";
 import {
   checkAutomationReach,
   datasetFieldKey,
@@ -115,6 +113,54 @@ export function datasetTableNamed(
       ? definition.tables[0]
       : undefined
     : definition.tables.find((table) => table.name === name);
+}
+
+function watchedTable(definition: DatasetDefinition, name: string | null) {
+  return (
+    datasetTableNamed(definition, name) ?? {
+      problem:
+        name === null
+          ? `${definition.name} has several tables. Name the one this automation watches.`
+          : `${definition.name} has no table named ${name}.`,
+    }
+  );
+}
+
+/**
+ * The dataset ledger subscription a dataset Collection's automation needs:
+ * its table, and its watched fields as field ids of the approved rules. Null
+ * for a button, whose presses claim instead, and for a schedule or a Group
+ * message, which the engine claims. Or why the automation cannot run on the
+ * dataset.
+ */
+export function datasetSubscriptionFor(
+  automation: Automation,
+  definition: DatasetDefinition,
+):
+  | { tableId: string; kinds: AutomationChangeKind[]; fieldIds: string[] | null }
+  | { problem: string }
+  | null {
+  const trigger = automation.when;
+  if (trigger.kind === "schedule" || trigger.kind === "group-message") return null;
+  const table = watchedTable(definition, trigger.table);
+  if ("problem" in table) return table;
+  if (trigger.kind === "button") {
+    return table.fields.some((field) => field.type === "button" && field.name === trigger.field)
+      ? null
+      : { problem: `${table.name} has no button named ${trigger.field}.` };
+  }
+  const { kinds, fields } = subscriptionFor(trigger)!;
+  const fieldIds: string[] = [];
+  for (const name of fields ?? []) {
+    const field = table.fields.find((candidate) => candidate.name === name);
+    if (field === undefined) return { problem: `${table.name} has no field named ${name}.` };
+    fieldIds.push(field.fieldId);
+  }
+  return {
+    tableId: table.tableId,
+    kinds: [...kinds].sort(),
+    fieldIds: fields === undefined ? null : fieldIds.sort(),
+  };
 }
 
 const listFormat = new Intl.ListFormat("en", { type: "conjunction" });
@@ -224,15 +270,8 @@ function resolve(
   const ownsTrigger = sourceCollection === undefined || sourceCollection === destination;
   const destinations = recordStepDestinations(automation, sourceCollection ?? destination);
   if (ownsTrigger && "table" in trigger) {
-    const named = datasetTableNamed(definition, trigger.table);
-    if (named === undefined) {
-      return {
-        problem:
-          trigger.table === null
-            ? `${definition.name} has several tables. Name the one this automation watches.`
-            : `${definition.name} has no table named ${trigger.table}.`,
-      };
-    }
+    const named = watchedTable(definition, trigger.table);
+    if ("problem" in named) return named;
     table = named;
   }
   const ordered = stepsInOrder(automation);
@@ -342,8 +381,7 @@ function resolve(
       continue;
     }
     if (step.kind !== "set" && step.kind !== "add-record" && step.kind !== "find") continue;
-    if (!generated && sourceCollection !== undefined)
-      return { problem: GENERATED_ONLY(definition.name) };
+    if (!generated && !pin) return { problem: GENERATED_ONLY(definition.name) };
     const problem = resolveStep(ordinal, step);
     // Pinning goes on past a step no operation fits, so the others still get theirs.
     if (problem !== null && !pin) return { problem };
@@ -403,51 +441,15 @@ function resolve(
 
 export const GENERATED_ONLY = (name: string) =>
   `${name}'s operations were written or changed outside dohc, so Set fields, Add record, and Find steps cannot use them.`;
-const AUTHORED_MATCHING = (name: string) =>
-  `${name}'s operations were written or changed outside dohc, so dohc cannot read a record to check a condition. Choose a record change or a button as the trigger.`;
-
-/**
- * Why an automation cannot run on a dataset whose operations someone wrote,
- * or null: it has a step that changes or finds records, or a trigger that
- * needs the record read.
- */
-function authoredProblem(automation: Automation, name: string): string | null {
-  if (
-    stepsInOrder(automation).some(
-      ({ step }) => step.kind === "set" || step.kind === "add-record" || step.kind === "find",
-    )
-  )
-    return GENERATED_ONLY(name);
-  return automation.when.kind === "starts-matching" ? AUTHORED_MATCHING(name) : null;
-}
-
-/** Why dohc cannot run an automation on this dataset, or null. */
-export function datasetAutomationProblem(
-  automation: Automation,
-  dataset: DatasetRules,
-): string | null {
-  if (!dataset.generated) {
-    const problem = authoredProblem(automation, dataset.definition.name);
-    if (problem !== null) return problem;
-  }
-  const shape = shapeProblem(automation, (condition) => {
-    const filters = datasetFindOf(condition);
-    return "problem" in filters ? filters : filters.map((filter) => filter.value);
-  });
-  if (shape !== null) return shape;
-  const resolved = resolve(automation, dataset, false);
-  return "problem" in resolved ? resolved.problem : null;
-}
-
 /**
  * Each step's operation, for a run. The executor has checked the automation
  * first; rules that changed since can still refuse it here.
  */
 export function datasetStepsOf(automation: Automation, rules: DatasetRules): DatasetSteps {
-  if (!rules.generated && rules.sourceCollection === undefined) {
-    const problem = authoredProblem(automation, rules.definition.name);
-    if (problem !== null) throw new Error(problem);
-  }
+  if (!rules.generated && isOwnCollection(rules) && automation.when.kind === "starts-matching")
+    throw new Error(
+      `${rules.definition.name}'s operations were written or changed outside dohc, so dohc cannot read a record to check a condition. Choose a record change or a button as the trigger.`,
+    );
   const resolved = resolve(automation, rules, false);
   if ("problem" in resolved) throw new Error(resolved.problem);
   return resolved.steps;
@@ -489,18 +491,10 @@ function isOwnCollection({ definition, sourceCollection }: DatasetRules): boolea
 // and read on the table it changes records in. On a dataset whose
 // operations someone wrote, it changes no record, so it calls none.
 function invokedOperations(
-  automation: Automation,
-  rules: DatasetRules,
+  definition: DatasetDefinition,
   { trigger, steps, rereads }: DatasetSteps,
-  ownCollection = isOwnCollection(rules),
+  codeTable: DatasetTable | undefined,
 ): DatasetOperation[] {
-  const { definition, generated } = rules;
-  const codeTable =
-    ownCollection &&
-    generated &&
-    stepsInOrder(automation).some(({ step }) => step.kind === "run" || step.kind === "run-file")
-      ? datasetCodeTable(automation, definition)
-      : undefined;
   const code =
     codeTable === undefined
       ? []
@@ -519,23 +513,6 @@ function invokedOperations(
     if (operation !== null) operations.set(operation.operationId, operation);
   }
   return [...operations.values()];
-}
-
-/**
- * Every approved operation a run of the automation can call, by name, once
- * each: the operations its steps name, the reads that find its trigger
- * record and check a record again, and those a code step can pick. A person
- * who presses its button must be able to use each of them. A name the rules do not approve is not one: the
- * automation cannot run, and says why.
- */
-export function datasetOperationsOf(automation: Automation, rules: DatasetRules): string[] {
-  const resolved = resolve(automation, rules, false);
-  const reads =
-    "problem" in resolved
-      ? []
-      : invokedOperations(automation, rules, resolved.steps).map((operation) => operation.name);
-  const approved = new Set(rules.definition.operations.map((operation) => operation.name));
-  return [...new Set([...operationsOf(automation), ...reads])].filter((name) => approved.has(name));
 }
 
 /**
@@ -596,39 +573,17 @@ export function datasetButtonOf(
   return table && field ? { tableId: table.tableId, fieldId: field.fieldId } : null;
 }
 
-/**
- * The reach check's view of a dataset automation. First the chats it
- * reaches, as a document Collection's automation reaches them. Then each
- * operation it can call, once each: the trigger record's read, each step's
- * operation, each read that checks a record again after someone changed
- * it, and each operation a code step can pick. Then fields its formulas can see:
- * every field in its own tables, and fields its reads expose in other Collections.
- * Formulas see these only while every editor can read them. A field that becomes readable because an
- * editor left waits for a current editor's confirmation, like a step. A
- * button holds no value, so formulas never see one. The chats come first so
- * a schema change cannot move their places. Null for an automation whose
- * operations do not resolve, since it runs nothing reach could vouch for.
- * One that uses no table, such as a schedule that only notifies, reaches
- * only its chats.
- */
+/** The operations and fields used by this dataset. The inventory adds chats once for the entire automation. */
 export function datasetReachSteps(
   automation: Automation,
   collection: ReachCollection,
   rules: DatasetRules,
   grants: ReachDatasetGrants,
-  chat: ChatDirectory | null,
-): ReachStep[] | null {
+  resolved: DatasetSteps,
+): ReachStep[] {
   const { definition } = rules;
-  const resolved = resolve(automation, rules, false);
-  if ("problem" in resolved) return null;
-  const { trigger, steps } = resolved.steps;
+  const { trigger, steps } = resolved;
   const ownCollection = isOwnCollection(rules);
-  const reach = (operation: DatasetOperation) => ({
-    operationId: operation.operationId,
-    name: operation.name,
-    label: operation.label,
-    access: operation.access,
-  });
   // A code step on a generated dataset reads and changes its table's records, so their fields count too.
   const code =
     ownCollection &&
@@ -644,17 +599,16 @@ export function datasetReachSteps(
     ].map((table) => [table.tableId, table] as const),
   );
   const reads = definition.operations.filter((operation) => operation.kind === "read");
-  const operations = invokedOperations(automation, rules, resolved.steps, ownCollection);
+  const operations = invokedOperations(definition, resolved, code);
   const invokedReads = operations.filter((operation) => operation.kind === "read");
   return [
-    ...chatReachStepsOf(automation, chat),
     ...operations.map((operation): ReachStep => ({
       kind: "dataset-operation",
       collection,
       datasetId: definition.datasetId,
       operations: definition.operations,
       grants,
-      operation: reach(operation),
+      operation,
     })),
     ...[...tables.values()].flatMap((own) =>
       own.fields.flatMap((field): ReachStep[] =>
@@ -672,11 +626,9 @@ export function datasetReachSteps(
                 tableId: own.tableId,
                 grants,
                 field: { fieldId: field.fieldId, name: field.name },
-                reads: reads
-                  .filter(
-                    (read) => read.tableId === own.tableId && read.fieldIds.includes(field.fieldId),
-                  )
-                  .map(reach),
+                reads: reads.filter(
+                  (read) => read.tableId === own.tableId && read.fieldIds.includes(field.fieldId),
+                ),
               },
             ],
       ),
@@ -711,12 +663,7 @@ export function datasetUndoDeletes(
       datasetId: definition.datasetId,
       operations: definition.operations,
       grants,
-      operation: {
-        operationId: operation.operationId,
-        name: operation.name,
-        label: operation.label,
-        access: operation.access,
-      },
+      operation,
     })),
   });
   return deletes.filter((_, index) => verdicts[index]!.allowed);
