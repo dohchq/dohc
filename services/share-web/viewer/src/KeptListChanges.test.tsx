@@ -1767,6 +1767,39 @@ describe("record actions across a refresh", () => {
     },
   );
 
+  it.each(["before", "during"])(
+    "keeps unsent numbers private when a sibling restores the list %s an account check",
+    async (timing) => {
+      twoWidgets = true;
+      await openTrip();
+      const [first, second] = host.querySelectorAll("section.cv-card");
+      await settle(() => !!button("Edit Amount: 960", second));
+      await press("Edit Amount: 960", first);
+      const input = () => first!.querySelector<HTMLInputElement>(".named-cell-editor input");
+      setControlValue(input()!, "001.60");
+      if (timing === "during") await sleep();
+      history_ = RESTORED;
+      await press("Refresh", second);
+      if (timing === "before") {
+        await settle(() => !!button("Load current row", first));
+        await sleep();
+      }
+      expect(slot()).toBeNull();
+      expect(input()).toBeNull();
+      expect(text()).not.toContain("001.60");
+      sessionFails = true;
+      await wake();
+      await settle(() => !!button("Try again", first));
+      expect(input()).toBeNull();
+      expect(button("Save", first)).toBeUndefined();
+      sessionFails = false;
+      await press("Try again", first);
+      await settle(() => input()?.value === "001.60");
+      expect(button("Load current row", first)).toBeDefined();
+      expect(writes).toEqual([]);
+    },
+  );
+
   async function delayedAdd() {
     await open(ownerPagePath(HOME));
     await press("Trip budget");
