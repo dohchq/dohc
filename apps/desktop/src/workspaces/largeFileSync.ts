@@ -5,7 +5,8 @@ import type { LargeFilesSent } from "./engineRelayClient";
 import { relayRequest } from "./relayRequest";
 
 type FileId = { versionId: string; objectId: string };
-type LocalFile = FileId & { path: string; sha256: string; byteLength: number };
+type FileCopy = { sha256: string; byteLength: number };
+type LocalFile = FileId & FileCopy & { path: string; startingCopy?: FileCopy };
 type MissingFile = FileId & { reference: string };
 
 const count = z.number().int().nonnegative();
@@ -53,8 +54,8 @@ async function readServer(
   }
 }
 
-/** Match status to the current bytes. A refusal for an earlier edit or a
- * different version can outlive that edit in the last sync result. */
+/** Match the upload the sender actually needs next. A draft can still be waiting
+ * on its starting copy. Refusals for unrelated edits or versions can outlive them. */
 export async function readLargeFileSync(input: {
   workspaceId: string;
   files: { unsent: LocalFile[]; missing: MissingFile[] };
@@ -93,23 +94,26 @@ export async function readLargeFileSync(input: {
     if (!answer) return { state: "unknown" };
     if (!here && answer.sent.includes(objectId)) return { state: "sent" };
     if (!answer.accepted) return { state: "unsupported" };
-    if (here && input.lastSent?.accepted) {
+    const copy = here ? (file.startingCopy ?? file) : undefined;
+    const starting = here && file.startingCopy ? { startingCopy: true } : {};
+    if (copy && input.lastSent?.accepted) {
       const refusal = input.lastSent.refused.find(
-        (r) => r.versionId === versionId && r.objectId === objectId && r.sha256 === file.sha256,
+        (r) => r.versionId === versionId && r.objectId === objectId && r.sha256 === copy.sha256,
       );
       if (refusal?.code === "QUOTA_EXCEEDED")
-        return { state: "no-room", byteLength: file.byteLength, usage: answer.usage };
+        return { state: "no-room", byteLength: copy.byteLength, usage: answer.usage, ...starting };
       if (refusal) return { state: "refused" };
     }
     const upload = answer.uploads.find(
       (u) =>
         u.versionId === versionId &&
         u.objectId === objectId &&
-        (!here || (u.sha256 === file.sha256 && u.byteLength === file.byteLength)),
+        (!copy || (u.sha256 === copy.sha256 && u.byteLength === copy.byteLength)),
     );
     if (upload && upload.storedBytes <= upload.byteLength)
       return {
         state: "moving",
+        ...starting,
         percent: Math.floor((100 * upload.storedBytes) / upload.byteLength),
       };
     return here || answer.pending.includes(objectId) ? { state: "waiting" } : { state: "unknown" };

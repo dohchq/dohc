@@ -742,7 +742,9 @@ Keep those files and their parent directories unwritable by the service user and
 
 By default, files over 10 MB stay on the computer that added them. To let owners sync non-text canvas files up to 64 MB between their computers, set `DOHC_RELAY_LARGE_FILES=1` in `.env.self-host` and run `node tools/self-host/bootstrap.mjs start`.
 
-Tell people before you enable this. Updated desktops automatically upload the current versions of large files already added to synced canvases, including files previously marked “Only on this computer”. After the first large file syncs in a workspace, older desktops must update to sync that workspace again. Other workspaces keep syncing.
+Tell people before you enable this. Updated desktops automatically upload the current versions of large files already added to synced canvases, including files previously marked “Only on this computer”. If a workspace has drafts (named versions), dohc also uploads the copy each draft started with so computers can merge changes consistently. That copy can upload even if the file was later replaced or deleted in every version. A deleted file stays deleted. Private copies stay local.
+
+After the first large file syncs in a workspace, even as a draft’s starting copy, older desktops must update to sync that workspace again. Other workspaces keep syncing.
 
 Uploads resume after an interruption. Unchanged parts are reused. [Storage limits](#workspace-storage-limit) include parts kept for History, and a new computer downloads all synced versions. Text files and shares keep the 10 MB limit. If an ordinary synced file grows past 10 MB, other computers keep its last synced version.
 

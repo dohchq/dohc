@@ -1305,30 +1305,29 @@ describe("relaySyncEngine", () => {
 
   describe("while large files take several fetches to arrive", () => {
     it.each([false, true])(
-      "sends edits made meanwhile and counts them after every sender has run, large files=%s",
-      async (large) => {
-        const operations = mockOperations();
-        if (!large) delete operations.sendLargeFiles;
+      "sends edits made meanwhile and counts them after every sender has run, server accepts large files=%s",
+      async (accepts) => {
+        if (!accepts) sendLargeFilesMock.mockResolvedValue({ accepted: false });
         let first = true;
         const sync = engine({
           capture: capture(),
-          operations: beforePull(operations, async (filesArriving) => {
+          operations: beforePull(mockOperations(), async (filesArriving) => {
             if (first) {
               first = false;
+              // A refusal also flushes any changes recorded before it.
+              expect(pushMock).toHaveBeenCalledTimes(accepts ? 1 : 2);
               sync.queueSync();
               expect(sync.snapshot().pendingChangeCount).toBe(1);
               await filesArriving();
-              expect(pushMock).toHaveBeenCalledTimes(2);
+              expect(pushMock).toHaveBeenCalledTimes(accepts ? 2 : 3);
             }
           }),
         });
         await sync.start();
-        if (large) {
-          expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
-          expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
-          await vi.advanceTimersByTimeAsync(100);
-          expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
-        }
+        expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+        expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
         expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
         await sync.stop();
       },

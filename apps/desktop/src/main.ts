@@ -11523,7 +11523,7 @@ function registerIpcHandlers(): AgentDoors {
         {
           type: "warning",
           message: "Add files over 10 MB to this workspace?",
-          detail: `${transfer} Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone.`,
+          detail: `${transfer} Sync includes the copy a draft started with, even if you later replace or delete it.\n\nOnce you add a large file, older versions of dohc can’t open this workspace here. After it syncs, older versions can’t sync this workspace on other computers. This can’t be undone.`,
           buttons: ["Add", "Cancel"],
           defaultId: 1,
           cancelId: 1,

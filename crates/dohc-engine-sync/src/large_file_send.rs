@@ -2,8 +2,9 @@
 //!
 //! A change can only name content that a relay has in full, so a large file's
 //! changes are not sent as they are made. What is sent is built from two
-//! states: the file as the log last left it, and as it is here now. Versions
-//! in between stay in this computer's History.
+//! states: the file as the log last left it, and as it is here now. A named
+//! version also needs the copy it began with for merging. Other intermediate
+//! changes stay in this computer's History.
 
 use dohc_engine_storage::{MAX_ORDINARY_FILE_BYTES, hex_sha256};
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
@@ -989,6 +990,9 @@ pub struct UnsentLargeFile {
     pub version_id: String,
     pub sha256: String,
     pub byte_length: u64,
+    /// Digest and size of the copy the draft began with, only while the
+    /// sender needs that upload before it can send the current file.
+    pub starting_copy: Option<(String, u64)>,
 }
 
 /// Count locally journaled changes until the relay accepts them.
@@ -1020,16 +1024,28 @@ pub fn unsent_large_files(
         else {
             continue;
         };
-        let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
-        if !goes_in_parts(byte_length) {
+        let queued = pending.contains(&file.object_id);
+        if !queued && unchanged.contains(&(file.version_id.clone(), file.object_id.clone())) {
             continue;
         }
-        if pending.contains(&file.object_id) {
-            if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? {
+        let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
+        let starting_copy = match next(conn, &file, None)? {
+            Next::Nothing | Next::Ordinary if !queued => continue,
+            Next::Nothing
+                if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? =>
+            {
                 continue;
             }
-        } else if unchanged.contains(&(file.version_id.clone(), file.object_id.clone()))
-            || matches!(next(conn, &file, None)?, Next::Nothing | Next::Ordinary)
+            Next::Upload(first) if first != sha256 => {
+                let length = stored_length(conn, &first)?.unwrap_or_default().max(0) as u64;
+                Some((first, length))
+            }
+            _ => None,
+        };
+        if !goes_in_parts(byte_length)
+            && !starting_copy
+                .as_ref()
+                .is_some_and(|(_, size)| goes_in_parts(*size))
         {
             continue;
         }
@@ -1039,6 +1055,7 @@ pub fn unsent_large_files(
             version_id: file.version_id,
             sha256,
             byte_length,
+            starting_copy,
         });
     }
     unsent.sort_unstable_by(|a, b| a.path.cmp(&b.path));

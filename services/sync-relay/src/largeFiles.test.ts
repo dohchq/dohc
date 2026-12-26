@@ -1359,7 +1359,12 @@ describe("access", () => {
     const link = await linked("view", handler(storage, { linkCurrentFileLimit: 1 }));
     const list = await link("/current");
     expect(list.status, await list.clone().text()).toBe(200);
-    expect((await json(list)).files).toHaveLength(1);
+    const current = await json(list);
+    expect(current.files).toHaveLength(1);
+    // Only the original small clip is visible. Replacing it changes the list.
+    expect(current.lastSettledAtMs).toBe(1000);
+    await write("docs/clip.mov", first, file.sha256);
+    expect(await json(await link("/share"))).toMatchObject({ lastSettledAtMs: 1011 });
   });
 
   it("leaves a large file out of a shared version, and of a link's list and feed", async () => {

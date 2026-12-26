@@ -71,6 +71,8 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
     for (const { detail } of prompts) {
       expect(detail).toContain("They stay on this computer");
       expect(detail).toContain("turn on sync");
+      expect(detail).toContain("the copy a draft started with");
+      expect(detail).toContain("replace or delete it");
     }
 
     await desktop.close();

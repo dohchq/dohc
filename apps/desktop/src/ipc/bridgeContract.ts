@@ -7975,7 +7975,13 @@ export const LargeFileSync = z.discriminatedUnion("state", [
   z.object({ state: z.literal("unknown") }).strict(),
   // The relay has no upload for this file yet.
   z.object({ state: z.literal("waiting") }).strict(),
-  z.object({ state: z.literal("moving"), percent: z.number().int().min(0).max(100) }).strict(),
+  z
+    .object({
+      state: z.literal("moving"),
+      percent: z.number().int().min(0).max(100),
+      startingCopy: z.boolean().optional(),
+    })
+    .strict(),
   // The server has it, and this computer doesn't yet.
   z.object({ state: z.literal("sent") }).strict(),
   z.object({ state: z.literal("unsupported") }).strict(),
@@ -7983,6 +7989,7 @@ export const LargeFileSync = z.discriminatedUnion("state", [
     .object({
       state: z.literal("no-room"),
       byteLength: USAGE_COUNT,
+      startingCopy: z.boolean().optional(),
       usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
     })
     .strict(),

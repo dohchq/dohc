@@ -76,13 +76,19 @@ impl EngineService {
             .await
             .map_err(map_runtime)?;
         Ok(json!({
-            "unsent": unsent.iter().map(|file| json!({
-                "path": file.path,
-                "objectId": file.object_id,
-                "versionId": file.version_id,
-                "sha256": file.sha256,
-                "byteLength": file.byte_length,
-            })).collect::<Vec<_>>(),
+            "unsent": unsent.iter().map(|file| {
+                let mut row = json!({
+                    "path": file.path,
+                    "objectId": file.object_id,
+                    "versionId": file.version_id,
+                    "sha256": file.sha256,
+                    "byteLength": file.byte_length,
+                });
+                if open.is_local_owner() && let Some((sha256, size)) = &file.starting_copy {
+                    row["startingCopy"] = json!({ "sha256": sha256, "byteLength": size });
+                }
+                row
+            }).collect::<Vec<_>>(),
             "missing": missing.iter().map(|(reference, object_id, version_id)| json!({
                 "reference": reference,
                 "versionId": version_id,

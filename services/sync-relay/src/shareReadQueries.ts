@@ -590,9 +590,17 @@ export function createShareReadQueries(
             continue;
           if (!FILE_FRESHNESS_OP_KINDS.has(logged.opKind)) continue;
           const row = storage.largeFiles.asApplied(logged);
-          if (readDecision(selector, row, chatResolver, "accountless").allowed) {
-            return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
-          }
+          const decision = readDecision(selector, row, chatResolver, "accountless");
+          if (!decision.allowed) continue;
+          // The link's date follows its feed, including the removal of a
+          // smaller file when the owner replaces it with a large one.
+          if (
+            storage.largeFiles.present &&
+            withoutLargeFiles(workspaceId, row, decision.payload as Record<string, unknown>) ===
+              null
+          )
+            continue;
+          return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
         }
         // Every newer row is checked, so the earlier answer stands.
         if (rows.length < linkFreshnessPageSize) {
