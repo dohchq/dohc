@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/viewer/src/model";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
@@ -7,6 +7,7 @@ import { currentLiveDocumentMoment } from "./storage/liveDocumentAuthority";
 import {
   appendLog,
   claimWorkspace,
+  closeTestStorage,
   closeTestStorages,
   createShare,
   json,
@@ -20,6 +21,7 @@ import {
   RELAY_EXCHANGE_KEY,
   request,
   resetOpSeq,
+  sequenced,
   sha256,
   testHandler,
   testStorage,
@@ -487,14 +489,26 @@ describe("any mix of changes", () => {
     return { next, pick: <T>(from: readonly T[]) => from[Math.floor(next() * from.length)]! };
   }
 
-  it.each(["main", "copy"])("leaves every reader of %s with the same files", async (at) => {
+  // Keep each run short enough for a busy worker. Seeds 13–20 also try reserved names.
+  const ranges = [
+    [1, 6],
+    [7, 12],
+    [13, 20],
+  ] as const;
+  const batches = ["main", "copy"].flatMap((at) =>
+    ranges.map(([first, last]) => [at, first, last] as const),
+  );
+  it.each(batches)("readers of %s agree for seeds %i–%i", async (at, first, last) => {
+    // A timed-out attempt can resume during its retry. Stop it before it starts more work.
+    const attempt = new AbortController();
+    onTestFinished(() => attempt.abort());
     let taken = 0;
     let refused = 0;
     let reused = 0;
     let pages = 0;
     let takenLater = 0;
-    for (let seed = 1; seed <= 20; seed += 1) {
-      resetOpSeq();
+    for (let seed = first; seed <= last; seed += 1) {
+      attempt.signal.throwIfAborted();
       const { next, pick } = randomFrom(seed);
       // The last ones also try a name that dohc keeps no file under.
       const names = seed > 12 ? [...PATHS, ".env"] : PATHS;
@@ -518,14 +532,14 @@ describe("any mix of changes", () => {
         metadata: {},
       }));
       const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-      await appendLog(
-        h,
-        GRANTER,
-        WORKSPACE,
+      const initial =
         at === "main"
-          ? begin.map(({ objectId, path, body }) => moment(path, body, { objectId }))
-          : [logOp("version.create", { ...version, forkSnapshots })],
-      );
+          ? begin.map(({ objectId, path, body }, originSeq) =>
+              moment(path, body, { objectId, originSeq }),
+            )
+          : sequenced([{ opKind: "version.create", payload: { ...version, forkSnapshots } }]);
+      await appendLog(h, GRANTER, WORKSPACE, initial);
+      let originSeq = initial.length;
 
       const files = () =>
         new Map(
@@ -628,6 +642,7 @@ describe("any mix of changes", () => {
             : "write";
         const to = after ?? before!;
         const op = moment(to.path, to.body, {
+          originSeq: originSeq++,
           objectId,
           operation,
           versionId: at,
@@ -636,6 +651,7 @@ describe("any mix of changes", () => {
         return { op, objectId, before, after };
       };
       for (let step = 0; step < STEPS; step += 1) {
+        attempt.signal.throwIfAborted();
         // A computer that lost its place sends a change again, as another one.
         const again = lost.length > 0 && next() < 0.2;
         const made = again ? pick(lost) : change(step);
@@ -690,11 +706,13 @@ describe("any mix of changes", () => {
         await readLink(reader, copy, 0);
         expect(shownBy(copy), label).toEqual(files());
       }
-      await closeTestStorages();
+      attempt.signal.throwIfAborted();
+      closeTestStorage(storage);
     }
-    expect(Math.min(taken, refused, reused)).toBeGreaterThan(40);
-    expect(takenLater).toBeGreaterThan(4);
-    if (at === "main") expect(pages).toBeGreaterThan(40);
+    // Together the three batches must still exceed 40 of each kind and four later acceptances.
+    expect(Math.min(taken, refused, reused)).toBeGreaterThanOrEqual(14);
+    expect(takenLater).toBeGreaterThanOrEqual(2);
+    if (at === "main") expect(pages).toBeGreaterThanOrEqual(14);
   });
 });
 
