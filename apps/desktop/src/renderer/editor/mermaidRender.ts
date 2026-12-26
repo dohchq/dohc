@@ -243,7 +243,7 @@ class MermaidRenderScheduler {
 
   private async run(key: string, source: string, gen: number): Promise<void> {
     try {
-      const { svg } = await renderMermaidDiagram(`dohc-mermaid-${key}`, source);
+      const { svg } = await renderMermaidDiagram(source);
       if (this.generation.get(key) !== gen) return; // superseded by a newer edit
       this.onResult(key, { status: "rendered", svg });
     } catch (error) {
@@ -331,6 +331,7 @@ async function loadMermaid(): Promise<MermaidModule> {
   if (initializedThemeKey !== themeKey) {
     mermaid.initialize({
       startOnLoad: false,
+      suppressErrorRendering: true,
       // SECURITY: the fence body is untrusted document text. 'strict'
       // sanitizes labels (embedded HTML tags become literal text) and
       // disables click/script bindings on the rendered diagram — the SVG
@@ -346,9 +347,10 @@ async function loadMermaid(): Promise<MermaidModule> {
   return mermaid;
 }
 
-export async function renderMermaidDiagram(id: string, source: string): Promise<{ svg: string }> {
+export async function renderMermaidDiagram(source: string): Promise<{ svg: string }> {
   const mermaid = await loadMermaid();
-  return mermaid.render(id, source);
+  // Mermaid removes an existing element with this id across the whole page.
+  return mermaid.render(`dohc-mermaid-${crypto.randomUUID()}`, source);
 }
 
 // ---------------------------------------------------------------------------

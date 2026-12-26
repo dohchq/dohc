@@ -1,4 +1,7 @@
 import { documentChange, stopEditorMouseEvent } from "./pmHelpers";
+import { moveInMenu } from "../ui/Menu";
+import { focusedElementIn } from "../ui/focusedElement";
+import { makeGutterSvg } from "./blockControls";
 import { ownersByPlace } from "./widgetOwnership";
 import { isComposingKey } from "../ui/keys";
 import type { Node } from "@tiptap/pm/model";
@@ -31,19 +34,9 @@ const CALLOUT_ICON_PATHS: Record<string, string> = {
     '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v1a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
 };
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
 function makeCalloutSvg(pathMarkup: string, className: string): SVGSVGElement {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "2");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
+  const svg = makeGutterSvg(pathMarkup, null);
   svg.setAttribute("class", className);
-  svg.innerHTML = pathMarkup;
   return svg;
 }
 
@@ -88,6 +81,8 @@ function updateCalloutAttr(
   );
 }
 
+const refreshControls = new WeakMap<Element, () => void>();
+
 function buildCalloutHeader(
   view: EditorView,
   getPos: () => number | undefined,
@@ -112,26 +107,24 @@ function buildCalloutHeader(
     view.focus();
   });
 
-  // Assigned once the title input + its commit logic exist below. The fold
-  // toggle calls this first so an in-progress title edit is flushed before the
-  // header is reminted: the chevron's `mousedown` preventDefault keeps focus on
-  // the input (so it never blurs), and toggling fold changes the decoration key
-  // and remints the widget — which would drop the input (and its `getPos`)
-  // before the edit ever committed.
-  let commitFocusedTitle: () => void = () => {};
-
-  const folded = attrs.fold === "-";
   const chevron = document.createElement("button");
   chevron.type = "button";
   chevron.className = "dohc-callout-fold";
-  chevron.setAttribute("aria-label", folded ? "Expand callout" : "Collapse callout");
-  chevron.setAttribute("aria-expanded", folded ? "false" : "true");
-  chevron.disabled = view.editable === false;
+  const showFold = (folded: boolean) => {
+    chevron.setAttribute("aria-label", folded ? "Expand callout" : "Collapse callout");
+    chevron.setAttribute("aria-expanded", String(!folded));
+  };
   chevron.appendChild(makeCalloutSvg('<path d="m9 18 6-6-6-6"/>', "dohc-callout-chevron"));
   chevron.addEventListener("mousedown", stopEditorMouseEvent);
   chevron.addEventListener("click", (event) => {
     stopEditorMouseEvent(event);
-    commitFocusedTitle();
+    if (!view.editable) {
+      // Read-only folding belongs to this view alone.
+      showFold(chevron.getAttribute("aria-expanded") === "true");
+      return;
+    }
+    // Folding rebuilds the header before a focused title can blur.
+    commitTitle();
     const callout = resolveCallout(view, getPos);
     if (!callout) return;
     updateCalloutAttr(view, getPos, {
@@ -152,7 +145,6 @@ function buildCalloutHeader(
   typeTrigger.setAttribute("aria-label", "Change callout type");
   typeTrigger.setAttribute("aria-haspopup", "listbox");
   typeTrigger.setAttribute("aria-expanded", "false");
-  typeTrigger.disabled = view.editable === false;
 
   const hasKnownType = CALLOUT_TYPE_OPTIONS.some((option) => option.value === attrs.type);
   const typeOptions = hasKnownType
@@ -173,11 +165,7 @@ function buildCalloutHeader(
   typeMenu.hidden = true;
 
   const typeButtons: HTMLButtonElement[] = [];
-  const focusTypeButton = (index: number) => {
-    if (!typeButtons.length) return;
-    typeButtons[(index + typeButtons.length) % typeButtons.length]?.focus();
-  };
-
+  const labels = typeOptions.map((option) => option.label);
   const ensureTypeMenuOptions = () => {
     if (typeButtons.length > 0) return;
     for (const [index, option] of typeOptions.entries()) {
@@ -199,7 +187,7 @@ function buildCalloutHeader(
         event.preventDefault();
         event.stopPropagation();
         setTypeMenuOpen(false);
-        commitFocusedTitle();
+        commitTitle();
         const liveCallout = resolveCallout(view, getPos);
         const liveType = liveCallout ? String(liveCallout.attrs.calloutType ?? "note") : null;
         if (liveType !== null && option.value !== liveType) {
@@ -214,22 +202,12 @@ function buildCalloutHeader(
           event.stopPropagation();
           setTypeMenuOpen(false);
           typeTrigger.focus();
-        } else if (event.key === "ArrowDown") {
+        } else {
+          const next = moveInMenu(event, index, labels);
+          if (next === null) return;
           event.preventDefault();
           event.stopPropagation();
-          focusTypeButton(index + 1);
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          event.stopPropagation();
-          focusTypeButton(index - 1);
-        } else if (event.key === "Home") {
-          event.preventDefault();
-          event.stopPropagation();
-          focusTypeButton(0);
-        } else if (event.key === "End") {
-          event.preventDefault();
-          event.stopPropagation();
-          focusTypeButton(typeButtons.length - 1);
+          typeButtons[next]?.focus();
         }
       });
       typeButtons.push(optionButton);
@@ -255,12 +233,12 @@ function buildCalloutHeader(
       event.preventDefault();
       event.stopPropagation();
       setTypeMenuOpen(true);
-      focusTypeButton(
+      typeButtons[
         Math.max(
           0,
           typeOptions.findIndex((option) => option.value === attrs.type),
-        ),
-      );
+        )
+      ]?.focus();
     } else if (event.key === "Escape" && !typeMenu.hidden) {
       event.preventDefault();
       event.stopPropagation();
@@ -286,7 +264,6 @@ function buildCalloutHeader(
   input.className = "dohc-callout-title-input";
   input.placeholder = "Add a title…";
   input.value = attrs.title;
-  input.disabled = view.editable === false;
 
   // Title captured when the input gained focus. commitTitle uses it to tell a
   // real user edit apart from a stale value sitting over a newer live title.
@@ -331,7 +308,7 @@ function buildCalloutHeader(
       view.focus();
     }
   });
-  const commitTitle = () => {
+  function commitTitle() {
     const liveTitle = liveCalloutTitle();
     if (liveTitle === null) return;
     // Input still shows what it did at focus => no user edit this session; do
@@ -340,8 +317,7 @@ function buildCalloutHeader(
     if (input.value === focusTitle) return;
     if (input.value === liveTitle) return;
     updateCalloutAttr(view, getPos, { title: input.value });
-  };
-  commitFocusedTitle = commitTitle;
+  }
 
   input.addEventListener("focus", () => {
     focusTitle = liveCalloutTitle() ?? input.value;
@@ -355,6 +331,13 @@ function buildCalloutHeader(
     input.value = liveCalloutTitle() ?? input.value;
   });
 
+  const refresh = () => {
+    input.disabled = typeTrigger.disabled = !view.editable;
+    setTypeMenuOpen(false);
+    showFold(attrs.fold === "-");
+  };
+  refresh();
+  refreshControls.set(header, refresh);
   header.append(chevron, icon, typePicker, input);
   return header;
 }
@@ -408,7 +391,7 @@ function reconcileTitleInputs(view: EditorView, from: number, to: number): void 
     const dom = view.nodeDOM(pos);
     if (!(dom instanceof HTMLElement)) return;
     const input = dom.querySelector<HTMLInputElement>(".dohc-callout-title-input");
-    if (!input || document.activeElement === input) return;
+    if (!input || focusedElementIn(input) === input) return;
     const title = String(node.attrs.title ?? "");
     if (input.value !== title) input.value = title;
   });
@@ -450,9 +433,16 @@ export function makeCalloutChromePlugin() {
         return decorations.remove(decorations.find(range.from, range.to)).add(tr.doc, headers);
       },
     },
-    view() {
+    view(initial) {
+      let editable = initial.editable;
       return {
         update: (view, previous) => {
+          if (editable !== view.editable) {
+            editable = view.editable;
+            for (const header of view.dom.querySelectorAll(".dohc-callout-header")) {
+              refreshControls.get(header)?.();
+            }
+          }
           const { range } = documentChange(previous.doc, view.state.doc);
           if (range) reconcileTitleInputs(view, range.from, range.to);
         },

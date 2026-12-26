@@ -3,13 +3,9 @@ export type BodySequenceModules = {
   editor: typeof import("@dohc/ydoc-projection/body-sequence-editor");
 };
 
-export type CollaborationExtensions = {
-  bodySequence: BodySequenceModules;
-};
-
 export type CollaborationExtensionsLoad =
   | { status: "loading" }
-  | { status: "ready"; extensions: CollaborationExtensions }
+  | { status: "ready"; extensions: BodySequenceModules }
   | { status: "failed"; error: Error };
 
 export function collaborationLoadError(error: unknown): Error {
@@ -18,7 +14,7 @@ export function collaborationLoadError(error: unknown): Error {
     : new Error("dohc could not load the live editor.", { cause: error });
 }
 
-let collaborationExtensionsPromise: Promise<CollaborationExtensions> | null = null;
+let collaborationExtensionsPromise: Promise<BodySequenceModules> | null = null;
 let collaborationExtensionsLoad: CollaborationExtensionsLoad = { status: "loading" };
 
 /** Read during render, so once the extensions have loaded, a live note's
@@ -28,14 +24,15 @@ export function currentCollaborationExtensionsLoad(): CollaborationExtensionsLoa
   return collaborationExtensionsLoad;
 }
 
-export function loadCollaborationExtensions(): Promise<CollaborationExtensions> {
+export function loadCollaborationExtensions(): Promise<BodySequenceModules> {
   collaborationExtensionsPromise ??= Promise.all([
     import("@dohc/ydoc-projection/body-sequence-tiptap"),
     import("@dohc/ydoc-projection/body-sequence-editor"),
   ]).then(
     ([bodySequenceTiptap, bodySequenceEditor]) => {
       const extensions = {
-        bodySequence: { BodySequence: bodySequenceTiptap.BodySequence, editor: bodySequenceEditor },
+        BodySequence: bodySequenceTiptap.BodySequence,
+        editor: bodySequenceEditor,
       };
       collaborationExtensionsLoad = { status: "ready", extensions };
       return extensions;

@@ -47,6 +47,7 @@ import {
   Code,
   Highlighter,
   Italic,
+  Link as LinkIcon,
   MessageSquarePlus,
   RemoveFormatting,
   Strikethrough,
@@ -83,7 +84,7 @@ import { makeInlineAtomPlugin } from "./inlineAtomPlugin";
 import { makeTableControlsPlugin } from "./tableControls";
 import {
   CLOSED_LINK_MENU_STATE,
-  LinkBubbleButton,
+  computeLinkMenuState,
   LinkMenu,
   makeDocumentChangeAutolinkGuard,
   makeLinkMenuExtension,
@@ -94,14 +95,15 @@ import type { WorkspaceLinkTarget } from "../linkActivation";
 import {
   makeWikilinkPlugin,
   wikilinkLookup,
+  wikilinkFile,
   wikilinkPluginKey,
   type AutocompleteState,
   type WikilinkFile,
 } from "./wikilinkPlugin";
 import { makeMentionPlugin } from "./mentionTrigger";
-import { WikilinkPicker, type WikilinkPickerState } from "./WikilinkPicker";
+import { WikilinkPicker } from "./WikilinkPicker";
 import { makeEmojiPlugin } from "./emojiTrigger";
-import { EmojiPicker, type EmojiPickerState } from "./EmojiPicker";
+import { EmojiPicker } from "./EmojiPicker";
 import {
   CLOSED_SLASH_COMMAND_STATE,
   dismissSlashCommand,
@@ -116,7 +118,7 @@ import {
   BlockMenu,
   blockMenuCurrent,
   CLOSED_BLOCK_MENU_STATE,
-  copyBlockAsMarkdown,
+  serializeBlockToMarkdown,
   deleteBlock,
   duplicateBlock,
   insertBlockAfter as insertBlockAfterCore,
@@ -141,7 +143,7 @@ import {
   collaborationLoadError,
   currentCollaborationExtensionsLoad,
   loadCollaborationExtensions,
-  type CollaborationExtensions,
+  type BodySequenceModules,
 } from "./collaborationExtensions";
 import { makeMermaidPreviewPlugin } from "./mermaidRender";
 import {
@@ -194,6 +196,7 @@ import {
   type OutlineAction,
   parseMarkdownListClipboard,
 } from "@dohc/ydoc-projection/outline-editing";
+import { useCopy } from "../ui/CopyButton";
 import { clipboardText } from "./clipboardText";
 import { CanvasTopLayer } from "../ui/CanvasTopLayer";
 import { PendingState } from "../ui/PendingState";
@@ -254,7 +257,7 @@ export type MarkdownEditorProps = {
 };
 
 type MarkdownEditorInnerProps = MarkdownEditorProps & {
-  collaborationExtensions: CollaborationExtensions | null;
+  collaborationExtensions: BodySequenceModules | null;
 };
 
 const LARGE_DOCUMENT_PLACEHOLDER_LIMIT_CHARS = 64 * 1024;
@@ -292,10 +295,6 @@ const STARTER_OPTIONS = {
 const LOCAL_STARTER_KIT = StarterKit.configure(STARTER_OPTIONS);
 const COLLAB_STARTER_KIT = StarterKit.configure({ ...STARTER_OPTIONS, undoRedo: false });
 const LINK_EXTENSION = DohcLink.configure(LINK_MARK_OPTIONS);
-const TRAILING_NODE_EXTENSION = SafeTrailingNode.configure({
-  node: "paragraph",
-  notAfter: ["paragraph"],
-});
 const PLACEHOLDER_EXTENSION = Placeholder.configure({
   includeChildren: true,
   // Only the block the cursor is in shows its hint — with `false`, every
@@ -421,7 +420,7 @@ function outlineShortcut(event: KeyboardEvent): OutlineAction | null {
 function SelectionToolbar(props: {
   editor: Editor;
   history: Y.UndoManager | null;
-  onOpenLink: (state: LinkMenuState) => void;
+  onOpenLink: () => void;
   onComment?: () => void;
 }) {
   const { editor } = props;
@@ -521,7 +520,14 @@ function SelectionToolbar(props: {
       >
         <Highlighter size={14} aria-hidden />
       </BubbleButton>
-      <LinkBubbleButton editor={editor} active={active.link} onOpen={props.onOpenLink} />
+      <BubbleButton
+        label="Link"
+        shortcut="editor-link"
+        active={active.link}
+        onClick={props.onOpenLink}
+      >
+        <LinkIcon size={14} aria-hidden />
+      </BubbleButton>
       <BubbleButton
         label="Clear formatting"
         onClick={() =>
@@ -731,7 +737,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     const positions = useMemo(
       () =>
         collab?.ydoc && collaborationExtensions
-          ? bodySequencePositions(collab.ydoc, collaborationExtensions.bodySequence)
+          ? bodySequencePositions(collab.ydoc, collaborationExtensions)
           : null,
       [collab?.ydoc, collaborationExtensions],
     );
@@ -874,6 +880,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                 onHoverLeaveRef: onChangeMarkHoverLeaveRef,
               }),
               makeLinkMenuPlugin({
+                positions,
                 stateRef: linkMenuStateRef,
                 setState: setLinkMenuState,
                 openWorkspaceLink: (target) => onOpenWorkspaceLinkRef.current?.(target),
@@ -905,8 +912,8 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     // Cmd/Ctrl+K registered via addKeyboardShortcuts on its own extension —
     // linkMenu.tsx owns the shortcut logic; this is the one-line hookup.
     const linkMenuExtension = useMemo(
-      () => makeLinkMenuExtension({ setState: setLinkMenuState }),
-      [],
+      () => makeLinkMenuExtension({ positions, setState: setLinkMenuState }),
+      [positions],
     );
 
     const collaborationHistory = useMemo(
@@ -914,7 +921,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         collab?.ydoc && collaborationExtensions
           ? sharedBodySequenceHistory(
               collab.ydoc,
-              collaborationExtensions.bodySequence.editor.createBodySequenceHistory,
+              collaborationExtensions.editor.createBodySequenceHistory,
             )
           : null,
       [collab?.ydoc, collaborationExtensions],
@@ -932,7 +939,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         ...(includePlaceholdersRef.current ? [PLACEHOLDER_EXTENSION] : []),
         ...(isCollab
           ? [
-              collaborationExtensions!.bodySequence.BodySequence.configure({
+              collaborationExtensions!.BodySequence.configure({
                 sequence: collabYDoc!.getText(BODY_SEQUENCE_FIELD),
                 containers: collabYDoc!.getMap(BODY_CONTAINERS_FIELD),
                 history: collaborationHistory!,
@@ -951,7 +958,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
                 addProseMirrorPlugins: () => [caretBeforeRemoteChanges(collabYDoc!)],
               }),
             ]
-          : [TRAILING_NODE_EXTENSION]),
+          : [SafeTrailingNode]),
         dohcPlugins,
         linkMenuExtension,
       ];
@@ -1075,7 +1082,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
         if ((last === undefined && editor.isEmpty) || now.join("\n\n") === last) return;
         last = now.join("\n\n");
         const links = previews.map(({ target, display, resolved }) => {
-          const file = knownFilesMap.get(target) ?? knownFilesMap.get(`${target}.md`);
+          const file = wikilinkFile(target, knownFilesMap);
           const own = file !== undefined && file.path === path;
           const looks = JSON.stringify([display, resolved]);
           return [target, { looks, file: file?.path, own }] as const;
@@ -1174,6 +1181,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       };
     }, [editor, blockMenuState.open, closeBlockMenu]);
 
+    const { copy: copyMarkdown } = useCopy<Parameters<typeof serializeBlockToMarkdown>[0]>({
+      getText: serializeBlockToMarkdown,
+    });
     const runBlockMenuAction = useCallback(
       (entry: BlockMenuEntry) => {
         const current = blockMenuStateRef.current;
@@ -1192,12 +1202,14 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
           case "delete":
             deleteBlock(editor, pos);
             return;
-          case "copy-markdown":
-            void copyBlockAsMarkdown(editor, pos);
+          case "copy-markdown": {
+            const block = editor?.state.doc.nodeAt(pos);
+            if (block) void copyMarkdown(block);
             return;
+          }
         }
       },
-      [editor],
+      [editor, copyMarkdown],
     );
 
     useEffect(() => {
@@ -1396,15 +1408,6 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     );
 
     const pickerView = editor ? editor.view : null;
-    const pickerState: WikilinkPickerState = acState.active
-      ? { open: true, from: acState.from, query: acState.query }
-      : { open: false };
-    const mentionPickerState: WikilinkPickerState = mentionState.active
-      ? { open: true, from: mentionState.from, query: mentionState.query }
-      : { open: false };
-    const emojiPickerState: EmojiPickerState = emojiState.active
-      ? { open: true, from: emojiState.from, query: emojiState.query }
-      : { open: false };
 
     return (
       <div
@@ -1449,7 +1452,9 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
             <SelectionToolbar
               editor={editor}
               history={collaborationHistory}
-              onOpenLink={setLinkMenuState}
+              onOpenLink={() =>
+                setLinkMenuState(computeLinkMenuState(editor.view, undefined, positions))
+              }
               {...(fileComments?.canComment ? { onComment: commentOnSelection } : {})}
             />
           </BubbleMenu>
@@ -1476,20 +1481,20 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
               onClose={closeBlockMenu}
             />
             <WikilinkPicker
-              state={pickerState}
+              state={acState}
               files={knownFiles}
               view={pickerView}
               onDismiss={() => setAcState({ active: false })}
             />
             <WikilinkPicker
-              state={mentionPickerState}
+              state={mentionState}
               files={knownFiles}
               view={pickerView}
               insertMode="node"
               onDismiss={() => setMentionState({ active: false })}
             />
             <EmojiPicker
-              state={emojiPickerState}
+              state={emojiState}
               view={pickerView}
               onDismiss={() => setEmojiState({ active: false })}
             />

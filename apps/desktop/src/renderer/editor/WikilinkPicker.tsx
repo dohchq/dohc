@@ -2,8 +2,9 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
-import type { WikilinkFile } from "./wikilinkPlugin";
+import { defaultDisplayName, type AutocompleteState, type WikilinkFile } from "./wikilinkPlugin";
 import {
+  anchorAt,
   FLOATING_LIST_MIN_HEIGHT,
   floatingMenuBounds,
   resolveFloatingMenuPosition,
@@ -25,14 +26,6 @@ import {
 import { Ref } from "../ui/Ref";
 import { queryMatcher } from "../workbench/quick-open-rank";
 
-export type WikilinkPickerState =
-  | { open: false }
-  | {
-      open: true;
-      from: number;
-      query: string;
-    };
-
 /** How a picked file gets written into the doc.
  *  - "text" — the `[[` picker's original behavior: insert literal
  *    `[[path]]` text. The wikilink pill comes later, from either the
@@ -44,7 +37,7 @@ export type WikilinkPickerState =
 type WikilinkInsertMode = "text" | "node";
 
 type Props = {
-  state: WikilinkPickerState;
+  state: AutocompleteState;
   files: ReadonlyArray<WikilinkFile>;
   view: EditorView | null;
   /** @default "text" */
@@ -55,17 +48,6 @@ type Props = {
 /** The picker-list display name for a file: its title, falling back
  *  to the leaf segment of its path. Shared between the list render
  *  and the "node" insert mode's `label` attr so they never drift. */
-function defaultDisplayName(file: WikilinkFile): string {
-  return (
-    (file.title ?? "").trim() ||
-    (file.path
-      .replace(/\.(md|markdown)$/i, "")
-      .split("/")
-      .pop() ??
-      file.path)
-  );
-}
-
 /** An option's accessible name: its display name, then its path without
  *  `.md` (or its folder in words) unless that is the same words. */
 function optionName(file: WikilinkFile): string {
@@ -126,17 +108,17 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
 
   useEffect(() => {
     setActiveIdx(0);
-  }, [state.open ? state.query : ""]);
+  }, [state.active ? state.query : ""]);
 
   // Only the list scrolls to show the active option; scrollIntoView would
   // scroll the editor pane under it too.
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (state.open && list) revealMenuRow(list, itemRefs.current[activeIdx]);
-  }, [activeIdx, state.open]);
+    if (state.active && list) revealMenuRow(list, itemRefs.current[activeIdx]);
+  }, [activeIdx, state.active]);
 
   const matches = useMemo(() => {
-    if (!state.open) return [];
+    if (!state.active) return [];
     const q = state.query.toLowerCase().trim();
     const match = queryMatcher(q, { scattered: false });
     const scored = files.map((f) => {
@@ -156,16 +138,16 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
       .sort((a, b) => a.score - b.score || a.f.path.localeCompare(b.f.path))
       .slice(0, 12)
       .map((x) => x.f);
-  }, [state.open ? state.query : "", files, state.open]);
+  }, [state.active ? state.query : "", files, state.active]);
 
   function commit(file: WikilinkFile) {
-    if (!view || !state.open) return;
+    if (!view || !state.active) return;
     applyWikilinkPick(view, state.from, file, insertMode);
     onDismiss();
   }
 
   useEffect(() => {
-    if (!state.open) return;
+    if (!state.active) return;
     function onKey(e: KeyboardEvent) {
       // During IME composition, Enter, Escape and the arrows work the
       // candidate list. Some platforms mark those keys only with keyCode 229.
@@ -173,7 +155,7 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        if (view && state.open) dismissTrigger(view, state.from);
+        if (view && state.active) dismissTrigger(view, state.from);
         onDismiss();
         return;
       }
@@ -198,25 +180,16 @@ export function WikilinkPicker({ state, files, view, insertMode = "text", onDism
     }
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [state.open, matches, activeIdx, onDismiss, view, state]);
+  }, [state.active, matches, activeIdx, onDismiss, view, state]);
 
-  const coords =
-    state.open && view
-      ? (() => {
-          try {
-            return view.coordsAtPos(state.from);
-          } catch {
-            return null;
-          }
-        })()
-      : null;
+  const coords = state.active && view ? anchorAt(view, state.from) : null;
 
-  useCloseOnScrollAway(listRef, view, state.open && coords ? state.from : null, () => {
-    if (view && state.open) dismissTrigger(view, state.from);
+  useCloseOnScrollAway(listRef, view, state.active && coords ? state.from : null, () => {
+    if (view && state.active) dismissTrigger(view, state.from);
     onDismiss();
   });
 
-  if (!state.open || !view || !coords) return null;
+  if (!state.active || !view || !coords) return null;
   const position = resolveFloatingMenuPosition({
     cursorRect: coords,
     bounds: floatingMenuBounds(view.dom),

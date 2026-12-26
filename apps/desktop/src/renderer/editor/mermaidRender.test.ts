@@ -21,16 +21,19 @@ describe("renderMermaidDiagram (mocked mermaid import)", () => {
       render: ReturnType<typeof vi.fn>;
     };
 
-    const { svg } = await renderMermaidDiagram("dohc-mermaid-1", "graph TD;\nA-->B");
+    const source = "graph TD;\nA-->B";
+    const { svg } = await renderMermaidDiagram(source);
+    const second = await renderMermaidDiagram(source);
 
     expect(mermaid.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ startOnLoad: false, securityLevel: "strict" }),
+      expect.objectContaining({
+        startOnLoad: false,
+        securityLevel: "strict",
+        suppressErrorRendering: true,
+      }),
     );
-    expect(mermaid.render).toHaveBeenCalledWith("dohc-mermaid-1", "graph TD;\nA-->B");
+    expect(mermaid.render).toHaveBeenCalledWith(expect.stringMatching(/^dohc-mermaid-/), source);
+    expect(second.svg).not.toBe(svg);
     expect(svg).toContain("<svg");
   });
 });
-
-// --- integration: a real Editor + jsdom, mirroring calloutChrome.test.ts's
-// pattern, with a directly-injected fake render fn (exercises the plugin's
-// decoration + async DOM-sync wiring end to end). ---

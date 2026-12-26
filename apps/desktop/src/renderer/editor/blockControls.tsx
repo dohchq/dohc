@@ -177,10 +177,12 @@ const PLUS_ICON_PATH = '<path d="M5 12h14"/><path d="M12 5v14"/>';
 const GRIP_ICON_PATH =
   '<circle cx="9" cy="12" r="1"/><circle cx="9" cy="5" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="19" r="1"/>';
 
-export function makeGutterSvg(pathMarkup: string, size = 13): SVGSVGElement {
+export function makeGutterSvg(pathMarkup: string, size: number | null = 13): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
+  if (size !== null) {
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+  }
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -365,16 +367,11 @@ export function deleteSelectedTopLevelBlock(view: EditorView): boolean {
   return true;
 }
 
-export function makeBlockControlsPlugin({
-  onInsertRef,
-  onOpenMenuRef,
-}: {
-  onInsertRef: RefObject<(pos: number) => void>;
-  onOpenMenuRef: RefObject<(pos: number, handle: HTMLElement) => void>;
-}) {
+export function makeBlockControlsPlugin(
+  callbacks: Pick<BlockControlRefs, "onInsertRef" | "onOpenMenuRef">,
+) {
   const refs: BlockControlRefs = {
-    onInsertRef,
-    onOpenMenuRef,
+    ...callbacks,
     ghostSlot: { current: null },
     live: new Map(),
   };
@@ -472,11 +469,7 @@ export function makeBlockControlsPlugin({
   });
 }
 
-export function insertBlockAfter(
-  editor: Editor | null,
-  pos: number,
-  openSlashMenuAtPosition?: (pos: number) => void,
-): void {
+export function insertBlockAfter(editor: Editor | null, pos: number): void {
   const view = editor?.view;
   if (!view || !isEditableEditor(editor)) return;
 
@@ -486,10 +479,8 @@ export function insertBlockAfter(
   if (!node || !paragraph) return;
 
   const canReuseEmptyParagraph = node.type.name === "paragraph" && node.textContent.length === 0;
-  const selectionPos = canReuseEmptyParagraph ? pos + 1 : pos + node.nodeSize + 1;
   openGutterSlashCommand(view, { blockPos: pos, reuseEmpty: canReuseEmptyParagraph });
   view.focus();
-  openSlashMenuAtPosition?.(selectionPos);
 }
 
 export type BlockMenuTurnIntoId =
@@ -524,10 +515,7 @@ export type BlockMenuState =
 
 export const CLOSED_BLOCK_MENU_STATE: BlockMenuState = { open: false };
 
-// Exported so the bubble menu's turn-into dropdown (below) can share the
-// exact same entry list/order/labels the block context menu uses, instead of
-// keeping a second copy that could drift.
-export const TURN_INTO_ENTRIES: BlockMenuEntry[] = [
+const TURN_INTO_ENTRIES: Extract<BlockMenuEntry, { kind: "turn-into" }>[] = [
   { kind: "turn-into", id: "paragraph", label: "Text", icon: Pilcrow },
   { kind: "turn-into", id: "heading-1", label: "Heading 1", icon: Heading1 },
   { kind: "turn-into", id: "heading-2", label: "Heading 2", icon: Heading2 },
@@ -540,10 +528,16 @@ export const TURN_INTO_ENTRIES: BlockMenuEntry[] = [
   { kind: "turn-into", id: "callout", label: "Callout", icon: Info },
 ];
 
+const DELETE_ENTRY: BlockMenuEntry = {
+  kind: "action",
+  id: "delete",
+  label: "Delete",
+  icon: Trash2,
+};
 const ACTION_ENTRIES: BlockMenuEntry[] = [
   { kind: "action", id: "duplicate", label: "Duplicate", icon: Copy },
   { kind: "action", id: "copy-markdown", label: "Copy as Markdown", icon: ClipboardCopy },
-  { kind: "action", id: "delete", label: "Delete", icon: Trash2 },
+  DELETE_ENTRY,
 ];
 
 const BLOCK_MENU_ENTRIES: BlockMenuEntry[] = [...TURN_INTO_ENTRIES, ...ACTION_ENTRIES];
@@ -609,10 +603,23 @@ function liftOutOf(editor: Editor, nodeName: string): void {
   }
 }
 
+const toggleTypes: Partial<Record<BlockMenuTurnIntoId, string>> = {
+  "bulleted-list": "bulletList",
+  "numbered-list": "orderedList",
+  "task-list": "taskList",
+  "code-block": "codeBlock",
+  callout: "callout",
+};
+
 export function turnSelectionInto(editor: Editor | null, id: BlockMenuTurnIntoId): void {
   const view = editor?.view;
   if (!editor || !view || !isEditableEditor(editor)) return;
 
+  const type = toggleTypes[id];
+  if (type && editor.isActive(type)) {
+    editor.commands.focus();
+    return;
+  }
   switch (id) {
     case "paragraph":
       liftOutOf(editor, "callout");
@@ -629,24 +636,12 @@ export function turnSelectionInto(editor: Editor | null, id: BlockMenuTurnIntoId
       editor.chain().focus().setHeading({ level: 3 }).run();
       return;
     case "bulleted-list":
-      if (editor.isActive("bulletList")) {
-        editor.commands.focus();
-        return;
-      }
       editor.chain().focus().toggleBulletList().run();
       return;
     case "numbered-list":
-      if (editor.isActive("orderedList")) {
-        editor.commands.focus();
-        return;
-      }
       editor.chain().focus().toggleOrderedList().run();
       return;
     case "task-list":
-      if (editor.isActive("taskList")) {
-        editor.commands.focus();
-        return;
-      }
       editor.chain().focus().toggleTaskList().run();
       return;
     case "quote":
@@ -658,17 +653,9 @@ export function turnSelectionInto(editor: Editor | null, id: BlockMenuTurnIntoId
       editor.chain().focus().toggleBlockquote().run();
       return;
     case "code-block":
-      if (editor.isActive("codeBlock")) {
-        editor.commands.focus();
-        return;
-      }
       editor.chain().focus().setCodeBlock().run();
       return;
     case "callout":
-      if (editor.isActive("callout")) {
-        editor.commands.focus();
-        return;
-      }
       liftOutOf(editor, "blockquote");
       editor.chain().focus().wrapIn("callout", { calloutType: "note", title: "", fold: "" }).run();
       return;
@@ -721,23 +708,6 @@ export function turnIntoIdAt($pos: ResolvedPos): BlockMenuTurnIntoId {
 /** Serialize one block through the shared projection contract. */
 export function serializeBlockToMarkdown(node: ProseMirrorNode): string {
   return serializeRichdocBody(escapeHighlightMarkdown({ type: "doc", content: [node.toJSON()] }));
-}
-
-async function writeClipboardText(text: string): Promise<void> {
-  if (
-    typeof navigator !== "undefined" &&
-    navigator.clipboard &&
-    typeof navigator.clipboard.writeText === "function"
-  ) {
-    await navigator.clipboard.writeText(text);
-  }
-}
-
-export async function copyBlockAsMarkdown(editor: Editor | null, pos: number): Promise<void> {
-  if (!editor) return;
-  const node = editor.view.state.doc.nodeAt(pos);
-  if (!node) return;
-  await writeClipboardText(serializeBlockToMarkdown(node));
 }
 
 // The block handle's menu, drawn from the Menu part's recipe. ProseMirror
@@ -893,10 +863,7 @@ export function BlockMenu({
           pick(BLOCK_MENU_ENTRIES[active] ?? BLOCK_MENU_ENTRIES[0]);
         } else if (event.key === "Backspace" || event.key === "Delete") {
           event.preventDefault();
-          const deleteEntry = ACTION_ENTRIES.find(
-            (entry) => entry.kind === "action" && entry.id === "delete",
-          );
-          if (deleteEntry) pick(deleteEntry);
+          pick(DELETE_ENTRY);
         } else if (event.key === "Escape") {
           // useDismiss closed it; one Escape closes one surface.
           event.stopPropagation();
@@ -932,28 +899,6 @@ type TurnIntoDropdownPosition = {
   placement: FloatingMenuPlacement;
   maxHeight: number;
 };
-
-/**
- * Flip side + viewport-fitted max height for the bubble menu's turn-into
- * dropdown. Unlike the other editor popovers this one stays anchored to its
- * trigger with position: absolute — the bubble menu is appended inside.
- * Dohc-editor-surface, whose container-type makes it the containing block
- * for fixed descendants, so position: fixed viewport coordinates would be
- * re-based onto the pane (see the .dohc-editor-surface comment in
- * styles.css). Only placement/maxHeight from the shared floating-menu math
- * apply; x/y remain the anchor's.
- */
-export function resolveTurnIntoDropdown(
-  triggerRect: { left: number; top: number; bottom: number },
-  viewport?: { width: number; height: number },
-): TurnIntoDropdownPosition {
-  const { placement, maxHeight } = resolveFloatingMenuPosition({
-    cursorRect: triggerRect,
-    menuWidth: TURN_INTO_MENU_WIDTH,
-    ...(viewport ? { viewportWidth: viewport.width, viewportHeight: viewport.height } : {}),
-  });
-  return { placement, maxHeight };
-}
 
 /**
  * Compact "current block type" button + dropdown at the left of the bubble
@@ -1023,13 +968,15 @@ export function TurnIntoMenu({
   // resolved here (offscreen/jsdom rects fall back to below/full height).
   const openMenu = () => {
     const rect = containerRef.current?.getBoundingClientRect();
-    if (rect) setDropdown(resolveTurnIntoDropdown(rect));
+    if (rect)
+      setDropdown(
+        resolveFloatingMenuPosition({ cursorRect: rect, menuWidth: TURN_INTO_MENU_WIDTH }),
+      );
     setOpen(true);
   };
 
-  const select = (entry: BlockMenuEntry) => {
+  const select = (entry: (typeof TURN_INTO_ENTRIES)[number]) => {
     setOpen(false);
-    if (entry.kind !== "turn-into") return;
     turnSelectionInto(editor, entry.id);
   };
 

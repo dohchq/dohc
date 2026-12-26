@@ -143,17 +143,15 @@ function listItemRange(
   if (!firstMarker) return null;
   const spaces = /^[ \t]*/.exec(first.slice(firstMarker[0].length))?.[0] ?? "";
   const content = columnAt(first, firstMarker[0].length + spaces.length);
-  let itemCount = 1;
   let child = 0;
   const itemStarts = [0];
   for (let line = 1; line < lines.length; line += 1) {
     const text = lines[line] ?? "";
     if (leadingColumns(text) >= content || !LIST_ITEM_RE.test(text)) continue;
-    if (line <= offset) child = itemCount;
+    if (line <= offset) child = itemStarts.length;
     itemStarts.push(line);
-    itemCount += 1;
   }
-  if (itemCount !== container.childCount) return null;
+  if (itemStarts.length !== container.childCount) return null;
   // The first item starts where the block does only at the top level — a
   // proven descent's own synthetic document always starts below the outer
   // item's first line, so its first item is ground the outer level never
@@ -177,8 +175,7 @@ function listItemRange(
   if (nested.type.name !== "codeBlock" && !LIST_TYPES.has(nested.type.name)) {
     return itemRange;
   }
-  const itemStart = itemStarts[child];
-  if (itemStart === undefined) return itemRange;
+  const itemStart = itemStarts[child]!;
   const itemLines = lines.slice(itemStart, itemStarts[child + 1] ?? lines.length);
   const itemLocalOffset = offset - itemStart;
   const dedentedLines = [

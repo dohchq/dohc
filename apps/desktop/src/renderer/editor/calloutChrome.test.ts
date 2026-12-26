@@ -72,6 +72,27 @@ function liveTitle(editor: Editor): string {
 }
 
 describe("callout header title staleness", () => {
+  it("lets a reader open a folded callout locally and restores the saved fold when editing resumes", () => {
+    const editor = makeEditor("> [!note]- Original\n> body");
+    const saved = editor.state.doc;
+    editor.setEditable(false);
+    expect(titleInput(editor).disabled).toBe(true);
+    const button = () => editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-fold")!;
+    const type = () =>
+      editor.view.dom.querySelector<HTMLButtonElement>(".dohc-callout-type-trigger")!;
+    expect(type().disabled).toBe(true);
+    expect(button().getAttribute("aria-expanded")).toBe("false");
+    button().click();
+    expect(button().getAttribute("aria-expanded")).toBe("true");
+    expect(editor.state.doc.eq(saved)).toBe(true);
+    editor.setEditable(true);
+    expect(titleInput(editor).disabled).toBe(false);
+    expect(type().disabled).toBe(false);
+    expect(button().getAttribute("aria-expanded")).toBe("false");
+    button().click();
+    expect(editor.state.doc.nodeAt(calloutPos(editor))?.attrs.fold).toBe("");
+  });
+
   it("does not clobber a newer external title on blur when the user did not edit", () => {
     const editor = makeEditor("> [!note] Original\n> body");
     const input = titleInput(editor);

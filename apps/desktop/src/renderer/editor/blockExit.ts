@@ -66,7 +66,7 @@ function selectNodeAt(view: EditorView, pos: number): boolean {
 // Put the caret in a paragraph at `pos` (a top-level gap or a position inside
 // a parent that accepts paragraphs), reusing an empty paragraph already
 // sitting there instead of stacking a new one.
-function caretIntoParagraphAt(view: EditorView, pos: number): boolean {
+export function caretIntoParagraphAt(view: EditorView, pos: number): boolean {
   if (view.editable === false) return false;
   const { state } = view;
   const paragraphType = state.schema.nodes.paragraph;
@@ -136,20 +136,10 @@ function handleArrowDown(view: EditorView): boolean {
   return caretIntoParagraphAt(view, $from.after(1));
 }
 
-function handleArrowUp(view: EditorView): boolean {
-  const { selection } = view.state;
-  if (!selection.empty) return false;
-  const { $from } = selection;
-  if (!caretAtTextblockStart($from)) return false;
-  const prev = flowNodeBefore($from);
-  if (prev && isFoldedCallout(prev.node)) return selectNodeAt(view, prev.pos);
-  return false;
-}
-
 // Backspace at the start of the block after a folded callout would silently
 // join that block into the callout's hidden body (the text "vanishes").
 // Select the callout instead; a second Backspace deletes it.
-function handleBackspace(view: EditorView): boolean {
+function selectPreviousFoldedCallout(view: EditorView): boolean {
   const { selection } = view.state;
   if (!selection.empty) return false;
   const { $from } = selection;
@@ -223,7 +213,8 @@ export function makeBlockExitPlugin(): Plugin {
       },
       handleKeyDown(view, event) {
         if (event.key === "Backspace" || event.key === "Delete") {
-          const handled = event.key === "Backspace" ? handleBackspace(view) : handleDelete(view);
+          const handled =
+            event.key === "Backspace" ? selectPreviousFoldedCallout(view) : handleDelete(view);
           if (handled) event.preventDefault();
           return handled;
         }
@@ -244,7 +235,7 @@ export function makeBlockExitPlugin(): Plugin {
             handled = handleArrowDown(view);
             break;
           case "ArrowUp":
-            handled = handleArrowUp(view);
+            handled = selectPreviousFoldedCallout(view);
             break;
         }
         if (handled) event.preventDefault();

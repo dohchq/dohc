@@ -16,10 +16,8 @@
 // four. That decides an indented code block and a list continuation, so the
 // kinds are read after it: `\t# H` is four columns deep, so it is code.
 //
-// This is not renderer/markdown/splitMarkdownBlocks.ts, which packs blocks
-// into ~4KB chunks for incremental rendering and keeps no line numbers. It
-// also ends a segment at every blank line outside a fence, which does not
-// match the editor's top-level nodes.
+// The incremental reader shares the fence rules below but packs whole groups
+// of blocks without tracking their line numbers.
 //
 // DOM-free and duck-typed against plain text, same as outline.ts/findReplace.ts.
 
@@ -324,7 +322,7 @@ function blockKind(text: string): BlockKind {
  *  (dohc-markdown-extensions.ts calloutFenceOpener): it opens a fence on an info string an ordinary fence
  *  rejects, and that one character decides whether the quote around it goes
  *  on absorbing the unquoted line below. */
-function fenceOpener(text: string, allowBacktickInfo = false): Fence | null {
+export function fenceOpener(text: string, allowBacktickInfo = false): Fence | null {
   // Four COLUMNS in, the line is indented code and the backticks are its
   // text. FENCE_RE counts a tab as one of three prefix characters, so `\t```
   // has to be rejected here rather than there. The callout's own opener
@@ -340,7 +338,7 @@ function fenceOpener(text: string, allowBacktickInfo = false): Fence | null {
   return { marker, length: match[1].length };
 }
 
-function closesFence(text: string, fence: Fence): boolean {
+export function closesFence(text: string, fence: Fence): boolean {
   // A closer reaching four COLUMNS is the code block's own text, not its end
   // — the same rule the opener has, and for the same reason: FENCE_RE counts
   // a tab as one of three prefix characters. Three columns still closes.
@@ -455,6 +453,7 @@ export function blockForLine(body: string, line: number): LineBlock {
             (innerKind === "quote" ||
               innerKind === "heading" ||
               innerKind === "bullet" ||
+              innerKind === "task" ||
               innerKind === "ordered" ||
               innerKind === "break" ||
               HTML_BLOCK_RE.test(inner)))

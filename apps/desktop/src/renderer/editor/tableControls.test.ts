@@ -23,9 +23,6 @@ import {
 } from "@dohc/ydoc-projection/markdown-extensions";
 import { desktopMarkdownExtensions } from "./extensions";
 
-// ProseMirror's resize/drop plugins ask the browser for a hit-test while these
-// tests dispatch synthetic pointer/drag events. jsdom has no layout engine, so
-// provide the inert browser API those unrelated plugins expect.
 let elementFromPointResult: Element | null = null;
 Object.defineProperty(document, "execCommand", {
   configurable: true,
@@ -150,13 +147,7 @@ function drag(source: Element, target: Element): void {
 // in a test; a small structural type is simpler than fighting that union.
 type JsonNode = {
   type: string;
-  attrs?: {
-    align?: string | null;
-    colspan?: number;
-    rowspan?: number;
-    height?: number | null;
-    colwidth?: number[] | null;
-  };
+  attrs?: { height?: number | null };
   content?: JsonNode[];
   text?: string;
 };
@@ -173,7 +164,7 @@ function tableTextGrid(editor: Editor): string[][] {
     (row.content ?? []).map((cell) =>
       (cell.content ?? [])
         .flatMap((paragraph) => paragraph.content ?? [])
-        .map((text) => (text as JsonNode & { text?: string }).text ?? "")
+        .map((text) => text.text ?? "")
         .join(""),
     ),
   );
@@ -184,9 +175,6 @@ describe("table controls grips", () => {
 
   afterEach(() => {
     elementFromPointResult = null;
-    document.body.querySelector(".dohc-table-menu")?.remove();
-    document.body.querySelector(".dohc-table-drag-preview")?.remove();
-    document.body.querySelector(".dohc-table-drop-indicator")?.remove();
     editor?.destroy();
     editor = undefined;
   });

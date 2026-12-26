@@ -19,7 +19,8 @@ import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { ChatAttachmentRecord } from "../../ipc/bridgeContract";
 import { activateLinkHref } from "../linkActivation";
-import { highlightCodeTree, type HighlightHastNode } from "../editor/codeHighlight";
+import type { RootContent } from "hast";
+import { highlightCodeTree, highlightClassName } from "../editor/codeHighlight";
 import { normalizeLanguage } from "../editor/pmHelpers";
 import { stripMarkdown } from "../markdown/stripMarkdown";
 import { assetUrl } from "../editor/imageSrc";
@@ -177,7 +178,8 @@ type HastNode = {
 };
 function hastText(node: HastNode | undefined): string {
   if (!node) return "";
-  if (node.type === "text") return node.value ?? "";
+  if (node.type === "text") return node.value;
+  if (node.type !== "element") return null;
   return (node.children ?? []).map(hastText).join("");
 }
 
@@ -212,18 +214,11 @@ function codeBlockLanguage(node: HastNode | undefined): string {
   return "";
 }
 
-function highlightClassName(node: HighlightHastNode): string | null {
-  const className = node.properties?.className;
-  if (!Array.isArray(className) || className.length === 0) return null;
-  const names = className.filter((name): name is string => typeof name === "string");
-  return names.length > 0 ? names.join(" ") : null;
-}
-
-function renderHighlightNodes(nodes: readonly HighlightHastNode[], prefix: string): ReactNode[] {
+function renderHighlightNodes(nodes: readonly RootContent[], prefix: string): ReactNode[] {
   return nodes.map((node, index) => {
     if (node.type === "text") return node.value ?? "";
     const key = `${prefix}-${index}`;
-    const children = renderHighlightNodes(node.children ?? [], key);
+    const children = renderHighlightNodes(node.children, key);
     const className = highlightClassName(node);
     return className ? (
       <span key={key} className={className}>

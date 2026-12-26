@@ -1,48 +1,22 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import { TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
 import { NodeSelection } from "@tiptap/pm/state";
-import type { Dispatch, SetStateAction } from "react";
 import { DohcTaskItem } from "@dohc/ydoc-projection/markdown-extensions";
 import { desktopMarkdownExtensions } from "./extensions";
 import { makeBlockExitPlugin } from "./blockExit";
 import { makeCodeBlockContinuationPlugin } from "./codeBlockChrome";
 import { makeCalloutChromePlugin } from "./calloutChrome";
-import {
-  CLOSED_SLASH_COMMAND_STATE,
-  makeSlashCommandPlugin,
-  type SlashCommandState,
-} from "./slashCommands";
 
-// Shared across editors; reset per makeEditor (tests build one editor each).
-const slashStateRef: { current: SlashCommandState } = {
-  current: CLOSED_SLASH_COMMAND_STATE,
-};
-const applySlashState: Dispatch<SetStateAction<SlashCommandState>> = (next) => {
-  slashStateRef.current = typeof next === "function" ? next(slashStateRef.current) : next;
-};
-
-// Mirrors MarkdownEditor's dohcDecorations plugin order: the slash-command
-// plugin sees keys before block exit (menu navigation wins), while block exit
-// sees nested code-block exits before continuation. The whole set runs before
-// StarterKit's keymaps (Mod-Enter beats HardBreak).
+// Match the editor order. Block exits precede code indentation and StarterKit.
 const testChrome = Extension.create({
   name: "testBlockExitChrome",
   addProseMirrorPlugins() {
-    return [
-      makeSlashCommandPlugin({
-        stateRef: slashStateRef,
-        setState: applySlashState,
-        runCommandRef: { current: () => {} },
-      }),
-      makeBlockExitPlugin(),
-      makeCodeBlockContinuationPlugin(),
-      makeCalloutChromePlugin(),
-    ];
+    return [makeBlockExitPlugin(), makeCodeBlockContinuationPlugin(), makeCalloutChromePlugin()];
   },
 });
 
@@ -50,7 +24,6 @@ const editors: Editor[] = [];
 const mounts: HTMLElement[] = [];
 
 function makeEditor(markdown: string): Editor {
-  slashStateRef.current = CLOSED_SLASH_COMMAND_STATE;
   const element = document.createElement("div");
   document.body.appendChild(element);
   mounts.push(element);
@@ -98,7 +71,6 @@ beforeEach(() => {
 afterEach(() => {
   while (editors.length) editors.pop()?.destroy();
   while (mounts.length) mounts.pop()?.remove();
-  vi.restoreAllMocks();
 });
 
 function press(editor: Editor, init: KeyboardEventInit): void {
@@ -127,6 +99,17 @@ function selectedNodeName(editor: Editor): string | null {
   const selection = editor.state.selection;
   return selection instanceof NodeSelection ? selection.node.type.name : null;
 }
+
+it("indents a selection starting with an empty code line in place", () => {
+  const editor = makeEditor("code");
+  editor.commands.setContent({
+    type: "doc",
+    content: [{ type: "codeBlock", content: [{ type: "text", text: "\nx" }] }],
+  });
+  editor.commands.setTextSelection({ from: 1, to: 2 });
+  press(editor, { key: "Tab" });
+  expect(editor.state.doc.textContent).toBe("  \nx");
+});
 
 describe("blockExit folded callout (toggle) guards", () => {
   it("Delete before a folded callout selects it instead of pulling hidden content up", () => {

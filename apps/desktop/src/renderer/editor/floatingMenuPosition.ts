@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useReducer, useRef, type RefObject } from "
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Selection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
+import { focusedElementIn } from "../ui/focusedElement";
 import { registerMenuCloser } from "../ui/useDismiss";
 
 export type FloatingMenuPlacement = "above" | "below";
@@ -146,7 +147,7 @@ export type AnchorPoint = { left: number; top: number };
 
 type Placement = { at: AnchorPoint | null; doc: ProseMirrorNode; selection: Selection };
 
-export function anchorAt(view: EditorView, from: number): AnchorPoint | null {
+export function anchorAt(view: EditorView, from: number) {
   try {
     return view.coordsAtPos(from);
   } catch {
@@ -241,7 +242,7 @@ export function useCloseOnScrollAway(
       }
       // Typing in the menu, such as a link's address, leaves focus on the page
       // when the menu goes, and the next click in the note would be lost.
-      const typing = menu.contains(menu.ownerDocument.activeElement);
+      const typing = menu.contains(focusedElementIn(menu));
       close();
       if (typing) refocus();
     });

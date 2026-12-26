@@ -7,65 +7,59 @@
 // every chunk (definitions render nothing), so links keep resolving across
 // chunk boundaries.
 
+import { closesFence, fenceOpener } from "../editor/lineBlocks";
 import { TABLE_ROW_HEIGHTS_COMMENT } from "@dohc/ydoc-projection/table-row-heights";
 
 const CHUNK_TARGET_BYTES = 4 * 1024;
 
-const FENCE_RE = /^\s{0,3}(```|~~~)/;
-const LINK_DEF_RE = /^\s{0,3}\[[^\]]+\]:\s+\S/;
+const LINK_DEF_RE = /^ {0,3}\[[^\]]+\]:\s+\S/;
+const FOOTNOTE_RE = /^ {0,3}\[\^[^\]]+\]:/;
+// Indented text can continue a loose item or code block. Consecutive
+// items share numbering and list-wide paragraph spacing across blank lines.
+const CONTINUATION = /^(?:[ \t]|(?:[-+*]|\d{1,9}[.)])(?:[ \t]|$))/;
 
 export function splitMarkdownBlocks(source: string): string[] {
-  const lines = source.split("\n");
-
-  const segments: string[] = [];
+  const chunks: string[] = [];
   const definitions: string[] = [];
-  let current: string[] = [];
-  let fence: string | null = null;
+  let fence: ReturnType<typeof fenceOpener> = null;
   let afterRowHeights = false;
-
-  const flush = () => {
-    if (current.length === 0) return;
-    segments.push(current.join("\n"));
-    current = [];
-  };
-
-  for (const line of lines) {
-    const fenceMatch = FENCE_RE.exec(line);
-    if (fence === null && fenceMatch) fence = fenceMatch[1];
-    else if (fence !== null && fenceMatch && line.trim().startsWith(fence)) fence = null;
-
-    if (fence === null && line.trim() === "") {
-      if (afterRowHeights) current.push(line);
-      else flush();
+  let blank = false;
+  let start = 0;
+  let offset = 0;
+  for (const raw of source.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const pos = offset;
+    offset += raw.length + 1;
+    if (fence) {
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
-    // A table's row-height comment names the table under it, even across
-    // blank lines. A line that may hold one keeps the blank lines as written,
-    // which decide whether the editor reads it, and the block after them in
-    // its segment.
-    afterRowHeights = line.includes(TABLE_ROW_HEIGHTS_COMMENT);
-    if (fence === null && LINK_DEF_RE.test(line)) definitions.push(line);
-    current.push(line);
-  }
-  flush();
-
-  // Pack segments into chunks around the byte target — block count stays low
-  // (one memoized React subtree per chunk), boundaries stay block-safe.
-  const defsSuffix = definitions.length > 0 ? `\n\n${definitions.join("\n")}` : "";
-  const chunks: string[] = [];
-  let pack: string[] = [];
-  let packBytes = 0;
-  for (const segment of segments) {
-    pack.push(segment);
-    packBytes += segment.length + 2;
-    if (packBytes >= CHUNK_TARGET_BYTES) {
-      chunks.push(pack.join("\n\n") + defsSuffix);
-      pack = [];
-      packBytes = 0;
+    if (/^[ \t]*$/.test(line)) {
+      blank = true;
+      continue;
     }
+    // Footnotes have a single numbered section and backreferences for the
+    // whole document. Rendering definitions in each chunk duplicates them.
+    if (FOOTNOTE_RE.test(line)) return [source];
+    if (
+      blank &&
+      !afterRowHeights &&
+      pos - start >= CHUNK_TARGET_BYTES &&
+      !CONTINUATION.test(line)
+    ) {
+      chunks.push(source.slice(start, pos));
+      start = pos;
+    }
+    blank = false;
+    afterRowHeights = line.includes(TABLE_ROW_HEIGHTS_COMMENT);
+    fence = fenceOpener(line);
+    if (LINK_DEF_RE.test(line)) definitions.push(line);
   }
-  if (pack.length > 0) chunks.push(pack.join("\n\n") + defsSuffix);
-  return chunks.length > 0 ? chunks : [source];
+  if (start === 0) return [source];
+  chunks.push(source.slice(start));
+  if (!definitions.length) return chunks;
+  const suffix = "\n\n" + definitions.join("\n");
+  return chunks.map((chunk) => chunk + suffix);
 }
 
 export function initialChunkCount(chunks: string[], windowBytes: number): number {

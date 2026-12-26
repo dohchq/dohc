@@ -36,7 +36,6 @@ export interface BlockChangeMark {
 export interface ResolvedBlockChangeMark {
   mark: BlockChangeMark;
   pos: number;
-  nodeSize: number;
 }
 
 const BLOCK_LCS_CELL_LIMIT = 250_000;
@@ -314,12 +313,11 @@ export function resolveLiveBlockPositions(
   marks: readonly BlockChangeMark[],
 ): ResolvedBlockChangeMark[] {
   if (marks.length === 0 || doc.childCount === 0) return [];
-  const live: Array<{ pos: number; nodeSize: number; type: string; anchor: string }> = [];
+  const live: Array<{ pos: number; type: string; anchor: string }> = [];
   for (let i = 0, offset = 0; i < doc.childCount; i += 1) {
     const child = doc.child(i);
     live.push({
       pos: offset,
-      nodeSize: child.nodeSize,
       type: child.type.name,
       anchor: normalizeBlockAnchor(child.textContent),
     });
@@ -328,11 +326,7 @@ export function resolveLiveBlockPositions(
   const claimed = new Set<number>();
   const resolved: ResolvedBlockChangeMark[] = [];
   for (const mark of marks) {
-    if (
-      live.length === mark.afterBlockCount &&
-      mark.afterIndex >= 0 &&
-      mark.afterIndex < live.length
-    ) {
+    if (live.length === mark.afterBlockCount) {
       const candidate = live[mark.afterIndex]!;
       if (
         !claimed.has(mark.afterIndex) &&
@@ -340,7 +334,7 @@ export function resolveLiveBlockPositions(
         candidate.anchor === mark.textAnchor
       ) {
         claimed.add(mark.afterIndex);
-        resolved.push({ mark, pos: candidate.pos, nodeSize: candidate.nodeSize });
+        resolved.push({ mark, pos: candidate.pos });
         continue;
       }
     }
@@ -359,7 +353,7 @@ export function resolveLiveBlockPositions(
     }
     if (!ambiguous && match >= 0) {
       claimed.add(match);
-      resolved.push({ mark, pos: live[match]!.pos, nodeSize: live[match]!.nodeSize });
+      resolved.push({ mark, pos: live[match]!.pos });
     }
   }
   return resolved;

@@ -510,13 +510,12 @@ export function makeSlashCommandPlugin({
     // Leaving it and coming back, or a new "/", opens the menu.
     state: {
       init: () => EMPTY_SLASH_PLUGIN_STATE,
-      apply(tr, prev, oldState, state) {
+      apply(tr, prev, _oldState, state) {
         const meta = tr.getMeta(slashCommandKey) as SlashPluginMeta | undefined;
-        const anchor = (from: number) => positions?.anchor(state, oldState, from + 1, -1) ?? null;
+        const anchor = (from: number) => positions?.anchor(state, from + 1, -1) ?? null;
 
         if (meta?.type === "open-gutter") {
-          const block =
-            positions?.anchorTopLevelBlock(state, oldState, meta.target.blockPos) ?? null;
+          const block = positions?.anchorTopLevelBlock(state, meta.target.blockPos) ?? null;
           return { dismissed: prev.dismissed, gutter: { ...meta.target, block } };
         }
 
@@ -528,7 +527,7 @@ export function makeSlashCommandPlugin({
           if (shown) {
             let nextBlockPos: number | null = null;
             if (positions && prev.gutter.block !== null) {
-              nextBlockPos = positions.resolveTopLevelBlock(state, oldState, prev.gutter.block);
+              nextBlockPos = positions.resolveTopLevelBlock(state, prev.gutter.block);
             } else {
               const mapped = tr.mapping.mapResult(prev.gutter.blockPos);
               if (!mapped.deleted) nextBlockPos = mapped.pos;
@@ -547,10 +546,7 @@ export function makeSlashCommandPlugin({
         }
 
         const trigger = findSlashTrigger(state);
-        if (!prev.dismissed && !dismissing) {
-          return gutter ? { dismissed: null, gutter } : EMPTY_SLASH_PLUGIN_STATE;
-        }
-        if (!trigger) return gutter ? { dismissed: null, gutter } : EMPTY_SLASH_PLUGIN_STATE;
+        if (!trigger || (!prev.dismissed && !dismissing)) return { dismissed: null, gutter };
         if (dismissing || !prev.dismissed) {
           return {
             dismissed: { from: trigger.from, anchor: anchor(trigger.from) },
@@ -568,9 +564,7 @@ export function makeSlashCommandPlugin({
           : !mapped.deleted && mapped.pos === trigger.from;
         return same
           ? { dismissed: { from: trigger.from, anchor: prev.dismissed.anchor }, gutter }
-          : gutter
-            ? { dismissed: null, gutter }
-            : EMPTY_SLASH_PLUGIN_STATE;
+          : { dismissed: null, gutter };
       },
     },
     view(view) {
@@ -850,16 +844,11 @@ function selectInsertedMathBlock(editor: Editor, near: number): void {
 // The callout command matches several type-named aliases (see its `aliases`).
 // When the query is one of the concrete callout types, insert that type; every
 // other alias ("callout"/"admonition"/"aside") falls back to a plain note.
-const CALLOUT_TYPE_BY_ALIAS: Record<string, string> = {
-  note: "note",
-  tip: "tip",
-  info: "info",
-  warning: "warning",
-  danger: "danger",
-};
+const CALLOUT_TYPES = new Set(["note", "tip", "info", "warning", "danger"]);
 
 function calloutTypeForQuery(query: string): string {
-  return CALLOUT_TYPE_BY_ALIAS[query.trim().toLowerCase()] ?? "note";
+  const type = query.trim().toLowerCase();
+  return CALLOUT_TYPES.has(type) ? type : "note";
 }
 
 export function runSlashCommand(

@@ -4,14 +4,12 @@ import type { EditorView } from "@tiptap/pm/view";
 import { ContentString, getItem, Item, type Doc, type RelativePosition } from "yjs";
 import { hasPrimaryModifier } from "../../shortcuts/shortcutRegistry";
 import type { CollabPositions } from "./collabPositions";
-export interface UrlPasteOffer {
-  kind: "url-paste";
+interface UrlPasteOffer {
   text: string;
   url: string;
   from: number;
-  to: number;
 }
-export function detectUrlPaste(input: {
+function detectUrlPaste(input: {
   text: string;
   from: number;
   to: number;
@@ -30,19 +28,18 @@ export function detectUrlPaste(input: {
   try {
     const url = new URL(input.text);
     if (!url.hostname || url.username || url.password) return null;
-    return { kind: "url-paste", text: input.text, url: url.href, from: input.from, to: input.to };
+    return { text: input.text, url: url.href, from: input.from };
   } catch {
     return null;
   }
 }
 // Observes only paste. It neither fetches nor consumes the editor transaction.
-export function handleUrlPaste(
+function handleUrlPaste(
   view: EditorView,
   event: ClipboardEvent,
-  offer?: (offer: UrlPasteOffer) => void,
+  offer: (offer: UrlPasteOffer) => void,
 ): false {
-  if (!offer || !view.editable || !event.clipboardData || event.clipboardData.files.length)
-    return false;
+  if (!view.editable || !event.clipboardData || event.clipboardData.files.length) return false;
   const { from, to, $from } = view.state.selection;
   const found = detectUrlPaste({
     text: event.clipboardData.getData("text/plain"),
@@ -129,17 +126,17 @@ function anchoredCharacter(doc: Doc, anchor: RelativePosition): string | null {
 }
 
 // An anchor keeps to the character before its position, so `from + 1`
-// anchors the URL's first character and `to` its last.
-function anchorSpan(
+// anchors the span's first character and `to` its last.
+export function anchorSpan(
   positions: CollabPositions,
   state: EditorState,
-  offer: UrlPasteOfferState,
+  offer: Pick<UrlPasteOfferState, "from" | "to" | "text">,
 ): SpanAnchors | null {
-  const start = positions.anchor(state, state, offer.from + 1, -1);
-  const end = positions.anchor(state, state, offer.to, -1);
+  const start = positions.anchor(state, offer.from + 1, -1);
+  const end = positions.anchor(state, offer.to, -1);
   if (!start || !end) return null;
   const anchors = { start, end };
-  const span = anchoredSpan(positions, state, state, anchors, offer.text);
+  const span = anchoredSpan(positions, state, anchors, offer.text);
   return span?.from === offer.from && span.to === offer.to ? anchors : null;
 }
 
@@ -147,22 +144,20 @@ function anchorSpan(
 // positions away. The anchors find the pasted characters themselves, so the
 // span is the person's own paste or nothing: a deleted character, or one that
 // no longer starts or ends the URL, dismisses it.
-function anchoredSpan(
+export function anchoredSpan(
   positions: CollabPositions,
   state: EditorState,
-  old: EditorState,
   anchors: SpanAnchors,
   text: string,
 ): { from: number; to: number } | null {
-  const doc = positions.doc(state, old);
+  const doc = positions.doc();
   if (
-    !doc ||
     anchoredCharacter(doc, anchors.start) !== text[0] ||
     anchoredCharacter(doc, anchors.end) !== text.at(-1)
   )
     return null;
-  const start = positions.position(state, old, anchors.start);
-  const end = positions.position(state, old, anchors.end);
+  const start = positions.position(state, anchors.start);
+  const end = positions.position(state, anchors.end);
   return start === null || end === null ? null : { from: start - 1, to: end };
 }
 
@@ -179,7 +174,7 @@ export function makeUrlPasteOfferPlugin(
     key: urlPasteOfferKey,
     state: {
       init: () => null,
-      apply(tr, value, old, state) {
+      apply(tr, value, _old, state) {
         const meta = tr.getMeta(urlPasteOfferKey) as OfferMeta | undefined;
         if (meta?.type === "dismiss") return null;
         if (pending && tr.getMeta("uiEvent") === "paste") {
@@ -193,7 +188,7 @@ export function makeUrlPasteOfferPlugin(
         let to = tr.mapping.map(value.to, -1);
         if (positions?.isShownChange(tr)) {
           const span = value.anchors
-            ? anchoredSpan(positions, state, old, value.anchors, value.text)
+            ? anchoredSpan(positions, state, value.anchors, value.text)
             : null;
           if (!span) return null;
           ({ from, to } = span);

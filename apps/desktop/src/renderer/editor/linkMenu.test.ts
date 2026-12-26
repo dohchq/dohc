@@ -5,7 +5,18 @@ import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { bridge } from "../bridge";
 import { normalizeLinkUrl } from "../linkActivation";
-import { CLOSED_LINK_MENU_STATE, makeLinkMenuPlugin } from "./linkMenu";
+import * as Y from "yjs";
+import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
+import * as bodySequenceEditor from "@dohc/ydoc-projection/body-sequence-editor";
+import { bodySequencePositions } from "./collabPositions";
+import {
+  CLOSED_LINK_MENU_STATE,
+  makeLinkMenuPlugin,
+  computeLinkMenuState,
+  applyLinkMenu,
+  removeLinkMenu,
+} from "./linkMenu";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
 
@@ -42,6 +53,73 @@ function callHandleDomClick(
 async function flushExternalOpen(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
+
+describe("a link menu in a live note", () => {
+  it.each(["apply", "remove", "insert", "replace"])("tracks the original text for %s", (action) => {
+    const ydoc = markdownToYDoc("one two");
+    const peer = new Y.Doc();
+    const sequence = peer.getText("sequence");
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(ydoc));
+    peer.on("update", (update: Uint8Array) => Y.applyUpdate(ydoc, update));
+    const editor = new Editor({
+      extensions: [
+        StarterKit.configure({
+          trailingNode: false,
+          undoRedo: false,
+          link: { openOnClick: false, linkOnPaste: false },
+        }),
+        BodySequence.configure({
+          sequence: ydoc.getText("sequence"),
+          containers: ydoc.getMap("containers"),
+        }),
+      ],
+    });
+    try {
+      const positions = bodySequencePositions(ydoc, { BodySequence, editor: bodySequenceEditor });
+      if (action === "remove")
+        editor
+          .chain()
+          .setTextSelection({ from: 5, to: 8 })
+          .setLink({ href: "https://example.com" })
+          .run();
+      const menu = computeLinkMenuState(
+        editor.view,
+        { from: 5, to: action === "insert" ? 5 : 8 },
+        positions,
+      );
+      if (!menu.open) throw new Error("No link menu");
+      let offset = 0;
+      for (const { insert } of sequence.toDelta()) {
+        if (typeof insert === "string" && insert.includes("one two")) break;
+        offset += typeof insert === "string" ? insert.length : 1;
+      }
+      if (action === "replace") {
+        peer.transact(() => {
+          sequence.delete(offset + 4, 3);
+          sequence.insert(offset + 4, "two");
+        });
+        applyLinkMenu(editor, menu, "https://example.com");
+        expect(editor.getHTML()).toBe("<p>one two</p>");
+        return;
+      }
+      sequence.insert(offset, "new ");
+      expect(editor.getText()).toBe("new one two");
+      if (action === "remove") {
+        expect(editor.getHTML()).toContain("two</a>");
+        removeLinkMenu(editor, menu);
+        expect(editor.getHTML()).toBe("<p>new one two</p>");
+      } else {
+        expect(applyLinkMenu(editor, menu, "https://example.com")).toBe(true);
+        expect(editor.getHTML()).toContain("new one <a ");
+        expect(editor.getHTML()).toContain(action === "insert" ? "</a>two" : "two</a>");
+      }
+    } finally {
+      editor.destroy();
+      ydoc.destroy();
+      peer.destroy();
+    }
+  });
+});
 
 describe("normalizeLinkUrl", () => {
   it("refuses dangerous or unrecognized declared schemes", () => {
