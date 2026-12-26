@@ -9,16 +9,6 @@ const mocks = vi.hoisted(() => ({
   undoRun: vi.fn(async () => undefined),
   refresh: vi.fn(async () => undefined),
   activityListener: null as null | ((event: { workspaceId?: string }) => void),
-  diffProps: {
-    current: null as null | {
-      tabPath?: string;
-      onPathResolved?: (momentId: string, path: string | null) => void;
-      registerActiveUndo?: (
-        handler: { acceptsEvent: (event: Event) => boolean; run: () => Promise<void> } | null,
-      ) => void;
-    },
-  },
-  diffReadCount: { current: 0 },
 }));
 
 vi.mock("../shell/useHistoryPage", () => ({
@@ -44,18 +34,16 @@ vi.mock("../workbench/EngineMomentDiffPage", async () => {
   const { useEffect } = await import("react");
   return {
     EngineMomentDiffPage: (props: {
-      tabPath: string;
+      momentId: string;
       onPathResolved?: (momentId: string, path: string | null) => void;
       registerActiveUndo?: (
         handler: { acceptsEvent: (event: Event) => boolean; run: () => Promise<void> } | null,
       ) => void;
     }) => {
-      mocks.diffProps.current = props;
-      const { tabPath, onPathResolved, registerActiveUndo } = props;
+      const { momentId, onPathResolved, registerActiveUndo } = props;
       useEffect(() => {
-        mocks.diffReadCount.current += 1;
-        onPathResolved?.("moment-1", "notes/a.md");
-      }, [tabPath, onPathResolved]);
+        onPathResolved?.(momentId, "notes/a.md");
+      }, [momentId, onPathResolved]);
       useEffect(() => {
         registerActiveUndo?.({
           acceptsEvent: () => true,
@@ -63,15 +51,13 @@ vi.mock("../workbench/EngineMomentDiffPage", async () => {
         });
         return () => registerActiveUndo?.(null);
       }, [registerActiveUndo]);
-      return <div data-testid="mock-diff">{tabPath}</div>;
+      return <div data-testid="mock-diff">{momentId}</div>;
     },
   };
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.diffReadCount.current = 0;
-  mocks.diffProps.current = null;
   mocks.activityListener = null;
   vi.stubGlobal("dohcDesktop", {
     platform: "win32",
@@ -104,7 +90,7 @@ describe("CanvasHomeHistoryModal", () => {
         onClose={vi.fn()}
       />,
     );
-    await screen.findByTestId("mock-diff");
+    expect((await screen.findByTestId("mock-diff")).textContent).toBe("moment-1");
 
     fireEvent.keyDown(window, { key: "Tab" });
     fireEvent.keyDown(window, { key: "a" });

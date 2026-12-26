@@ -1425,16 +1425,23 @@ export function CollectionPage({
     const scope = draftScope.current();
     const request = draftActions.next();
     try {
-      const latest = await findRecord(
+      const latest = await findCollectionRecord(
         (params) => bridge().queryCollectionRecords({ workspaceId, ...params }),
         collectionPath,
         record.id,
-        null,
-        () => !draftActions.isCurrent(request),
+        { resolveRelations: false, superseded: () => !draftActions.isCurrent(request) },
       );
       if (!latest || !draftActions.isCurrent(request)) return;
-      if (!latest.record) {
-        onError(latest.problem, null);
+      if (latest.status === "limit") {
+        onError(
+          "dohc could not find this draft in the first 5,000 records. The draft was not discarded.",
+          null,
+        );
+        return;
+      }
+      if (latest.status === "gone") {
+        onError(RECORD_GONE, null);
+        await refreshStore();
         return;
       }
       if (!latest.record.creationCanDiscard || latest.record.path !== record.path) {

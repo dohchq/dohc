@@ -687,6 +687,7 @@ export function CsvView({
       const { rows, newline } = parseDelimitedRows(text, delimiter);
       tableDraftIdentity.current = { text, delimiter, newline };
       retirePendingUndos();
+      rowsRef.current = rows;
       setGrid({ rows, newline, columns: csvColumns(rows) });
     },
     [delimiter, retirePendingUndos],
@@ -739,7 +740,8 @@ export function CsvView({
         }
       } else {
         rowOffsets = [];
-        nextDraft = stringifyDelimitedRows(nextRows, delimiter, newline, rowOffsets);
+        const bom = previous.text.startsWith("\uFEFF") ? "\uFEFF" : "";
+        nextDraft = stringifyDelimitedRows(nextRows, delimiter, newline, rowOffsets, bom);
         if (nextRows.length && previous.text.endsWith("\n")) nextDraft += newline;
       }
       tableDraftIdentity.current = { text: nextDraft, delimiter, newline, rowOffsets };
@@ -1251,7 +1253,8 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t") {
   let quoted = false;
   let cellStarted = false;
 
-  for (let index = 0; index < text.length; index += 1) {
+  const start = text.startsWith("\uFEFF") ? 1 : 0;
+  for (let index = start; index < text.length; index += 1) {
     const char = text[index];
     if (quoted) {
       if (char === '"' && text[index + 1] === '"') {
@@ -1309,17 +1312,21 @@ function stringifyDelimitedRows(
   delimiter: "," | "\t",
   newline: string,
   rowOffsets: number[],
+  bom: string,
 ): string {
-  let position = 0;
-  return rows
-    .map((row, index) => {
-      const serialized = stringifyDelimitedRow(row, delimiter);
-      if (index <= MAX_CSV_PREVIEW_ROWS) {
-        rowOffsets[index] = position;
-        position += serialized.length + (index < rows.length - 1 ? newline.length : 0);
-        rowOffsets[index + 1] = position;
-      }
-      return serialized;
-    })
-    .join(newline);
+  let position = bom.length;
+  return (
+    bom +
+    rows
+      .map((row, index) => {
+        const serialized = stringifyDelimitedRow(row, delimiter);
+        if (index <= MAX_CSV_PREVIEW_ROWS) {
+          rowOffsets[index] = position;
+          position += serialized.length + (index < rows.length - 1 ? newline.length : 0);
+          rowOffsets[index + 1] = position;
+        }
+        return serialized;
+      })
+      .join(newline)
+  );
 }

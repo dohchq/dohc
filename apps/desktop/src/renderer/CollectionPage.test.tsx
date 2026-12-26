@@ -482,6 +482,35 @@ describe("CollectionPage", () => {
     );
   });
 
+  it("refreshes a draft that disappeared before discard without retrying delivery", async () => {
+    const records = [
+      {
+        ...record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks"),
+        creationDelivery: "pending" as const,
+        creationCanDiscard: true,
+      },
+    ];
+    const api = {
+      ...makeBridge([...records]),
+      pushShareDirectWrites: vi.fn(),
+      deleteWorkspacePath: vi.fn(),
+    };
+    const onError = vi.fn();
+    renderPage(api, undefined, undefined, { onError });
+    const discard = await screen.findByRole("button", { name: "Discard draft" });
+    api.queryCollectionRecords.mockResolvedValue({
+      collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+      records: [],
+      groups: null,
+      nextCursor: null,
+    });
+    fireEvent.click(discard);
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Discard draft" })).toBeNull());
+    expect(api.pushShareDirectWrites).not.toHaveBeenCalled();
+    expect(api.deleteWorkspacePath).not.toHaveBeenCalled();
+  });
+
   it("keeps View tables readable without record or definition writes", async () => {
     const bridge = makeBridge([record("rec-1", "Shared task")]);
     renderPage(bridge, undefined, undefined, { readOnly: true });
