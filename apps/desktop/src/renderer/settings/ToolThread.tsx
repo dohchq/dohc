@@ -16,14 +16,11 @@ import { THREAD_ROW, moveInRadioGroup, type T3CodeThreadChoice } from "./T3CodeT
 // The thread an agent dohc starts continues in each workspace: a conversation
 // in Claude Code, Codex, or OpenCode in the workspace's folder.
 
-export type ToolThreadTool = ProfileTool;
-export type ToolThreadChoice = T3CodeThreadChoice;
-
 const SEARCH_REST_MS = 250;
-const toolName = (tool: ToolThreadTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
+const toolName = (tool: ProfileTool) => AGENT_TOOLS.find((entry) => entry.id === tool)!.name;
 
 /** What continuing one thread means for the chats it answers. */
-export function toolThreadNote(tool: ToolThreadTool): string {
+export function toolThreadNote(tool: ProfileTool): string {
   const name = toolName(tool);
   return `${name} saves each chat it answers here, including other people's messages, in its folder on this computer. What it reads in one chat, and what the conversation held before, can come up in the workspace's other chats. Close a conversation you pick in ${name} first, so only dohc continues it.`;
 }
@@ -34,17 +31,16 @@ export function toolThreadNote(tool: ToolThreadTool): string {
  */
 export function ToolThreadPicker(props: {
   workspaceId: string;
-  tool: ToolThreadTool;
+  tool: ProfileTool;
   // Null picks New thread, and undefined nothing yet.
-  picked: ToolThreadChoice | null | undefined;
-  onPick: (thread: ToolThreadChoice | null) => void;
+  picked: T3CodeThreadChoice | null | undefined;
+  onPick: (thread: T3CodeThreadChoice | null | undefined) => void;
   newTitle: string;
   searchId: string;
 }) {
   const { workspaceId, tool } = props;
   const [typed, setTyped] = useState("");
   const [query, setQuery] = useState("");
-  const list = useRef<HTMLDivElement>(null);
   const label = useId();
   useEffect(() => {
     const next = typed.trim();
@@ -85,7 +81,11 @@ export function ToolThreadPicker(props: {
           maxLength={200}
           autoComplete="off"
           spellCheck={false}
-          onChange={(event) => setTyped(event.currentTarget.value)}
+          onChange={(event) => {
+            const next = event.currentTarget.value;
+            if (next.trim() !== typed.trim() && props.picked) props.onPick(undefined);
+            setTyped(next);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter") event.preventDefault();
           }}
@@ -93,12 +93,11 @@ export function ToolThreadPicker(props: {
         />
       </div>
       <div
-        ref={list}
         role="radiogroup"
         aria-labelledby={label}
         data-testid="tool-threads"
         inert={typed.trim() !== query}
-        onKeyDown={(event) => moveInRadioGroup(event, list.current)}
+        onKeyDown={moveInRadioGroup}
         className="flex max-h-44 flex-col overflow-y-auto rounded-lg border border-line bg-bg p-1"
       >
         <button
@@ -180,12 +179,12 @@ export function ToolThreadPicker(props: {
 function ChangeToolThreadDialog(props: {
   workspaceId: string;
   agent: Agent;
-  tool: ToolThreadTool;
+  tool: ProfileTool;
   onClose: (changed: boolean) => void;
 }) {
   const { workspaceId, agent, tool } = props;
   // Nothing is picked at first, so one click can't drop the current thread.
-  const [thread, setThread] = useState<ToolThreadChoice | null | undefined>(undefined);
+  const [thread, setThread] = useState<T3CodeThreadChoice | null | undefined>(undefined);
   const [failure, setFailure] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const changes = useRequestSequence([workspaceId, agent.id]);
@@ -275,7 +274,7 @@ function ChangeToolThreadDialog(props: {
 export function ToolThreadRow(props: {
   workspaceId: string;
   agent: Agent;
-  tool: ToolThreadTool;
+  tool: ProfileTool;
   rowClass: string;
   valueClass: string;
   onError?: (message: string, cause?: unknown, retry?: () => Promise<void>) => void;

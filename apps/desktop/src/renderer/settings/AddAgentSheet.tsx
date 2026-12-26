@@ -14,7 +14,9 @@ import {
   preferredNameFromInput,
 } from "@dohc/workspace-contracts/chat-identity-values";
 import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
-import type { ActorPresentation, T3CodeModelChoice } from "../../ipc/bridgeContract";
+import { accountWords } from "@dohc/interface-words/account";
+import { ipcErrorMessage } from "../ipcError";
+import type { T3CodeModelChoice } from "../../ipc/bridgeContract";
 import {
   AGENT_TOOLS,
   PROFILE_TOOLS,
@@ -34,23 +36,23 @@ import { CopyButton } from "../ui/CopyButton";
 import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRadioGroup, type SegmentedOption } from "../ui/SegmentedControl";
 import { AgentToolSymbol } from "../ui/KindGlyph";
+import { agentPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { AgentMcpConfig, MCP_SETUP } from "./AgentMcpConfig";
 import { HueControl, SwitchControl } from "./SettingRow";
 import { T3_CODE, T3CodeChoice, type T3CodeThreadChoice } from "./T3CodeThread";
-import { ToolThreadPicker, toolThreadNote, type ToolThreadChoice } from "./ToolThread";
-import { ToolReadiness, type ReadinessTone } from "./ToolReadiness";
+import { ToolThreadPicker, toolThreadNote } from "./ToolThread";
 
 export type ToolTileState =
   | { status: "ready"; executable: string }
   | { status: "sign-in" | "update" | "not-found" | "unchecked" };
 
-const TILE_STATE: Record<ToolTileState["status"], { text: string; tone: ReadinessTone }> = {
-  ready: { text: "Ready", tone: "ready" },
-  "sign-in": { text: "Sign in first", tone: "blocked" },
-  update: { text: "Update first", tone: "blocked" },
-  "not-found": { text: "Not found", tone: "unknown" },
-  unchecked: { text: "Could not check", tone: "unknown" },
+const TILE_STATE: Record<ToolTileState["status"], { text: string; color: string }> = {
+  ready: { text: "Ready", color: "text-success" },
+  "sign-in": { text: "Sign in first", color: "text-warning" },
+  update: { text: "Update first", color: "text-warning" },
+  "not-found": { text: "Not found", color: "text-muted" },
+  unchecked: { text: "Could not check", color: "text-muted" },
 };
 
 export type RunsWith = ProfileTool | "t3-code" | "mcp" | "link";
@@ -89,20 +91,24 @@ export type NewAgent = {
   idBase: string;
 };
 
-function nameProblem(
+// Why an agent in the settings file can't take this name, or null when it
+// can. `takenElsewhere` names your personal agents, which answer to the same @.
+export function localNameProblem(
   agents: DesktopUserSettings["agents"],
-  value: string,
+  agentId: string,
   takenElsewhere: (name: string) => boolean,
-): string | null {
-  try {
-    const name = preferredNameFromInput(value);
-    if (!name) return "Enter an agent name.";
-    return agentNameTaken(agents, "", name) || takenElsewhere(name)
-      ? "Another agent has this name."
-      : null;
-  } catch {
-    return "This name cannot be used.";
-  }
+) {
+  return (value: string): string | null => {
+    try {
+      const name = preferredNameFromInput(value);
+      if (!name) return "Enter an agent name.";
+      return agentNameTaken(agents, agentId, name) || takenElsewhere(name)
+        ? accountWords.agentNameTaken
+        : null;
+    } catch (cause) {
+      return ipcErrorMessage(cause, "This name cannot be used.");
+    }
+  };
 }
 
 const baseName = (choice: RunsWith) =>
@@ -124,15 +130,8 @@ function isPrivateIpv4(a: number, b: number): boolean {
   );
 }
 
-export function isPrivateServerHost(host: string): boolean {
-  let hostname: string;
-  try {
-    hostname = (host.includes("://") ? new URL(host).hostname : new URL(`https://${host}`).hostname)
-      .toLowerCase()
-      .replace(/\.+$/u, "");
-  } catch {
-    return false;
-  }
+function isPrivateServerHost(hostname: string): boolean {
+  if (!hostname) return false;
   if (hostname.startsWith("[") && hostname.endsWith("]")) {
     const ipv6 = hostname.slice(1, -1);
     if (ipv6 === "::1" || ipv6 === "::") return true;
@@ -173,7 +172,7 @@ export function agentLinkCloudWarning(linkUrl: string): string | null {
     return null;
   }
   const hostname = parsed.hostname.toLowerCase().replace(/\.+$/u, "");
-  if (isPrivateServerHost(parsed.host)) {
+  if (isPrivateServerHost(hostname)) {
     return "This server uses a local or private address. Cloud apps such as Claude and ChatGPT need a public HTTPS server to connect.";
   }
   if (parsed.protocol !== "https:") {
@@ -185,15 +184,8 @@ export function agentLinkCloudWarning(linkUrl: string): string | null {
   return null;
 }
 
-const HAS_SETUP: ReadonlySet<RunsWith> = new Set([...PROFILE_TOOLS, "t3-code", "mcp", "link"]);
 const isProfileTool = (choice: RunsWith | null): choice is ProfileTool =>
   (PROFILE_TOOLS as readonly (RunsWith | null)[]).includes(choice);
-
-const presentationFor = (hue: AgentHue): ActorPresentation => ({
-  group: "",
-  hue: hue === "olive" ? null : hue,
-  self: false,
-});
 
 export function AddAgentSheet(props: {
   workspaceId: string;
@@ -245,7 +237,7 @@ export function AddAgentSheet(props: {
     !looking &&
     (props.detectionFailed || tools.some((tool) => props.toolState(tool)?.status !== "ready"));
   const [setup, setSetup] = useState(false);
-  const onSetup = setup && choice !== null && HAS_SETUP.has(choice);
+  const onSetup = setup && choice !== null;
   const formRef = useRef<HTMLFormElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -314,7 +306,7 @@ export function AddAgentSheet(props: {
   // Kept with its tool, so another tool's choice never carries over.
   const [pickedThread, setPickedThread] = useState<{
     tool: RunsWith;
-    thread: ToolThreadChoice;
+    thread: T3CodeThreadChoice;
   } | null>(null);
   const toolThread = pickedThread?.tool === choice ? pickedThread.thread : null;
   const [memory] = useState(() => crypto.randomUUID());
@@ -327,11 +319,11 @@ export function AddAgentSheet(props: {
   const [enabled, setEnabled] = useState(true);
   const [shownError, setShownError] = useState(false);
   const problem =
-    nameProblem(props.agents, name, props.takenElsewhere) ??
+    localNameProblem(props.agents, "", props.takenElsewhere)(name) ??
     (choice === "t3-code" && !agentHandle(name.trim())
       ? "Use a shorter name with a letter or digit."
       : null);
-  const error = problem === "Another agent has this name." || shownError ? problem : null;
+  const error = problem === accountWords.agentNameTaken || shownError ? problem : null;
   const handle = problem ? "" : agentHandle(name.trim());
   const [savedMcp, setSavedMcp] = useState<{ id: string; name: string } | null>(null);
   const displayName = savedMcp?.name ?? name;
@@ -349,7 +341,7 @@ export function AddAgentSheet(props: {
       return;
     }
     if (choice === null) return;
-    if (!onSetup && HAS_SETUP.has(choice)) {
+    if (!onSetup) {
       if (choice !== "link" && problem) {
         setShownError(true);
         const field = document.getElementById("agent-add-name");
@@ -363,10 +355,8 @@ export function AddAgentSheet(props: {
     if (choice === "link" || props.adding) return;
     if (problem) {
       setShownError(true);
-      if (onSetup) {
-        setTyped(name);
-        turn("name");
-      }
+      setTyped(name);
+      turn("name");
       return;
     }
     const trimmed = preferredNameFromInput(name)!;
@@ -433,9 +423,10 @@ export function AddAgentSheet(props: {
         value: tool,
         label: toolName,
         detail: found ? (
-          <ToolReadiness tone={TILE_STATE[found.status].tone} className="min-w-0">
+          <span className={`flex min-w-0 items-center gap-1 ${TILE_STATE[found.status].color}`}>
+            {found.status === "ready" ? <Check size={12} aria-hidden className="shrink-0" /> : null}
             {TILE_STATE[found.status].text}
-          </ToolReadiness>
+          </span>
         ) : props.detectionFailed ? (
           "Could not check"
         ) : (
@@ -509,7 +500,7 @@ export function AddAgentSheet(props: {
               Name
             </label>
             <div className="mt-1.5 flex items-center gap-2">
-              <ChatAvatar name={name} kind="agent" presentation={presentationFor(hue)} />
+              <ChatAvatar name={name} kind="agent" presentation={agentPresentation(hue)} />
               <input
                 id="agent-add-name"
                 data-testid="agent-add-name"
@@ -796,14 +787,14 @@ export function AddAgentSheet(props: {
           <div hidden={onSetup} className={onSetup ? "hidden" : "flex flex-col gap-4"}>
             {choosePage}
           </div>
-          {choice !== null && HAS_SETUP.has(choice) ? (
+          {choice !== null ? (
             <div hidden={!onSetup} className={onSetup ? "flex flex-col gap-4" : "hidden"}>
               {choice !== "link" ? (
                 <div data-testid="agent-add-summary" className="flex min-w-0 items-center gap-2.5">
                   <ChatAvatar
                     name={displayName}
                     kind="agent"
-                    presentation={presentationFor(hue)}
+                    presentation={agentPresentation(hue)}
                     size="row"
                   />
                   <span className="min-w-0 flex-1">
@@ -836,7 +827,7 @@ export function AddAgentSheet(props: {
               Cancel
             </SecondaryButton>
           ) : null}
-          {!onSetup && choice !== null && HAS_SETUP.has(choice) ? (
+          {!onSetup && choice !== null ? (
             <PrimaryButton
               type="submit"
               data-testid="agent-add-next"

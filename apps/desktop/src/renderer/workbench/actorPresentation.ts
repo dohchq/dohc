@@ -1,9 +1,12 @@
 import type { ActorPresentation, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { ACTOR_HUES } from "@dohc/workspace-contracts/actor-presentation";
-import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
+import type { IdentityHue, AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { palette, identityHues } from "../tokens";
 import { chosenHue, settingsAgentHue, subscribeChosenColors } from "./chosenColors";
 
+export function agentPresentation(hue: AgentHue | undefined): ActorPresentation {
+  return { group: "", hue: hue === undefined || hue === "olive" ? null : hue, self: false };
+}
 export const neutralPresentation: ActorPresentation = { group: "", hue: null, self: false };
 export const ownPresentation: ActorPresentation = { group: "own", hue: null, self: true };
 export const ownAgentPresentation: ActorPresentation = {
