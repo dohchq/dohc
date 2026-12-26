@@ -259,7 +259,7 @@ export async function createSharedViewsIpcHarness(
   });
   const recordRefusal = vi.fn<Dependencies["recordShareViewStoreRefusal"]>();
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
-  const { resumeRebuilds } = registerSharedViewsIpcHandlers<string, Event, Operation, Lease>({
+  registerSharedViewsIpcHandlers<string, Event, Operation, Lease>({
     registerHandler: (channel, handler) => {
       expect(handlers.has(channel)).toBe(false);
       handlers.set(channel, handler);
