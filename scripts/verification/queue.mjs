@@ -957,16 +957,22 @@ export async function verifyThroughQueue({
 
 export const nightlyTaskName = "dohc-verification-nightly";
 
-/** The task that submits the nightly verification of main every night at 03:07, and tries again every 10 minutes for an hour if that fails. */
-export function nightlyTaskDefinition(root) {
+function windowsTask(root, nightly) {
   const xml = (text) =>
     text.replace(/[&<>"]/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
-  const command = `--headless pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${join(root, "nightly.ps1")}" -Root "${root}"`;
+  const script = nightly ? "nightly.ps1" : "supervisor.ps1";
+  const command = `--headless pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${join(root, script)}" -Root "${root}"`;
+  // The supervisor starts at logon. A separate timer also covers the session that installed it.
+  const triggers = nightly
+    ? `    <CalendarTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T03:07:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>`
+    : `    <LogonTrigger><Enabled>true</Enabled><UserId>${xml(user)}</UserId></LogonTrigger>
+    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary><Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>`;
+  // Priority 4 is normal: Task Scheduler's default of 7 runs every gate in the lane below normal CPU and I/O priority.
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
-    <CalendarTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T03:07:00</StartBoundary><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
+${triggers}
   </Triggers>
   <Principals><Principal id="Author"><UserId>${xml(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
@@ -974,42 +980,31 @@ export function nightlyTaskDefinition(root) {
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <ExecutionTimeLimit>${nightly ? "PT10M" : "PT0S"}</ExecutionTimeLimit>
     <Priority>4</Priority>
-    <RestartOnFailure><Interval>PT10M</Interval><Count>6</Count></RestartOnFailure>
+    <RestartOnFailure><Interval>${nightly ? "PT10M" : "PT1M"}</Interval><Count>${nightly ? 6 : 999}</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Author"><Exec><Command>conhost.exe</Command><Arguments>${xml(command)}</Arguments></Exec></Actions>
 </Task>
 `;
 }
 
-export function taskDefinition(root) {
-  const xml = (text) =>
-    text.replace(/[&<>"]/gu, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
-  const command = `--headless pwsh.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${join(root, "supervisor.ps1")}" -Root "${root}"`;
-  // Logon starts it. Every five minutes a time trigger restarts a supervisor that died; a logon trigger's own
-  // repetition would only begin at the next logon, leaving the session that installed it unguarded. IgnoreNew keeps one.
-  // Priority 4 is normal: Task Scheduler's default of 7 runs every gate in the lane below normal CPU and I/O priority.
-  return `<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers>
-    <LogonTrigger><Enabled>true</Enabled><UserId>${xml(user)}</UserId></LogonTrigger>
-    <TimeTrigger><Enabled>true</Enabled><StartBoundary>2026-01-01T00:00:00</StartBoundary><Repetition><Interval>PT5M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition></TimeTrigger>
-  </Triggers>
-  <Principals><Principal id="Author"><UserId>${xml(user)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <StartWhenAvailable>true</StartWhenAvailable>
-    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>4</Priority>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
-  </Settings>
-  <Actions Context="Author"><Exec><Command>conhost.exe</Command><Arguments>${xml(command)}</Arguments></Exec></Actions>
-</Task>
-`;
+export const taskDefinition = (root) => windowsTask(root, false);
+/** Submit at 03:07 and retry every 10 minutes for an hour if that fails. */
+export const nightlyTaskDefinition = (root) => windowsTask(root, true);
+
+function registerTask(name, path, definition) {
+  writeFileSync(path, `\uFEFF${definition}`, "utf16le");
+  const created = spawnSync("schtasks.exe", ["/create", "/tn", name, "/xml", path, "/f"], {
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  if (created.status !== 0) {
+    const label = name === taskName ? "service" : "nightly";
+    throw new Error(
+      `Task Scheduler refused the ${label} task: ${created.stderr || created.stdout}`,
+    );
+  }
 }
 
 export const plistText = (text) =>
@@ -1196,28 +1191,9 @@ async function install(root, ref) {
     copyFileSync(join(dir, "scripts/verification/queue-nightly.ps1"), join(root, "nightly.ps1"));
     const definition = join(root, "task.xml");
     const task = existsSync(definition) ? readFileSync(definition) : null;
-    writeFileSync(definition, `﻿${taskDefinition(root)}`, "utf16le");
+    registerTask(taskName, definition, taskDefinition(root));
     changed ||= !task?.equals(readFileSync(definition));
-    const created = spawnSync(
-      "schtasks.exe",
-      ["/create", "/tn", taskName, "/xml", definition, "/f"],
-      { encoding: "utf8", windowsHide: true },
-    );
-    if (created.status !== 0)
-      throw new Error(
-        `Task Scheduler refused the service task: ${created.stderr || created.stdout}`,
-      );
-    const nightlyDefinition = join(root, "nightly-task.xml");
-    writeFileSync(nightlyDefinition, `﻿${nightlyTaskDefinition(root)}`, "utf16le");
-    const nightly = spawnSync(
-      "schtasks.exe",
-      ["/create", "/tn", nightlyTaskName, "/xml", nightlyDefinition, "/f"],
-      { encoding: "utf8", windowsHide: true },
-    );
-    if (nightly.status !== 0)
-      throw new Error(
-        `Task Scheduler refused the nightly task: ${nightly.stderr || nightly.stdout}`,
-      );
+    registerTask(nightlyTaskName, join(root, "nightly-task.xml"), nightlyTaskDefinition(root));
   } else changed = (await registerLaunchAgents(root)) || changed;
   if (serviceState(root).alive && previous !== short) {
     // The running service exits when idle; the supervisor then starts this one.
