@@ -108,12 +108,11 @@ export function validateSettings(settings) {
     }
     if (
       !/^[1-9]\d*$/.test(settings.DOHC_POSTGRES_PORT ?? "") ||
-      Number(settings.DOHC_POSTGRES_PORT) < 1 ||
       Number(settings.DOHC_POSTGRES_PORT) > 65535
     ) {
       errors.push("Set DOHC_POSTGRES_PORT to your database port.");
     }
-    if (!/^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(settings.DOHC_POSTGRES_CA_FILE ?? "")) {
+    if (!absolutePath.test(settings.DOHC_POSTGRES_CA_FILE ?? "")) {
       errors.push(
         "Set DOHC_POSTGRES_CA_FILE to the absolute path of your database provider's CA certificate.",
       );
@@ -170,7 +169,7 @@ export function validateSettings(settings) {
     } else if (host === domain || host.endsWith(`.${domain}`))
       errors.push("Keep DOHC_PUBLIC_HOST outside DOHC_SHARE_WEB_APP_DOMAIN.");
     for (const name of appCertificate) {
-      if (!/^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(settings[name] ?? ""))
+      if (!absolutePath.test(settings[name] ?? ""))
         errors.push(
           `Set ${name} to the absolute path of the app domain's origin certificate file.`,
         );
@@ -264,7 +263,6 @@ export function validateSettings(settings) {
       name.trim(),
     );
     if (
-      environments &&
       settings.DOHC_RELAY_APNS_ENVIRONMENTS &&
       (!environments.every((name) => ["production", "sandbox"].includes(name)) ||
         new Set(environments).size !== environments.length)
@@ -276,7 +274,7 @@ export function validateSettings(settings) {
       if (settings[name] && !/^[A-Z0-9]{10}$/.test(settings[name]))
         errors.push(`Set ${name} to the 10-character ID from your Apple Developer account.`);
     const key = settings.DOHC_RELAY_APNS_KEY_FILE;
-    if (key && (!/^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(key) || !isFile(key)))
+    if (key && !absoluteEntry(key, "isFile"))
       errors.push(
         "Set DOHC_RELAY_APNS_KEY_FILE to the absolute path of the APNs auth key (.p8) on this server.",
       );
@@ -289,10 +287,7 @@ export function validateSettings(settings) {
         "Keep DOHC_RELAY_APNS_KEY_FILE outside DOHC_DATA_DIRECTORY. A deployment archive copies the deployment's folders.",
       );
   }
-  if (
-    settings.DOHC_DATA_DIRECTORY &&
-    !/^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(settings.DOHC_DATA_DIRECTORY)
-  ) {
+  if (settings.DOHC_DATA_DIRECTORY && !absolutePath.test(settings.DOHC_DATA_DIRECTORY)) {
     errors.push(
       "Set DOHC_DATA_DIRECTORY to an absolute folder on the data disk, or leave it empty.",
     );
@@ -336,16 +331,10 @@ export const realPath = (path) => {
   }
 };
 
-const isFile = (path) => {
-  try {
-    return statSync(path).isFile();
-  } catch {
-    return false;
-  }
-};
+const absolutePath = /^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/;
 const absoluteEntry = (path, kind) => {
   try {
-    return /^(\/(?!\.\.?(\/|$))[a-zA-Z0-9._-]+)+$/.test(path) && statSync(path)[kind]();
+    return absolutePath.test(path) && statSync(path)[kind]();
   } catch {
     return false;
   }
@@ -485,12 +474,10 @@ export function gatewayConfigHash(settings, cwd = process.cwd()) {
       hash.update("\0");
       hash.update(bytes);
     } catch (error) {
-      if (error?.code !== "ENOENT") {
-        throw new Error(
-          `Could not read gateway configuration file ${file}. Run with permissions that can read it, such as sudo.`,
-        );
-      }
-      hash.update("missing");
+      if (error?.code === "ENOENT") throw new Error(`Missing gateway configuration file ${file}.`);
+      throw new Error(
+        `Could not read gateway configuration file ${file}. Run with permissions that can read it, such as sudo.`,
+      );
     }
     hash.update("\0");
   }
@@ -604,7 +591,7 @@ export function completedComposeServices(stdout) {
         .filter(Boolean)
         .map((line) => JSON.parse(line));
   const byService = new Map();
-  for (const entry of Array.isArray(entries) ? entries : []) {
+  for (const entry of entries) {
     if (!entry?.Service || isOneOffContainer(entry)) continue;
     const list = byService.get(entry.Service) ?? [];
     list.push(entry);
@@ -613,7 +600,6 @@ export function completedComposeServices(stdout) {
   const completed = new Set();
   for (const [service, list] of byService) {
     if (
-      list.length > 0 &&
       list.every(
         (entry) =>
           String(entry.State ?? "").toLowerCase() === "exited" && Number(entry.ExitCode) === 0,
@@ -624,68 +610,44 @@ export function completedComposeServices(stdout) {
   return completed;
 }
 
+function startupWaves(extraServices) {
+  if (Array.isArray(extraServices.waves)) return extraServices.waves;
+  // Also accept a flat list or separate one-shot and long-running lists.
+  const oneShot = new Set(extraServices.oneShot ?? []);
+  const names = Array.isArray(extraServices) ? extraServices : (extraServices.longRunning ?? []);
+  return [
+    ...Array.from(oneShot, (service) => ({ kind: "one-shot", service })),
+    { kind: "long-running", services: names.filter((name) => !oneShot.has(name)) },
+  ];
+}
+
 export function rollingUpdateSteps(settings, alreadyRunning, extraServices = []) {
-  let extraSteps = [];
-  if (!Array.isArray(extraServices) && Array.isArray(extraServices.waves)) {
-    extraSteps = extraServices.waves.flatMap((wave) => {
-      if (wave.kind === "one-shot") {
-        if (!wave.service || bundledComposeServices.has(wave.service)) return [];
-        return [
-          ["up", "--no-deps", "--force-recreate", "--exit-code-from", wave.service, wave.service],
-        ];
-      }
-      const names = [...new Set(wave.services ?? [])].filter(
-        (service) => service && !bundledComposeServices.has(service),
-      );
-      return names.length
-        ? [
-            [
-              "up",
-              "-d",
-              "--no-deps",
-              "--wait",
-              "--wait-timeout",
-              String(startupWaitSeconds),
-              ...names,
-            ],
-          ]
-        : [];
-    });
-  } else {
-    const oneShotList = Array.isArray(extraServices) ? [] : (extraServices.oneShot ?? []);
-    const longRunningList = Array.isArray(extraServices)
-      ? extraServices
-      : (extraServices.longRunning ?? []);
-    const oneShot = [...new Set(oneShotList)].filter(
-      (service) => service && !bundledComposeServices.has(service),
-    );
-    const oneShotSet = new Set(oneShot);
-    const longRunning = [...new Set(longRunningList)].filter(
-      (service) => service && !bundledComposeServices.has(service) && !oneShotSet.has(service),
-    );
-    extraSteps = [
-      ...oneShot.map((service) => [
-        "up",
-        "--no-deps",
-        "--force-recreate",
-        "--exit-code-from",
-        service,
-        service,
-      ]),
-      ...(longRunning.length
-        ? [
-            [
-              "up",
-              "-d",
-              "--no-deps",
-              "--wait",
-              "--wait-timeout",
-              String(startupWaitSeconds),
-              ...longRunning,
-            ],
-          ]
-        : []),
-    ];
+  const longRunningStep = (names) => [
+    "up",
+    "-d",
+    "--no-deps",
+    "--wait",
+    "--wait-timeout",
+    String(startupWaitSeconds),
+    ...names,
+  ];
+  const oneShotStep = (name) => [
+    "up",
+    "--no-deps",
+    "--force-recreate",
+    "--exit-code-from",
+    name,
+    name,
+  ];
+  const isExtra = (name) => name && !bundledComposeServices.has(name);
+  const extraSteps = [];
+  for (const wave of startupWaves(extraServices)) {
+    if (wave.kind === "one-shot") {
+      if (isExtra(wave.service)) extraSteps.push(oneShotStep(wave.service));
+    } else {
+      const names = [...new Set(wave.services)].filter(isExtra);
+      if (names.length) extraSteps.push(longRunningStep(names));
+    }
   }
   return [
     ...(settings.DOHC_POSTGRES_HOST
@@ -693,16 +655,7 @@ export function rollingUpdateSteps(settings, alreadyRunning, extraServices = [])
       : [["up", "-d", "--no-deps", "--wait", "--wait-timeout", "120", "postgres"]]),
     ["run", "--rm", "--no-deps", "-T", "postgres-migrate"],
     ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "60", "gateway"],
-    [
-      "up",
-      "-d",
-      "--no-deps",
-      "--wait",
-      "--wait-timeout",
-      String(startupWaitSeconds),
-      "workspace-api",
-      "sync-relay",
-    ],
+    longRunningStep(["workspace-api", "sync-relay"]),
     ["up", "-d", "--no-deps", "--wait", "--wait-timeout", "180", "share-web"],
     ...(settings.DOHC_SNAPSHOT_S3_BUCKET
       ? [["up", "-d", "--no-deps", "relay-snapshot"]]
@@ -1006,6 +959,13 @@ export function storageWriters(config, volumes, run) {
   const volumeNames = new Set(Object.values(config.volumes ?? {}).map((volume) => volume.name));
   // A writable mount of a deployment folder, or of a folder inside or above it, can change deployment data.
   const storage = storageFolders(config, volumes);
+  const resolvedStorage = storage.map(realPath);
+  const reachesStorage = (path) => {
+    if (!path) return false;
+    if (storage.some((folder) => overlapping(path, folder))) return true;
+    const resolved = realPath(path);
+    return resolvedStorage.some((folder) => overlapping(resolved, folder));
+  };
   return () => {
     const ids = run(["ps", "--quiet"]).trim().split(/\r?\n/).filter(Boolean);
     if (!ids.length) return [];
@@ -1030,9 +990,7 @@ export function storageWriters(config, volumes, run) {
     return writable.filter(
       ({ mount }) =>
         (mount.Type === "volume" && volumeNames.has(mount.Name)) ||
-        [normalizeDirectory(mount.Source), devices.get(mount.Name)].some(
-          (path) => path && storage.some((folder) => overlapping(path, folder)),
-        ),
+        [normalizeDirectory(mount.Source), devices.get(mount.Name)].some(reachesStorage),
     );
   };
 }

@@ -39,9 +39,13 @@ try {
       "Commit the release source before building. Use --allow-dirty only for a local proof.",
     );
   const budget = resolveBuildBudget(),
+    floor = budget?.diskFloorGb ?? 40,
     free = freeDiskGb(process.cwd());
-  if (free === null || free < (budget?.diskFloorGb ?? 40))
-    throw new Error("Release build requires at least 40 GB of verified free disk space.");
+  if (free === null || free < floor)
+    throw new Error(
+      `Release build requires at least ${floor} GB of free disk space. ` +
+        (free === null ? "Could not verify free space." : `Found ${free.toFixed(1)} GB free.`),
+    );
   if (budget) slot = await acquireBuildSlot(budget);
   run("docker", [
     "build",
@@ -80,13 +84,11 @@ try {
     "tools/self-host/compose.cloudflare-apps.yml",
     "tools/self-host/compose.caddy-routes.yml",
     "scripts/self-host/refresh-cloudflare-ranges.mjs",
-    ...[
-      "scripts/self-host/recovery.mjs",
-      "scripts/self-host/archive.mjs",
-      "docs/how-to/self-host.md",
-      "docs/how-to/self-host-recovery.md",
-      "services/share-web/README.md",
-    ].filter(existsSync),
+    "scripts/self-host/recovery.mjs",
+    "scripts/self-host/archive.mjs",
+    "docs/how-to/self-host.md",
+    "docs/how-to/self-host-recovery.md",
+    "services/share-web/README.md",
   ];
   for (const path of files) {
     const destination = join(output, path);

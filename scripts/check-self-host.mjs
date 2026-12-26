@@ -24,14 +24,14 @@ const { values } = parseArgs({
   },
 });
 const envFile = values["env-path"];
-const docker = (args) =>
-  spawnSync("docker", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+const docker = (args, env = process.env) =>
+  spawnSync("docker", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env });
 const checks = [];
 const record = (name, ok, detail = "") => {
   checks.push(ok);
   console.log(`[${ok ? "ok" : "missing"}] ${name}${detail ? ` - ${detail}` : ""}`);
 };
-const version = spawnSync("docker", ["compose", "version", "--short"], { encoding: "utf8" });
+const version = docker(["compose", "version", "--short"]);
 const supportedCompose = version.status === 0 && supportedComposeVersion(version.stdout ?? "");
 record(
   "Docker Compose",
@@ -58,9 +58,7 @@ else {
   if (settings) record("self-host env values", errors.length === 0, errors.join(" "));
   // Invalid settings never reach Docker or the database.
   if (settings && supportedCompose && errors.length === 0) {
-    const compose = spawnSync("docker", composeArgs(envFile, settings, "config", "--services"), {
-      encoding: "utf8",
-    });
+    const compose = docker(composeArgs(envFile, settings, "config", "--services"));
     const services = new Set((compose.stdout ?? "").trim().split(/\r?\n/).filter(Boolean));
     for (const service of [
       ...(settings.DOHC_POSTGRES_HOST ? [] : ["postgres"]),
@@ -106,17 +104,15 @@ else {
             env,
           }).status === 0;
         if (upOk) {
-          const before = spawnSync(
-            "docker",
+          const before = docker(
             composeArgs(envFile, settings, "ps", "--status", "running", "--services"),
-            { encoding: "utf8", env },
+            env,
           );
           const alreadyRunning = new Set(
             (before.stdout ?? "").trim().split(/\r?\n/).filter(Boolean),
           );
           if (!settings.DOHC_SNAPSHOT_S3_BUCKET) {
-            const snapshotContainer = spawnSync(
-              "docker",
+            const snapshotContainer = docker(
               composeArgs(
                 envFile,
                 settings,
@@ -127,7 +123,7 @@ else {
                 "--quiet",
                 "relay-snapshot",
               ),
-              { encoding: "utf8", env },
+              env,
             );
             if (snapshotContainer.status === 0 && (snapshotContainer.stdout ?? "").trim()) {
               alreadyRunning.add("relay-snapshot");
@@ -158,10 +154,8 @@ else {
         record("compose startup", upOk);
       }
       if (upOk) {
-        const ready = spawnSync(
-          "docker",
+        const ready = docker(
           composeArgs(envFile, settings, "ps", "--status", "running", "--services"),
-          { encoding: "utf8" },
         );
         const running = new Set((ready.stdout ?? "").trim().split(/\r?\n/).filter(Boolean));
         for (const service of [
@@ -173,10 +167,8 @@ else {
         ])
           record(`running service:${service}`, ready.status === 0 && running.has(service));
         if (extra.oneShot.length) {
-          const exited = spawnSync(
-            "docker",
+          const exited = docker(
             composeArgs(envFile, settings, "ps", "--all", "--format", "json", ...extra.oneShot),
-            { encoding: "utf8" },
           );
           let completed = new Set();
           let parseOk = exited.status === 0;
