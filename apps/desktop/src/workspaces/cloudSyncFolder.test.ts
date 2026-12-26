@@ -1,16 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { mkdir, readdir, rename } from "node:fs/promises";
+import { createTestScratch } from "./testTemp";
 import {
   type CloudSyncFolderProbe,
   type GoogleDriveSqliteRoots,
   detectCloudSyncFolder,
+  createCloudSyncConfirmationTracker,
+  matchesRegisteredWorkspaceRoot,
+  readGoogleDriveRootsFromSqlite,
 } from "./cloudSyncFolder";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 
 function windowsComputer(
   options: {
-    platform?: NodeJS.Platform;
     env?: Record<string, string | undefined>;
-    links?: Record<string, string>;
-    files?: Record<string, string>;
     reg?: Record<string, string>;
     googleDriveSqlite?: Partial<GoogleDriveSqliteRoots>;
   } = {},
@@ -24,19 +32,10 @@ function windowsComputer(
     ...options.env,
   };
   return {
-    platform: options.platform ?? "win32",
+    platform: "win32",
     env,
-    realpath: async (path) => {
-      if (options.links && path in options.links) return options.links[path]!;
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    },
-    readFile: async (path) => {
-      const hit = Object.entries(options.files ?? {}).find(
-        ([candidate]) => candidate.toLowerCase() === path.toLowerCase(),
-      );
-      if (hit) return hit[1];
-      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-    },
+    realpath: missingFile,
+    readFile: missingFile,
     regQuery: async (args) => {
       const key = args[1] ?? "";
       const hit = Object.entries(options.reg ?? {}).find(
@@ -51,7 +50,53 @@ function windowsComputer(
   };
 }
 
+async function missingFile(): Promise<never> {
+  throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+}
+
+it("persists confirmed roots across restarts and distinguishes similar folder names", async () => {
+  const root = await createTestScratch("dohc-cloud-confirm-");
+  const chosen = join(root, "Photos");
+  await mkdir(chosen);
+  const state = join(root, "state");
+  const open = () =>
+    createCloudSyncConfirmationTracker({ filePath: () => join(state, "confirmed.json") });
+  if (process.platform === "win32") {
+    vi.mocked(rename).mockRejectedValueOnce(
+      Object.assign(new Error("File busy"), { code: "EBUSY" }),
+    );
+  }
+  await open().confirm(chosen);
+  const reopened = open();
+  expect(await reopened.isConfirmed(join(chosen, "Summer"))).toBe(true);
+  expect(await reopened.isConfirmed(join(root, "Photos-old"))).toBe(false);
+  expect(await matchesRegisteredWorkspaceRoot(chosen, [chosen])).toBe(true);
+  expect(await matchesRegisteredWorkspaceRoot(join(chosen, "Summer"), [chosen])).toBe(false);
+  expect(await readdir(state)).toEqual(["confirmed.json"]);
+});
+
+it("leaves a missing Drive preferences database absent", async () => {
+  const root = await createTestScratch("dohc-cloud-preferences-");
+  expect(await readGoogleDriveRootsFromSqlite(join(root, "missing.db"))).toEqual({
+    mirroredRoots: [],
+    mountPoints: [],
+  });
+  expect(await readdir(root)).toEqual([]);
+});
+
 describe("detectCloudSyncFolder", () => {
+  it("excludes the Windows system drive from streamed Drive mounts regardless of environment key casing", async () => {
+    const probe = windowsComputer({
+      env: { SystemDrive: undefined, SYSTEMDRIVE: "D:" },
+      googleDriveSqlite: { mountPoints: ["D:", "G:"] },
+    });
+    await expect(detectCloudSyncFolder("D:\\Work", probe)).resolves.toBeNull();
+    await expect(detectCloudSyncFolder("G:\\Work", probe)).resolves.toEqual({
+      service: "Google Drive",
+      syncRoot: "G:\\",
+    });
+  });
+
   it("detects OneDrive from environment variables and respects folder boundaries", async () => {
     const probe = windowsComputer({
       env: {

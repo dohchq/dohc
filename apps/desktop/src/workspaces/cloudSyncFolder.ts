@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
-import { access, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { atomicWriteFile } from "../atomicReplaceFile";
 import { CLOUD_SYNC_CANCELLED_ERROR } from "../ipc/errorWords";
 
 export interface CloudSyncFolderMatch {
@@ -20,7 +21,7 @@ export interface CloudSyncFolderProbe {
   realpath: (path: string) => Promise<string>;
   readFile: (path: string) => Promise<string>;
   regQuery: (args: readonly string[]) => Promise<string | null>;
-  readGoogleDriveSqlite?: (dbPath: string) => Promise<GoogleDriveSqliteRoots>;
+  readGoogleDriveSqlite: (dbPath: string) => Promise<GoogleDriveSqliteRoots>;
 }
 
 export function cloudSyncFolderCancelledError(): Error {
@@ -58,11 +59,6 @@ export async function readGoogleDriveRootsFromSqlite(
   dbPath: string,
 ): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
-  try {
-    await access(dbPath);
-  } catch {
-    return empty;
-  }
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
@@ -146,13 +142,8 @@ function isDriveRoot(normalized: string): boolean {
 }
 
 function systemDriveRoot(env: Readonly<Record<string, string | undefined>>): string {
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === "systemdrive" && value) {
-      const normalized = normalizeWindowsPath(value);
-      if (normalized && isDriveRoot(normalized)) return normalized;
-    }
-  }
-  return "c:";
+  const root = normalizeWindowsPath(envDir(env, "SystemDrive") ?? "");
+  return root && isDriveRoot(root) ? root : "c:";
 }
 
 function expandEnvVars(
@@ -485,12 +476,11 @@ async function readDropboxInfoRoots(probe: CloudSyncFolderProbe): Promise<Candid
 
 async function readGoogleDriveSqlite(probe: CloudSyncFolderProbe): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
-  const reader = probe.readGoogleDriveSqlite;
   const localAppData = envDir(probe.env, "LOCALAPPDATA");
-  if (!reader || !localAppData) return empty;
+  if (!localAppData) return empty;
   const dbPath = win32.join(localAppData, "Google", "DriveFS", "root_preference_sqlite.db");
   try {
-    return await reader(dbPath);
+    return await probe.readGoogleDriveSqlite(dbPath);
   } catch {
     return empty;
   }
@@ -683,19 +673,16 @@ export async function confirmCloudSyncFolder(
   return response === USE_CLOUD_FOLDER;
 }
 
-async function pathVariants(
-  folderPath: string,
-  resolveReal: (path: string) => Promise<string>,
-): Promise<string[]> {
+async function pathVariants(folderPath: string): Promise<string[]> {
   const out = new Set<string>();
   const raw = normalizeWindowsPath(folderPath);
   if (raw) out.add(raw);
-  const resolved = await resolveExistingPath(folderPath, resolveReal);
+  const resolved = await resolveExistingPath(folderPath, realpath);
   if (resolved) {
     const norm = normalizeWindowsPath(resolved);
     if (norm) out.add(norm);
   }
-  // Non-Windows test seams can pass POSIX paths.
+  // Registered roots can also be POSIX paths.
   if (out.size === 0 && folderPath.trim()) {
     const posix = folderPath.trim().replace(/\/+$/u, "");
     if (posix) out.add(posix);
@@ -710,13 +697,12 @@ async function pathVariants(
 export async function matchesRegisteredWorkspaceRoot(
   picked: string,
   registeredRoots: readonly string[],
-  resolveReal: (path: string) => Promise<string> = (path) => realpath(path),
 ): Promise<boolean> {
   if (registeredRoots.length === 0) return false;
-  const pickedSet = new Set(await pathVariants(picked, resolveReal));
+  const pickedSet = new Set(await pathVariants(picked));
   if (pickedSet.size === 0) return false;
   for (const root of registeredRoots) {
-    const variants = await pathVariants(root, resolveReal);
+    const variants = await pathVariants(root);
     if (variants.some((variant) => pickedSet.has(variant))) return true;
   }
   return false;
@@ -727,41 +713,19 @@ export async function matchesRegisteredWorkspaceRoot(
  * so opening or creating a workspace inside that root does not fire a
  * duplicate post-open toast even if the app quits before the check finishes.
  */
-export function createCloudSyncConfirmationTracker(options?: {
-  filePath?: () => string;
-  resolveReal?: (path: string) => Promise<string>;
-  readFile?: (path: string) => Promise<string>;
-  writeAtomic?: (file: string, content: string) => Promise<void>;
-}) {
-  const resolveReal = options?.resolveReal ?? ((path: string) => realpath(path));
-  const readText = options?.readFile ?? ((path: string) => readFile(path, "utf8"));
-  const writeAtomic =
-    options?.writeAtomic ??
-    (async (file: string, content: string) => {
-      const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      await mkdir(dirname(file), { recursive: true });
-      try {
-        await writeFile(temp, content, "utf8");
-        await rename(temp, file);
-      } catch (error) {
-        await unlink(temp).catch(() => undefined);
-        throw error;
-      }
-    });
-
+export function createCloudSyncConfirmationTracker(options: { filePath: () => string }) {
   const confirmed = new Set<string>();
   let loadedPath: string | null = null;
   let loadPromise: Promise<void> | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
 
   function ensureLoaded(): Promise<void> {
-    const file = options?.filePath?.();
-    if (!file) return Promise.resolve();
+    const file = options.filePath();
     if (loadedPath === file && loadPromise) return loadPromise;
     loadedPath = file;
     loadPromise = (async () => {
       try {
-        const raw = await readText(file);
+        const raw = await readFile(file, "utf8");
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           for (const entry of parsed) {
@@ -776,11 +740,11 @@ export function createCloudSyncConfirmationTracker(options?: {
   }
 
   function enqueuePersist(): Promise<void> {
-    const file = options?.filePath?.();
-    if (!file) return Promise.resolve();
+    const file = options.filePath();
     const run = async () => {
       try {
-        await writeAtomic(file, `${JSON.stringify([...confirmed].sort())}\n`);
+        await mkdir(dirname(file), { recursive: true });
+        await atomicWriteFile(file, `${JSON.stringify([...confirmed].sort())}\n`);
       } catch {
         // Ignore write failures; in-memory tracking still holds for this session.
       }
@@ -793,7 +757,7 @@ export function createCloudSyncConfirmationTracker(options?: {
     async confirm(folderPath: string): Promise<void> {
       await ensureLoaded();
       let added = false;
-      for (const variant of await pathVariants(folderPath, resolveReal)) {
+      for (const variant of await pathVariants(folderPath)) {
         if (!confirmed.has(variant)) {
           confirmed.add(variant);
           added = true;
@@ -804,11 +768,10 @@ export function createCloudSyncConfirmationTracker(options?: {
     async isConfirmed(folderPath: string): Promise<boolean> {
       await ensureLoaded();
       if (confirmed.size === 0) return false;
-      const targets = await pathVariants(folderPath, resolveReal);
+      const targets = await pathVariants(folderPath);
       for (const target of targets) {
         for (const root of confirmed) {
-          if (withinWindowsFolder(target, root) || target === root || target.startsWith(`${root}/`))
-            return true;
+          if (withinWindowsFolder(target, root) || target.startsWith(`${root}/`)) return true;
         }
       }
       return false;
