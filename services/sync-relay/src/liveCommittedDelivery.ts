@@ -13,7 +13,7 @@ import {
 import { LiveCommittedDeliveryStore } from "./storage/liveCommittedDelivery";
 import { snapshotHostCoordinate } from "./liveTicketInputs";
 import { LiveHostRegistrations, sameLiveHostDocument } from "./liveHostRegistration";
-import { settlementResponse, settlementPending, type SettlementOutcome } from "./liveSettlement";
+import { settleRegistration, settlementPending, type SettlementOutcome } from "./liveSettlement";
 import { asRelayWrite } from "./relayMainThreadTiming";
 export { createLiveJournalHistoryAuthority, type LiveJournalHistoryAuthority };
 
@@ -71,6 +71,13 @@ export class LiveCommittedDelivery {
   get workspace() {
     return this.#connection.workspace;
   }
+  #request() {
+    return {
+      id: this.#connection.nextRequestId(),
+      workspace: this.#connection.workspace,
+      deadlineMs: this.#connection.deadlineMs,
+    };
+  }
   async drain(document: LiveDocumentKey, signal?: AbortSignal): Promise<CommittedDeliveryOutcome> {
     document = parseLiveDocumentKey(document);
     const key = JSON.stringify([
@@ -83,17 +90,14 @@ export class LiveCommittedDelivery {
       throw new Error("A committed delivery drain already owns this document.");
     this.#active.add(key);
     let drain: ReturnType<LiveCommittedDeliveryStore["open"]> | undefined;
-    const aborted = () => {
-      if (signal?.aborted) throw signal.reason;
-    };
     try {
-      aborted();
+      signal?.throwIfAborted();
       drain = this.#store.open({ host: this.#connection.host, document });
       let registration = await this.#registrations.ensure(drain.baseline.binding, signal);
       // A materialized settlement released the host's author coverage, and nothing applied since.
       let settledSinceApply = false;
       for (;;) {
-        aborted();
+        signal?.throwIfAborted();
         const next = this.#store.next(drain);
         if (next.kind === "done") return next;
         const binding =
@@ -102,21 +106,19 @@ export class LiveCommittedDelivery {
             : next.admitted.metadata.accepted.binding;
         if (!sameLiveHostDocument(registration.binding, binding)) {
           registration = await this.#registrations.ensure(binding, signal);
-          aborted();
+          signal?.throwIfAborted();
           // Re-read current authority and progress after the registration await.
           continue;
         }
         const request = {
-          id: this.#connection.nextRequestId(),
-          workspace: this.#connection.workspace,
+          ...this.#request(),
           registrationId: registration.id,
-          deadlineMs: this.#connection.deadlineMs,
         };
         const response =
           next.kind === "bootstrap"
             ? await this.#connection.client.sendLiveBootstrap(request, next.baseline, signal)
             : await this.#connection.client.sendLiveApplication(request, next.admitted, signal);
-        aborted();
+        signal?.throwIfAborted();
         const result = response.result as {
           status?: unknown;
           ack?: unknown;
@@ -132,23 +134,14 @@ export class LiveCommittedDelivery {
               throw new Error(
                 "The host still requires settlement after settling everything it applied.",
               );
-            const settled = await settlementResponse(
-              this.#connection.client.sendRequest(
-                {
-                  id: this.#connection.nextRequestId(),
-                  method: "liveApplication.settle",
-                  workspace: this.#connection.workspace,
-                  params: {
-                    registrationId: registration.id,
-                    terminalReceipt: next.predecessor ? { ...next.predecessor } : null,
-                  },
-                  deadlineMs: this.#connection.deadlineMs,
-                },
-                signal,
-              ),
+            const settled = await settleRegistration(
+              this.#connection.client,
+              this.#request(),
+              registration.id,
               next.predecessor,
+              signal,
             );
-            aborted();
+            signal?.throwIfAborted();
             if (settlementPending(settled)) return settled;
             // Its file write has not landed; the next pass retries after it does.
             if (!settled.materialized)
@@ -191,34 +184,21 @@ export class LiveCommittedDelivery {
       throw new Error("A committed delivery operation already owns this document.");
     this.#active.add(key);
     let drain;
-    const aborted = () => {
-      if (signal?.aborted) throw signal.reason;
-    };
     try {
-      aborted();
+      signal?.throwIfAborted();
       drain = this.#store.openSettlement({ host: this.#connection.host, document });
       const captured = this.#store.settlement(drain);
       const registration = await this.#registrations.ensure(captured.binding, signal);
-      aborted();
+      signal?.throwIfAborted();
       this.#store.settlement(drain);
-      const registrationId = registration.id;
-      const response = await settlementResponse(
-        this.#connection.client.sendRequest(
-          {
-            id: this.#connection.nextRequestId(),
-            method: "liveApplication.settle",
-            workspace: this.#connection.workspace,
-            params: {
-              registrationId,
-              terminalReceipt: captured.terminalReceipt ? { ...captured.terminalReceipt } : null,
-            },
-            deadlineMs: this.#connection.deadlineMs,
-          },
-          signal,
-        ),
+      const response = await settleRegistration(
+        this.#connection.client,
+        this.#request(),
+        registration.id,
         captured.terminalReceipt,
+        signal,
       );
-      aborted();
+      signal?.throwIfAborted();
       this.#store.settlement(drain);
       return response;
     } finally {

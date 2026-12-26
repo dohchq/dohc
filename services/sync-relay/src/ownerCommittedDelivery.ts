@@ -16,7 +16,7 @@ import {
 } from "./ownerOutboxDelivery.js";
 import type { CommittedDeliveryOutcome } from "./liveCommittedDelivery.js";
 import {
-  settlementResponse,
+  settleRegistration,
   settlementPending,
   type CommittedSettlement,
   type SettlementOutcome,
@@ -31,7 +31,6 @@ type OwnerDeliveryOutcome = CommittedDeliveryOutcome & { continueDrain: boolean 
 type OwnerAdoption = {
   registrationId: number;
   adoptionId: string;
-  sequence: number;
   binding: LiveObjectBinding;
   settled?: CommittedSettlement;
 };
@@ -66,7 +65,6 @@ export class OwnerCommittedDelivery {
       nextRequestId(): number;
       bounds: { maxBytes: number; maxEvents: number };
       ownerAdmission: OwnerOutboxAdmission;
-      publish?(signal?: AbortSignal): Promise<unknown>;
       /** A native service transport's permission to acknowledge its adoption seed before applying it. */
       seedDelivery?(): ServiceSeedDelivery | undefined;
       /**
@@ -236,7 +234,6 @@ export class OwnerCommittedDelivery {
             1,
           ),
           adoptionId: progress.adoptionId,
-          sequence: progress.sequence,
           binding: existing.binding,
         };
         this.#adopted.set(key, saved);
@@ -300,7 +297,6 @@ export class OwnerCommittedDelivery {
         saved = {
           registrationId,
           adoptionId: state.adoptionId,
-          sequence: authorityInteger(state.expectedLocalSequence),
           binding: adoptedCut.binding,
         };
         this.#adopted.set(key, saved);
@@ -366,19 +362,12 @@ export class OwnerCommittedDelivery {
           }))
         ) {
           this.#settlesSent++;
-          const settled = await settlementResponse(
-            c.client.sendRequest(
-              {
-                ...request(),
-                method: "liveApplication.settle",
-                params: {
-                  registrationId,
-                  terminalReceipt: { ...progress.adoptionTerminal },
-                },
-              },
-              signal,
-            ),
+          const settled = await settleRegistration(
+            c.client,
+            request(),
+            registrationId,
             progress.adoptionTerminal,
+            signal,
           );
           check();
           latest.assertCurrent();
@@ -446,19 +435,12 @@ export class OwnerCommittedDelivery {
                 "The host still requires settlement after settling everything it applied.",
               );
             this.#settlesSent++;
-            const settled = await settlementResponse(
-              c.client.sendRequest(
-                {
-                  ...request(),
-                  method: "liveApplication.settle",
-                  params: {
-                    registrationId,
-                    terminalReceipt: progress.terminal ? { ...progress.terminal } : null,
-                  },
-                },
-                signal,
-              ),
+            const settled = await settleRegistration(
+              c.client,
+              request(),
+              registrationId,
               progress.terminal,
+              signal,
             );
             check();
             latest.assertCurrent();
@@ -566,19 +548,12 @@ export class OwnerCommittedDelivery {
         return adopted.settled;
       }
       this.#settlesSent++;
-      const settled = await settlementResponse(
-        c.client.sendRequest(
-          {
-            ...request(),
-            method: "liveApplication.settle",
-            params: {
-              registrationId,
-              terminalReceipt: progress.terminal ? { ...progress.terminal } : null,
-            },
-          },
-          signal,
-        ),
+      const settled = await settleRegistration(
+        c.client,
+        request(),
+        registrationId,
         progress.terminal,
+        signal,
       );
       check();
       latest.assertCurrent();

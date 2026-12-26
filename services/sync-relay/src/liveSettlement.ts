@@ -3,7 +3,7 @@ import {
   parseLiveUpdateIdentifier,
   type LiveUpdateReceipt,
 } from "@dohc/live-session-contract/live-update-admission";
-import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
+import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
 
 export interface CommittedSettlement {
   /** Null when nothing was accepted since the owner's handover or the first baseline, so nothing was recorded or published. */
@@ -26,6 +26,26 @@ export type SettlementOutcome = CommittedSettlement | PendingSettlement;
 
 export function settlementPending(value: SettlementOutcome): value is PendingSettlement {
   return "kind" in value && value.kind === "pending";
+}
+
+export function settleRegistration(
+  client: EngineClient,
+  request: { id: number; workspace: string; deadlineMs: number },
+  registrationId: number,
+  terminal: LiveUpdateReceipt | null,
+  signal?: AbortSignal,
+): Promise<SettlementOutcome> {
+  return settlementResponse(
+    client.sendRequest(
+      {
+        ...request,
+        method: "liveApplication.settle",
+        params: { registrationId, terminalReceipt: terminal ? { ...terminal } : null },
+      },
+      signal,
+    ),
+    terminal,
+  );
 }
 
 export async function settlementResponse(
