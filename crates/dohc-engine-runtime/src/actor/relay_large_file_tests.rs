@@ -914,6 +914,91 @@ async fn a_slow_second_file_still_reports_the_first_files_result() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_late_part_reply_is_heard_even_after_the_file_was_restored() {
+    check_late_part(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_part_is_not_sent_twice_after_a_slow_manifest() {
+    check_late_part(false).await;
+}
+
+async fn check_late_part(restore: bool) {
+    let _held = relay_slow_link_tests::hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let parts = change_film(&actor).await;
+    let relay = Relay::new(Duration::ZERO);
+    // Exactly one part is missing. Its reply comes after the first call.
+    relay
+        .taken
+        .lock()
+        .unwrap()
+        .extend(parts.into_iter().skip(1));
+    let mut finished = false;
+    for call in 0..4 {
+        let sent = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::SendLargeFiles {
+                workspace_id: "ws".into(),
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |request, _| {
+                let relay = Arc::clone(&relay);
+                async move {
+                    if call == 0 && !request.uploads().is_empty() {
+                        tokio::time::sleep(Duration::from_secs(25)).await;
+                        if restore {
+                            return Err(RelayError::Unauthorized);
+                        }
+                    }
+                    // A snapshot taken before the part arrives can outlive
+                    // another call. Its missing list is then out of date.
+                    let delayed = call == 1 && matches!(request, RelayIoRequest::UploadFile(_));
+                    let result = relay.answer(request).await;
+                    if delayed {
+                        tokio::time::sleep(Duration::from_secs(25)).await;
+                    }
+                    result
+                }
+            },
+        );
+        let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+        if call == 0 {
+            assert!(
+                matches!(sent, Ok(RelayOperationOutcome::LargeFilesSent(Some(ref sent))) if sent.has_more)
+            );
+            if restore {
+                save_film(&actor, "film.mov", 1).await;
+            }
+        } else if restore {
+            assert!(
+                matches!(sent, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+                "{sent:?}"
+            );
+            finished = true;
+            break;
+        } else if let Ok(RelayOperationOutcome::LargeFilesSent(Some(sent))) = sent
+            && !sent.has_more
+        {
+            assert!(sent.has_changes && sent.refused.is_empty(), "{sent:?}");
+            assert_eq!(
+                relay.taken.lock().unwrap().len(),
+                PARTS,
+                "each part goes once"
+            );
+            finished = true;
+            break;
+        }
+    }
+    assert!(finished);
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn slow_manifest_refusals_leave_time_for_a_file_that_fits() {
     let _held = relay_slow_link_tests::hold_clock();
     let (_scratch, path) = home();

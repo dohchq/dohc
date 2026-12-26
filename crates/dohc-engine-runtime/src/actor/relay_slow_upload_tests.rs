@@ -313,7 +313,7 @@ impl Lane {
         epoch: &str,
         began: Instant,
     ) -> Option<Result<(), RelayError>> {
-        self.send_on(files, epoch, began, &mut None).await
+        self.send_on(files, epoch, began, None).await
     }
 
     /// For an ordinary push or a large-file scan that can span pushes.
@@ -322,7 +322,7 @@ impl Lane {
         files: &str,
         epoch: &str,
         began: Instant,
-        scan: &mut Option<Instant>,
+        scan: Option<&mut relay_file_upload::FileScan>,
     ) -> Option<Result<(), RelayError>> {
         let files: Vec<_> = files
             .chars()
@@ -397,6 +397,38 @@ async fn a_push_hears_an_ended_sign_in_whichever_files_it_wants() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn an_interrupted_scan_hears_a_sign_in_failure_even_when_a_push_heard_it_first() {
+    for same_home in [true, false] {
+        let lane = Lane::default();
+        let mut scan = relay_file_upload::FileScan::default();
+        let transport = DeferredRelayTransport::default();
+        *lane.refusal.lock().unwrap() = Some(RelayError::Unauthorized);
+        assert_eq!(
+            lane.send_on("a", "epoch", Instant::now(), Some(&mut scan))
+                .await,
+            None
+        );
+        scan.pause(None, WORKSPACE.into(), &transport);
+        assert_eq!(
+            lane.send("b", "epoch").await,
+            Some(Err(RelayError::Unauthorized))
+        );
+        let workspace = if same_home { WORKSPACE } else { "other" };
+        scan.begin(None, workspace, &transport);
+        let heard = scan.ready(Instant::now(), &transport).await;
+        if same_home {
+            assert!(matches!(
+                heard,
+                Err(RuntimeError::Relay(RelayError::Unauthorized))
+            ));
+        } else {
+            assert!(matches!(heard, Ok(true)));
+        }
+        assert_eq!(lane.requests(), [answered("a")]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_late_file_refusal_only_reaches_pushes_waiting_for_that_batch() {
     for (first, next) in [("a", "b"), ("ab", "bc")] {
         let lane = Lane::default();
@@ -420,11 +452,11 @@ async fn an_operation_that_heard_of_a_refusal_goes_on_with_its_other_files() {
     *lane.refusal.lock().unwrap() = Some(RelayError::QuotaExceeded);
     assert_eq!(lane.send("a", "epoch").await, None);
     let began = Instant::now();
-    let mut scan = Some(began);
+    let mut scan = relay_file_upload::FileScan::default();
     let refused = Some(Err(RelayError::QuotaExceeded));
-    let first = lane.send_on("a", "epoch", began, &mut scan).await;
+    let first = lane.send_on("a", "epoch", began, Some(&mut scan)).await;
     assert_eq!(first, refused);
-    let next = lane.send_on("b", "epoch", began, &mut scan).await;
+    let next = lane.send_on("b", "epoch", began, Some(&mut scan)).await;
     assert_eq!(next, None);
     assert_eq!(lane.send("b", "epoch").await, Some(Ok(())));
     assert_eq!(lane.requests(), [answered("a"), answered("b")]);
@@ -436,13 +468,13 @@ async fn a_scan_longer_than_two_minutes_still_reaches_its_last_file() {
     // Every reply takes 25 seconds. The first six are refusals and the
     // seventh succeeds. Each new call asks about all seven in order.
     let mut finished = false;
+    let mut scan = relay_file_upload::FileScan::default();
     for _ in 0..10 {
         let began = Instant::now();
-        let mut scan = Some(began);
         for file in ["a", "b", "c", "d", "e", "f", "g"] {
             let expected = (file != "g").then_some(RelayError::QuotaExceeded);
             *lane.refusal.lock().unwrap() = expected.clone();
-            let Some(sent) = lane.send_on(file, "epoch", began, &mut scan).await else {
+            let Some(sent) = lane.send_on(file, "epoch", began, Some(&mut scan)).await else {
                 break;
             };
             assert_eq!(sent, expected.map_or(Ok(()), Err));

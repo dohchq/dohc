@@ -19,6 +19,11 @@ pub(super) struct FileScan {
     resume: Option<(Option<RelayConfiguration>, String, Instant)>,
     progress: PushWorkspaceProgress,
     pending: Option<PendingCheck>,
+    /// When we asked which parts were missing, even across calls.
+    asked: Option<Instant>,
+    /// The first batch's wait, for refusals throughout this scan.
+    since: Option<Instant>,
+    part: Option<UploadReply>,
 }
 
 struct PendingCheck {
@@ -73,6 +78,7 @@ impl FileScan {
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let token = stop.child_token();
+        self.asked = Some(Instant::now());
         self.pending = Some(PendingCheck {
             answer: Box::pin(execute_io(request.clone(), token.clone())),
             request,
@@ -88,11 +94,23 @@ impl FileScan {
         started: Instant,
         transport: &DeferredRelayTransport,
     ) -> Result<bool, RuntimeError> {
+        // Hear the last part before asking what's still missing. The file
+        // may no longer need sending, or a regular push may have waited for
+        // the same upload. Neither should swallow an expired sign-in.
+        let by = started + MAX_FILE_PUSH;
+        if let Some(reply) = &mut self.part {
+            let Some((_, sent)) = reply.wait(by).await else {
+                return Ok(false);
+            };
+            self.part = None;
+            if matches!(sent, Err(RelayError::Unauthorized)) {
+                return Err(RuntimeError::Relay(RelayError::Unauthorized));
+            }
+        }
         let Some(mut check) = self.pending.take() else {
             return Ok(true);
         };
-        let Ok(result) = tokio::time::timeout_at(started + MAX_FILE_PUSH, &mut check.answer).await
-        else {
+        let Ok(result) = tokio::time::timeout_at(by, &mut check.answer).await else {
             self.pending = Some(check);
             return Ok(false);
         };
@@ -115,14 +133,39 @@ struct Destination {
 
 struct Upload {
     sha256s: Vec<String>,
-    /// When a push last waited for it.
-    asked_at: Arc<Mutex<Instant>>,
+    reply: UploadReply,
     /// Cancelled once it must stop. What it answers then says nothing.
     stopped: CancellationToken,
-    /// Its answer, and when that came.
-    sent: tokio::task::JoinHandle<(Instant, Result<(), RelayError>)>,
     /// Stops it once nothing holds it here.
     _stops: tokio_util::sync::DropGuard,
+}
+
+type Sent = (Instant, Result<(), RelayError>);
+
+/// The lane records arrivals and exact batch refusals. An interrupted
+/// scan can also hear this one reply without keeping the request alive.
+#[derive(Clone)]
+struct UploadReply {
+    asked_at: Arc<Mutex<Instant>>,
+    sent: tokio::sync::watch::Receiver<Option<Sent>>,
+}
+
+impl UploadReply {
+    async fn wait(&mut self, by: Instant) -> Option<Sent> {
+        *self
+            .asked_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        let answer = tokio::time::timeout_at(by, self.sent.wait_for(Option::is_some))
+            .await
+            .ok()?;
+        Some(
+            answer
+                .ok()
+                .and_then(|sent| sent.clone())
+                .unwrap_or_else(|| (Instant::now(), Err(relay_io_aborted()))),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -137,8 +180,6 @@ struct Uploads {
     /// A refusal applies only to the exact batch. Another file might share
     /// just one part with it, or hear the answer while waiting for the link.
     refused: HashMap<Vec<String>, Refusal>,
-    /// The large-file scan that ran out of time waiting for a batch.
-    interrupted: Option<Instant>,
 }
 
 struct Refusal {
@@ -165,7 +206,7 @@ impl FileUploads {
         files: &[BlobUploadRequest],
         account: Option<&RelayConfiguration>,
         began: Instant,
-        scan: &mut Option<Instant>,
+        mut scan: Option<&mut FileScan>,
         stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<(), RelayError>>
@@ -197,11 +238,10 @@ impl FileUploads {
         uploads
             .refused
             .retain(|_, r| r.last_claim.unwrap_or(r.at).elapsed() < UNCLAIMED_FOR);
-        if let Some(since) = scan
-            && let Some(earlier) = uploads.interrupted.take()
-        {
-            *since = (*since).min(earlier);
-        }
+        let asked = scan.as_ref().and_then(|scan| scan.asked).unwrap_or(began);
+        let since = scan
+            .as_deref_mut()
+            .map_or(began, |scan| *scan.since.get_or_insert(began));
         loop {
             if let Some((at, error)) = &uploads.failed
                 && *at >= began
@@ -212,7 +252,7 @@ impl FileUploads {
                 .iter()
                 .filter(|file| {
                     let arrived = uploads.arrived.get(&file.sha256);
-                    arrived.is_none_or(|at| *at < began)
+                    arrived.is_none_or(|at| *at < asked)
                 })
                 .collect();
             if missing.is_empty() {
@@ -220,7 +260,7 @@ impl FileUploads {
             }
             let batch: Vec<_> = missing.iter().map(|file| file.sha256.clone()).collect();
             if let Some(refusal) = uploads.refused.get_mut(&batch)
-                && (refusal.last_claim.is_none() || refusal.at >= scan.unwrap_or(began))
+                && (refusal.last_claim.is_none() || refusal.at >= since)
             {
                 refusal.last_claim = Some(Instant::now());
                 return Some(Err(refusal.error.clone()));
@@ -230,19 +270,14 @@ impl FileUploads {
                 Some(running) if !running.stopped.is_cancelled() => running,
                 running => running.insert(Upload::start(&missing, stop.child_token(), execute_io)),
             };
-            *running
-                .asked_at
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-            let Ok(sent) = tokio::time::timeout_at(answer_by, &mut running.sent).await else {
-                if scan.is_some() {
-                    uploads.interrupted = *scan;
+            let Some((at, sent)) = running.reply.wait(answer_by).await else {
+                if let Some(scan) = scan {
+                    scan.part = Some(running.reply.clone());
                 }
                 return None;
             };
             let sha256s = std::mem::take(&mut running.sha256s);
             uploads.running = None;
-            let (at, sent) = sent.unwrap_or_else(|_| (Instant::now(), Err(relay_io_aborted())));
             match sent {
                 Ok(()) => {
                     uploads.refused.remove(&sha256s);
@@ -289,10 +324,11 @@ impl Upload {
         let token = stopped.child_token();
         let sending = execute_io(request, token.clone());
         let stop = stopped.clone();
-        let sent = tokio::spawn(async move {
+        let (answer, sent) = tokio::sync::watch::channel(None);
+        tokio::spawn(async move {
             // Its threads stop with this task.
             let _stops = token.drop_guard();
-            let answer = tokio::select! {
+            let result = tokio::select! {
                 biased;
                 () = stop.cancelled() => Err(RelayError::Partitioned),
                 () = unclaimed => {
@@ -301,19 +337,18 @@ impl Upload {
                 }
                 answer = sending => answer,
             };
-            let sent = match answer {
+            let sent = match result {
                 Ok(RelayIoResponse::UploadBlob) => Ok(()),
                 Ok(_) => Err(RelayError::InvalidResponse),
                 // The upload can hear the stop before this task does.
                 Err(_) if stop.is_cancelled() => Err(RelayError::Partitioned),
                 Err(error) => Err(error),
             };
-            (Instant::now(), sent)
+            let _ = answer.send(Some((Instant::now(), sent)));
         });
         Self {
             sha256s: files.iter().map(|file| file.sha256.clone()).collect(),
-            asked_at,
-            sent,
+            reply: UploadReply { asked_at, sent },
             _stops: stopped.clone().drop_guard(),
             stopped,
         }
