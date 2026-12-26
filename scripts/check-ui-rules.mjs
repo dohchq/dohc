@@ -3,7 +3,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const allowlistPath = "scripts/ui-rules-allowlist.json";
@@ -426,7 +425,7 @@ export function checkUiRules(root, allowlist) {
   return { failures, counts };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const root = process.argv[2] ? resolve(process.argv[2]) : repoRoot;
   const allowlist = JSON.parse(readFileSync(join(root, allowlistPath), "utf8"));
   const { failures } = checkUiRules(root, allowlist);

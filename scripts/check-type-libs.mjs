@@ -6,33 +6,16 @@
 // from an incremental one (#3666). @types/node's libs are allowed: every
 // install has the same @types/node.
 import { execFile } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readWorkspacePackages } from "./verification/selection.mjs";
 
-const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
-
-function workspacePackages() {
-  const config = readFileSync(join(root, "pnpm-workspace.yaml"), "utf8");
-  const globs = [...config.split(/^packages:\n/m)[1].matchAll(/^ {2}- "([^"]+)"/gm)].map(
-    (match) => match[1],
-  );
-  return globs
-    .flatMap((glob) =>
-      glob.endsWith("/*")
-        ? readdirSync(join(root, glob.slice(0, -2)), { withFileTypes: true })
-            .filter((entry) => entry.isDirectory())
-            .map((entry) => join(root, glob.slice(0, -2), entry.name))
-        : [join(root, glob)],
-    )
-    .filter((dir) => existsSync(join(dir, "package.json")));
-}
+const root = join(import.meta.dirname, "..");
 
 function programs() {
-  return workspacePackages().flatMap((dir) => {
-    const script =
-      JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).scripts?.typecheck ?? "";
+  return readWorkspacePackages(root).flatMap(({ path, manifest }) => {
+    const dir = join(root, path);
+    const script = manifest.scripts?.typecheck ?? "";
     return [...script.matchAll(/(?:^|&&)\s*tsc\b([^&]*)/g)].map(([, args]) => ({
       dir,
       config: args.match(/(?:-p|--project)\s+(\S+)/)?.[1] ?? "tsconfig.json",
