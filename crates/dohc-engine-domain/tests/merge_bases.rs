@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, DomainError, FileResolution, FileResolveTarget,
-    MergeTextFileFromVersion, MergeTextFileResult, MergeUnchangedReason, NoFaults, RenameTextFile,
-    ResolveConflictKind, ResolveTextConflict, VersionedTextStore, WriteText,
+    CompareTextFileVersions, CreateNamedVersion, DeleteTextFile, DomainError, FileResolution,
+    FileResolveTarget, MergeTextFileFromVersion, MergeTextFileResult, MergeUnchangedReason,
+    NoFaults, RenameTextFile, ResolveConflictKind, ResolveTextConflict, VersionedTextStore,
+    WriteText,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -304,6 +305,48 @@ fn resolve_one(
         .expect("resolve")
         .1
         .remove(0)
+}
+
+#[test]
+fn undo_in_both_directions_restores_the_earliest_reverted_base() {
+    let (_scratch, mut store) = open();
+    let path = "plan.md";
+    put(&mut store, "main", path, "original");
+    fork(&mut store);
+    put(&mut store, "main", path, "parent edit");
+    put(&mut store, "feat", path, "named edit");
+    let conflict = conflict_id(&merge(&mut store, "feat", "main", path));
+    resolve(
+        &mut store,
+        &conflict,
+        ResolveConflictKind::ApplyMerged {
+            text: "combined".into(),
+        },
+    );
+    assert_eq!(outcome(&update(&mut store, path)), "write");
+
+    // Undo only the update. Both tips now agree with the update's prior base.
+    put(&mut store, "feat", path, "named edit");
+    put(&mut store, "main", path, "named edit");
+    let page = VersionedTextStore::new(&mut store)
+        .compare_version_files_page_with_drift(WS, "feat", "main", None, 10, true)
+        .expect("list with drift");
+    assert!(page.entries.is_empty());
+
+    // Undo the first merge too. Each tip now matches its own pre-merge state.
+    put(&mut store, "main", path, "parent edit");
+    let comparison = VersionedTextStore::new(&mut store)
+        .compare_text_file_versions(&CompareTextFileVersions {
+            workspace_id: WS.into(),
+            target_version_id: "feat".into(),
+            source_version_id: "main".into(),
+            path: path.into(),
+        })
+        .expect("compare");
+    assert_eq!(
+        comparison.base.expect("fork base").snapshot.text,
+        "original"
+    );
 }
 
 #[test]

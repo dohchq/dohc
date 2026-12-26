@@ -14,8 +14,8 @@ use crate::store::{
     VersionedTextStore, committed_with_context, delete_result_from_moment, delete_text_in_tx,
     get_file_object, get_moment, hash_author_fields, hash_fields, hash_optional_text_fields,
     lookup_request, record_request, refuse_tracking_recorded_file, require_unarchived_version,
-    validate_delete_input, validate_path, validate_write_input, write_result_from_moment,
-    write_revived_text_in_tx, write_text_in_tx,
+    validate_path, validate_write_input, write_result_from_moment, write_revived_text_in_tx,
+    write_text_in_tx,
 };
 use crate::synced_deletion::refuse_synced_deletion_revival;
 use dohc_engine_storage::text;
@@ -429,7 +429,6 @@ impl VersionedTextStore<'_> {
                     return finish_merge(tx, input, &payload_hash, result, &after);
                 }
                 let delete_input = merge_delete_input(input);
-                validate_delete_input(&delete_input)?;
                 let delete = delete_text_in_tx(tx, &delete_input)?;
                 enqueue_delete(tx, &delete, "merge")?;
                 let result = MergeTextFileResult::Delete { comparison, delete };
@@ -791,93 +790,22 @@ fn base_differs_from_agreed_tip(
     tip_id: ContentIdentity<'_>,
     base_row: Option<&CompareBaseRow>,
 ) -> Result<bool, DomainError> {
-    fn key_of<'a>(
-        kind: Option<&str>,
-        blob: Option<&'a str>,
-        bin: Option<&'a str>,
-    ) -> ContentIdentity<'a> {
-        match kind {
-            Some("binary") => bin.map(|s| ("binary", s)),
-            Some(_) => blob.map(|s| ("text", s)),
-            None => None,
-        }
-    }
     if !base_row.is_some_and(|row| row.has_merge_base) {
-        let fb = base_row.and_then(|r| {
-            key_of(
-                r.fb_kind.as_deref(),
-                r.fb_blob.as_deref(),
-                r.fb_bin.as_deref(),
-            )
+        let fb = base_row.and_then(|row| match row.fb_kind.as_deref()? {
+            "binary" => row.fb_bin.as_deref().map(|sha| ("binary", sha)),
+            _ => row.fb_blob.as_deref().map(|sha| ("text", sha)),
         });
         return Ok(fb != tip_id);
     }
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT base_exists, prior_exists, target_before_kind, target_before_sha256, \
-                    target_after_kind, target_after_sha256, \
-                    base_content_kind, base_blob_sha256, base_binary_sha256, \
-                    prior_content_kind, prior_blob_sha256, prior_binary_sha256 \
-             FROM merge_bases \
-             WHERE workspace_id = ?1 AND source_version_id = ?2 AND path = ?3 \
-             ORDER BY merge_seq ASC",
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    type MergeBaseRow = (
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-    let rows: Vec<MergeBaseRow> = stmt
-        .query_map(params![workspace_id, named_version_id, path], |r| {
-            Ok((
-                r.get(0)?,
-                r.get(1)?,
-                r.get(2)?,
-                r.get(3)?,
-                r.get(4)?,
-                r.get(5)?,
-                r.get(6)?,
-                r.get(7)?,
-                r.get(8)?,
-                r.get(9)?,
-                r.get(10)?,
-                r.get(11)?,
-            ))
-        })
-        .map_err(DomainError::sql_corrupt)?
-        .collect::<Result<_, _>>()
-        .map_err(DomainError::sql_corrupt)?;
-    let chosen = rows
-        .iter()
-        .find_map(|r| {
-            let before = r.2.as_deref().zip(r.3.as_deref());
-            let after = r.4.as_deref().zip(r.5.as_deref());
-            (tip_id == before && tip_id != after).then_some((r.1, &r.9, &r.10, &r.11))
-        })
-        .unwrap_or_else(|| {
-            let last = rows.last().expect("has_merge_base guaranteed row");
-            (last.0, &last.6, &last.7, &last.8)
-        });
-    let base_id = (chosen.0 != 0)
-        .then(|| {
-            key_of(
-                chosen.1.as_deref(),
-                chosen.2.as_deref(),
-                chosen.3.as_deref(),
-            )
-        })
-        .flatten();
-    Ok(base_id != tip_id)
+    let chosen = choose_merge_base(conn, workspace_id, named_version_id, path, tip_id, tip_id)?
+        .ok_or(DomainError::StateCorrupt {
+            reason: "merge base missing from comparison page",
+        })?;
+    Ok(chosen
+        .identity
+        .as_ref()
+        .map(|(kind, sha)| (kind.as_str(), sha.as_str()))
+        != tip_id)
 }
 
 struct CompareSideRow {
@@ -1331,12 +1259,72 @@ pub(crate) fn merge_pair(
     Ok(None)
 }
 
-/// The base a merge of `path` between a named version and its fork parent
-/// compares against: what the last merge in either direction carried at that
-/// path, or the fork point if none has. When the side that merge wrote holds
-/// what it held just before, and not what the merge left, the merge was
-/// undone there; the base is then the one that merge itself used, so merging
-/// again applies the change again.
+struct MergeBaseChoice {
+    merged_into: String,
+    undone: bool,
+    identity: Option<(String, String)>,
+}
+
+/// Use the latest merge in either direction unless a target has returned
+/// to its pre-merge content. The first such undo restores that merge's own
+/// base. Comparing agreed tips needs only the identity, never the body.
+fn choose_merge_base(
+    conn: &Connection,
+    workspace_id: &str,
+    named_version_id: &str,
+    path: &str,
+    parent: ContentIdentity<'_>,
+    named: ContentIdentity<'_>,
+) -> Result<Option<MergeBaseChoice>, DomainError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT merged_into, target_before_kind, target_before_sha256, \
+                    target_after_kind, target_after_sha256, \
+                    base_exists, base_content_kind, COALESCE(base_blob_sha256, base_binary_sha256), \
+                    prior_exists, prior_content_kind, COALESCE(prior_blob_sha256, prior_binary_sha256) \
+             FROM merge_bases \
+             WHERE workspace_id = ?1 AND source_version_id = ?2 AND path = ?3 \
+             ORDER BY merge_seq ASC",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let rows = stmt
+        .query_map(params![workspace_id, named_version_id, path], |row| {
+            let merged_into: String = row.get(0)?;
+            let held = if merged_into == MERGED_INTO_PARENT {
+                parent
+            } else {
+                named
+            };
+            let before_kind: Option<String> = row.get(1)?;
+            let before_sha: Option<String> = row.get(2)?;
+            let after_kind: Option<String> = row.get(3)?;
+            let after_sha: Option<String> = row.get(4)?;
+            let undone = held == before_kind.as_deref().zip(before_sha.as_deref())
+                && held != after_kind.as_deref().zip(after_sha.as_deref());
+            let offset: usize = if undone { 8 } else { 5 };
+            let identity = if row.get::<_, bool>(offset)? {
+                Some((row.get(offset + 1)?, row.get(offset + 2)?))
+            } else {
+                None
+            };
+            Ok(MergeBaseChoice {
+                merged_into,
+                undone,
+                identity,
+            })
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    let mut latest = None;
+    for row in rows {
+        let choice = row.map_err(DomainError::sql_corrupt)?;
+        if choice.undone {
+            return Ok(Some(choice));
+        }
+        latest = Some(choice);
+    }
+    Ok(latest)
+}
+
 fn select_merge_base(
     conn: &Connection,
     workspace_id: &str,
@@ -1345,39 +1333,15 @@ fn select_merge_base(
     parent_side: &Option<ComparisonSide>,
     named_side: &Option<ComparisonSide>,
 ) -> Result<Option<ComparisonSide>, DomainError> {
-    type MergeBaseRow = (
-        i64,
-        i64,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        String,
-    );
-    let mut stmt = conn
-        .prepare(
-            "SELECT base_exists, prior_exists, target_before_kind, target_before_sha256, \
-             target_after_kind, target_after_sha256, merged_into FROM merge_bases \
-             WHERE workspace_id = ?1 AND source_version_id = ?2 AND path = ?3 \
-             ORDER BY merge_seq ASC",
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    let rows: Vec<MergeBaseRow> = stmt
-        .query_map(params![workspace_id, named_version_id, path], |row| {
-            Ok((
-                row.get(0)?,
-                row.get(1)?,
-                row.get(2)?,
-                row.get(3)?,
-                row.get(4)?,
-                row.get(5)?,
-                row.get(6)?,
-            ))
-        })
-        .map_err(DomainError::sql_corrupt)?
-        .collect::<Result<_, _>>()
-        .map_err(DomainError::sql_corrupt)?;
-    if rows.is_empty() {
+    let Some(chosen) = choose_merge_base(
+        conn,
+        workspace_id,
+        named_version_id,
+        path,
+        content_identity(parent_side),
+        content_identity(named_side),
+    )?
+    else {
         return select_snapshot(
             conn,
             "fork_base_snapshots",
@@ -1385,32 +1349,11 @@ fn select_merge_base(
             named_version_id,
             path,
         );
-    }
-    let (chosen_dir, side, exists) = rows
-        .iter()
-        .find_map(
-            |(_, prior_exists, before_kind, before_sha, after_kind, after_sha, merged_into)| {
-                let held = content_identity(if merged_into == MERGED_INTO_PARENT {
-                    parent_side
-                } else {
-                    named_side
-                });
-                let before = before_kind.as_deref().zip(before_sha.as_deref());
-                let after = after_kind.as_deref().zip(after_sha.as_deref());
-                (held == before && held != after).then_some((
-                    merged_into.as_str(),
-                    "prior",
-                    *prior_exists,
-                ))
-            },
-        )
-        .unwrap_or_else(|| {
-            let latest = rows.last().expect("rows is non-empty");
-            (latest.6.as_str(), "base", latest.0)
-        });
-    if exists == 0 {
+    };
+    if chosen.identity.is_none() {
         return Ok(None);
     }
+    let side = if chosen.undone { "prior" } else { "base" };
     let sql = format!(
         "SELECT m.{side}_object_id, m.path, b.sha256, m.{side}_blob_sha256, \
          m.{side}_updated_at_ms, m.{side}_latest_moment_id, m.{side}_metadata_origin, \
@@ -1424,7 +1367,7 @@ fn select_merge_base(
     select_side(
         conn,
         &sql,
-        params![workspace_id, named_version_id, path, chosen_dir],
+        params![workspace_id, named_version_id, path, chosen.merged_into],
         workspace_id,
         named_version_id,
     )
