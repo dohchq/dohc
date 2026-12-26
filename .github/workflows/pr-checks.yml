@@ -573,6 +573,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       artifact: ${{ steps.archive-artifact.outputs.name }}
+      run: ${{ steps.archive-artifact.outputs.run }}
     env:
       NEXTEST_PROFILE: without-confinement
       CARGO_INCREMENTAL: '0'
@@ -590,10 +591,28 @@ jobs:
           dir="$(mktemp -d)"
           install -m 0500 "$(command -v node)" "$dir/node"
           echo "DOHC_READER_TEST_NODE=$dir/node" >> "$GITHUB_ENV"
+      # When main has compiled exactly these inputs, take its archive. Every test still runs.
+      - name: Look for an archive that main compiled from the same inputs
+        id: main-archive
+        if: inputs.cache != 'cold'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification/rust-archive.mjs
+      - id: reused-archive
+        if: steps.main-archive.outputs.run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          name: ${{ steps.main-archive.outputs.name }}
+          # A partial download must not leave files where the fallback build writes.
+          path: .agent-artifacts/verification/reused
+          run-id: ${{ steps.main-archive.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
-        if: inputs.cache != 'cold'
+        if: inputs.cache != 'cold' && steps.reused-archive.outcome != 'success'
         with:
           shared-key: engine-archive
           save-if: false
@@ -601,21 +620,46 @@ jobs:
         with:
           tool: cargo-nextest@0.9.143
       - name: Compile and inventory every workspace test
+        id: archive
+        env:
+          RUST_ARCHIVE_RUN: ${{ steps.reused-archive.outcome == 'success' && steps.main-archive.outputs.run || '' }}
         run: node scripts/verification/cloud-rust.mjs archive
+      - name: Name the Rust archive
+        id: archive-artifact
+        env:
+          MAIN_NAME: ${{ steps.main-archive.outputs.name }}
+          MAIN_RUN: ${{ steps.reused-archive.outcome == 'success' && steps.main-archive.outputs.run || '' }}
+          KEYED: ${{ steps.archive.outputs.keyed }}
+          SHARE_ARCHIVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ -n "$MAIN_RUN" ] || { [ "$SHARE_ARCHIVE" = true ] && [ "$KEYED" = true ] && [ -n "$MAIN_NAME" ]; }; then
+            echo "name=$MAIN_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=rust-tests-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
+          echo "run=${MAIN_RUN:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.reused-archive.outcome != 'success'
         with:
-          name: rust-tests-${{ github.run_attempt }}
+          name: ${{ steps.archive-artifact.outputs.name }}
+          overwrite: true
           path: |-
             .agent-artifacts/verification/rust-tests.tar.zst
             .agent-artifacts/verification/rust-inventory.json
-            .agent-artifacts/verification/empty-store.db
+          include-hidden-files: true
+          if-no-files-found: error
+          # Up to five days for reuse and a full week for rerunning failed shards.
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 12 || 7 }}
+          compression-level: 0
+      # The empty store is generated once per run, even when the binaries came from main.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification/empty-store.db
+          overwrite: true
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
-      - name: Record Rust archive name
-        id: archive-artifact
-        run: echo "name=rust-tests-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -676,7 +720,7 @@ jobs:
         with:
           name: ${{ needs.rust-archive.outputs.artifact }}
           path: .agent-artifacts/verification
-          run-id: ${{ github.run_id }}
+          run-id: ${{ needs.rust-archive.outputs.run }}
           github-token: ${{ github.token }}
       - name: Download the shared Rust archive again after a stalled transfer
         if: steps.rust-archive-download.outcome == 'failure'
@@ -685,6 +729,13 @@ jobs:
         with:
           name: ${{ needs.rust-archive.outputs.artifact }}
           path: .agent-artifacts/verification
+          run-id: ${{ needs.rust-archive.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification
+          # A failed shard may rerun after an earlier attempt of this run built the database.
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
       - name: Run every assigned test from the shared native archive

@@ -139,6 +139,50 @@ test("Blacksmith keeps drafts and forks out", () => {
     }
 });
 
+test("only a push to main can share a new Rust archive by its inputs", () => {
+  const { on, jobs } = load(workflow);
+  const build = jobs["rust-archive"].steps;
+  const name = build.find((step) => step.id === "archive-artifact");
+  const archive = build.find((step) => step.with?.path?.includes("rust-tests.tar.zst"));
+  for (const event of Object.keys(on)) {
+    for (const ref of ["refs/heads/main", "refs/heads/other", "refs/tags/main"]) {
+      const context = workflowContext({ event });
+      context.github.ref = ref;
+      const shared = event === "push" && ref === "refs/heads/main";
+      assert.equal(workflowExpression(name.env.SHARE_ARCHIVE, context), shared);
+      assert.equal(
+        workflowExpression(String(archive.with["retention-days"]), context),
+        shared ? 12 : 7,
+      );
+    }
+  }
+});
+
+test("every Rust shard uses the database made for this run, even when main supplied the binaries", () => {
+  const { jobs } = load(workflow);
+  const build = jobs["rust-archive"].steps;
+  const tests = jobs["rust-tests"].steps;
+  const archive = build.find((step) => step.with?.path?.includes("rust-tests.tar.zst"));
+  const fixture = build.find((step) => step.with?.path?.includes("empty-store.db"));
+  assert.notEqual(fixture.with.name, archive.with.name);
+  assert.equal(fixture.if, undefined);
+  assert.equal(fixture.with.overwrite, true);
+  const download = tests.find((step) => step.with?.name === fixture.with.name);
+  assert.ok(download.uses.startsWith("actions/download-artifact@"));
+  assert.equal(fixture.with["retention-days"], 7);
+  assert.equal(download.with["run-id"], "${{ github.run_id }}");
+  assert.equal(download.with["github-token"], "${{ github.token }}");
+  assert.equal(download.if, undefined);
+  assert.equal(download.with.path + "/empty-store.db", fixture.with.path);
+  assert.ok(
+    tests.indexOf(download) < tests.findIndex((step) => step.run?.includes("cloud-rust.mjs tests")),
+  );
+  // A failed transfer may leave files on disk. A fresh compile must not see them.
+  const reuse = build.find((step) => step.id === "reused-archive");
+  assert.notEqual(reuse.with.path, download.with.path);
+  assert.equal(reuse["continue-on-error"], true);
+});
+
 test("every JavaScript worker but the last, which only lints, installs the Rust toolchain", () => {
   const job = load(workflow).jobs["javascript-workers"];
   assert.deepEqual(

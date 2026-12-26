@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 import { git, repoRoot, run } from "./process.mjs";
 import { withBuildBudget } from "./build.mjs";
+import { archiveInputs, unkeyedInputs } from "./rust-archive.mjs";
 import { startTiming, timed } from "./timing.mjs";
 import {
   readTreeState,
@@ -184,7 +185,10 @@ export async function cloudRust(part, index = 0) {
       readTree(name);
     }
   }
-  const archive = resolve(".agent-artifacts/verification/rust-tests.tar.zst");
+  const reusedRun = part === "archive" && process.env.RUST_ARCHIVE_RUN;
+  const directory = resolve(".agent-artifacts/verification", reusedRun ? "reused" : ".");
+  const archive = join(directory, "rust-tests.tar.zst");
+  const inventory = join(directory, "rust-inventory.json");
   const image = resolve(".agent-artifacts/verification/empty-store.db");
   let scratch;
   try {
@@ -194,28 +198,36 @@ export async function cloudRust(part, index = 0) {
       scratch = join(testScratchParent(), `cloud-${randomUUID()}`);
       mkdirSync(scratch);
       writeFileSync(join(scratch, SCRATCH_SENTINEL), "cloud");
+      if (reusedRun) report.reusedRun = reusedRun;
+      // Main's archive is checked and used as the test jobs use it, without compiling.
+      const source = reusedRun
+        ? ["--archive-file", archive, "--workspace-remap", repoRoot]
+        : ["--locked", "--workspace"];
       await withBuildBudget(async (env) => {
-        await step(
-          "archive",
-          "cargo",
-          [
-            "nextest",
+        if (!reusedRun)
+          await step(
             "archive",
-            "--locked",
-            "--workspace",
-            "--archive-file",
-            archive,
-            "--zstd-level=3",
-          ],
-          { env },
-        );
+            "cargo",
+            [
+              "nextest",
+              "archive",
+              "--locked",
+              "--workspace",
+              "--archive-file",
+              archive,
+              "--zstd-level=3",
+            ],
+            { env },
+          );
         const listed = await step(
           "inventory",
           "cargo",
-          ["nextest", "list", "--locked", "--workspace", "--message-format=json"],
+          ["nextest", "list", ...source, "--message-format=json"],
           { env },
         );
         report.planned = rustTestInventory(JSON.parse(listed.stdout)).map((task) => task.id);
+        if (reusedRun)
+          assertRustPartitionInventory(report.planned, JSON.parse(readFileSync(inventory, "utf8")));
         const fixtureEnv = {
           ...env,
           DOHC_TEST_EMPTY_STORE_IMAGE: image,
@@ -227,8 +239,7 @@ export async function cloudRust(part, index = 0) {
           [
             "nextest",
             "run",
-            "--locked",
-            "--workspace",
+            ...source,
             "--run-ignored",
             "only",
             "--no-tests=fail",
@@ -239,19 +250,24 @@ export async function cloudRust(part, index = 0) {
           { env: fixtureEnv },
         );
       });
-      writeFileSync(
-        resolve(".agent-artifacts/verification/rust-inventory.json"),
-        JSON.stringify(report.planned),
-      );
+      if (!reusedRun) {
+        writeFileSync(inventory, JSON.stringify(report.planned));
+        const inputs = archiveInputs();
+        report.unkeyed = inputs ? unkeyedInputs(inputs, resolve("target/debug/deps")) : [];
+        if (inputs && !report.unkeyed.length)
+          appendFileSync(process.env.GITHUB_OUTPUT, "keyed=true\n");
+        else
+          console.log(
+            `::warning title=Rust archive not reusable::Its key misses ${report.unkeyed.join(", ") || "a build script or a file embedded by a computed path"}, so later runs compile it again.`,
+          );
+      }
     } else if (
       part === "tests" &&
       Number.isSafeInteger(index) &&
       index >= 0 &&
       index < RUST_SHARDS
     ) {
-      const all = JSON.parse(
-        readFileSync(resolve(".agent-artifacts/verification/rust-inventory.json"), "utf8"),
-      );
+      const all = JSON.parse(readFileSync(inventory, "utf8"));
       report.planned = all;
       report.assigned = [];
       // CARGO_BIN_EXE in the integration binary retains the build's target path.
