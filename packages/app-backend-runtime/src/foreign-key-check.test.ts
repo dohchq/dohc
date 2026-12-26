@@ -7,7 +7,7 @@ import { createForeignKeyCheck } from "./foreign-key-check.ts";
 const CASES = Number(process.env.FOREIGN_KEY_CASES ?? 4000);
 const SEED = Number(process.env.FOREIGN_KEY_SEED ?? 1);
 
-type Random = ReturnType<typeof random>;
+type Random = Pick<ReturnType<typeof random>, "chance" | "pick">;
 
 const TYPES = ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "ANY"];
 // Each list holds values that some column types or collations treat as equal, and others don't.
