@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import {
@@ -111,7 +112,6 @@ export interface VerifyLocalAppFrontendDeps {
 /** The Collection's rule files can't be read here, or don't match its approved revision. */
 export class CollectionRulesUnavailableError extends Error {}
 
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const base32 = (bytes: Uint8Array) =>
   [...bytes].map((byte) => "abcdefghijklmnopqrstuvwxyz234567"[byte % 32]).join("");
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -324,7 +324,7 @@ export async function readDryRunSchema(
   });
   deps.signal.throwIfAborted();
   deps.assertCurrent();
-  if (!schemaBytes || sha256(schemaBytes) !== cap.schemaSha256)
+  if (!schemaBytes || sha256Hex(schemaBytes) !== cap.schemaSha256)
     throw new Error("The Collection schema changed. Prepare the app again.");
   return new TextDecoder("utf-8", { fatal: true }).decode(schemaBytes);
 }
@@ -422,7 +422,7 @@ export async function verifyLocalAppFrontend(
     current();
     if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
     ({ candidate, files } = prepared);
-    publicationId = sha256(`dohc-verify:${candidate.buildDigest}`);
+    publicationId = sha256Hex(`dohc-verify:${candidate.buildDigest}`);
     authorityRevision = 1;
     target = {
       kind: "candidate",
@@ -554,7 +554,7 @@ export async function createDryRunAppHost(
   },
 ) {
   const { candidate, files, resolvedDatasets, collectionSchemaText } = input;
-  const publicationId = input.publicationId ?? sha256(`dohc-verify:${candidate.buildDigest}`);
+  const publicationId = input.publicationId ?? sha256Hex(`dohc-verify:${candidate.buildDigest}`);
   const authorityRevision = input.authorityRevision ?? 1;
   const current = () => {
     input.signal.throwIfAborted();
@@ -1050,7 +1050,7 @@ export async function createDryRunAppHost(
           .catch(() => {})
           .then(async () => {
             const receiptKey = parsed.idempotencyKey;
-            const payloadHash = sha256(JSON.stringify([operation.operationId, callInput]));
+            const payloadHash = sha256Hex(JSON.stringify([operation.operationId, callInput]));
             const existing = !operation.readOnly
               ? datasetState.receipts.get(receiptKey)
               : undefined;
@@ -1146,7 +1146,7 @@ export async function createDryRunAppHost(
           );
         }
         const parsed = parseAppCollectionCreateRequest(raw);
-        const payloadHash = sha256(
+        const payloadHash = sha256Hex(
           JSON.stringify(
             Object.fromEntries(
               Object.entries(parsed.fields).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),

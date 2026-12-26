@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { dirname, extname, join, relative } from "node:path";
 import { z } from "zod";
@@ -49,7 +49,6 @@ export type LiveRecoveryWrites = {
 };
 
 const MAX_NAME_ATTEMPTS = 100;
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const base64 = (bytes: Uint8Array) =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 const KEPT_FOLDER = "live-recovery";
@@ -183,7 +182,7 @@ const LiveRecoveryPackage = z
 export type LiveRecoveryPackage = z.output<typeof LiveRecoveryPackage>;
 
 function bytes(value: Uint8Array) {
-  return { sha256: sha256(value), byteLength: value.byteLength, base64: base64(value) };
+  return { sha256: sha256Hex(value), byteLength: value.byteLength, base64: base64(value) };
 }
 
 function author(entry: OwnerYDocOutboxEntry) {
@@ -216,8 +215,8 @@ export function liveRecoveryPackage(
   now = Date.now(),
 ): LiveRecoveryPackage {
   if (
-    sha256(queue.baseUpdate) !== queue.baseUpdateDigest ||
-    queue.entries.some((entry) => sha256(entry.update) !== entry.updateDigest)
+    sha256Hex(queue.baseUpdate) !== queue.baseUpdateDigest ||
+    queue.entries.some((entry) => sha256Hex(entry.update) !== entry.updateDigest)
   ) {
     throw new Error("dohc could not read your kept edits completely. Try again.");
   }
@@ -253,7 +252,7 @@ export function liveRecoveryUpdates(recovery: LiveRecoveryPackage): Uint8Array[]
     ...recovery.updates,
   ].map((part) => {
     const decoded = Buffer.from(part.base64, "base64");
-    if (decoded.byteLength !== part.byteLength || sha256(decoded) !== part.sha256) {
+    if (decoded.byteLength !== part.byteLength || sha256Hex(decoded) !== part.sha256) {
       throw new Error("dohc could not read your kept edits completely. Try again.");
     }
     return new Uint8Array(decoded.buffer, decoded.byteOffset, decoded.byteLength);

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -79,7 +79,6 @@ export interface AppAccessApproval {
 }
 type StoredAccess = { window: boolean; agent: ApprovalAgent | null; atMs?: number };
 type Root = { revision: number; active_kind: string | null; active_publication_id: string | null };
-const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const MAX_LOCAL_APP_HISTORY_PER_ROOT = 3;
 const DEFAULT_MAX_HISTORY_BYTES = 64 * 1024 * 1024;
 
@@ -328,7 +327,7 @@ export function createLocalAppStore(options: {
         !stored ||
         !(stored.content instanceof Uint8Array) ||
         stored.content.byteLength !== metadata.byteLength ||
-        hash(stored.content) !== metadata.sha256
+        sha256Hex(stored.content) !== metadata.sha256
       )
         throw new Error("App bundle integrity check failed.");
       return { ...metadata, bytes: Uint8Array.from(stored.content) };
@@ -526,7 +525,7 @@ export function createLocalAppStore(options: {
           matches.length !== 1 ||
           !file ||
           file.bytes.byteLength !== metadata.byteLength ||
-          hash(file.bytes) !== metadata.sha256
+          sha256Hex(file.bytes) !== metadata.sha256
         )
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
@@ -539,7 +538,7 @@ export function createLocalAppStore(options: {
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
           agent: parseApprovalAgent(input.by.agent),
-          committedCandidateDigest: createHash("sha256").update(json).digest("hex"),
+          committedCandidateDigest: sha256Hex(json),
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
           access,

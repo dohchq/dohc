@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   parseAppPublicationCandidate,
   type AppDatasetCapability,
@@ -57,8 +57,6 @@ export interface LocalDatasetAppContext {
   /** The owner previews the app as its share link's visitor. */
   readonly visitor?: AppPreviewVisitor;
 }
-
-const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 
 export function datasetCapabilitiesOf(candidate: AppPublicationCandidate): AppDatasetCapability[] {
   if (
@@ -356,7 +354,7 @@ export function createLocalDatasetApps(options: {
         }
         return verifyAppDatasetCapability(declared, approved.revision);
       });
-      const publicationId = hash(
+      const publicationId = sha256Hex(
         JSON.stringify(["dohc-local-dataset-app-v1", options.workspaceId, candidate]),
       );
       const resourceId = verified.length === 1 ? verified[0]!.datasetId : "";

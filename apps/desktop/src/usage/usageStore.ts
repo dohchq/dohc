@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import * as fs from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -74,7 +74,6 @@ const nodeFiles: UsageFileSystem = {
   },
 };
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException | null)?.code;
-const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 const unknownUsageRowKey = (row: StoredSnapshot["counts"][number]) =>
   `${row.day}:${row.capabilityId}:${row.door}`;
 
@@ -454,7 +453,7 @@ export function createUsageStore(deps: {
     const [sum, aside] = ready?.split(" ") ?? [];
     if (
       text === undefined ||
-      sum !== digest(text) ||
+      sum !== sha256Hex(text) ||
       !aside ||
       !ASIDE_NAME.test(aside) ||
       (await readIfPresent(join(directory, aside))) === undefined
@@ -478,7 +477,7 @@ export function createUsageStore(deps: {
     const aside = join(directory, asideName);
     await io.writeFile(
       incoming + READY,
-      `${digest(await io.readFile(incoming, "utf8"))} ${asideName}`,
+      `${sha256Hex(await io.readFile(incoming, "utf8"))} ${asideName}`,
       { mode: 0o600 },
     );
     await io.sync(incoming + READY);

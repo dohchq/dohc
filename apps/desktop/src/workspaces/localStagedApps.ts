@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -85,7 +86,6 @@ const normalizeStageId = (stageId: string): string => {
   return stageId.toLowerCase();
 };
 
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const decodeUtf8 = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const allowedWorkspacePath = (path: string) =>
   isShareablePath(path) &&
@@ -253,7 +253,7 @@ function memorySourceAdapter(
           path,
           objectId: "",
           contentKind: "text" as const,
-          sha256: sha256(bytes),
+          sha256: sha256Hex(bytes),
           byteLength: bytes.byteLength,
           latestMomentId: "",
         };
@@ -261,7 +261,7 @@ function memorySourceAdapter(
       return {
         workspaceId,
         versionId: "main",
-        sourceDigest: sha256(
+        sourceDigest: sha256Hex(
           JSON.stringify(captured.map((entry) => [entry.path, entry.sha256, entry.byteLength])),
         ),
         totalBytes,
@@ -327,7 +327,7 @@ function computeReviewDigest(input: {
   likelySecrets: StagedAppSummary["likelySecrets"];
   displayCapabilities: readonly AppPublicationCandidate["capabilities"][number][];
 }): string {
-  return sha256(
+  return sha256Hex(
     JSON.stringify([
       "dohc-staged-app-review-v3",
       input.workspaceId,
@@ -402,7 +402,7 @@ async function readProposalIn(
     const candidate = parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS);
     if (appGrantRefusal("stage", candidate, false)) return null;
     if (
-      sha256(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
+      sha256Hex(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
       computeReviewDigest({
         workspaceId: parsed.workspaceId,
         appRoot: parsed.appRoot,
@@ -456,7 +456,7 @@ async function readVerifiedStage(
       join(bundleDir, fileMeta.sha256),
       "Staged app bundle failed integrity check. Stage the app again.",
     );
-    if (bytes.byteLength !== fileMeta.byteLength || sha256(bytes) !== fileMeta.sha256)
+    if (bytes.byteLength !== fileMeta.byteLength || sha256Hex(bytes) !== fileMeta.sha256)
       throw new Error("Staged app bundle failed integrity check. Stage the app again.");
     verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
   }
@@ -530,7 +530,7 @@ async function readStagedRules(dir: string, proposal: StoredStageProposal) {
       } catch {
         throw new Error(migrationMessage);
       }
-      if (sha256(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
+      if (sha256Hex(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
     }
     verifiedCollections.set(step.datasetId, {
       revision: checked,
@@ -735,7 +735,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             (file) =>
               !paths.includes(file.path) ||
               file.bytes.byteLength > MAX_COLLECTION_FILE_BYTES ||
-              sha256(file.bytes) !== file.sha256,
+              sha256Hex(file.bytes) !== file.sha256,
           )
         )
           throw new Error("Collection source capture failed. Stage the app again.");
@@ -985,7 +985,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             targetRevision: targetRevision.revision,
             targetRevisionSha256: targetRevision.revisionSha256,
             migrationPath,
-            migrationSha256: sha256(migrationSql),
+            migrationSha256: sha256Hex(migrationSql),
             changes: rows.map(formatChangeRow),
           });
         } finally {
@@ -1036,7 +1036,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       if (!compiledManifest || compiledManifest.sha256 !== manifestFile!.sha256)
         throw new Error(`${manifestPath} changed while staging. Stage the app again.`);
 
-      const candidateDigest = sha256(JSON.stringify(preparedApp.candidate));
+      const candidateDigest = sha256Hex(JSON.stringify(preparedApp.candidate));
       const displayCapabilities = preparedApp.candidate.capabilities.map((capability) => {
         if (capability.kind !== "dataset") return capability;
         const projected = projectedRevisions.get(capability.datasetId);

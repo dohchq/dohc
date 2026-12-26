@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, type Stats } from "node:fs";
 import { lstat, open, readFile, readdir, unlink, type FileHandle } from "node:fs/promises";
@@ -22,7 +23,6 @@ const CopyRecord = z
   })
   .strict();
 type CopySource = { absolute: string; entry: Stats; sha256: string };
-const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const guard = {
   path: ".dohc/local/outside-write-copies",
   lead: "dohc could not keep a copy of a changed file, so it left the file as it was.",
@@ -320,7 +320,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         const diskSha256 = source.sha256;
         // History failures stop the write without suggesting a folder-access fix.
         if (
-          (incoming !== null && hash(incoming) === diskSha256) ||
+          (incoming !== null && sha256Hex(incoming) === diskSha256) ||
           (await isRecorded(path, diskSha256))
         )
           return { kept: false, engine: plain ? { diskSha256 } : null };

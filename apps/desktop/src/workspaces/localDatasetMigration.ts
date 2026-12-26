@@ -1,5 +1,6 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { sameCursor } from "../datasetCursor";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -34,7 +35,6 @@ interface PrepareLocalDatasetMigration {
   signal?: AbortSignal;
 }
 const maximumBytes = 256 * 1024;
-const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const decodeAsStored = (value: Uint8Array) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
@@ -181,7 +181,7 @@ async function propose(
   };
   return {
     ...review,
-    approvalDigest: digest(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
+    approvalDigest: sha256Hex(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
   };
 }
 
@@ -216,7 +216,7 @@ export async function prepareLocalDatasetRestore(
       schemaSql,
       operationSource,
       migrationSql: "SELECT 1;",
-      sourceDigest: digest(
+      sourceDigest: sha256Hex(
         JSON.stringify([
           input.restoreRemovedField ? "dohc-dataset-field-restore-v1" : "dohc-dataset-undo-v1",
           input.saved,
@@ -265,7 +265,7 @@ export async function prepareLocalDatasetMigration(
         (file) =>
           !paths.includes(file.path) ||
           file.bytes.byteLength > maximumBytes ||
-          digest(file.bytes) !== file.sha256,
+          sha256Hex(file.bytes) !== file.sha256,
       )
     )
       throw new Error("Collection source capture failed. Prepare the change again.");
