@@ -77,7 +77,7 @@ describe("materialization keeps outside bytes before replacement", () => {
             throw new Error("no reply");
           },
         ),
-      ).rejects.toThrow("no reply");
+      ).rejects.toThrow(/could not confirm the move of film\.mov[\s\S]+no reply/);
       for (const state of [outsideWriteCopies(workspace), copies, outsideWriteCopies(workspace)])
         expect(await state.list()).toEqual(moved ? [["film.mov", copy, expect.any(String)]] : []);
       expect(await readFile(join(rootPath, copy), "utf8")).toBe(moved ? "local edit" : "unrelated");
@@ -323,6 +323,53 @@ describe("materialization keeps outside bytes before replacement", () => {
       copies.beforeWrite("second (kept copy).mov", Buffer.from("local"), () => true, isRecorded),
     ).resolves.toMatchObject({ unchanged: true });
   });
+
+  it.each(["switched", "refused", "edited"])(
+    "recovers a version switch after losing its reply and a read failure, %s",
+    async (outcome) => {
+      const { rootPath, workspace, isRecorded } = await setup();
+      const file = (name: string) => join(rootPath, name);
+      const kept = "a (kept copy).mov";
+      const active = async () => (outcome === "refused" ? "main" : "draft");
+      const copies = outsideWriteCopies(workspace, active);
+      await writeFile(file("a.mov"), "local");
+      await copies.beforeWrite(
+        "a.mov",
+        { sha256: hash("incoming") },
+        () => true,
+        isRecorded,
+        async (_, name) => rename(file("a.mov"), file(name)),
+      );
+      const original = await copies.list();
+      const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+      const target = join(await actual.realpath(rootPath), kept);
+      await expect(
+        copies.switchVersion(
+          "draft",
+          async () => [{ path: kept, sha256: hash("target") }],
+          async () => {
+            await writeFile(file("save"), outcome === "edited" ? "other" : "target");
+            await rename(file("save"), file(kept));
+            vi.mocked(lstat).mockImplementation((async (path: PathLike, options?: StatOptions) => {
+              if (path === target) throw Object.assign(new Error("busy"), { code: "EACCES" });
+              return actual.lstat(path, options);
+            }) as typeof lstat);
+            throw new Error("lost reply");
+          },
+          (error) => {
+            throw error;
+          },
+        ),
+      ).rejects.toThrow("lost reply");
+      const report = vi.fn();
+      expect(await copies.list(report)).toEqual([]);
+      expect(report).toHaveBeenCalledTimes(1);
+      vi.mocked(lstat).mockRestore();
+      expect(await outsideWriteCopies(workspace, active).list()).toEqual(
+        outcome === "switched" ? [] : original,
+      );
+    },
+  );
 
   it("recognizes a kept file even when realpath preserves an alternate folder spelling", async () => {
     const { rootPath, copies, isRecorded } = await setup();

@@ -106,6 +106,73 @@ it.skipIf(engine.missing)(
 );
 
 it.skipIf(engine.missing)(
+  "a kept original survives a fork but its notice does not follow another version's file",
+  async () => {
+    const home = await openRealCapture("kept-version");
+    const { capture, root } = home;
+    const workspace = { ...home, rootPath: root };
+    const kept = "film (kept copy).mov";
+    const file = join(root, kept);
+    readLocalStateFrom(home.sessions);
+    try {
+      const draft = (await capture.createVersion("Draft")).activeVersionId;
+      await writeFile(file, "unrelated");
+      await waitForPathMoments(capture, kept, 1);
+      await capture.switchVersion("main");
+      await writeFile(join(root, "film.mov"), "local");
+      await outsideWriteCopies(workspace).beforeWrite(
+        "film.mov",
+        { sha256: "a".repeat(64) },
+        () => true,
+        async () => false,
+        async (diskSha256, keepAs, diskIdentity) => {
+          await home.withEngine((client) =>
+            client.replaceFile({
+              path: "film.mov",
+              temporary: ".dohc-write-123.tmp",
+              data: { bytes: Buffer.from("incoming"), diskSha256, keepAs, diskIdentity },
+            }),
+          );
+        },
+      );
+      await home.withEngine((client) => client.reconcileCapture());
+      await waitForPathMoments(capture, kept, 1);
+      const notices = async () => (await capture.listKeptCopies()).outsideWriteCopies;
+      const original = await notices();
+      expect(original).toEqual([["film.mov", kept, expect.any(String)]]);
+      await capture.createVersion("Same");
+      await capture.switchVersion("main");
+      expect(await notices()).toEqual(original);
+      await expect(
+        outsideWriteCopies(workspace).beforeWrite(
+          kept,
+          null,
+          () => true,
+          async () => true,
+        ),
+      ).rejects.toThrow("Move the kept copy");
+      await capture.switchVersion(draft);
+      expect(await readFile(file, "utf8")).toBe("unrelated");
+      expect(await notices()).toEqual([]);
+      const reopened = outsideWriteCopies(workspace);
+      expect(await reopened.list()).toEqual([]);
+      await expect(
+        reopened.beforeWrite(
+          kept,
+          null,
+          () => true,
+          async () => true,
+        ),
+      ).resolves.toMatchObject({ kept: false });
+    } finally {
+      readLocalStateFrom(null);
+      await home.stop();
+    }
+  },
+  60_000,
+);
+
+it.skipIf(engine.missing)(
   "keeps the person's unsaved edit in a copy on reload after a rename outside dohc (#2463)",
   async () => {
     const opened = await openRealCapture("reload-unsaved-person-reload-rename", {

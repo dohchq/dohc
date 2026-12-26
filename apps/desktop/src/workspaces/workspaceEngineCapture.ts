@@ -2265,7 +2265,9 @@ export function createWorkspaceEngineCapture(
       if (!replaceFile) throw new Error("This engine can't write a file whole.");
       await replaceFile({ path, temporary, data });
     });
-  const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId });
+  const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId }, async () =>
+    activeVersionIdOf(await engineStore()),
+  );
   let lastOutsideCopies: [string, string, string][] | null = null;
   let reportedOutsideCopies: string | null = null;
   const reportOutsideWriteCopies = async () => {
@@ -2871,13 +2873,21 @@ export function createWorkspaceEngineCapture(
   // Goes up as a change starts and again as it ends, so it is odd during one.
   let versionChanges = 0;
   async function openVersion(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
+    files?: readonly CaptureTextFileMetadata[],
   ): Promise<void> {
     versionChanges += 1;
     confirmedVersionId = "";
     try {
-      await engine.setActiveVersion({ workspaceId, versionId });
+      await outsideCopies.switchVersion(
+        versionId,
+        async () => files ?? listTextFileMetadata(engine, versionId),
+        async () => {
+          await engine.setActiveVersion({ workspaceId, versionId });
+        },
+        (error) => onError("kept copies during version switch", error),
+      );
       confirmedVersionId = versionId;
     } finally {
       versionChanges += 1;
@@ -2887,7 +2897,7 @@ export function createWorkspaceEngineCapture(
   // The engine writes what the last switch to the active version could not,
   // and names each file that still does not show it.
   async function finishSwitchTo(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
   ): Promise<WorkspaceVersionSwitchResult> {
     await openVersion(engine, versionId);
@@ -8038,7 +8048,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          await openVersion(engine, version.id);
+          await openVersion(engine, version.id, []);
           return versionsSnapshot(engine, true);
         });
       });
@@ -8104,7 +8114,7 @@ export function createWorkspaceEngineCapture(
             scheduleCollectionAdoptions(engine);
           };
           try {
-            await openVersion(engine, versionId);
+            await openVersion(engine, versionId, after);
           } catch (error) {
             // This one changed the version, and only some files stayed behind.
             if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")

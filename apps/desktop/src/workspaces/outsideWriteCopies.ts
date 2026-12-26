@@ -19,6 +19,7 @@ import type { StoredContent } from "@dohc/workspace-engine-client";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { identityOf } from "./folderIdentity";
 import {
+  currentLocalStateOpen,
   localStateFolder,
   localStateOpened,
   LocalStateUnavailableError,
@@ -85,15 +86,24 @@ async function existingRecord(path: string) {
 // the file follow on a line each, so the notice shows both whole.
 export class OutsideWriteCopyError extends Error {
   override name = "OutsideWriteCopyError";
-  constructor(path: string, cause: unknown, rootPath: string, blockingPath?: string) {
+  constructor(
+    path: string,
+    cause: unknown,
+    rootPath: string,
+    blockingPath?: string,
+    attemptedCopy?: string,
+  ) {
     const next = blockingPath
       ? `Move ${blockingPath} out of the way, then choose Try again.`
       : "Check that dohc can write to the workspace folder, then choose Try again.";
     const location = blockingPath
       ? `Blocking file: ${join(rootPath, blockingPath)}`
       : `Workspace folder: ${rootPath}`;
+    const message = attemptedCopy
+      ? `dohc could not confirm the move of ${path}\nCheck ${path} and ${attemptedCopy}, then choose Try again.\nThe original may already be at ${attemptedCopy}.`
+      : `dohc could not keep a copy of ${path}\n${next}\nUntil then, dohc leaves ${path} as it was.`;
     super(
-      `dohc could not keep a copy of ${path}\n${next}\nUntil then, dohc leaves ${path} as it was.\n${location}\nCause: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `${message}\n${location}\nCause: ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
   }
@@ -129,7 +139,10 @@ async function digest(path: string): Promise<string> {
   return sha.digest("hex");
 }
 
-export function outsideWriteCopies(workspace: LocalStateWorkspace) {
+export function outsideWriteCopies(
+  workspace: LocalStateWorkspace,
+  activeVersion?: () => Promise<string>,
+) {
   let pending = Promise.resolve();
   function enqueue<T>(task: () => Promise<T>): Promise<T> {
     const result = pending.then(task);
@@ -272,6 +285,37 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     }
     await unlink(moving);
   }
+  // A switch can put another version's file at the kept name without
+  // passing through beforeWrite. Save the old identity and intended head
+  // in the receipt name so a restart can finish the same check.
+  async function finishSwitch(dir: string, row: SavedCopy, deferred: Map<string, unknown>) {
+    const match =
+      /^(moved-[a-f0-9-]{36})\.(\d+)\.(\d+)\.([a-f0-9]{64})\.([a-f0-9]{64})\.json$/.exec(row.name);
+    if (!match) return row;
+    try {
+      const entry = await copyEntry(row.copy);
+      const staged = join(dir, row.name);
+      // An editor can save the target bytes while the switch is refused.
+      // A matching digest alone would retire a notice for the active writer.
+      if (
+        !entry ||
+        (entry.ino !== 0n &&
+          identityOf(entry) !== `${match[2]}:${match[3]}` &&
+          activeVersion &&
+          hash(Buffer.from(await activeVersion())) === match[5] &&
+          (await digest(await checked(row.copy))) === match[4])
+      ) {
+        await unlink(staged);
+        return null;
+      }
+      const name = `${match[1]}.json`;
+      await rename(staged, join(dir, name));
+      return { ...row, name };
+    } catch (error) {
+      deferred.set(row.id, error);
+      return row;
+    }
+  }
   let loaded: Promise<{
     rows: SavedCopy[];
     errors: CopyRecordError[];
@@ -295,7 +339,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
               .filter((name) => name.endsWith(".json"))
               .map(async (name) =>
                 readRecord(join(dir, name))
-                  .then((record) => ({ ...record, name }))
+                  .then((record) => finishSwitch(dir, { ...record, name }, deferred))
                   .catch((error: unknown) => {
                     if (!(error instanceof CopyRecordError)) throw error;
                     errors.push(error);
@@ -489,7 +533,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           await rename(stamped ? join(dir, stamped) : moving, receipt);
         } catch (cause) {
           loaded = null;
-          throw cause;
+          throw new OutsideWriteCopyError(path, cause, workspace.rootPath, undefined, copy);
         }
       } else {
         await atomicWriteFile(receipt, JSON.stringify(record));
@@ -566,6 +610,54 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     }
   }
   return {
+    switchVersion(
+      versionId: string,
+      files: () => Promise<readonly { path: string; sha256: string | null }[]>,
+      change: () => Promise<void>,
+      onError: (error: unknown) => void,
+    ) {
+      return enqueue(async () => {
+        if (!currentLocalStateOpen(workspace)) return change();
+        const snapshot = await records().catch(onError);
+        if (!snapshot) return change();
+        // The switch can also remove a file without replacing it.
+        // Recheck the folder on the first read in the new version.
+        loaded = null;
+        const moved = snapshot.rows.filter(
+          (row) => /^moved-[a-f0-9-]{36}\.json$/.test(row.name) && !snapshot.deferred.has(row.id),
+        );
+        if (!moved.length) return change();
+        const targets = new Map(
+          (await files())
+            .filter((file) => keptName(file.path))
+            .map((file) => [pathCollisionKey(file.path), file.sha256]),
+        );
+        const version = hash(Buffer.from(versionId));
+        let staged = false;
+        for (const row of moved) {
+          const expected = targets.get(pathCollisionKey(row.copy));
+          if (!expected || !/^[a-f0-9]{64}$/.test(expected)) continue;
+          try {
+            const entry = await copyEntry(row.copy);
+            if (!entry) {
+              await forget(snapshot.rows, row);
+              continue;
+            }
+            const dir = await directory();
+            const name = `${row.name.slice(0, -5)}.${entry.dev}.${entry.ino}.${expected}.${version}.json`;
+            await rename(join(dir, row.name), join(dir, name));
+            staged = true;
+          } catch (error) {
+            onError(error);
+          }
+        }
+        try {
+          await change();
+        } finally {
+          if (staged) await records().catch(onError);
+        }
+      });
+    },
     list(
       onReadError: (error: unknown) => void = () => undefined,
     ): Promise<[string, string, string][]> {
