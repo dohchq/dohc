@@ -7,7 +7,6 @@ import { join } from "node:path";
 import { Layout } from "../src/canvasLayout";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
@@ -23,8 +22,7 @@ import {
   openHomeHistory,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   writeWorkspaceFiles,
   placeCanvasFile,
   widgetMenu,
@@ -470,7 +468,6 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
   const RECIPIENT = "e2e-cutover-recipient";
   const OWNER_WS = "cutover-share-owner";
   try {
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/shared.md", contents: "# Shared note\n\nOwner draft.\n" },
       { path: "notes/plan.txt", contents: "Initial plan line.\n" },
@@ -490,24 +487,11 @@ test("@canvas-cutover @canvas-cutover-shares received View and Edit shares open 
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
 
     owner = await launchDesktopApp({ workspace: ownerTemp });
@@ -830,7 +814,6 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
   const OTHER = "e2e-lockout-other";
   const OWNER_WS = "cutover-lockout-owner";
   try {
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
     await writeWorkspaceFiles(ownerTemp, [
       { path: "notes/team.txt", contents: "Team baseline.\n" },
     ]);
@@ -843,24 +826,12 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
       },
     });
     server.routeRelayTo(relay.baseUrl);
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: server.origin, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: server.origin,
-      relayUrl: server.origin,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      serverUrl: server.origin,
+      email: `${OWNER}@dohc.test`,
     });
 
     owner = await launchDesktopApp({ workspace: ownerTemp });
@@ -1033,7 +1004,6 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
   const OWNER = "e2e-synced-save-owner";
   const WS = "synced-save-owner";
   try {
-    await seedWorkspaceManifest(temp, WS);
     relay = await spawnSyncRelay({
       dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
       linkBoundary: {
@@ -1042,21 +1012,13 @@ test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open ca
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
-    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
-    await seedWorkspaceRegistry(temp, [
-      {
-        workspaceId: WS,
-        rootPath: temp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
+    await seedSyncedOwner(temp, {
+      baseUrl: relay.baseUrl,
+      workspaceId: WS,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
+
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
     await openWorkspaceFromFirstRun(page, temp);

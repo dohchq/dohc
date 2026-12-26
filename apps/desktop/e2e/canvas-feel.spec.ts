@@ -1,7 +1,5 @@
+import { listen, html } from "./helpers/htmlServer";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
@@ -329,12 +327,7 @@ test("@canvas-feel a widget let go on the move slides on, and a held one stays",
 
 test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
   test.setTimeout(120_000);
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><title>Seeds</title><p>Seed list</p>");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
+  const { server, base } = await listen(html("<title>Seeds</title><p>Seed list</p>"));
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -352,9 +345,7 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     await expect(demo.getByTestId("app-view-webview")).toBeVisible();
     await button("Add").hover();
     await button("Browser").click();
-    await page
-      .getByLabel("Web address")
-      .fill(`127.0.0.1:${(server.address() as AddressInfo).port}`);
+    await page.getByLabel("Web address").fill(new URL(base).host);
     await button("Open").click();
     const web = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
     await expect(web.getByTestId("browser-view-webview")).toBeVisible();
@@ -778,7 +769,7 @@ test("@canvas-feel a running app dropped on a tab is added there once, and stays
 });
 
 // Counts what the page asks Web Audio for, from its first context on.
-const listen = (page: Page) =>
+const listenForTones = (page: Page) =>
   page.evaluateHandle(() => {
     const heard = { contexts: [] as AudioContext[], tones: 0 };
     const start = OscillatorNode.prototype.start;
@@ -809,7 +800,7 @@ test("@canvas-feel sound is off until chosen, rests when idle, and the choice ho
     await createCanvas(page);
     const garden = await placeCanvasFile(page, "Garden.md");
     await cameraStill(page);
-    const heard = await listen(page);
+    const heard = await listenForTones(page);
     const now = () =>
       heard.evaluate(({ contexts, tones }) => ({ tones, states: contexts.map((c) => c.state) }));
     // Says whether the window has focus, whatever else is open on this computer.

@@ -1,3 +1,4 @@
+import { connectOwner } from "./helpers/connectOwner";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,9 +12,7 @@ import {
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { ownerEnrollment } from "./helpers/engineDb";
 import {
-  approveDesktop,
   createVerifiedAccount,
-  openDesktopApproval,
   startSelfHostOnboardingStack,
   trustFixtureCa,
 } from "./helpers/selfHostOnboarding";
@@ -21,7 +20,6 @@ import {
   closeHomeFile,
   createTempWorkspace,
   closeCanvasSyncSettings,
-  openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
@@ -87,16 +85,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const workspace =
       await test.step("the owner connects the workspace to the server", async () => {
         const opened = await openWorkspaceFromFirstRun(page, ownerTemp);
-        await openCanvasSyncSettings(page);
-        await page.getByTestId("settings-cloud-connect").click();
-        const approval = await openDesktopApproval(owner, ownerApproval, stack!.relayUrl);
-        await createVerifiedAccount(ownerApproval, stack!.account, ownerAccount, approval);
-        await approveDesktop(ownerApproval, ownerAccount);
-        await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-        await expect(page.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
-          "aria-checked",
-          "true",
-        );
+        await connectOwner(owner, ownerApproval, stack!, ownerAccount);
         await expect(page.getByTestId("cloud-sync-code")).toBeVisible();
         await closeCanvasSyncSettings(page);
         await waitForWorkspaceFile(page, opened.workspaceId, PATH);

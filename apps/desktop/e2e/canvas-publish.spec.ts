@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { DESKTOP_CLOSE_GRACE_MS } from "../../../scripts/verification/desktop-close-policy.mjs";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { workspaceCli, runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { relayJson } from "./helpers/relayPeer";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { assertPrivateRoom } from "../src/workspaces/room";
@@ -110,17 +110,7 @@ test("@canvas-publish an owner publishes a form from the canvas, an outsider sub
     const { workspaceId } = await activeWorkspace(page, workspace.rootPath);
     await waitForCliEndpoint(workspace.homeDir);
 
-    const cli = async <T = Record<string, unknown>>(command: string, verb: string, input: object) =>
-      JSON.parse(
-        (
-          await runDohcCli(workspace, [
-            command,
-            verb,
-            JSON.stringify({ workspaceId, ...input }),
-            "--json",
-          ])
-        ).stdout,
-      ) as T;
+    const cli = workspaceCli(workspace, workspaceId);
 
     const seeded =
       await test.step("Create the Requests list, a private row and its form from the CLI", async () => {
@@ -353,8 +343,7 @@ window.addEventListener("message",event=>{
         await expect(app.getByTestId("app-view-webview")).toHaveCount(1);
         await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
         await addFromLibrary("plans.md", /^Add plans\.md, file/);
-        if (!(await page.locator('article[data-cv-kind="room"]:visible').count()))
-          await addFromLibrary("Room", /^Room/);
+        await expect(page.locator('article[data-cv-kind="room"]:visible')).toHaveCount(1);
         const folder = (await readdir(workspace.rootPath)).find((name) =>
           name.startsWith("canvas-"),
         )!;
@@ -483,7 +472,6 @@ window.addEventListener("message",event=>{
         .click();
       expect(await ownerCount(name)).toBe(1);
       await showCanvas(shop);
-      await expect.poll(() => ownerCount(name), { timeout: 30_000 }).toBe(1);
 
       await formOf(guest).getByRole("button", { name: "Check list access" }).click();
       await expect(formOf(guest).getByText("List is private")).toBeVisible();

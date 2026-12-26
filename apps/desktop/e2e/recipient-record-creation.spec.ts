@@ -176,11 +176,9 @@ async function withSharedCollection(
     owner: LaunchedDesktopApp;
     recipient(): LaunchedDesktopApp;
     restartRecipient(): Promise<LaunchedDesktopApp>;
-    stopOwner(): Promise<void>;
     restartOwner(): Promise<LaunchedDesktopApp>;
     relay: SyncRelayHandle;
     ownerText(path: string): Promise<string>;
-    ownerLiveState(path: string): Record<string, unknown>;
   }) => Promise<void>,
 ) {
   const ownerTemp = await createTempWorkspace(),
@@ -285,11 +283,9 @@ async function withSharedCollection(
       },
       recipient: () => recipient!,
       relay,
-      stopOwner: async () => {
+      restartOwner: async () => {
         await owner!.close();
         owner = undefined;
-      },
-      restartOwner: async () => {
         owner = await launchDesktopApp({ workspace: ownerTemp, env });
         launches.push(owner);
         return owner;
@@ -308,25 +304,6 @@ async function withSharedCollection(
           return await readFile(join(ownerTemp.rootPath, path), "utf8");
         } catch {
           return "missing";
-        }
-      },
-      ownerLiveState: (path) => {
-        const db = new DatabaseSync(join(ownerTemp.rootPath, ".dohc/engine/engine.db"), {
-          readOnly: true,
-        });
-        try {
-          return {
-            documents: db.prepare("SELECT * FROM ydoc_docs WHERE path=?").all(path),
-            snapshots: db.prepare("SELECT * FROM snapshots WHERE path=?").all(path),
-            drafts: db.prepare("SELECT * FROM owner_ydoc_outboxes WHERE current_path=?").all(path),
-            moments: db
-              .prepare(
-                "SELECT moment_id,operation,sync_record_only,payload_after_blob_sha256 FROM moments WHERE path=? ORDER BY moment_order DESC",
-              )
-              .all(path),
-          };
-        } finally {
-          db.close();
         }
       },
     });
@@ -461,29 +438,10 @@ test("@two-client an Edit recipient's new record opens immediately, becomes edit
           liveHistory = await changedFieldHistory();
           expect(liveHistory.length).toBeGreaterThan(0);
         }).toPass({ timeout: 120_000 });
-        await test.info().attach("recipient live attribution", {
-          contentType: "application/json",
-          body: JSON.stringify({ liveEdits, liveHistory }, null, 2),
-        });
         // History records the relay-admitted author; the relay's live-edit list above does not.
         for (const moment of liveHistory)
           expect(moment.authors).toEqual([{ ...liveAuthor, relayConfirmed: true }]);
-        await test.info().attach("recipient-only restore state", {
-          contentType: "application/json",
-          body: JSON.stringify(
-            {
-              live: fixture.ownerLiveState(created!.path),
-              disk: await fixture.ownerText(created!.path),
-            },
-            null,
-            2,
-          ),
-        });
         const restored = await stopAndRestoreRecipient(fixture.owner.page);
-        await test.info().attach("recipient-only after restore state", {
-          contentType: "application/json",
-          body: JSON.stringify(fixture.ownerLiveState(created!.path), null, 2),
-        });
         expect(restored).toMatchObject({
           status: "restored",
           restored: [{ path: created!.path, removed: true }],
@@ -562,16 +520,6 @@ test("@two-client Stop and restore keeps the owner's text with the document open
         ).toBe(true);
       }).toPass({ timeout: 120_000 });
       await expectOnlyRecipientChanged(fixture.owner.page, created[1]!.path);
-      await test.info().attach("owner History before restore", {
-        contentType: "application/json",
-        body: JSON.stringify(
-          await Promise.all(
-            created.map((record) => readHistoryMoments(fixture.owner.page, OWNER_ID, record.path)),
-          ),
-          null,
-          2,
-        ),
-      });
       // One run stops live editing for the recipient-only page and removes it.
       // The owner's typing keeps the other page.
       const result = await stopAndRestoreRecipient(fixture.owner.page);
@@ -585,7 +533,6 @@ test("@two-client Stop and restore keeps the owner's text with the document open
       await expect(status).toHaveValue("Owner text KEEP");
       expect(await fixture.ownerText(created[0]!.path)).not.toBe("missing");
       expect(await fixture.ownerText(created[1]!.path)).toBe("missing");
-      await fixture.stopOwner();
       await fixture.restartOwner();
       await openCollection(fixture.owner.page, "owner");
       await expect

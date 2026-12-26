@@ -33,7 +33,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
-  chooseJoinFolder,
+  joinByCode,
   type WorkspaceFileWrite,
 } from "./helpers/workspace";
 
@@ -118,12 +118,7 @@ async function joinWorkspace(
     env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
   });
   try {
-    await desktop.page.getByTestId("first-run-join-synced").click();
-    await desktop.page.getByRole("button", { name: "Use a workspace code" }).click();
-    await desktop.page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
-    await chooseJoinFolder(desktop.page);
-    await desktop.page.getByTestId("join-workspace-start").click();
-    await waitForWorkspaceReady(desktop.page);
+    await joinByCode(desktop.page, workspaceId, relayUrl);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     return desktop;
   } catch (error) {

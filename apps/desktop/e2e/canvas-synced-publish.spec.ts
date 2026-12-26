@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { runDohcCli, waitForCliEndpoint, type DohcCliFailure } from "./helpers/dohcCli";
+import {
+  workspaceCli,
+  runDohcCli,
+  waitForCliEndpoint,
+  type DohcCliFailure,
+} from "./helpers/dohcCli";
 import {
   copyAppLink,
   openAppLink,
@@ -21,9 +26,7 @@ import {
   createTempWorkspace,
   placeCanvasApp,
   placeCanvasTable,
-  seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
 } from "./helpers/workspace";
 
 const OWNER = "canvas-synced-publish-owner";
@@ -51,27 +54,8 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         publicViewerOrigin: sharedDatasetViewerOrigin,
       },
     });
-    const token = `test:${OWNER}`;
-    const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
-    expect(claim.ok).toBe(true);
-    await seedWorkspaceManifest(workspace, workspaceId);
-    await seedWorkspaceRegistry(workspace, [
-      {
-        workspaceId,
-        rootPath: workspace.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(workspace, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      userId: OWNER,
-      token,
-    });
+    await seedSyncedOwner(workspace, { baseUrl: relay.baseUrl, workspaceId, userId: OWNER });
+
     shared = await startSharedDatasetBrowser({ relayUrl: relay.baseUrl, exchangeKey });
     const launch = () =>
       launchDesktopApp({
@@ -92,17 +76,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       expect(notices.filter(({ kind }) => kind === "share-move-failed")).toEqual([]);
       expect(desktop!.logs.filter(({ text }) => text.includes("shared app move"))).toEqual([]);
     };
-    const cli = async <T = Record<string, unknown>>(command: string, verb: string, input: object) =>
-      JSON.parse(
-        (
-          await runDohcCli(workspace, [
-            command,
-            verb,
-            JSON.stringify({ workspaceId, ...input }),
-            "--json",
-          ])
-        ).stdout,
-      ) as T;
+    const cli = workspaceCli(workspace, workspaceId);
 
     await test.step("Create a Collection and approve its form app locally", async () => {
       const definition = datasetDefinitionFromDrafts({

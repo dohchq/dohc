@@ -1,3 +1,4 @@
+import { connectOwner } from "./helpers/connectOwner";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,7 +16,6 @@ import {
   closeCanvasSyncSettings,
   createCanvas,
   createTempWorkspace,
-  openCanvasSyncSettings,
   openWorkspaceFromFirstRun,
 } from "./helpers/workspace";
 
@@ -111,17 +111,7 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
     const desk = owner.page;
     const title = await test.step("the owner connects their home and makes a canvas", async () => {
       await openWorkspaceFromFirstRun(desk, ownerTemp);
-      await openCanvasSyncSettings(desk);
-      await desk.getByTestId("settings-cloud-connect").click();
-      const approvalPage = await browserPage();
-      const approval = await openDesktopApproval(owner, approvalPage, stack!.relayUrl);
-      await createVerifiedAccount(approvalPage, stack!.account, ownerAccount, approval);
-      await approveDesktop(approvalPage, ownerAccount);
-      await expect(desk.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-      await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
-        "aria-checked",
-        "true",
-      );
+      await connectOwner(owner, await browserPage(), stack!, ownerAccount);
       await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
       await closeCanvasSyncSettings(desk);
       const made = await createCanvas(desk);

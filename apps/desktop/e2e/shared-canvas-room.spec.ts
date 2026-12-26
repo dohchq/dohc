@@ -1,10 +1,10 @@
+import { canvasGrant } from "./helpers/receivedCanvas";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   canvasWidget,
@@ -14,8 +14,7 @@ import {
   openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
 } from "./helpers/workspace";
 
 const OWNER = "e2e-room-owner";
@@ -49,51 +48,37 @@ const rowOverlaps = (on: Page) =>
       });
     });
 
-// From the next post on, the post's two checks of the Room pass and the send's
-// own check can't reach the relay. `passing` sets how many Room checks pass.
-async function failRoomSend(app: LaunchedDesktopApp, canvasShareId: string, passing = 2) {
+// Let the post's checks pass. Fail the send's check or hold it until restoreRoomSend.
+async function interruptRoomSend(
+  app: LaunchedDesktopApp,
+  canvasShareId: string,
+  { passing = 2, hold = false } = {},
+) {
   await app.app.evaluate(
-    (_electron, { canvasShareId, passing }) => {
+    (_electron, { canvasShareId, passing, hold }) => {
       const real = globalThis.fetch;
       let roomChecks = 0;
+      let release!: () => void;
+      const held = new Promise<void>((done) => (release = done));
       Object.assign(globalThis, {
-        restoreRoomFetch: () => (globalThis.fetch = real),
+        restoreRoomFetch: () => {
+          globalThis.fetch = real;
+          release();
+        },
         roomChecks: () => roomChecks,
       });
       globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
         const url = new URL(input instanceof Request ? input.url : input);
         const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
-        if (share && share !== canvasShareId && ++roomChecks > passing)
-          throw new TypeError("fetch failed");
+        if (share && share !== canvasShareId && ++roomChecks > passing) {
+          if (!hold) throw new TypeError("fetch failed");
+          await held;
+        }
         return await real(input, init);
       }) as typeof fetch;
     },
-    { canvasShareId, passing },
+    { canvasShareId, passing, hold },
   );
-}
-
-// From the next post on, the post's two checks of the Room pass and the send's
-// own check waits until `restoreRoomSend`.
-async function holdRoomSend(app: LaunchedDesktopApp, canvasShareId: string) {
-  await app.app.evaluate((_electron, canvasShareId) => {
-    const real = globalThis.fetch;
-    let roomChecks = 0;
-    let release!: () => void;
-    const held = new Promise<void>((done) => (release = done));
-    Object.assign(globalThis, {
-      restoreRoomFetch: () => {
-        globalThis.fetch = real;
-        release();
-      },
-      roomChecks: () => roomChecks,
-    });
-    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : input);
-      const share = /^\/sync\/shares\/([^/]+)$/.exec(url.pathname)?.[1];
-      if (share && share !== canvasShareId && ++roomChecks > 2) await held;
-      return await real(input, init);
-    }) as typeof fetch;
-  }, canvasShareId);
 }
 
 async function roomChecks(app: LaunchedDesktopApp): Promise<number> {
@@ -147,26 +132,19 @@ async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) =
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
-    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
-    await seedWorkspaceManifest(ownerTemp, WS);
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    for (const [temp, user] of [
-      [ownerTemp, OWNER],
-      [recipientTemp, RECIPIENT],
-    ] as const)
-      await seedCloudCredentials(temp, {
-        serverUrl: relay.baseUrl,
-        relayUrl: relay.baseUrl,
-        email: `${user}@dohc.test`,
-        userId: user,
-        token: `test:${user}`,
-      });
+    await seedSyncedOwner(ownerTemp, {
+      baseUrl: relay.baseUrl,
+      workspaceId: WS,
+      userId: OWNER,
+      email: `${OWNER}@dohc.test`,
+    });
+    await seedCloudCredentials(recipientTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${RECIPIENT}@dohc.test`,
+      userId: RECIPIENT,
+      token: `test:${RECIPIENT}`,
+    });
 
     owner = await launchDesktopApp({ workspace: ownerTemp });
     const desk = owner.page;
@@ -192,23 +170,7 @@ async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) =
     });
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();
     await expect(level).toContainText("Can comment");
-    const shared = await desk.evaluate(async (path) => {
-      const api = window.dohcDesktop!;
-      const row = (await api.listRelayShares()).granted.find(
-        (entry) =>
-          entry.revokedAtMs === null &&
-          JSON.stringify(entry.selector) === JSON.stringify({ paths: [path], versionId: null }),
-      )!;
-      const details = await api.getShareCopyDetails({
-        shareId: row.shareId,
-        grantId: row.grantId,
-      });
-      return {
-        shareId: row.shareId,
-        grantId: row.grantId,
-        shareCode: details.status === "active" ? details.shareCode : "",
-      };
-    }, folder);
+    const shared = await canvasGrant(desk, folder, RECIPIENT);
     await sheet.getByRole("button", { name: "Close" }).click();
     Object.assign(desktops, {
       desk,
@@ -345,7 +307,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await shoot(page, "shared-room-edit-existing");
 
     // A post whose send can't check the Room waits for Try again. A Refresh never sends it.
-    await failRoomSend(d.recipient, shared.shareId);
+    await interruptRoomSend(d.recipient, shared.shareId);
     await post(room(page), "The banner is up.");
     const notSent = room(page).getByTestId("shared-room-post-not-sent");
     await expect(notSent).toBeVisible({ timeout: 30_000 });
@@ -362,7 +324,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     // two checks of the Room and its send's own check pass. The Try again
     // after it can't check the Room, so it fails once the reaction's send has
     // finished, since a view's sends run one at a time.
-    await failRoomSend(d.recipient, shared.shareId, 3);
+    await interruptRoomSend(d.recipient, shared.shareId, { passing: 3 });
     const outcome = await page.evaluate(
       async (workspaceId) => {
         const api = window.dohcDesktop!;
@@ -422,7 +384,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     // A post whose send hasn't finished waits to send, with no Try again: the
     // send is still running. Zoomed out, no post covers another meanwhile.
     for (let i = 0; i < 3; i++) await page.locator(".cv-stage").press("-");
-    await holdRoomSend(d.recipient, shared.shareId);
+    await interruptRoomSend(d.recipient, shared.shareId, { hold: true });
     await post(room(page), "Chairs are out.");
     const waiting = room(page).getByTestId("shared-room-post-waiting");
     await expect(waiting).toHaveText("Waiting to send", { timeout: 30_000 });
@@ -460,7 +422,7 @@ test("@canvas-cutover-shares a post after a first post set aside in an empty Roo
     const { ownerRoom, shared } = d;
     const page = d.recipient.page;
     await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible({ timeout: 60_000 });
-    await failRoomSend(d.recipient, shared.shareId);
+    await interruptRoomSend(d.recipient, shared.shareId);
     await post(room(page), "First, from an empty Room.");
     await expect(room(page).getByTestId("shared-room-post-not-sent")).toBeVisible({
       timeout: 30_000,
@@ -470,12 +432,10 @@ test("@canvas-cutover-shares a post after a first post set aside in an empty Roo
     await d.setLevel("view", "Can view");
     // Try again, before this window learns of View: the send checks the Room
     // and sets the post aside for good.
-    await page.evaluate(async () => {
-      const api = window.dohcDesktop!;
-      const registry = await api.getWorkspaceRegistry();
-      const workspaceId = registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
-      await api.sendSharedRoomPosts({ workspaceId });
-    });
+    await page.evaluate(
+      (workspaceId) => window.dohcDesktop!.sendSharedRoomPosts({ workspaceId }),
+      await viewWorkspaceId(page),
+    );
     await expect(room(page).getByTestId("shared-room-post-withheld")).toBeVisible({
       timeout: 30_000,
     });

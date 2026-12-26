@@ -1,3 +1,4 @@
+import { runInApp } from "./helpers/appFrame";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createSocket } from "node:dgram";
@@ -55,16 +56,7 @@ test("@apps Create form makes no app on cancel, then saves a local form response
     await widget.getByRole("button", { name: "Allow and open", exact: true }).click();
     const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
-    const inForm = (script: string) =>
-      app.evaluate(({ webContents }, code) => {
-        const guest = webContents
-          .getAllWebContents()
-          .find((entry) => entry.getType() === "webview");
-        const frame = guest?.mainFrame.framesInSubtree.find(
-          (child) => child.url === "about:srcdoc",
-        );
-        return frame?.executeJavaScript(code, true);
-      }, script);
+    const inForm = (script: string) => runInApp(app, view, script);
     await expect
       .poll(() => inForm("document.querySelector('button[type=submit]')?.disabled"))
       .toBe(false);
@@ -283,19 +275,7 @@ test("@apps keeps preview frames from loading workspace files", async () => {
     await widget.getByRole("button", { name: "Open app", exact: true }).click();
     const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
-    const guestId = await view.evaluate((element) =>
-      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
-    );
-    const inApp = (code: string) =>
-      electronApp.evaluate(
-        async ({ webContents }, { id, code }) => {
-          const frame = webContents
-            .fromId(id)
-            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
-          return frame ? frame.executeJavaScript(code, true) : null;
-        },
-        { id: guestId, code },
-      );
+    const inApp = (script: string) => runInApp(electronApp, view, script);
     await expect
       .poll(() => inApp("document.querySelector('h1')?.textContent ?? null"))
       .toBe("Probe");
@@ -387,19 +367,7 @@ test("@apps keeps an approved app off this computer and local networks, and lets
     await expect(publication).toBeHidden();
     const view = widget.getByTestId("app-view-webview");
     await expect(view).toBeVisible();
-    const guestId = await view.evaluate((element) =>
-      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
-    );
-    const inApp = (script: string) =>
-      electronApp.evaluate(
-        async ({ webContents }, { id, script }) => {
-          const frame = webContents
-            .fromId(id)
-            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
-          return frame ? frame.executeJavaScript(script, true) : null;
-        },
-        { id: guestId, script },
-      );
+    const inApp = (script: string) => runInApp(electronApp, view, script);
     // The app loads through its own launch server, which the guard lets through.
     await expect
       .poll(() => inApp("document.querySelector('h1')?.textContent ?? null"))
