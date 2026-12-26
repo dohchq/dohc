@@ -96,16 +96,14 @@ async function stack() {
     otherLink = await link(["notes"]);
   const secret = firstLink.secret,
     otherSecret = otherLink.secret;
-  const application = () =>
-    createShareWebApplication({
-      relayUrl: "https://relay.example.test",
-      publicRelayUrl: "https://relay.example.test",
-      relayExchangeKey: RELAY_EXCHANGE_KEY,
-      publicHosts: new Set([HOST]),
-      nowMs: () => 2_000,
-      fetchRelay,
-    });
-  let app = application();
+  const app = createShareWebApplication({
+    relayUrl: "https://relay.example.test",
+    publicRelayUrl: "https://relay.example.test",
+    relayExchangeKey: RELAY_EXCHANGE_KEY,
+    publicHosts: new Set([HOST]),
+    nowMs: () => 2_000,
+    fetchRelay,
+  });
   const send: ShareWebSend = (path, init = {}) => {
     const headers = new Headers(init.headers);
     headers.set("host", HOST);
@@ -136,7 +134,7 @@ async function stack() {
     clients.push(client);
     return client;
   }
-  async function code(clientId: string, redirectUri = LOOPBACK_REDIRECT) {
+  async function code(clientId: string) {
     const { verifier, challenge } = pkce();
     const form = await consentForm(
       await send(
@@ -144,7 +142,6 @@ async function stack() {
           clientId,
           resource: resourceOf(secret),
           challenge,
-          redirectUri,
           state: "token",
         }),
       ),
@@ -158,7 +155,6 @@ async function stack() {
     return { code: value, verifier };
   }
   return {
-    storage,
     relay,
     send,
     mcp,
@@ -169,9 +165,6 @@ async function stack() {
     firstGrantId: firstLink.grantId,
     otherSecret,
     blob,
-    restart() {
-      app = application();
-    },
   };
 }
 
@@ -319,13 +312,7 @@ it("trades a code for tokens with or without redirect_uri, and never caches an a
   const refusals = [
     grant(await s.code(clientId), { redirect_uri: "http://127.0.0.1:33418/other" }),
     grant({ ...(await s.code(clientId)), verifier: pkce().verifier }),
-    tokenRequest(s.send, {
-      grant_type: "authorization_code",
-      client_id: clientId,
-      code: "C".repeat(43),
-      code_verifier: pkce().verifier,
-      resource: resourceOf(s.secret),
-    }),
+    grant({ code: "C".repeat(43), verifier: pkce().verifier }),
   ];
   for (const refused of await Promise.all(refusals)) {
     expect(refused.status).toBe(400);

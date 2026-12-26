@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createLinkLiveClient } from "./linkLiveClient";
 
 const origin = "https://share.example.test",
@@ -76,7 +76,6 @@ function fixture() {
     }),
   };
 }
-afterEach(() => vi.restoreAllMocks());
 
 it("derives private credentials from the selected cookie and exposes only object identity and limits", async () => {
   const f = fixture(),

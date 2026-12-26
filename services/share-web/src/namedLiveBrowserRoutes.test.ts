@@ -138,60 +138,57 @@ describe("named browser HTTP bootstrap and private resolution", () => {
   it.each([
     {
       label: "verified invited account",
-      user: "alice",
       verifiedEmail: "invited@example.test",
       status: 200,
     },
-    { label: "unverified invited account", user: "alice", verifiedEmail: null, status: 404 },
-  ])(
-    "claims pending email invites only for the $label",
-    async ({ user, verifiedEmail, status }) => {
-      const lookupVerifiedUserEmail = vi.fn(() => verifiedEmail);
-      const f = await fixture("edit", {
-        lookupVerifiedUserEmail,
-        lookupUserEmail: () => "invited@example.test",
+    { label: "unverified invited account", verifiedEmail: null, status: 404 },
+  ])("claims pending email invites only for the $label", async ({ verifiedEmail, status }) => {
+    const user = "alice";
+    const lookupVerifiedUserEmail = vi.fn(() => verifiedEmail);
+    const f = await fixture("edit", {
+      lookupVerifiedUserEmail,
+      lookupUserEmail: () => "invited@example.test",
+    });
+    seedPendingInvite(f.storage);
+    const response = await f.web.handle(request({ grantId: "pending-grant" }, user));
+    expect(response.status).toBe(status);
+    expect(f.resolveActor).toHaveBeenCalledTimes(1);
+    expect(lookupVerifiedUserEmail).toHaveBeenCalledExactlyOnceWith(user);
+    if (status === 200) {
+      const { discriminator } = (await response.json()) as { discriminator: string };
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "user",
+        principalUserId: "alice",
+        principalEmail: null,
       });
-      seedPendingInvite(f.storage);
-      const response = await f.web.handle(request({ grantId: "pending-grant" }, user));
-      expect(response.status).toBe(status);
-      expect(f.resolveActor).toHaveBeenCalledTimes(1);
-      expect(lookupVerifiedUserEmail).toHaveBeenCalledExactlyOnceWith(user);
-      if (status === 200) {
-        const { discriminator } = (await response.json()) as { discriminator: string };
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "user",
-          principalUserId: "alice",
-          principalEmail: null,
-        });
-        expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toEqual({
-          kind: "named",
-          userId: "alice",
-          workspaceId: "workspace",
-          shareId: "pending-share",
-          grantId: "pending-grant",
-        });
-      } else {
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "email",
-          principalUserId: null,
-        });
-        expect(
-          (
-            await f.relay(
-              new Request("http://relay.invalid/sync/shares", {
-                headers: { cookie: cookie(user) },
-              }),
-            )
-          ).status,
-        ).toBe(200);
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "email",
-          principalUserId: null,
-        });
-        expect((await f.web.handle(request({ grantId: "pending-grant" }, user))).status).toBe(404);
-      }
-    },
-  );
+      expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toEqual({
+        kind: "named",
+        userId: "alice",
+        workspaceId: "workspace",
+        shareId: "pending-share",
+        grantId: "pending-grant",
+      });
+    } else {
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "email",
+        principalUserId: null,
+      });
+      expect(
+        (
+          await f.relay(
+            new Request("http://relay.invalid/sync/shares", {
+              headers: { cookie: cookie(user) },
+            }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "email",
+        principalUserId: null,
+      });
+      expect((await f.web.handle(request({ grantId: "pending-grant" }, user))).status).toBe(404);
+    }
+  });
 
   it("derives route scope from SQLite and forwards only the account cookie through the service boundary", async () => {
     const f = await fixture();

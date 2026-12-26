@@ -35,10 +35,8 @@ function forward(
   body: unknown,
   fetchRelay: (request: Request) => Promise<Response>,
   contentType = "application/json",
-  signal = new AbortController().signal,
-  link = true,
-  fileRoute = (body as { op?: unknown } | null)?.op === "backend.file",
 ) {
+  const fileRoute = (body as { op?: unknown } | null)?.op === "backend.file";
   const isBinaryUpload =
     contentType === "application/json" &&
     !!body &&
@@ -54,13 +52,11 @@ function forward(
     authorization: "Bearer attacker",
   };
   if (isBinaryUpload) {
-    // Like the broker, the sender names the body's length; a stream's is given.
-    const { bytes, ...meta } = body as Record<string, unknown> & {
-      bytes: Uint8Array | ReadableStream<Uint8Array>;
-    };
-    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
-    headers["x-dohc-app-meta"] = encodeURIComponent(JSON.stringify({ byteLength, ...meta }));
-    requestBody = bytes instanceof Uint8Array ? Buffer.from(bytes) : bytes;
+    const { bytes, ...meta } = body as typeof upload;
+    headers["x-dohc-app-meta"] = encodeURIComponent(
+      JSON.stringify({ byteLength: bytes.byteLength, ...meta }),
+    );
+    requestBody = bytes;
   } else {
     requestBody = JSON.stringify(body);
   }
@@ -74,9 +70,9 @@ function forward(
     relayUrl: "https://relay.example.org",
     publicationId: "a".repeat(64),
     authorityRevision: 7,
-    link,
+    link: true,
     fileRoute,
-    signal,
+    signal: new AbortController().signal,
     fetchRelay,
   });
 }

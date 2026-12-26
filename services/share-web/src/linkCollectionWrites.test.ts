@@ -1,10 +1,14 @@
-import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { createSyncRelayHandler } from "@dohc/sync-relay";
-import { openSyncRelayStorage, type SyncRelayStorage } from "@dohc/sync-relay/storage";
+import {
+  appendLog,
+  claimWorkspace,
+  closeTestStorages,
+  moment,
+  putBlob,
+  testHandler,
+  testStorage,
+  sha256,
+} from "@dohc/sync-relay/testing";
 import { afterEach, expect, it } from "vitest";
 import {
   collectionWriteBody,
@@ -62,35 +66,17 @@ const liveLimits = {
   },
 };
 
-const roots: string[] = [];
-const storages: SyncRelayStorage[] = [];
 const clients: Client[] = [];
 afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
-  for (const storage of storages.splice(0)) storage.close();
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  await closeTestStorages();
 });
 
-const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
-
 async function stack(access: "view" | "edit" = "edit") {
-  const root = await mkdtemp(join(tmpdir(), "dohc-link-writes-"));
-  roots.push(root);
-  const storage = openSyncRelayStorage(join(root, "relay.sqlite"));
-  storages.push(storage);
-  let id = 0;
   const relayCalls: Request[] = [];
-  const relay = createSyncRelayHandler({
-    storage,
-    resolveActor(request, workspaceId) {
-      const match = /^Bearer user:([^ ]+)$/u.exec(request.headers.get("authorization") ?? "");
-      if (!match) throw Object.assign(new Error("unauthorized"), { statusCode: 401 });
-      return { userId: match[1]!, workspaceId };
-    },
-    lookupUserEmail: (userId) => `${userId}@example.test`,
+  const relay = testHandler(await testStorage(), {
+    nowMs: Date.now,
     newShareId: () => "share-links",
-    newGrantId: () => `grant-${id++}`,
-    newId: () => `id-${id++}`,
     linkKey: "link-writes-link-key-with-at-least-thirty-two-bytes",
     shareWebOrigin: ORIGIN,
     relayExchangeKey: EXCHANGE_KEY,
@@ -111,53 +97,26 @@ async function stack(access: "view" | "edit" = "edit") {
         headers: { ...OWNER, ...init.headers },
       }),
     );
-  expect(
-    (
-      await owner("/sync/workspaces", {
-        method: "POST",
-        body: JSON.stringify({ workspaceId: WORKSPACE }),
-      })
-    ).status,
-  ).toBe(200);
+  await claimWorkspace(relay, "owner", WORKSPACE);
   const files = [
     [SCHEMA_PATH, SCHEMA],
     [AUTOMATIONS_PATH, AUTOMATIONS],
   ] as const;
-  for (const [, text] of files) {
-    expect(
-      (await owner(`/sync/${WORKSPACE}/blobs/${sha256(text)}`, { method: "PUT", body: text }))
-        .status,
-    ).toBe(200);
-  }
-  expect(
-    (
-      await owner(`/sync/${WORKSPACE}/log`, {
-        method: "POST",
-        body: JSON.stringify({
-          originId: "owner-origin",
-          ops: files.map(([path, text], index) => ({
-            originSeq: index,
-            opKind: "moment.append",
-            recordedAtMs: 1_000 + index,
-            payload: {
-              momentId: `owner-moment-${index}`,
-              versionId: "main",
-              objectId: `owner-object-${index}`,
-              path,
-              recordedAtMs: 1_000 + index,
-              operation: "write",
-              payloadBeforeBlobSha256: null,
-              payloadBeforePath: null,
-              payloadAfterBlobSha256: sha256(text),
-              payloadAfterPath: path,
-              metadata: { origin: "user" },
-              beforePresent: "null",
-            },
-          })),
-        }),
-      })
-    ).status,
-  ).toBe(200);
+  for (const [, text] of files) await putBlob(relay, "owner", WORKSPACE, text);
+  await appendLog(
+    relay,
+    "owner",
+    WORKSPACE,
+    files.map(([path, text], index) =>
+      moment(path, text, {
+        originSeq: index,
+        recordedAtMs: 1_000 + index,
+        momentId: `owner-moment-${index}`,
+        objectId: `owner-object-${index}`,
+      }),
+    ),
+    { originId: "owner-origin" },
+  );
   const created = await owner(`/sync/${WORKSPACE}/shares/links`, {
     method: "POST",
     body: JSON.stringify({ paths: ["trip"], access }),
