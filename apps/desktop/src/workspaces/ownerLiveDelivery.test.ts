@@ -1010,8 +1010,14 @@ describe("what a pass asks the server", () => {
       materialized: true,
     };
     let applied = false;
-    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) =>
-      applied
+    const refreshFailure = new Error("notice read interrupted");
+    let failRefresh = true;
+    f.engine.readQuarantines.mockImplementation(async (_client, _handle, options) => {
+      if (applied && failRefresh) {
+        failRefresh = false;
+        throw refreshFailure;
+      }
+      return applied
         ? (options?.unwritten ?? []).map((record): OwnerLiveQuarantineRecord => ({
             ...record,
             outboxId: null,
@@ -1036,8 +1042,8 @@ describe("what a pass asks the server", () => {
               headDeliveryId: "delivery",
               recovery: "paused",
             },
-          ],
-    );
+          ];
+    });
     f.engine.readQueue.mockResolvedValue(queue);
     client.ownerYDocPause.mockImplementation(async (_request, input) => {
       if (!f.recoveries.has(pause.objectId) || input.keptSnapshot !== snapshot)
@@ -1074,6 +1080,12 @@ describe("what a pass asks the server", () => {
       expect(f.unwritten).toMatchObject([{ snapshot, retry: false }]);
       expect(livePauseCopyWritten).not.toHaveBeenCalled();
       f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() =>
+        expect(report).toHaveBeenCalledWith(expect.any(String), refreshFailure),
+      );
+      expect(livePauseCopyWritten).not.toHaveBeenCalled();
+      f.ownerLive.retryOwnerDelivery("owner");
+      await vi.waitFor(() => expect(livePauseCopyWritten).toHaveBeenCalled(), { timeout: 5000 });
       await vi.waitFor(
         () =>
           expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([
@@ -1081,9 +1093,6 @@ describe("what a pass asks the server", () => {
           ]),
         { timeout: 5000 },
       );
-      expect(livePauseCopyWritten).not.toHaveBeenCalled();
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(livePauseCopyWritten).toHaveBeenCalled(), { timeout: 5000 });
       expect(client.ownerYDocPause).toHaveBeenCalledTimes(3);
       const doc = new Y.Doc();
       try {

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, readFile, rm } from "node:fs/promises";
+import { copyFile, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import {
@@ -41,7 +41,7 @@ export interface UnwrittenReleases {
   /**
    * Writes the queue's recovery package, then the record. Refuses while the
    * document keeps a record of another release or other edits, so its package
-   * stays. Returns true only when this call created the package. A record of
+   * stays. Returns true only when this call created the record. A record of
    * these same edits keeps the package it already has.
    */
   put(
@@ -276,15 +276,18 @@ export function createUnwrittenReleases(filePath: () => string): UnwrittenReleas
           const earlier = keptEarlierRelease(current, release);
           if (earlier) throw keptEarlierError(earlier.path);
           // The package already saved for these edits stays: another read of them may carry an older checkpoint, or none.
-          if (
-            current.some(
-              (row) =>
-                isRecord(row, release.workspaceId, release.objectId) && sameRelease(row, release),
-            )
-          )
-            return;
-          await atomicWriteFile(recoveryPath(release.workspaceId, release.objectId), recovery);
-          created = true;
+          const path = recoveryPath(release.workspaceId, release.objectId);
+          created = !current.some((row) => isRecord(row, release.workspaceId, release.objectId));
+          if (!created) {
+            // A restored record may be missing its package. Rebuild it from
+            // the matching queue before the engine is allowed to consume it.
+            const existing = await stat(path).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            });
+            if (existing?.isFile() && existing.size > 0) return;
+          }
+          await atomicWriteFile(path, recovery);
         },
       );
       return created;

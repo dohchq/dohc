@@ -285,6 +285,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
   // asked for counts by queue, so a refusal after it is a new incident.
   const ownerQuarantines = new Map<string, OwnerLiveQuarantineRecord[]>();
   const ownerQuarantineReads = new Map<string, number>();
+  const pendingPauseRefresh = new Set<string>();
   const ownerQuarantineAttempts = new Map<string, number>();
   const ownerQuarantineHeads = new Map<string, OwnerLiveHeadCache>();
   // Each shared note its owner has open here joins its live room: one connection
@@ -434,6 +435,7 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
     });
     // A later read owns the answer.
     if (ownerQuarantineReads.get(workspaceId) !== read) return rows;
+    pendingPauseRefresh.delete(workspaceId);
     const before = JSON.stringify(ownerQuarantines.get(workspaceId) ?? []);
     if (rows.length) ownerQuarantines.set(workspaceId, rows);
     else ownerQuarantines.delete(workspaceId);
@@ -530,6 +532,9 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
         }
         throw error;
       } finally {
+        // A lost reply may still have consumed the queue. Retry a failed
+        // read on the next pass even if no note remains to deliver.
+        pendingPauseRefresh.add(workspaceId);
         await readQuarantinesAfterPass(workspaceId, outbox);
       }
     };
@@ -1019,7 +1024,8 @@ export function createOwnerLiveDelivery(dependencies: OwnerLiveDeliveryDependenc
                         });
                         // A Stop that finished or failed in the background changes what the
                         // notices say, even when no live document remains to deliver.
-                        if (stopsChanged) await readQuarantinesAfterPass(workspaceId, outbox);
+                        if (stopsChanged || pendingPauseRefresh.has(workspaceId))
+                          await readQuarantinesAfterPass(workspaceId, outbox);
                       });
                     } catch (error) {
                       check();

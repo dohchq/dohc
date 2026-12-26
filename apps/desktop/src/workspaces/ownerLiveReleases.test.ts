@@ -117,6 +117,17 @@ it("reuses a paused recovery package only for the same edits and never retries i
   await reopened.written("owner", "plan", kept);
   expect(await reopened.recovery("owner", "plan")).toBe("original");
   expect(await reopened.list("owner")).toEqual([kept]);
+
+  // Simulate a restart with only the record restored. The engine still has
+  // the identical queue, so its bytes must be kept again before pausing.
+  const restoredFile = join(
+    await createTestScratch("dohc-restored-pause-"),
+    "owner-live-releases.json",
+  );
+  await writeFile(restoredFile, await readFile(file));
+  const restored = createUnwrittenReleases(() => restoredFile);
+  expect(await restored.put(kept, "rebuilt")).toBe(false);
+  expect(await restored.recovery("owner", "plan")).toBe("rebuilt");
 });
 
 it("refuses a package of other edits under the identical binding and head, and keeps the stored one", async () => {
