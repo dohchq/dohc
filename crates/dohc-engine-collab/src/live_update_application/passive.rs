@@ -147,7 +147,7 @@ pub fn apply_page(
     match result {
         TxnOutcome::Committed(result) => {
             for (key, now_ms) in appended {
-                durable::maybe_compact(store, &key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms)?;
+                durable::compact_after_commit(store, &key, faults, now_ms);
             }
             Ok(result)
         }
