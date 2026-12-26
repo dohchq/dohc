@@ -2,7 +2,6 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
@@ -12,13 +11,13 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
 } from "./helpers/workspace";
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 const OWNER = "e2e-room-owner";
 const RECIPIENT = "e2e-room-recipient";
 const WS = "shared-room-owner";
@@ -112,7 +111,7 @@ async function restoreRoomSend(app: LaunchedDesktopApp) {
 // The received view's workspace, as the renderer's bridge names it.
 async function viewWorkspaceId(page: Page): Promise<string> {
   return await page.evaluate(async () => {
-    const api = (window as unknown as ApiWindow).dohcDesktop;
+    const api = window.dohcDesktop!;
     const registry = await api.getWorkspaceRegistry();
     return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
   });
@@ -194,7 +193,7 @@ async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) =
     const level = sheet.locator('[data-testid^="share-person-access-"]').first();
     await expect(level).toContainText("Can comment");
     const shared = await desk.evaluate(async (path) => {
-      const api = (window as unknown as ApiWindow).dohcDesktop;
+      const api = window.dohcDesktop!;
       const row = (await api.listRelayShares()).granted.find(
         (entry) =>
           entry.revokedAtMs === null &&
@@ -230,13 +229,7 @@ async function withSharedCanvasRoom(kickoff: string | null, run: (d: Desktops) =
 
     desktops.recipient = await launchDesktopApp({ workspace: recipientTemp });
     const page = desktops.recipient.page;
-    await page.getByTestId("first-run-open-share").click();
-    await page.getByTestId("open-share-code").fill(shared.shareCode);
-    await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await page.getByTestId("open-share-start").click();
-    await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
-      timeout: 60_000,
-    });
+    await openShareFromFirstRun(page, shared.shareCode);
     await run(desktops as Desktops);
   } finally {
     await relay?.stop();
@@ -289,7 +282,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await post(room(page), "@agent check the till.");
     const config = await page.evaluate(
       async (workspaceId) => {
-        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const api = window.dohcDesktop!;
         return await api.getMcpConfig({ workspaceId });
       },
       await viewWorkspaceId(page),
@@ -315,7 +308,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     // Its threads list as they are, with none unread for the agent.
     const groups = await page.evaluate(
       async (workspaceId) => {
-        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const api = window.dohcDesktop!;
         const { channels } = await api.listChatChannels({ workspaceId, localOnly: true });
         return channels.flatMap((channel) => (channel.kind === "channel" ? [channel.name] : []));
       },
@@ -372,7 +365,7 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await failRoomSend(d.recipient, shared.shareId, 3);
     const outcome = await page.evaluate(
       async (workspaceId) => {
-        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const api = window.dohcDesktop!;
         const { channels } = await api.listChatChannels({ workspaceId, localOnly: true });
         let reacted = "no kickoff message found";
         let threadOfPost: string | null = null;
@@ -478,7 +471,7 @@ test("@canvas-cutover-shares a post after a first post set aside in an empty Roo
     // Try again, before this window learns of View: the send checks the Room
     // and sets the post aside for good.
     await page.evaluate(async () => {
-      const api = (window as unknown as ApiWindow).dohcDesktop;
+      const api = window.dohcDesktop!;
       const registry = await api.getWorkspaceRegistry();
       const workspaceId = registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
       await api.sendSharedRoomPosts({ workspaceId });
@@ -585,7 +578,7 @@ test("@canvas-cutover-shares a received canvas's Room is one conversation on the
 
     // Ending the share ends the phone's Room, including a retry of a post it already sent.
     await desk.evaluate(
-      (shareId) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShare({ shareId }),
+      (shareId) => window.dohcDesktop!.revokeRelayShare({ shareId }),
       shared.shareId,
     );
     await expect.poll(async () => (await phone()).status, { timeout: 60_000 }).toBe(404);

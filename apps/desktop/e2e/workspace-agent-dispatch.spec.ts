@@ -364,16 +364,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     // comes later, once the run has ended. This reads the list on each change,
     // as Notices does, so it sees the notice arrive before Notices dismisses it.
     const runNotices = await page.evaluateHandle(() => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listNotices(
-              payload: Record<string, never>,
-            ): Promise<{ notices: Array<{ kind: string }> }>;
-            onNoticesChanged(listener: () => void): () => void;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const listed = async () =>
         (await api.listNotices({})).notices.filter((notice) => notice.kind === "agent-run").length;
       const state = { arrived: false, listed, stop: () => {} };
@@ -405,28 +396,7 @@ test("an agent's reply in Notices opens its Room at the reply, washed and focuse
     await expect(current).not.toHaveAttribute("data-current-canvas", asked);
     await expect(room.getByTestId("chats-lane-message")).toHaveCount(0);
     await page.evaluate(async (workspaceId) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listChatChannels(payload: {
-              workspaceId: string;
-            }): Promise<{ channels: Array<{ id: string }> }>;
-            listChannelThreads(payload: {
-              workspaceId: string;
-              channelId: string;
-              lane: "chat";
-            }): Promise<{
-              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
-            }>;
-            sendChatMessage(payload: {
-              workspaceId: string;
-              threadId: string;
-              body: string;
-              targetAgentId: string;
-            }): Promise<unknown>;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const { channels } = await api.listChatChannels({ workspaceId });
       for (const channel of channels) {
         const { threads } = await api.listChannelThreads({
@@ -582,22 +552,7 @@ test("a Notice about a Room message in another workspace opens that Room at the 
     await expect(reply).toHaveCount(1);
     const message = (await reply.getAttribute("data-message-id"))!;
     const thread = await page.evaluate(async (workspaceId) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: {
-            listChatChannels(payload: {
-              workspaceId: string;
-            }): Promise<{ channels: Array<{ id: string; kind: string }> }>;
-            listChannelThreads(payload: {
-              workspaceId: string;
-              channelId: string;
-              lane: "chat";
-            }): Promise<{
-              threads: Array<{ id: string; openingMessage?: { bodySnippet: string } }>;
-            }>;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       for (const channel of (await api.listChatChannels({ workspaceId })).channels) {
         if (channel.kind === "dm") continue;
         const { threads } = await api.listChannelThreads({
@@ -799,15 +754,7 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
       .poll(
         () =>
           page.evaluate(async (id) => {
-            const api = (
-              window as unknown as {
-                dohcDesktop: {
-                  getAgentRunStatus(payload: {
-                    workspaceId: string;
-                  }): Promise<{ activeRun: unknown }>;
-                };
-              }
-            ).dohcDesktop;
+            const api = window.dohcDesktop!;
             return (await api.getAgentRunStatus({ workspaceId: id })).activeRun;
           }, workspaceId),
         { timeout: 60_000 },
@@ -819,33 +766,21 @@ test("a dispatched run's credential stays out of its log, History, and chat", as
     const read = () =>
       page.evaluate(
         async ({ id, threadId }) => {
-          const api = (
-            window as unknown as {
-              dohcDesktop: {
-                listChatMessages(payload: {
-                  workspaceId: string;
-                  threadId: string;
-                }): Promise<unknown>;
-                listEngineMoments(payload: {
-                  workspaceId: string;
-                }): Promise<{ moments: Array<{ path: string; authors?: unknown[] }> }>;
-              };
-            }
-          ).dohcDesktop;
-          return {
-            messages: await api.listChatMessages({ workspaceId: id, threadId }),
-            moments: (await api.listEngineMoments({ workspaceId: id })).moments,
-          };
+          const api = window.dohcDesktop!;
+          const messages = await api.listChatMessages({ workspaceId: id, threadId });
+          const history = await api.listEngineMoments({ workspaceId: id });
+          return { messages, moments: "moments" in history ? history.moments : null };
         },
         { id: workspaceId, threadId: run.threadId },
       );
     await expect
       .poll(
         async () =>
-          (await read()).moments.find((moment) => moment.path === "notes/run.txt")?.authors,
+          (await read()).moments?.find((moment) => moment.path === "notes/run.txt")?.authors,
       )
       .toEqual([expect.objectContaining({ kind: "agent", agentId: "default" })]);
     const { messages, moments } = await read();
+    expect(moments).not.toBeNull();
     expect(JSON.stringify(messages)).toContain(REPORT);
 
     const logs = join(temp.homeDir, "run-logs");
@@ -1245,12 +1180,7 @@ async function openRunDetails(page: Page, message: Locator): Promise<Locator> {
 // Pauses or resumes agent replies on this computer, as Settings does.
 async function setDispatchPaused(page: Page, paused: boolean): Promise<void> {
   await page.evaluate(
-    (value) =>
-      (
-        window as unknown as {
-          dohcDesktop: { setChatDispatchPaused(payload: { paused: boolean }): Promise<void> };
-        }
-      ).dohcDesktop.setChatDispatchPaused({ paused: value }),
+    (value) => window.dohcDesktop!.setChatDispatchPaused({ paused: value }),
     paused,
   );
 }

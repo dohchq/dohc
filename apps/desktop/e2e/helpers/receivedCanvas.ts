@@ -1,12 +1,11 @@
 import { expect } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
-import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
-import type { DohcDesktopBridge, McpConfigResult } from "../../src/ipc/bridgeContract";
+import type { McpConfigResult } from "../../src/ipc/bridgeContract";
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { startServerProxy } from "./selfHostOnboarding";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./desktopApp";
@@ -21,6 +20,7 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
+  openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   placeCanvasTable,
   seedCloudCredentials,
@@ -30,7 +30,6 @@ import {
   writeWorkspaceFiles,
 } from "./workspace";
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 export type Described = {
   dataset: {
     datasetId: string;
@@ -56,15 +55,9 @@ export async function withReceivedCanvas(
     owner: LaunchedDesktopApp;
     recipient: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
-    // Runs dohc on the recipient's computer, from a folder outside every workspace.
-    recipientCli(...args: string[]): Promise<{ stdout: string; stderr: string }>;
-    // Closes the recipient's dohc and opens it again on the same profile.
-    reopenRecipient(): Promise<LaunchedDesktopApp>;
     // Closes the recipient's dohc, which ends any agent it runs, then lists every private question an
     // agent of theirs was started for.
     closeRecipientAndListAsks(): Promise<string[]>;
-    // The recipient's key in the owner's Collection grants, for removeGrant.
-    principalKey: string;
     ownerRoot: string;
     page: LaunchedDesktopApp["page"];
     title: string;
@@ -78,20 +71,15 @@ export async function withReceivedCanvas(
       level: "edit" | "comment" | "view",
     ): Promise<Exclude<McpConfigResult, { unavailable: true }>>;
     invokeAtRelay(input: object): Promise<Response>;
-    // Whether the server runs an automation on Stock yet. A record added before then starts none.
-    serverWatchesStock(): boolean;
     stock: List;
     prices: List;
     dataset<T>(input: Record<string, unknown>): Promise<T>;
     cli<V extends keyof CliResultByVerb>(...args: string[]): Promise<CliResultByVerb[V]>;
   }) => Promise<void>,
-  // `plan`: Plan's text in place of the usual line. `files`: more files in the shared folder.
   options: {
     live?: boolean;
     handoff?: boolean;
     room?: { post: string; reply: string };
-    plan?: string;
-    files?: Array<{ name: string; contents: string }>;
   } = {},
 ) {
   const ownerTemp = await createTempWorkspace();
@@ -100,9 +88,6 @@ export async function withReceivedCanvas(
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
-  const { DatabaseSync } = createRequire(import.meta.url)(
-    "node:sqlite",
-  ) as typeof import("node:sqlite");
   try {
     const env: Record<string, string> = {};
     if (options.live) {
@@ -180,8 +165,7 @@ export async function withReceivedCanvas(
     await createCanvasList(owner.page, "Prices");
     const dataset = <T>(input: Record<string, unknown>) =>
       owner!.page.evaluate(
-        async (request) =>
-          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
         { workspaceId: OWNER_WS, ...input },
       );
     if (options.handoff) {
@@ -241,17 +225,10 @@ export async function withReceivedCanvas(
     };
     const stock = await seeded("Stock", "Lanterns");
     const prices = await seeded("Prices", "Secret price");
-    const plan =
-      options.plan ??
-      (options.handoff
-        ? "Avoid backorders. Check the draft against available stock."
-        : "Bring the float to the fair.");
-    const files = (options.files ?? []).map((file) => ({
-      ...file,
-      path: `${folder}/${file.name}`,
-    }));
+    const plan = options.handoff
+      ? "Avoid backorders. Check the draft against available stock."
+      : "Bring the float to the fair.";
     await writeWorkspaceFiles(ownerTemp, [
-      ...files,
       { path: pagePath, contents: "# Plan\n\n" + plan + "\n" },
     ]);
     await waitForWorkspaceFile(owner.page, OWNER_WS, pagePath);
@@ -274,12 +251,11 @@ export async function withReceivedCanvas(
       )
       .not.toBe("");
     expect((await cli<"canvasPlace">("canvas", "place", "--", reference)).status).toBe("placed");
-    // A link in Plan shows as a pill, not its source text.
-    await expect(canvasWidget(owner.page, "Plan")).toContainText(plan.split("[[")[0]!);
+    await expect(canvasWidget(owner.page, "Plan")).toContainText(plan);
 
     const shareFiles = async () => {
       const shared = await owner!.page.evaluate(
-        async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
+        async (input) => window.dohcDesktop!.createRelayShare(input),
         {
           workspaceId: OWNER_WS,
           recipientEmail: `${RECIPIENT}@dohc.test`,
@@ -340,8 +316,7 @@ export async function withReceivedCanvas(
             workReferences?: Array<{ reference: string }>;
           };
           const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-          return files.every((file) => paths.has(file.path)) &&
-            paths.has(pagePath) &&
+          return paths.has(pagePath) &&
             paths.has(`${folder}/canvas.dohc.json`) &&
             workReferences.some((mapping) => mapping.reference === reference) &&
             workReferences.length === 2
@@ -364,24 +339,19 @@ export async function withReceivedCanvas(
       : env;
     recipient = await launchDesktopApp({ workspace: recipientTemp, env: recipientEnv });
     const page = recipient.page;
-    await page.getByTestId("first-run-open-share").click();
-    await page.getByTestId("open-share-code").fill(shareCode);
-    await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await page.getByTestId("open-share-start").click();
-    const view = page.getByTestId("shared-workspace-view");
-    await expect(view).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    await openShareFromFirstRun(page, shareCode);
     await expect(page.locator(".cv-shell")).toHaveCount(0);
 
     await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
       timeout: 60_000,
     });
     const workspaceId = await page.evaluate(async () => {
-      const registry = await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry();
+      const registry = await window.dohcDesktop!.getWorkspaceRegistry();
       return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
     });
     const profile = async () => {
       const config = await recipient!.page.evaluate(
-        (workspaceId) => (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
+        (workspaceId) => window.dohcDesktop!.getMcpConfig({ workspaceId }),
         workspaceId,
       );
       if ("unavailable" in config) throw new Error(config.message);
@@ -402,10 +372,6 @@ export async function withReceivedCanvas(
       },
       owner,
       recipient,
-      async recipientCli(...args) {
-        await waitForCliEndpoint(recipientTemp.homeDir);
-        return runDohcCli(recipientTemp, args);
-      },
       async whileOwnerOffline(work) {
         await owner!.close();
         owner = null;
@@ -424,19 +390,6 @@ export async function withReceivedCanvas(
           .split("\n")
           .map((line) => JSON.parse(line) as string);
       },
-      async reopenRecipient() {
-        await recipient!.close();
-        recipient = null;
-        recipient = await launchDesktopApp({ workspace: recipientTemp, env: recipientEnv });
-        await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
-          "data-ready",
-          "true",
-          { timeout: 60_000 },
-        );
-        await waitForCliEndpoint(recipientTemp.homeDir);
-        return recipient;
-      },
-      principalKey: datasetPrincipalKey(OWNER_WS, grantId, RECIPIENT),
       page,
       title,
       folder,
@@ -456,16 +409,6 @@ export async function withReceivedCanvas(
             body: JSON.stringify(input),
           },
         ),
-      serverWatchesStock() {
-        const db = new DatabaseSync(relay!.dbPath, { readOnly: true });
-        try {
-          return !!db
-            .prepare("SELECT 1 FROM dohc_dataset_automation_subscriptions WHERE dataset_id = ?")
-            .get(stock.datasetId);
-        } finally {
-          db.close();
-        }
-      },
       stock,
       prices,
       dataset,

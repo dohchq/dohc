@@ -5,7 +5,6 @@ import { parseCliResult } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { editCell } from "./helpers/dataCollection";
 import { runDohcCli } from "./helpers/dohcCli";
@@ -17,6 +16,7 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
+  openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   placeCanvasFile,
   waitForWorkspaceFile,
@@ -25,8 +25,6 @@ import {
   seedWorkspaceRegistry,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
-
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 
 const OWNER = "e2e-canvas-owner";
 const RECIPIENT = "e2e-canvas-recipient";
@@ -115,14 +113,14 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");
       await expect(page.getByText("Secret price")).toHaveCount(0);
       const received = await page.evaluate(async () => {
-        const registry = await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry();
+        const registry = await window.dohcDesktop!.getWorkspaceRegistry();
         return registry.workspaces.find((entry) => entry.shareView)!.workspaceId;
       });
       const asRecipient = (input: Record<string, unknown>) =>
         page.evaluate(
           (request) =>
-            (window as unknown as ApiWindow).dohcDesktop
-              .dataset(request as never)
+            window
+              .dohcDesktop!.dataset(request as never)
               .then((answer) => JSON.stringify(answer))
               .catch((error: unknown) => `rejected: ${String(error)}`),
           { workspaceId: received, datasetId: prices.datasetId, ...input },
@@ -147,8 +145,8 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       expect(
         await owner.page.evaluate(
           (request) =>
-            (window as unknown as ApiWindow).dohcDesktop
-              .dataset(request as never)
+            window
+              .dohcDesktop!.dataset(request as never)
               .then(() => "answered")
               .catch((error: unknown) => String(error)),
           { workspaceId: OWNER_WS, datasetId: stock.datasetId, action: "describe" as const },
@@ -174,7 +172,7 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
       ).toBeVisible();
 
       const config = await page.evaluate(
-        (workspaceId) => (window as unknown as ApiWindow).dohcDesktop.getMcpConfig({ workspaceId }),
+        (workspaceId) => window.dohcDesktop!.getMcpConfig({ workspaceId }),
         received,
       );
       if ("unavailable" in config) throw new Error(config.message);
@@ -285,8 +283,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await createCanvasList(desk, "Stock");
     const dataset = <T>(input: Record<string, unknown>) =>
       desk.evaluate(
-        async (request) =>
-          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
         { workspaceId: ws, ...input },
       );
     const seeded = async (name: string, value: string) => {
@@ -335,7 +332,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await waitForWorkspaceFile(desk, ws, menu);
     const earlier = await desk.evaluate(
       async ({ workspaceId, path, recipientEmail }) => {
-        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const api = window.dohcDesktop!;
         const share = await api.createRelayShare({
           workspaceId,
           paths: [path],
@@ -375,10 +372,10 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     // The earlier share would open whatever lands at its path, so Menu waits until it ends.
     await expect(outside).toContainText("An older share would show it");
     await expect(outside.getByRole("button", { name: /^Move Menu/ })).toHaveCount(0);
-    await desk.evaluate(
-      async (grant) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShareGrant(grant),
-      { workspaceId: ws, ...earlier },
-    );
+    await desk.evaluate(async (grant) => window.dohcDesktop!.revokeRelayShareGrant(grant), {
+      workspaceId: ws,
+      ...earlier,
+    });
     await sheet.getByRole("button", { name: "Close" }).click();
     await tabs.getByRole("button", { name: title, exact: true }).click({ button: "right" });
     await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
@@ -413,7 +410,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     const grantFor = (user: string) =>
       desk.evaluate(
         async ({ path, user }) => {
-          const api = (window as unknown as ApiWindow).dohcDesktop;
+          const api = window.dohcDesktop!;
           const row = (await api.listRelayShares()).granted.find(
             (entry) =>
               entry.revokedAtMs === null &&
@@ -467,15 +464,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     // The canvas's Room comes with its share, under its own chat grant at the share's level.
     const openShare = async (app: LaunchedDesktopApp, shareCode: string, posts: boolean) => {
       const page = app.page;
-      await page.getByTestId("first-run-open-share").click();
-      await page.getByTestId("open-share-code").fill(shareCode);
-      await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-      await page.getByTestId("open-share-start").click();
-      await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute(
-        "data-ready",
-        "true",
-        { timeout: 60_000 },
-      );
+      await openShareFromFirstRun(page, shareCode);
       await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible({
         timeout: 60_000,
       });
@@ -645,27 +634,16 @@ automations:
         { timeout: 120_000 },
       )
       .toBe(true);
-    const api = <T>(method: string, input: Record<string, unknown>) =>
-      desk.evaluate(
-        async ({ method, input }) =>
-          (
-            (window as unknown as ApiWindow).dohcDesktop as unknown as Record<
-              string,
-              (payload: unknown) => Promise<unknown>
-            >
-          )[method]!(input) as Promise<T>,
-        { method, input: { workspaceId: ws, ...input } },
-      );
-    type Step = { automationId: string; definitionHash: string; step: string; seq: number };
-    type Holds = {
-      holds: Array<Step & { action: string; collectionPath: string }>;
-      stops: Array<{ collectionPath: string }>;
-    };
-    const holds = () => api<Holds>("listAutomationHolds", {});
+    const holds = () =>
+      desk.evaluate((workspaceId) => window.dohcDesktop!.listAutomationHolds({ workspaceId }), ws);
     // A first record in each list raises its new webhook step's notice, and
     // the owner allows both there.
     for (const path of [stock, orders])
-      await api("createCollectionRecord", { collectionPath: path, name: "Opening" });
+      await desk.evaluate((input) => window.dohcDesktop!.createCollectionRecord(input), {
+        workspaceId: ws,
+        collectionPath: path,
+        name: "Opening",
+      });
     await expect
       .poll(async () => (await holds()).holds.map((held) => held.collectionPath).sort(), {
         timeout: 60_000,
@@ -675,7 +653,8 @@ automations:
     // step again, so the owner allows whatever is held until nothing is.
     const allowHeld = async () => {
       for (const { automationId, definitionHash, step, seq } of (await holds()).holds)
-        await api("confirmCollectionAutomationStep", {
+        await desk.evaluate((input) => window.dohcDesktop!.confirmCollectionAutomationStep(input), {
+          workspaceId: ws,
           automationId,
           definitionHash,
           step,
@@ -688,11 +667,14 @@ automations:
     // names only Orders' step. It skips a held or stopped step, so it counts
     // only while both run. Naming Orders shows it read the owner's roster.
     const stopped = (paths: string[]) =>
-      api<{ stops: Array<{ collectionPath: string }> }>("automationShareImpact", {
-        recipientEmail: `${RECIPIENT}@dohc.test`,
-        paths,
-        access: "edit",
-      }).then(({ stops }) => stops.map((stop) => stop.collectionPath));
+      desk
+        .evaluate((input) => window.dohcDesktop!.automationShareImpact(input), {
+          workspaceId: ws,
+          recipientEmail: `${RECIPIENT}@dohc.test`,
+          paths,
+          access: "edit" as const,
+        })
+        .then(({ stops }) => stops.map((stop) => stop.collectionPath));
     await expect
       .poll(
         async () => {
@@ -710,16 +692,15 @@ automations:
       .toEqual({ preview: [orders], waiting: 0 });
 
     // A teammate holds Edit on the canvas, without Stock, and another on Orders.
-    await api("createRelayShare", {
-      recipientEmail: `${RECIPIENT}@dohc.test`,
-      paths: [folder],
-      access: "edit",
-    });
-    await api("createRelayShare", {
-      recipientEmail: `${EDITOR}@dohc.test`,
-      paths: [orders],
-      access: "edit",
-    });
+    const share = (user: string, path: string) =>
+      desk.evaluate((input) => window.dohcDesktop!.createRelayShare(input), {
+        workspaceId: ws,
+        recipientEmail: `${user}@dohc.test`,
+        paths: [path],
+        access: "edit" as const,
+      });
+    await share(RECIPIENT, folder);
+    await share(EDITOR, orders);
     // The owner's computer saves both grants and the canvas lists the server named.
     const roster = async () => {
       const directory = join(ownerTemp.homeDir, "share-rosters");

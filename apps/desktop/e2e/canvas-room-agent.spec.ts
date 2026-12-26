@@ -65,11 +65,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await page.getByRole("button", { name: "Create folder and canvas" }).click();
     await expect(page.getByRole("button", { name: "New canvas", exact: true })).toBeVisible();
     const root = await page.evaluate(async () => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: { getWorkspaceRegistry(): Promise<{ workspaces: { rootPath: string }[] }> };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const { workspaces } = await api.getWorkspaceRegistry();
       return workspaces[0]!.rootPath;
     });

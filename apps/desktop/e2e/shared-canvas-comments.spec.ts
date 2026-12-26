@@ -1,6 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -8,6 +7,7 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openShareFromFirstRun,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -16,7 +16,6 @@ import {
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 type Access = "view" | "comment" | "edit";
 const OWNER = "e2e-comments-owner";
 const RECIPIENT = "e2e-comments-recipient";
@@ -88,8 +87,8 @@ async function withSharedComment(
         async () => {
           threadId = await ownerPage.evaluate(
             (input) =>
-              (window as unknown as ApiWindow).dohcDesktop
-                .createFileChat(input)
+              window
+                .dohcDesktop!.createFileChat(input)
                 .then((created) => created.thread.id)
                 .catch(() => ""),
             onPage,
@@ -99,13 +98,14 @@ async function withSharedComment(
         { timeout: 30_000, intervals: [500] },
       )
       .not.toBe("");
-    await ownerPage.evaluate(
-      (input) => (window as unknown as ApiWindow).dohcDesktop.sendChatMessage(input),
-      { workspaceId: OWNER_WS, threadId, body: QUESTION },
-    );
+    await ownerPage.evaluate((input) => window.dohcDesktop!.sendChatMessage(input), {
+      workspaceId: OWNER_WS,
+      threadId,
+      body: QUESTION,
+    });
     const ownerComments = () =>
       ownerPage.evaluate(async (input) => {
-        const listed = await (window as unknown as ApiWindow).dohcDesktop.listFileComments(input);
+        const listed = await window.dohcDesktop!.listFileComments(input);
         return "status" in listed
           ? []
           : listed.comments.map((each) => ({
@@ -118,7 +118,7 @@ async function withSharedComment(
       }, onPage);
 
     const shared = await ownerPage.evaluate(
-      async (input) => (window as unknown as ApiWindow).dohcDesktop.createRelayShare(input),
+      async (input) => window.dohcDesktop!.createRelayShare(input),
       {
         workspaceId: OWNER_WS,
         recipientEmail: `${RECIPIENT}@dohc.test`,
@@ -135,12 +135,7 @@ async function withSharedComment(
     });
     recipient = await launchDesktopApp({ workspace: recipientTemp });
     const page = recipient.page;
-    await page.getByTestId("first-run-open-share").click();
-    await page.getByTestId("open-share-code").fill(shared.shareCode);
-    await expect(page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await page.getByTestId("open-share-start").click();
-    const view = page.getByTestId("shared-workspace-view");
-    await expect(view).toHaveAttribute("data-ready", "true", { timeout: 60_000 });
+    await openShareFromFirstRun(page, shared.shareCode);
     const refocus = () => page.evaluate(() => void window.dispatchEvent(new Event("focus")));
 
     await page.getByRole("tab", { name: "Files", exact: true }).click();
@@ -209,10 +204,11 @@ test("a Comment recipient replies, starts a comment and resolves, and the owner 
       .toBe(1);
 
     // Sam's reply reaches Kai once Kai is back in the window.
-    await owner.evaluate(
-      (input) => (window as unknown as ApiWindow).dohcDesktop.sendChatMessage(input),
-      { workspaceId: OWNER_WS, threadId, body: "Two it is." },
-    );
+    await owner.evaluate((input) => window.dohcDesktop!.sendChatMessage(input), {
+      workspaceId: OWNER_WS,
+      threadId,
+      body: "Two it is.",
+    });
     await expect(async () => {
       await refocus();
       await expect(card).toContainText("Two it is.", { timeout: 2_000 });
@@ -227,23 +223,18 @@ test("a comment posted as the owner lowers the share to View stays with Kai, who
     await page.getByTestId("file-comment-new").click();
     const draft = page.getByTestId("file-comment-draft-composer");
     await draft.fill(late);
-    await owner.evaluate(
-      (input) => (window as unknown as ApiWindow).dohcDesktop.retuneRelayShareGrant(input),
-      {
-        workspaceId: OWNER_WS,
-        shareId: shared.shareId,
-        grantId: shared.grantId,
-        access: "view" as const,
-      },
-    );
+    await owner.evaluate((input) => window.dohcDesktop!.retuneRelayShareGrant(input), {
+      workspaceId: OWNER_WS,
+      shareId: shared.shareId,
+      grantId: shared.grantId,
+      access: "view" as const,
+    });
     // Kai's window has not heard yet, so the comment goes to a relay that
     // no longer takes it.
     await draft.press("Enter");
     const notSent = async () => {
       await refocus();
-      const { notices } = await page.evaluate(() =>
-        (window as unknown as ApiWindow).dohcDesktop.listNotices({}),
-      );
+      const { notices } = await page.evaluate(() => window.dohcDesktop!.listNotices({}));
       return notices.filter((notice) => notice.title === "Your comment was not sent").length;
     };
     await expect.poll(notSent, { timeout: 120_000, intervals: [2_000] }).toBe(1);

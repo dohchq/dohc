@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { execFile, type ExecFileException } from "node:child_process";
+import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { desktopRoot } from "./desktopApp";
@@ -16,7 +16,6 @@ const cliTokenFile = "dohc-cli-token";
 export class DohcCliFailure extends Error {
   constructor(
     message: string,
-    readonly exitCode: ExecFileException["code"],
     readonly stdout: string,
     readonly stderr: string,
     options: ErrorOptions,
@@ -58,7 +57,6 @@ export function runDohcCli(
           rejectRun(
             new DohcCliFailure(
               `dohc ${args.join(" ")} failed: ${stderr.trim() || stdout.trim() || error.message}`,
-              error.code,
               stdout,
               stderr,
               { cause: error },

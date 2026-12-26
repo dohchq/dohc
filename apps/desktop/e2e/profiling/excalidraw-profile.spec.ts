@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openHomeFile } from "../helpers/workspace";
 import { startCdpCapture } from "./cdpCapture";
 import {
-  interactionDuration,
+  smokeMode,
   largestDrawing,
   launchFixture,
   readRendererMarks,
@@ -37,7 +37,7 @@ test("profiles pointer-frame dragging in the largest Excalidraw scene", async ()
 
     const capture = await startCdpCapture(desktop.app, page);
     const { session } = capture;
-    const durationMs = interactionDuration(5_000, 600);
+    const durationMs = smokeMode() ? 600 : 5_000;
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     await session.send("Input.dispatchMouseEvent", {

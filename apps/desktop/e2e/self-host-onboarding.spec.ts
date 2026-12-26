@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test, expect, type BrowserContext } from "@playwright/test";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
   approveDesktop,
@@ -162,9 +161,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await expect(right.page.getByTestId("markdown-editor")).toContainText(
       "Edited through the connected desktop.",
     );
-    const status = await right.page.evaluate(() =>
-      (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.cloudStatus({}),
-    );
+    const status = await right.page.evaluate(() => window.dohcDesktop!.cloudStatus({}));
     expect(status).toMatchObject({
       connected: true,
       email: account.email,
@@ -193,14 +190,7 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await expect(others).toHaveCount(2);
     await expect(lost).toHaveCount(0);
     const connected = (desktop: LaunchedDesktopApp) =>
-      desktop.page.evaluate(
-        async () =>
-          (
-            await (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.cloudStatus(
-              {},
-            )
-          ).connected,
-      );
+      desktop.page.evaluate(async () => (await window.dohcDesktop!.cloudStatus({})).connected);
     await expect.poll(() => connected(right!), { timeout: 60_000 }).toBe(false);
     expect(await connected(left)).toBe(true);
     // What it already had stays on it.

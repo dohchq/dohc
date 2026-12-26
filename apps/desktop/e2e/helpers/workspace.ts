@@ -2,6 +2,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { normalizeAbsolutePath } from "@dohc/workspace-core";
+import type { WorkspaceSummary } from "../../src/ipc/bridgeContract";
 import { canonicalWorkspaceRoot } from "../../src/workspaces/createWorkspaceFolder";
 import { createTestScratch, removeTestScratch } from "../../src/workspaces/testTemp";
 import { waitForPaintedFrames } from "./desktopApp";
@@ -20,13 +21,6 @@ export interface CloseableDesktop {
 export interface WorkspaceFileWrite {
   path: string;
   contents: string | Uint8Array;
-}
-
-export interface WorkspaceSummary {
-  workspaceId: string;
-  rootPath: string;
-  kind: "personal" | "shared" | "cloud-only";
-  mode: "local-first" | "cloud-first-local-copy" | "cloud-only";
 }
 
 export async function createTempWorkspace(): Promise<TempWorkspace> {
@@ -283,6 +277,22 @@ export async function openCanvasSettings(page: Page): Promise<Locator> {
   return dialog;
 }
 
+export async function openShareFromFirstRun(
+  page: Page,
+  code: string,
+  timeout = 60_000,
+): Promise<void> {
+  await page.getByTestId("first-run-open-share").click();
+  await expect(page.getByTestId("open-shared-view")).toBeVisible();
+  await page.getByTestId("open-share-code").fill(code);
+  const start = page.getByTestId("open-share-start");
+  await expect(start).toBeEnabled({ timeout: 30_000 });
+  await start.click();
+  const view = page.getByTestId("shared-workspace-view");
+  await expect(view).toBeVisible({ timeout });
+  await expect(view).toHaveAttribute("data-ready", "true", { timeout });
+}
+
 export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   const sheet = page.getByTestId("canvas-sync-sheet");
   if (!(await sheet.isVisible())) {
@@ -417,13 +427,7 @@ export async function activeWorkspace(page: Page, rootPath: string): Promise<Wor
   // form. Scratch roots can lead through links (macOS /tmp, Windows 8.3 names).
   const expected = canonicalWorkspaceRoot(rootPath);
   const workspace = await page.waitForFunction(async (expectedRootPath) => {
-    const api = (
-      window as unknown as {
-        dohcDesktop?: {
-          getWorkspaceRegistry(): Promise<{ workspaces: WorkspaceSummary[] }>;
-        };
-      }
-    ).dohcDesktop;
+    const api = window.dohcDesktop;
     if (!api) return null;
     const registry = await api.getWorkspaceRegistry();
     return registry.workspaces.find((entry) => entry.rootPath === expectedRootPath) ?? null;
@@ -441,16 +445,7 @@ export async function waitForWorkspaceFile(
   assertSafeRelativePath(path);
   await page.waitForFunction(
     async ({ expectedPath, id }) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop?: {
-            listWorkspaceFiles(payload: { workspaceId: string }): Promise<{
-              files: Array<{ path: string }>;
-              folders?: string[];
-            }>;
-          };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop;
       if (!api) return false;
       const result = await api.listWorkspaceFiles({ workspaceId: id });
       return (
@@ -478,8 +473,6 @@ export async function createCanvas(page: Page) {
   await expect(current.getByTestId("chats-lane-composer")).toBeVisible();
   return (await current.getAttribute("aria-label"))!;
 }
-
-// --- Canvas lists and apps (e2e port batch 5) ------------------------------
 
 /** A widget on the current canvas, by its title. */
 export function canvasWidget(page: Page, name: string): Locator {

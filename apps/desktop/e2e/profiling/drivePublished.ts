@@ -180,5 +180,4 @@ export async function published(
   await expect
     .poll(() => responses(reopened.page, dataset.datasetPath))
     .toEqual(acknowledged.sort());
-  expect(await responses(reopened.page, dataset.datasetPath)).toEqual(acknowledged);
 }

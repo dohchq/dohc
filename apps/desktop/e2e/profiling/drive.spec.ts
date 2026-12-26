@@ -303,7 +303,7 @@ async function files({ page, proxy, temp, env, upload }: Fixture, record: Record
             if (error.code === "ENOENT") return null;
             throw error;
           });
-        const refused = proxy.outageState().refusedRequests;
+        const refused = proxy.refusedRequests();
         upload.started = 0;
         let start = now();
         if (action === "resume") proxy.pause();
@@ -317,9 +317,7 @@ async function files({ page, proxy, temp, env, upload }: Fixture, record: Record
                 const state = await status(page);
                 attempts = state.syncFailure?.attempts ?? 0;
                 return (
-                  state.pendingChangeCount > 0 &&
-                  proxy.outageState().refusedRequests > refused &&
-                  attempts > 0
+                  state.pendingChangeCount > 0 && proxy.refusedRequests() > refused && attempts > 0
                 );
               },
               { intervals, timeout: 10_000 },
