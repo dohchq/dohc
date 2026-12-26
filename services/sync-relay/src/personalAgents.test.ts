@@ -1,3 +1,4 @@
+import { PERSONAL_AGENTS_PER_ACCOUNT_LIMIT } from "./storage/personalAgents";
 import type { StorageContext } from "./storage/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
@@ -1352,6 +1353,34 @@ describe("a personal agent in a canvas Room", () => {
 });
 
 describe("removing a personal agent", () => {
+  it("reserves the last roster place for one agent, whether new or restored", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "view" }] });
+    await ok(await owner(f, `/${agent.agentId}/remove`, { method: "POST" }));
+    const db = (f.storage as StorageContext).db;
+    const add = db.prepare(`INSERT INTO sync_relay_personal_agents
+      (agent_id, owner_user_id, name, hue, status, epoch, created_at_ms)
+      SELECT ?, owner_user_id, name, hue, 'signed_out', 1, created_at_ms
+      FROM sync_relay_personal_agents WHERE agent_id = ?`);
+    const id = (i: number) =>
+      `p-${i.toString(2).padStart(26, "0").replaceAll("0", "a").replaceAll("1", "b")}`;
+    for (let i = 0; i < PERSONAL_AGENTS_PER_ACCOUNT_LIMIT; i++) add.run(id(i), agent.agentId);
+    const client = await registerClient(f);
+    const requestId = await beginRequest(f, client, WS_A);
+    expect.soft((await allow(f, requestId)).status).toBe(404);
+    const restore = () => owner(f, `/${agent.agentId}/restore`, { method: "POST" });
+    expect.soft((await restore()).status).toBe(409);
+    await ok(
+      await allow(f, await beginRequest(f, client, WS_A), {
+        agent: { kind: "existing", agentId: id(0) },
+      }),
+    );
+    await ok(await owner(f, `/${id(1)}/remove`, { method: "POST" }));
+    expect((await restore()).status).toBe(200);
+    expect(count(f, "sync_relay_personal_agents", "status != 'removed'")).toBe(
+      PERSONAL_AGENTS_PER_ACCOUNT_LIMIT,
+    );
+  });
   it("removes an active personal agent in one step, ends its credentials, and restores it signed out", async () => {
     const f = await fixture();
     const agent = await signIn(f, {

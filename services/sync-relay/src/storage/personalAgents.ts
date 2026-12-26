@@ -593,6 +593,15 @@ export function cancelPersonalAuthorization(
   });
 }
 
+function hasAgentRoom(storage: StorageContext, ownerUserId: string): boolean {
+  const row = storage.db
+    .prepare(
+      "SELECT count(*) AS active FROM sync_relay_personal_agents WHERE owner_user_id = ? AND status != 'removed'",
+    )
+    .get(ownerUserId);
+  return Number(row!.active) < PERSONAL_AGENTS_PER_ACCOUNT_LIMIT;
+}
+
 /**
  * Allow turns the request into a single-use code bound to the account, its
  * fence epoch read at consent, the chosen reach, and, when signing in again,
@@ -630,7 +639,7 @@ export function allowPersonalAuthorization(
       agentEpoch = agent.epoch;
     } else {
       agentName = personalAgentName(input.agent.name);
-      if (agentName === null) return null;
+      if (agentName === null || !hasAgentRoom(storage, input.ownerUserId)) return null;
     }
     storage.db
       .prepare(`UPDATE sync_relay_personal_agent_authorizations
@@ -1178,6 +1187,7 @@ export function changePersonalAgent(
         ended = before;
         break;
       case "restore":
+        if (!hasAgentRoom(storage, input.ownerUserId)) return { ok: false, reason: "conflict" };
         storage.db
           .prepare("UPDATE sync_relay_personal_agents SET status = 'signed_out' WHERE agent_id = ?")
           .run(agent.agentId);
