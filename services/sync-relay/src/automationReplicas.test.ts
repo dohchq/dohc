@@ -613,7 +613,7 @@ describe("the automation replicas", () => {
       await vi.advanceTimersByTimeAsync(waitMs);
       await ended;
     };
-    return { running, root, pass, passes: () => ended };
+    return { running, root, pass, passes: () => ended, nextPass: passes.next };
   }
 
   // A copy that retired with an unsent write: settlement read its folder and refused the write, and the
@@ -752,15 +752,18 @@ describe("the automation replicas", () => {
     storage.joinAutomationWorkspace({ workspaceId, nowMs: 1, reasons: ["automation"] });
     storage.unwantAutomationWorkspace({ workspaceId, nowMs: 11 });
     const clock = { ms: 1 + AUTOMATION_WORKSPACE_LEAVE_AFTER_MS };
-    const { passes } = await stepped(storage, () => automation([]), { clock });
+    const { passes, nextPass } = await stepped(storage, () => automation([]), { clock });
     const copy = (id: string) =>
       storage.listAutomationWorkspaces().find((row) => row.workspaceId === id);
     expect(copy(WORKSPACE)).toMatchObject({ unwantedSinceMs: 1, leftAtMs: null });
     const initial = passes();
     await vi.advanceTimersByTimeAsync(5);
     expect(passes()).toBe(initial);
+    const left = nextPass();
     clock.ms += 10;
-    await vi.advanceTimersByTimeAsync(5);
+    // The deadline queues a zero-delay timer, which fires on the next fake tick.
+    await vi.advanceTimersByTimeAsync(6);
+    await left;
     expect(copy(workspaceId)?.leftAtMs).toBe(clock.ms);
     expect(copy(WORKSPACE)?.leftAtMs).toBeNull();
   });
