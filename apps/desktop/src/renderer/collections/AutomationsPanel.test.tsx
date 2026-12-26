@@ -34,6 +34,8 @@ import {
   useCollectionAutomations,
   type AutomationFocus,
 } from "./AutomationsPanel";
+import { deferred } from "../../testing/deferred";
+import { AutomationRuns } from "./AutomationRuns";
 import type { Automation, ValidAutomationSummary } from "./automationSentence";
 import type { AutomationTable } from "./automationDraft";
 import { AccountGate } from "../AccountGate";
@@ -399,6 +401,147 @@ describe("the ⚡ panel", () => {
       seq: 7,
       onServer: false,
     });
+  });
+});
+
+describe("automation run history", () => {
+  const run = (claimId: string, at: number): Run => ({
+    claimId,
+    state: "done",
+    error: null,
+    createdAtMs: at,
+    updatedAtMs: at,
+    trigger: { kind: null, recordId: null, by: null, sharedAuthor: null, depth: 0 },
+    writes: [],
+    definitionChanged: false,
+    neverStarted: false,
+    chainStopped: false,
+    undone: false,
+    undoUnfinished: false,
+  });
+  const top = run("latest", 3);
+  const older = run("older", 2);
+  const history = (refreshKey: number, onError = ignoreError, opened: string | null = null) => (
+    <AutomationRuns
+      workspaceId="ws-1"
+      automationId="collection:Tasks#stamp"
+      run={opened}
+      refreshKey={refreshKey}
+      onRetry={ignoreError}
+      onNotice={ignoreError}
+      onError={onError}
+    />
+  );
+  const more = async () => {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Older runs" }));
+  };
+
+  it.each([false, true])(
+    "refreshes an older pending reversal on workspace activity (server %s)",
+    async (onServer) => {
+      const { bridge } = makeBridge(read([summary(stamp)]));
+      const page = (before?: string) =>
+        before
+          ? { runs: [{ ...older, undoSettlementPending: true }], next: null }
+          : { runs: [top], next: "cursor" };
+      if (onServer)
+        bridge.listServerAutomationRuns.mockImplementation(async (input) => page(input?.before));
+      else
+        bridge.listCollectionAutomationRuns.mockImplementation(async (input) => ({
+          status: "listed",
+          ...page(input?.before),
+        }));
+      bridge.getCollectionAutomationRun.mockResolvedValue({ status: "found", run: older });
+      render(history(1));
+      await more();
+      await screen.findByText("Reversal pending");
+      await act(async () =>
+        bridge.onWorkspaceActivity.mock.calls.at(-1)![0]({ workspaceId: "ws-1" }),
+      );
+      expect(bridge.getCollectionAutomationRun).toHaveBeenCalledWith(
+        expect.objectContaining({ claimId: "older", onServer }),
+      );
+      expect(screen.queryByText("Reversal pending")).toBeNull();
+      expect(
+        screen.getByTestId(onServer ? "automation-run-server-older" : "automation-run-older")
+          .textContent,
+      ).toContain("Nothing changed");
+    },
+  );
+
+  it("keeps the older server page when a refresh finishes reading a pending run", async () => {
+    const { bridge } = makeBridge(read([summary(stamp)]));
+    bridge.listServerAutomationRuns.mockImplementation(async (input) =>
+      input?.before === "first"
+        ? { runs: [{ ...older, sharedSettlementPending: true }], next: "second" }
+        : input?.before === "second"
+          ? { runs: [run("last", 1)], next: null }
+          : { runs: [top], next: "first" },
+    );
+    const pending = deferred<GetCollectionAutomationRunResult>();
+    bridge.getCollectionAutomationRun.mockReturnValue(pending.promise);
+    const view = render(history(1));
+    await more();
+    await screen.findByText("Update pending");
+    view.rerender(history(2));
+    await waitFor(() => expect(bridge.getCollectionAutomationRun).toHaveBeenCalledOnce());
+    await more();
+    await screen.findByTestId("automation-run-server-last");
+    await act(async () => pending.resolve({ status: "found", run: older }));
+    expect(screen.queryByText("Update pending")).toBeNull();
+    expect(screen.getByTestId("automation-run-server-last")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Older runs" })).toBeNull();
+  });
+
+  it("rechecks the opened run beyond the first page when the server comes back", async () => {
+    const { bridge } = makeBridge(read([summary(stamp)]));
+    const onError = vi.fn();
+    bridge.listServerAutomationRuns
+      .mockResolvedValueOnce({ runs: null, next: null, offline: true })
+      .mockResolvedValue({ runs: [top], next: "cursor" });
+    bridge.getCollectionAutomationRun
+      .mockResolvedValueOnce({ status: "missing" })
+      .mockResolvedValue({ status: "found", run: older });
+    render(history(1, onError, "older"));
+    await screen.findByText("This automation has not run on this computer yet.");
+    expect(onError).not.toHaveBeenCalled();
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    try {
+      HTMLElement.prototype.scrollIntoView = vi.fn();
+      await act(async () => {
+        window.dispatchEvent(new Event("online"));
+      });
+      await screen.findByTestId("automation-run-server-older");
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(HTMLElement.prototype, "scrollIntoView", original);
+      else Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+    }
+  });
+
+  it("reports a missing local run when the workspace has no server copy", async () => {
+    makeBridge(read([summary(stamp)]));
+    const onError = vi.fn();
+    render(history(1, onError, "older"));
+    await waitFor(() =>
+      expect(onError).toHaveBeenCalledWith(
+        expect.stringContaining("no longer in run history"),
+        expect.any(Error),
+      ),
+    );
+  });
+
+  it("keeps the server rows and cursor if the next page cannot load offline", async () => {
+    const { bridge } = makeBridge(read([summary(stamp)]));
+    bridge.listServerAutomationRuns
+      .mockResolvedValueOnce({ runs: [top], next: "first" })
+      .mockResolvedValueOnce({ runs: null, next: null, offline: true })
+      .mockResolvedValueOnce({ runs: [older], next: null });
+    render(history(1));
+    await more();
+    expect(screen.getByTestId("automation-run-server-latest")).toBeTruthy();
+    await more();
+    await screen.findByTestId("automation-run-server-older");
   });
 });
 

@@ -27,7 +27,7 @@ export function collectionName(path: string): string {
   return path.split("/").at(-1) ?? path;
 }
 
-function plural(count: number, one: string, many: string): string {
+export function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 

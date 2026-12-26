@@ -6258,6 +6258,8 @@ export type GetCollectionAutomationRunResult =
 export const ListServerAutomationRunsPayload = ListCollectionAutomationRunsPayload;
 export type ListServerAutomationRunsPayload = z.infer<typeof ListServerAutomationRunsPayload>;
 export type ListServerAutomationRunsResult = {
+  /** The relay could not be reached. No run was confirmed missing. */
+  offline?: true;
   runs: CollectionAutomationRun[] | null;
   next: string | null;
   reason?: string;

@@ -226,9 +226,13 @@ export function registerCollectionAutomationsIpc<
       async (): Promise<ListServerAutomationRunsResult> =>
         (dependencies.sharedViewOf(input.workspaceId)
           ? null
-          : await serverRuns
-              .runs(input.workspaceId, input.automationId, input.before)
-              .catch(unlessOffline(null))) ?? {
+          : await serverRuns.runs(input.workspaceId, input.automationId, input.before).catch(
+              unlessOffline<ListServerAutomationRunsResult>({
+                runs: null,
+                next: null,
+                offline: true,
+              }),
+            )) ?? {
           runs: null,
           next: null,
           ...(dependencies.sharedViewOf(input.workspaceId)

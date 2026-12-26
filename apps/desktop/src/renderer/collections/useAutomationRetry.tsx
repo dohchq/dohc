@@ -30,7 +30,6 @@ export function useAutomationRetry<Target>(options: {
   const workspace = useRequestSequence([workspaceId]);
   const [confirming, setConfirming] = useState<{
     target: Target;
-    epoch: number;
     repeatsMessages: boolean;
     repeatsWebhooks: boolean;
   } | null>(null);
@@ -46,7 +45,6 @@ export function useAutomationRetry<Target>(options: {
           if (result.status === "definition-changed")
             setConfirming({
               target,
-              epoch,
               repeatsMessages: result.repeatsMessages,
               repeatsWebhooks: result.repeatsWebhooks === true,
             });
@@ -63,27 +61,26 @@ export function useAutomationRetry<Target>(options: {
   );
 
   const retry = useCallback((target: Target) => run(target, false), [run]);
-  const dialog =
-    confirming && workspace.isCurrent(confirming.epoch) ? (
-      <ConfirmDialog
-        icon={RotateCcw}
-        title="Run from the start?"
-        confirmLabel="Run from the start"
-        testId="automation-start-over"
-        cancelTestId="automation-start-over-cancel"
-        confirmTestId="automation-start-over-confirm"
-        onCancel={() => setConfirming(null)}
-        onConfirm={() => {
-          setConfirming(null);
-          run(confirming.target, true);
-        }}
-      >
-        <p>
-          {START_OVER_SENTENCE}
-          {confirming.repeatsMessages ? ` ${REPEATS_MESSAGES_SENTENCE}` : ""}
-          {confirming.repeatsWebhooks ? ` ${REPEATS_WEBHOOKS_SENTENCE}` : ""}
-        </p>
-      </ConfirmDialog>
-    ) : null;
+  const dialog = confirming ? (
+    <ConfirmDialog
+      icon={RotateCcw}
+      title="Run from the start?"
+      confirmLabel="Run from the start"
+      testId="automation-start-over"
+      cancelTestId="automation-start-over-cancel"
+      confirmTestId="automation-start-over-confirm"
+      onCancel={() => setConfirming(null)}
+      onConfirm={() => {
+        setConfirming(null);
+        run(confirming.target, true);
+      }}
+    >
+      <p>
+        {START_OVER_SENTENCE}
+        {confirming.repeatsMessages ? ` ${REPEATS_MESSAGES_SENTENCE}` : ""}
+        {confirming.repeatsWebhooks ? ` ${REPEATS_WEBHOOKS_SENTENCE}` : ""}
+      </p>
+    </ConfirmDialog>
+  ) : null;
   return { retry, dialog };
 }

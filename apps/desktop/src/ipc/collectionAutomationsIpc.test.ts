@@ -35,6 +35,7 @@ function fixture(
   options: {
     file?: string;
     sharedView?: boolean;
+    offline?: boolean;
     /** The incoming webhooks main says a share would pause. */
     webhookStops?: (
       workspaceId: string,
@@ -95,7 +96,10 @@ function fixture(
     showItemInFolder: () => undefined,
     deletePath: async () => undefined,
     watchPress: () => undefined,
-    serverRuns: createServerRuns(async () => null),
+    serverRuns: createServerRuns(async () => {
+      if (options.offline) throw new TypeError("offline");
+      return null;
+    }),
     relayUnreachable: (error) => error instanceof TypeError,
     pushRecorded,
     rosterForShare: async () =>
@@ -112,6 +116,20 @@ function fixture(
     });
   return { write, call, pushRecorded, createFile, writeText };
 }
+
+it("distinguishes an offline run list from a workspace without server history", async () => {
+  const list = (options: Parameters<typeof fixture>[0]) =>
+    fixture(options).call(CHANNELS.listServerAutomationRuns, {
+      automationId: "collection:Tasks#stamp",
+    });
+  await expect(list({ offline: true })).resolves.toEqual({ runs: null, next: null, offline: true });
+  await expect(list({})).resolves.toEqual({ runs: null, next: null });
+  await expect(list({ sharedView: true, offline: true })).resolves.toEqual({
+    runs: null,
+    next: null,
+    reason: expect.any(String),
+  });
+});
 
 describe("writing automations.yaml from the panel", () => {
   it("replaces the file only over the content the panel read", async () => {
