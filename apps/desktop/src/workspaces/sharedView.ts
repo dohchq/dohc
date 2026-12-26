@@ -1726,8 +1726,9 @@ function classifyCaptureObservation(
       };
     case "tracked-pending": {
       if (diskMatchesSnapshot(observation.disk, observation.current)) {
+        if (!observation.pendingRecorded) return unchanged();
         return {
-          kind: observation.pendingRecorded ? "repaired" : "unchanged",
+          kind: "repaired",
           action: { kind: "none" },
           resolveCollision: false,
         };

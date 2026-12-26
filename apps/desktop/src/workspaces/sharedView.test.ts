@@ -22,6 +22,7 @@ import {
 import {
   createShareViewLifecycle,
   readSharedViewProjectionDebt,
+  shareViewFilesProjection,
   type ShareViewPullCommitted,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
@@ -35,11 +36,7 @@ import {
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import type { KeptShareEdit } from "./shareViewKeptEdits";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
-import {
-  SharedFileReadOnlyError,
-  type PullShareViewResult,
-  type ShareViewRefusal,
-} from "@dohc/workspace-contracts/relay";
+import { SharedFileReadOnlyError, type ShareViewRefusal } from "@dohc/workspace-contracts/relay";
 import { createTestScratch } from "./testTemp";
 import type { ImportCopyOutcome } from "./workspaceFiles";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
@@ -82,7 +79,9 @@ vi.mock("./shareViewFilesOwner", () => {
   };
 });
 
-const testLifecycle = createShareViewLifecycle({} as ShareViewFilesOwnerCapability);
+const testOwner = {} as ShareViewFilesOwnerCapability;
+const testLifecycle = createShareViewLifecycle(testOwner);
+const materializeSharedViewPaths = shareViewFilesProjection(testOwner).materialize;
 const captureStandaloneShareViewDivergence = testLifecycle.captureStandalone;
 const captureStandaloneShareViewRefresh = testLifecycle.captureStandaloneRefresh;
 const reconcileStandaloneShareView = testLifecycle.reconcileStandalone;
@@ -208,35 +207,6 @@ async function refreshSharedViewOnce(
   } finally {
     await store.close();
   }
-}
-
-async function materializeSharedViewPaths(
-  rootDir: string,
-  workspaceId: string,
-  changedPaths: PullShareViewResult["changedPaths"],
-  store: CaptureVersionedTextStore,
-): Promise<void> {
-  await mkdir(join(rootDir, ".dohc", "local"), { recursive: true });
-  await refreshCapturedShareView({
-    captured: { capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
-    rootDir,
-    workspaceId,
-    relay: new FakeShareRelay().connection(),
-    shareId: SHARE_ID,
-    pinnedSelector: { paths: [], versionId: "main", access: "view" },
-    recordRefusals: async () => undefined,
-    store,
-    pull: async () => ({
-      fetched: changedPaths.length,
-      applied: changedPaths.length,
-      skipped: 0,
-      nextCursor: changedPaths.length,
-      refusalCount: 0,
-      refusals: [],
-      changedPaths,
-      commitCursor: async () => undefined,
-    }),
-  });
 }
 
 interface OwnedChangeScope {
