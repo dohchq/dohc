@@ -257,7 +257,7 @@ export class PersistentRuntimeError extends Error {
 export function reject(code: string, message: string): never {
   throw new PersistentRuntimeError(code, message);
 }
-export function digest(bytes: Uint8Array): string {
+export function digest(bytes: string | Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 export function checkDigest(value: string): void {

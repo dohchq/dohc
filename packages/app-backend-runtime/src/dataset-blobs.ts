@@ -37,6 +37,12 @@ export interface DatasetBlobRef {
   byteLength: number;
 }
 
+const scopeDir = (workspaceId: string) => createHash("sha256").update(workspaceId).digest("hex");
+const blobPath = (root: string, dir: string, sha: string) => {
+  if (!SHA.test(sha)) throw new Error("Invalid Collection file.");
+  return join(root, dir, sha.slice(0, 2), sha);
+};
+
 /**
  * Content-addressed Collection file bytes on disk, per workspace. Bytes reach
  * their final name, synced, before any row names them, and leave only after no
@@ -47,11 +53,6 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
   // One publish per bytes at a time, so a second writer sees them only once they are synced.
   const publishing = new Map<string, Promise<void>>();
   const tmp = join(options.root, "tmp");
-  const scopeDir = (workspaceId: string) => createHash("sha256").update(workspaceId).digest("hex");
-  const path = (dir: string, sha: string) => {
-    if (!SHA.test(sha)) throw new Error("Invalid Collection file.");
-    return join(options.root, dir, sha.slice(0, 2), sha);
-  };
   const pin = (key: string, by: number) => {
     const count = (pins.get(key) ?? 0) + by;
     if (count > 0) pins.set(key, count);
@@ -62,7 +63,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     if (pins.has(`${dir}/${sha}`) || options.busy()) return;
     if (workspaceId !== undefined && options.referenced(workspaceId, sha)) return;
     try {
-      unlinkSync(path(dir, sha));
+      unlinkSync(blobPath(options.root, dir, sha));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         console.warn("dataset_blob_unlink_deferred", (error as Error).message);
@@ -117,7 +118,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     }
     const dir = scopeDir(workspaceId),
       key = `${dir}/${sha256}`,
-      final = path(dir, sha256);
+      final = blobPath(options.root, dir, sha256);
     pin(key, 1);
     const previous = publishing.get(key);
     const publish = (async () => {
@@ -196,7 +197,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     open(workspaceId: string, file: DatasetBlobRef): AsyncIterableIterator<Uint8Array> {
       let fd: number | undefined;
       try {
-        fd = openSync(path(scopeDir(workspaceId), file.sha256), "r");
+        fd = openSync(datasetBlobPath(options.root, workspaceId, file.sha256), "r");
       } catch {
         throw new Error("This Collection file is unavailable.");
       }
@@ -340,9 +341,7 @@ export async function moveInlineDatasetFiles(
 
 /** Where a store under `root` keeps these bytes, for backups that copy them. */
 export function datasetBlobPath(root: string, workspaceId: string, sha256: string): string {
-  if (!SHA.test(sha256)) throw new Error("Invalid Collection file.");
-  const dir = createHash("sha256").update(workspaceId).digest("hex");
-  return join(root, dir, sha256.slice(0, 2), sha256);
+  return blobPath(root, scopeDir(workspaceId), sha256);
 }
 
 /** The most expired uploads one sweep deletes, so a sweep stays short inside a transaction. */

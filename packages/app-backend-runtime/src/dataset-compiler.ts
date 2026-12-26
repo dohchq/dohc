@@ -140,7 +140,8 @@ export async function compileDatasetOperations(
             signal: options.signal,
           },
           (error, stdout, stderr) => {
-            if (error)
+            if (options.signal?.aborted) reject(options.signal.reason);
+            else if (error)
               reject(
                 new DatasetCompilerError(
                   "invalid",

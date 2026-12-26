@@ -1,3 +1,9 @@
+import {
+  invalidRecovery as fail,
+  recoveryObject,
+  recoveryDigest as digest,
+  recoveryInteger as integer,
+} from "./recovery-record.js";
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
@@ -49,25 +55,6 @@ export interface StagedDatasetRecovery {
   dispose(): Promise<void>;
 }
 
-function fail(message: string): never {
-  throw new Error(`dohc could not read this recovery file: ${message}`);
-}
-function record(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail("expected an object.");
-  return value as Record<string, unknown>;
-}
-function keys(value: Record<string, unknown>, required: string[], optional: string[] = []) {
-  if (
-    required.some((key) => !Object.hasOwn(value, key)) ||
-    Object.keys(value).some((key) => !required.includes(key) && !optional.includes(key))
-  )
-    fail("unexpected fields.");
-}
-function integer(value: unknown, min = 0): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min)
-    fail("invalid length or revision.");
-  return value;
-}
 function text(value: unknown): string {
   if (
     typeof value !== "string" ||
@@ -78,13 +65,15 @@ function text(value: unknown): string {
     fail("invalid identifier.");
   return value;
 }
-function digest(value: unknown): string {
-  if (typeof value !== "string" || !/^[a-f0-9]{64}$/.test(value)) fail("invalid SHA-256.");
-  return value;
-}
 function cursor(value: unknown): DatasetCursor {
-  const c = record(value);
-  keys(c, ["workspaceId", "datasetId", "hostEpoch", "approvedRevisionHash", "revision", "digest"]);
+  const c = recoveryObject(value, [
+    "workspaceId",
+    "datasetId",
+    "hostEpoch",
+    "approvedRevisionHash",
+    "revision",
+    "digest",
+  ]);
   return {
     workspaceId: text(c.workspaceId),
     datasetId: text(c.datasetId),
@@ -101,8 +90,7 @@ function limits(value: RecoveryLimits) {
 }
 function manifest(value: unknown, bounds: RecoveryLimits): DatasetRecoveryManifest {
   const max = limits(bounds),
-    m = record(value);
-  keys(m, ["format", "sourceState", "cursor", "checkpoint", "entries"]);
+    m = recoveryObject(value, ["format", "sourceState", "cursor", "checkpoint", "entries"]);
   if (m.sourceState !== "active" && m.sourceState !== "fenced") fail("source state is missing.");
   if (m.format !== "dohc-dataset-recovery-v1") fail("unsupported format.");
   const head = cursor(m.cursor),
@@ -125,8 +113,11 @@ function manifest(value: unknown, bounds: RecoveryLimits): DatasetRecoveryManife
   let checkpoints = 0,
     histories = 0;
   const entries = m.entries.map((raw) => {
-    const e = record(raw);
-    keys(e, ["id", "kind", "byteLength", "sha256"], ["role", "afterRevision", "throughRevision"]);
+    const e = recoveryObject(
+      raw,
+      ["id", "kind", "byteLength", "sha256"],
+      ["role", "afterRevision", "throughRevision"],
+    );
     const id = text(e.id),
       byteLength = integer(e.byteLength),
       sha256 = digest(e.sha256);

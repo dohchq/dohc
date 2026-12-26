@@ -4,6 +4,8 @@ import {
   parseDatasetAttemptResult,
   type DatasetAttemptResult,
 } from "@dohc/security-contract/dataset-attempts";
+import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
+import { catalogRevision } from "./dataset-history.js";
 import type { DatasetScope, JournalDb } from "./journal.js";
 
 export interface DatasetAttemptScope {
@@ -75,7 +77,7 @@ export function reviewDatasetAttempts(db: JournalDb, scope: DatasetScope, after 
     limit < 1 ||
     limit > 100
   )
-    throw new Error("Invalid pending response page.");
+    throw new DatasetHostError("invalid", "Invalid pending response page.");
   const rows = db
     .prepare(
       "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? ORDER BY rowid LIMIT ?",
@@ -84,17 +86,7 @@ export function reviewDatasetAttempts(db: JournalDb, scope: DatasetScope, after 
   const selected = rows.slice(0, limit);
   const entries: PendingAttemptReview[] = selected.map((row) => {
     const receipt = committedAttempt(db, scope, row);
-    const catalog = db
-      .prepare(`SELECT revision_json FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?
-      UNION ALL SELECT revision_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=? LIMIT 1`)
-      .get(
-        scope.workspaceId,
-        scope.datasetId,
-        row.revision_sha256,
-        scope.workspaceId,
-        scope.datasetId,
-        row.revision_sha256,
-      );
+    const catalog = catalogRevision(db, scope, String(row.revision_sha256));
     const approved = catalog
       ? (JSON.parse(String(catalog.revision_json)) as {
           definition: { operations: { operationId: string; label: string }[] };
@@ -118,6 +110,24 @@ export function reviewDatasetAttempts(db: JournalDb, scope: DatasetScope, after 
     nextAfter: rows.length > limit ? Number(selected.at(-1)!.rowid) : null,
   };
 }
+function* attemptRows(db: JournalDb, scope: DatasetScope, excludeAppId?: string) {
+  const page = db.prepare(
+    "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? AND (? IS NULL OR app_id!=?) ORDER BY rowid LIMIT 64",
+  );
+  let after = 0;
+  for (;;) {
+    const rows = page.all(
+      scope.workspaceId,
+      scope.datasetId,
+      after,
+      excludeAppId ?? null,
+      excludeAppId ?? null,
+    );
+    if (!rows.length) return;
+    yield* rows;
+    after = Number(rows.at(-1)!.rowid);
+  }
+}
 /** Caller supplies owner authorization and byte accounting in the surrounding transaction. */
 export function reconcileDatasetAttempt(
   db: JournalDb,
@@ -125,26 +135,18 @@ export function reconcileDatasetAttempt(
   reference: string,
 ): number {
   if (typeof reference !== "string" || reference.length !== 64 || !/^[a-f0-9]{64}$/.test(reference))
-    throw new Error("Invalid pending response reference.");
-  let after = 0;
-  for (;;) {
-    const rows = db
-      .prepare(
-        "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? ORDER BY rowid LIMIT 64",
-      )
-      .all(scope.workspaceId, scope.datasetId, after);
-    if (!rows.length) return 0;
-    for (const row of rows) {
-      after = Number(row.rowid);
-      if (reviewReference(scope, row) !== reference) continue;
-      if (!committedAttempt(db, scope, row))
-        throw new Error(
-          "This submission is unconfirmed. Retry it in the original app before clearing its retry.",
-        );
-      db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
-      return Number(row.storage_bytes);
-    }
+    throw new DatasetHostError("invalid", "Invalid pending response reference.");
+  for (const row of attemptRows(db, scope)) {
+    if (reviewReference(scope, row) !== reference) continue;
+    if (!committedAttempt(db, scope, row))
+      throw new DatasetHostError(
+        "conflict",
+        "This submission is unconfirmed. Retry it in the original app before clearing its retry.",
+      );
+    db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
+    return Number(row.storage_bytes);
   }
+  return 0;
 }
 /** Must share the host journal transaction so cancellation and commit cannot both win. */
 export function cancelDatasetAttempt(
@@ -153,7 +155,7 @@ export function cancelDatasetAttempt(
   reference: string,
 ): number {
   if (typeof reference !== "string" || !/^[a-f0-9]{64}$/.test(reference) || reference.length !== 64)
-    throw new Error("Invalid pending response reference.");
+    throw new DatasetHostError("invalid", "Invalid pending response reference.");
   if (
     db
       .prepare(
@@ -162,56 +164,49 @@ export function cancelDatasetAttempt(
       .get(scope.workspaceId, scope.datasetId, reference)
   )
     return 0;
-  let after = 0;
-  for (;;) {
-    const rows = db
-      .prepare(
-        "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? ORDER BY rowid LIMIT 64",
-      )
-      .all(scope.workspaceId, scope.datasetId, after);
-    if (!rows.length)
-      throw new Error(
-        "This pending response changed. Refresh pending responses before cancelling it.",
+  for (const row of attemptRows(db, scope)) {
+    if (reviewReference(scope, row) !== reference) continue;
+    if (committedAttempt(db, scope, row))
+      throw new DatasetHostError(
+        "conflict",
+        "This response was saved before cancellation. Refresh pending responses to review its result.",
       );
-    for (const row of rows) {
-      after = Number(row.rowid);
-      if (reviewReference(scope, row) !== reference) continue;
-      if (committedAttempt(db, scope, row))
-        throw new Error(
-          "This response was saved before cancellation. Refresh pending responses to review its result.",
-        );
-      const attempt = parseDatasetAttemptResult(JSON.parse(String(row.attempt_json))).attempt!;
-      const callerKey = digest([row.principal_key, { kind: "app", appId: row.app_id }]);
-      // A receipt with a different payload is still committed lineage and cannot be cancelled.
-      if (
-        db
-          .prepare(
-            "SELECT 1 FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
-          )
-          .get(scope.workspaceId, scope.datasetId, callerKey, attempt.idempotencyKey)
-      )
-        throw new Error(
-          "This retry key already has a saved result. Review its original submission.",
-        );
-      const bytes = cancelledDatasetAttemptBytes(scope),
-        retrySha256 = digest([callerKey, attempt.idempotencyKey]);
-      const present = db
+    const attempt = parseDatasetAttemptResult(JSON.parse(String(row.attempt_json))).attempt!;
+    const callerKey = digest([row.principal_key, { kind: "app", appId: row.app_id }]);
+    // A receipt with a different payload is still committed lineage and cannot be cancelled.
+    if (
+      db
         .prepare(
-          "SELECT 1 FROM dohc_dataset_cancelled_attempts WHERE workspace_id=? AND dataset_id=? AND retry_sha256=?",
+          "SELECT 1 FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
         )
-        .get(scope.workspaceId, scope.datasetId, retrySha256);
-      if (!present)
-        db.prepare("INSERT INTO dohc_dataset_cancelled_attempts VALUES(?,?,?,?,?)").run(
-          scope.workspaceId,
-          scope.datasetId,
-          retrySha256,
-          reference,
-          bytes,
-        );
-      db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
-      return (present ? 0 : bytes) - Number(row.storage_bytes);
-    }
+        .get(scope.workspaceId, scope.datasetId, callerKey, attempt.idempotencyKey)
+    )
+      throw new DatasetHostError(
+        "conflict",
+        "This retry key already has a saved result. Review its original submission.",
+      );
+    const bytes = cancelledDatasetAttemptBytes(scope),
+      retrySha256 = digest([callerKey, attempt.idempotencyKey]);
+    const present = db
+      .prepare(
+        "SELECT 1 FROM dohc_dataset_cancelled_attempts WHERE workspace_id=? AND dataset_id=? AND retry_sha256=?",
+      )
+      .get(scope.workspaceId, scope.datasetId, retrySha256);
+    if (!present)
+      db.prepare("INSERT INTO dohc_dataset_cancelled_attempts VALUES(?,?,?,?,?)").run(
+        scope.workspaceId,
+        scope.datasetId,
+        retrySha256,
+        reference,
+        bytes,
+      );
+    db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
+    return (present ? 0 : bytes) - Number(row.storage_bytes);
   }
+  throw new DatasetHostError(
+    "conflict",
+    "This pending response changed. Refresh pending responses before cancelling it.",
+  );
 }
 export function initializeDatasetAttempts(db: JournalDb): void {
   db.exec(`CREATE TABLE IF NOT EXISTS dohc_dataset_attempts(
@@ -227,19 +222,10 @@ export function hasUncommittedDatasetAttempts(
   scope: DatasetScope,
   excludeAppId?: string,
 ): boolean {
-  let after = 0;
-  for (;;) {
-    const rows = db
-      .prepare(
-        "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? AND (? IS NULL OR app_id!=?) ORDER BY rowid LIMIT 64",
-      )
-      .all(scope.workspaceId, scope.datasetId, after, excludeAppId ?? null, excludeAppId ?? null);
-    if (!rows.length) return false;
-    for (const row of rows) {
-      if (!committedAttempt(db, scope, row)) return true;
-      after = Number(row.rowid);
-    }
+  for (const row of attemptRows(db, scope, excludeAppId)) {
+    if (!committedAttempt(db, scope, row)) return true;
   }
+  return false;
 }
 /**
  * Deletes uncommitted attempts for `scope` (optionally excluding `excludeAppId`)
@@ -251,28 +237,20 @@ export function pruneUncommittedDatasetAttempts(
   scope: DatasetScope,
   excludeAppId?: string,
 ): number {
-  let after = 0;
   let freedBytes = 0;
-  for (;;) {
-    const rows = db
-      .prepare(
-        "SELECT rowid,* FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=? AND rowid>? AND (? IS NULL OR app_id!=?) ORDER BY rowid LIMIT 64",
-      )
-      .all(scope.workspaceId, scope.datasetId, after, excludeAppId ?? null, excludeAppId ?? null);
-    if (!rows.length) return freedBytes;
-    for (const row of rows) {
-      after = Number(row.rowid);
-      if (!committedAttempt(db, scope, row)) {
-        db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
-        freedBytes += Number(row.storage_bytes);
-      }
+  for (const row of attemptRows(db, scope, excludeAppId)) {
+    if (!committedAttempt(db, scope, row)) {
+      db.prepare("DELETE FROM dohc_dataset_attempts WHERE rowid=?").run(row.rowid);
+      freedBytes += Number(row.storage_bytes);
     }
   }
+  return freedBytes;
 }
 /** Runs within the same transaction as the source fence. Uncommitted uploads still belong to that source. */
 export function assertDatasetAttemptsCommitted(db: JournalDb, scope: DatasetScope): void {
   if (hasUncommittedDatasetAttempts(db, scope))
-    throw new Error(
+    throw new DatasetHostError(
+      "conflict",
       "A submission is unconfirmed. Retry it in the current app or cancel it in Pending responses.",
     );
 }

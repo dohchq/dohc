@@ -1,3 +1,4 @@
+import { digest as hash } from "./persistent-protocol.js";
 import { createHash } from "node:crypto";
 import { open, lstat, realpath, mkdtemp, rm } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -5,10 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { parseDatasetRevision } from "@dohc/security-contract/dataset";
 import { parseDatasetBinding } from "@dohc/security-contract/dataset-authorization";
 import { verifyDatasetArtifacts } from "@dohc/security-contract/dataset-artifacts";
-import {
-  parseDatasetAttemptResult,
-  type DatasetPendingAttempt,
-} from "@dohc/security-contract/dataset-attempts";
+import { parseDatasetAttemptResult } from "@dohc/security-contract/dataset-attempts";
 import {
   openPersistentAppBackend,
   type PersistentAppBackend,
@@ -78,37 +76,10 @@ export interface RecoveryCatalog {
   revisionJson: string;
   artifactsJson: string;
 }
-export type RecoveryMetadata =
-  | {
-      kind: "lifecycle";
-      archived: boolean;
-      generation: number;
-      reason: string;
-      archivedAtMs: number | null;
-    }
-  | ({ kind: "catalog-revision" } & RecoveryCatalog)
-  | { kind: "binding"; appId: string; bindingJson: string; token: string }
-  | { kind: "grant"; principalKey: string; grantJson: string; token: string }
-  | {
-      kind: "attempt";
-      appId: string;
-      principalKey: string;
-      operationId: string;
-      revisionSha256: string;
-      attempt: DatasetPendingAttempt;
-    }
-  | { kind: "cancelled-attempt"; retrySha256: string; reference: string }
-  | {
-      kind: "attachment";
-      file: {
-        fileId: string;
-        name: string;
-        contentType: string;
-        byteLength: number;
-        sha256: string;
-        revision: number;
-      };
-    };
+export type RecoveryMetadata = Exclude<
+  import("./recovery-export.js").DatasetRecoveryRecord,
+  { kind: "catalog" | "current-checkpoint" | "event" | "checkpoint" }
+>;
 export interface ValidatedDatasetRecovery {
   manifest: StagedDatasetRecovery["manifest"];
   catalog: RecoveryCatalog;
@@ -143,7 +114,6 @@ export interface RecoveryValidationOptions {
 }
 const MAX_META = 1024 * 1024,
   CHUNK = 1024 * 1024;
-const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const json = (bytes: Uint8Array): unknown =>
   JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
 
@@ -248,6 +218,17 @@ async function validateRecovery(
   let closed = false,
     worker: PersistentAppBackend | undefined,
     workerDirectory: string | undefined;
+  function validated(blob: RecoveryBlob, sha256: string) {
+    Object.freeze(blob);
+    validatedBlobs.set(blob, {
+      sha256,
+      authorize() {
+        if (closed) fail("validation was disposed.");
+        authorize();
+      },
+    });
+    return blob;
+  }
   const abort = () => {
     void worker?.abort("Recovery validation cancelled.").catch(() => {});
   };
@@ -264,9 +245,8 @@ async function validateRecovery(
   };
   const maxRecords = recoveryInteger(options.maxRecords ?? 1_000_000, 1),
     maxEvent = recoveryInteger(options.maxEventBytes ?? 16 * CHUNK, 1, 128 * CHUNK);
-  let count = 0,
-    authorCounts = { roles: 0, automations: 0 },
-    frameCount = 0,
+  const authorCounts = { roles: 0, automations: 0 };
+  let frameCount = 0,
     attemptBytes = 0,
     catalog: RecoveryCatalog | undefined,
     currentCheckpoint: JournalExportRecord | undefined,
@@ -325,12 +305,11 @@ async function validateRecovery(
     if (authorType && ++authorCounts[authorType] > DATASET_AUTOMATION_ATTRIBUTED_REVISIONS)
       fail("too many retained authors.");
     if (
-      ++count > maxRecords ||
       c.workspaceId !== staged.manifest.cursor.workspaceId ||
       c.datasetId !== staged.manifest.cursor.datasetId ||
       c.revision !== (previous ? previous.revision + 1 : 0)
     )
-      fail("history scope, count, or revision differs.");
+      fail("history scope or revision differs.");
     const approval = getCatalog(c.approvedRevisionHash);
     if (
       record.byteLength !== blob.byteLength ||
@@ -429,11 +408,10 @@ async function validateRecovery(
           const id = recoveryText(raw[key], binding ? 256 : 1024),
             token = recoveryText(raw.token, 256),
             encoded = recoveryText(raw[body], 256 * 1024);
-          const value = JSON.parse(encoded),
-            approvalHash = recoveryDigest(value.revisionSha256);
+          const value = JSON.parse(encoded);
           // Bindings may intentionally retain an older approved revision. Validate after all catalogs load.
           recoveryInteger(value.revision, 1);
-          recoveryDigest(approvalHash);
+          recoveryDigest(value.revisionSha256);
           index.prepare("INSERT INTO permissions VALUES(?,?)").run(raw.kind, id);
           rawMetadata(
             binding
@@ -639,18 +617,14 @@ async function validateRecovery(
       for (const row of index.prepare("SELECT * FROM records ORDER BY revision").iterate()) {
         authorize();
         const record = parseRecoveryHistoryRecord(JSON.parse(String(row.metadata)), maxEvent);
-        const blob = Object.freeze({
-          path: String(row.path),
-          offset: Number(row.offset),
-          byteLength: Number(row.length),
-        });
-        validatedBlobs.set(blob, {
-          sha256: record.kind === "checkpoint" ? record.sha256 : record.changesetSha256,
-          authorize() {
-            if (closed) fail("validation was disposed.");
-            authorize();
+        const blob = validated(
+          {
+            path: String(row.path),
+            offset: Number(row.offset),
+            byteLength: Number(row.length),
           },
-        });
+          record.kind === "checkpoint" ? record.sha256 : record.changesetSha256,
+        );
         yield { record, blob };
       }
     };
@@ -707,13 +681,7 @@ async function validateRecovery(
       byteLength: (await lstat(headPath)).size,
     });
     const headHash = await blobHash(headBlob, authorize);
-    validatedBlobs.set(headBlob, {
-      sha256: headHash,
-      authorize() {
-        if (closed) fail("validation was disposed.");
-        authorize();
-      },
-    });
+    validated(headBlob, headHash);
     await worker?.close();
     worker = undefined;
     authorize();
@@ -721,18 +689,14 @@ async function validateRecovery(
       await rm(workerDirectory, { recursive: true, force: true });
       workerDirectory = undefined;
     }
-    const checkpointBlob = Object.freeze({
-      path: checkpoint.path,
-      offset: 0,
-      byteLength: checkpoint.entry.byteLength,
-    });
-    validatedBlobs.set(checkpointBlob, {
-      sha256: checkpoint.entry.sha256,
-      authorize() {
-        if (closed) fail("validation was disposed.");
-        authorize();
+    const checkpointBlob = validated(
+      {
+        path: checkpoint.path,
+        offset: 0,
+        byteLength: checkpoint.entry.byteLength,
       },
-    });
+      checkpoint.entry.sha256,
+    );
     return {
       manifest: staged.manifest,
       catalog,
@@ -758,18 +722,14 @@ async function validateRecovery(
               item.entry.kind === "attachment" &&
               item.entry.id === `attachment:${metadata.file.fileId}`,
           )!;
-          const blob = Object.freeze({
-            path: stagedFile.path,
-            offset: 0,
-            byteLength: metadata.file.byteLength,
-          });
-          validatedBlobs.set(blob, {
-            sha256: metadata.file.sha256,
-            authorize() {
-              if (closed) fail("validation was disposed.");
-              authorize();
+          const blob = validated(
+            {
+              path: stagedFile.path,
+              offset: 0,
+              byteLength: metadata.file.byteLength,
             },
-          });
+            metadata.file.sha256,
+          );
           yield { file: metadata.file, blob };
         }
       },

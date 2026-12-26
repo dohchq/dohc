@@ -142,6 +142,22 @@ async function fixture() {
     },
   };
 }
+it("counts the events entry only for a checkpoint with later changes", async () => {
+  const f = await fixture();
+  const input = {
+    ...f,
+    directory: await privateFolder(join(f.directory, "exports"))(),
+    limits: { maxTotalBytes: 10 * 1024 * 1024, maxEntries: 5 },
+  };
+  const first = await prepareDatasetRecoveryExport(input);
+  expect(first.manifest.entries).toHaveLength(5);
+  await first.dispose();
+  f.commit();
+  await expect(prepareDatasetRecoveryExport(input)).rejects.toThrow(
+    /6 recovery entries.*5 entries/,
+  );
+});
+
 it("pins events while later writes continue and refuses revoked stream disclosure", async () => {
   const f = await fixture();
   const saved = f.commit();

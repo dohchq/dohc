@@ -207,6 +207,8 @@ export interface DatasetMigrationCandidateAccess extends DatasetAccess {
   authorityKey: string;
 }
 export interface DatasetMigrationApproval extends DatasetMigrationCandidateAccess {
+  /** Recheck live access after the change is durable, without rechecking preconditions. */
+  authorizeAfterCommit?(): void;
   approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null;
   checkpointSha256: string;
   account?: TransitionCheckpointInput["account"];
@@ -2047,6 +2049,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         },
         candidate.path,
         candidate.result.checkpointSha256,
+        input.authorizeAfterCommit,
       );
       candidate.committed = result;
       await dropCandidate(candidate);
@@ -2061,6 +2064,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     input: DatasetMigration,
     candidatePath?: string,
     checkpointSha256?: string,
+    authorizeAfterCommit?: () => void,
   ): Promise<DatasetCursor> {
     await cancelMaintenance(lane.scope);
     if (input.account && !input.accountStage)
@@ -2070,6 +2074,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw new DatasetChangedError(
         "The Collection changed after you approved this change. Preview it again.",
       );
+    let access: DatasetAccess = input;
     let worker: Worker | undefined, stage: CheckpointStage | undefined;
     const abort = () => {
       void worker?.runtime
@@ -2185,8 +2190,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         account: input.account,
       });
       stage = undefined;
+      // Once saved, cancellation during worker shutdown cannot undo the change.
+      access = { ...input, signal: undefined, authorize: authorizeAfterCommit ?? input.authorize };
       await stopWorker(lane);
-      const after = head(input);
+      const after = head(access);
       if (!after.active || !sameCursor(after.cursor, committed))
         throw new Error("The Collection's rules changed after this change. Reload the Collection.");
       return committed;
@@ -2203,7 +2210,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         } catch {}
       }
       if (lane.worker) await stopWorker(lane);
-      standing(input);
+      standing(access);
       throw error;
     } finally {
       input.signal?.removeEventListener("abort", abort);

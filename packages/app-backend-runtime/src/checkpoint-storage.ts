@@ -1,3 +1,4 @@
+import { digest } from "./persistent-protocol.js";
 import { createHash, randomUUID } from "node:crypto";
 import { setImmediate as yieldToIo } from "node:timers/promises";
 import type { DatasetScope, JournalDb } from "./journal.js";
@@ -37,7 +38,6 @@ type StageRow = {
   next_index: number;
 };
 export const CHECKPOINT_CHUNK_BYTES = 1024 * 1024;
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 function synchronous(fn: Function) {
   if (typeof fn !== "function" || fn.constructor.name === "AsyncFunction")
     throw new Error("Checkpoint callbacks must be synchronous.");
@@ -93,6 +93,15 @@ export function createCheckpointStorage(
     ),
   );
   const tx = <T>(work: () => T) => callback(() => transaction(() => callback(work)));
+  function activeRow(key: DatasetScope, stageId: string) {
+    return validateRow(
+      db
+        .prepare(
+          "SELECT * FROM dohc_dataset_checkpoints WHERE stage_id=? AND workspace_id=? AND dataset_id=? AND state=2",
+        )
+        .get(stageId, key.workspaceId, key.datasetId) as StageRow | undefined,
+    );
+  }
   function validateRow(value: StageRow | undefined): StageRow {
     if (
       !value ||
@@ -515,23 +524,11 @@ export function createCheckpointStorage(
       return value.stage_id;
     },
     info(key: DatasetScope, stageId: string) {
-      const value = validateRow(
-        db
-          .prepare(
-            "SELECT * FROM dohc_dataset_checkpoints WHERE stage_id=? AND workspace_id=? AND dataset_id=? AND state=2",
-          )
-          .get(stageId, key.workspaceId, key.datasetId) as StageRow | undefined,
-      );
+      const value = activeRow(key, stageId);
       return manifest(value);
     },
     read(key: DatasetScope, stageId: string, offset: number, length: number): Uint8Array {
-      const value = validateRow(
-        db
-          .prepare(
-            "SELECT * FROM dohc_dataset_checkpoints WHERE stage_id=? AND workspace_id=? AND dataset_id=? AND state=2",
-          )
-          .get(stageId, key.workspaceId, key.datasetId) as StageRow | undefined,
-      );
+      const value = activeRow(key, stageId);
       if (
         !Number.isSafeInteger(offset) ||
         offset < 0 ||

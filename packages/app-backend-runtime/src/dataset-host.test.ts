@@ -17,6 +17,7 @@ import { createDatasetJournal } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import {
   createDatasetHost,
+  DatasetHostError,
   datasetRevisionsCompatibleWithSources,
   hasGeneratedDatasetSchema,
   type DatasetAuthority,
@@ -726,7 +727,9 @@ it("keeps submission, data discovery, private reads, and source approval separat
         discover: true,
       },
     }),
-  ).toThrow("Owner-only");
+  ).toThrow(
+    expect.objectContaining({ code: "invalid", message: expect.stringContaining("Owner-only") }),
+  );
   expect(() =>
     f.host.setBinding("owner", {
       ...scope,
@@ -935,10 +938,22 @@ it("exposes complete migration previews only to the current owner and commits th
   expect(() => f.host.migrationPreviewPage("helper", request)).toThrow();
   expect(f.host.migrationPreviewPage("owner", request)).toEqual(candidate.preview.firstPage);
   expect((await f.invoke("owner", id(7))).result).toMatchObject([{ value: "saved" }]);
-  const result = await f.host.approveMigration("owner", {
-    ...request,
-    checkpointSha256: candidate.checkpointSha256,
+  const approval = { ...request, checkpointSha256: candidate.checkpointSha256 };
+  const cancelled = AbortSignal.abort(new Error("Cancelled before approval"));
+  await expect(f.host.approveMigration("owner", { ...approval, signal: cancelled })).rejects.toBe(
+    cancelled.reason,
+  );
+  expect(f.host.approvedArtifacts("owner", scope).cursor).toEqual(expected);
+
+  const controller = new AbortController();
+  const commit = f.journal.transitionCheckpoint.bind(f.journal);
+  vi.spyOn(f.journal, "transitionCheckpoint").mockImplementationOnce((input) => {
+    const cursor = commit(input);
+    controller.abort(new Error("Cancelled after commit"));
+    return cursor;
   });
+  const result = await f.host.approveMigration("owner", { ...approval, signal: controller.signal });
+  expect(controller.signal.aborted).toBe(true);
   expect(result.revision).toEqual(revision);
   const rows = await f.host.invoke("owner", {
     ...scope,
@@ -1422,6 +1437,40 @@ it("refuses file disclosure when a committed row change removes visibility after
   ).toEqual([]);
 });
 
+it("reports oversized Collection pages as invalid requests", async () => {
+  const { host } = await fixture();
+  const page = { ...scope, limit: 101 };
+  expect.soft(() => host.list("owner", page)).toThrow(expect.objectContaining({ code: "invalid" }));
+  expect(() => host.permissions("owner", page)).toThrow(
+    expect.objectContaining({ code: "invalid" }),
+  );
+});
+
+it("reports an unconfirmed submission as a recovery export conflict", async () => {
+  const f = await fixture();
+  await f.activate();
+  const attempts = createDatasetAttempts({ db: f.db, transaction: f.transaction, account() {} });
+  attempts.request(
+    {
+      ...scope,
+      appId: "form",
+      principalKey: "friend",
+      operationId: id(6),
+      revisionSha256: prepared.revision.revisionSha256,
+    },
+    { action: "save", idempotencyKey: "pending", input: { value: "draft" } },
+    () => {},
+  );
+  const exporting = f.host.exportRecovery("owner", scope);
+  await expect(exporting).rejects.toBeInstanceOf(DatasetHostError);
+  await expect(exporting).rejects.toMatchObject({
+    code: "conflict",
+    message:
+      "A submission is unconfirmed. Retry it in the current app or cancel it in Pending responses.",
+  });
+  expect(f.host.pendingAttempts("owner", scope).entries[0]?.outcome).toBe("unconfirmed");
+});
+
 it("lets only owners acknowledge an exact committed response without exposing participant retry secrets", async () => {
   let refunded = 0;
   const f = await fixture({
@@ -1456,13 +1505,32 @@ it("lets only owners acknowledge an exact committed response without exposing pa
     revision: null,
     recordedAtMs: null,
   });
-  expect(() =>
-    f.host.reconcileAttempt("owner", {
-      ...scope,
-      reference: unconfirmed.reference,
-      acknowledge: true,
-    }),
-  ).toThrow("unconfirmed");
+  expect
+    .soft(() =>
+      f.host.reconcileAttempt("owner", {
+        ...scope,
+        reference: unconfirmed.reference,
+        acknowledge: true,
+      }),
+    )
+    .toThrow(
+      expect.objectContaining({
+        code: "conflict",
+        message: expect.stringContaining("unconfirmed"),
+      }),
+    );
+  await expect
+    .soft(
+      f.host.prepareMigration("owner", {
+        workspaceId: scope.workspaceId,
+        revision: describeDatasetRevision({ definition, revision: 2, schemaSql, operationSource }),
+        expected: f.host.approvedArtifacts("owner", scope).cursor,
+        schemaSql,
+        operationSource,
+        migrationSql: "SELECT 1;",
+      }),
+    )
+    .rejects.toMatchObject({ code: "conflict", message: expect.stringContaining("unconfirmed") });
   await f.invoke("friend", id(6), { value: "private answer" }, "form");
   expect(resume()).toEqual({ attempt: null, committedToken: pending.attempt!.token });
   expect(resume(updated)).toEqual({ attempt: null, committedToken: pending.attempt!.token });
@@ -1503,6 +1571,15 @@ it("lets only owners acknowledge an exact committed response without exposing pa
       acknowledge: false as true,
     }),
   ).toThrow("Review");
+  expect(() =>
+    f.host.cancelAttempt("owner", {
+      ...scope,
+      reference: unconfirmed.reference,
+      acknowledge: true,
+    }),
+  ).toThrow(
+    expect.objectContaining({ code: "conflict", message: expect.stringContaining("saved") }),
+  );
   const before = refunded;
   expect(
     f.host.reconcileAttempt("owner", {
