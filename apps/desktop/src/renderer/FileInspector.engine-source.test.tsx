@@ -14,6 +14,7 @@ import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
   replaceCodeEditorText,
   stubEditorGlobals,
+  codeEditorText,
   findSourceEditor,
   findEnabledMarkdownEditToggle,
   openSourceView,
@@ -170,7 +171,7 @@ describe("engine markdown source view", () => {
 
     const pendingSource = await findSourceEditor();
     replaceCodeEditorText(pendingSource, typedBody);
-    expect(pendingSource.value).toBe(typedBody);
+    expect(codeEditorText(pendingSource)).toBe(typedBody);
 
     await act(async () => {
       rejectSecondRead(new Error("read failed"));
