@@ -1572,11 +1572,23 @@ const WorkspaceResultSchemas = {
   [WORKSPACE_METHOD.filesLargeSync]: mutableStruct({
     unsent: Schema.mutable(
       Schema.Array(
-        mutableStruct({ path: Schema.String, objectId: Schema.String, byteLength: Schema.Number }),
+        mutableStruct({
+          path: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+          sha256: Schema.String,
+          byteLength: Schema.Number,
+        }),
       ),
     ),
     missing: Schema.mutable(
-      Schema.Array(mutableStruct({ reference: Schema.String, objectId: Schema.String })),
+      Schema.Array(
+        mutableStruct({
+          reference: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+        }),
+      ),
     ),
   }),
   [WORKSPACE_METHOD.filesTrackLarge]: mutableStruct({

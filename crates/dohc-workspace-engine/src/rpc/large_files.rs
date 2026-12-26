@@ -79,10 +79,13 @@ impl EngineService {
             "unsent": unsent.iter().map(|file| json!({
                 "path": file.path,
                 "objectId": file.object_id,
+                "versionId": file.version_id,
+                "sha256": file.sha256,
                 "byteLength": file.byte_length,
             })).collect::<Vec<_>>(),
-            "missing": missing.iter().map(|(reference, object_id)| json!({
+            "missing": missing.iter().map(|(reference, object_id, version_id)| json!({
                 "reference": reference,
+                "versionId": version_id,
                 "objectId": object_id,
             })).collect::<Vec<_>>(),
         }))

@@ -372,6 +372,7 @@ fn direct_transport_rejects_an_oversized_outbound_payload_before_io() {
         json!({"data": "x".repeat(dohc_engine_sync::MAX_PAYLOAD_JSON_BYTES - overhead + 1)});
     let error = transport(&server)
         .push(dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id: "ws".to_owned(),
             replication_epoch: "epoch".to_owned(),
@@ -660,6 +661,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
     let (workspace_id, replication_epoch, stream_identity) = coordinate();
     transport
         .push(dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id,
             replication_epoch,
@@ -1080,6 +1082,7 @@ fn a_hosted_transport_sends_the_log_blobs_and_coordinates_to_the_hosted_feed() {
             Ok(LogCoordinateResponse::Absent)
         );
         let push = dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id: "ws".to_owned(),
             replication_epoch: "epoch".to_owned(),
@@ -1128,6 +1131,7 @@ fn a_hosted_transport_sends_nothing_to_an_ordinary_route() {
     let refusals = [
         hosted
             .push(dohc_engine_sync::PushRequest {
+                pending_large_files: false,
                 work_references: Vec::new(),
                 workspace_id: "ws".to_owned(),
                 replication_epoch: "epoch".to_owned(),

@@ -56,6 +56,8 @@ const CLAIM_REFUSALS: [(&str, RelayError); 5] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushRequest {
+    /// An owner-only probe naming files that will follow their widgets.
+    pub pending_large_files: bool,
     pub work_references: Vec<dohc_engine_domain::work_references::WorkReferenceMapping>,
     pub workspace_id: String,
     pub replication_epoch: String,
@@ -2958,6 +2960,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let answer = self.push_log(
                     hosted,
                     PushRequest {
+                        pending_large_files: false,
                         work_references: references.clone(),
                         workspace_id: workspace_id.to_owned(),
                         replication_epoch: identity.replication_epoch.clone(),
@@ -8833,7 +8836,7 @@ pub(crate) fn validate_probe_response(response: &PushResponse) -> Result<(), Rel
     Ok(())
 }
 
-fn reference_error(error: DomainError) -> RelayError {
+pub(crate) fn reference_error(error: DomainError) -> RelayError {
     match error {
         DomainError::Storage(StorageError::FileLocked) => RelayError::StoreBusy,
         error => RelayError::Local(error.code().to_owned()),
@@ -8853,6 +8856,27 @@ fn register_reference_probe(
     validate_probe_response(&response)?;
     confirm_reference_registration(references, registered, &response)?;
     Ok(())
+}
+
+/// Tell an owner's other computers what their widgets are waiting for. Only the
+/// large file sender can make this probe, never a normal push or a share.
+/// An older relay can defer registration until it receives the file.
+pub(crate) fn register_large_file_references(
+    transport: &impl RelayTransport,
+    store: &mut EngineStore,
+    identity: &crate::SyncIdentity,
+    references: &[WorkReferenceMapping],
+) -> Result<(), RelayError> {
+    let workspace_id = &identity.workspace_id;
+    let mut request = push_probe_request(workspace_id, identity, &identity.origin_id, -1);
+    request.pending_large_files = true;
+    request.work_references = references.to_vec();
+    let response = transport.push(request)?;
+    validate_probe_response(&response)?;
+    let mut registered = BTreeSet::new();
+    confirm_reference_registration(references, &mut registered, &response)?;
+    acknowledge_work_references(store, workspace_id, &response.registered_references)
+        .map_err(reference_error)
 }
 
 fn received_work_reference_mappings(
@@ -9047,6 +9071,7 @@ fn push_probe_request(
     after_seq: i64,
 ) -> PushRequest {
     PushRequest {
+        pending_large_files: false,
         work_references: Vec::new(),
         workspace_id: workspace_id.to_owned(),
         replication_epoch: identity.replication_epoch.clone(),

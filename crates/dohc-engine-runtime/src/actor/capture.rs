@@ -1421,7 +1421,7 @@ impl ActorHandle {
     ) -> Result<
         (
             Vec<dohc_engine_sync::UnsentLargeFile>,
-            Vec<(String, String)>,
+            Vec<(String, String, String)>,
         ),
         RuntimeError,
     > {
@@ -1433,7 +1433,7 @@ impl ActorHandle {
             let mut missing = Vec::new();
             for reference in references {
                 let WorkReferenceResolution::Found {
-                    target: WorkTarget::File { object_id, .. },
+                    target: WorkTarget::File { object_id, version_id },
                     state: WorkTargetState::Deleted,
                     ..
                 } = resolve_work_reference(store, &workspace_id, &reference)?
@@ -1442,15 +1442,15 @@ impl ActorHandle {
                 };
                 let was_here = store.read_with(|conn| {
                     conn.prepare_cached(
-                        "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND object_id=?2)",
+                        "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND object_id=?2 AND version_id=?3)",
                     )
                     .and_then(|mut select| {
-                        select.query_row([&workspace_id, &object_id], |row| row.get::<_, bool>(0))
+                        select.query_row([&workspace_id, &object_id, &version_id], |row| row.get::<_, bool>(0))
                     })
                     .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))
                 })?;
                 if !was_here {
-                    missing.push((reference, object_id));
+                    missing.push((reference, object_id, version_id));
                 }
             }
             Ok((unsent, missing))

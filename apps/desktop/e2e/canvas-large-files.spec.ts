@@ -36,6 +36,8 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
       ) => {
         const box = options ?? owner;
         if (!("message" in box)) throw Error("Missing question");
+        if (!box.detail?.includes("They stay on this computer"))
+          throw Error("Missing local-only warning");
         messages.push(box.message);
         return { response: messages.length === 1 ? 1 : 0, checkboxChecked: false };
       };
@@ -60,8 +62,7 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
     const card = canvasWidget(page, "Harbour.png");
     await expect(card).toBeVisible();
     await expect(card.locator("img")).toBeVisible();
-    // This workspace doesn't sync, so there is nothing to say about other computers.
-    await expect(card.locator(".cv-file-sync")).toHaveCount(0);
+    await expect(card.getByText("Only on this computer.")).toBeVisible();
     const [path] = await imported();
     expect((await readFile(join(temp.rootPath, path!))).equals(bytes)).toBe(true);
     expect(await questions.jsonValue()).toEqual([
@@ -74,7 +75,7 @@ test("a photo over 10 MB goes on a canvas after one question, and is there after
     page = desktop.page;
     const again = canvasWidget(page, "Harbour.png");
     await expect(again.locator("img")).toBeVisible({ timeout: 30_000 });
-    await expect(again.locator(".cv-file-sync")).toHaveCount(0);
+    await expect(again.getByText("Only on this computer.")).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

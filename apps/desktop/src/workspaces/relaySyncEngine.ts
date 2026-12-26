@@ -971,6 +971,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       conflictCount,
       sharingDeclined,
       ownerAdmissionPending,
+      largeFilesSent,
     ]);
   }
 

@@ -85,7 +85,15 @@ it.skipIf(engine.missing)(
       await waitForCapturedContents(capture, "clips/film.mp4", first, 1);
       const { objectId } = placed;
       expect(await withAdapter((adapter) => adapter.largeFileSync(["unknown"]))).toEqual({
-        unsent: [{ path: "clips/film.mp4", objectId, byteLength: first.length }],
+        unsent: [
+          {
+            path: "clips/film.mp4",
+            objectId,
+            versionId: "main",
+            sha256: createHash("sha256").update(first).digest("hex"),
+            byteLength: first.length,
+          },
+        ],
         missing: [],
       });
 

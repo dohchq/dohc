@@ -7970,7 +7970,9 @@ export const CurrentWorkTarget = z.discriminatedUnion("kind", [
 export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
 /** Where a file over 10 MB is on its way between computers. */
 export const LargeFileSync = z.discriminatedUnion("state", [
-  // The computer it was added on hasn't started to send it.
+  z.object({ state: z.literal("local") }).strict(),
+  z.object({ state: z.literal("unknown") }).strict(),
+  // The relay has no upload for this file yet.
   z.object({ state: z.literal("waiting") }).strict(),
   z.object({ state: z.literal("moving"), percent: z.number().int().min(0).max(100) }).strict(),
   // The server has it, and this computer doesn't yet.
@@ -7980,7 +7982,7 @@ export const LargeFileSync = z.discriminatedUnion("state", [
     .object({
       state: z.literal("no-room"),
       byteLength: USAGE_COUNT,
-      usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict().optional(),
+      usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
     })
     .strict(),
   z.object({ state: z.literal("refused") }).strict(),
@@ -8033,6 +8035,8 @@ export const workLinkOperations = {
     payload: z
       .object({
         workspaceId: WORKSPACE_ID,
+        versionId: z.string().min(1).max(512),
+        paths: z.array(PATH_STRING).max(MAX_MISSING_WIDGETS),
         references: z.array(WorkReference).max(MAX_MISSING_WIDGETS),
       })
       .strict(),

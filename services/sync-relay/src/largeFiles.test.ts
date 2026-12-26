@@ -157,6 +157,26 @@ async function refused(response: Response, status: number, code: string) {
 }
 
 describe("sending", () => {
+  it("reports only the requested version and objects while an upload is in progress", async () => {
+    const { h, now } = await home();
+    await putBlob(h, OWNER, HOME, parts[0]!);
+    await now.store();
+    const status = async (query: string) => json(await now.call("/files?" + query));
+    expect(await status("version=main&object=video")).toMatchObject({
+      accepted: true,
+      uploads: [{ versionId: "main", objectId: "video", storedBytes: 9 * MiB }],
+      sent: [],
+    });
+    for (const query of ["version=draft&object=video", "version=main&object=other"])
+      expect(await status(query)).toMatchObject({ uploads: [], sent: [] });
+    for (const query of [
+      "version=&object=video",
+      "version=main&object=",
+      "version=main&version=draft&object=video",
+    ])
+      await refused(await now.call("/files?" + query), 400, "bad_request");
+  });
+
   it("asks only for the parts it lacks, then lets an operation name the file", async () => {
     const { h, now } = await home();
     await putBlob(h, OWNER, HOME, parts[0]!);
@@ -365,6 +385,11 @@ describe("receiving", () => {
     const h = handler(reopened);
     const now = engine(h);
     await refused(await now.store(), 404, "not_found");
+    expect(await json(await now.call("/files?version=main&object=video"))).toMatchObject({
+      accepted: false,
+      sent: ["video"],
+    });
+
     const log = await now.call("/log?since=0");
     expect(log.headers.has(FILE_PARTS_HEADER)).toBe(false);
     expect((await json(log)).ops).toHaveLength(1);
@@ -522,6 +547,58 @@ describe("access", () => {
     await write("docs/clip.mov", null, first);
     return { ...f, shares, write, remove, log, linked };
   }
+
+  it("keeps an early widget binding and its file private until a share can show it", async () => {
+    const { h, now, write, shares } = await shared();
+    const reference = "F".repeat(43);
+    const mapping = {
+      reference,
+      target: { kind: "file", objectId: "new", versionId: "main" },
+      createdAtMs: 1,
+    };
+    const probe = jsonBody({
+      originId: "probe",
+      ops: [],
+      workReferences: [mapping],
+      pendingLargeFiles: true,
+    });
+    const status = async () => json(await now.call("/files?version=main&object=new"));
+    expect((await engine(h, true, "view").call("/log", probe)).status).toBe(404);
+    expect(await status()).toMatchObject({ pending: [], sent: [] });
+    expect(await json(await now.call("/log", probe))).toMatchObject({
+      registeredReferences: [reference],
+    });
+    expect(await status()).toMatchObject({ pending: ["new"], sent: [] });
+    const read = () => h(request("view", `/sync/work-references/${reference}`));
+    const list = async () =>
+      json(await h(request("view", `/sync/shares/${shares.view}/work-references`)));
+    expect((await read()).status).toBe(404);
+    expect(await list()).toMatchObject({ references: [] });
+    await write("docs/new.mov", null, file.sha256, "new");
+    expect(await status()).toMatchObject({ pending: [], sent: ["new"] });
+    expect((await read()).status).toBe(404);
+    expect(await list()).toMatchObject({ references: [] });
+    await write("docs/new.mov", file.sha256, last, "new");
+    expect(await status()).toMatchObject({ pending: [], sent: [] });
+    expect((await read()).status).toBe(200);
+    expect(await list()).toMatchObject({ references: [{ reference }] });
+  });
+
+  it("scopes delivery to the current file in the requested home and version", async () => {
+    const { h, now, write, remove } = await shared();
+    const clip = "docs/clip.mov";
+    const query = "/files?version=main&object=clip";
+    const sent = async (path = query) => (await json(await now.call(path))).sent;
+    await write(clip, first, file.sha256);
+    expect(await sent()).toEqual(["clip"]);
+    expect(await sent("/files?version=copy&object=clip")).toEqual([]);
+    for (const reader of ["view", "edit", "unrelated"])
+      expect((await engine(h, true, reader).call(query)).status).toBe(404);
+    await claimWorkspace(h, OWNER, "another");
+    expect((await json(await now.call(query, {}, "another"))).sent).toEqual([]);
+    await remove(clip, file.sha256, "clip");
+    expect(await sent()).toEqual([]);
+  });
 
   it("takes a shared file back when a large one replaces it, and serves the next small one", async () => {
     const { write, remove, log } = await shared();

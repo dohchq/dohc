@@ -15,37 +15,41 @@ const refused = (code: string): LargeFilesSent => ({
   ...nothingSent,
   refused: [{ versionId: "main", objectId: "film", sha256: "a".repeat(64), code }],
 });
-const upload = { objectId: "film", byteLength: 48 * MB, storedBytes: 20 * MB };
-const server = (answer: { uploads?: unknown[]; sent?: string[] }) => () =>
-  Response.json({
-    ok: true,
-    uploads: [],
-    sent: [],
-    usage: { usedBytes: 1012 * MB, limitBytes: 1024 * MB },
-    ...answer,
-  });
+const file = { objectId: "film", versionId: "main", sha256: "a".repeat(64), byteLength: 48 * MB };
+const upload = { ...file, storedBytes: 20 * MB };
+const server =
+  (answer: { accepted?: boolean; uploads?: unknown[]; sent?: string[]; pending?: string[] }) =>
+  () =>
+    Response.json({
+      ok: true,
+      accepted: true,
+      pending: ["film"],
+      uploads: [],
+      sent: [],
+      usage: { usedBytes: 1012 * MB, limitBytes: 1024 * MB },
+      ...answer,
+    });
 
 async function read(answer: () => Response, lastSent?: LargeFilesSent) {
   const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => answer());
   const result = await readLargeFileSync({
     workspaceId: "home",
     files: {
-      unsent: [{ path: "film.mov", objectId: "film", byteLength: 48 * MB }],
-      missing: [{ reference: "widget", objectId: "film" }],
+      unsent: [{ path: "film.mov", ...file }],
+      missing: [{ reference: "widget", objectId: "film", versionId: "main" }],
     },
     lastSent,
     relay: { baseUrl: "https://server.test/", token: "token", fetch },
   });
   expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
-    "https://server.test/sync/home/files?object=film",
+    "https://server.test/sync/home/files?version=main&object=film",
   ]);
   expect(result.files.map(({ path }) => path)).toEqual(["film.mov"]);
   expect(result.missing.map(({ reference }) => reference)).toEqual(["widget"]);
   return [largeFileNote(result.files[0]!.sync), missingFileNote(result.missing[0]!.sync)];
 }
 
-const notHere =
-  "This file isn’t on this computer yet. The computer it was added on hasn’t sent it.";
+const notHere = "This file hasn’t been sent from the computer that added it yet.";
 
 it.each<{
   when: string;
@@ -81,15 +85,15 @@ it.each<{
     when: "the server has no room for it",
     answer: server({}),
     lastSent: refused("QUOTA_EXCEEDED"),
-    here: "Not synced. This file is 48 MB, and 12 MB of 1 GB is free on the server.",
+    here: "Not enough storage to sync this 48 MB file. 1012 MB of 1 GB used.",
     there: notHere,
   },
   {
     when: "the server had no room and is out of reach now",
     answer: () => new Response(null, { status: 503 }),
     lastSent: refused("QUOTA_EXCEEDED"),
-    here: "Not synced. This file is 48 MB, and the server has no room for it.",
-    there: notHere,
+    here: "Can’t check sync right now.",
+    there: "This file isn’t on this computer. Try again to check whether it’s on its way.",
   },
   {
     when: "the server refused it for another reason",
@@ -100,6 +104,104 @@ it.each<{
   },
 ])("says on both computers where a large file is when $when", async (at) => {
   expect(await read(at.answer, at.lastSent)).toEqual([at.here, at.there]);
+});
+
+it("keeps old content readable when the relay stops accepting uploads", async () => {
+  expect(await read(server({ accepted: false, sent: ["film"] }))).toEqual([
+    "Only on this computer. This server doesn’t take files over 10 MB.",
+    "This file is on its way to this computer.",
+  ]);
+});
+
+it("doesn’t call a missing item an unsent file without a matching reference", async () => {
+  const [, there] = await read(server({ pending: [] }));
+  expect(there).toBe(
+    "This file isn’t on this computer. Try again to check whether it’s on its way.",
+  );
+});
+
+it.each([{ versionId: "draft" }, { sha256: "b".repeat(64) }])(
+  "ignores a refusal for different bytes or a different version %o",
+  async (earlier) => {
+    const last = { ...nothingSent, refused: [{ ...file, ...earlier, code: "QUOTA_EXCEEDED" }] };
+    expect((await read(server({ uploads: [upload] }), last))[0]).toBe("Syncing… 41%");
+  },
+);
+
+it("ignores partial uploads from other versions and earlier edits", async () => {
+  expect(await read(server({ uploads: [{ ...upload, versionId: "draft" }] }))).toEqual([
+    "Waiting to sync",
+    notHere,
+  ]);
+  for (const previous of [
+    { sha256: "b".repeat(64) },
+    { byteLength: 1 },
+    { storedBytes: file.byteLength + 1 },
+  ]) {
+    expect((await read(server({ uploads: [{ ...upload, ...previous }] })))[0]).toBe(
+      "Waiting to sync",
+    );
+  }
+});
+
+it("keeps sign-in failures distinct from an unavailable relay", async () => {
+  const { RelayUnauthorizedError } = await import("@dohc/workspace-contracts/relay");
+  await expect(read(() => new Response(null, { status: 401 }))).rejects.toBeInstanceOf(
+    RelayUnauthorizedError,
+  );
+});
+
+it("asks about every visible file, in batches confined to one version", async () => {
+  const missing = Array.from({ length: 51 }, (_, i) => ({
+    objectId: "file" + i,
+    versionId: "main",
+    reference: "widget" + i,
+  }));
+  missing.push({ ...missing[0]!, versionId: "draft", reference: "draft" });
+  const calls: URLSearchParams[] = [];
+  const fetch = vi.fn(async (url: string | URL | Request) => {
+    const query = new URL(String(url)).searchParams;
+    calls.push(query);
+    if (query.get("version") === "draft") return new Response(null, { status: 503 });
+    return server({ sent: query.getAll("object") })();
+  });
+  const result = await readLargeFileSync({
+    workspaceId: "home",
+    files: { unsent: [], missing },
+    lastSent: nothingSent,
+    relay: { baseUrl: "https://server.test", token: "token", fetch },
+  });
+  expect(calls.map((q) => [q.get("version"), q.getAll("object").length])).toEqual([
+    ["main", 50],
+    ["main", 1],
+    ["draft", 1],
+  ]);
+  expect(result.missing[50]?.sync.state).toBe("sent");
+  expect(result.missing[51]?.sync.state).toBe("unknown");
+});
+
+it("drops the old account’s answer and stops requesting further batches", async () => {
+  let active = true;
+  const fetch = vi.fn(async () => {
+    active = false;
+    return server({ sent: ["film"] })();
+  });
+  const result = await readLargeFileSync({
+    workspaceId: "home",
+    files: {
+      unsent: [],
+      missing: ["main", "draft"].map((versionId) => ({
+        objectId: "film",
+        reference: versionId,
+        versionId,
+      })),
+    },
+    isCurrent: () => active,
+    lastSent: nothingSent,
+    relay: { baseUrl: "https://server.test", token: "token", fetch },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(result.missing.map((row) => row.sync.state)).toEqual(["unknown", "unknown"]);
 });
 
 it("asks the server nothing when every file is everywhere", async () => {

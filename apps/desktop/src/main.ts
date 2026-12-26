@@ -3642,6 +3642,11 @@ async function mcpConfigFor(
   };
 }
 
+// The sender, first-file warning and progress must agree about this build.
+function testsLargeFileSync() {
+  return process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged;
+}
+
 // Test-only sync timing seams (hermetic E2E: the offline-rejoin spec cannot
 // wait out production backoff). Ignored outside DOHC_DESKTOP_TEST like every
 // other DOHC_TEST_* seam.
@@ -3826,9 +3831,7 @@ function engineForWorkspace(
       push: () => daemonRelay.push(),
       // Until rollout, a server advertising support must not start uploads
       // of files that were added as local-only.
-      ...(process.env.DOHC_DESKTOP_TEST === "1" && !app.isPackaged
-        ? { sendLargeFiles: () => daemonRelay.sendLargeFiles() }
-        : {}),
+      ...(testsLargeFileSync() ? { sendLargeFiles: () => daemonRelay.sendLargeFiles() } : {}),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
       pull: async (runBatch, filesArriving) => {
@@ -11520,13 +11523,15 @@ function registerIpcHandlers(): AgentDoors {
         signal?.throwIfAborted();
         return await adapter.trackLargeFile(input);
       }),
-    ask: async (sender) => {
+    ask: async (sender, workspace) => {
       const { response } = await showMessageBox(
         {
           type: "warning",
           message: "Add files over 10 MB to this workspace?",
           detail:
-            "They sync if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace on any computer that has it. This can’t be undone.",
+            testsLargeFileSync() && workspace.remote
+              ? "They sync if this workspace’s server takes files over 10 MB. Once you add one, older versions of dohc can’t open this workspace here. Once it syncs, older versions can’t sync this workspace on other computers. This can’t be undone."
+              : "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
           buttons: ["Add", "Cancel"],
           defaultId: 1,
           cancelId: 1,
@@ -14389,27 +14394,54 @@ function registerIpcHandlers(): AgentDoors {
       const link = parseWorkLinkUrl(url);
       return link ? await workLinks.resolve(link, workspaceId) : null;
     },
-    listLargeFiles: async ({ references }, { operation }) => {
+    listLargeFiles: async ({ versionId, paths, references }, { operation }) => {
       const { workspace, signal } = operation;
-      // Without sync there is no other computer for a file to be on.
-      if (shareViewIsPresent(workspace.shareView) || !workspace.remote)
-        return { files: [], missing: [] };
-      const files = await withEngineAdapter(workspace, (adapter) =>
-        adapter.largeFileSync(references),
-      );
-      const session = files && (await relayAccountSession());
-      if (!session || !workspaceRemoteMatchesCredentials(workspace.remote, session.credentials))
-        return { files: [], missing: [] };
-      return await readLargeFileSync({
-        workspaceId: workspace.workspaceId,
-        files,
-        lastSent: withWorkspaceAttachment(
-          workspace,
-          (lease) => workspaceActivity.syncSnapshot(lease.state.activity)?.largeFiles,
-        ),
-        relay: session.relay,
+      const empty = { files: [], missing: [] };
+      if (shareViewIsPresent(workspace.shareView)) return empty;
+      const placed = new Set(paths);
+      if (!testsLargeFileSync() || !workspace.remote) {
+        if (!placed.size) return empty;
+        const local = await withEngineAdapter(workspace, (adapter) => adapter.largeFiles(), signal);
+        return {
+          files: (local?.paths ?? [])
+            .filter((path) => placed.has(path))
+            .map((path) => ({ path, sync: { state: "local" as const } })),
+          missing: [],
+        };
+      }
+      const found = await withEngineAdapter(
+        workspace,
+        (adapter) => adapter.largeFileSync(references),
         signal,
-      });
+      );
+      if (!found) return empty;
+      const unsent = found.unsent.filter(
+        (file) => file.versionId === versionId && placed.has(file.path),
+      );
+      const missing = found.missing.filter((file) => file.versionId === versionId);
+      if (!unsent.length && !missing.length) return empty;
+      const session = await relayAccountSession();
+      signal?.throwIfAborted();
+      const relay =
+        session && workspaceRemoteMatchesCredentials(workspace.remote, session.credentials)
+          ? session.relay
+          : null;
+      try {
+        return await readLargeFileSync({
+          workspaceId: workspace.workspaceId,
+          files: { unsent, missing },
+          lastSent: withWorkspaceAttachment(
+            workspace,
+            (lease) => workspaceActivity.syncSnapshot(lease.state.activity)?.largeFiles,
+          ),
+          relay,
+          isCurrent: () => credentialSessionCache.snapshot().generation === session?.generation,
+          signal,
+        });
+      } catch (error) {
+        if (error instanceof RelayUnauthorizedError) await session?.unauthorized();
+        throw error;
+      }
     },
     makeWorkReference: async ({ workspaceId, target }, { event, operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView))

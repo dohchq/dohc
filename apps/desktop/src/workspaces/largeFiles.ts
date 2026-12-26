@@ -62,7 +62,7 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
     input: { path: string; upgrade: boolean },
     signal: AbortSignal | undefined,
   ): Promise<unknown>;
-  ask(window: Window): Promise<boolean>;
+  ask(window: Window, workspace: Workspace): Promise<boolean>;
 }) {
   // Files copied in after a yes, which then go on a canvas without a second question.
   const agreed = new Set<string>();
@@ -76,10 +76,11 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
   }
 
   // A drop places its files at once, so they share one question.
-  function agree({ rootPath }: Workspace, window: Window): Promise<boolean> {
+  function agree(workspace: Workspace, window: Window): Promise<boolean> {
+    const { rootPath } = workspace;
     let answer = asking.get(rootPath);
     if (!answer) {
-      answer = deps.ask(window).finally(() => asking.delete(rootPath));
+      answer = deps.ask(window, workspace).finally(() => asking.delete(rootPath));
       asking.set(rootPath, answer);
     }
     return answer;

@@ -188,8 +188,28 @@ describe("work reference registration and resolution", () => {
       { reference: "B".repeat(43), target: inDraft, createdAtMs: 1 },
       { reference: "C".repeat(43), target: { ...film, kind: "app" }, createdAtMs: 1 },
     ];
+    // An ordinary registration still defers unknown files. Only a separate
+    // owner probe for pending large files may register one before a write.
+    const probe = (parts: boolean) =>
+      handler(
+        request("owner", `/sync/${ws}/log`, {
+          ...jsonBody({
+            originId: "reference-probe",
+            ops: [],
+            pendingLargeFiles: true,
+            workReferences: [mapping, ...others],
+          }),
+          headers: {
+            "content-type": "application/json",
+            ...(parts ? { "x-dohc-file-parts": "1" } : {}),
+          },
+        }),
+      );
+    for (const response of [await register(handler, [mapping]), await probe(false)]) {
+      expect(await json(response)).toMatchObject({ registeredReferences: [] });
+    }
     for (let time = 0; time < 2; time += 1)
-      expect(await json(await register(handler, [mapping, ...others]))).toMatchObject({
+      expect(await json(await probe(true))).toMatchObject({
         registeredReferences: [ref],
       });
     const shareId = await createShare(handler, "owner", ws, {

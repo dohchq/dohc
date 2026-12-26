@@ -1421,49 +1421,73 @@ function Desk({
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
   useEffect(() => agentWatch.placed(), [agentWatch, resolved, localThreads]);
-  // A file becomes large when it is placed, so a new list of placed files asks again.
-  const placedFiles = [...(resolved?.values() ?? [])]
-    .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
-    .sort()
-    .join("\n");
-  const missingWidgets = resolved
-    ? references.filter((reference) => !resolved.has(reference)).slice(0, MAX_MISSING_WIDGETS)
-    : [];
-  const large = useWorkspaceQuery(session, {
-    key: ["large-files", ...missingWidgets, placedFiles].join("\n"),
-    load: async () =>
-      placedFiles || missingWidgets.length > 0
-        ? await bridge().listLargeFiles({ workspaceId, references: missingWidgets })
-        : null,
+  // Warm canvases keep their widgets mounted. Only the visible one asks about transfers.
+  const onScreen =
+    current && resolved && !versionMoves && !account.changing
+      ? [...new Set(workReferences(current.layout.cards))].sort()
+      : [];
+  const placedFiles = onScreen.flatMap((reference) => {
+    const source = resolved?.get(reference);
+    return source?.kind === "file" ? [source.path] : [];
   });
-  // Every answer is a new object, and the same words shouldn't draw the canvas again.
-  const largeSync = large.value ? JSON.stringify(large.value) : null;
-  const stableLarge = useRef<string | null>(null);
-  if (largeSync !== null) stableLarge.current = largeSync;
-  const shownLarge = stableLarge.current;
-  const { largeFiles, missingFiles } = useMemo(() => {
-    const { files, missing }: LargeFileSyncResult = shownLarge
-      ? JSON.parse(shownLarge)
-      : { files: [], missing: [] };
-    return {
-      largeFiles: new Map(files.map(({ path, sync }) => [path, sync])),
-      missingFiles: new Map(missing.map(({ reference, sync }) => [reference, sync])),
-    };
-  }, [shownLarge]);
-  // What a missing widget shows can become known here after its canvas.
-  const largeMoving = !!current && (largeFiles.size > 0 || missingWidgets.length > 0);
-  useEffect(() => {
-    if (!largeMoving) return;
-    const timer = setInterval(() => void large.retry(), LARGE_FILES_POLL_MS);
-    return () => clearInterval(timer);
-  }, [largeMoving, large.retry]);
-  // A large file that was edited has something to send again.
+  const missingWidgets = onScreen.filter((reference) => !resolved?.has(reference));
+  const large = useWorkspaceQuery(session, {
+    key: JSON.stringify([
+      "large-files",
+      workspaceId,
+      openId,
+      account.revision,
+      id,
+      placedFiles.map((path) => [path, changedFiles[path]]),
+      missingWidgets,
+    ]),
+    load: async (signal) => {
+      const result: LargeFileSyncResult = { files: [], missing: [] };
+      const count = Math.max(placedFiles.length, missingWidgets.length);
+      for (let i = 0; i < count; i += MAX_MISSING_WIDGETS) {
+        signal.throwIfAborted();
+        const batch = await bridge().listLargeFiles({
+          workspaceId,
+          versionId: openId ?? "main",
+          paths: placedFiles.slice(i, i + MAX_MISSING_WIDGETS),
+          references: missingWidgets.slice(i, i + MAX_MISSING_WIDGETS),
+        });
+        result.files.push(...batch.files);
+        result.missing.push(...batch.missing);
+      }
+      return result;
+    },
+  });
+  const { largeFiles, missingFiles } = useMemo(
+    () => ({
+      largeFiles: new Map(large.value?.files.map(({ path, sync }) => [path, sync])),
+      missingFiles: new Map(large.value?.missing.map(({ reference, sync }) => [reference, sync])),
+    }),
+    [large.value],
+  );
+  // A sync pass can bring a new binding or acknowledge an edit without a path change.
   const largeRevision = useRef(revision);
+  const recheck = !!workspace.sync && (missingWidgets.length > 0 || largeFiles.size > 0);
   useEffect(() => {
-    if (largeRevision.current === revision) return;
+    if (largeRevision.current === revision || large.pending) return;
     largeRevision.current = revision;
-    void large.retry();
-  }, [revision, large.retry]);
+    if (recheck) void large.retry();
+  }, [revision, large.pending, large.retry, recheck]);
+  const moving = [...largeFiles.values(), ...missingFiles.values()].some(
+    (sync) => sync.state === "moving" || sync.state === "waiting",
+  );
+  useEffect(() => {
+    if (!moving || large.pending) return;
+    const refresh = () => {
+      if (!document.hidden) void large.retry();
+    };
+    const timer = setTimeout(refresh, LARGE_FILES_POLL_MS);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [moving, large.pending, large.retry]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -3078,7 +3102,9 @@ function Desk({
     showAppAccess,
     showPublish,
     retryThreads: readThreads,
-    retryLookup: lookup.retry,
+    retryLookup: async () => {
+      await Promise.all([lookup.retry(), large.retry()]);
+    },
     matchLanded,
     focusCreatedFile,
     claimCreatedList,

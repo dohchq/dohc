@@ -128,13 +128,34 @@ export function createWorkspaceBlobRoutes(
     if (route.route === "large-files" && request.method === "GET") {
       const { largeFiles } = storage;
       // A computer that waits for these files asks which ones were sent.
-      const objectIds = new URL(request.url).searchParams.getAll("object");
-      if (objectIds.length > MAX_LARGE_FILES_ASKED)
-        throw badRequest(`up to ${MAX_LARGE_FILES_ASKED} objects can be asked for at once`);
+      const query = new URL(request.url).searchParams;
+      const objects = query.getAll("object");
+      if (objects.length > MAX_LARGE_FILES_ASKED)
+        throw badRequest(
+          `Asked for ${objects.length} files. The limit is ${MAX_LARGE_FILES_ASKED}.`,
+        );
+      if (query.getAll("version").length > 1) throw badRequest("Ask about one version at a time");
+      const version = parseString(query.get("version") ?? "main", "version", MAX_FILE_ID_CHARS);
+      const ids = new Set(objects.map((id) => parseString(id, "object", MAX_FILE_ID_CHARS)));
+      const sent: string[] = [];
+      const pending: string[] = [];
+      for (const id of ids) {
+        const state = largeFiles.delivery(route.workspaceId, version, id);
+        if (state === "sent") sent.push(id);
+        if (state === "pending") pending.push(id);
+      }
+      const uploads = largeFiles.uploads(route.workspaceId, nowMs());
       return jsonResponse({
         ok: true,
-        uploads: largeFiles.uploads(route.workspaceId, nowMs()),
-        sent: objectIds.filter((id) => largeFiles.wasLarge(route.workspaceId, id)),
+        accepted: largeFiles.accepted,
+        uploads:
+          !ids.size && !query.has("version")
+            ? uploads
+            : uploads.filter(
+                (file) => file.versionId === version && (!ids.size || ids.has(file.objectId)),
+              ),
+        sent,
+        pending,
         usage: largeFiles.usage(route.workspaceId),
       });
     }

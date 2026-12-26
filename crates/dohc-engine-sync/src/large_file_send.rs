@@ -923,38 +923,124 @@ pub(crate) fn large_files(
     Ok(files)
 }
 
-/// A large file whose newest change here other computers don't have yet.
+pub(crate) fn has_large_head(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    object_id: &str,
+) -> Result<bool, SyncError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM snapshots s JOIN binary_blobs b ON b.sha256=s.binary_sha256 \
+         WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND b.byte_length>?4)",
+    )
+    .and_then(|mut select| {
+        select.query_row(
+            params![
+                workspace_id,
+                version_id,
+                object_id,
+                MAX_ORDINARY_FILE_BYTES as i64
+            ],
+            |row| row.get(0),
+        )
+    })
+    .map_err(corrupt)
+}
+
+/// Local rows waiting behind the push cursor, including a version’s initial files.
+fn pending_file_changes(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<std::collections::BTreeSet<String>, SyncError> {
+    conn.prepare_cached(
+        "WITH pending AS ( \
+           SELECT r.op_kind, r.payload_json \
+           FROM replication_log r \
+           LEFT JOIN sync_relay_push_state p \
+             ON p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
+           WHERE r.workspace_id=?1 AND r.imported=0 AND r.origin_seq>COALESCE(p.pushed_seq,-1) \
+             AND r.apply_disposition='applied' AND r.op_kind IN ('moment.append','version.create') \
+             AND json_extract(r.payload_json,'$.versionId')=?2 \
+         ) \
+         SELECT json_extract(payload_json,'$.objectId') FROM pending WHERE op_kind='moment.append' \
+         UNION \
+         SELECT json_extract(f.value,'$.objectId') \
+           FROM pending r JOIN json_each(r.payload_json,'$.forkSnapshots') f \
+          WHERE r.op_kind='version.create' \
+            AND CASE f.type WHEN 'object' THEN json_extract(f.value,'$.forkBaseOnly') IS NOT 1 END",
+    )
+    .and_then(|mut select| {
+        select
+            .query_map([workspace_id, version_id], |row| {
+                row.get::<_, Option<String>>(0)
+            })?
+            .filter_map(Result::transpose)
+            .collect()
+    })
+    .map_err(corrupt)
+}
+
+/// A tracked file whose newest change has yet to reach the relay.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsentLargeFile {
     pub path: String,
     pub object_id: String,
+    pub version_id: String,
+    pub sha256: String,
     pub byte_length: u64,
 }
 
-/// The large files in a version that still have something to send. One that
-/// waits for an answer has nothing to send until then.
+/// Count locally journaled changes until the relay accepts them.
 pub fn unsent_large_files(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<Vec<UnsentLargeFile>, SyncError> {
+    let objects = dohc_engine_storage::large_file_ids(conn, workspace_id)?;
+    if objects.is_empty() {
+        return Ok(Vec::new());
+    }
+    let pending = pending_file_changes(conn, workspace_id, version_id)?;
+    let unchanged = files_as_versions_began(conn, workspace_id)?;
     let mut unsent = Vec::new();
-    for file in large_files(conn, workspace_id)? {
-        if file.version_id != version_id
-            || !matches!(
-                next(conn, &file, None)?,
-                Next::Upload(_) | Next::Begin(_) | Next::Change(_)
-            )
+    for object_id in objects {
+        let file = LargeFile {
+            workspace_id: workspace_id.to_owned(),
+            version_id: version_id.to_owned(),
+            object_id,
+        };
+
+        let Some(Here {
+            left: Some((path, sha256)),
+            is_text: false,
+            is_recovery: false,
+            ..
+        }) = here(conn, &file)?
+        else {
+            continue;
+        };
+        let byte_length = stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64;
+        if !goes_in_parts(byte_length) {
+            continue;
+        }
+        if pending.contains(&file.object_id) {
+            if waits_for_an_answer(conn, workspace_id, version_id, &file.object_id)? {
+                continue;
+            }
+        } else if unchanged.contains(&(file.version_id.clone(), file.object_id.clone()))
+            || matches!(next(conn, &file, None)?, Next::Nothing | Next::Ordinary)
         {
             continue;
         }
-        if let Some((path, sha256)) = here(conn, &file)?.and_then(|here| here.left) {
-            unsent.push(UnsentLargeFile {
-                path,
-                object_id: file.object_id,
-                byte_length: stored_length(conn, &sha256)?.unwrap_or_default().max(0) as u64,
-            });
-        }
+        unsent.push(UnsentLargeFile {
+            path,
+            object_id: file.object_id,
+            version_id: file.version_id,
+            sha256,
+            byte_length,
+        });
     }
+    unsent.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     Ok(unsent)
 }

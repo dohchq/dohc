@@ -225,12 +225,12 @@ async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
         let references = json!({"references": [reference, "unknown"]});
         home.call("files.largeSync", references).await
     };
-    let unsent = json!([{"path": FILM, "objectId": object, "byteLength": LARGE}]);
+    let unsent = |edit| json!([{"path": FILM, "objectId": object, "versionId":"main","sha256":sha(&content(edit)),"byteLength": LARGE}]);
     assert_eq!(
         status(&here).await,
-        json!({"unsent": unsent, "missing": []})
+        json!({"unsent": unsent(1), "missing": []})
     );
-    let missing = json!([{"reference": reference, "objectId": object}]);
+    let missing = json!([{"reference": reference, "objectId": object, "versionId": "main"}]);
     assert_eq!(
         status(&there).await,
         json!({"unsent": [], "missing": missing})
@@ -247,7 +247,7 @@ async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     assert_eq!(status(&there).await, settled);
 
     save(&there, FILM, &content(2)).await;
-    assert_eq!(status(&there).await["unsent"], unsent);
+    assert_eq!(status(&there).await["unsent"], unsent(2));
     assert_eq!(send_large(&there, &relay).await, 1);
     push(&there, &relay).await;
     pull(&here).await;

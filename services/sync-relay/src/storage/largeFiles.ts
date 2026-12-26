@@ -2,6 +2,7 @@ import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engin
 import { relayError } from "../errors";
 import { assertContentQuota, contentUsage } from "./accountPlans";
 import type { StorageContext } from "./context";
+import { largeFileDelivery } from "./workReferences";
 import { notRefusedSql } from "./currentFiles";
 import {
   fileLayoutBytes,
@@ -55,6 +56,7 @@ export interface LargeFiles {
     /** Checks the caller's access again after every wait. */
     guard?: () => void;
   }): Promise<string[]>;
+  delivery(workspaceId: string, versionId: string, objectId: string): "sent" | "pending" | null;
   uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
   /** The storage limit an upload would reach first, and how much of it is used. */
   usage(workspaceId: string): { usedBytes: number; limitBytes: number };
@@ -222,6 +224,8 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       return after.length > 0 ? stillToUpload(after) : after;
     },
+    delivery: (workspaceId, versionId, objectId) =>
+      largeFileDelivery(storage, workspaceId, versionId, objectId),
     uploads(workspaceId, nowMs) {
       if (!present) return [];
       return db

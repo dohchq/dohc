@@ -153,6 +153,7 @@ export function appendLogBatch(
     confirm?: (ops: SyncRelayLogInput[]) => void;
     fileParts?: boolean;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
@@ -191,6 +192,7 @@ export function appendLogBatchInTransaction(
     admit?: (ops: SyncRelayLogInput[]) => void;
     confirm?: (ops: SyncRelayLogInput[]) => void;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
