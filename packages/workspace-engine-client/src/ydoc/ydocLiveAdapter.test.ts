@@ -170,7 +170,7 @@ describe("closing a settled revision", () => {
   });
 });
 
-it("keeps owner draft durability distinct from native settlement and preserves it on close", async () => {
+async function seedOwnerDraft() {
   const engine = new YdocLoopbackEngine();
   const path = "notes/owner.md";
   engine.seedFile({
@@ -192,6 +192,11 @@ it("keeps owner draft durability distinct from native settlement and preserves i
   const objectId = seed.objectId;
   await seed.close({ settle: false });
   seedAdapter.dispose();
+  return { engine, path, objectId };
+}
+
+it("keeps owner draft durability distinct from native settlement and preserves it on close", async () => {
+  const { engine, path, objectId } = await seedOwnerDraft();
   let revision = 1;
   let accepted = false;
   const descriptor = () => ({
@@ -310,27 +315,7 @@ it("keeps owner draft durability distinct from native settlement and preserves i
 });
 
 it("records the owner's typing while a resync is pending, and reads the queue again after it", async () => {
-  const engine = new YdocLoopbackEngine();
-  const path = "notes/owner.md";
-  engine.seedFile({
-    workspace: WORKSPACE,
-    versionId: VERSION,
-    path,
-    objectId: "owner-object",
-    content: "seed",
-    contentKind: "richdoc",
-  });
-  const seedAdapter = new YdocLiveAdapter(engine);
-  const seed = await seedAdapter.openSession({
-    workspace: WORKSPACE,
-    versionId: VERSION,
-    path,
-    contentKind: "richdoc",
-  });
-  engine.markSessionReplicated(seed.sessionId);
-  const objectId = seed.objectId;
-  await seed.close({ settle: false });
-  seedAdapter.dispose();
+  const { engine, path, objectId } = await seedOwnerDraft();
   const claim = "a".repeat(64);
   let release!: () => void,
     resyncs = 0,
@@ -511,30 +496,8 @@ it("retains CommonMark sources and an edited paragraph through client reopen and
 
 it("resyncs a native invalidation into an open provider without losing its durable local edit", async () => {
   const engine = seedPlaintextEngine("seed");
-  const adapter = new YdocLiveAdapter({
-    ...forwardYdocBlobEgress(engine),
-    sendRequest: (request) => engine.sendRequest(request),
-    onEvent: (handler) =>
-      engine.onEvent((event) =>
-        handler(
-          event.name === YDOC_EVENT.remoteUpdate
-            ? {
-                ...event,
-                payload: {
-                  sessionId: (event.payload as { sessionId: string }).sessionId,
-                  resyncRequired: true,
-                },
-              }
-            : event,
-        ),
-      ),
-  });
-  const session = await adapter.openSession({
-    workspace: WORKSPACE,
-    versionId: VERSION,
-    path: PATH,
-    contentKind: "plaintext",
-  });
+  const adapter = new YdocLiveAdapter(resyncRequestTransport(engine));
+  const session = await openPlaintext(adapter);
   await session.applyLocalTextEdit({ root: "plainText", index: 4, insert: " local" });
   const peer = new Y.Doc();
   Y.applyUpdate(peer, Y.encodeStateAsUpdate(session.doc));
@@ -578,27 +541,9 @@ it("retries a resync refused for egress capacity and keeps the edit made meanwhi
     new Error("daemon response"),
   );
   let resyncs = 0;
-  const transport: EngineTransport = {
-    ...forwardYdocBlobEgress(engine),
-    onEvent: (handler) =>
-      engine.onEvent((event) =>
-        handler(
-          event.name === YDOC_EVENT.remoteUpdate
-            ? {
-                ...event,
-                payload: {
-                  sessionId: (event.payload as { sessionId: string }).sessionId,
-                  resyncRequired: true,
-                },
-              }
-            : event,
-        ),
-      ),
-    async sendRequest(request) {
-      if (request.method === YDOC_METHOD.resync && ++resyncs === 1) throw refusal;
-      return engine.sendRequest(request);
-    },
-  };
+  const transport = resyncRequestTransport(engine, () => {
+    if (++resyncs === 1) throw refusal;
+  });
   const provider = await openEngineYdocProviderSession({
     transport,
     workspace: WORKSPACE,
@@ -634,7 +579,7 @@ it("retries a resync refused for egress capacity and keeps the edit made meanwhi
 
 function resyncRequestTransport(
   engine: YdocLoopbackEngine,
-  onResync: () => Promise<void>,
+  onResync?: () => void | Promise<void>,
 ): EngineTransport {
   return {
     ...forwardYdocBlobEgress(engine),
@@ -653,7 +598,7 @@ function resyncRequestTransport(
         ),
       ),
     async sendRequest(request) {
-      if (request.method === YDOC_METHOD.resync) await onResync();
+      if (request.method === YDOC_METHOD.resync && onResync) await onResync();
       return engine.sendRequest(request);
     },
   };
@@ -666,12 +611,7 @@ it("waits out a pending resync before it saves, instead of failing the save", as
     release = resolve;
   });
   const adapter = new YdocLiveAdapter(resyncRequestTransport(engine, () => held));
-  const session = await adapter.openSession({
-    workspace: WORKSPACE,
-    versionId: VERSION,
-    path: PATH,
-    contentKind: "plaintext",
-  });
+  const session = await openPlaintext(adapter);
   const peer = new Y.Doc();
   Y.applyUpdate(peer, session.initialUpdate);
   const vector = Y.encodeStateVector(peer);
@@ -691,6 +631,15 @@ it("waits out a pending resync before it saves, instead of failing the save", as
   await session.close();
   adapter.dispose();
 });
+
+function openPlaintext(adapter: YdocLiveAdapter) {
+  return adapter.openSession({
+    workspace: WORKSPACE,
+    versionId: VERSION,
+    path: PATH,
+    contentKind: "plaintext",
+  });
+}
 
 function seedPlaintextEngine(content = ""): YdocLoopbackEngine {
   const engine = new YdocLoopbackEngine();
@@ -728,6 +677,24 @@ function forwardYdocBlobEgress(
   };
 }
 
+function winningLineage(
+  engine: YdocLoopbackEngine,
+  requestId: number,
+  winnerUpdate: Uint8Array,
+): Response {
+  emitYdocBlob(engine, requestId, winnerUpdate);
+  return {
+    id: requestId,
+    result: {
+      lineageClaimId: "winning-claim",
+      headSha256: null,
+      lineageOriginatedHere: false,
+      recoveredPaths: ["notes/live (recovered).txt"],
+      artifactAssets: [],
+    },
+  };
+}
+
 function emitYdocBlob(engine: YdocLoopbackEngine, requestId: number, bytes: Uint8Array): void {
   for (const handler of forwardedBlobHandlers.get(engine) ?? []) {
     handler({
@@ -747,7 +714,6 @@ async function recordUnderClaim(
   engine: YdocLoopbackEngine,
   request: Request,
   claim: string | null,
-  lineageOriginatedHere = false,
 ): Promise<Response> {
   const params = request.params as Record<string, JsonValue>;
   if (params.expectedLineageClaimId !== claim) {
@@ -765,7 +731,7 @@ async function recordUnderClaim(
     result: {
       ...(response.result as Record<string, JsonValue>),
       lineageClaimId: claim,
-      lineageOriginatedHere,
+      lineageOriginatedHere: false,
     },
   };
 }
@@ -1111,12 +1077,7 @@ describe("YdocLiveAdapter", () => {
   it("permits one captured seed, rejects a second seed, and keeps normal edits working", async () => {
     const engine = seedPlaintextEngine("captured seed");
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     expect(engine.recordedUpdates).toHaveLength(1);
     expect(session.doc.getText("plainText").toString()).toBe("captured seed");
 
@@ -1147,12 +1108,7 @@ describe("YdocLiveAdapter", () => {
   it("journals a literal replacement character without quarantining subsequent typing", async () => {
     const engine = seedPlaintextEngine();
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const peer = new Y.Doc();
     peer.getText("plainText").insert(0, "a�b");
     await session.applyLocalUpdate(Y.encodeStateAsUpdate(peer));
@@ -1170,12 +1126,7 @@ describe("YdocLiveAdapter", () => {
   it("rejects and quarantines an opaque ill-formed edit without wedging Yjs", async () => {
     const engine = seedPlaintextEngine();
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     expect(() =>
       session.applyLocalEdit((doc) => {
         doc.getText("plainText").insert(0, "\ud800");
@@ -1208,12 +1159,7 @@ describe("YdocLiveAdapter", () => {
       // (crates/dohc-engine-collab).
       const engine = seedPlaintextEngine();
       const adapter = new YdocLiveAdapter(engine);
-      const session = await adapter.openSession({
-        workspace: WORKSPACE,
-        versionId: VERSION,
-        path: PATH,
-        contentKind: "plaintext",
-      });
+      const session = await openPlaintext(adapter);
       // Deliver the literal replacement characters and the emoji together.
       session.doc.transact(() => {
         session.doc.getText("plainText").insert(0, "��😀");
@@ -1239,12 +1185,7 @@ describe("YdocLiveAdapter", () => {
   it("treats a failed remote apply prefix as authoritative and converges on full delivery", async () => {
     const engine = seedPlaintextEngine();
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const source = new Y.Doc();
     const sourceText = source.getText("plainText");
     for (let index = 0; index < 400; index += 1) {
@@ -1299,12 +1240,7 @@ describe("YdocLiveAdapter", () => {
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
 
     const first = session.applyLocalUpdate(
       plaintextUpdate(session.initialUpdate, (text) => {
@@ -1358,28 +1294,13 @@ describe("YdocLiveAdapter", () => {
         }
         if (request.method === YDOC_METHOD.resync) {
           claim = "winning-claim";
-          emitYdocBlob(engine, request.id, winnerUpdate);
-          return {
-            id: request.id,
-            result: {
-              lineageClaimId: "winning-claim",
-              headSha256: null,
-              lineageOriginatedHere: false,
-              recoveredPaths: ["notes/live (recovered).txt"],
-              artifactAssets: [],
-            },
-          };
+          return winningLineage(engine, request.id, winnerUpdate);
         }
         return engine.sendRequest(request);
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const losingDoc = session.doc;
     const replacements: Array<{ doc: Y.Doc; recoveredPaths: string[] }> = [];
     session.onLineageReplaced((doc, recoveredPaths) => {
@@ -1445,12 +1366,7 @@ describe("YdocLiveAdapter", () => {
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const edit = session.applyLocalTextEdit({ root: "plainText", index: 4, insert: "!" });
     const put = session.putSceneAsset({
       id: "image",
@@ -1498,28 +1414,13 @@ describe("YdocLiveAdapter", () => {
           };
         }
         if (request.method === YDOC_METHOD.resync) {
-          emitYdocBlob(engine, request.id, winnerUpdate);
-          return {
-            id: request.id,
-            result: {
-              lineageClaimId: "winning-claim",
-              headSha256: null,
-              lineageOriginatedHere: false,
-              recoveredPaths: ["notes/live (recovered).txt"],
-              artifactAssets: [],
-            },
-          };
+          return winningLineage(engine, request.id, winnerUpdate);
         }
         return engine.sendRequest(request);
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     expect(session.lineageClaimId).toBe("losing-claim");
     const losingDoc = session.doc;
     const replacements: Y.Doc[] = [];
@@ -1553,12 +1454,7 @@ describe("YdocLiveAdapter", () => {
     transport.fail(YDOC_METHOD.recordUpdate, recordFailure);
     transport.fail(YDOC_METHOD.resync, resyncFailure);
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
 
     await expect(
       session.applyLocalUpdate(
@@ -1608,12 +1504,7 @@ describe("YdocLiveAdapter", () => {
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     methods.length = 0;
 
     const journaled = session.applyLocalUpdate(
@@ -1633,24 +1524,13 @@ describe("YdocLiveAdapter", () => {
     adapter.dispose();
   });
 
-  async function openAgainstABlockedSettle(
-    text: string,
-    options?: {
-      settleDebounceMs?: number;
-      blocker?:
-        | "file-locked"
-        | "engine-store-busy"
-        | "settlement-materialization-pending"
-        | "markdown-reader-retryable";
-      replicated?: boolean;
-    },
-  ) {
+  async function openAgainstABlockedSettle(text: string, options?: { settleDebounceMs?: number }) {
     const engine = seedPlaintextEngine();
     const blocked = { held: true, wait: undefined as Promise<void> | undefined };
     const refusal = new DaemonRefusalError(
       {
         code: "OVERLOADED",
-        message: options?.blocker ?? "file-locked",
+        message: "file-locked",
         retry: "afterBackoff",
       },
       new Error("daemon response"),
@@ -1663,24 +1543,7 @@ describe("YdocLiveAdapter", () => {
           if (blocked.wait) await blocked.wait;
           throw refusal;
         }
-        if (options?.replicated && request.method === YDOC_METHOD.recordUpdate) {
-          return recordUnderClaim(engine, request, "owner-claim", true);
-        }
-        const response = await engine.sendRequest(request);
-        if (
-          options?.replicated &&
-          (request.method === YDOC_METHOD.open || request.method === YDOC_METHOD.resync)
-        ) {
-          return {
-            ...response,
-            result: {
-              ...(response.result as Record<string, JsonValue>),
-              lineageClaimId: "owner-claim",
-              lineageOriginatedHere: true,
-            },
-          };
-        }
-        return response;
+        return engine.sendRequest(request);
       },
     };
     const settleErrors: unknown[] = [];
@@ -1692,12 +1555,7 @@ describe("YdocLiveAdapter", () => {
       versionId: VERSION,
       path: PATH,
       contentKind: "plaintext",
-      // Omitted deliberately when the caller wants the DEFAULT debounce: the
-      // ladder's first rung is that default, which is the only place the
-      // default is observable without a wall clock.
-      ...(options?.settleDebounceMs !== undefined
-        ? { settleDebounceMs: options.settleDebounceMs }
-        : {}),
+      ...options,
       onRemoteUpdate: () => undefined,
       onSettleError: (error) => void settleErrors.push(error),
       onSettled: (result) => {
@@ -1874,27 +1732,9 @@ describe("YdocLiveAdapter", () => {
         { code: "OVERLOADED", message: "live-settlement-capacity", retry: "afterBackoff" },
         new Error("daemon response"),
       );
-      const transport: EngineTransport = {
-        ...forwardYdocBlobEgress(engine),
-        onEvent: (handler) =>
-          engine.onEvent((event) =>
-            handler(
-              event.name === YDOC_EVENT.remoteUpdate
-                ? {
-                    ...event,
-                    payload: {
-                      sessionId: (event.payload as { sessionId: string }).sessionId,
-                      resyncRequired: true,
-                    },
-                  }
-                : event,
-            ),
-          ),
-        async sendRequest(request) {
-          if (request.method === YDOC_METHOD.resync && capacity.held) throw refusal;
-          return engine.sendRequest(request);
-        },
-      };
+      const transport = resyncRequestTransport(engine, () => {
+        if (capacity.held) throw refusal;
+      });
       const settleErrors: unknown[] = [];
       const provider = await openEngineYdocProviderSession({
         transport,
@@ -1990,23 +1830,21 @@ describe("YdocLiveAdapter", () => {
   // `refusals` counts recordUpdate attempts, and one edit costs two of them:
   // the write, then `recoverCanonicalState`'s replay. So 2 is the smallest
   // number that gets past the adapter's own recovery and reaches the ladder.
-  async function openAgainstABusyJournal(text: string, refusals: number, authorCapacity = false) {
+  async function openAgainstABusyJournal(text: string, refusals: number) {
     const engine = seedPlaintextEngine();
     const busy = new DaemonRefusalError(
       {
-        code: authorCapacity ? "LIMIT_EXCEEDED" : "OVERLOADED",
-        message: authorCapacity ? "ydoc-author-capacity" : "engine-store-busy",
+        code: "OVERLOADED",
+        message: "engine-store-busy",
         retry: "afterBackoff",
       },
       new Error("daemon response"),
     );
     let remaining = refusals;
-    const methods: string[] = [];
     const transport: EngineTransport = {
       ...forwardYdocBlobEgress(engine),
       onEvent: (handler) => engine.onEvent(handler),
       async sendRequest(request) {
-        methods.push(request.method);
         if (request.method === YDOC_METHOD.recordUpdate && remaining > 0) {
           remaining -= 1;
           throw busy;
@@ -2015,7 +1853,6 @@ describe("YdocLiveAdapter", () => {
       },
     };
     const settled: YdocSettleResult[] = [];
-    const settleErrors: unknown[] = [];
     const scheduler = settleScheduler();
     const provider = await openEngineYdocProviderSession({
       transport,
@@ -2025,7 +1862,6 @@ describe("YdocLiveAdapter", () => {
       contentKind: "plaintext",
       settleDebounceMs: 100,
       onRemoteUpdate: () => undefined,
-      onSettleError: (error) => void settleErrors.push(error),
       onSettled: (result) => {
         settled.push(result);
       },
@@ -2035,7 +1871,7 @@ describe("YdocLiveAdapter", () => {
       body.insert(0, text);
     });
     const journaled = provider.applyLocalUpdate(update);
-    return { provider, busy, settled, settleErrors, scheduler, journaled, methods };
+    return { provider, settled, scheduler, journaled };
   }
 
   it("sends the engine the state a busy journal write left it missing", async () => {
@@ -2218,11 +2054,6 @@ describe("YdocLiveAdapter", () => {
     // MESSAGE is the only thing that tells this transient race apart from a
     // refusal that answers the write for good, and the typed discriminator is
     // what reads it.
-    //
-    // Not reachable in a shipping build: the engine raises this only for a
-    // marker in `Regime::Replicated`, which only dohc-engine-sync's inbound
-    // apply path constructs — the sync stack is unbuilt. Injected
-    // here so the classification is right before two-peer sync lands.
     const engine = seedPlaintextEngine();
     const methods: string[] = [];
     let refused = false;
@@ -2247,12 +2078,7 @@ describe("YdocLiveAdapter", () => {
       },
     };
     const adapter = new YdocLiveAdapter(transport);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     // A recorded update, so the settles below find durable state instead
     // of hitting the daemon's NoMarker guard.
     await session.applyLocalTextEdit({ root: "plainText", index: 0, insert: "typed" });
@@ -2273,12 +2099,7 @@ describe("YdocLiveAdapter", () => {
   it("detects a per-session event sequence gap and marks the session stale", async () => {
     const engine = seedPlaintextEngine();
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const source = new Y.Doc();
     Y.applyUpdate(source, session.initialUpdate);
     const text = source.getText("plainText");
@@ -2453,12 +2274,7 @@ describe("the ydoc.open deadline", () => {
     try {
       const transport = silentDaemon();
       const adapter = new YdocLiveAdapter(transport);
-      const opening = adapter.openSession({
-        workspace: WORKSPACE,
-        versionId: VERSION,
-        path: PATH,
-        contentKind: "plaintext",
-      });
+      const opening = openPlaintext(adapter);
       const settled = vi.fn();
       void opening.then(settled, settled);
 
@@ -2542,12 +2358,7 @@ describe("the ydoc.open deadline", () => {
   it("refuses a local-only close over content the artifact never received", async () => {
     const engine = seedPlaintextEngine("on disk");
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
 
     await session.applyLocalTextEdit({
       root: "plainText",
@@ -2657,12 +2468,7 @@ describe("no-edit settle skip", () => {
       contentKind: "plaintext",
     });
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     const settled = await session.settle();
     // The engine answers with the file's own bytes — the artifact already
     // holds this settlement.
@@ -2684,12 +2490,7 @@ describe("no-edit settle skip", () => {
       contentKind: "plaintext",
     });
     const adapter = new YdocLiveAdapter(engine);
-    const session = await adapter.openSession({
-      workspace: WORKSPACE,
-      versionId: VERSION,
-      path: PATH,
-      contentKind: "plaintext",
-    });
+    const session = await openPlaintext(adapter);
     await session.applyLocalTextEdit({
       root: "plainText",
       index: 0,
@@ -2729,12 +2530,7 @@ it("notifies durable owner observers only after commit and preserves lost-respon
     },
   };
   const adapter = new YdocLiveAdapter(transport);
-  const session = await adapter.openSession({
-    workspace: WORKSPACE,
-    versionId: VERSION,
-    path: PATH,
-    contentKind: "plaintext",
-  });
+  const session = await openPlaintext(adapter);
   const changed = vi.fn(() => {
     expect(engine.sessionText(session.sessionId)).toBe("durable");
   });

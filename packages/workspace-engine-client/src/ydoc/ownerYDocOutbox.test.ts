@@ -139,6 +139,23 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     };
   }
 
+  function pageAt(responses: ReturnType<typeof pages>, request: Request) {
+    const cursor = (
+      request.params as { cursor?: { part: string; sequence: number; offset: number } }
+    ).cursor;
+    const page =
+      cursor === undefined
+        ? responses[0]
+        : responses.find(
+            (page) =>
+              page.part === cursor.part &&
+              page.sequence === cursor.sequence &&
+              page.offset === cursor.offset,
+          );
+    if (!page) throw new Error("Cursor is outside the fixture.");
+    return page;
+  }
+
   function deliveryReader(
     responses: ReturnType<typeof pages>,
     binding: ReturnType<typeof pendingResult>["binding"],
@@ -150,19 +167,7 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
         requests.push(request);
         if (requests.length === changedAt)
           return { id: request.id, result: { kind: "readChanged" } };
-        const cursor = (
-          request.params as { cursor?: { part: string; sequence: number; offset: number } }
-        ).cursor;
-        const page =
-          cursor === undefined
-            ? responses[0]
-            : responses.find(
-                (page) =>
-                  page.part === cursor.part &&
-                  page.sequence === cursor.sequence &&
-                  page.offset === cursor.offset,
-              );
-        if (!page) throw new Error("Cursor is outside the fixture.");
+        const page = pageAt(responses, request);
         return { id: request.id, result: page };
       },
     });
@@ -220,19 +225,7 @@ describe("OwnerYDocOutbox pending byte boundary", () => {
     const parts: string[] = [];
     const client = outbox({
       async sendRequest(request) {
-        const cursor = (
-          request.params as { cursor?: { part: string; sequence: number; offset: number } }
-        ).cursor;
-        const page =
-          cursor === undefined
-            ? responses[0]
-            : responses.find(
-                (page) =>
-                  page.part === cursor.part &&
-                  page.sequence === cursor.sequence &&
-                  page.offset === cursor.offset,
-              );
-        if (!page) throw new Error("Cursor is outside the fixture.");
+        const page = pageAt(responses, request);
         parts.push(page.part);
         return { id: request.id, result: page };
       },

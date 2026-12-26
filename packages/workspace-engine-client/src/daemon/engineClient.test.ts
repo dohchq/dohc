@@ -45,10 +45,7 @@ describe("private owner delivery transport", () => {
     retirementOwed: true,
   };
   it("sends Stop request, release, list and cancellation with exact coordinates", async () => {
-    const peer = new FakePeerConnection(),
-      transport = client(peer);
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient();
     // The first cancellation clears a finished Stop, which no list shows; the second finds none.
     const finished = { ...stopTarget, state: "released", retirementOwed: false };
     let cleared = 0,
@@ -109,12 +106,9 @@ describe("private owner delivery transport", () => {
   });
 
   it("carries a committed row, pauses the note and reads its copy", async () => {
-    const peer = new FakePeerConnection(),
-      transport = client(peer, {
-        privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
-      });
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient({
+      privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
+    });
     const paused = { appliedCursor: 0, rowCursor: 5, copyPath: "a (unsaved edits).md" };
     const stop = (copyWritten: boolean) => ({
       ...stopTarget,
@@ -230,12 +224,9 @@ describe("private owner delivery transport", () => {
   });
 
   it("sends a room save's rows-through and refuses one at or above its journal cursor", async () => {
-    const peer = new FakePeerConnection(),
-      transport = client(peer, {
-        privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
-      });
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient({
+      privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
+    });
     let wireId = 0,
       params: unknown;
     peer.onEnvelope = (e) => {
@@ -285,12 +276,9 @@ describe("private applied sync transport", () => {
   const request = { id: 970, workspace: "workspace", registrationId: 7, deadlineMs: 30_000 };
   const position = { eventCount: 0, journalCursor: 0, evidenceDigest: "ab".repeat(32) };
   it("finishes reserved sync input after cancellation mid-upload without closing another reader", async () => {
-    const peer = new FakePeerConnection(),
-      transport = client(peer, {
-        privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
-      });
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient({
+      privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
+    });
     const closed = vi.spyOn(peer, "close"),
       reached = Promise.withResolvers<void>();
     const vector = Buffer.alloc(2 * LIMITS.maxBlobChunkBytes + 1, 7),
@@ -466,11 +454,9 @@ class FakePeerConnection implements EngineClientConnection {
   }
 }
 
-function client(
-  peer: FakePeerConnection,
-  options: Partial<EngineClientConnectOptions> = {},
-): EngineClient {
-  return new EngineClient(peer, {
+async function connectedClient(options: Partial<EngineClientConnectOptions> = {}) {
+  const peer = new FakePeerConnection();
+  const transport = new EngineClient(peer, {
     authToken: "parent-secret",
     protocolVersion: 2,
     capabilities: ["core", "ydoc", "blobs"],
@@ -478,6 +464,9 @@ function client(
     maxFrameBytes: LIMITS.maxFrameBytes,
     ...options,
   });
+  peer.acknowledge();
+  await transport.ready();
+  return { peer, transport };
 }
 
 function request(id: number, method: string): Request {
@@ -490,10 +479,7 @@ function nextImmediate(): Promise<void> {
 
 describe("outbound backpressure", () => {
   it("holds later frames until drain and releases the writer on close", async () => {
-    const peer = new FakePeerConnection();
-    const transport = client(peer);
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient();
     const firstWritten = Promise.withResolvers<void>();
     const secondWritten = Promise.withResolvers<void>();
     peer.onEnvelope = (envelope) => {
@@ -526,12 +512,9 @@ describe("outbound backpressure", () => {
 
 describe("private application upload lifetime", () => {
   it("preserves the connection when a terminal refusal arrives before final input drains", async () => {
-    const peer = new FakePeerConnection();
-    const transport = client(peer, {
+    const { peer, transport } = await connectedClient({
       privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
     });
-    peer.acknowledge();
-    await transport.ready();
     const bytes = new Uint8Array([0, 0]);
     const accepted = parseRelayAcceptedLiveUpdate({
       receipt: {
@@ -643,12 +626,9 @@ describe("private application v2 metadata transport", () => {
     };
   }
   async function recorder() {
-    const peer = new FakePeerConnection();
-    const transport = client(peer, {
+    const { peer, transport } = await connectedClient({
       privateLiveApplication: { aggregateBytes: 128 * 1024 * 1024, maxUploads: 1 },
     });
-    peer.acknowledge();
-    await transport.ready();
     const entered = Promise.withResolvers<void>();
     const headers: Request[] = [];
     const starts = new Map<number, Extract<Envelope, { type: "blobStart" }>>();
@@ -756,10 +736,7 @@ describe("EngineClient", () => {
   it("times out only the expired request and ignores its late reply", async () => {
     vi.useFakeTimers();
     try {
-      const peer = new FakePeerConnection();
-      const transport = client(peer);
-      peer.acknowledge();
-      await transport.ready();
+      const { peer, transport } = await connectedClient();
       const requests: Array<Extract<Envelope, { type: "request" }>> = [];
       peer.onEnvelope = (envelope) => {
         if (envelope.type === "request") requests.push(envelope);
@@ -807,10 +784,7 @@ describe("EngineClient", () => {
 
   it("accepts matching blob SHA-256 and rejects a digest mismatch", async () => {
     const digest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
-    const matchingPeer = new FakePeerConnection();
-    const matching = client(matchingPeer);
-    matchingPeer.acknowledge();
-    await matching.ready();
+    const { peer: matchingPeer, transport: matching } = await connectedClient();
     const onBlob = vi.fn();
     matching.onBlob(onBlob);
     void matching.sendRequest(request(13, "blob.sha.match")).catch(() => {});
@@ -825,10 +799,7 @@ describe("EngineClient", () => {
     expect(onBlob).toHaveBeenCalledOnce();
     matching.close();
 
-    const mismatchPeer = new FakePeerConnection();
-    const mismatch = client(mismatchPeer);
-    mismatchPeer.acknowledge();
-    await mismatch.ready();
+    const { peer: mismatchPeer, transport: mismatch } = await connectedClient();
     const pending = mismatch.sendRequest(request(2, "await.bad.blob"));
     mismatchPeer.send({
       type: "blobStart",
@@ -846,10 +817,7 @@ describe("EngineClient", () => {
   });
 
   it("enforces a global buffered blob byte budget", async () => {
-    const peer = new FakePeerConnection();
-    const transport = client(peer, { maxBlobBytes: 5 });
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient({ maxBlobBytes: 5 });
     const pending = transport.sendRequest(request(5, "await.blob.backpressure"));
     for (const streamId of [34, 35]) {
       peer.send({
@@ -870,20 +838,14 @@ describe("EngineClient", () => {
   });
 
   it("rejects in-flight work when the peer closes or the client is disposed", async () => {
-    const peer = new FakePeerConnection();
-    const transport = client(peer);
-    peer.acknowledge();
-    await transport.ready();
+    const { peer, transport } = await connectedClient();
     const inFlight = transport.sendRequest(request(9, "slow"));
     peer.closeFromPeer();
     await expect(inFlight).rejects.toMatchObject({
       code: "transport-error",
     });
 
-    const secondPeer = new FakePeerConnection();
-    const second = client(secondPeer);
-    secondPeer.acknowledge();
-    await second.ready();
+    const { transport: second } = await connectedClient();
     const pending = second.sendRequest(request(10, "slow"));
     second.close();
     await expect(pending).rejects.toMatchObject({
