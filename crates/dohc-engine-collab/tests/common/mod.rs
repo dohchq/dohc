@@ -1,5 +1,5 @@
 //! Shared test scaffolding: a fresh engine store with the Y.Doc parent rows
-//! seeded, the real-yjs fixture loader, and a one-shot crash injector.
+//! seeded and the real-yjs fixture loader.
 
 #![allow(dead_code)]
 
@@ -7,9 +7,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use dohc_engine_collab::{CollabError, DocKey, WriterDocCache};
-use dohc_engine_storage::{
-    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, TxnOutcome,
-};
+use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
 use dohc_test_scratch::ScratchDir;
 use serde::Deserialize;
 
@@ -76,7 +74,50 @@ pub fn seed_parents(store: &mut EngineStore, key: &DocKey, now_ms: i64) {
     assert!(matches!(outcome, TxnOutcome::Committed(())));
 }
 
-fn sql_err(e: rusqlite::Error) -> CollabError {
+pub fn apply_remote(
+    store: &mut EngineStore,
+    key: &DocKey,
+    origin: &str,
+    origin_seq: i64,
+    bytes: Vec<u8>,
+    now_ms: i64,
+) -> Result<dohc_engine_collab::replication::RemoteUpdateApplied, CollabError> {
+    dohc_engine_collab::apply_remote_update(
+        store,
+        &mut WriterDocCache::new(),
+        key,
+        &dohc_engine_collab::RemoteUpdate {
+            origin_id: origin.to_owned(),
+            origin_seq,
+            bytes,
+        },
+        None,
+        None,
+        &NoFaults,
+        now_ms,
+    )
+}
+
+pub fn append_local(
+    store: &mut EngineStore,
+    cache: &mut WriterDocCache,
+    key: &DocKey,
+    bytes: &[u8],
+    now_ms: i64,
+) -> Result<TxnOutcome<dohc_engine_collab::AppendOutcome>, CollabError> {
+    dohc_engine_collab::record_local_update(
+        store,
+        cache,
+        key,
+        bytes,
+        dohc_engine_collab::LocalAppend::default(),
+        &NoFaults,
+        now_ms,
+        |_, _, _| Ok(()),
+    )
+}
+
+pub fn sql_err(e: rusqlite::Error) -> CollabError {
     CollabError::Corrupt {
         reason: e.to_string(),
     }
@@ -148,33 +189,4 @@ pub fn load_fixture(name: &str) -> Fixture {
     let path = fixtures_dir().join(format!("{name}.json"));
     serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e| panic!("read {name}: {e}")))
         .unwrap_or_else(|e| panic!("parse {name}: {e}"))
-}
-
-// ---- crash injector ---------------------------------------------------------
-
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Fires [`FaultAction::Crash`] the first time the armed point is polled.
-pub struct OneShotCrash {
-    point: FaultPoint,
-    armed: AtomicBool,
-}
-
-impl OneShotCrash {
-    pub fn at(point: FaultPoint) -> Self {
-        OneShotCrash {
-            point,
-            armed: AtomicBool::new(true),
-        }
-    }
-}
-
-impl FaultInjector for OneShotCrash {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == self.point && self.armed.swap(false, Ordering::AcqRel) {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
-    }
 }

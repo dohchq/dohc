@@ -44,19 +44,7 @@ fn independent_insert(text: &str) -> Vec<u8> {
 fn a_guarded_error_after_the_gate_drops_the_entry_whose_note_took_the_update() {
     let (mut ts, key) = setup("cache-t3-guarded-err", Regime::LocalOnly);
     let u1 = independent_insert("a");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u1,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("u1"),
-    );
+    committed(append_local(&mut ts.store, &mut ts.cache, &key, &u1, 1_001).expect("u1"));
     assert!(ts.cache.gate_scratch_is_resident_for_test(&key));
 
     let u2 = independent_insert("b");
@@ -101,19 +89,8 @@ fn a_guarded_error_after_the_gate_drops_the_entry_whose_note_took_the_update() {
         "the entry's note took an update the store did not keep"
     );
 
-    let retry = committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &u2,
-            LocalAppend::default(),
-            &NoFaults,
-            1_003,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("retry"),
-    );
+    let retry =
+        committed(append_local(&mut ts.store, &mut ts.cache, &key, &u2, 1_003).expect("retry"));
     assert!(!retry.deduped);
     let after = ts.cache.stats();
     assert_eq!(
@@ -147,17 +124,8 @@ fn reads(state: &[u8]) -> (String, Vec<u8>) {
 
 /// Record `update` as the next edit of the note, through the cache.
 fn append(ts: &mut TempStore, key: &DocKey, update: &[u8]) -> Result<(), CollabError> {
-    record_local_update(
-        &mut ts.store,
-        &mut ts.cache,
-        key,
-        update,
-        LocalAppend::default(),
-        &NoFaults,
-        2_000,
-        |_tx, _outcome, _update_sha| Ok(()),
-    )
-    .map(|outcome| drop(committed(outcome)))
+    append_local(&mut ts.store, &mut ts.cache, key, update, 2_000)
+        .map(|outcome| drop(committed(outcome)))
 }
 
 /// One legacy JSON item of client 1 under its own root.
@@ -190,20 +158,10 @@ fn an_update_holding_a_legacy_json_item_is_refused_and_nothing_is_stored() {
 
 // ---- A clock past the ones yrs orders -----------------------------------------
 
-/// `text` as one item of `client` at clock 0, at the start of the plain text.
-fn text_by(client: u8, text: &str) -> Vec<u8> {
-    let mut update = vec![1, 1, client, 0, 0x04, 1, 9];
-    update.extend_from_slice(b"plainText");
-    update.push(u8::try_from(text.len()).expect("a short text"));
-    update.extend_from_slice(text.as_bytes());
-    update.push(0);
-    update
-}
-
 #[test]
 fn an_update_holding_or_naming_a_clock_past_the_ones_yrs_orders_is_refused() {
     let (mut ts, key) = setup("past-ordered-clocks", Regime::LocalOnly);
-    append(&mut ts, &key, &text_by(5, "base")).expect("base");
+    append(&mut ts, &key, &text_at(5, 0, "base")).expect("base");
     // One letter of client 9 at clock 0x8000_0001, under the plain text root.
     let mut held = vec![1, 1, 9, 0x81, 0x80, 0x80, 0x80, 0x08, 0x04, 1, 9];
     held.extend_from_slice(b"plainText");
@@ -229,7 +187,7 @@ fn an_update_holding_or_naming_a_clock_past_the_ones_yrs_orders_is_refused() {
     let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
     assert_eq!(marker.head_update_seq, 1);
     // The same client's first clocks are still its to write.
-    append(&mut ts, &key, &text_by(9, "zz")).expect("the client's first clocks");
+    append(&mut ts, &key, &text_at(9, 0, "zz")).expect("the client's first clocks");
     let note = load_persisted(&ts.store, &key)
         .expect("load")
         .expect("note");
@@ -239,10 +197,10 @@ fn an_update_holding_or_naming_a_clock_past_the_ones_yrs_orders_is_refused() {
 #[test]
 fn a_delete_that_arrives_before_its_text_still_waits_and_then_applies() {
     let (mut ts, key) = setup("delete-before-text", Regime::LocalOnly);
-    append(&mut ts, &key, &text_by(5, "base")).expect("base");
+    append(&mut ts, &key, &text_at(5, 0, "base")).expect("base");
     // A delete of client 9's first clock, then the text it deletes from.
     append(&mut ts, &key, &[0, 1, 9, 1, 0, 1]).expect("an early delete");
-    append(&mut ts, &key, &text_by(9, "zz")).expect("its text");
+    append(&mut ts, &key, &text_at(9, 0, "zz")).expect("its text");
     let note = load_persisted(&ts.store, &key)
         .expect("load")
         .expect("note");
@@ -568,8 +526,7 @@ fn an_item_that_fills_a_gap_and_leans_on_what_came_after_it_is_refused() {
     }
 }
 
-#[test]
-fn an_item_placed_between_two_collections_is_refused() {
+fn between_collections() -> (Vec<u8>, Vec<u8>) {
     // A keyed value under one root and a letter under the plain text.
     let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
     keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
@@ -577,6 +534,12 @@ fn an_item_placed_between_two_collections_is_refused() {
     keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
     // Placed after the letter and before the keyed value.
     let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
+    (keyed_and_letter, between)
+}
+
+#[test]
+fn an_item_placed_between_two_collections_is_refused() {
+    let (keyed_and_letter, between) = between_collections();
     for warm in [false, true] {
         assert_refused_and_the_note_goes_on(
             &format!("between-collections-{}", if warm { "warm" } else { "cold" }),
@@ -651,13 +614,7 @@ fn a_lineage_installed_again_from_its_log_refuses_what_an_append_refuses() {
         (installed, marker)
     };
 
-    // A keyed value under one root and a letter under the plain text.
-    let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
-    keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
-    keyed_and_letter.extend_from_slice(b"plainText");
-    keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
-    // Placed after the letter and before the keyed value.
-    let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
+    let (keyed_and_letter, between) = between_collections();
 
     let (installed, marker) = install(
         "reinstall-admitted",
