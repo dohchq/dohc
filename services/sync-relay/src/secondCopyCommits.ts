@@ -246,7 +246,7 @@ export function applyRelayCommit(file: number, commit: RelayCommit): void {
 }
 
 /** SQLite's running checksum over pairs of 32-bit words. */
-function addChecksum([first, second]: Checksum, bytes: Buffer): Checksum {
+export function addChecksum([first, second]: Checksum, bytes: Buffer): Checksum {
   const words = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
   for (let at = 0; at < bytes.length; at += 8) {
     first = (first + words.getUint32(at, true) + second) >>> 0;
@@ -255,5 +255,5 @@ function addChecksum([first, second]: Checksum, bytes: Buffer): Checksum {
   return [first, second];
 }
 
-const checksumAt = (bytes: Buffer, at: number, [first, second]: Checksum) =>
+export const checksumAt = (bytes: Buffer, at: number, [first, second]: Checksum) =>
   bytes.readUInt32BE(at) === first && bytes.readUInt32BE(at + 4) === second;

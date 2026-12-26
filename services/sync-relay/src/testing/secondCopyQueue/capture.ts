@@ -1,0 +1,220 @@
+import { createHash, randomUUID } from "node:crypto";
+import {
+  closeSync,
+  fsyncSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
+import { backup, type DatabaseSync } from "node:sqlite";
+import type { Ownership } from "./ownership";
+import { openObject, sealObject } from "../../secondCopyFormat";
+import { RelayFingerprint } from "../../secondCopyFingerprint";
+import {
+  type Capture,
+  type Image,
+  maxImage,
+  maxParts,
+  MiB,
+  partSize,
+  type PrivateVolume,
+  readLocal,
+  type RecordStore,
+  requireProof,
+  type State,
+} from "./record";
+import { checkImage, marker, readAt } from "./wal";
+
+function localName(s: State, point: Image, index: number | "manifest") {
+  return "local/" + s.upgrade + "/" + point.nonce + "/" + index;
+}
+
+export async function chunk(
+  volume: PrivateVolume,
+  key: Buffer,
+  s: State,
+  c: Capture,
+  index: number,
+) {
+  const point = c.point!;
+  const data = await openObject(
+    key,
+    localName(s, point, index),
+    readLocal(volume, c.chunks[index]!, partSize + MiB),
+  );
+  requireProof(
+    data.length === Math.min(partSize, point.pages * point.pageSize - index * partSize),
+    "protected part length",
+  );
+  return data;
+}
+
+function manifest(state: State, c: Capture, digest: string) {
+  return Buffer.from(
+    JSON.stringify({
+      version: 1,
+      namespace: state.namespace,
+      generation: state.generation,
+      upgrade: state.upgrade,
+      origin: c.origin,
+      raisedFrom: c.raisedFrom,
+      point: c.point,
+      chunks: c.chunks,
+      digest,
+    }),
+  );
+}
+
+export async function verifyCapture(
+  volume: PrivateVolume,
+  key: Buffer,
+  s: State,
+  signal: AbortSignal,
+) {
+  const c = s.capture;
+  requireProof(c?.manifest && c.point, "protected source");
+  const { point } = c;
+  requireProof(
+    point.pages * point.pageSize <= maxImage &&
+      c.chunks.length <= maxParts &&
+      c.chunks.length === Math.ceil((point.pages * point.pageSize) / partSize),
+    "manifest coverage",
+  );
+  const body = await openObject(
+    key,
+    localName(s, point, "manifest"),
+    readLocal(volume, c.manifest, MiB),
+  );
+  const fp = new RelayFingerprint(key, point.pageSize, point.pages);
+  const digest = createHash("sha256");
+  for (let i = 0; i < c.chunks.length; i++) {
+    signal.throwIfAborted();
+    const data = await chunk(volume, key, s, c, i);
+    fp.read(1 + (i * partSize) / point.pageSize, data);
+    digest.update(data);
+  }
+  requireProof(
+    fp.value === point.fingerprint && manifest(s, c, digest.digest("hex")).equals(body),
+    "protected manifest and fingerprint",
+  );
+}
+
+function stagePath(volume: PrivateVolume, c: Capture) {
+  requireProof(c.stage && /^[0-9a-f-]{36}$/.test(c.stage.id), "stage name");
+  return join(volume.directory, c.stage.id);
+}
+export function retireStage(store: RecordStore) {
+  const c = store.state.capture;
+  if (!c?.stage) return;
+  requireProof(c.manifest && c.stage.remove, "stage retirement");
+  const path = stagePath(store.volume, c);
+  const stat = lstatSync(path, { throwIfNoEntry: false, bigint: true });
+  if (stat) {
+    requireProof(
+      stat.isFile() &&
+        stat.nlink === 1n &&
+        Number(stat.size) === c.point!.pages * c.point!.pageSize &&
+        String(stat.dev) + ":" + String(stat.ino) === c.stage.identity,
+      "stage identity",
+    );
+    const digest = createHash("sha256");
+    const fd = openSync(path, "r");
+    try {
+      const buffer = Buffer.allocUnsafeSlow(MiB);
+      for (let at = 0; at < Number(stat.size); at += buffer.length) {
+        digest.update(
+          readAt(fd, buffer.subarray(0, Math.min(buffer.length, Number(stat.size) - at)), at),
+        );
+      }
+    } finally {
+      closeSync(fd);
+    }
+    requireProof(c.stage.digest === digest.digest("hex"), "stage contents");
+    store.check();
+    unlinkSync(path);
+  }
+  store.volume.syncDirectory(store.volume.directory);
+  delete c.stage;
+  store.save("stage-retired");
+}
+
+/** The caller has already raised and pinned this exact snapshot in one turn.
+ * No remote I/O is needed, including when an earlier log PUT has stalled. */
+export async function protect(
+  store: RecordStore,
+  reader: DatabaseSync,
+  signal: AbortSignal,
+  recheck: () => void,
+  owner: Ownership,
+) {
+  const { state: s, key, volume } = store;
+  const c = s.capture!;
+  const point = c.point!;
+  const schema = Number(reader.prepare("PRAGMA schema_version").get()!.schema_version);
+  const bytes = point.pages * point.pageSize;
+  requireProof(!c.stage && !c.chunks.length && bytes <= maxImage, "capture start");
+  c.stage = { id: randomUUID(), remove: false };
+  store.save("stage-reserved");
+  const path = stagePath(volume, c);
+  const stage = owner.stage(path);
+  const { file } = stage;
+  try {
+    const stat = fstatSync(file, { bigint: true });
+    c.stage.identity = String(stat.dev) + ":" + String(stat.ino);
+    store.save("stage-created");
+    await backup(reader, path, { rate: 128, progress: () => signal.throwIfAborted() });
+    signal.throwIfAborted();
+    requireProof(fstatSync(file).size === bytes, "backup length");
+    // SQLite backup changes the destination schema cookie.
+    const cookie = Buffer.alloc(4);
+    cookie.writeUInt32BE(schema >>> 0);
+    requireProof(writeSync(file, cookie, 0, 4, 40) === 4, "schema cookie");
+    fsyncSync(file);
+    volume.syncDirectory(volume.directory);
+    stage.verify((copy) => {
+      requireProof(
+        copy.prepare("PRAGMA integrity_check(1)").get()?.integrity_check === "ok",
+        "backup integrity",
+      );
+      checkImage(
+        { ...marker(copy, s.namespace, s.generation, s.upgrade), fingerprint: point.fingerprint },
+        point,
+      );
+    });
+    recheck();
+    store.cut("backup");
+    const hash = createHash("sha256");
+    for (let at = 0; at < bytes; at += partSize) {
+      const data = readAt(file, Buffer.allocUnsafeSlow(Math.min(bytes - at, partSize)), at);
+      hash.update(data);
+      const sealed = await sealObject(key, localName(s, point, c.chunks.length), data);
+      signal.throwIfAborted();
+      store.put(sealed, (ref) => c.chunks.push(ref), "chunk");
+    }
+    c.stage.digest = hash.digest("hex");
+    const sealed = await sealObject(
+      key,
+      localName(s, point, "manifest"),
+      manifest(s, c, c.stage.digest),
+    );
+    signal.throwIfAborted();
+    store.put(
+      sealed,
+      (ref) => {
+        c.manifest = ref;
+      },
+      "manifest",
+    );
+    await verifyCapture(volume, key, s, signal);
+    signal.throwIfAborted();
+    recheck();
+    c.stage.remove = true;
+    store.save("ready");
+  } finally {
+    stage.close();
+  }
+  retireStage(store);
+}
