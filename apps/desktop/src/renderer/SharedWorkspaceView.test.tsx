@@ -706,6 +706,18 @@ it("restores a failed dismissal until a newer set of changes arrives", async () 
   expect(screen.getAllByRole("button", { name: "Dismiss row" })).toHaveLength(1);
 });
 
+it("keeps an unconfirmed warning on return if its previous dismissal fails", async () => {
+  const pending = Promise.withResolvers<void>();
+  fake("dismissShareCaptureNotice").mockReturnValueOnce(pending.promise);
+  const workspace = withShare({ unsavedPaths: ["Pending.md"] });
+  const original = render(show(workspace));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss row" }));
+  original.unmount();
+  render(show(workspace));
+  await act(async () => pending.reject(new Error("busy")));
+  expect(await screen.findByRole("button", { name: "Dismiss row" })).toBeTruthy();
+});
+
 it("restores a dismissed file failure from the shared banner", async () => {
   fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
   render(show(withShare({ access: "edit" })));

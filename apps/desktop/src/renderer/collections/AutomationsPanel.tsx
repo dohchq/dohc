@@ -86,6 +86,8 @@ interface Editing {
   /** Keeps one builder mounted while its baseline changes after a conflict. */
   session: number;
   start: Automation;
+  /** The trigger before any edits, retained when a draft becomes the new start. */
+  initialWhen?: Automation["when"];
   /** What counts as unchanged. */
   baseline: Automation;
   /** The file's copy when editing began, or null for a new automation. */
@@ -739,7 +741,13 @@ function OwnerAutomationsPanel(props: {
     return () => {
       const open = editingRef.current;
       if (open && latestDraft.current?.dirty)
-        keptDrafts.put(draftKey, account, [{ ...open, start: latestDraft.current.automation }]);
+        keptDrafts.put(draftKey, account, [
+          {
+            ...open,
+            initialWhen: open.initialWhen ?? open.start.when,
+            start: latestDraft.current.automation,
+          },
+        ]);
       keptDrafts.put(
         draftKey,
         account,
@@ -1116,6 +1124,7 @@ function OwnerAutomationsPanel(props: {
           setEditing({
             ...current,
             start: automation,
+            initialWhen: automation.when,
             original: automation,
             baseline: automation,
           });
@@ -1244,6 +1253,7 @@ function OwnerAutomationsPanel(props: {
             table={table ?? null}
             fields={props.fields}
             automation={editing.start}
+            initialWhen={editing.initialWhen ?? editing.start.when}
             baseline={editing.baseline}
             cannotRun={editing.cannotRun}
             reach={editing.reach}

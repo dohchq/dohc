@@ -1397,6 +1397,7 @@ export function AutomationBuilder(props: {
   fields: readonly FieldDefinition[];
   /** The draft to start from: the saved automation, a new one with an empty id, or a draft kept from before. */
   automation: Automation;
+  initialWhen: AutomationTrigger;
   /** What counts as unchanged: the saved automation, or a new one's start. */
   baseline: Automation;
   /** Why the saved version does not run, such as a field the Collection lacks. */
@@ -1671,10 +1672,11 @@ export function AutomationBuilder(props: {
           : conditionFormula(
               condition.rows.map(({ row }) => ({ ...row, value: rowValue(row, fields) })),
             );
+  // Reopening a draft changes its start and conflicts can change its baseline.
+  // Neither should convert an untouched text literal to a number.
+  const triggerEdited = !sameJsonValue(draft.when, props.initialWhen);
   const when: AutomationTrigger =
-    draft.when !== props.automation.when &&
-    draft.when.kind === "field-changed" &&
-    draft.when.to?.kind === "literal"
+    triggerEdited && draft.when.kind === "field-changed" && draft.when.to?.kind === "literal"
       ? {
           ...draft.when,
           to: {
@@ -2084,7 +2086,7 @@ export function AutomationBuilder(props: {
     if (automation.when.to?.kind === "formula")
       formulaProblem("when/to", automation.when.to.expression);
     else if (
-      draft.when !== props.automation.when &&
+      triggerEdited &&
       automation.when.to?.kind === "literal" &&
       automation.when.to.value !== null &&
       typeIn(recordFields, automation.when.field) === "number" &&

@@ -542,12 +542,15 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
         retry: null,
         onDismiss: () => {
           if (shareCaptureNotices.get(identity) !== notice) return;
-          notice.dismissed = true;
+          // This mount already removed the row. Other mounts should suppress
+          // it only once the registry has accepted the dismissal.
           void bridge()
             .dismissShareCaptureNotice({ workspaceId, shareId, key })
+            .then(() => {
+              notice.dismissed = true;
+            })
             .catch(() => {
               if (shareCaptureNotices.get(identity) !== notice) return;
-              notice.dismissed = false;
               push({ ...row, lead: "dohc could not dismiss this Notice." });
             });
         },

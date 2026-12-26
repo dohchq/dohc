@@ -461,6 +461,30 @@ describe("the builder", () => {
     });
   });
 
+  it("checks invalid number triggers again after reopening a retained draft", async () => {
+    const when = {
+      kind: "field-changed",
+      field: "Points",
+      table: null,
+      to: { kind: "literal", value: 12 },
+    } as const;
+    const { written } = makeBridge(read([summary({ ...stamp, when })]));
+    const user = userEvent.setup();
+    const original = render(<Panel />);
+    await openBuilder(user);
+    const input = screen.getByLabelText("Changes to");
+    await user.clear(input);
+    await user.type(input, "abc");
+    original.unmount();
+    render(<Panel />);
+    await screen.findByDisplayValue("abc");
+    const save = await screen.findByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    expect(screen.getByText("Enter a number.")).toBeTruthy();
+    expect(written).toEqual([]);
+  });
+
   it("preserves the exact saved trigger when only the name changes", async () => {
     const when = {
       kind: "field-changed",
