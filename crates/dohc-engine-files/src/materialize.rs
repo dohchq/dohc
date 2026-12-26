@@ -5724,6 +5724,69 @@ fn filesystem_job_component(id: &str) -> String {
     }
 }
 
+/// An ordinary byte write, or where a large file may land. A large file
+/// always takes an empty name, keeping any original beside it first.
+pub enum WholeFileTarget {
+    Replace,
+    Absent,
+    Keep { sha256: String, name: String },
+}
+
+/// A local file that the desktop wants to keep can exceed the capture cap.
+/// Compare it a buffer at a time without following a link or reading forever
+/// from a file that keeps growing.
+fn check_original(target: &Path, expected: &str) -> Result<(), MaterializeError> {
+    use sha2::{Digest, Sha256};
+    let Some(seen) = seen_at(target)? else {
+        return Err(MaterializeError::StaleTarget);
+    };
+    let Ok(file) = open_current_no_follow(target)? else {
+        return Err(MaterializeError::StaleTarget);
+    };
+    let info = file
+        .metadata()
+        .map_err(|err| MaterializeError::io(target, &err))?;
+    if !info.is_file() || metadata_is_reparse_point(&info) {
+        return Err(MaterializeError::StaleTarget);
+    }
+    let mut hash = Sha256::new();
+    let mut reader = file.take(info.len().saturating_add(1));
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|err| terminal_lock_classification(err, target))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    if dohc_engine_storage::hex(&hash.finalize()) != expected || Some(seen) != seen_at(target)? {
+        return Err(MaterializeError::StaleTarget);
+    }
+    Ok(())
+}
+
+fn move_exclusively(
+    from: &Path,
+    to: &Path,
+    expected: Option<&str>,
+) -> Result<(), MaterializeError> {
+    retry_while_locked(from, to, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
+        if let Some(sha256) = expected {
+            check_original(from, sha256)?;
+        }
+        match move_file_no_replace(from, to) {
+            Ok(()) => Ok(Attempt::Done(())),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                Err(MaterializeError::StaleTarget)
+            }
+            Err(err) if is_transient_lock(&err) => Ok(Attempt::Locked(err)),
+            Err(err) => Err(MaterializeError::io(to, &err)),
+        }
+    })
+}
+
 /// Replace the file at `rel` whole with `content`, outside any job: a temp
 /// named `temp_name` beside it takes the file's access as a job's temp does,
 /// is flushed and renamed over it, then the folder is flushed. On macOS the
@@ -5733,13 +5796,15 @@ fn filesystem_job_component(id: &str) -> String {
 /// this user. A temp a stopped write left at
 /// that name is removed first. A rename another program's handle blocks is
 /// retried as a job's is, and ends as `FileLocked` if the file stays held.
-/// When the caller approved a preimage, check it again at each rename.
+/// When the caller wants to keep the original, the original itself moves to
+/// the visible kept name. A writer on an open handle follows it there. If the
+/// app stops between moves, the original is visible and the pull can retry.
 pub fn replace_file_whole(
     root: &Path,
     rel: &str,
     temp_name: &str,
     content: &[u8],
-    approved: Option<&Preimage>,
+    placement: WholeFileTarget,
 ) -> Result<(), MaterializeError> {
     let id = temp_name
         .strip_prefix(".dohc-write-")
@@ -5756,16 +5821,33 @@ pub fn replace_file_whole(
         file.sync_all()
             .map_err(|err| MaterializeError::io(&tmp, &err))?;
         drop(file);
-        retry_while_locked(&target, &target, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
-            if let Some(expected) = approved {
-                // Hashing a large file can take long enough for another save.
-                let seen = seen_at(&target)?;
-                if !preimage_matches(expected, &read_current_no_follow(&target)?)
-                    || seen != seen_at(&target)?
-                {
-                    return Err(MaterializeError::StaleTarget);
+        match placement {
+            WholeFileTarget::Replace => {}
+            WholeFileTarget::Absent => return move_exclusively(&tmp, &target, None),
+            WholeFileTarget::Keep { sha256, name } => {
+                if !creation_segment_is_safe(&name) || owner_only {
+                    return Err(MaterializeError::UnsafeTargetPath);
                 }
+                let copy = match rel.rsplit_once('/') {
+                    Some((parent, _)) => format!("{parent}/{name}"),
+                    None => name,
+                };
+                let kept = resolve_target(root, &copy)?;
+                if kept.parent() != target.parent()
+                    || crate::policy::normalized_path_is_secret(&copy)
+                {
+                    return Err(MaterializeError::UnsafeTargetPath);
+                }
+                move_exclusively(&target, &kept, Some(&sha256))?;
+                // Never overwrite a save that took the name between moves.
+                if let Err(error) = move_exclusively(&tmp, &target, None) {
+                    let _ = move_file_no_replace(&kept, &target);
+                    return Err(error);
+                }
+                return Ok(());
             }
+        }
+        retry_while_locked(&target, &target, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
             match std::fs::rename(&tmp, &target) {
                 Ok(()) => Ok(Attempt::Done(())),
                 Err(err) if is_transient_lock(&err) => Ok(Attempt::Locked(err)),
@@ -6219,6 +6301,67 @@ mod tests {
     }
 
     #[test]
+    fn a_large_replacement_never_overwrites_a_new_file_at_either_name() {
+        let scratch = Scratch::new("large-replacement-collision");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film.mov");
+        let kept = root.join("film (kept copy).mov");
+        std::fs::write(&path, b"late").unwrap();
+        std::fs::write(&kept, b"other").unwrap();
+        for placement in [
+            WholeFileTarget::Absent,
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"late"),
+                name: "film (kept copy).mov".into(),
+            },
+        ] {
+            let result = replace_file_whole(
+                &root,
+                "film.mov",
+                ".dohc-write-1.tmp",
+                b"incoming",
+                placement,
+            );
+            assert!(
+                matches!(result, Err(MaterializeError::StaleTarget)),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"late");
+            assert_eq!(std::fs::read(&kept).unwrap(), b"other");
+            assert!(!root.join(".dohc-write-1.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn a_large_replacement_keeps_later_saves_through_an_open_file() {
+        use std::io::Write;
+        let scratch = Scratch::new("large-replacement");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film.mov");
+        let kept = root.join("film (kept copy).mov");
+        std::fs::write(&path, b"old").unwrap();
+        let mut editor = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        replace_file_whole(
+            &root,
+            "film.mov",
+            ".dohc-write-1.tmp",
+            b"incoming",
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"old"),
+                name: "film (kept copy).mov".into(),
+            },
+        )
+        .unwrap();
+        editor.write_all(b" and newer").unwrap();
+        drop(editor);
+        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old and newer");
+    }
+
+    #[test]
     fn corrupt_pending_preimage_stops_the_batch_before_any_file_is_replaced() {
         let scratch = Scratch::new("corrupt-pending-preimage");
         let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
@@ -6442,7 +6585,13 @@ mod tests {
     #[cfg(windows)]
     fn replace_notes(scratch: &Scratch) -> Result<(), MaterializeError> {
         let root = std::fs::canonicalize(&scratch.root).unwrap();
-        replace_file_whole(&root, "notes.md", ".dohc-write-1.tmp", b"new", None)
+        replace_file_whole(
+            &root,
+            "notes.md",
+            ".dohc-write-1.tmp",
+            b"new",
+            WholeFileTarget::Replace,
+        )
     }
 
     #[cfg(windows)]
@@ -6486,7 +6635,14 @@ mod tests {
         }
         fn by_replace(scratch: &Scratch) {
             let root = std::fs::canonicalize(&scratch.root).unwrap();
-            replace_file_whole(&root, ".env", ".dohc-write-1.tmp", b"new", None).unwrap();
+            replace_file_whole(
+                &root,
+                ".env",
+                ".dohc-write-1.tmp",
+                b"new",
+                WholeFileTarget::Replace,
+            )
+            .unwrap();
         }
         let writes: [ScratchWrite; 3] = [
             ("job", by_job),

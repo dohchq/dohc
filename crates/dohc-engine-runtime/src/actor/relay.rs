@@ -1777,6 +1777,12 @@ impl ActorHandle {
                                     .end_preparation();
                                 continue;
                             };
+                            // A file may have changed or gone while its parts were on
+                            // the wire. Even if replay no longer asks for them, an
+                            // ended sign-in still stops this operation.
+                            if matches!(sent, Err(RelayError::Unauthorized)) {
+                                return Err(RuntimeError::Relay(RelayError::Unauthorized));
+                            }
                             transport.complete(request, sent.map(|()| RelayIoResponse::UploadBlob));
                             continue;
                         }

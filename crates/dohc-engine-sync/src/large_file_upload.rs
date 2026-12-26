@@ -39,7 +39,9 @@ struct FileUpload {
     missing: Option<Vec<String>>,
     asks: u8,
     batch: usize,
-    sent_at: Option<Instant>,
+    /// When this batch started, and its first part. The deferred transport
+    /// confirms the whole batch together, or leaves it to replay the error.
+    sending: Option<(Instant, String)>,
 }
 
 /// One pass over a workspace's large files.
@@ -282,7 +284,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         let upload = slot.as_mut().ok_or(RelayError::InvalidResponse)?;
         loop {
-            if let Some(sent_at) = upload.sent_at.take() {
+            if let Some((sent_at, first)) = &upload.sending
+                && blobs.contains(first)
+            {
                 // A slow connection sends fewer parts at a time, because a
                 // batch that is cut off is lost whole.
                 upload.batch = match sent_at.elapsed().as_secs() {
@@ -290,6 +294,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     1..4 => upload.batch,
                     _ => (upload.batch / 2).max(1),
                 };
+                upload.sending = None;
             }
             let Some(missing) = &upload.missing else {
                 let response = self.transport().upload_file(FileUploadRequest {
@@ -329,11 +334,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .take(upload.batch)
                 .cloned()
                 .collect::<Vec<_>>();
-            if batch.is_empty() {
+            let Some(first) = batch.first() else {
                 upload.missing = None;
                 continue;
-            }
-            if *has_sent && Instant::now() >= until {
+            };
+            // A refusal belongs to the exact request. Consume it even if the
+            // time for starting new uploads ran out while it was on the wire.
+            if upload.sending.is_none() && *has_sent && Instant::now() >= until {
                 return Ok(false);
             }
             let uploads = batch
@@ -343,7 +350,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     Ok(part_upload(identity, part, bytes))
                 })
                 .collect::<Result<Vec<_>, RelayError>>()?;
-            upload.sent_at = Some(Instant::now());
+            upload.sending = Some((Instant::now(), first.clone()));
             self.transport().upload_blobs(uploads)?;
             *has_sent = true;
             blobs.extend(batch);
@@ -388,7 +395,7 @@ impl FileUpload {
             missing: None,
             asks: 0,
             batch: 1,
-            sent_at: None,
+            sending: None,
         })
     }
 

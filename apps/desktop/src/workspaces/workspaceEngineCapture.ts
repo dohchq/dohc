@@ -1068,7 +1068,7 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
 
 export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
-type StoredReplacement = StoredContent & { diskSha256: string | null };
+type StoredReplacement = StoredContent & { diskSha256: string | null; keepAs: string | null };
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
@@ -3256,6 +3256,10 @@ export function createWorkspaceEngineCapture(
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
+          const stored =
+            operation.kind === "write-binary" && !(operation.bytes instanceof Uint8Array)
+              ? operation.bytes
+              : undefined;
           const checked = await outsideCopies.beforeWrite(
             operation.path,
             operation.kind === "delete"
@@ -3265,22 +3269,24 @@ export function createWorkspaceEngineCapture(
                 : operation.bytes,
             (path) => assertEngineWritablePath(path, policy, { fits: operation.fits }),
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
+            stored
+              ? async (diskSha256, keepAs) => {
+                  copied = true;
+                  await diskWriter.writeBinaryFile(absolute, { ...stored, diskSha256, keepAs });
+                }
+              : undefined,
           );
           copied = checked.kept;
-          const engineWrites =
-            operation.kind === "write" ||
-            (operation.kind === "write-binary" && !(operation.bytes instanceof Uint8Array));
-          if (engineHeads && engineWrites && checked.useHead) {
+          if (stored && copied) continue;
+          if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
             engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
             continue;
           }
           if (operation.kind === "write-binary") {
-            // A kept copy covers only the file we read. The engine checks
-            // that it is still there just before putting the new one in place.
             const { bytes } = operation;
             await diskWriter.writeBinaryFile(
               absolute,
-              bytes instanceof Uint8Array ? bytes : { ...bytes, diskSha256: checked.diskSha256 },
+              bytes instanceof Uint8Array ? bytes : { ...bytes, diskSha256: null, keepAs: null },
             );
             continue;
           }

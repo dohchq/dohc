@@ -342,6 +342,22 @@ describe("large files", () => {
     await sync.stop();
   });
 
+  it.each(["pushRecorded", "drainRecorded"] as const)(
+    "resume after %s without making it wait for parts",
+    async (method) => {
+      sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await sync[method]();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
+
   it("don't hold up work that waits for a pass", async () => {
     sendLargeFilesMock.mockResolvedValue({ ...sent, hasMore: true });
     const sync = engine({ capture: capture() });
@@ -383,18 +399,24 @@ describe("large files", () => {
     await sync.stop();
   });
 
-  it("resume when pushing their first change needed a fresh origin", async () => {
-    pushMock
-      .mockResolvedValueOnce({ ...pushed, sharingDeclined: [] })
-      .mockRejectedValueOnce(new RelayOriginDivergedError());
-    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasChanges: true, hasMore: true });
-    const sync = engine({ capture: capture() });
-    await sync.start();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(recoverMock).toHaveBeenCalledTimes(1);
-    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
-    await sync.stop();
-  });
+  it.each([sent, { accepted: false as const }])(
+    "respect the new answer after origin recovery ($accepted)",
+    async (answer) => {
+      pushMock
+        .mockResolvedValueOnce({ ...pushed, sharingDeclined: [] })
+        .mockRejectedValueOnce(new RelayOriginDivergedError());
+      sendLargeFilesMock
+        .mockResolvedValueOnce({ ...sent, hasChanges: true, hasMore: true })
+        .mockResolvedValueOnce(answer);
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
 });
 
 describe("relaySyncEngine", () => {

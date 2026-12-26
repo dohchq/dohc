@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { appendFile, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -36,6 +36,38 @@ describe("materialization keeps outside bytes before replacement", () => {
     await copies.beforeWrite("n.md", Buffer.from("OWNER-1"), () => undefined, isRecorded);
     expect(await copies.list()).toEqual(rows);
   });
+
+  it.each([true, false])(
+    "after an interrupted move only reports the original as a kept copy (moved: %s)",
+    async (moved) => {
+      const { rootPath, workspace, copies, isRecorded } = await setup();
+      const film = join(rootPath, "film.mov");
+      const copy = "film (kept copy).mov";
+      await writeFile(film, "local");
+      await expect(
+        copies.beforeWrite(
+          "film.mov",
+          { sha256: hash("incoming") },
+          () => undefined,
+          isRecorded,
+          async (_, name) => {
+            const destination = join(rootPath, name);
+            if (moved) {
+              await rename(film, destination);
+              await appendFile(destination, " edit");
+            } else {
+              await writeFile(destination, "unrelated");
+            }
+            throw new Error("no reply");
+          },
+        ),
+      ).rejects.toThrow("no reply");
+      for (const state of [outsideWriteCopies(workspace), copies, outsideWriteCopies(workspace)])
+        expect(await state.list()).toEqual(moved ? [["film.mov", copy, expect.any(String)]] : []);
+      expect(await readFile(join(rootPath, copy), "utf8")).toBe(moved ? "local edit" : "unrelated");
+      if (!moved) expect(await readFile(film, "utf8")).toBe("local");
+    },
+  );
 
   it("does not replace the original if the durable receipt fails", async () => {
     const { rootPath, copies, isRecorded } = await setup();

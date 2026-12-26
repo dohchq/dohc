@@ -903,6 +903,20 @@ async fn a_kept_large_file_past_the_scan_limit_is_followed_after_a_new_spelling(
     assert_eq!(head(&home, "main", "Film.mov"), None);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_can_arrive_over_a_local_file_past_the_capture_limit() {
+    let home = home_with_film().await;
+    let disk = home.root().join("beside.mov");
+    let original = vec![0x45; 65 * 1024 * 1024];
+    std::fs::write(&disk, &original).unwrap();
+    home.try_call("files.replace", json!({
+        "path": "beside.mov", "temporary": ".dohc-write-0a.tmp",
+        "sha256": sha(&content(1)), "diskSha256": sha(&original), "keepAs": "beside (kept copy).mov",
+    })).await.unwrap();
+    assert!(std::fs::read(&disk).unwrap() == content(1));
+    assert!(std::fs::read(home.root().join("beside (kept copy).mov")).unwrap() == original);
+}
+
 /// The desktop names content by digest when it can't bring its bytes along.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_is_replaced_with_content_the_store_holds() {
@@ -929,19 +943,21 @@ async fn a_file_is_replaced_with_content_the_store_holds() {
             b"old"
         );
     }
-    // The desktop made a kept copy of "old". Another save followed it.
+    // The desktop asked to keep "old". Another save followed its read.
     let disk = home.root().join("beside.mov");
     std::fs::write(&disk, b"newer").unwrap();
     assert!(replace(json!({"sha256": film})).await.is_err());
     assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
-    let refused = replace(json!({"sha256": film, "diskSha256": sha(b"old")}))
+    let kept = "beside (kept copy).mov";
+    let refused = replace(json!({"sha256": film, "diskSha256": sha(b"old"), "keepAs": kept}))
         .await
         .unwrap_err();
     assert!(refused.contains("conflict-stale-target"), "{refused}");
     assert_eq!(std::fs::read(&disk).unwrap(), b"newer");
     assert!(!home.root().join(".dohc-write-0a.tmp").exists());
-    replace(json!({"sha256": film, "diskSha256": sha(b"newer")}))
+    replace(json!({"sha256": film, "diskSha256": sha(b"newer"), "keepAs": kept}))
         .await
         .unwrap();
     assert!(std::fs::read(home.root().join("beside.mov")).unwrap() == content(1));
+    assert_eq!(std::fs::read(home.root().join(kept)).unwrap(), b"newer");
 }

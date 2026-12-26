@@ -103,6 +103,7 @@ struct FilesReplaceParams {
     bytes_base64: Option<String>,
     sha256: Option<String>,
     disk_sha256: Option<String>,
+    keep_as: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -393,9 +394,9 @@ impl EngineService {
             ));
         }
         let invalid = || WireError::new(ErrorCode::InvalidParams, "invalid-input");
-        use dohc_engine_storage::Preimage;
+        use dohc_engine_files::materialize::WholeFileTarget;
         let (bytes, approved) = match (params.bytes_base64, params.sha256) {
-            (Some(bytes), None) if params.disk_sha256.is_none() => {
+            (Some(bytes), None) if params.disk_sha256.is_none() && params.keep_as.is_none() => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(&bytes)
                     .map_err(|_| invalid())?;
@@ -405,7 +406,7 @@ impl EngineService {
                         "content-exceeds-capture-cap",
                     ));
                 }
-                (bytes, None)
+                (bytes, WholeFileTarget::Replace)
             }
             (None, Some(sha256)) => {
                 let bytes = open
@@ -415,10 +416,12 @@ impl EngineService {
                     .map_err(map_runtime)?
                     .and_then(|blob| blob.bytes)
                     .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-                let expected = params
-                    .disk_sha256
-                    .map_or(Preimage::Absent, Preimage::Present);
-                (bytes, Some(expected))
+                let expected = match (params.disk_sha256, params.keep_as) {
+                    (None, None) => WholeFileTarget::Absent,
+                    (Some(sha256), Some(name)) => WholeFileTarget::Keep { sha256, name },
+                    _ => return Err(invalid()),
+                };
+                (bytes, expected)
             }
             _ => return Err(invalid()),
         };
@@ -429,7 +432,7 @@ impl EngineService {
                 &params.path,
                 &params.temporary,
                 &bytes,
-                approved.as_ref(),
+                approved,
             )
         })
         .await

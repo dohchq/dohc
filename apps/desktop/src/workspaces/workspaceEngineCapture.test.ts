@@ -447,10 +447,13 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       );
       expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
       expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
-      expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("only here");
+      // Before the move, the original stayed under its own name.
+      await expect(lstat(join(root, "film (kept copy).mov"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       await engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }]));
       for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
-      expect(await readFile(join(root, "film (kept copy 2).mov"), "utf8")).toBe("a second edit");
+      expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("a second edit");
       const sent = (method: string) =>
         requests.filter((request) => request.method === method).map((request) => request.params);
       expect(sent("files.materializeHeads")).toEqual([
@@ -462,6 +465,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
           temporary: expect.stringMatching(/^\.dohc-write-/),
           sha256: createHash("sha256").update(film).digest("hex"),
           diskSha256: sha256Utf8(text),
+          keepAs: "film (kept copy).mov",
         })),
       );
       expect(sent(VERSIONED_METHOD.binaryReadBlob)).toEqual([]);

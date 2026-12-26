@@ -102,10 +102,19 @@ export async function replaceFileOnScratchDisk(
       ? loopback.binaryBodyForDigest(String(request.workspace), params.sha256)
       : Buffer.from(String(params.bytesBase64), "base64");
   if (!bytes) throw new Error("file-not-found");
-  if (typeof params.sha256 === "string" && (await scratchDigest(target)) !== params.diskSha256)
-    throw new Error("conflict-stale-target");
   await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, bytes);
+  if (typeof params.sha256 === "string") {
+    if ((await scratchDigest(target)) !== params.diskSha256)
+      throw new Error("conflict-stale-target");
+    if (typeof params.keepAs === "string") {
+      const copy = join(dirname(target), params.keepAs);
+      if (await scratchDigest(copy)) throw new Error("conflict-stale-target");
+      await rename(target, copy);
+    }
+    await writeFile(target, bytes, { flag: "wx" });
+  } else {
+    await writeFile(target, bytes);
+  }
   return { id: request.id, result: { replaced: true } };
 }
 

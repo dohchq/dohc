@@ -286,6 +286,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let backoffDueAtMs: number | null = null;
   // Set while large files wait for their next try.
   let largeFilesTimer: ReturnType<typeof setTimeout> | undefined;
+  // Sharing and waiting moves can take the next pass without sending parts.
+  let largeFilesHaveMore = false;
   // The pull a quiet engine makes on its own after `idlePullMs`.
   let idlePullTimer: ReturnType<typeof setTimeout> | undefined;
   // The cursor a reported change was past, until a pass starts to pull it.
@@ -702,7 +704,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     changeReported = undefined;
     let passOwnerPending = ownerAdmissionPending;
     let pushHasMore = false;
-    let largeFilesHaveMore = false;
     let rebased = false;
     const push = async () => {
       uploadRefused = null;
@@ -740,6 +741,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (largeFilesTimer !== undefined && !retrying && beforePending === 0) return;
       clearTimeout(largeFilesTimer);
       largeFilesTimer = undefined;
+      largeFilesHaveMore = false;
       let retryMs = LARGE_FILES_RETRY_MS;
       let sent: LargeFilesSent | undefined;
       try {

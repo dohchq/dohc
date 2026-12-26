@@ -1927,7 +1927,10 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   async replaceFile(input: {
     path: string;
     temporary: string;
-    data: string | Uint8Array | (StoredContent & { diskSha256: string | null });
+    data:
+      | string
+      | Uint8Array
+      | (StoredContent & { diskSha256: string | null; keepAs: string | null });
   }): Promise<void> {
     const { data } = input;
     await this.workspaceRequest(WORKSPACE_METHOD.filesReplace, {
@@ -1935,7 +1938,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       temporary: input.temporary,
       ...(typeof data === "string" || data instanceof Uint8Array
         ? { bytesBase64: Buffer.from(data).toString("base64") }
-        : { sha256: data.sha256, diskSha256: data.diskSha256 }),
+        : { sha256: data.sha256, diskSha256: data.diskSha256, keepAs: data.keepAs }),
     });
   }
 

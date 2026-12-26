@@ -525,12 +525,15 @@ export type WorkspaceMethodParamsMap = {
   /**
    * `temporary` is the `.dohc-write-<id>.tmp` name beside `path` that the write goes through.
    * `sha256` names content the engine holds, for a file too large for one message.
-   * Replace it only over `diskSha256`, or where no file exists for null.
+   * Keep `diskSha256` beside it under `keepAs`. Two nulls require an empty name.
    */
   [WORKSPACE_METHOD.filesReplace]: WorkspaceJsonObject & {
     path: string;
     temporary: string;
-  } & ({ bytesBase64: string } | { sha256: string; diskSha256: string | null });
+  } & (
+      | { bytesBase64: string }
+      | { sha256: string; diskSha256: string | null; keepAs: string | null }
+    );
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
     files: { path: string; diskSha256: string | null }[];

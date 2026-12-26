@@ -747,6 +747,57 @@ async fn change_film(actor: &ActorHandle) -> Vec<String> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_quick_refusal_is_heard_before_the_next_batch_can_grow() {
+    for refusal in [RelayError::Unauthorized, RelayError::QuotaExceeded] {
+        let _held = relay_slow_link_tests::hold_clock();
+        let (_scratch, path) = home();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&path, 1_100).unwrap().actor;
+        change_film(&actor).await;
+        let relay = Relay::new(Duration::ZERO);
+        let attempts = std::cell::Cell::new(0);
+        let sent = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::SendLargeFiles {
+                workspace_id: "ws".into(),
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |request, _| {
+                let relay = Arc::clone(&relay);
+                let refused = if request.uploads().is_empty() {
+                    None
+                } else {
+                    attempts.set(attempts.get() + 1);
+                    (attempts.get() == 1).then(|| refusal.clone())
+                };
+                async move {
+                    match refused {
+                        Some(error) => Err(error),
+                        None => relay.answer(request).await,
+                    }
+                }
+            },
+        );
+        let sent = relay_slow_link_tests::as_time_passes(&actor, sent).await;
+        assert_eq!(attempts.get(), 1, "{refusal:?}: {sent:?}");
+        match (refusal, sent) {
+            (RelayError::Unauthorized, Err(RuntimeError::Relay(RelayError::Unauthorized))) => {}
+            (
+                RelayError::QuotaExceeded,
+                Ok(RelayOperationOutcome::LargeFilesSent(Some(result))),
+            ) => {
+                assert_eq!(result.refused.len(), 1);
+                assert_eq!(result.refused[0].error, RelayError::QuotaExceeded);
+            }
+            other => panic!("{other:?}"),
+        }
+        supervisor.close(&path).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_caller_can_stop_waiting_for_parts_after_the_manifest() {
     let _held = relay_slow_link_tests::hold_clock();
     let (_scratch, path) = home();
