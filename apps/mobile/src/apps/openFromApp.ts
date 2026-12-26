@@ -72,7 +72,7 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: O
             params: { id: reached.datasetId, table: asked.table },
           });
         else if (
-          (await collections.openRecordAt(reached.datasetId, asked.table, asked.record)) &&
+          (await collections.openRecordAt(reached.datasetId, asked.table, asked.record, here)) &&
           here()
         )
           router.push("/collection-record");

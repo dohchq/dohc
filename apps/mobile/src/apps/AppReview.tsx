@@ -393,7 +393,7 @@ function Review({
             {appWords.earlierVersions}
           </Text>
           {review.previousVersions.map((prev) => {
-            const approved = appWords.approvedOn(publishedOn(prev.approvedAtMs));
+            const approved = appWords.approvedOn(formatDay(prev.approvedAtMs));
             const rev = appWords.sourceRevision(shortVersion(prev));
             const params = {
               id: prev.publicationId,
