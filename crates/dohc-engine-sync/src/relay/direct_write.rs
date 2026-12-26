@@ -1482,6 +1482,14 @@ fn record_direct_write_result(
                     {
                         Some("A Collection rule file changed or the path is already in use.")
                     }
+                    DirectWriteResult::Stale { .. }
+                        if write.request.changes[0].based_on_path.is_none()
+                            && write.request.changes[0].after_path.as_deref().is_some_and(
+                                |path| path.rsplit('/').next() == Some(COLLECTION_SCHEMA_FILE),
+                            ) =>
+                    {
+                        Some("The Collection folder is already in use.")
+                    }
                     DirectWriteResult::Stale { .. } if page => {
                         Some("This page name is taken. Use New page to create another page.")
                     }

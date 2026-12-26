@@ -355,6 +355,42 @@ fn a_stale_or_refused_write_is_not_sent_again_and_stays_available_to_send_change
 }
 
 #[test]
+fn a_stale_collection_batch_identifies_the_folder_conflict() {
+    let (_scratch, _path, mut engine) = proposal_fixture(&["schema", "record"]);
+    let folder = "shared/docs/Recipes";
+    for (object, name, text, at) in [
+        ("schema", "collection.yaml", "schema", 1_001),
+        ("record", "One.md", "record", 1_002),
+    ] {
+        let path = format!("{folder}/{name}");
+        journal_local_moment(
+            &mut engine,
+            &create_moment(&format!("m-{object}"), object, &path, text),
+            at,
+        );
+    }
+    let relay = PagedShareRelay::new([], []);
+    relay.collection_write_answers.lock().unwrap().push_back(Ok(
+        ShareCollectionWriteResponse::Stale {
+            path: folder.into(),
+            current_blob_sha256: None,
+        },
+    ));
+    let client = RelaySyncClient::new(relay);
+    assert_eq!(push(&client, &mut engine).writes.len(), 1);
+    let reason: String = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT refusal_reason FROM share_direct_write_marks WHERE object_id='record'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(reason, "The Collection folder is already in use.");
+}
+
+#[test]
 fn direct_push_writes_nothing_below_edit_or_on_another_version() {
     let (_scratch, _path, mut engine) = proposal_fixture(&["v1", "v2"]);
     journal_local_moment(
