@@ -144,14 +144,16 @@ describe("dataset form frontend", () => {
     await f.reply({ ok: true, value: { result: { rows: [], nextCursor: null } } });
     const search = document.querySelector<HTMLInputElement>('input[type="search"]')!;
     search.value = "Blue";
-    const composing = new KeyboardEvent("keydown", {
-      key: "Enter",
-      isComposing: true,
-      cancelable: true,
-    });
-    search.dispatchEvent(composing);
-    expect(composing.defaultPrevented).toBe(false);
-    expect(f.requests).toHaveLength(1);
+    for (const composition of [{ isComposing: true }, { keyCode: 229 }]) {
+      const composing = new KeyboardEvent("keydown", {
+        key: "Enter",
+        cancelable: true,
+        ...composition,
+      });
+      search.dispatchEvent(composing);
+      expect(composing.defaultPrevented).toBe(false);
+      expect(f.requests).toHaveLength(1);
+    }
     const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
     search.dispatchEvent(enter);
     expect(enter.defaultPrevented).toBe(true);

@@ -275,7 +275,7 @@ for (const item of controls.filter(item => item.field.relation)) {
   };
   item.searchButton.addEventListener("click", () => void load(false));
   item.search.addEventListener("keydown", event => {
-    if (event.key !== "Enter" || event.isComposing) return;
+    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     void load(false);
   });

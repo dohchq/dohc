@@ -204,6 +204,7 @@ describe("dataset form generation", () => {
     expect(generate({ ...numeric, generatedOperations }).files["frontend.js"]).toContain(
       '"numericLabelFilter":true',
     );
-    expect(generate(numeric).files["frontend.js"]).not.toContain('"numericLabelFilter":true');
+    const customRead = generate({ ...numeric, generatedOperations: new Set(["register"]) });
+    expect(customRead.files["frontend.js"]).not.toContain('"numericLabelFilter":true');
   });
 });
