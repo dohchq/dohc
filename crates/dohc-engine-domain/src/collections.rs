@@ -58,24 +58,6 @@ pub enum CollectionFieldType {
     Button,
 }
 
-impl CollectionFieldType {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "text" => Some(Self::Text),
-            "number" => Some(Self::Number),
-            "checkbox" => Some(Self::Checkbox),
-            "date" => Some(Self::Date),
-            "select" => Some(Self::Select),
-            "multi-select" => Some(Self::MultiSelect),
-            "person" => Some(Self::Person),
-            "relation" => Some(Self::Relation),
-            "url" => Some(Self::Url),
-            "button" => Some(Self::Button),
-            _ => None,
-        }
-    }
-}
-
 /// The colors an option can take. Each names one of the app's identity hues.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -88,22 +70,6 @@ pub enum OptionColor {
     Indigo,
     Plum,
     Rose,
-}
-
-impl OptionColor {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "gray" => Some(Self::Gray),
-            "rust" => Some(Self::Rust),
-            "amber" => Some(Self::Amber),
-            "teal" => Some(Self::Teal),
-            "blue" => Some(Self::Blue),
-            "indigo" => Some(Self::Indigo),
-            "plum" => Some(Self::Plum),
-            "rose" => Some(Self::Rose),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -176,17 +142,6 @@ pub enum ViewKind {
     Calendar,
 }
 
-impl ViewKind {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "table" => Some(Self::Table),
-            "board" => Some(Self::Board),
-            "calendar" => Some(Self::Calendar),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewSortDirection {
@@ -211,7 +166,7 @@ pub struct ViewDefinition {
     pub date_field: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CollectionSchema {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -219,18 +174,6 @@ pub struct CollectionSchema {
     pub icon: Option<String>,
     pub fields: Vec<FieldDefinition>,
     pub views: Vec<ViewDefinition>,
-}
-
-impl CollectionSchema {
-    fn empty() -> Self {
-        Self {
-            name: None,
-            description: None,
-            icon: None,
-            fields: Vec::new(),
-            views: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -714,6 +657,13 @@ fn mapping_get<'a>(mapping: &'a MappingOwned, key: &str) -> Option<&'a YamlOwned
     })
 }
 
+/// Schema enum names use the same spelling in YAML and on the wire.
+fn schema_enum<'a, T: Deserialize<'a>>(name: &'a str) -> Option<T> {
+    use serde::de::value::{BorrowedStrDeserializer, Error};
+
+    T::deserialize(BorrowedStrDeserializer::<Error>::new(name)).ok()
+}
+
 fn yaml_key_text(value: &YamlOwned) -> Option<String> {
     if let Some(text) = value.as_str() {
         Some(text.to_owned())
@@ -909,7 +859,7 @@ fn parse_option_colors(
                 color_path,
             );
         } else if let Some(color) = color.and_then(YamlOwned::as_str) {
-            match OptionColor::parse(color) {
+            match schema_enum::<OptionColor>(color) {
                 Some(color) => {
                     colors.insert(key, color);
                 }
@@ -964,12 +914,7 @@ fn parse_fields(
             continue;
         };
         let path = property_path("/fields", &name);
-        if normalized_name_counts
-            .get(&name)
-            .copied()
-            .unwrap_or_default()
-            > 1
-        {
+        if normalized_name_counts[&name] > 1 {
             push_reason(
                 reasons,
                 CollectionSchemaReasonCode::FieldNameCollision,
@@ -1008,7 +953,7 @@ fn parse_fields(
             );
             continue;
         };
-        let Some(field_type) = CollectionFieldType::parse(raw_type) else {
+        let Some(field_type) = schema_enum::<CollectionFieldType>(raw_type) else {
             push_reason(
                 reasons,
                 CollectionSchemaReasonCode::UnknownFieldType,
@@ -1017,9 +962,16 @@ fn parse_fields(
             continue;
         };
 
-        match field_type {
+        let allowed: &[&str] = match field_type {
             CollectionFieldType::Select | CollectionFieldType::MultiSelect => {
-                report_unknown_properties(field, &["type", "options", "colors"], &path, reasons);
+                &["type", "options", "colors"]
+            }
+            CollectionFieldType::Relation => &["type", "collection", "many"],
+            _ => &["type"],
+        };
+        report_unknown_properties(field, allowed, &path, reasons);
+        let definition = match field_type {
+            CollectionFieldType::Select | CollectionFieldType::MultiSelect => {
                 let options = parse_options(
                     mapping_get(field, "options"),
                     &format!("{path}/options"),
@@ -1031,22 +983,21 @@ fn parse_fields(
                     &format!("{path}/colors"),
                     reasons,
                 );
-                fields.push(match field_type {
-                    CollectionFieldType::Select => FieldDefinition::Select {
+                if field_type == CollectionFieldType::Select {
+                    FieldDefinition::Select {
                         name,
                         options,
                         colors,
-                    },
-                    CollectionFieldType::MultiSelect => FieldDefinition::MultiSelect {
+                    }
+                } else {
+                    FieldDefinition::MultiSelect {
                         name,
                         options,
                         colors,
-                    },
-                    _ => unreachable!("match arm only admits select Field types"),
-                });
+                    }
+                }
             }
             CollectionFieldType::Relation => {
-                report_unknown_properties(field, &["type", "collection", "many"], &path, reasons);
                 let collection = read_required_text(field, "collection", &path, reasons);
                 let many_path = format!("{path}/many");
                 let many = match mapping_get(field, "many") {
@@ -1070,38 +1021,33 @@ fn parse_fields(
                         }
                     },
                 };
-                if let Some(collection) = collection {
-                    if is_workspace_relative_collection_path(&collection) {
-                        if let Some(many) = many {
-                            fields.push(FieldDefinition::Relation {
-                                name,
-                                collection,
-                                many,
-                            });
-                        }
-                    } else {
-                        push_reason(
-                            reasons,
-                            CollectionSchemaReasonCode::InvalidRelationTarget,
-                            format!("{path}/collection"),
-                        );
-                    }
+                let Some(collection) = collection else {
+                    continue;
+                };
+                if !is_workspace_relative_collection_path(&collection) {
+                    push_reason(
+                        reasons,
+                        CollectionSchemaReasonCode::InvalidRelationTarget,
+                        format!("{path}/collection"),
+                    );
+                    continue;
+                }
+                let Some(many) = many else { continue };
+                FieldDefinition::Relation {
+                    name,
+                    collection,
+                    many,
                 }
             }
-            _ => {
-                report_unknown_properties(field, &["type"], &path, reasons);
-                fields.push(match field_type {
-                    CollectionFieldType::Text => FieldDefinition::Text { name },
-                    CollectionFieldType::Number => FieldDefinition::Number { name },
-                    CollectionFieldType::Checkbox => FieldDefinition::Checkbox { name },
-                    CollectionFieldType::Date => FieldDefinition::Date { name },
-                    CollectionFieldType::Person => FieldDefinition::Person { name },
-                    CollectionFieldType::Url => FieldDefinition::Url { name },
-                    CollectionFieldType::Button => FieldDefinition::Button { name },
-                    _ => unreachable!("match arm only admits scalar and button Field types"),
-                });
-            }
-        }
+            CollectionFieldType::Text => FieldDefinition::Text { name },
+            CollectionFieldType::Number => FieldDefinition::Number { name },
+            CollectionFieldType::Checkbox => FieldDefinition::Checkbox { name },
+            CollectionFieldType::Date => FieldDefinition::Date { name },
+            CollectionFieldType::Person => FieldDefinition::Person { name },
+            CollectionFieldType::Url => FieldDefinition::Url { name },
+            CollectionFieldType::Button => FieldDefinition::Button { name },
+        };
+        fields.push(definition);
     }
     fields
 }
@@ -1180,18 +1126,17 @@ fn parse_sort(
                 );
                 None
             }
-            Some(value) => match value.as_str() {
-                Some("asc") => Some(ViewSortDirection::Asc),
-                Some("desc") => Some(ViewSortDirection::Desc),
-                _ => {
+            Some(value) => value
+                .as_str()
+                .and_then(schema_enum::<ViewSortDirection>)
+                .or_else(|| {
                     push_reason(
                         reasons,
                         CollectionSchemaReasonCode::InvalidSortDirection,
                         direction_path,
                     );
                     None
-                }
-            },
+                }),
         };
         if let Some(field) = field {
             if let Some(code) = value_field_reason_code(&field, field_names, button_names) {
@@ -1300,7 +1245,7 @@ fn parse_views(
         let name = read_required_text(view, "name", &path, reasons);
         let raw_kind = read_required_text(view, "kind", &path, reasons);
         let kind = raw_kind.and_then(|raw_kind| {
-            ViewKind::parse(&raw_kind).or_else(|| {
+            schema_enum::<ViewKind>(&raw_kind).or_else(|| {
                 push_reason(
                     reasons,
                     CollectionSchemaReasonCode::UnknownViewKind,
@@ -1364,7 +1309,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     if yaml_text.trim().is_empty() {
         return CollectionSchemaParseResult {
             status: CollectionSchemaStatus::Valid,
-            schema: CollectionSchema::empty(),
+            schema: CollectionSchema::default(),
             reasons: Vec::new(),
         };
     }
@@ -1374,7 +1319,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     if documents.is_empty() {
         return CollectionSchemaParseResult {
             status: CollectionSchemaStatus::Valid,
-            schema: CollectionSchema::empty(),
+            schema: CollectionSchema::default(),
             reasons: Vec::new(),
         };
     }
@@ -1452,7 +1397,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
 fn degraded_document(code: CollectionSchemaReasonCode) -> CollectionSchemaParseResult {
     CollectionSchemaParseResult {
         status: CollectionSchemaStatus::Degraded,
-        schema: CollectionSchema::empty(),
+        schema: CollectionSchema::default(),
         reasons: vec![CollectionSchemaReason {
             code,
             path: String::new(),
@@ -3300,6 +3245,12 @@ pub fn moment_author_list_json(author: &Value) -> String {
     Value::Array(vec![author.clone()]).to_string()
 }
 
+fn is_bounded_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= dohc_engine_storage::MAX_IDENTIFIER_BYTES
+        && !value.chars().any(char::is_control)
+}
+
 impl ChangeAttribution {
     /// Bounds every declared field. Both wire entry points (the engine's
     /// `ydoc.recordUpdate` params and the replicated `ydoc.update` payload)
@@ -3307,9 +3258,7 @@ impl ChangeAttribution {
     /// bounded values.
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(on_behalf_of) = &self.on_behalf_of
-            && (on_behalf_of.is_empty()
-                || on_behalf_of.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || on_behalf_of.chars().any(char::is_control))
+            && !is_bounded_identifier(on_behalf_of)
         {
             return Err("attribution onBehalfOf must be non-empty and bounded");
         }
@@ -3320,10 +3269,7 @@ impl ChangeAttribution {
             if self.actor_kind != ChangeActorKind::Automation {
                 return Err("only an automation's attribution names a run");
             }
-            if run.claim_id.is_empty()
-                || run.claim_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || run.claim_id.chars().any(char::is_control)
-            {
+            if !is_bounded_identifier(&run.claim_id) {
                 return Err("attribution run claim id must be non-empty and bounded");
             }
             if run.automation_name.trim().is_empty()
@@ -3337,10 +3283,7 @@ impl ChangeAttribution {
             if self.actor_kind != ChangeActorKind::Agent {
                 return Err("only an agent's attribution names an agent run");
             }
-            if agent_run_id.is_empty()
-                || agent_run_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || agent_run_id.chars().any(char::is_control)
-            {
+            if !is_bounded_identifier(agent_run_id) {
                 return Err("attribution agentRunId must be non-empty and bounded");
             }
         }
@@ -3391,9 +3334,7 @@ impl AutomationDeclaration {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.automation_id.is_empty()
-            || self.automation_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-            || self.automation_id.chars().any(char::is_control)
+        if !is_bounded_identifier(&self.automation_id)
             || self.attribution.actor_kind != ChangeActorKind::Automation
         {
             return Err("invalid automation declaration");
@@ -3439,10 +3380,7 @@ impl AgentDeclaration {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.agent_id.is_empty()
-            || self.agent_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-            || self.agent_id.chars().any(char::is_control)
-        {
+        if !is_bounded_identifier(&self.agent_id) {
             return Err("agent declaration agentId must be non-empty and bounded");
         }
         self.attribution().validate()
