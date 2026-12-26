@@ -25,17 +25,12 @@ Live editing covers existing Markdown documents on the main version.
 Moving, deleting, or replacing an enrolled document pauses its live editing.
 The server preserves its accepted state; it does not silently bind that state to a different file.
 
-Releases ship for Windows x64, macOS arm64 (Apple silicon), and Linux x64.
-There is no build for Intel Macs.
 On macOS, move dohc to Applications before saving an MCP configuration.
 On Linux, dohc keeps the AppImage's MCP launcher and its Node.js at a stable path.
 If you move or rename an installed app, create its MCP configuration again.
 After dohc updates, restart your agent or reconnect its dohc server.
 
-Every release target compiles Collection actions. App publishing and local app
-launch need the installed app compiler. It ships for Windows x64, Apple silicon
-Macs with macOS 13.5 or later, and Linux x64 with Linux 5.13 or later and Landlock
-enabled. Linux arm64 does not include the app compiler's Node.js runtime.
+Every release target compiles Collection actions. Linux arm64 does not include the app compiler's Node.js runtime.
 Reading a shared app in a browser does not require that compiler.
 
 The [app backend guide](../how-to/app-backend.md) covers local launch, sharing,

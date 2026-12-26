@@ -8,12 +8,12 @@ You can start in the desktop app. For the command examples, keep dohc open and r
 
 Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
 
-1. Press Ctrl+K (⌘K on a Mac), choose **New app**, then **New list and form**. Name the list `Club signups`. Keep **Name** and add a field for each extra question.
-2. Choose **Create list and continue**. This saves a Data Collection. Pick the fields to show, then choose **Create form**.
+1. Open **Add to canvas**, choose **Table**, then **New table**. Name it `Club signups` and choose **Create**. Add a field for each extra question.
+2. Choose **Create form** from the table menu. Pick the fields to show, then choose **Create form**.
 3. Review what the app can do. **Approve and open** lets you run it on this computer. Sharing takes a separate step.
-4. Submit a name. Choose **View records** to find it in **Club signups**. This is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
+4. Submit a name, then return to the **Club signups** table on your canvas. The submission is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
 
-Already have a list? Open its Data Collection and choose **Create form**. You can also start here if you closed the form setup after creating your list.
+Already have a list? Open its Data Collection and choose **Create form**.
 The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.
 For a related-record field, first [offer choices for it](#offer-choices-for-a-related-record). Those choices also give the form a read action.
 
@@ -158,7 +158,6 @@ For work that should run whether or not an agent is waiting, use an [automation]
 
 Manage explicit data grants through **Access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
-On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
 Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for that verb's fields.
 The [CLI, MCP, and SDK reference](../reference/cli-mcp-sdk.md) also lists each verb's result, and shows how an app page calls an approved operation.
 For React, backend hooks, UI components, and charts without vendoring `node_modules`, see the [built-in app kit reference](../reference/app-kit.md).
@@ -221,7 +220,7 @@ Add one to an action in `dataset.json`:
 ```
 
 - `rowStamp` on a create writes the caller into the field. `rowFilter` on a read, edit, or delete reaches only records whose field holds the caller.
-- `caller.id` is a member's account, or a share-link visitor's sign-in. A visitor who hasn't signed in is refused with `sign_in_required`. The app can offer **Sign in** with [`useAppUser`](../reference/app-kit.md#who-signed-in-on-a-share-link-useappuser), and one sign-in covers the apps on that link.
+- `caller.id` identifies a named recipient's account or a share-link visitor's sign-in. A visitor who hasn't signed in is refused with `sign_in_required`. The app can offer **Sign in** with [`useAppUser`](../reference/app-kit.md#who-signed-in-on-a-share-link-useappuser), and one sign-in covers the apps on that link.
 - `caller.grantId` is the share the caller came through. Every visitor of one share link has the same one.
 - The field must be optional text and not the record ID. Only Owner creates and edits may write it, so nobody else can claim or hand off a record.
 - The owner and automations reach every record. Records they create belong to no one.
