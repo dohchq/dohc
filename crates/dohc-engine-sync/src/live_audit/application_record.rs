@@ -1037,14 +1037,22 @@ fn parse_event_envelope(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
 ) -> Result<(EventPayload, ParsedRecord), SyncError> {
-    let payload: EventPayload = serde_json::from_value(op.payload.clone())
+    parse_event_payload(tx, &op.workspace_id, &op.payload)
+}
+
+fn parse_event_payload(
+    tx: &Transaction<'_>,
+    workspace: &str,
+    value: &serde_json::Value,
+) -> Result<(EventPayload, ParsedRecord), SyncError> {
+    let payload: EventPayload = serde_json::from_value(value.clone())
         .map_err(|_| invalid("invalid live audit application payload"))?;
-    if serde_json::to_value(&payload).map_err(SyncError::corrupt)? != op.payload {
+    if serde_json::to_value(&payload).map_err(SyncError::corrupt)? != *value {
         return Err(invalid("noncanonical live audit application payload"));
     }
     let routing = [
         payload.relay_database_namespace.as_str(),
-        op.workspace_id.as_str(),
+        workspace,
         payload.main_version_id.as_str(),
         payload.object_id.as_str(),
         payload.lineage_claim_id.as_str(),
@@ -1053,7 +1061,7 @@ fn parse_event_envelope(
         return Err(invalid("invalid live audit event count"));
     }
     preceding(tx, routing, payload.event_count)?;
-    let record = parse(tx, &op.workspace_id, &payload.manifest)?;
+    let record = parse(tx, workspace, &payload.manifest)?;
     if scope(
         &record.header.relay_database_namespace,
         &record.accepted.binding,
@@ -1064,6 +1072,129 @@ fn parse_event_envelope(
         return Err(invalid("live audit routing differs"));
     }
     Ok((payload, record))
+}
+
+fn published_payload(
+    tx: &Transaction<'_>,
+    workspace: &str,
+    origin: &str,
+    seq: i64,
+) -> Result<serde_json::Value, SyncError> {
+    let saved: String = tx
+        .query_row(
+            "SELECT payload_json FROM replication_log
+          WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4",
+            params![workspace, origin, seq, EVENT_OP],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
+    serde_json::from_str(&saved).map_err(SyncError::corrupt)
+}
+
+/// Only the final content coordinate changes. Stream the canonical metadata
+/// unchanged, including large first-seen ranges, without collecting the record.
+pub(super) fn rebase_events(
+    tx: &Transaction<'_>,
+    workspace: &str,
+    old: &str,
+    first: i64,
+    new: &str,
+) -> Result<(), SyncError> {
+    use std::io::Read;
+
+    let mut query = tx
+        .prepare(
+            "SELECT origin_seq FROM live_audit_event_publications
+          WHERE workspace_id=?1 AND origin_id=?2",
+        )
+        .map_err(SyncError::corrupt)?;
+    let events = query
+        .query_map(params![workspace, new], |row| row.get::<_, i64>(0))
+        .map_err(SyncError::corrupt)?;
+    for seq in events {
+        let seq = seq.map_err(SyncError::corrupt)?;
+        let value = published_payload(tx, workspace, new, seq)?;
+        let (mut payload, record) = parse_event_payload(tx, workspace, &value)?;
+        let mut suffix = record.suffix;
+        if suffix.content_coordinate.origin_id != old
+            || suffix.content_coordinate.origin_seq < first
+        {
+            continue;
+        }
+
+        let length = payload
+            .manifest
+            .byte_length
+            .checked_sub(suffix_bytes(&suffix)?.len() as u64)
+            .ok_or_else(|| invalid("invalid live audit suffix"))?;
+        let mut reader = ChunkReader::new(tx, &payload.manifest)?.take(length);
+        let mut writer = ChunkWriter::new(tx);
+        if std::io::copy(&mut reader, &mut writer).map_err(SyncError::corrupt)? != length {
+            return Err(SyncError::BlobInvalid);
+        }
+        let old_seq = suffix.content_coordinate.origin_seq;
+        suffix.content_coordinate.origin_id = new.to_owned();
+        suffix.content_coordinate.origin_seq -= first;
+        writer
+            .write_all(&suffix_bytes(&suffix)?)
+            .map_err(SyncError::corrupt)?;
+        let manifest = writer.finish()?;
+        parse(tx, workspace, &manifest)?;
+        retain_manifest(tx, &manifest, &payload.update_blob_sha256)?;
+
+        let changed = tx
+            .execute(
+                &format!(
+                    "UPDATE live_audit_events SET record_digest=?7
+                       WHERE {SCOPE} AND event_count=?6 AND record_digest=?8"
+                ),
+                params![
+                    payload.relay_database_namespace,
+                    workspace,
+                    payload.main_version_id,
+                    payload.object_id,
+                    payload.lineage_claim_id,
+                    payload.event_count,
+                    manifest.record_digest,
+                    payload.manifest.record_digest
+                ],
+            )
+            .map_err(SyncError::persist)?;
+        if changed != 1 {
+            return Err(invalid("published live audit source changed"));
+        }
+        tx.execute(
+            "UPDATE live_audit_projection_contributions SET record_digest=?1
+              WHERE workspace_id=?2 AND origin_id=?3 AND origin_seq=?4 AND record_digest=?5",
+            params![
+                manifest.record_digest,
+                workspace,
+                old,
+                old_seq,
+                payload.manifest.record_digest
+            ],
+        )
+        .map_err(SyncError::persist)?;
+        payload.manifest = manifest;
+        tx.execute(
+            "UPDATE replication_log SET payload_json=?1 WHERE workspace_id=?2 AND origin_id=?3 AND origin_seq=?4",
+            params![serde_json::to_string(&payload).map_err(SyncError::corrupt)?, workspace, new, seq],
+        ).map_err(SyncError::persist)?;
+    }
+    // Contributions and their materialized union follow the content update.
+    // A moment's baseline belongs to its old coordinate-derived moment id.
+    tx.execute(
+        "UPDATE live_audit_projection_contributions SET origin_id=?1,origin_seq=origin_seq-?2
+          WHERE workspace_id=?3 AND origin_id=?4 AND origin_seq>=?2",
+        params![new, first, workspace, old],
+    )
+    .map_err(SyncError::persist)?;
+    tx.execute(
+        "UPDATE live_audit_projection_authors SET origin_id=?1,origin_seq=origin_seq-?2,moment_base_json=NULL
+          WHERE workspace_id=?3 AND origin_id=?4 AND origin_seq>=?2",
+        params![new, first, workspace, old],
+    ).map_err(SyncError::persist)?;
+    Ok(())
 }
 
 fn confirm_record_authors(
@@ -1262,7 +1393,19 @@ pub fn journal_live_event_in_tx(
         evidence_digest: evidence,
         update_byte_length: usize::try_from(update_byte_length).map_err(SyncError::corrupt)?,
     };
-    let existing:Option<BaseCoordinate>=tx.query_row("SELECT origin_id,origin_seq FROM replication_log WHERE workspace_id=?1 AND op_kind='ydoc.update' AND json_extract(payload_json,'$.versionId')=?2 AND json_extract(payload_json,'$.objectId')=?3 AND json_extract(payload_json,'$.lineageClaimId')=?4 AND json_extract(payload_json,'$.updateBlobSha256')=?5 AND json_extract(payload_json,'$.path')=?6 AND json_extract(payload_json,'$.contentKind')='richdoc' ORDER BY origin_id,origin_seq LIMIT 1",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,update,path],|r|Ok(BaseCoordinate{origin_id:r.get(0)?,origin_seq:r.get(1)?})).optional().map_err(SyncError::corrupt)?;
+    // The same edit can occur more than once in the log. A retry must use
+    // the exact copy named by the publication, even after an origin changes.
+    let published = published
+        .map(|(origin, seq)| {
+            published_payload(tx, &binding.workspace_id, &origin, seq).map(|value| (seq, value))
+        })
+        .transpose()?;
+    let existing = if let Some((_, value)) = &published {
+        let (_, record) = parse_event_payload(tx, &binding.workspace_id, value)?;
+        Some(record.suffix.content_coordinate)
+    } else {
+        tx.query_row("SELECT origin_id,origin_seq FROM replication_log WHERE workspace_id=?1 AND op_kind='ydoc.update' AND json_extract(payload_json,'$.versionId')=?2 AND json_extract(payload_json,'$.objectId')=?3 AND json_extract(payload_json,'$.lineageClaimId')=?4 AND json_extract(payload_json,'$.updateBlobSha256')=?5 AND json_extract(payload_json,'$.path')=?6 AND json_extract(payload_json,'$.contentKind')='richdoc' ORDER BY origin_id,origin_seq LIMIT 1",params![binding.workspace_id,binding.main_version_id,binding.object_id,binding.lineage_claim_id,update,path],|r|Ok(BaseCoordinate{origin_id:r.get(0)?,origin_seq:r.get(1)?})).optional().map_err(SyncError::corrupt)?
+    };
     let content_coordinate = if let Some(existing) = existing {
         existing
     } else {
@@ -1335,10 +1478,8 @@ pub fn journal_live_event_in_tx(
         update_blob_sha256: update,
     };
     let payload = serde_json::to_value(payload).map_err(SyncError::corrupt)?;
-    if let Some((origin, seq)) = published {
-        let saved:String=tx.query_row("SELECT payload_json FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND op_kind=?4",params![binding.workspace_id,origin,seq,EVENT_OP],|r|r.get(0)).map_err(SyncError::corrupt)?;
-        if serde_json::from_str::<serde_json::Value>(&saved).map_err(SyncError::corrupt)? != payload
-        {
+    if let Some((seq, saved)) = published {
+        if saved != payload {
             return Err(invalid("published live audit source changed"));
         }
         return Ok(Some(seq));
