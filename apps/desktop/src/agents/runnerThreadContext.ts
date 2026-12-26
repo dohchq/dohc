@@ -1,3 +1,5 @@
+import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
+import { automationWakeBody } from "../automations/automationAgentWake";
 import type { AwaitableAgentDispatchStore } from "./awaitableAgentDispatchStore";
 import { roomThreadTitle } from "../workspaces/roomReads";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
@@ -58,7 +60,10 @@ function messageForMarkdown(
   return {
     id: message.id,
     author: { kind: message.author.kind, displayName: message.author.displayName },
-    body: message.body,
+    body:
+      message.automation && message.id.startsWith(OWNER_WAKE_PREFIX)
+        ? automationWakeBody(message.author.displayName, message.body)
+        : message.body,
     createdAtMs: message.createdAtMs,
     ...(message.parentMessageId ? { parentMessageId: message.parentMessageId } : {}),
     ...(decision ? { decisionState: decision.state } : {}),
