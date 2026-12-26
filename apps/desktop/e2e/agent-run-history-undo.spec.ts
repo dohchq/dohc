@@ -237,6 +237,7 @@ async function saveFromWindow(page: Page, path: string, text: string): Promise<v
       const api = window.dohcDesktop!;
       const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
       const read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+      if (read.truncated) throw new Error(`Cannot save ${path} after a truncated read.`);
       const written = await api.writeWorkspaceText({
         workspaceId,
         relativePath: path,
