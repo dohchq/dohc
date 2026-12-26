@@ -19,72 +19,66 @@ import {
 
 afterEach(closeTestStorages);
 
-function update(payload: Record<string, unknown>, originSeq = 0) {
-  return { originSeq, opKind: "ydoc.update", payload, recordedAtMs: 1 };
+function update(payload: Record<string, unknown>) {
+  return { originSeq: 0, opKind: "ydoc.update", payload, recordedAtMs: 1 };
 }
 const context = { kind: "account", accountId: "alice" };
 const snapshot: LiveAuthorSnapshot = [{ kind: "human", humanId: "alice", humanName: "Alice" }];
 
 describe("ordinary admitted authorship", () => {
-  it.each(["moment.append"])(
-    "names solo owner typing on %s without trusting a client name",
-    async (opKind) => {
-      const storage = await testStorage();
-      const handler = testHandler(storage, { lookupUserDisplayName: () => "Alice" });
-      await claimWorkspace(handler, "alice", "workspace");
-      const sha = await putBlob(handler, "alice", "workspace", "Owner typing");
-      const payload = {
-        authorContext: context,
-        ...(opKind === "moment.append"
-          ? {
-              momentId: "solo-moment",
-              versionId: "main",
-              objectId: "doc",
-              path: "doc.md",
-              operation: "write",
-              payloadAfterPath: "doc.md",
-              payloadAfterBlobSha256: sha,
-            }
-          : {}),
-      };
-      expect(
-        (
-          await handler(
-            request(
-              "alice",
-              "/sync/workspace/log",
-              jsonBody({ originId: "solo-device", ops: [{ ...update(payload), opKind }] }),
-            ),
-          )
-        ).status,
-      ).toBe(200);
-      expect(
-        storage.fetchLogCoordinate({
-          workspaceId: "workspace",
-          originId: "solo-device",
-          originSeq: 0,
-        })?.admittedAuthorSnapshot,
-      ).toEqual(snapshot);
-      if (opKind === "moment.append") {
-        const queries = createShareReadQueries(storage, 500);
-        for (const audience of ["authenticated", "accountless"] as const) {
-          const page = queries.filteredLogPage(
-            "workspace",
-            "share",
-            () => ({ paths: ["doc.md"], versionId: null, access: "view" }),
-            0,
-            10,
-            audience,
-          );
-          expect(page.ops).toHaveLength(1);
-          expect(page.ops[0]!.payload).not.toHaveProperty("authorContext");
-          if (audience === "authenticated")
-            expect(page.ops[0]!.payload).toHaveProperty("authors", snapshot);
-          else expect(page.ops[0]!.payload).not.toHaveProperty("authors");
-        }
-      }
-    },
-  );
+  it("names solo owner typing on moment.append without trusting a client name", async () => {
+    const storage = await testStorage();
+    const handler = testHandler(storage, { lookupUserDisplayName: () => "Alice" });
+    await claimWorkspace(handler, "alice", "workspace");
+    const sha = await putBlob(handler, "alice", "workspace", "Owner typing");
+    const payload = {
+      authorContext: context,
+      momentId: "solo-moment",
+      versionId: "main",
+      objectId: "doc",
+      path: "doc.md",
+      operation: "write",
+      payloadAfterPath: "doc.md",
+      payloadAfterBlobSha256: sha,
+    };
+    expect(
+      (
+        await handler(
+          request(
+            "alice",
+            "/sync/workspace/log",
+            jsonBody({
+              originId: "solo-device",
+              ops: [{ originSeq: 0, opKind: "moment.append", payload, recordedAtMs: 1 }],
+            }),
+          ),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      storage.fetchLogCoordinate({
+        workspaceId: "workspace",
+        originId: "solo-device",
+        originSeq: 0,
+      })?.admittedAuthorSnapshot,
+    ).toEqual(snapshot);
+    const queries = createShareReadQueries(storage, 500);
+    for (const audience of ["authenticated", "accountless"] as const) {
+      const page = queries.filteredLogPage(
+        "workspace",
+        "share",
+        () => ({ paths: ["doc.md"], versionId: null, access: "view" }),
+        0,
+        10,
+        audience,
+      );
+      expect(page.ops).toHaveLength(1);
+      expect(page.ops[0]!.payload).not.toHaveProperty("authorContext");
+      if (audience === "authenticated")
+        expect(page.ops[0]!.payload).toHaveProperty("authors", snapshot);
+      else expect(page.ops[0]!.payload).not.toHaveProperty("authors");
+    }
+  });
 
   it("uses the authenticated account and trusted name while retaining declared agent fields and payload bytes", async () => {
     const payload = {
@@ -108,31 +102,23 @@ describe("ordinary admitted authorship", () => {
     expect(lookup).toHaveBeenCalledExactlyOnceWith("alice");
   });
 
-  it.each(["ydoc.update"])(
-    "refuses a %s whose recording context declares a personal agent",
-    async (opKind) => {
-      const agent = { agentId: `p-${"a".repeat(26)}`, agentName: "Helper" };
-      await expect(
-        parseAuthenticatedLogOps(
-          [{ ...update({ authorContext: { ...context, agent } }), opKind }],
-          "alice",
-          () => "Alice",
-        ),
-      ).rejects.toMatchObject({ code: "authorship_mismatch" });
-      await expect(
-        parseAuthenticatedLogOps(
-          [
-            {
-              ...update({ authorContext: { ...context, agent: { ...agent, agentId: "helper" } } }),
-              opKind,
-            },
-          ],
-          "alice",
-          () => "Alice",
-        ),
-      ).resolves.toHaveLength(1);
-    },
-  );
+  it("refuses a ydoc.update whose recording context declares a personal agent", async () => {
+    const agent = { agentId: `p-${"a".repeat(26)}`, agentName: "Helper" };
+    await expect(
+      parseAuthenticatedLogOps(
+        [update({ authorContext: { ...context, agent } })],
+        "alice",
+        () => "Alice",
+      ),
+    ).rejects.toMatchObject({ code: "authorship_mismatch" });
+    await expect(
+      parseAuthenticatedLogOps(
+        [update({ authorContext: { ...context, agent: { ...agent, agentId: "helper" } } })],
+        "alice",
+        () => "Alice",
+      ),
+    ).resolves.toHaveLength(1);
+  });
 
   it("keeps the first admitted snapshot through renamed account retries, restart and every owner retrieval path", async () => {
     const storage = await testStorage();
