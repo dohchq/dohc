@@ -13,7 +13,12 @@ import {
   jsonBody,
   putBlob,
   request,
-  sha256,
+  appendLog,
+  logOp,
+  moment,
+  nextOpSeq,
+  resetOpSeq,
+  type LogOp,
   testHandler,
   testStorage,
 } from "./testing";
@@ -42,99 +47,87 @@ const RECIPIENT = "recipient";
 const WORKSPACE = "workspace-a";
 const CONTENT = "what each file says";
 
-interface OwnerOp {
-  originSeq: number;
-  opKind: string;
-  payload: Record<string, unknown>;
-  recordedAtMs: number;
+function fileMoment(objectId: string, path: string, beforePath?: string) {
+  const originSeq = nextOpSeq();
+  return moment(path, CONTENT, {
+    originSeq,
+    momentId: `moment-${objectId}-${originSeq}`,
+    objectId,
+    operation: beforePath ? "rename" : "write",
+    beforePath: beforePath ?? null,
+    beforeContent: beforePath ? CONTENT : null,
+    payload: beforePath ? { beforePath, beforePresent: "null" } : {},
+  });
 }
 
-// The granter's own log, appended through the owner route in order. One
-// counter per test run keeps origin_seq dense, which the append route requires.
-class OwnerLog {
-  private seq = 0;
+function threadCreate(threadId: string, objectId: string, title: string) {
+  return logOp("chat.thread.create", {
+    threadId,
+    title,
+    createdAtMs: 100,
+    linkedAtMs: 101,
+    linkedObjectId: objectId,
+    linkedPathHint: "docs/hint-captured-once.md",
+  });
+}
 
-  constructor(private readonly h: SyncRelayHandler) {}
+function message(messageId: string, threadId: string, body: string, authorDisplayName = "Granter") {
+  return logOp("chat.message.append", {
+    messageId,
+    threadId,
+    authorKind: "human",
+    authorDisplayName,
+    authorUserId: GRANTER,
+    body,
+    createdAtMs: 200,
+  });
+}
 
-  private op(opKind: string, payload: Record<string, unknown>): OwnerOp {
-    const originSeq = this.seq++;
-    return { originSeq, opKind, payload, recordedAtMs: 1000 + originSeq };
-  }
+function pushOps(
+  h: SyncRelayHandler,
+  shareId: string,
+  ops: LogOp[],
+  originId = "recipient-origin",
+) {
+  return h(request(RECIPIENT, `/sync/shares/${shareId}/log`, jsonBody({ originId, ops })));
+}
 
-  moment(objectId: string, path: string, overrides: Record<string, unknown> = {}): OwnerOp {
-    return this.op("moment.append", {
-      momentId: `moment-${objectId}-${this.seq}`,
-      versionId: "main",
-      objectId,
-      path,
-      recordedAtMs: 1000 + this.seq,
-      operation: "write",
-      payloadBeforeBlobSha256: null,
-      payloadBeforePath: null,
-      payloadAfterBlobSha256: sha256(CONTENT),
-      payloadAfterPath: path,
-      metadata: { origin: "user" },
-      beforePresent: "null",
-      ...overrides,
-    });
-  }
-
-  // A rename carries both ends and keeps the object id, which is exactly why
-  // the relay can follow a file without a new op kind.
-  rename(objectId: string, before: string, after: string): OwnerOp {
-    return this.moment(objectId, after, {
-      operation: "rename",
-      payloadBeforePath: before,
-      payloadBeforeBlobSha256: sha256(CONTENT),
-      beforePath: before,
-      payloadAfterPath: after,
-    });
-  }
-
-  delete(objectId: string, path: string): OwnerOp {
-    return this.moment(objectId, path, {
-      operation: "delete",
-      payloadBeforePath: path,
-      payloadBeforeBlobSha256: sha256(CONTENT),
-      payloadAfterBlobSha256: null,
-      payloadAfterPath: null,
-    });
-  }
-
-  threadCreate(threadId: string, objectId: string, title: string): OwnerOp {
-    return this.op("chat.thread.create", {
+function recipientThread(threadId = "thread-recipient"): LogOp {
+  return {
+    originSeq: 0,
+    opKind: "chat.thread.create",
+    recordedAtMs: 5000,
+    payload: {
       threadId,
-      title,
-      createdAtMs: 100,
-      linkedAtMs: 101,
-      linkedObjectId: objectId,
-      linkedPathHint: "docs/hint-captured-once.md",
-    });
-  }
+      title: "A question",
+      createdAtMs: 5000,
+      linkedAtMs: 5000,
+      linkedPath: "docs/in.md",
+    },
+  };
+}
 
-  message(
-    messageId: string,
-    threadId: string,
-    body: string,
-    authorDisplayName = "Granter",
-  ): OwnerOp {
-    return this.op("chat.message.append", {
+function recipientMessage(
+  originSeq: number,
+  messageId: string,
+  threadId: string,
+  body: string,
+): LogOp {
+  const recordedAtMs = 5000 + originSeq;
+  return {
+    originSeq,
+    opKind: "chat.message.append",
+    recordedAtMs,
+    payload: {
       messageId,
       threadId,
       authorKind: "human",
-      authorDisplayName,
-      authorUserId: GRANTER,
+      authorDisplayName: "Recipient",
+      authorUserId: RECIPIENT,
       body,
-      createdAtMs: 200,
-    });
-  }
-
-  async append(...ops: OwnerOp[]): Promise<void> {
-    const response = await this.h(
-      request(GRANTER, `/sync/${WORKSPACE}/log`, jsonBody({ originId: "origin-a", ops })),
-    );
-    expect(response.status, await response.clone().text()).toBe(200);
-  }
+      createdAtMs: recordedAtMs,
+    },
+  };
 }
 
 async function claimWorkspace(h: SyncRelayHandler): Promise<void> {
@@ -167,18 +160,19 @@ function chatOps(
   return ops.filter((op) => op.opKind.startsWith("chat."));
 }
 
-async function seedWorkspace(h: SyncRelayHandler): Promise<OwnerLog> {
+async function seedWorkspace(h: SyncRelayHandler) {
   await claimWorkspace(h);
-  const log = new OwnerLog(h);
-  await log.append(
-    log.moment("object-in", "docs/in.md"),
-    log.moment("object-out", "notes/out.md"),
-    log.threadCreate("thread-in", "object-in", "About the shared file"),
-    log.threadCreate("thread-out", "object-out", "SENTINEL-OUT-OF-SELECTOR"),
-    log.message("m-in", "thread-in", "inside"),
-    log.message("m-out", "thread-out", "SENTINEL-OUT-OF-SELECTOR-BODY"),
+  resetOpSeq();
+  const append = (...ops: LogOp[]) => appendLog(h, GRANTER, WORKSPACE, ops);
+  await append(
+    fileMoment("object-in", "docs/in.md"),
+    fileMoment("object-out", "notes/out.md"),
+    threadCreate("thread-in", "object-in", "About the shared file"),
+    threadCreate("thread-out", "object-out", "SENTINEL-OUT-OF-SELECTOR"),
+    message("m-in", "thread-in", "inside"),
+    message("m-out", "thread-out", "SENTINEL-OUT-OF-SELECTOR-BODY"),
   );
-  return log;
+  return append;
 }
 
 describe("chat over a file share", () => {
@@ -221,11 +215,11 @@ describe("chat over a file share", () => {
   it("stops serving a file's threads the moment it is renamed out of the selector", async () => {
     const storage = await testStorage();
     const h = handler(storage);
-    const log = await seedWorkspace(h);
+    const append = await seedWorkspace(h);
     const shareId = await createShare(h, "view");
     expect(chatOps(await readShareLog(h, shareId))).toHaveLength(2);
 
-    await log.append(log.rename("object-in", "docs/in.md", "notes/moved.md"));
+    await append(fileMoment("object-in", "notes/moved.md", "docs/in.md"));
 
     const after = await readShareLog(h, shareId);
     expect(
@@ -242,74 +236,19 @@ describe("chat over a file share", () => {
 
     // A recipient names the file by PATH: its own object ids are local and
     // mean nothing to the granter.
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.thread.create",
-              recordedAtMs: 5000,
-              payload: {
-                threadId: "thread-recipient",
-                title: "A question",
-                createdAtMs: 5000,
-                linkedAtMs: 5000,
-                linkedPath: "docs/in.md",
-              },
-            },
-            {
-              originSeq: 1,
-              opKind: "chat.message.append",
-              recordedAtMs: 5001,
-              payload: {
-                messageId: "m-recipient",
-                threadId: "thread-recipient",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "why this line?",
-                createdAtMs: 5001,
-              },
-            },
-          ],
-        }),
-      ),
-    );
+    const push = await pushOps(h, shareId, [
+      recipientThread(),
+      recipientMessage(1, "m-recipient", "thread-recipient", "why this line?"),
+    ]);
     expect(push.status, await push.clone().text()).toBe(200);
     expect(await json(push)).toMatchObject({ ok: true, accepted: 2, inserted: 2 });
 
     // A later batch on the same thread, resolved from the log rather than from
     // the batch: without the path binding this is where a recipient's own
     // thread would go dead.
-    const second = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 2,
-              opKind: "chat.message.append",
-              recordedAtMs: 5002,
-              payload: {
-                messageId: "m-recipient-2",
-                threadId: "thread-recipient",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "and this one",
-                createdAtMs: 5002,
-              },
-            },
-          ],
-        }),
-      ),
-    );
+    const second = await pushOps(h, shareId, [
+      recipientMessage(2, "m-recipient-2", "thread-recipient", "and this one"),
+    ]);
     expect(second.status, "a recipient's own thread must still resolve in a later batch").toBe(200);
 
     const served = chatOps(await readShareLog(h, shareId));
@@ -324,9 +263,9 @@ describe("chat over a file share", () => {
       nowMs: () => 4242,
       lookupUserDisplayName: (userId) => names[userId] ?? null,
     });
-    const log = await seedWorkspace(h);
+    const append = await seedWorkspace(h);
     // A computer with no profile name calls its own person "You".
-    await log.append(log.message("m-you", "thread-in", "from a computer with no name", "You"));
+    await append(message("m-you", "thread-in", "from a computer with no name", "You"));
     const shareId = await createShare(h, "comment");
 
     const served = chatOps(await readShareLog(h, shareId));
@@ -348,45 +287,10 @@ describe("chat over a file share", () => {
     await seedWorkspace(h);
     const shareId = await createShare(h, "comment");
 
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.message.append",
-              recordedAtMs: 5000,
-              payload: {
-                messageId: "m-ok",
-                threadId: "thread-in",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "fine",
-                createdAtMs: 5000,
-              },
-            },
-            {
-              originSeq: 1,
-              opKind: "chat.message.append",
-              recordedAtMs: 5001,
-              payload: {
-                messageId: "m-bad",
-                threadId: "thread-out",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "should never land",
-                createdAtMs: 5001,
-              },
-            },
-          ],
-        }),
-      ),
-    );
+    const push = await pushOps(h, shareId, [
+      recipientMessage(0, "m-ok", "thread-in", "fine"),
+      recipientMessage(1, "m-bad", "thread-out", "should never land"),
+    ]);
     expect(push.status).toBe(403);
     expect((await json(push)).code).toBe("share_op_rejected");
     const served = chatOps(await readShareLog(h, shareId));
@@ -399,31 +303,9 @@ describe("chat over a file share", () => {
     await seedWorkspace(h);
     const shareId = await createShare(h, "view");
 
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.message.append",
-              recordedAtMs: 5000,
-              payload: {
-                messageId: "m-view",
-                threadId: "thread-in",
-                authorKind: "human",
-                authorDisplayName: "Recipient",
-                authorUserId: RECIPIENT,
-                body: "not allowed",
-                createdAtMs: 5000,
-              },
-            },
-          ],
-        }),
-      ),
-    );
+    const push = await pushOps(h, shareId, [
+      recipientMessage(0, "m-view", "thread-in", "not allowed"),
+    ]);
     expect(push.status).toBe(403);
     expect((await json(push)).code).toBe("share_read_only");
     const served = chatOps(await readShareLog(h, shareId));
@@ -461,13 +343,7 @@ describe("chat over a file share", () => {
 
     // And it accepts none either: chat is the only thing that is appendable,
     // so a version share is not appendable at all.
-    const push = await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({ originId: "recipient-origin", ops: [] }),
-      ),
-    );
+    const push = await pushOps(h, shareId, []);
     expect(push.status).toBe(403);
     expect((await json(push)).code).toBe("share_read_only");
   });
@@ -484,11 +360,11 @@ describe("chat over a file share", () => {
     it(`serves comments only through a share of main: ${shape}`, async () => {
       const storage = await testStorage();
       const h = handler(storage);
-      const log = await seedWorkspace(h);
+      const append = await seedWorkspace(h);
       const shareId = await createShare(h, access, ["docs"], versionId ?? undefined);
-      await log.append(
-        log.message("m-later", "thread-in", "later"),
-        log.threadCreate("thread-later", "object-in", "Another thread"),
+      await append(
+        message("m-later", "thread-in", "later"),
+        threadCreate("thread-later", "object-in", "Another thread"),
       );
 
       const ops = await readShareLog(h, shareId);
@@ -522,29 +398,11 @@ describe("chat over a file share", () => {
     const pinned = await createShare(h, "comment", ["docs"], "v1");
     const live = await createShare(h, "comment", ["docs"]);
     const writes = {
-      comment: {
-        opKind: "chat.thread.create",
-        payload: {
-          threadId: "thread-new",
-          title: "A question",
-          createdAtMs: 5000,
-          linkedAtMs: 5000,
-          linkedPath: "docs/in.md",
-        },
-      },
-      reply: {
-        opKind: "chat.message.append",
-        payload: {
-          messageId: "m-reply",
-          threadId: "thread-in",
-          authorKind: "human",
-          authorDisplayName: "Recipient",
-          authorUserId: RECIPIENT,
-          body: "a reply",
-          createdAtMs: 5000,
-        },
-      },
+      comment: recipientThread("thread-new"),
+      reply: recipientMessage(0, "m-reply", "thread-in", "a reply"),
       reaction: {
+        originSeq: 0,
+        recordedAtMs: 5000,
         opKind: "chat.reaction.set",
         payload: {
           reactionId: "reaction-resolve",
@@ -559,17 +417,8 @@ describe("chat over a file share", () => {
         },
       },
     };
-    const push = (shareId: string, write: { opKind: string; payload: object }) =>
-      h(
-        request(
-          RECIPIENT,
-          `/sync/shares/${shareId}/log`,
-          jsonBody({
-            originId: `origin-${write.opKind}`,
-            ops: [{ originSeq: 0, recordedAtMs: 5000, ...write }],
-          }),
-        ),
-      );
+    const push = (shareId: string, write: LogOp) =>
+      pushOps(h, shareId, [write], `origin-${write.opKind}`);
 
     for (const [name, write] of Object.entries(writes)) {
       const refused = await push(pinned, write);
@@ -587,29 +436,8 @@ describe("chat over a file share", () => {
     await seedWorkspace(h);
     const shareId = await createShare(h, "comment");
 
-    await h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "chat.thread.create",
-              recordedAtMs: 5000,
-              payload: {
-                threadId: "thread-recipient",
-                title: "A question",
-                createdAtMs: 5000,
-                linkedAtMs: 5000,
-                linkedPath: "docs/in.md",
-              },
-            },
-          ],
-        }),
-      ),
-    );
+    const push = await pushOps(h, shareId, [recipientThread()]);
+    expect(push.status, await push.clone().text()).toBe(200);
 
     const binding = storage.findThreadCreateFileBinding(WORKSPACE, "thread-recipient");
     expect(binding, "persisting the path leaves the thread unable to follow its file").toEqual({
@@ -626,50 +454,28 @@ describe("the append gate accepts chat only", () => {
     return (await json(response)).ops as unknown[];
   }
 
-  function pushOp(
-    h: SyncRelayHandler,
-    shareId: string,
-    opKind: string,
-    payload: Record<string, unknown>,
-  ): Promise<Response> {
-    return h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${shareId}/log`,
-        jsonBody({
-          originId: "recipient-origin",
-          ops: [{ originSeq: 0, opKind, recordedAtMs: 5000, payload }],
-        }),
-      ),
-    );
-  }
-
   // A moment shaped exactly like one the granter's own engine writes, so the
   // read filter admits it: every path it names is inside the selector and its
   // version matches. Only the append filter can refuse this.
-  function forgedMoment(overrides: Record<string, unknown>): Record<string, unknown> {
-    return {
+  const DELETE_MOMENT: LogOp = {
+    originSeq: 0,
+    opKind: "moment.append",
+    recordedAtMs: 5000,
+    payload: {
       momentId: "moment-forged",
       versionId: "main",
       objectId: "object-in",
       path: "docs/in.md",
       recordedAtMs: 5000,
-      operation: "write",
+      operation: "delete",
       payloadBeforeBlobSha256: null,
-      payloadBeforePath: null,
+      payloadBeforePath: "docs/in.md",
       payloadAfterBlobSha256: null,
-      payloadAfterPath: "docs/in.md",
+      payloadAfterPath: null,
       metadata: { origin: "user" },
       beforePresent: "null",
-      ...overrides,
-    };
-  }
-
-  const DELETE_MOMENT = forgedMoment({
-    operation: "delete",
-    payloadBeforePath: "docs/in.md",
-    payloadAfterPath: null,
-  });
+    },
+  };
 
   it("refuses an edit recipient's delete moment and lands nothing", async () => {
     const storage = await testStorage();
@@ -678,7 +484,7 @@ describe("the append gate accepts chat only", () => {
     const shareId = await createShare(h, "edit");
     const before = await ownerLog(h);
 
-    const push = await pushOp(h, shareId, "moment.append", DELETE_MOMENT);
+    const push = await pushOps(h, shareId, [DELETE_MOMENT]);
 
     expect(push.status, await push.clone().text()).toBe(403);
     expect((await json(push)).code).toBe("share_op_rejected");

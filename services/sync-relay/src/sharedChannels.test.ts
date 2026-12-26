@@ -58,9 +58,8 @@ function messageAppend(messageId: string, threadId: string, body: string, author
   );
 }
 
-// Seeds the owner bucket with a shared channel (one thread, one message), a
-// PRIVATE channel with sentinel content, a sentinel file moment, and a secret
-// op — everything a leaking filter would expose.
+// The owner has a shared channel, a private channel, a thread linked to a
+// private file, and a secret operation. Only the shared channel should appear.
 async function seedOwnerWorkspace(h: SyncRelayHandler): Promise<void> {
   resetOpSeq();
   const create = await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })));
@@ -99,7 +98,7 @@ async function seedOwnerWorkspace(h: SyncRelayHandler): Promise<void> {
 async function createChannelShare(
   h: SyncRelayHandler,
   recipient: string,
-  access?: "read-write" | "read-only",
+  { access, paths }: { access?: "read-write" | "read-only"; paths?: string[] } = {},
 ): Promise<string> {
   const response = await h(
     request(
@@ -108,43 +107,17 @@ async function createChannelShare(
       jsonBody({
         recipientUserId: recipient,
         channelWireId: SHARED_WIRE,
-        ...(access ? { access } : {}),
+        access,
+        paths,
       }),
     ),
   );
   expect(response.status).toBe(200);
   const created = await json(response);
   expect(created).toMatchObject({
-    selector: { kind: "chat", channelWireId: SHARED_WIRE },
-    access: access ?? "read-write",
-    grantId: expect.any(String),
-    generation: 1,
-  });
-  expect(created.selector).not.toHaveProperty("access");
-  return created.shareId as string;
-}
-
-async function createGroupShare(
-  h: SyncRelayHandler,
-  recipient: string,
-  access?: "read-write" | "read-only",
-): Promise<string> {
-  const response = await h(
-    request(
-      OWNER,
-      `/sync/${WORKSPACE}/shares`,
-      jsonBody({
-        recipientUserId: recipient,
-        channelWireId: SHARED_WIRE,
-        paths: ["team"],
-        ...(access ? { access } : {}),
-      }),
-    ),
-  );
-  expect(response.status).toBe(200);
-  const created = await json(response);
-  expect(created).toMatchObject({
-    selector: { kind: "group", channelWireId: SHARED_WIRE, paths: ["team"], versionId: null },
+    selector: paths
+      ? { kind: "group", channelWireId: SHARED_WIRE, paths, versionId: null }
+      : { kind: "chat", channelWireId: SHARED_WIRE },
     access: access ?? "read-write",
     grantId: expect.any(String),
     generation: 1,
@@ -217,7 +190,7 @@ describe("a group share is one grant for the channel and its folder", () => {
     );
     expect(written.status).toBe(200);
 
-    const shareId = await createGroupShare(h, MEMBER_A);
+    const shareId = await createChannelShare(h, MEMBER_A, { paths: ["team"] });
     // The folder half is what a mount pulls: it names no channel.
     const files = await fetchSharePage(h, MEMBER_A, shareId);
     const fileKinds = files.map((op) => op.opKind);
@@ -320,52 +293,21 @@ describe("a group share is one grant for the channel and its folder", () => {
       ),
     );
     expect(seed.status).toBe(200);
-    const dm = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: "wire-dm", paths: ["people"] }),
-      ),
-    );
-    expect(dm.status).toBe(400);
-    expect((await json(dm)).code).toBe("invalid_chat");
-    const agent = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: "wire-bot", paths: ["bot"] }),
-      ),
-    );
-    expect(agent.status).toBe(400);
-    expect((await json(agent)).code).toBe("invalid_chat");
-    // A wire the log has not named yet could become a direct message later
-    // and carry the folder grant with it, so a group needs a known channel.
-    const unknown = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: "wire-not-yet", paths: ["people"] }),
-      ),
-    );
-    expect(unknown.status).toBe(400);
-    expect((await json(unknown)).code).toBe("invalid_chat");
-    for (const body of [
-      { recipientUserId: MEMBER_A, channelWireId: GENERAL_CHANNEL_WIRE_ID },
-      { recipientUserId: MEMBER_A, channelWireId: GENERAL_CHANNEL_WIRE_ID, paths: ["general"] },
-    ]) {
-      const general = await h(request(OWNER, `/sync/${WORKSPACE}/shares`, jsonBody(body)));
-      expect(general.status).toBe(400);
-      expect((await json(general)).code).toBe("invalid_chat");
+    for (const [channelWireId, paths, code] of [
+      ["wire-dm", ["people"], "invalid_chat"],
+      ["wire-bot", ["bot"], "invalid_chat"],
+      // A wire the log has not named yet could become a direct message later
+      // and carry the folder grant with it, so a group needs a known channel.
+      ["wire-not-yet", ["people"], "invalid_chat"],
+      [GENERAL_CHANNEL_WIRE_ID, undefined, "invalid_chat"],
+      [GENERAL_CHANNEL_WIRE_ID, ["general"], "invalid_chat"],
+      [SHARED_WIRE, [], "empty_selector"],
+    ] as const) {
+      const body = { recipientUserId: MEMBER_A, channelWireId, paths };
+      const response = await h(request(OWNER, `/sync/${WORKSPACE}/shares`, jsonBody(body)));
+      expect(response.status, JSON.stringify(body)).toBe(400);
+      expect((await json(response)).code, JSON.stringify(body)).toBe(code);
     }
-    const empty = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: MEMBER_A, channelWireId: SHARED_WIRE, paths: [] }),
-      ),
-    );
-    expect(empty.status).toBe(400);
-    expect((await json(empty)).code).toBe("empty_selector");
   });
 });
 
@@ -431,7 +373,7 @@ describe("shared channels (MU-C4)", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await seedOwnerWorkspace(h);
-    const shareId = await createChannelShare(h, MEMBER_A, "read-only");
+    const shareId = await createChannelShare(h, MEMBER_A, { access: "read-only" });
 
     const ops = await fetchSharePage(h, MEMBER_A, shareId);
     expect(ops).toHaveLength(3);
@@ -593,7 +535,7 @@ describe("shared channels (MU-C4)", () => {
     const storage = await testStorage();
     const h = handler(storage);
     await seedOwnerWorkspace(h);
-    const share = await createGroupShare(h, MEMBER_A);
+    const share = await createChannelShare(h, MEMBER_A, { paths: ["team"] });
     const push = (channelId: string) =>
       h(
         request(
