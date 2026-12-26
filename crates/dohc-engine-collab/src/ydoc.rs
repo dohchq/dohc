@@ -10131,7 +10131,7 @@ fn render_inline(
             source_index += 1;
             continue;
         }
-        let Some(code_mark) = active_mark(&run.marks, MarkKind::Code) else {
+        if !has_mark(&run.marks, MarkKind::Code) {
             let mut run = run.clone();
             run.text = held_characters::escape_markers(std::mem::take(&mut run.text));
             parts.push(InlinePart::Text {
@@ -10140,14 +10140,12 @@ fn render_inline(
             });
             source_index += 1;
             continue;
-        };
+        }
 
         let mut value = ProjectionBuffer::new();
         let mut end = source_index;
         while let Some(SourceInlinePart::Text(candidate)) = source_parts.get(end) {
-            if active_mark(&candidate.marks, MarkKind::Code)
-                .is_none_or(|candidate_code| candidate_code != code_mark)
-            {
+            if candidate.marks != run.marks {
                 break;
             }
             if has_mark(&candidate.marks, MarkKind::Highlight) {

@@ -23,6 +23,6 @@
   ]
  },
  "expected": {
-  "markdown": "[label \\] bracket](https://example.com/a\\)b) / [space href](<docs/my page>) / [quoted title](docs/page \"say \\\"hello\\\"\") / [escapes](\\<a\\\\.b\\(c\\\\ \"t\\\\\") / [spaced](<a \\<b\\> c\\d>) / [nested](a\\(\\(b\\)\\) \"x (y) z\") / [unicode](a\\\\。b\\\\€ \"c\\\\。\") / [empty](<> \"t\")\n\n**a[b](x \"a\\)z**y\")c**\n\n~~a[b](x \"a\\(z~~y\")c~~\n\n[a\\[b](u) / [x \\[y\\] z](u) / [a \\[b \\[c\\] d\\] e](u) / [a\\\\\\]](u) / [a `]` **b\\]**](v) / [a \\[ `]` \\] b](u) / [\\[x\\]](u) / [a \\[ `xy`\\] b](v)\n\n&#32;[\\[x\\]](u)\n\n##  [\\[x\\]](u)\n\np [&#13;\\[x\\]](u)\n\np [\\[x\\]](u) / [&#160;\\[y\\]](u) /   [**\\[z\\]**](v)\n"
+  "markdown": "[label \\] bracket](https://example.com/a\\)b) / [space href](<docs/my page>) / [quoted title](docs/page \"say \\\"hello\\\"\") / [escapes](\\<a\\\\.b\\(c\\\\ \"t\\\\\") / [spaced](<a \\<b\\> c\\d>) / [nested](a\\(\\(b\\)\\) \"x (y) z\") / [unicode](a\\\\。b\\\\€ \"c\\\\。\") / [empty](<> \"t\")\n\n**a[b](x \"a\\)z**y\")c**\n\n~~a[b](x \"a\\(z~~y\")c~~\n\n[a\\[b](u) / [x \\[y\\] z](u) / [a \\[b \\[c\\] d\\] e](u) / [a\\\\\\]](u) / [a `]` **b\\]**](v) / [a \\[ `]` \\] b](u) / [\\[x\\]](u) / [a \\[ `x`](v)`y`[\\] b](v)\n\n&#32;[\\[x\\]](u)\n\n##  [\\[x\\]](u)\n\np [&#13;\\[x\\]](u)\n\np [\\[x\\]](u) / [&#160;\\[y\\]](u) /   [**\\[z\\]**](v)\n"
  }
 }
