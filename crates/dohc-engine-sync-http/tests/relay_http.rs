@@ -92,7 +92,7 @@ struct FakeServer {
 }
 
 impl FakeServer {
-    fn start(handler: impl Fn(TestRequest) -> TestResponse + Send + Sync + 'static) -> Self {
+    fn start(handler: impl Fn(TestRequest) -> TestResponse + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake relay");
         listener
             .set_nonblocking(true)
@@ -100,7 +100,6 @@ impl FakeServer {
         let address = listener.local_addr().expect("fake relay address");
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let handler = Arc::new(handler);
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -149,7 +148,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut bytes = Vec::new();
     let header_end = loop {
-        if let Some(index) = find_subslice(&bytes, b"\r\n\r\n") {
+        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
             break index + 4;
         }
         let mut chunk = [0_u8; 8192];
@@ -201,22 +200,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
 }
 
 fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Result<()> {
-    let reason = match response.status {
-        200 => "OK",
-        302 => "Found",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        413 => "Payload Too Large",
-        415 => "Unsupported Media Type",
-        422 => "Unprocessable Content",
-        429 => "Too Many Requests",
-        _ => "Internal Server Error",
-    };
-    write!(stream, "HTTP/1.1 {} {}\r\n", response.status, reason)?;
+    write!(stream, "HTTP/1.1 {} Test\r\n", response.status)?;
     for (name, value) in response.headers {
         write!(stream, "{name}: {value}\r\n")?;
     }
@@ -227,12 +211,6 @@ fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Re
     )?;
     stream.write_all(&response.body)?;
     stream.flush()
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 fn transport(server: &FakeServer) -> HttpRelayTransport {
@@ -249,17 +227,21 @@ fn probe(transport: &HttpRelayTransport) -> Result<dohc_engine_sync::ProbeRespon
 }
 
 fn seed_identity(store: &mut EngineStore, payload: &Value) {
-    seed_identity_with_kind(store, "probe.local", payload);
-}
-
-fn seed_identity_with_kind(store: &mut EngineStore, op_kind: &str, payload: &Value) {
     dohc_engine_sync::adopt_join_identity(
         store, "ws", "local", "epoch-1", "stream-1", 1_000, &NoFaults,
     )
     .expect("server-issued identity");
     assert_eq!(
         journal_local_replication_op(
-            store, "ws", "local", "epoch-1", "stream-1", op_kind, payload, 1_000, &NoFaults,
+            store,
+            "ws",
+            "local",
+            "epoch-1",
+            "stream-1",
+            "probe.local",
+            payload,
+            1_000,
+            &NoFaults,
         )
         .expect("seed sync identity"),
         TxnOutcome::Committed(0)
