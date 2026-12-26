@@ -487,13 +487,22 @@ describe("any mix of changes", () => {
     return { next, pick: <T>(from: readonly T[]) => from[Math.floor(next() * from.length)]! };
   }
 
-  it.each(["main", "copy"])("leaves every reader of %s with the same files", async (at) => {
+  // Keep each run short enough for a busy worker. Seeds 13–20 also try reserved names.
+  const ranges = [
+    [1, 6],
+    [7, 12],
+    [13, 20],
+  ] as const;
+  const batches = ["main", "copy"].flatMap((at) =>
+    ranges.map(([first, last]) => [at, first, last] as const),
+  );
+  it.each(batches)("readers of %s agree for seeds %i–%i", async (at, first, last) => {
     let taken = 0;
     let refused = 0;
     let reused = 0;
     let pages = 0;
     let takenLater = 0;
-    for (let seed = 1; seed <= 20; seed += 1) {
+    for (let seed = first; seed <= last; seed += 1) {
       resetOpSeq();
       const { next, pick } = randomFrom(seed);
       // The last ones also try a name that dohc keeps no file under.
@@ -692,9 +701,10 @@ describe("any mix of changes", () => {
       }
       await closeTestStorages();
     }
-    expect(Math.min(taken, refused, reused)).toBeGreaterThan(40);
-    expect(takenLater).toBeGreaterThan(4);
-    if (at === "main") expect(pages).toBeGreaterThan(40);
+    // Together the three batches must still exceed 40 of each kind and four later acceptances.
+    expect(Math.min(taken, refused, reused)).toBeGreaterThanOrEqual(14);
+    expect(takenLater).toBeGreaterThanOrEqual(2);
+    if (at === "main") expect(pages).toBeGreaterThanOrEqual(14);
   });
 });
 
