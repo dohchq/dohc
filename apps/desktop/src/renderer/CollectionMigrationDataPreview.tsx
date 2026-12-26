@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import { ArrowRight, Info, Minus, Pencil, Plus, TriangleAlert } from "lucide-react";
 import {
   datasetColumnFields,
@@ -8,7 +9,6 @@ import {
 import { DatasetMigrationPreviewPage, type DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { SecondaryButton } from "./ui/controls";
 
-export type MigrationPreviewPage = DatasetMigrationPreviewPage;
 type MigrationPreviewValue = DatasetMigrationPreviewPage["changes"][number]["key"][string];
 export interface MigrationDataPreviewProps {
   workspaceId: string;
@@ -20,7 +20,7 @@ export interface MigrationDataPreviewProps {
   onLoad(
     input: { workspaceId: string; preparationId: string; after?: string; limit: number },
     signal: AbortSignal,
-  ): Promise<MigrationPreviewPage>;
+  ): Promise<DatasetMigrationPreviewPage>;
   onError(fallback: string, error: unknown, retry: (() => void) | null): void;
 }
 
@@ -454,15 +454,7 @@ function ScopedPreview(props: MigrationDataPreviewProps) {
     [history, setHistory] = useState<Array<string | undefined>>([]);
   const [cursor, setCursor] = useState<string | undefined>(),
     [busy, setBusy] = useState(false);
-  const request = useRef<AbortController | null>(null),
-    alive = useRef(true);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      request.current?.abort();
-    };
-  }, []);
+  const { alive, active: request } = useCollectionRequest();
   async function load(after: string | undefined, nextHistory: Array<string | undefined>) {
     if (!alive.current || busy) return;
     request.current?.abort();

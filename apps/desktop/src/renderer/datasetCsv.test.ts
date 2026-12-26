@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
-import type { TransactionalField } from "./transactionalCollectionModel";
+import {
+  inputProblem,
+  transactionalDescription,
+  type TransactionalField,
+} from "./transactionalCollectionModel";
 import {
   createCsvImportPlan,
   exportDatasetCsv,
@@ -61,6 +65,99 @@ function plan() {
 }
 
 describe("dataset CSV transfers", () => {
+  it("keeps decimal keys in the editor and CSV for non-primary relations only", () => {
+    const relation = {
+      ...fields[0]!,
+      type: "relation" as const,
+      relation: {
+        datasetId: scope.datasetId,
+        tableId: create.tableId,
+        fieldId: id(2),
+        many: false,
+      },
+    };
+    for (const primary of [false, true]) {
+      const dataset = transactionalDescription({
+        ...scope,
+        name: "Orders",
+        operations: [create],
+        tables: [
+          {
+            tableId: create.tableId,
+            name: "Orders",
+            primaryKeyFieldId: primary ? id(2) : id(4),
+            fields: [relation, { ...fields[1]!, required: true, unique: true }, fields[3]!],
+          },
+        ],
+      });
+      const link = dataset.tables[0]!.fields[0]!;
+      const check = (value: number) =>
+        previewDatasetCsv(
+          parseDatasetCsv("Name\n" + value),
+          [link],
+          create,
+          [link.fieldId],
+          dataset,
+        ).rows[0]!;
+      expect(inputProblem(link, 1.5, dataset) === null).toBe(!primary);
+      expect(check(1.5).errors.length).toBe(primary ? 1 : 0);
+      expect(check(-5).values[link.fieldId]).toBe(-5);
+      expect(inputProblem(link, "1.5", dataset)).toBeTruthy();
+      const textLink = { ...link, relation: { ...relation.relation, fieldId: id(4) } };
+      expect(inputProblem(textLink, 1.5, dataset)).toBeTruthy();
+      expect(inputProblem(textLink, "1.5", dataset)).toBeNull();
+    }
+  });
+  it.each([
+    ["9007199254740993", false],
+    ["[1.5,9007199254740993]", true],
+    ["0.10000000000000001", false],
+    ['""', false],
+  ] as const)("rejects a relation key that cannot be saved exactly (%s)", (raw, many) => {
+    const link = {
+      ...fields[0]!,
+      type: "relation" as const,
+      relation: { datasetId: scope.datasetId, tableId: create.tableId, fieldId: id(2), many },
+    };
+    const { rows } = previewDatasetCsv({ headers: ["Name"], rows: [[raw]] }, [link], create, [
+      link.fieldId,
+    ]);
+    expect(rows[0]!.errors).toHaveLength(1);
+    expect(rows[0]!.values).toEqual({});
+  });
+  it("preserves numeric and quoted text relation keys through spreadsheet-safe export", async () => {
+    const link = {
+      ...fields[0]!,
+      type: "relation" as const,
+      relation: {
+        datasetId: scope.datasetId,
+        tableId: create.tableId,
+        fieldId: id(2),
+        many: false,
+      },
+    };
+    const keys = [-5, "-5", "L".repeat(1025)];
+    const { content } = await exportDatasetCsv({
+      scope,
+      operation: { ...create, kind: "read", readOnly: true },
+      fields: [link],
+      invoke: async () => ({
+        revision: 1,
+        result: {
+          rows: keys.map((key, i) => ({ id: i, version: 1, values: { [link.fieldId]: key } })),
+          nextCursor: null,
+        },
+      }),
+      signal: new AbortController().signal,
+    });
+    const csv = parseDatasetCsv(content);
+    expect(csv.rows[0]).toEqual(["-5"]);
+    expect(
+      previewDatasetCsv(csv, [link], create, [link.fieldId]).rows.map(
+        (row) => row.values[link.fieldId],
+      ),
+    ).toEqual(keys);
+  });
   it("checks a web address by the rule the Collection's save uses", () => {
     const site: TransactionalField = {
       fieldId: id(8),

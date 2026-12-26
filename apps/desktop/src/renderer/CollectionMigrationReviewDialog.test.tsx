@@ -141,9 +141,7 @@ function setup(overrides: Partial<CollectionMigrationReviewDialogProps> = {}) {
   return {
     onPrepare,
     onApprove,
-    onDiscard,
     onError,
-    onClose,
     props,
     ...render(<CollectionMigrationReviewDialog {...props} />),
   };
@@ -227,7 +225,7 @@ describe("CollectionMigrationReviewDialog", () => {
     expect(screen.getByRole("button", { name: "Approve change" }).className).toContain(
       "bg-danger-fill",
     );
-    expect(screen.queryByText(/reverse rule changes/i)).toBeNull();
+    expect(screen.queryByText(/Collection History can reverse/i)).toBeNull();
     expect(
       screen.getAllByText(
         /You can undo this change from History before anyone saves a record or changes the list again\./,

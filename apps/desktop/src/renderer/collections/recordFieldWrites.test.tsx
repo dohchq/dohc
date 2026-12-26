@@ -3,6 +3,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { engineDocState } from "../engineDoc.testHarness";
 import type { UseEngineDoc } from "../collab/useEngineDoc";
 import type { RecordSourceCheck } from "./recordSourceCheck";
 import {
@@ -31,36 +32,6 @@ vi.mock("./recordSourceCheck", () => ({
   useRecordSourceCheck: (): RecordSourceCheck =>
     sourceMock.current ?? { state: "clear", contentHash: "c".repeat(64) },
 }));
-
-function engineDocState(
-  partial: Partial<
-    Pick<
-      UseEngineDoc,
-      | "available"
-      | "opening"
-      | "doc"
-      | "headSha256"
-      | "saveState"
-      | "saveError"
-      | "sharedWaiting"
-      | "readOnlyWhileEditing"
-      | "deletedWhileEditing"
-    >
-  >,
-): UseEngineDoc {
-  return {
-    available: false,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
-    doc: null,
-    saveState: { kind: "saved-here" },
-    saveError: null,
-    readOnlyWhileEditing: false,
-    deletedWhileEditing: false,
-    ...partial,
-  } as UseEngineDoc;
-}
 
 afterEach(() => {
   cleanup();

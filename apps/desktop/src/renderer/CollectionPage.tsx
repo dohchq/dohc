@@ -238,6 +238,8 @@ export interface CollectionPageProps {
   // It can be writable, at Edit level. Change marks name authors as the
   // record's own page does.
   receivedShare?: boolean;
+  // Whether this share offers Send changes for pending files.
+  canSendChanges?: boolean;
   // A list a canvas share includes. `readOnly` speaks for its records alone:
   // its fields, views, icon and automations stay the owner's.
   recordsOnly?: boolean;
@@ -312,6 +314,7 @@ function DraftRow(props: { refused: boolean; children: ReactNode }) {
 export function CollectionPage({
   readOnly = false,
   receivedShare = false,
+  canSendChanges = false,
   recordsOnly = false,
   accessEnded = false,
   writeRefusal,
@@ -418,10 +421,6 @@ export function CollectionPage({
   }, [workspaceId, collectionPath]);
   useEffect(() => {
     void refreshDetails();
-    return () => {
-      // A response landing after unmount must not write state.
-      detailsRequest.next();
-    };
   }, [refreshDetails]);
 
   // The store owns query state and guards its own async responses with a
@@ -782,6 +781,19 @@ export function CollectionPage({
     },
     [makeNewRecord, seen],
   );
+  // Why the page may not write now, read when the new row is saved or gives a value back.
+  const draftAccess = useRef({ readOnly, accessEnded, writeRefusal });
+  draftAccess.current = { readOnly, accessEnded, writeRefusal };
+  const accessRefusal = useCallback(
+    () =>
+      !draftAccess.current.readOnly && !draftAccess.current.accessEnded
+        ? null
+        : (draftAccess.current.writeRefusal ??
+          (draftAccess.current.accessEnded
+            ? "Your access to this share ended."
+            : "Your access to this share changed. Ask for Edit access, then return to this window.")),
+    [],
+  );
   const pageAnchor = useRef<HTMLDivElement | null>(null);
   const refused = useRefusals(pageAnchor);
   const enqueueCellChange = useCallback(
@@ -1025,7 +1037,7 @@ export function CollectionPage({
       // What a field write checks, checked before the file is made: a file made where its values would be refused
       // is a named record with empty fields. Nothing is made, and all the row held is kept once.
       const refusal =
-        mayNotWrite.current() ??
+        accessRefusal() ??
         (collectionWritesPaused(workspaceId)
           ? "Editing was paused while dohc changed files in this workspace."
           : null) ??
@@ -1126,15 +1138,13 @@ export function CollectionPage({
             null,
             row.text,
           );
-        const why = mayNotWrite.current() ?? "The field changed, or this view no longer shows it.";
+        const why = accessRefusal() ?? "The field changed, or this view no longer shows it.";
         const message = `dohc did not save what you typed in the ${field} field of the new record. ${why} You typed: ${typed}`;
         noticeTyped(collectionChangeShell(workspaceId) ?? rowHost.current, message, typed);
         return `The ${field} field changed, so its value left this row. A notice has what you typed.`;
       },
     };
-  }, [collectionPath, store, workspaceId, pageLineage, refused]);
-  // Why the page may not write now, read when the new row is saved or gives a value back.
-  const mayNotWrite = useRef<() => string | null>(() => null);
+  }, [collectionPath, store, workspaceId, pageLineage, refused, accessRefusal]);
   // A board column's New: the record starts with the column's value, written
   // through the same queue as any edit once the record exists.
   const groupBy = activeView?.kind === "board" ? activeView.groupBy : undefined;
@@ -1161,13 +1171,15 @@ export function CollectionPage({
   };
 
   const [sought, setSought] = useState<({ id: string } & FoundRecord) | null>(null);
+  const loadedRecords = useMemo(
+    () =>
+      state.groups?.length
+        ? [...state.records, ...state.groups.flatMap((group) => group.records)]
+        : state.records,
+    [state.records, state.groups],
+  );
   const heldRecord =
-    openRecordId === null
-      ? undefined
-      : (state.records.find((record) => record.id === openRecordId) ??
-        state.groups
-          ?.flatMap((group) => group.records)
-          .find((record) => record.id === openRecordId));
+    openRecordId === null ? undefined : loadedRecords.find((record) => record.id === openRecordId);
   const found = sought !== null && sought.id === openRecordId ? sought : null;
   // The record as last seen, which the panel shows while a refresh that left it out looks for it again.
   const lastRecord = useRef<CollectionRecord | null>(null);
@@ -1234,9 +1246,7 @@ export function CollectionPage({
   sameCollectionPeekRef.current = details
     ? {
         schema: details.schema,
-        findLoaded: (id) =>
-          state.records.find((entry) => entry.id === id) ??
-          state.groups?.flatMap((group) => group.records).find((entry) => entry.id === id),
+        findLoaded: (id) => loadedRecords.find((entry) => entry.id === id),
         personLabel,
       }
     : null;
@@ -1323,7 +1333,7 @@ export function CollectionPage({
   };
   const recordDrafts = [
     ...new Map(
-      [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])]
+      loadedRecords
         .filter(
           (record) =>
             record.creationDelivery === "pending" ||
@@ -1335,25 +1345,11 @@ export function CollectionPage({
   ];
   const draftActions = useRequestSequence([workspaceId, collectionPath, readOnly]);
   const draftScope = useRequestSequence([workspaceId, collectionPath, readOnly]);
-  const draftAccess = useRef({ readOnly, accessEnded, writeRefusal });
-  draftAccess.current = { readOnly, accessEnded, writeRefusal };
-  const accessRefusal = () =>
-    !draftAccess.current.readOnly && !draftAccess.current.accessEnded
-      ? null
-      : (draftAccess.current.writeRefusal ??
-        (draftAccess.current.accessEnded
-          ? "Your access to this share ended."
-          : "Your access to this share changed. Ask for Edit access, then return to this window."));
-  mayNotWrite.current = accessRefusal;
   // Each record as the page last had it, so text left in a cell whose record a refresh took still has its record's name and file.
   const knownRecords = useRef(new Map<string, CollectionRecord>());
   useEffect(() => {
-    for (const record of [
-      ...state.records,
-      ...(state.groups?.flatMap((group) => group.records) ?? []),
-    ])
-      knownRecords.current.set(record.id, record);
-  }, [state.records, state.groups]);
+    for (const record of loadedRecords) knownRecords.current.set(record.id, record);
+  }, [loadedRecords]);
   const enqueueLeft = useRef(enqueueCellChange);
   enqueueLeft.current = enqueueCellChange;
   /**
@@ -1396,7 +1392,7 @@ export function CollectionPage({
       const message = `${said} You typed: ${text}`;
       noticeTyped(shell, message, text);
     },
-    [workspaceId, collectionPath],
+    [workspaceId, collectionPath, accessRefusal],
   );
   const saveLeftCell = useCallback(
     (draft: TableAbandonedDraft) => {
@@ -1407,7 +1403,7 @@ export function CollectionPage({
   );
   const retryDrafts = async () => {
     const message = accessRefusal();
-    if (draftAccess.current.readOnly && message !== null) {
+    if (message !== null) {
       onError(message, new Error(message));
       return;
     }
@@ -1538,19 +1534,29 @@ export function CollectionPage({
     [workspaceId, collectionPath, refreshDetails, store, onError, schemaWrites],
   );
 
+  // A notice can start a retry or Undo after the page closes. Only ignore
+  // responses to writes that were already in flight when it closed.
+  const writeSchema = useCallback(
+    (mutate: Parameters<typeof applySchemaChange>[0], retry: () => void, done?: () => void) => {
+      const dialog = currentSchemaDialog.current;
+      const request = schemaWrites.current();
+      void applySchemaChange(mutate).then((failure) => {
+        if (!schemaWrites.isCurrent(request)) return;
+        if (failure === null) done?.();
+        else if (currentSchemaDialog.current === dialog)
+          onError(failure, new Error(failure), retry);
+      });
+    },
+    [applySchemaChange, onError, schemaWrites],
+  );
   const changeOptionColor = useCallback(
     function change(field: string, option: string, color: OptionColor) {
-      const dialog = currentSchemaDialog.current;
-      void applySchemaChange((current) => setOptionColor(current, field, option, color)).then(
-        (failure) => {
-          // applySchemaChange reports a failure itself only when a dialog changed.
-          if (failure !== null && currentSchemaDialog.current === dialog) {
-            onError(failure, new Error(failure), () => change(field, option, color));
-          }
-        },
+      writeSchema(
+        (current) => setOptionColor(current, field, option, color),
+        () => change(field, option, color),
       );
     },
-    [applySchemaChange, onError],
+    [writeSchema],
   );
   const changeGroupColor = useCallback(
     (option: string, color: OptionColor) => {
@@ -1561,17 +1567,15 @@ export function CollectionPage({
 
   const changeCollectionIcon = useCallback(
     function save(next: string | undefined) {
-      const dialog = currentSchemaDialog.current;
-      void applySchemaChange((current) => {
-        const { icon: _previous, ...rest } = current;
-        return next === undefined ? rest : { ...rest, icon: next };
-      }).then((failure) => {
-        if (failure !== null && currentSchemaDialog.current === dialog) {
-          onError(failure, new Error(failure), () => save(next));
-        }
-      });
+      writeSchema(
+        (current) => {
+          const { icon: _previous, ...rest } = current;
+          return next === undefined ? rest : { ...rest, icon: next };
+        },
+        () => save(next),
+      );
     },
-    [applySchemaChange, onError],
+    [writeSchema],
   );
 
   // The tab strip's view changes: each is one schema rewrite, as the Views
@@ -1580,11 +1584,8 @@ export function CollectionPage({
   // the page closed changes nothing: applySchemaChange answers null for it too.
   const openViewName = useRef(activeViewName);
   openViewName.current = activeViewName;
-  // Current while the page is open: schemaWrites moves on only as the page closes.
-  const pageWrites = schemaWrites.current();
   const createView = useCallback(
     async (view: NewCollectionView): Promise<string | null> => {
-      const request = schemaWrites.current();
       const failure = await applySchemaChange((current) =>
         addViewPreservingTable(current, {
           name: view.name,
@@ -1595,54 +1596,50 @@ export function CollectionPage({
           dateField: view.kind === "calendar" ? (view.dateField ?? null) : null,
         }),
       );
-      if (failure === null && schemaWrites.isCurrent(request)) onActiveViewChange(view.name);
+      if (failure === null && pageOpen.current) onActiveViewChange(view.name);
       return failure;
     },
-    [applySchemaChange, onActiveViewChange, schemaWrites],
+    [applySchemaChange, onActiveViewChange],
   );
   const renameOpenView = useCallback(
     async (from: string, to: string): Promise<string | null> => {
-      const request = schemaWrites.current();
       const failure = await applySchemaChange((current) => renameView(current, from, to));
-      if (failure === null && schemaWrites.isCurrent(request) && openViewName.current === from)
+      if (failure === null && pageOpen.current && openViewName.current === from)
         onActiveViewChange(to);
       return failure;
     },
-    [applySchemaChange, onActiveViewChange, schemaWrites],
+    [applySchemaChange, onActiveViewChange],
   );
   const viewDeleted = useCallback(
     (view: ViewDefinition, index: number) => {
       if (openViewName.current === view.name) onActiveViewChange(null);
       onNotice(`Deleted the view ${view.name}`, function undo() {
-        const dialog = currentSchemaDialog.current;
-        void applySchemaChange((current) => insertViewAt(current, view, index)).then((failure) => {
-          if (failure === null && pageOpen.current) onActiveViewChange(view.name);
-          else if (failure !== null && currentSchemaDialog.current === dialog)
-            onError(failure, new Error(failure), undo);
-        });
+        writeSchema(
+          (current) => insertViewAt(current, view, index),
+          undo,
+          () => {
+            if (pageOpen.current) onActiveViewChange(view.name);
+          },
+        );
       });
     },
-    [applySchemaChange, onActiveViewChange, onError, onNotice],
+    [writeSchema, onActiveViewChange, onNotice],
   );
   const removeView = useCallback(
     function remove(name: string) {
-      const dialog = currentSchemaDialog.current;
-      const request = schemaWrites.current();
       let removed: [ViewDefinition, number] | null = null;
-      void applySchemaChange((current) => {
-        removed = viewPlace(current, name);
-        return deleteView(current, name);
-      }).then((failure) => {
-        if (!schemaWrites.isCurrent(request)) return;
-        if (failure === null) {
+      writeSchema(
+        (current) => {
+          removed = viewPlace(current, name);
+          return deleteView(current, name);
+        },
+        () => remove(name),
+        () => {
           if (removed) viewDeleted(...removed);
-          // applySchemaChange reports a failure itself only when a dialog changed.
-        } else if (currentSchemaDialog.current === dialog) {
-          onError(failure, new Error(failure), () => remove(name));
-        }
-      });
+        },
+      );
     },
-    [applySchemaChange, viewDeleted, onError, schemaWrites],
+    [writeSchema, viewDeleted],
   );
   const duplicateView = useCallback(
     function duplicate(name: string) {
@@ -1655,20 +1652,13 @@ export function CollectionPage({
         copyName = `${source.name} copy ${n}`;
         n += 1;
       }
-      const dialog = currentSchemaDialog.current;
-      const request = schemaWrites.current();
-      void applySchemaChange((current) => addView(current, { ...source, name: copyName })).then(
-        (failure) => {
-          if (!schemaWrites.isCurrent(request)) return;
-          if (failure === null) {
-            onActiveViewChange(copyName);
-          } else if (currentSchemaDialog.current === dialog) {
-            onError(failure, new Error(failure), () => duplicate(name));
-          }
-        },
+      writeSchema(
+        (current) => addView(current, { ...source, name: copyName }),
+        () => duplicate(name),
+        () => onActiveViewChange(copyName),
       );
     },
-    [applySchemaChange, details, onActiveViewChange, onError, schemaWrites],
+    [writeSchema, details, onActiveViewChange],
   );
 
   // A typed select value not in the options yet: the whole edit enters the
@@ -1676,18 +1666,7 @@ export function CollectionPage({
   // lineage gates see it. The queue writes the option to the schema first,
   // then the cell value; a preparation failure retains the edit for retry.
   const createOption = useCallback(
-    (create: CollectionOptionCreate) => {
-      return enqueueCellChange(
-        {
-          recordId: create.recordId,
-          recordPath: create.recordPath,
-          field: create.field,
-          value: create.value,
-          ...(create.previousValues ? { previousValues: create.previousValues } : {}),
-        },
-        create.option,
-      );
-    },
+    ({ option, ...change }: CollectionOptionCreate) => enqueueCellChange(change, option),
     [enqueueCellChange],
   );
 
@@ -1788,11 +1767,7 @@ export function CollectionPage({
   const newRecordOnDay = (day: string) => makeRecord(calendarReady || undefined, day);
   const recordDay =
     calendarReady && shownRecord?.values.find((item) => item.field === calendarReady)?.value;
-  const loaded = new Set(
-    [...state.records, ...(state.groups?.flatMap((group) => group.records) ?? [])].map(
-      (record) => record.path,
-    ),
-  ).size;
+  const loaded = new Set(loadedRecords.map((record) => record.path)).size;
   const more = state.nextCursor !== null;
   const count = `${loaded}${more ? "+" : ""} ${loaded === 1 && !more ? "record" : "records"}`;
   const unreadBody = unread ? (
@@ -2147,18 +2122,18 @@ export function CollectionPage({
                       ? "Saved on this computer while offline"
                       : record.creationDelivery === "pending"
                         ? "Saved on this computer, waiting to send"
-                        : (record.creationRefusal ?? "The server did not accept this draft")}
+                        : (record.creationRefusal ?? "The server did not accept this draft.")}
+                {record.creationDelivery === "refused" &&
+                canSendChanges &&
+                !readOnly &&
+                !accessEnded
+                  ? " Use Send changes to propose your pending changes to the owner."
+                  : null}
               </span>
-              {!readOnly ? (
-                <SecondaryButton
-                  onClick={() =>
-                    record.creationDelivery === "refused"
-                      ? onNewRecord(collectionPath)
-                      : void retryDrafts()
-                  }
-                >
-                  Try again
-                </SecondaryButton>
+              {/* The direct writer never resends a decided refusal. Send changes
+                  includes other pending files, so it stays a separate action. */}
+              {!readOnly && !accessEnded && record.creationDelivery !== "refused" ? (
+                <SecondaryButton onClick={() => void retryDrafts()}>Try again</SecondaryButton>
               ) : null}
               {record.creationCanDiscard === true && !readOnly ? (
                 <SecondaryButton onClick={() => void discardDraft(record)}>
@@ -2267,11 +2242,10 @@ export function CollectionPage({
           onClose={() => setViewsOpen(false)}
           // A write that ends after the page closed answers as a success, and changes nothing in the shell.
           onRenamed={(from, to) => {
-            if (schemaWrites.isCurrent(pageWrites) && openViewName.current === from)
-              onActiveViewChange(to);
+            if (pageOpen.current && openViewName.current === from) onActiveViewChange(to);
           }}
           onDeleted={(view, index) => {
-            if (schemaWrites.isCurrent(pageWrites)) viewDeleted(view, index);
+            if (pageOpen.current) viewDeleted(view, index);
           }}
         />
       ) : null}

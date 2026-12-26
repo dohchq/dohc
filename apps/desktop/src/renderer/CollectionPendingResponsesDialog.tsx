@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { DatasetPendingAttemptsPage } from "@dohc/cli/dataset";
+import { useEffect, useId, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
+import type { DatasetPendingAttemptsPage } from "@dohc/cli/dataset";
 import { Overlay } from "./Overlay";
 import { DangerButton, RetryRow, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 
 type PendingResponseEntry = DatasetPendingAttemptsPage["entries"][number];
-export type PendingResponsesPage = DatasetPendingAttemptsPage;
 export interface CollectionPendingResponsesDialogProps {
   workspaceId: string;
   datasetId: string;
@@ -13,7 +13,7 @@ export interface CollectionPendingResponsesDialogProps {
   onLoad(
     input: { workspaceId: string; datasetId: string; after?: number; limit: number },
     signal: AbortSignal,
-  ): Promise<PendingResponsesPage>;
+  ): Promise<DatasetPendingAttemptsPage>;
   onReconcile(
     input: { workspaceId: string; datasetId: string; reference: string; acknowledge: true },
     signal: AbortSignal,
@@ -29,19 +29,12 @@ export function CollectionPendingResponsesDialog(props: CollectionPendingRespons
   return <Pending key={`${props.workspaceId}:${props.datasetId}`} {...props} />;
 }
 function Pending(props: CollectionPendingResponsesDialogProps) {
-  const [page, setPage] = useState<PendingResponsesPage | null>(null),
+  const [page, setPage] = useState<DatasetPendingAttemptsPage | null>(null),
     [busy, setBusy] = useState(false),
     [selected, setSelected] = useState<PendingResponseEntry | null>(null),
     [failed, setFailed] = useState<{ after?: number } | null>(null);
-  const alive = useRef(true),
-    request = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      request.current?.abort();
-    };
-  }, []);
+  const titleId = useId();
+  const { alive, active: request } = useCollectionRequest();
   async function load(after?: number) {
     if (!alive.current) return;
     request.current?.abort();
@@ -49,30 +42,23 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
     request.current = controller;
     setBusy(true);
     try {
-      const result = DatasetPendingAttemptsPage.parse(
-        await props.onLoad(
-          {
-            workspaceId: props.workspaceId,
-            datasetId: props.datasetId,
-            ...(after === undefined ? {} : { after }),
-            limit: 50,
-          },
-          controller.signal,
-        ),
+      const result = await props.onLoad(
+        {
+          workspaceId: props.workspaceId,
+          datasetId: props.datasetId,
+          ...(after === undefined ? {} : { after }),
+          limit: 50,
+        },
+        controller.signal,
       );
-      if (
-        result.datasetId !== props.datasetId ||
-        (result.nextAfter !== null && result.nextAfter <= (after ?? 0))
-      )
-        throw Error("The Collection returned an invalid pending response page.");
-      if (alive.current && !controller.signal.aborted) {
+      if (!controller.signal.aborted) {
         setPage(result);
         setFailed(null);
       }
     } catch {
-      if (alive.current && !controller.signal.aborted) setFailed({ after });
+      if (!controller.signal.aborted) setFailed({ after });
     } finally {
-      if (alive.current && !controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   async function reconcile() {
@@ -89,17 +75,13 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
         reference: entry.reference,
         acknowledge: true as const,
       };
-      const confirmed =
-        entry.outcome === "committed"
-          ? (await props.onReconcile(input, controller.signal)).cleared === true
-          : (await props.onCancel(input, controller.signal)).cancelled === true;
-      if (!alive.current || controller.signal.aborted) return;
-      if (!confirmed)
-        throw Error("dohc could not confirm this response change. Refresh pending responses.");
+      if (entry.outcome === "committed") await props.onReconcile(input, controller.signal);
+      else await props.onCancel(input, controller.signal);
+      if (controller.signal.aborted) return;
       setSelected(null);
       await load();
     } catch (error) {
-      if (alive.current && !controller.signal.aborted)
+      if (!controller.signal.aborted)
         props.onError(
           entry.outcome === "committed"
             ? "dohc could not clear this pending response."
@@ -110,12 +92,11 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
           },
         );
     } finally {
-      if (alive.current && !controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   useEffect(() => {
     void load();
-    return () => request.current?.abort();
   }, []);
   return (
     <Overlay
@@ -220,12 +201,12 @@ function Pending(props: CollectionPendingResponsesDialogProps) {
           panelProps={{
             role: "alertdialog",
             "aria-modal": true,
-            "aria-label": "Clear pending response",
+            "aria-labelledby": titleId,
             className:
               "dohc-elevated dohc-pop-in flex w-[min(480px,92vw)] flex-col gap-4 rounded-xl border border-line bg-panel p-5 text-ink",
           }}
         >
-          <h2 className="m-0 text-base font-semibold">
+          <h2 id={titleId} className="m-0 text-base font-semibold">
             {selected.outcome === "committed" ? "Clear retry" : "Cancel response"} for{" "}
             {selected.operation}?
           </h2>

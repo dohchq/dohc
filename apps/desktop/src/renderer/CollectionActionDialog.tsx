@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import { CircleSlash, LoaderCircle } from "lucide-react";
 import {
   parseAppBackendJson,
@@ -51,17 +52,9 @@ function ScopedAction(props: CollectionActionDialogProps) {
     [completedAfterCancel, setCompletedAfterCancel] = useState(false);
   const [refusal, setRefusal] = useState<string | null>(null),
     [failure, setFailure] = useState<string | null>(null);
-  const alive = useRef(true),
-    locked = useRef(false),
-    active = useRef<AbortController | null>(null),
-    uncertain = useRef<TransactionalInvoke | null>(null);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { alive, active } = useCollectionRequest();
+  const locked = useRef(false);
+  const uncertain = useRef<TransactionalInvoke | null>(null);
   async function execute(request: TransactionalInvoke): Promise<void> {
     if (!alive.current || locked.current || (uncertain.current && uncertain.current !== request))
       return;

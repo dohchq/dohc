@@ -1,4 +1,5 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import type { DatasetHistoryRevision } from "@dohc/cli/dataset";
 import { SecondaryButton } from "./ui/controls";
 import { FieldTypeIcon } from "@dohc/collection-views/values";
@@ -19,16 +20,8 @@ export function CollectionHistoryRevisionDetails(
 ) {
   const [versions, setVersions] = useState<DatasetHistoryRevision[] | null>(null),
     [busy, setBusy] = useState(false);
-  const active = useRef<AbortController | null>(null),
-    alive = useRef(true),
-    locked = useRef(false);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { alive, active } = useCollectionRequest();
+  const locked = useRef(false);
   async function run(restore: boolean) {
     if (!alive.current || locked.current) return;
     locked.current = true;

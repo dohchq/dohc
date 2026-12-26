@@ -48,7 +48,7 @@ describe("CollectionPendingResponsesDialog", () => {
     props.onCancel.mockImplementation(() => pending.promise);
     render(<CollectionPendingResponsesDialog {...props} />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel response" }));
-    const confirmation = screen.getByRole("alertdialog");
+    const confirmation = screen.getByRole("alertdialog", { name: /Cancel response/ });
     expect(confirmation.textContent).toContain("an older retry cannot save later");
     expect(confirmation.textContent).toContain("cannot be undone");
     expect(props.onCancel).not.toHaveBeenCalled();

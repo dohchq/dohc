@@ -9,7 +9,7 @@ import type {
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
 import type { NoticeTarget } from "../notices/noticeTarget";
-import type { NewRecordOptions } from "./CollectionPage";
+import type { CollectionPageProps } from "./CollectionPage";
 import type { HeadingTarget } from "./MarkdownView";
 import { confirmExternalOpen } from "./ExternalLinkConfirm";
 import type { PathAllows } from "./shell/pathAllows";
@@ -33,17 +33,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   writeAccess: vi.fn<(workspaceId: string, refusal: string | null) => void>(),
-  collectionProps: null as null | {
-    collectionPath: string;
-    readOnly?: boolean;
-    receivedShare?: boolean;
-    writeRefusal?: string;
-    onNewRecord?: (
-      collectionPath: string,
-      created?: (record: { path: string; recordId: string }) => void,
-      options?: NewRecordOptions,
-    ) => void;
-  },
+  collectionProps: null as null | Pick<CollectionPageProps, "onNewRecord" | "canSendChanges">,
 }));
 
 vi.mock("./FileInspector", () => ({
@@ -94,18 +84,7 @@ vi.mock("./shell/lazyViews", () => ({
       data-revision={props.revision}
     />
   ),
-  LazyCollectionPage: (props: {
-    collectionPath: string;
-    readOnly?: boolean;
-    recordsOnly?: boolean;
-    receivedShare?: boolean;
-    writeRefusal?: string;
-    onNewRecord?: (
-      collectionPath: string,
-      created?: (record: { path: string; recordId: string }) => void,
-      options?: NewRecordOptions,
-    ) => void;
-  }) => {
+  LazyCollectionPage: (props: CollectionPageProps) => {
     mocks.collectionProps = props;
     return (
       <div
@@ -798,6 +777,7 @@ it("renders document Collections in SharedWorkspaceView with readOnly policy and
 
   const docCollection = await screen.findByTestId("doc-collection");
   expect(docCollection.dataset.path).toBe("tasks");
+  expect(mocks.collectionProps?.canSendChanges).toBe(false);
   expect(docCollection.dataset.readonly).toBe("true");
   expect(docCollection.dataset.received).toBe("true");
   expect(docCollection.dataset.recordsOnly).toBe("false");
@@ -812,6 +792,7 @@ it("renders document Collections in SharedWorkspaceView with readOnly policy and
   view.rerender(show({ ...withShare({ access: "edit" }), workspaceId: "share-edit-col" }));
   fireEvent.click(await screen.findByRole("button", { name: "tasks/collection.yaml" }));
   await waitFor(() => expect(screen.getByTestId("doc-collection").dataset.readonly).toBe("false"));
+  expect(mocks.collectionProps?.canSendChanges).toBe(true);
   const created = vi.fn();
   await act(async () => {
     await mocks.collectionProps?.onNewRecord?.("tasks", created, {

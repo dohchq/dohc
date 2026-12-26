@@ -1085,6 +1085,7 @@ function View(props: SharedWorkspaceViewProps) {
         }
         recordsOnly={onList}
         receivedShare
+        canSendChanges={canSendChanges}
         accessEnded={ended}
         writeRefusal={onList ? recordsRefusal : selectedRefusal}
         activeViewName={collectionViews[folder] ?? null}

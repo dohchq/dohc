@@ -16,7 +16,7 @@ import * as Y from "yjs";
 import {
   parseCollectionSchema,
   type CollectionRecord,
-  type CollectionRecordGroup,
+  type CollectionValue,
   type CollectionSchema,
 } from "@dohc/workspace-contracts";
 import { serializeCollectionSchema } from "./collections/schemaAuthoring";
@@ -48,6 +48,7 @@ import {
   resetCollectionFieldWritesForTests,
   setCollectionFieldWriteAccess,
 } from "./collections/recordFieldWrites";
+import { engineDocState } from "./engineDoc.testHarness";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 
 function Session({ children }: { children: ReactNode }) {
@@ -76,11 +77,9 @@ vi.hoisted(() => {
 
 const docMock = vi.hoisted(() => ({
   current: null as UseEngineDoc | ((input: unknown) => UseEngineDoc) | null,
-  inputs: [] as unknown[],
 }));
 vi.mock("./collab/useEngineDoc", () => ({
   useEngineDoc: (input: unknown): unknown => {
-    docMock.inputs.push(input);
     const current = docMock.current;
     if (current === null) throw new Error("docMock.current unset");
     return typeof current === "function" ? current(input) : current;
@@ -91,35 +90,6 @@ vi.mock("./collab/useEngineDoc", () => ({
 vi.mock("./collections/recordSourceCheck", () => ({
   useRecordSourceCheck: () => ({ state: "clear", contentHash: "c".repeat(64) }),
 }));
-
-function engineDocState(
-  partial: Partial<
-    Pick<
-      UseEngineDoc,
-      | "available"
-      | "opening"
-      | "doc"
-      | "saveState"
-      | "saveError"
-      | "sharedWaiting"
-      | "readOnlyWhileEditing"
-      | "deletedWhileEditing"
-    >
-  >,
-): UseEngineDoc {
-  return {
-    available: false,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
-    doc: null,
-    saveState: { kind: "saved-here" },
-    saveError: null,
-    readOnlyWhileEditing: false,
-    deletedWhileEditing: false,
-    ...partial,
-  } as UseEngineDoc;
-}
 
 // The table virtualizer reads offsetWidth/offsetHeight, which jsdom reports
 // as 0. Give every element a nonzero box so rows render.
@@ -145,7 +115,6 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   docMock.current = null;
-  docMock.inputs = [];
   // The write queue is module state on purpose (it outlives the page);
   // tests must not leak a pending head into each other.
   resetCollectionFieldWritesForTests();
@@ -161,19 +130,19 @@ const SCHEMA: CollectionSchema = {
   views: [],
 };
 
+const value = (field: string, held: CollectionValue) => ({
+  field,
+  value: held,
+  validation: { status: "valid" as const },
+  resolvedRelations: [],
+});
+
 function record(id: string, title: string): CollectionRecord {
   return {
     id,
     path: `tasks/${title}.md`,
     conflicted: false,
-    values: [
-      {
-        field: "title",
-        value: title,
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-    ],
+    values: [value("title", title)],
   };
 }
 
@@ -185,16 +154,13 @@ function makeBridge(
   records: CollectionRecord[],
   schema: CollectionSchema = SCHEMA,
   extra?: {
-    groups?: CollectionRecordGroup[];
     related?: Record<string, CollectionRecord[]>;
     buttons?: Array<{ field: string; state: AutomationButtonState }>;
-    press?: (payload: PressAutomationButtonPayload) => Promise<PressAutomationButtonResult>;
   },
 ) {
   const activityCallbacks = new Set<(event: WorkspaceActivityEvent) => void>();
   const settledCallbacks = new Set<(event: AutomationRunSettledEvent) => void>();
   const waitingCallbacks = new Set<(event: AutomationRunWaitingEvent) => void>();
-  const automationsCallbacks = new Set<(event: { workspaceId: string }) => void>();
   // The schema round-trips through the stub the way it does through the
   // engine: reads serve the last written text's parse, writes conflict on a
   // stale expected identity.
@@ -202,15 +168,7 @@ function makeBridge(
   let contentHash = hashFor(0);
   let writes = 0;
   return {
-    emitAutomationsChanged: (workspaceId: string) => {
-      for (const callback of [...automationsCallbacks]) callback({ workspaceId });
-    },
-    onCollectionAutomationsChanged: (callback: (event: { workspaceId: string }) => void) => {
-      automationsCallbacks.add(callback);
-      return () => {
-        automationsCallbacks.delete(callback);
-      };
-    },
+    onCollectionAutomationsChanged: () => () => undefined,
     emitWorkspaceActivity: (event: WorkspaceActivityEvent) => {
       for (const callback of [...activityCallbacks]) callback(event);
     },
@@ -222,14 +180,12 @@ function makeBridge(
     },
     listAutomationButtons: vi.fn(async () => ({ buttons: extra?.buttons ?? [] })),
     pressAutomationButton: vi.fn(
-      extra?.press ??
-        (async (): Promise<PressAutomationButtonResult> => ({
-          busy: false,
-          claimId: "atc_press",
-          settled: null,
-        })),
+      async (_payload: PressAutomationButtonPayload): Promise<PressAutomationButtonResult> => ({
+        busy: false,
+        claimId: "atc_press",
+        settled: null,
+      }),
     ),
-    retryCollectionAutomation: vi.fn(async () => ({ status: "queued" as const, press: true })),
     onAutomationRunSettled: vi.fn((callback: (event: AutomationRunSettledEvent) => void) => {
       settledCallbacks.add(callback);
       return () => {
@@ -286,7 +242,7 @@ function makeBridge(
         return {
           collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
           records,
-          groups: extra?.groups ?? null,
+          groups: null,
           nextCursor: null,
         };
       },
@@ -305,7 +261,6 @@ function makeBridge(
         collectionPath: string;
       }): Promise<ListAutomationPeopleResult> => ({ status: "unavailable" }),
     ),
-    openExternalUrl: vi.fn(async (_payload: { url: string }) => undefined),
     listAutomationHolds: vi.fn(async () => ({ holds: [], unreadable: false })),
   };
 }
@@ -324,33 +279,19 @@ const SHELL_PROPS = {
 function pageWithHost(
   onNewRecord: CollectionPageProps["onNewRecord"] = () => undefined,
   onOpenRecord: (recordPath: string) => void = () => undefined,
-  view?: {
-    readOnly?: boolean;
-    accessEnded?: boolean;
-    writeRefusal?: string;
-    activeViewName?: string | null;
-    onActiveViewChange?: (viewName: string | null) => void;
-    onError?: CollectionPageProps["onError"];
-    onNotice?: CollectionPageProps["onNotice"];
-    onOpenFile?: CollectionPageProps["onOpenFile"];
-  },
+  view?: Partial<CollectionPageProps>,
 ) {
   return (
     <>
       <CollectionPage
         workspaceId="ws-1"
         collectionPath="tasks"
-        readOnly={view?.readOnly}
-        accessEnded={view?.accessEnded}
-        writeRefusal={view?.writeRefusal}
-        activeViewName={view?.activeViewName ?? null}
-        onActiveViewChange={view?.onActiveViewChange ?? (() => undefined)}
+        activeViewName={null}
+        onActiveViewChange={() => undefined}
         onNewRecord={onNewRecord}
         onOpenRecord={onOpenRecord}
         {...SHELL_PROPS}
-        onError={view?.onError ?? SHELL_PROPS.onError}
-        onNotice={view?.onNotice ?? SHELL_PROPS.onNotice}
-        onOpenFile={view?.onOpenFile ?? SHELL_PROPS.onOpenFile}
+        {...view}
       />
       <CollectionFieldWriteHost />
     </>
@@ -361,15 +302,7 @@ function renderPage(
   bridge: ReturnType<typeof makeBridge>,
   onNewRecord: CollectionPageProps["onNewRecord"] = () => undefined,
   onOpenRecord: (recordPath: string) => void = () => undefined,
-  view?: {
-    readOnly?: boolean;
-    accessEnded?: boolean;
-    writeRefusal?: string;
-    activeViewName?: string | null;
-    onActiveViewChange?: (viewName: string | null) => void;
-    onError?: CollectionPageProps["onError"];
-    onNotice?: CollectionPageProps["onNotice"];
-  },
+  view?: Partial<CollectionPageProps>,
 ) {
   vi.stubGlobal("dohcDesktop", bridge);
   return render(pageWithHost(onNewRecord, onOpenRecord, view));
@@ -424,6 +357,34 @@ describe("CollectionPage", () => {
     expect(await screen.findByText("Socks")).toBeTruthy();
     expect(onError).not.toHaveBeenCalled();
   });
+
+  it.each([true, false])(
+    "keeps a refused draft without creating a blank record (can propose: %s)",
+    async (canSendChanges) => {
+      const draft = {
+        ...record("rec_aaaaaaaaaaaaaaaaaaaaaaaaaa", "Socks"),
+        creationDelivery: "refused" as const,
+        creationRefusal: "Name already taken.",
+        creationCanDiscard: true,
+      };
+      const api = { ...makeBridge([draft]), pushShareDirectWrites: vi.fn() };
+      const create = vi.fn(),
+        open = vi.fn();
+      vi.stubGlobal("dohcDesktop", api);
+      render(pageWithHost(create, open, { canSendChanges }));
+      const row = within(await screen.findByTestId("collection-record-drafts"));
+      const retry = row.queryByRole("button", { name: "Try again" });
+      if (retry) fireEvent.click(retry);
+      expect(create).not.toHaveBeenCalled();
+      expect(api.pushShareDirectWrites).not.toHaveBeenCalled();
+      expect(retry).toBeNull();
+      expect(row.queryByText(/Send changes/) !== null).toBe(canSendChanges);
+      expect(row.getByText(/Name already taken/)).toBeTruthy();
+      fireEvent.click(row.getByRole("button", { name: "Socks" }));
+      expect(open).toHaveBeenCalledWith(draft.path);
+      expect(row.getByRole("button", { name: "Discard draft" })).toBeTruthy();
+    },
+  );
 
   it("keeps draft delivery separate from owner application, retries, and reverses local discard", async () => {
     const draft = {
@@ -541,14 +502,7 @@ describe("CollectionPage", () => {
     const records: CollectionRecord[] = [
       {
         ...record("rec-1", "Plan"),
-        values: [
-          {
-            field: "tags",
-            value: ["alpha"],
-            validation: { status: "valid" },
-            resolvedRelations: [],
-          },
-        ],
+        values: [value("tags", ["alpha"])],
       },
     ];
     const doc = new Y.Doc();
@@ -745,15 +699,7 @@ describe("cell write queue", () => {
       const base = record(id, title);
       return {
         ...base,
-        values: [
-          ...base.values,
-          {
-            field: "done",
-            value: false,
-            validation: { status: "valid" },
-            resolvedRelations: [],
-          },
-        ],
+        values: [...base.values, value("done", false)],
       };
     };
     const firstDoc = new Y.Doc();
@@ -818,41 +764,31 @@ function person(id: string, name: string): CollectionRecord {
     id,
     path: `people/${name}.md`,
     conflicted: false,
-    values: [
-      {
-        field: "name",
-        value: name,
-        validation: { status: "valid" },
-        resolvedRelations: [],
-      },
-    ],
+    values: [value("name", name)],
   };
 }
+
+const task = (owner: string, label: string): CollectionRecord => ({
+  id: "rec-1",
+  path: "tasks/Plan.md",
+  conflicted: false,
+  values: [
+    value("title", "Plan"),
+    {
+      field: "owner",
+      value: owner,
+      validation: { status: "valid" },
+      resolvedRelations: [{ recordId: owner, label }],
+    },
+  ],
+});
 
 describe("relation picking", () => {
   it("queries the related collection and writes the picked id through the record's doc", async () => {
     const doc = new Y.Doc();
     doc.getMap("frontmatter").set("id", "rec-1");
     docMock.current = engineDocState({ available: true, doc });
-    const relationRecord: CollectionRecord = {
-      id: "rec-1",
-      path: "tasks/Plan.md",
-      conflicted: false,
-      values: [
-        {
-          field: "title",
-          value: "Plan",
-          validation: { status: "valid" },
-          resolvedRelations: [],
-        },
-        {
-          field: "owner",
-          value: "rec-p1",
-          validation: { status: "valid" },
-          resolvedRelations: [{ recordId: "rec-p1", label: "Ada" }],
-        },
-      ],
-    };
+    const relationRecord = task("rec-p1", "Ada");
     const bridge = makeBridge([relationRecord], RELATION_SCHEMA, {
       related: { people: [person("rec-p1", "Ada"), person("rec-p2", "Grace")] },
     });
@@ -872,21 +808,6 @@ describe("relation picking", () => {
 });
 
 describe("a relation to another Collection", () => {
-  const task = (owner: string, label: string): CollectionRecord => ({
-    id: "rec-1",
-    path: "tasks/Plan.md",
-    conflicted: false,
-    values: [
-      { field: "title", value: "Plan", validation: { status: "valid" }, resolvedRelations: [] },
-      {
-        field: "owner",
-        value: owner,
-        validation: { status: "valid" },
-        resolvedRelations: [{ recordId: owner, label }],
-      },
-    ],
-  });
-
   it("opens the related record as its own Page from its chip", async () => {
     const bridge = makeBridge([task("rec-p1", "Ada")], RELATION_SCHEMA, {
       related: { people: [person("rec-p2", "Grace"), person("rec-p1", "Ada")] },
@@ -912,7 +833,7 @@ describe("Button fields", () => {
     ],
   };
   const READY: AutomationButtonState = { kind: "ready", automationId: "collection:tasks#paid" };
-  const buttonsWith = (extra: Parameters<typeof makeBridge>[2] = {}) =>
+  const buttonsWith = () =>
     makeBridge([record("rec-1", "Invoice 12")], BUTTON_SCHEMA, {
       buttons: [
         { field: "Mark paid", state: READY },
@@ -921,7 +842,6 @@ describe("Button fields", () => {
           state: { kind: "no-automation", reason: "No automation uses this button." },
         },
       ],
-      ...extra,
     });
 
   it("presses a button for its record, stays busy until the run settles, and shows the result", async () => {
@@ -1120,15 +1040,7 @@ describe("CollectionPage on a received share", () => {
       id: "rec-link",
       path: "shared-with-me/links/Item.md",
       conflicted: false,
-      values: [
-        { field: "title", value: "Item", validation: { status: "valid" }, resolvedRelations: [] },
-        {
-          field: "site",
-          value: "https://example.com/shared-item",
-          validation: { status: "valid" },
-          resolvedRelations: [],
-        },
-      ],
+      values: [value("title", "Item"), value("site", "https://example.com/shared-item")],
     };
     const openExternalUrl = vi.fn(async () => {});
     const getWorkspaceSettings = vi.fn(async () => ({
