@@ -1,12 +1,13 @@
-use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
-use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, RollbackTextFileMutation};
-use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor, YdocOpenState};
+use crate::support::author::{FILE, append, open, settle};
+use dohc_engine_collab::{DocKey, Ydoc};
+use dohc_engine_domain::RollbackTextFileMutation;
+use dohc_engine_runtime::{CancellationToken, WorkspaceSupervisor};
 use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, NoFaults, StorageError};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 const WS: &str = "coverage-regression";
-const FILE: &str = "authors.txt";
+const SESSION: &str = "coverage-regression";
 
 type Coverage = (i64, Option<i64>, String, Option<i64>, Option<String>, i64);
 
@@ -17,76 +18,6 @@ fn coverage(store: &EngineStore, key: &DocKey) -> Coverage {
         rusqlite::params![key.workspace_id,key.version_id,key.object_id],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)))
         .map_err(StorageError::persist_public)).expect("coverage")
-}
-
-async fn open(actor: &ActorHandle) -> YdocOpenState {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open")
-}
-
-async fn append(actor: &ActorHandle, key: &DocKey, bytes: Vec<u8>, id: &str) {
-    actor
-        .ydoc_record_update(
-            key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            bytes,
-            Some(id.into()),
-            Some(ChangeAttribution {
-                actor_kind: ChangeActorKind::Agent,
-                on_behalf_of: Some("person".into()),
-                depth: 0,
-                run: None,
-                agent_run_id: None,
-            }),
-            None,
-            false,
-            None,
-            None,
-            2,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("admit edit");
-}
-
-async fn settle(
-    actor: &ActorHandle,
-    root: &Path,
-    state: &YdocOpenState,
-    faults: Arc<dyn FaultInjector>,
-) -> Result<dohc_engine_runtime::YdocSettleOutcome, dohc_engine_runtime::RuntimeError> {
-    actor
-        .ydoc_settle(
-            root.into(),
-            state.key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            state.lineage_claim_id.clone(),
-            state.head_blob_sha256.clone(),
-            "coverage-regression".into(),
-            Arc::new(()),
-            3,
-            faults,
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -100,10 +31,10 @@ async fn rollback_pending_settlement_compensates_before_removing_its_moment() {
         let db = engine_db_path(&scratch).expect("database");
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 1).expect("actor").actor;
-        let state = open(&actor).await;
+        let state = open(&actor, WS).await;
         let doc = Ydoc::wire();
         append(&actor, &state.key, doc.plaintext_insert(0, "a"), "alice").await;
-        settle(&actor, scratch.path(), &state, Arc::new(NoFaults))
+        settle(&actor, scratch.path(), &state, SESSION, Arc::new(NoFaults))
             .await
             .expect("first settlement");
         append(&actor, &state.key, doc.plaintext_insert(1, "b"), "bob").await;
@@ -112,6 +43,7 @@ async fn rollback_pending_settlement_compensates_before_removing_its_moment() {
                 &actor,
                 scratch.path(),
                 &state,
+                SESSION,
                 ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit),
             )
             .await
@@ -190,7 +122,7 @@ async fn rollback_pending_settlement_compensates_before_removing_its_moment() {
             std::fs::read_to_string(scratch.path().join(FILE)).expect("disk"),
             "a"
         );
-        let reopened = open(&actor).await;
+        let reopened = open(&actor, WS).await;
         let store = EngineStore::open(&db, 8).expect("inspect restored lineage");
         let restored = coverage(&store, &state.key);
         assert_eq!(restored.3, None);
@@ -212,9 +144,15 @@ async fn rollback_pending_settlement_compensates_before_removing_its_moment() {
             .doc;
         drop(store);
         append(&actor, &state.key, doc.plaintext_insert(1, "c"), "carol").await;
-        settle(&actor, scratch.path(), &reopened, Arc::new(NoFaults))
-            .await
-            .expect("settle after rollback");
+        settle(
+            &actor,
+            scratch.path(),
+            &reopened,
+            SESSION,
+            Arc::new(NoFaults),
+        )
+        .await
+        .expect("settle after rollback");
         supervisor.close(&db).expect("stop");
         drop(actor);
         let store = EngineStore::open(&db, 9).expect("inspect later authors");

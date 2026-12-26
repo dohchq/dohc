@@ -1,4 +1,4 @@
-use dohc_engine_collab::{CloseOutcome, CompactOutcome, ContentKind, LeaseRegistry, Regime};
+use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
     ActorHandle, CancellationToken, CaptureIngest, NoFaults, WorkspaceSupervisor, YdocOpenState,
@@ -28,7 +28,7 @@ async fn open(actor: &ActorHandle, now: i64) -> YdocOpenState {
         .expect("open note")
 }
 
-async fn record(actor: &ActorHandle, state: &YdocOpenState, update: Vec<u8>, seed: bool) {
+async fn record(actor: &ActorHandle, state: &YdocOpenState, update: Vec<u8>) {
     actor
         .ydoc_record_update(
             state.key.clone(),
@@ -39,12 +39,8 @@ async fn record(actor: &ActorHandle, state: &YdocOpenState, update: Vec<u8>, see
             None,
             None,
             state.lineage_claim_id.clone(),
-            seed,
-            if seed {
-                state.owner_seed_source.clone()
-            } else {
-                None
-            },
+            true,
+            state.owner_seed_source.clone(),
             None,
             20,
             Arc::new(NoFaults),
@@ -82,7 +78,7 @@ async fn settle(
         .expect("settled")
 }
 
-fn setup(sync: bool) -> ScratchDir {
+fn setup() -> ScratchDir {
     let scratch = ScratchDir::new().expect("scratch");
     std::fs::write(scratch.path().join(PATH), SOURCE).expect("source file");
     let db = engine_db_path(&scratch).expect("database");
@@ -110,18 +106,16 @@ fn setup(sync: bool) -> ScratchDir {
             &NoFaults,
         )
         .expect("source head");
-    if sync {
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("INSERT INTO sync_identity (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) VALUES (?1, 'origin', 'epoch', 'stream', 1)", [WS]).map_err(StorageError::persist_public)?;
-            tx.execute("INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) VALUES (?1, 'origin', 0)", [WS]).map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        }).expect("enable sync");
-    }
+    store.write_with(&NoFaults, |tx| {
+        tx.execute("INSERT INTO sync_identity (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) VALUES (?1, 'origin', 'epoch', 'stream', 1)", [WS]).map_err(StorageError::persist_public)?;
+        tx.execute("INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) VALUES (?1, 'origin', 0)", [WS]).map_err(StorageError::persist_public)?;
+        Ok::<_, StorageError>(())
+    }).expect("enable sync");
     scratch
 }
 
-async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
-    let scratch = setup(sync);
+async fn pristine_cycles() -> ScratchDir {
+    let scratch = setup();
     let db = engine_db_path(&scratch).expect("database");
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 3).expect("actor").actor;
@@ -148,7 +142,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
             assert_eq!(state.reshaped_seed_client_id, Some(reshaped));
             assert_ne!(state.seed_client_id, Some(reshaped));
             let doc = dohc_engine_collab::ydoc::format_two_note_for_test("seed");
-            record(&actor, &state, doc.encode_full_state(), true).await;
+            record(&actor, &state, doc.encode_full_state()).await;
             doc
         };
         assert_ne!(doc.project(ContentKind::Richdoc).unwrap().content, SOURCE);
@@ -158,14 +152,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
             let marker = dohc_engine_collab::read_marker(&store, &state.key)
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                marker.regime,
-                if sync {
-                    Regime::Replicated
-                } else {
-                    Regime::LocalOnly
-                }
-            );
+            assert_eq!(marker.regime, Regime::Replicated);
             assert_eq!(
                 dohc_engine_collab::read_pristine_seed_lineage_source(&store, &state.key).unwrap(),
                 Some(source_sha.clone())
@@ -173,7 +160,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
         }
         for _ in 0..2 {
             let settled = settle(&actor, &scratch, &state).await;
-            assert_eq!(settled.sha256, source_sha, "sync={sync}, cycle {cycle}");
+            assert_eq!(settled.sha256, source_sha, "cycle {cycle}");
             assert_eq!(settled.moment_id, "original-head");
             assert_eq!(settled.content.as_deref(), Some(SOURCE));
             assert!(settled.materialized);
@@ -197,30 +184,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
             assert_eq!(head.blob_sha256, source_sha);
             assert_eq!(head.latest_moment_id, "original-head");
         }
-        if edit && cycle == 1 {
-            record(
-                &actor,
-                &state,
-                doc.richdoc_append_paragraph("edited"),
-                false,
-            )
-            .await;
-            let edited = settle(&actor, &scratch, &state).await;
-            assert_ne!(edited.sha256, source_sha);
-            assert_ne!(edited.moment_id, "original-head");
-            let expected = doc.project(ContentKind::Richdoc).unwrap().content;
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
-            let store = EngineStore::open(&db, 32).expect("store");
-            assert_eq!(
-                dohc_engine_collab::read_last_settled_sha(&store, &state.key).unwrap(),
-                Some(edited.sha256)
-            );
-            assert_eq!(
-                dohc_engine_collab::read_pristine_seed_lineage_source(&store, &state.key).unwrap(),
-                None
-            );
-        }
-        let closed = actor
+        actor
             .ydoc_close_session_materialized(
                 scratch.path().to_path_buf(),
                 state.key,
@@ -231,12 +195,6 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
             )
             .await
             .expect("close session");
-        if sync && edit && cycle == 1 {
-            assert!(matches!(
-                closed.outcome,
-                Some(CloseOutcome::Compacted(CompactOutcome::Compacted { .. }))
-            ));
-        }
     }
     supervisor.close(&db).expect("close actor");
     scratch
@@ -244,7 +202,7 @@ async fn pristine_cycles(sync: bool, edit: bool) -> ScratchDir {
 
 #[tokio::test]
 async fn capture_after_a_closed_pristine_synced_seed_creates_no_recovery_sibling() {
-    let scratch = pristine_cycles(true, false).await;
+    let scratch = pristine_cycles().await;
     let db = engine_db_path(&scratch).expect("database");
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 50).expect("actor").actor;

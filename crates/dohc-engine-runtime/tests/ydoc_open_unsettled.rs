@@ -2,83 +2,12 @@
 //! may not. The desktop settles only then, so a crash-kept edit reaches the
 //! file and a clean reopen writes nothing.
 
-use dohc_engine_collab::{ContentKind, DocKey, Regime};
-use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor, YdocOpenState,
-};
+use crate::support::plaintext::{open, record, settle};
+use dohc_engine_runtime::WorkspaceSupervisor;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use std::sync::Arc;
 
 const WS: &str = "ws-open-unsettled";
 const PATH: &str = "notes/unsettled.md";
-
-async fn open(handle: &ActorHandle, now_ms: i64) -> YdocOpenState {
-    handle
-        .ydoc_open_state(
-            WS.to_owned(),
-            now_ms,
-            true,
-            None,
-            "main".to_owned(),
-            PATH.to_owned(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open")
-}
-
-async fn record(handle: &ActorHandle, key: &DocKey, update: Vec<u8>, now_ms: i64, first: bool) {
-    handle
-        .ydoc_record_update(
-            key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            update,
-            None,
-            None,
-            None,
-            first,
-            None,
-            None,
-            now_ms,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("record");
-}
-
-async fn settle(
-    handle: &ActorHandle,
-    root: &std::path::Path,
-    state: &YdocOpenState,
-    now_ms: i64,
-) -> String {
-    handle
-        .ydoc_settle(
-            root.to_path_buf(),
-            state.key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            state.lineage_claim_id.clone(),
-            state.head_blob_sha256.clone(),
-            format!("session-{now_ms}"),
-            Arc::new(()),
-            now_ms,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("settle")
-        .settled()
-        .expect("settled")
-        .sha256
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_open_reports_a_lineage_ahead_of_its_file_until_a_settle_covers_it() {
@@ -88,7 +17,7 @@ async fn an_open_reports_a_lineage_ahead_of_its_file_until_a_settle_covers_it() 
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
     let disk = || std::fs::read_to_string(scratch.path().join(PATH)).unwrap_or_default();
 
-    let fresh = open(&handle, 10).await;
+    let fresh = open(&handle, WS, PATH, 10).await;
     assert!(!fresh.lineage_existing);
     assert!(
         !fresh.unsettled,
@@ -97,31 +26,47 @@ async fn an_open_reports_a_lineage_ahead_of_its_file_until_a_settle_covers_it() 
     let key = fresh.key.clone();
 
     let doc = dohc_engine_collab::Ydoc::wire();
-    record(&handle, &key, doc.plaintext_insert(0, "typed"), 20, true).await;
-    let crashed = open(&handle, 30).await;
+    record(
+        &handle,
+        PATH,
+        &key,
+        doc.plaintext_insert(0, "typed"),
+        20,
+        true,
+    )
+    .await;
+    let crashed = open(&handle, WS, PATH, 30).await;
     assert!(crashed.lineage_existing);
     assert!(
         crashed.unsettled,
         "the file does not have the journaled edit"
     );
 
-    settle(&handle, scratch.path(), &crashed, 40).await;
+    settle(&handle, scratch.path(), &crashed, PATH, "session-40", 40).await;
     assert_eq!(disk(), "typed");
-    let settled = open(&handle, 50).await;
+    let settled = open(&handle, WS, PATH, 50).await;
     assert!(settled.lineage_existing);
     assert!(!settled.unsettled, "a clean reopen has nothing to settle");
 
     // A deletion leaves the state vector where it was. It still counts.
-    record(&handle, &key, doc.plaintext_delete(0, 2), 60, false).await;
-    let deleted = open(&handle, 70).await;
+    record(&handle, PATH, &key, doc.plaintext_delete(0, 2), 60, false).await;
+    let deleted = open(&handle, WS, PATH, 70).await;
     assert!(deleted.unsettled, "a deletion the file lacks is unsettled");
 
-    record(&handle, &key, doc.plaintext_insert(0, "ty"), 80, false).await;
-    let restored = open(&handle, 90).await;
+    record(
+        &handle,
+        PATH,
+        &key,
+        doc.plaintext_insert(0, "ty"),
+        80,
+        false,
+    )
+    .await;
+    let restored = open(&handle, WS, PATH, 90).await;
     assert!(restored.unsettled);
-    settle(&handle, scratch.path(), &restored, 100).await;
+    settle(&handle, scratch.path(), &restored, PATH, "session-100", 100).await;
     assert_eq!(disk(), "typed");
-    assert!(!open(&handle, 110).await.unsettled);
+    assert!(!open(&handle, WS, PATH, 110).await.unsettled);
 
     supervisor.close(&db).expect("close actor");
 }

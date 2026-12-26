@@ -1,83 +1,13 @@
-use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
-use dohc_engine_domain::{ChangeActorKind, ChangeAttribution};
-use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor, YdocOpenState};
-use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, NoFaults, StorageError};
+use crate::support::author::{append, open, settle};
+use dohc_engine_collab::Ydoc;
+use dohc_engine_runtime::WorkspaceSupervisor;
+use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, StorageError};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use serde_json::Value;
 use std::{path::Path, sync::Arc};
 
 const WS: &str = "author-coverage";
-const FILE: &str = "authors.txt";
-
-async fn open(actor: &ActorHandle) -> YdocOpenState {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open document")
-}
-
-async fn append(actor: &ActorHandle, key: &DocKey, bytes: Vec<u8>, id: &str) {
-    actor
-        .ydoc_record_update(
-            key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            bytes,
-            Some(id.into()),
-            Some(ChangeAttribution {
-                actor_kind: ChangeActorKind::Agent,
-                on_behalf_of: Some("person".into()),
-                depth: 0,
-                run: None,
-                agent_run_id: None,
-            }),
-            None,
-            false,
-            None,
-            None,
-            2,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("admit edit");
-}
-
-async fn settle(
-    actor: &ActorHandle,
-    root: &Path,
-    state: &YdocOpenState,
-    faults: Arc<dyn FaultInjector>,
-) -> Result<dohc_engine_runtime::YdocSettleOutcome, dohc_engine_runtime::RuntimeError> {
-    actor
-        .ydoc_settle(
-            root.into(),
-            state.key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            state.lineage_claim_id.clone(),
-            state.head_blob_sha256.clone(),
-            "coverage-session".into(),
-            Arc::new(()),
-            3,
-            faults,
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-}
+const SESSION: &str = "coverage-session";
 
 fn coverage(db: &Path) -> (i64, Option<i64>, String, Option<i64>) {
     let store = EngineStore::open(db, 4).expect("inspect store");
@@ -133,7 +63,7 @@ async fn settlement_crashes_restart_without_losing_or_repeating_authors() {
         let db = engine_db_path(&scratch).expect("db");
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 1).expect("actor").actor;
-        let state = open(&actor).await;
+        let state = open(&actor, WS).await;
         let doc = Ydoc::wire();
         append(
             &actor,
@@ -144,13 +74,15 @@ async fn settlement_crashes_restart_without_losing_or_repeating_authors() {
         .await;
         let fault = ScriptedFaults::crash_at(point);
         assert!(
-            settle(&actor, scratch.path(), &state, fault).await.is_err(),
+            settle(&actor, scratch.path(), &state, SESSION, fault)
+                .await
+                .is_err(),
             "{point:?}"
         );
         supervisor.close(&db).expect("stop actor");
         drop(actor);
         let actor = supervisor.open(&db, 5).expect("restart").actor;
-        settle(&actor, scratch.path(), &state, Arc::new(NoFaults))
+        settle(&actor, scratch.path(), &state, SESSION, Arc::new(NoFaults))
             .await
             .expect("recover");
         assert_eq!(authors(&db).len(), 1, "{point:?}");
