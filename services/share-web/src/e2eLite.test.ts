@@ -59,8 +59,10 @@ describe("share-web e2e-lite", () => {
       authorization: "Bearer user:owner",
       "content-type": "application/json",
     };
-    const relay = (request: Request) =>
-      fetch(new URL(new URL(request.url).pathname, relayUrl), request);
+    const relay = (request: Request) => {
+      const { pathname, search } = new URL(request.url);
+      return fetch(relayUrl + pathname + search, request);
+    };
     await claimWorkspace(relay, "owner", "workspace-e2e");
     const markdown = "# Accountless view\n\nRead through share-web.\n";
     const blobSha = await putBlob(relay, "owner", "workspace-e2e", markdown);

@@ -23,5 +23,6 @@ export async function bootstrapApp(
     .getSetCookie()
     .map((value) => value.split(";")[0])
     .join("; ");
+  expect(cookie).not.toBe("");
   return { html, origin, proof, cookie };
 }
