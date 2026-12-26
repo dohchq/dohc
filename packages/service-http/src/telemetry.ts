@@ -97,7 +97,7 @@ export function createServiceAnalyticsClient(options: {
   const batchSize = options.batchSize ?? 50;
   const shutdownTimeoutMs = options.shutdownTimeoutMs ?? 3_000;
   const baseBackoffMs = options.baseBackoffMs ?? 1_000;
-  const queue: QueuedEvent[] = [];
+  let queue: QueuedEvent[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sending: AbortController | null = null;
   let draining: Promise<void> | null = null;
@@ -114,11 +114,7 @@ export function createServiceAnalyticsClient(options: {
 
   const dropExpired = (atMs = now()) => {
     const cutoff = atMs - MAX_RETRY_AGE_MS;
-    let keep = 0;
-    for (let i = 0; i < queue.length; i += 1) {
-      if (queue[i]!.queuedAtMs >= cutoff) queue[keep++] = queue[i]!;
-    }
-    queue.length = keep;
+    queue = queue.filter((item) => item.queuedAtMs >= cutoff);
   };
 
   const schedule = (delayMs: number) => {

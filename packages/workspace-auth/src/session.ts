@@ -13,12 +13,6 @@ export type ResolveActor = (
   workspaceId: string,
 ) => SignedInActor | Promise<SignedInActor>;
 
-// The caller supplies a validated session. Identity comes from its user,
-// and the downstream authorization check enforces workspace membership.
-export function actorFromSession(session: { user: { id: string } }, workspaceId: string): Actor {
-  return { userId: session.user.id, workspaceId };
-}
-
 // Thrown shape the API layer maps to a 401 — statusForError keys on `code`.
 export class UnauthorizedError extends Error {
   readonly statusCode = 401;
@@ -62,7 +56,8 @@ export function createSessionActorResolver(auth: WorkspaceAuth, turns?: SignInTu
     const clientKind = sessionKindOf(session);
     if (clientKind === "phone") throw new UnauthorizedError();
     return {
-      ...actorFromSession(session, workspaceId),
+      userId: session.user.id,
+      workspaceId,
       signIn: { sessionId: session.session.id, clientKind },
     };
   };

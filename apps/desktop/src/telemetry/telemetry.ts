@@ -1,5 +1,5 @@
 import { DATASET_CAPABILITIES } from "@dohc/cli/dataset";
-import { rateLimitMs as serviceRateLimitMs } from "@dohc/service-http/telemetry";
+import { rateLimitMs } from "@dohc/service-http/telemetry";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -299,8 +299,6 @@ export const REPORT_LIMITS = {
   errorFlushMs: 1_000,
   requestTimeoutMs: 10_000,
   shutdownTimeoutMs: 3_000,
-  defaultPauseMs: 60_000,
-  maxPauseMs: 3_600_000,
 } as const;
 
 // Older nightlies parse reporting.json strictly and discard unknown keys, so
@@ -845,17 +843,6 @@ function writeJsonFile(path: string, state: unknown): void {
     (temporary) => writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 }),
     { flush: false },
   );
-}
-
-/**
- * How long PostHog asked dohc to wait: a 429's Retry-After in seconds, or a
- * minute without one.
- */
-export function rateLimitMs(response: Pick<Response, "status" | "headers">): number {
-  return serviceRateLimitMs(response, {
-    defaultPauseMs: REPORT_LIMITS.defaultPauseMs,
-    maxPauseMs: REPORT_LIMITS.maxPauseMs,
-  });
 }
 
 /**

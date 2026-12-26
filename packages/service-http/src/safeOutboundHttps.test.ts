@@ -83,6 +83,12 @@ describe("safeOutboundHttps URL and IP screening", () => {
     }
   });
 
+  it("reports an empty lookup as a DNS failure", async () => {
+    await expect(
+      resolveSafeOutboundDestination("https://api.example.com/hook", { lookup: async () => [] }),
+    ).rejects.toMatchObject({ code: "dns_failed" });
+  });
+
   it("refuses mixed DNS answers containing any private address", async () => {
     await expect(
       resolveSafeOutboundDestination("https://api.example.com/hook", {

@@ -61,12 +61,16 @@ function refuseUnconfirmedCommits(client: ClientBase): void {
   }) as typeof client.query;
 }
 
-// This checks identity only. A clone of an enrolled database carries the same row.
-export async function checkAccountStore(client: ClientBase, namespace: string | undefined) {
-  const query = (text: string) => {
+function boundedQuery(client: ClientBase) {
+  return (text: string) => {
     const config: QueryConfig & { query_timeout: number } = { text, query_timeout: 5000 };
     return client.query(config);
   };
+}
+
+// This checks identity only. A clone of an enrolled database carries the same row.
+export async function checkAccountStore(client: ClientBase, namespace: string | undefined) {
+  const query = boundedQuery(client);
   if (namespace === undefined) {
     // Standalone servers can use a private schema without USAGE on public.
     const result = await query(`SELECT 1 FROM pg_catalog.pg_class c
@@ -105,11 +109,9 @@ const STORED_COMMITS = ["local", "remote_write", "on", "remote_apply"];
  * This runs when a connection opens. Postgres can turn fsync off under an open one, so stop the services before changing it.
  */
 export async function requireStoredCommits(client: ClientBase): Promise<void> {
-  const query = async (text: string) => {
-    const config: QueryConfig & { query_timeout: number } = { text, query_timeout: 5000 };
-    return (await client.query(config)).rows[0];
-  };
-  const found = await query(`SELECT pg_catalog.current_setting('synchronous_commit') AS mode,
+  const query = boundedQuery(client);
+  const firstRow = async (text: string) => (await query(text)).rows[0];
+  const found = await firstRow(`SELECT pg_catalog.current_setting('synchronous_commit') AS mode,
     pg_catalog.current_setting('fsync') AS fsync,
     pg_catalog.current_setting('synchronous_standby_names') AS standbys`);
   // Neon runs without fsync: a commit waits for a quorum of its log keepers, as if for a standby.
@@ -125,7 +127,7 @@ export async function requireStoredCommits(client: ClientBase): Promise<void> {
   // Raise off only as far as this database's own disk. on would also wait for a standby that may be down.
   const wanted = stored.includes(found.mode) ? found.mode : neon ? "on" : "local";
   // Setting even a value that is already safe stops a later configuration reload from lowering it.
-  const held = await query(
+  const held = await firstRow(
     `SELECT pg_catalog.set_config('synchronous_commit', '${wanted}', false) AS mode`,
   );
   if (held?.mode !== wanted) {
@@ -146,11 +148,7 @@ export function accountStoreGuard(
   return async (client: ClientBase) => {
     refuseUnconfirmedCommits(client);
     // A role, database or connection string can hide warnings, and with them the cancelled wait.
-    const showWarnings: QueryConfig & { query_timeout: number } = {
-      text: "SET client_min_messages = warning",
-      query_timeout: 5000,
-    };
-    await client.query(showWarnings);
+    await boundedQuery(client)("SET client_min_messages = warning");
     try {
       await checkAccountStore(client, namespace);
     } catch (error) {

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { holdSource } from "./holdSource";
 
 const RETRYABLE_CONNECT_CODES = new Set([
@@ -25,24 +26,6 @@ function isPreConnectError(error: unknown, seen = new Set<unknown>()): boolean {
     return record.errors.every((item) => isPreConnectError(item, seen));
   }
   return record.cause !== undefined && isPreConnectError(record.cause, seen);
-}
-
-function waitForRetry(delayMs: number, signal?: AbortSignal | null): Promise<void> {
-  if (delayMs <= 0) return Promise.resolve();
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve();
-      return;
-    }
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, delayMs);
-    timer.unref();
-    signal?.addEventListener("abort", done, { once: true });
-  });
 }
 
 export function withConnectRetry(
@@ -78,7 +61,19 @@ export function withConnectRetry(
       } catch (error) {
         const remaining = deadline - Date.now();
         if (signal?.aborted || remaining <= 0 || !isPreConnectError(error)) throw error;
-        await waitForRetry(Math.min(intervalMs, remaining), signal);
+        if (intervalMs > 0) {
+          try {
+            await delay(Math.min(intervalMs, remaining), undefined, {
+              signal: signal ?? undefined,
+              ref: false,
+            });
+          } catch (cause) {
+            if (!signal?.aborted) throw cause;
+          }
+        } else {
+          // A synchronous failure must still yield to a queued cancellation.
+          await Promise.resolve();
+        }
         if (signal?.aborted) throw error;
       }
     }

@@ -23,6 +23,24 @@ describe("withConnectRetry", () => {
     expect(attempts).toBe(3);
   });
 
+  it("lets cancellation interrupt a synchronous failure with no retry delay", async () => {
+    const controller = new AbortController();
+    const failure = connectError("ECONNREFUSED");
+    let attempts = 0;
+    const retrying = withConnectRetry(
+      () => {
+        attempts++;
+        if (attempts === 1) queueMicrotask(() => controller.abort());
+        throw failure;
+      },
+      { intervalMs: 0, timeoutMs: 100 },
+    );
+    await expect(retrying("https://example.test", { signal: controller.signal })).rejects.toBe(
+      failure,
+    );
+    expect(attempts).toBe(1);
+  });
+
   it("never retries HTTP error responses or post-connect socket errors", async () => {
     let statusAttempts = 0;
     const retryingStatus = withConnectRetry(

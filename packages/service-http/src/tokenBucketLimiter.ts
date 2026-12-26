@@ -37,10 +37,6 @@ export class TokenBucketLimiter {
     return this.bucketFor(key || "unknown", nowMs).tokens >= cost - ROUNDING;
   }
 
-  get size(): number {
-    return this.buckets.size;
-  }
-
   private bucketFor(key: string, nowMs: number): Bucket {
     let bucket = this.buckets.get(key);
     if (!bucket) {
