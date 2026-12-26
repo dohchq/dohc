@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
+import { CollectionChangeCard } from "./CollectionChangeCard";
 import { RoomLane } from "./ChatLane.testHarness";
 import { emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
@@ -251,6 +252,41 @@ describe("ChatLane", () => {
         sessionKey: null,
       }),
     );
+  });
+
+  it("retries an unreadable Collection source even when the message has a cached change", async () => {
+    const place = world();
+    ask(place);
+    vi.stubGlobal("dohcDesktop", { ...window.dohcDesktop, ...place.api });
+    const card = (
+      <CollectionChangeCard
+        workspaceId="workspace-a"
+        path={proposalPath}
+        message={message({ id: "cached-change", createdAtMs: 3000 })}
+        locked={false}
+        onReply={vi.fn()}
+        onError={onError}
+        chatName="#planning"
+        testIdPrefix="cached"
+      />
+    );
+    const first = render(card);
+    await screen.findByTestId("cached-change-apply");
+    first.unmount();
+
+    const read = vi
+      .spyOn(window.dohcDesktop!, "readWorkspaceText")
+      .mockImplementation(async (input) => {
+        if (input.relativePath === asked.schemaPath) throw new Error("File in use.");
+        return place.api.readWorkspaceText(input);
+      });
+    render(card);
+    const failure = await screen.findByTestId("cached-change-load-failed");
+    expect(screen.queryByTestId("cached-change-apply")).toBeNull();
+    expect(screen.queryByTestId("cached-change-edited")).toBeNull();
+    read.mockRestore();
+    fireEvent.click(within(failure).getByText("Try again"));
+    expect(await screen.findByTestId("cached-change-apply")).toBeTruthy();
   });
 
   it("attaches the change a review applied to its reply, and the asking message shows that change applied", async () => {

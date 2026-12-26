@@ -66,13 +66,10 @@ export function buildTransactionalChangeMarks(input: {
   operations: TransactionalDatasetDescription["operations"];
   currentValuesByRecord: ReadonlyMap<string, Readonly<Record<string, AppBackendJson>>>;
   dismissedRevision?: number | null;
-  seenUpToMs?: number | null;
   onInspect?: () => void;
   onDismiss?: () => void;
 }) {
-  const opTable = new Map(
-    input.operations.filter((o) => o.tableId).map((o) => [o.operationId, o.tableId!]),
-  );
+  const opTable = new Map(input.operations.map((o) => [o.operationId, o.tableId]));
   const settled = new Set<string>();
   const pending = new Map<
     string,
@@ -90,12 +87,6 @@ export function buildTransactionalChangeMarks(input: {
   for (const entry of input.entries) {
     latestRevision ??= entry.revision;
     if (input.dismissedRevision != null && entry.revision <= input.dismissedRevision) break;
-    if (
-      input.seenUpToMs != null &&
-      entry.recordedAtMs !== null &&
-      entry.recordedAtMs <= input.seenUpToMs
-    )
-      break;
     const undo = entry.undo;
     if (!undo) continue;
     const tableForOp = opTable.get(undo.operationId);
@@ -158,13 +149,14 @@ export function buildTransactionalChangeMarks(input: {
   return { cells, rows, latestRevision };
 }
 
-export function useTransactionalChangeMarks(options: {
+// The page mounts the reader only when the workspace session and History are available.
+export function TransactionalChangeMarksReader(options: {
   workspaceId: string;
   datasetPath: string;
   datasetId: string;
   tableId: string;
   operations: TransactionalDatasetDescription["operations"];
-  enabled: boolean;
+  onStore: (store: TableChangeMarks) => void;
   refreshKey: number;
   currentValuesByRecord: ReadonlyMap<string, Readonly<Record<string, AppBackendJson>>>;
   onOpenHistory?: () => void;
@@ -175,21 +167,19 @@ export function useTransactionalChangeMarks(options: {
     identity?: string,
   ) => void;
   onSettled?: (identity: string) => void;
-  seenUpToMs?: number | null;
-}): TableChangeMarks | undefined {
+}): null {
   const {
     workspaceId,
     datasetPath,
     datasetId,
     tableId,
     operations,
-    enabled,
+    onStore,
     refreshKey,
     currentValuesByRecord,
     onOpenHistory,
     onError,
     onSettled,
-    seenUpToMs,
   } = options;
   const session = useWorkspaceSession();
   const store = useMemo(() => createTableChangeMarksStore(), [workspaceId, datasetId, tableId]);
@@ -203,7 +193,6 @@ export function useTransactionalChangeMarks(options: {
     key: JSON.stringify(["transactional-change-marks", workspaceId, datasetId, tableId]),
     manual: true,
     load: async (signal) => {
-      if (!enabled) return null;
       const result = await bridge().dataset({
         workspaceId,
         datasetPath,
@@ -220,10 +209,10 @@ export function useTransactionalChangeMarks(options: {
   const retry = query.retry;
   const errorId = `collection-change-marks:${datasetId}:${tableId}`;
   useEffect(() => {
-    if (enabled) void retry();
-  }, [enabled, refreshKey, retry]);
+    void retry();
+  }, [refreshKey, retry]);
   useEffect(() => {
-    if (!enabled || !onError) return;
+    if (!onError) return;
     if (query.error)
       onError(
         "dohc could not check recent changes in this Collection.",
@@ -233,7 +222,7 @@ export function useTransactionalChangeMarks(options: {
       );
     else onSettled?.(errorId);
     return () => onSettled?.(errorId);
-  }, [enabled, errorId, onError, onSettled, query.error, retry]);
+  }, [errorId, onError, onSettled, query.error, retry]);
 
   const dismiss = useCallback(() => {
     if (latestRevRef.current !== null) dismissedTransactional.set(scopeKey, latestRevRef.current);
@@ -241,14 +230,13 @@ export function useTransactionalChangeMarks(options: {
   }, [scopeKey]);
 
   useEffect(() => {
-    if (!enabled || !query.value) return store.replace(new Map(), new Map());
+    if (!query.value) return store.replace(new Map(), new Map());
     const built = buildTransactionalChangeMarks({
       entries: query.value.entries,
       tableId,
       operations,
       currentValuesByRecord,
       dismissedRevision: dismissedTransactional.get(scopeKey) ?? null,
-      seenUpToMs,
       onInspect: openHistoryRef.current ? () => openHistoryRef.current?.() : undefined,
       onDismiss: dismiss,
     });
@@ -258,29 +246,13 @@ export function useTransactionalChangeMarks(options: {
     currentValuesByRecord,
     dismiss,
     dismissEpoch,
-    enabled,
     operations,
     query.value,
     scopeKey,
-    seenUpToMs,
     store,
     tableId,
   ]);
 
-  return enabled ? store : undefined;
-}
-
-/**
- * Headless reader that mounts `useTransactionalChangeMarks` only when a
- * WorkspaceSessionProvider is present and history marks are enabled.
- */
-export function TransactionalChangeMarksReader(
-  props: Omit<Parameters<typeof useTransactionalChangeMarks>[0], "enabled"> & {
-    onStore: (store: TableChangeMarks | undefined) => void;
-  },
-): null {
-  const { onStore, ...options } = props;
-  const store = useTransactionalChangeMarks({ ...options, enabled: true });
   useEffect(() => {
     onStore(store);
   }, [store, onStore]);

@@ -121,11 +121,9 @@ export function classifyMomentActor(
 
 export function selectLatestExternalMoment(
   moments: readonly EngineMomentRecord[],
-  options?: { receivedShare?: boolean; seenUpToMs?: number | null },
+  options?: { receivedShare?: boolean },
 ): EngineMomentRecord | null {
-  const seenUpToMs = options?.seenUpToMs ?? null;
   for (const moment of moments) {
-    if (seenUpToMs !== null && moment.recordedAtMs <= seenUpToMs) return null;
     if (moment.operation === "rename") continue;
     return classifyMomentActor(moment, options) ? moment : null;
   }

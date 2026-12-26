@@ -41,16 +41,13 @@ type ChangeMarksOptions = {
   receivedShare?: boolean;
   refreshKey?: number;
   notices?: AboutNotices | undefined;
-  /** Optional seam for synced last-seen cursors. */
-  seenUpToMs?: number | null;
 };
 
 function useMarkdownChangeMarks(options: ChangeMarksOptions): {
   marks: readonly BlockChangeMark[];
   dismiss: () => void;
 } {
-  const { workspaceId, path, engineObjectId, receivedShare, refreshKey, notices, seenUpToMs } =
-    options;
+  const { workspaceId, path, engineObjectId, receivedShare, refreshKey, notices } = options;
   const session = useWorkspaceSession();
   const [, setDismissEpoch] = useState(0);
   const [updatingRetries, setUpdatingRetries] = useState(0);
@@ -76,7 +73,6 @@ function useMarkdownChangeMarks(options: ChangeMarksOptions): {
       workspaceId,
       engineObjectId,
       receivedShare === true,
-      seenUpToMs ?? null,
     ]),
     manual: true,
     load: async (signal) => {
@@ -95,7 +91,6 @@ function useMarkdownChangeMarks(options: ChangeMarksOptions): {
 
       const candidate = selectLatestExternalMoment(listed.moments, {
         receivedShare,
-        seenUpToMs,
       });
       if (!candidate) {
         // Keep currently shown marks during local editing until dismissed.

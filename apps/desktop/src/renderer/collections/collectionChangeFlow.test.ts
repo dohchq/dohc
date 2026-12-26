@@ -30,6 +30,46 @@ const load = async (place: World) => {
   );
 };
 
+it.each(["locked", "truncated"] as const)(
+  "offers a retry for a %s source file, then recognizes the waiting change",
+  async (failure) => {
+    const place = world();
+    ask(place);
+    const read = place.api.readWorkspaceText;
+    place.api.readWorkspaceText = async (input) => {
+      if (input.relativePath !== asked.schemaPath) return read(input);
+      if (failure === "locked") throw new Error("The file is in use.");
+      return { text: "", truncated: true, contentHash: null };
+    };
+    await expect(load(place)).rejects.toThrow();
+    place.api.readWorkspaceText = read;
+    expect((await load(place))?.state).toEqual({ kind: "waiting" });
+  },
+);
+
+it("retries a migration when its folder cannot be read", async () => {
+  const place = world();
+  const { migrationPath } = ask(place);
+  const read = place.api.readWorkspaceText;
+  place.api.readWorkspaceText = async (input) => {
+    if (input.relativePath === migrationPath) throw new Error("Permission denied.");
+    return read(input);
+  };
+  place.api.fileTokens = async ({ paths }) => ({
+    tokens: paths.map((path) => (path === migrationPath ? null : "gone")),
+  });
+  await expect(load(place)).rejects.toThrow("Permission denied.");
+  place.api.readWorkspaceText = read;
+  expect((await load(place))?.state).toEqual({ kind: "waiting" });
+});
+
+it("treats a confirmed missing source file as an edit", async () => {
+  const place = world();
+  ask(place);
+  delete place.files[asked.operationsPath];
+  expect((await load(place))?.state.kind).toBe("edited");
+});
+
 it("applies the rows the card showed, whatever the attached file says after it loaded", async () => {
   const place = world();
   const proposal = ask(place);
