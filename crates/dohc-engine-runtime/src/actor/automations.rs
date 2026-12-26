@@ -20,19 +20,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<bool, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::subscribe_automation(
-                    store,
-                    &workspace_id,
-                    &subscription,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::subscribe_automation(
+                store,
+                &workspace_id,
+                &subscription,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -45,19 +41,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<bool, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::unsubscribe_automation(
-                    store,
-                    &workspace_id,
-                    &automation_id,
-                    &prefix,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::unsubscribe_automation(
+                store,
+                &workspace_id,
+                &automation_id,
+                &prefix,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -69,18 +61,14 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationGroupRelease, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::release_automation_groups(
-                    store,
-                    &workspace_id,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::release_automation_groups(
+                store,
+                &workspace_id,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -93,19 +81,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationGroupWatched, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::watch_automation_groups(
-                    store,
-                    &workspace_id,
-                    &watch,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::watch_automation_groups(
+                store,
+                &workspace_id,
+                &watch,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -118,19 +102,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<Option<(AutomationClaim, AutomationFieldFacts)>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::claim_next_pending_automation(
-                    store,
-                    &workspace_id,
-                    &automation_id_prefix,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::claim_next_pending_automation(
+                store,
+                &workspace_id,
+                &automation_id_prefix,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -186,20 +166,16 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationClaim, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::settle_automation_claim(
-                    store,
-                    &workspace_id,
-                    &claim_id,
-                    &settle,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::settle_automation_claim(
+                store,
+                &workspace_id,
+                &claim_id,
+                &settle,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -212,19 +188,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationPressed, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::press_automation(
-                    store,
-                    &workspace_id,
-                    &press,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::press_automation(
+                store,
+                &workspace_id,
+                &press,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -237,19 +209,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationScheduleClaimed, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::claim_automation_schedule(
-                    store,
-                    &workspace_id,
-                    &schedule,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::claim_automation_schedule(
+                store,
+                &workspace_id,
+                &schedule,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -263,20 +231,16 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationRunNow, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::claim_automation_run_now(
-                    store,
-                    &workspace_id,
-                    &automation_id,
-                    &notice_id,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::claim_automation_run_now(
+                store,
+                &workspace_id,
+                &automation_id,
+                &notice_id,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -300,19 +264,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationRetry, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::retry_automation_claim(
-                    store,
-                    &workspace_id,
-                    &claim_id,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::retry_automation_claim(
+                store,
+                &workspace_id,
+                &claim_id,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -325,19 +285,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationClaim, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::release_automation_claim(
-                    store,
-                    &workspace_id,
-                    &claim_id,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::release_automation_claim(
+                store,
+                &workspace_id,
+                &claim_id,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -353,21 +309,17 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<Vec<AutomationClaim>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::reclaim_running_automations(
-                    store,
-                    &workspace_id,
-                    attempts.as_deref(),
-                    max_attempts,
-                    stale_before_ms,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::reclaim_running_automations(
+                store,
+                &workspace_id,
+                attempts.as_deref(),
+                max_attempts,
+                stale_before_ms,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -445,19 +397,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<AutomationHistoryPruned, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                dohc_engine_domain::prune_automation_history(
-                    store,
-                    &workspace_id,
-                    &keep,
-                    now_ms,
-                    faults.as_ref(),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            dohc_engine_domain::prune_automation_history(
+                store,
+                &workspace_id,
+                &keep,
+                now_ms,
+                faults.as_ref(),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }

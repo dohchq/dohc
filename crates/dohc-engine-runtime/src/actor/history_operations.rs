@@ -637,13 +637,8 @@ fn place_undo_members(
             store,
             root,
             MaterializationReplayScope {
-                holds: None,
-                workspace_id: ws,
                 self_writes: Some(recorder),
-                progress: None,
-                file_outcomes_settled: false,
-                released_hold_paths: None,
-                planned_against_active_heads: false,
+                ..MaterializationReplayScope::new(ws)
             },
             now,
             &dohc_engine_storage::NoFaults,

@@ -2914,15 +2914,7 @@ fn end_departed_writes(
     super::materialization::replay_pending_materializations(
         store,
         root,
-        super::materialization::MaterializationReplayScope {
-            holds: None,
-            workspace_id,
-            self_writes: None,
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
-            planned_against_active_heads: false,
-        },
+        super::materialization::MaterializationReplayScope::new(workspace_id),
         now_ms,
         &NoFaults,
         Some(&head_writes),
@@ -3391,15 +3383,7 @@ mod hosted_refusal_tests {
         super::super::materialization::replay_pending_materializations(
             &mut store,
             root.path(),
-            super::super::materialization::MaterializationReplayScope {
-                holds: None,
-                workspace_id: "ws",
-                self_writes: None,
-                progress: None,
-                file_outcomes_settled: false,
-                released_hold_paths: None,
-                planned_against_active_heads: false,
-            },
+            super::super::materialization::MaterializationReplayScope::new("ws"),
             3_000,
             &NoFaults,
             None,

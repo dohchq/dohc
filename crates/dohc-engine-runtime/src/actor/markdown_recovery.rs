@@ -2,7 +2,7 @@ use super::*;
 use dohc_engine_collab::markdown_write_obligations::{self as obligations, Kind, Obligation};
 use dohc_engine_collab::{CollabError, DocKey, LeaseRegistry};
 use dohc_engine_domain::{DomainError, VersionedTextStore};
-use dohc_engine_storage::{NoFaults, TxnOutcome, hex_sha256};
+use dohc_engine_storage::{NoFaults, hex_sha256};
 use rusqlite::{OptionalExtension, params};
 use tokio_util::sync::CancellationToken;
 
@@ -153,7 +153,7 @@ impl ActorHandle {
                 .collect::<Vec<_>>();
             if notes.is_empty() && failed.is_empty() { return Ok(()); }
             super::store_root::check_root()?;
-            match store.write_with(&NoFaults, |tx| {
+            super::committed(store.write_with(&NoFaults, |tx| {
                 // Give this open a chance to finish before announcing an old failure.
                 for mut note in failed {
                     if let Some(inputs) = note.retry_inputs.as_object_mut() {
@@ -167,10 +167,7 @@ impl ActorHandle {
                     }
                 }
                 Ok::<_, CollabError>(())
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         }).await
     }
 
@@ -189,7 +186,7 @@ impl ActorHandle {
             // Dismissing the first failure must not hide the second.
             let checkpoint = hex_sha256(format!("{}:{local}", owed.operation_id).as_bytes());
             super::store_root::check_root()?;
-            match store.write_with(&NoFaults, |tx| {
+            super::committed(store.write_with(&NoFaults, |tx| {
                 if let Some(current) = obligations::pending_in(tx, &owed.key.workspace_id)?
                     .into_iter()
                     .find(|row| row.order == owed.order)
@@ -203,10 +200,7 @@ impl ActorHandle {
                 }
                 owed.retry_inputs["failedSave"] = checkpoint.into();
                 obligations::record_in(tx, &owed, now_ms)
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -229,10 +223,9 @@ impl ActorHandle {
         now_ms: i64,
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            super::committed(
+                store.write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?,
+            )
         })
         .await
     }
@@ -243,7 +236,7 @@ impl ActorHandle {
         now_ms: i64,
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
+            super::committed(store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
                 let unsettled: Option<bool> = tx.query_row(
                     "SELECT settled_update_seq IS NOT head_update_seq FROM ydoc_docs \
                      WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND lineage_claim_id=?4",
@@ -275,10 +268,7 @@ impl ActorHandle {
                 }
                 obligations::complete_in(tx, &owed, now_ms)?;
                 Ok(())
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         }).await
     }
 
@@ -474,19 +464,20 @@ impl ActorHandle {
                 .unwrap_or("")
                 != owed.lineage_claim_id
             {
-                match store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
-                    obligations::complete_in(tx, &owed, now_ms)?;
-                    // The history this change was held in is gone, and its notice with it.
-                    dohc_engine_sync::clear_markdown_hold_refusals_in_tx(
-                        tx,
-                        key,
-                        &owed.lineage_claim_id,
-                    )?;
-                    Ok(())
-                })? {
-                    TxnOutcome::Committed(()) => return Ok(true),
-                    TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-                }
+                super::committed(store.write_with(
+                    &NoFaults,
+                    |tx| -> Result<(), RuntimeError> {
+                        obligations::complete_in(tx, &owed, now_ms)?;
+                        // The history this change was held in is gone, and its notice with it.
+                        dohc_engine_sync::clear_markdown_hold_refusals_in_tx(
+                            tx,
+                            key,
+                            &owed.lineage_claim_id,
+                        )?;
+                        Ok(())
+                    },
+                )?)?;
+                return Ok(true);
             }
             let marker = marker.ok_or(CollabError::NoMarker)?;
             if owed.is_reopen_save() && unwritten_local_seq(store, &owed)?.is_none() {
@@ -509,12 +500,10 @@ impl ActorHandle {
                     serde_json::from_value(owed.retry_inputs.clone())
                         .map_err(dohc_engine_storage::StorageError::corrupt_public)?;
                 if store.read_with(|conn| retry.covered_in(conn))? {
-                    match store
-                        .write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?
-                    {
-                        TxnOutcome::Committed(()) => return Ok(true),
-                        TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-                    }
+                    super::committed(store.write_with(&NoFaults, |tx| {
+                        obligations::complete_in(tx, &owed, now_ms)
+                    })?)?;
+                    return Ok(true);
                 }
                 return Ok(false);
             }
@@ -528,7 +517,7 @@ impl ActorHandle {
             };
             if owed.kind == Kind::SyncProjection {
                 let resolver = cache.reader_resolver.clone();
-                match store.write_with(&NoFaults, |tx| {
+                super::committed(store.write_with(&NoFaults, |tx| {
                     dohc_engine_sync::retry_markdown_projection_in_tx(
                         tx,
                         &owed,
@@ -536,10 +525,7 @@ impl ActorHandle {
                         None,
                         now_ms,
                     )
-                })? {
-                    TxnOutcome::Committed(_) => {}
-                    TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-                }
+                })?)?;
             } else {
                 let current = VersionedTextStore::new(store).read_text(
                     &key.workspace_id,
@@ -601,12 +587,10 @@ impl ActorHandle {
                         path: owed.path.clone(),
                     });
                 }
-                match store
-                    .write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?
-                {
-                    TxnOutcome::Committed(()) => {}
-                    TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-                }
+                super::committed(
+                    store
+                        .write_with(&NoFaults, |tx| obligations::complete_in(tx, &owed, now_ms))?,
+                )?;
             }
             Ok(true)
         };

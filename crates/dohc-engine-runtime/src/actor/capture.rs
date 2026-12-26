@@ -639,13 +639,10 @@ impl ActorHandle {
                     store,
                     &root_dir,
                     super::materialization::MaterializationReplayScope {
-                        holds: None,
-                        workspace_id: &workspace_id,
                         self_writes: Some(self_writes.as_ref()),
-                        progress: None,
                         file_outcomes_settled: true,
                         released_hold_paths: Some(&released_hold_paths),
-                        planned_against_active_heads: false,
+                        ..super::materialization::MaterializationReplayScope::new(&workspace_id)
                     },
                     now_ms,
                     &dohc_engine_storage::NoFaults,

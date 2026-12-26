@@ -17,10 +17,7 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<Option<BegunLiveChange>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             begin_live_change(store, &workspace_id, &input, now_ms).map_err(RuntimeError::from)
         })
         .await
@@ -35,10 +32,7 @@ impl ActorHandle {
         outcome: LiveChangeOutcome,
         token: CancellationToken,
     ) -> Result<bool, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             finish_live_change(store, &workspace_id, &object_id, &change_id, outcome)
                 .map_err(RuntimeError::from)
         })
@@ -52,10 +46,7 @@ impl ActorHandle {
         object_ids: Vec<String>,
         token: CancellationToken,
     ) -> Result<Vec<LiveDocumentChanges>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             list_live_changes(store, &workspace_id, &object_ids).map_err(RuntimeError::from)
         })
         .await
