@@ -117,9 +117,8 @@ impl<'a> VersionedTextStore<'a> {
             let before_state = moment_before_state(conn, ws, &input.mutation_moment_id)?;
             let before = resolve_rollback_before(conn, input, &moment, before_state)?;
             if let Some(before) = &before
-                && (before.version_id != input.version_id
-                    || before.object_id != moment.object_id
-                    || (before.path != input.path && moment.operation != MomentOp::Rename))
+                && before.path != input.path
+                && moment.operation != MomentOp::Rename
             {
                 return Err(DomainError::InvalidInput {
                     reason: "rollback snapshot does not match the target file",
@@ -346,9 +345,7 @@ impl<'a> VersionedTextStore<'a> {
                     // rolled-back head still must be reconciled TO disk —
                     // without a restore, disk keeps the newer bytes while the
                     // reconcile manifest records them as already captured, so
-                    // the DB head would silently diverge forever. Restore
-                    // against the write's own generation (the same peer rule
-                    // BINHEAD uses for its compensators).
+                    // the DB head would silently diverge forever.
                     None if active && prep.moment.after_content_kind == "binary" => {
                         enqueue_binary_rollback_restore(
                             tx,
@@ -506,13 +503,6 @@ impl<'a> VersionedTextStore<'a> {
                 .map_err(DomainError::sql_persist)?;
             }
 
-            if !object_has_references(tx, ws, &prep.moment.object_id)? {
-                tx.execute(
-                    "DELETE FROM file_objects WHERE workspace_id = ?1 AND object_id = ?2",
-                    params![ws, prep.moment.object_id],
-                )
-                .map_err(DomainError::sql_persist)?;
-            }
             let restored_text = prep.before.as_ref().and_then(|before| {
                 (before.content_kind == "text").then_some((before.path.as_str(), before.text.as_str()))
             });
@@ -779,22 +769,15 @@ fn select_moment_by_order(
 
     let row = conn
         .query_row(
-            concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
-             operation, after_blob_sha256, before_present, before_blob_sha256, \
-             before_latest_moment_id, metadata_origin, metadata_summary, \
-             metadata_correlation_id, author_json, sync_record_only, \
-             COALESCE(after_content_kind, 'text'), after_binary.sha256, \
-             COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
-             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
-             m.payload_before_path \
-             FROM moments m \
-             LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
-             LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-             WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3 \
+            concat!(
+                moment_select!(),
+                " WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3 \
                AND moment_order <= ?4 AND (sync_record_only IS NULL OR sync_record_only = 0) \
-               AND ", crate::exclude_capture_recovery_sql!("m"), " \
-             ORDER BY moment_order DESC LIMIT 1"),
+               AND ",
+                crate::exclude_capture_recovery_sql!("m"),
+                " \
+             ORDER BY moment_order DESC LIMIT 1"
+            ),
             params![workspace_id, version_id, object_id, max_order],
             map_moment_row,
         )
@@ -1301,10 +1284,7 @@ fn lineage_has_independent_object_mutation(
         if !seen.insert(version.version_id.as_str()) {
             return false;
         }
-        // TS value 2 is a concrete preimage (reachable for update/delete/
-        // rename); Rust's bool represents it as `true`. Rust intentionally
-        // collapses TS unrecorded (0) and explicit-absent (1) to `false`;
-        // this dependency check only needs the concrete-preimage distinction.
+        // Neither an unrecorded nor an absent preimage is a dependency.
         if object_moments.iter().any(|candidate| {
             candidate.version_id == version.version_id
                 && candidate.moment_order > after_order
@@ -1327,69 +1307,4 @@ fn lineage_has_independent_object_mutation(
         cursor = versions.get(parent_id);
     }
     false
-}
-
-fn object_has_references(
-    conn: &Connection,
-    workspace_id: &str,
-    object_id: &str,
-) -> Result<bool, DomainError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 WHERE \
-             EXISTS (SELECT 1 FROM path_aliases WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM snapshots WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM fork_base_snapshots WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM moments WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM ydoc_docs \
-                     WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM ydoc_deferred_updates \
-                     WHERE workspace_id = ?1 AND object_id = ?2) OR \
-             EXISTS (SELECT 1 FROM ydoc_inactive_lineages \
-                     WHERE workspace_id = ?1 AND object_id = ?2) LIMIT 1",
-            params![workspace_id, object_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(found.is_some())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::object_has_references;
-    use rusqlite::Connection;
-
-    #[test]
-    fn inactive_ydoc_lineage_keeps_file_object_referenced() {
-        let conn = Connection::open_in_memory().expect("open in-memory database");
-        conn.execute_batch(
-            "CREATE TABLE path_aliases (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE snapshots (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE fork_base_snapshots (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE moments (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE ydoc_docs (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE ydoc_deferred_updates (workspace_id TEXT, object_id TEXT); \
-             CREATE TABLE ydoc_inactive_lineages (workspace_id TEXT, object_id TEXT);",
-        )
-        .expect("create object-reference tables");
-
-        for table in [
-            "ydoc_docs",
-            "ydoc_deferred_updates",
-            "ydoc_inactive_lineages",
-        ] {
-            conn.execute(
-                &format!("INSERT INTO {table} (workspace_id, object_id) VALUES ('ws', 'obj')"),
-                [],
-            )
-            .expect("seed the sole Y.Doc object reference");
-            assert!(
-                object_has_references(&conn, "ws", "obj").expect("check object references"),
-                "{table} must keep its file object referenced"
-            );
-            conn.execute(&format!("DELETE FROM {table}"), [])
-                .expect("clear the reference before the next case");
-        }
-    }
 }

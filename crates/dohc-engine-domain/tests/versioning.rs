@@ -1,6 +1,7 @@
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, NoFaults, RenameTextFile, VersionKind, VersionedTextStore,
-    WriteText,
+    CreateNamedVersion, DeleteTextFile, MomentOp, NoFaults, RenameTextFile,
+    RollbackTextFileMutation, VersionKind, VersionedTextStore, WriteText,
+    rollback_compensating_moment_id,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -136,6 +137,70 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
             .expect("normalized absent read")
             .is_none()
     );
+}
+
+#[test]
+fn rolling_back_a_create_keeps_the_file_object_and_ydoc_references() {
+    for (table, seed) in [
+        ("file_objects", ""),
+        (
+            "ydoc_docs",
+            "INSERT INTO ydoc_docs (workspace_id, version_id, object_id, updated_at_ms)
+            VALUES (?1, 'main', 'o', 10)",
+        ),
+        (
+            "ydoc_deferred_updates",
+            "INSERT INTO ydoc_deferred_updates
+            (workspace_id, version_id, object_id, origin_id, origin_seq, recorded_at_ms)
+            VALUES (?1, 'main', 'o', 'origin', 1, 10)",
+        ),
+        (
+            "ydoc_inactive_lineages",
+            "INSERT INTO ydoc_inactive_lineages
+            (workspace_id, version_id, object_id, lineage_claim_id, disposition, content_kind,
+             full_state_blob_sha256, state_vector_blob_sha256, recorded_at_ms, updated_at_ms)
+            VALUES (?1, 'main', 'o', ?2, 'rejected-base', 'plaintext', ?2, ?2, 10, 10)",
+        ),
+    ] {
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        bootstrap(&mut store);
+        VersionedTextStore::new(&mut store)
+            .write_text(&write("main", "a.md", "text", "m", "o", 10), &NO_FAULTS)
+            .unwrap();
+        if table == "ydoc_inactive_lineages" {
+            let digest = store.put_binary_blob(b"state").unwrap();
+            store
+                .read_with(|conn| conn.execute(seed, [WS, &digest]))
+                .unwrap();
+        } else if !seed.is_empty() {
+            store.read_with(|conn| conn.execute(seed, [WS])).unwrap();
+        }
+
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.rollback_text_file_mutation(
+            &RollbackTextFileMutation {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: "a.md".into(),
+                mutation_moment_id: "m".into(),
+                request_id: None,
+                metadata_origin: "restore".into(),
+                author_json: None,
+            },
+            &NO_FAULTS,
+        )
+        .unwrap();
+        assert!(vt.read_text(WS, "main", "a.md").unwrap().is_none());
+        let id = rollback_compensating_moment_id(WS, "main", "m");
+        let moment = vt.get_moment(WS, &id).unwrap().unwrap();
+        assert_eq!(moment.operation, MomentOp::Delete);
+        assert_eq!(moment.object_id, "o");
+        let retained: bool = store.read_with(|conn| conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE workspace_id=?1 AND object_id='o')"),
+            [WS], |row| row.get(0),
+        )).unwrap();
+        assert!(retained, "{table} must survive rollback");
+    }
 }
 
 #[test]
