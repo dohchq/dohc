@@ -26,11 +26,10 @@ use crate::doc_cache::{GateBaseSource, RemoteAppendProbe, ServedGateBase};
 use dohc_engine_domain::ChangeAttribution;
 
 use crate::durable::{
-    append_validated_and_index_update, blob_seq_in_log, maybe_compact, read_marker_in,
-    validate_update_bytes, AppendedNote, CompactOutcome, Regime,
+    append_validated_and_index_update, blob_seq_in_log, compact_cached_after_commit,
+    read_marker_in, validate_update_bytes, AppendedNote, Regime,
 };
 use crate::error::CollabError;
-use crate::limits::DEFAULT_COMPACTION_THRESHOLD;
 use crate::replay_parity::IntegratedFrontier;
 use crate::ydoc::{ContentKind, Ydoc};
 use crate::{DocKey, WriterDocCache};
@@ -234,22 +233,12 @@ pub fn apply_remote_update_with_guard(
         TxnOutcome::Crashed { committed: true } => cache.remove(key),
         TxnOutcome::Crashed { committed: false } => cache.finish_remote_gate_error(key, &probe),
     }
-    // Self-bound the log: a genuinely-applied remote update folds the log once it
-    // grows past the threshold (a replicated fold keeps a full-state snapshot,
-    // never prunes — peers still bootstrap). A dedup/crash does nothing.
+    // Fold the log only after a new remote update has committed.
     if matches!(
         outcome,
         TxnOutcome::Committed(ReplicationApplyOutcome::Applied { .. })
     ) {
-        match maybe_compact(store, key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms)? {
-            TxnOutcome::Committed(CompactOutcome::Compacted {
-                up_to_seq,
-                snapshot_sha,
-                ..
-            }) => cache.note_compacted(store, key, up_to_seq, &snapshot_sha),
-            TxnOutcome::Committed(CompactOutcome::Skipped { .. }) => {}
-            TxnOutcome::Crashed { .. } => cache.remove(key),
-        }
+        compact_cached_after_commit(store, cache, key, faults, now_ms);
     }
     let record_facts = matches!(outcome, TxnOutcome::Committed(_))
         .then_some(record_facts)
