@@ -1503,6 +1503,8 @@ export function NoticeCenter(props: {
     };
   }, [open]);
 
+  // For equal timestamps, the last row filed comes first.
+  const newestErrors = useMemo(() => [...(props.workspaceErrors ?? [])].reverse().sort((a,b) => b.atMs - a.atMs), [props.workspaceErrors]);
   const notices = useMemo<Notice[]>(() => {
     const next: Notice[] = [];
 
@@ -1547,12 +1549,7 @@ export function NoticeCenter(props: {
       });
     }
 
-    // Automation failures: durable until dismissed, like the share-refusal
-    // banner. Dismissing acknowledges the generation on screen; a failure
-    // recorded after this render has a higher generation and comes back.
-    for (const error of [...(props.workspaceErrors ?? [])]
-      .reverse()
-      .sort((a, b) => b.atMs - a.atMs)) {
+    for (const error of newestErrors) {
       const steps: NoticeAction[] = [
         ...(error.actionLabel && props.onWorkspaceErrorAction
           ? [
@@ -1747,7 +1744,7 @@ export function NoticeCenter(props: {
     props.onRevealAutomationHolds,
     props.automationStops,
     props.onDismissAutomationStops,
-    props.workspaceErrors,
+    newestErrors,
     props.onRetryWorkspaceError,
     props.onWorkspaceErrorAction,
     props.onDismissWorkspaceError,
@@ -1902,14 +1899,7 @@ export function NoticeCenter(props: {
   // The newest error whose toast is still open. One at a time: the rest
   // wait in Notices with the count. The list is in arrival order, so two
   // messages in the same millisecond show the later one.
-  const errorToast = useMemo(
-    () =>
-      [...(props.workspaceErrors ?? [])]
-        .filter((error) => !error.seen)
-        .reverse()
-        .sort((a, b) => b.atMs - a.atMs)[0] ?? null,
-    [props.workspaceErrors],
-  );
+  const errorToast = newestErrors.find(error => !error.seen) ?? null;
   const { workspaceErrors, onHideWorkspaceError } = props;
   const lastToast = useRef(errorToast);
   useEffect(() => {
@@ -1918,8 +1908,7 @@ export function NoticeCenter(props: {
     if (
       replaced &&
       replaced.id !== errorToast?.id &&
-      replaced.tone === "success" &&
-      !replaced.stays &&
+      fadesAway(replaced) &&
       workspaceErrors?.some((error) => error.id === replaced.id && !error.seen)
     )
       onHideWorkspaceError?.(replaced.id);
@@ -1991,7 +1980,7 @@ export function NoticeCenter(props: {
   // the panel, so the keyboard keeps its place in the list.
   const focusPastRow = (element: Element) => {
     const row = element.closest<HTMLElement>(NOTICE_ROW);
-    const rows = [...(centerRef.current?.querySelectorAll<HTMLElement>(NOTICE_ROW) ?? [])];
+    const rows = rowsNow();
     const index = row ? rows.indexOf(row) : -1;
     (rowStop(rows[index + 1] ?? rows[index - 1]) ?? centerRef.current)?.focus();
   };
@@ -2011,7 +2000,7 @@ export function NoticeCenter(props: {
   const rowStop = (row: Element | undefined) =>
     row?.querySelector<HTMLElement>(ROW_OPEN) ?? (row as HTMLElement | undefined);
   const moveBetweenRows = (event: KeyboardEvent<HTMLElement>) => {
-    const rows = [...(centerRef.current?.querySelectorAll<HTMLElement>(NOTICE_ROW) ?? [])];
+    const rows = rowsNow();
     if (rows.length === 0) return;
     const current = document.activeElement?.closest<HTMLElement>(NOTICE_ROW) ?? null;
     const index = current ? rows.indexOf(current) : -1;

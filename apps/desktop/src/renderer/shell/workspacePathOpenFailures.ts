@@ -11,6 +11,7 @@ import type { WorkspacePathOpenFailure } from "../../ipc/bridgeContract";
 import { needsNewerDohc, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { workspaceName } from "../Titlebar";
+import type { ReportShellFailure } from "./useShellError";
 import type { ErrorDetailField } from "./copyDetails";
 
 // What a failed launch open says: the folder by name, then why and what to
@@ -68,14 +69,6 @@ export function useHeldWorkspacePathOpenFailures(): HeldFailures {
   return useMemo(() => ({ failures, take }), [failures, take]);
 }
 
-type ReportFailure = (failure: {
-  message: string;
-  cause?: unknown;
-  details?: ReadonlyArray<ErrorDetailField>;
-  retry?: (() => void) | null;
-  identity?: string;
-}) => void;
-
 /**
  * A notice owner's side: each held failure becomes a toast and a Notices
  * row with Details, and with Try again unless only a newer dohc can open it.
@@ -83,7 +76,7 @@ type ReportFailure = (failure: {
  */
 export function useWorkspacePathOpenFailures(
   workspaceId: string | null,
-  report: ReportFailure,
+  report: ReportShellFailure,
 ): void {
   const { failures, take } = useContext(WorkspacePathOpenFailures);
   // A Try again that answers after this owner is gone must not report into

@@ -107,11 +107,8 @@ export function useSectionRead<View>(
   key: string,
   identity: string,
   notices: AboutNotices,
-  initialView?: View,
-) {
-  const [state, setState] = useState<Keyed<View | typeof LOADING>>(() =>
-    initialView !== undefined ? { key, view: initialView } : { key: "", view: LOADING },
-  );
+ ) {
+  const [state, setState] = useState<Keyed<View | typeof LOADING>>({ key: "", view: LOADING });
   const token = useRef(0);
   const currentKey = useRef(key);
   currentKey.current = key;
@@ -121,7 +118,6 @@ export function useSectionRead<View>(
         current: () => false,
         settle() {},
         fail() {},
-        fill() {},
       };
     }
     const request = ++token.current;
@@ -137,12 +133,6 @@ export function useSectionRead<View>(
         if (!current()) return;
         setState({ key, view });
         notices.report({ identity, message, cause, retry });
-      },
-      // A read a newer one replaced still fills a section that shows
-      // nothing yet, so files that keep changing never keep it loading.
-      fill(view: View) {
-        if (currentKey.current !== key) return;
-        setState((shown) => (shown.key === key && shown.view !== LOADING ? shown : { key, view }));
       },
     };
   }, [identity, key, notices]);

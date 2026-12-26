@@ -1,4 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type {SyncFailureNotice} from "./useSyncFailureNotice";
 import { shareCaptureNoticeState } from "../../workspaces/shareCaptureNotice";
 import type { ShareUnconfirmedChanges } from "../../workspaces/shareViewInfo";
 import { CreationPartialError, creationPartialNotice } from "@dohc/cli/creation";
@@ -113,8 +114,6 @@ export type ShellErrorKind =
   | "protected-files"
   | "kept-files"
   | "retained-copies"
-  | "record-history"
-  | "record-history-run"
   | "reports"
   | "schedule-host"
   | "update"
@@ -226,16 +225,26 @@ export interface ShellError {
 // place only.
 export type ReportShellFailure = (failure: {
   title?: string;
-  message: string;
-  cause?: unknown;
-  // Files the row with no toast, for a failure its own surface already shows.
+  tone?: ShellError["tone"];
+  repeat?: boolean;
   quiet?: boolean;
-  retry?: (() => void) | null;
+  message: string;
+  change?: true;
+  lastLine?: string;
+  cause?: unknown;
+  command?: string;
+  details?: ReadonlyArray<ErrorDetailField>;
+  paths?: readonly string[];
+  rows?: readonly string[];
+  lead?: string;
+  retry?: ShellError["retry"];
+  retryStays?: true;
   onDismiss?: () => void;
   action?: ShellError["action"];
   target?: NoticeTarget;
+  noDismiss?: boolean;
+  kind?: ShellErrorKind;
   identity?: string;
-  details?: ReadonlyArray<ErrorDetailField>;
 }) => void;
 export const ShellErrorReporter = createContext<ReportShellFailure | null>(null);
 // Takes back the row of one identity, once what it named has worked.
@@ -302,9 +311,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
 
   // A new error replaces an older one that says the same thing, or one of
   // the same kind, so a read that keeps failing is one row, not a pile.
-  // `seen` files the row without a toast; "keep" gives it the seen state of
-  // the row of its kind it replaces, so an open toast stays open, and files
-  // it quietly when there is none.
+  // A seen row is filed without a toast.
   // "repeat" keeps an unchanged message's toast, and toasts a new message.
   // "reader" works like "repeat" and also keeps an unchanged message's
   // details, for a reader that can't see the refusal's cause.
@@ -315,7 +322,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   const push = useCallback(
     (
       error: Omit<ShellError, "id" | "atMs" | "seen"> & { id?: string },
-      seen: boolean | "keep" | "repeat" | "reader" | "quiet" = false,
+      seen: boolean | "repeat" | "reader" | "quiet" = false,
     ): string | null => {
       if (currentWorkspace.current !== workspaceId) return null;
       nextId.current += 1;
@@ -352,11 +359,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           message,
           id: repeated?.id ?? id,
           atMs: repeated?.atMs ?? atMs,
-          seen: repeat
-            ? (repeated?.seen ?? false)
-            : seen === "keep" || seen === "quiet"
-              ? (replaced?.seen ?? true)
-              : seen,
+          seen: repeat ? (repeated?.seen ?? false) : seen === "quiet" || seen,
         };
         return [...current.filter((existing) => !matches(existing)), next];
       });
@@ -672,30 +675,8 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   // and toast state. A changed message, or a missing row, toasts again.
   // `quiet` files the row without a new toast, for a failure the person was
   // already told about; a toast still open stays open.
-  const reportShellFailure = useCallback(
-    (failure: {
-      title?: string;
-      tone?: ShellError["tone"];
-      repeat?: boolean;
-      quiet?: boolean;
-      message: string;
-      change?: true;
-      lastLine?: string;
-      cause?: unknown;
-      command?: string;
-      details?: ReadonlyArray<ErrorDetailField>;
-      paths?: readonly string[];
-      rows?: readonly string[];
-      lead?: string;
-      retry?: ShellError["retry"];
-      retryStays?: true;
-      onDismiss?: () => void;
-      action?: ShellError["action"];
-      target?: NoticeTarget;
-      noDismiss?: boolean;
-      kind?: ShellErrorKind;
-      identity?: string;
-    }) => {
+  const reportShellFailure = useCallback<ReportShellFailure>(
+    (failure) => {
       if (isStoppedWorkspaceRead(failure.cause) || isStoppedWorkspaceRead(failure.message)) return;
       if (reportSharedViewRefusal(failure.cause) || reportSharedViewRefusal(failure.message))
         return;
@@ -781,13 +762,7 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
   // interrupts; otherwise the row keeps whatever toast its predecessor had.
   const reportSyncFailure = useCallback(
     (
-      notice: {
-        title?: string;
-        message: string;
-        detail: string;
-        toast: boolean;
-        opensSettings?: boolean;
-      },
+      notice: SyncFailureNotice,
       retry: () => void,
       action?: ShellError["action"],
     ) =>
@@ -1446,13 +1421,12 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
       if (!shellErrorsRef.current.every(stays)) setShellErrors((current) => current.filter(stays));
       for (const [path, { copy, id }] of latest) {
         const identity = `outside-copy:${path}`;
-        const shownKey = id;
         if (shownOutsideCopies.current.get(path) === id) continue;
         shownOutsideCopies.current.set(path, id);
-        const previous = saved[shownKey];
+        const previous = saved[id];
         if (previous?.copy === copy && previous.dismissed) continue;
         const seen = previous?.copy === copy;
-        saved[shownKey] = { copy, dismissed: false };
+        saved[id] = { copy, dismissed: false };
         const dismiss = () => {
           // Read current state so an old row cannot dismiss a newer copy.
           try {
@@ -1460,8 +1434,8 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
           } catch {
             /* Use the current run's state. */
           }
-          if (saved[shownKey]?.copy === copy) {
-            saved[shownKey]!.dismissed = true;
+          if (saved[id]?.copy === copy) {
+            saved[id]!.dismissed = true;
             persist();
           }
         };
@@ -1660,6 +1634,5 @@ export function useShellError(workspaceId: string, retrySharedView?: () => void)
     setShellRetryBusy,
     runShellErrorAction,
     privacySettingsAction,
-    keepCollectionsHere,
   };
 }
