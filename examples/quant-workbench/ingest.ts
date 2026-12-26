@@ -12,7 +12,7 @@ type Batch = {
   rows: Observation[];
   metadata: Metadata[];
 };
-type Commit = { received: number; complete: boolean; inserted: number };
+export type Commit = { received: number; complete: boolean; inserted: number };
 export type ImportProgress = {
   filename: string;
   total: number;
