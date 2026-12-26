@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
@@ -8,6 +9,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { load } from "js-yaml";
 import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pass-verdict.mjs";
+import { downloadPreparedZip } from "./verification/wait-preparation.mjs";
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
 import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
@@ -478,6 +480,70 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
   assert.equal(run(missing("js", none), "push").status, 1, "push rejects missing gate selection");
 });
 
+test("editing together keeps the first working download and checks its digest before unpacking", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dohc-prepared-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const zip = join(dir, "javascript-prepared.zip");
+  const data = "prepared";
+  const artifact = {
+    id: 42,
+    name: "javascript-prepared-1",
+    digest: "sha256:" + createHash("sha256").update(data).digest("hex"),
+  };
+  const env = {
+    GITHUB_API_URL: "https://example.invalid",
+    GITHUB_REPOSITORY: "owner/repo",
+    GITHUB_RUN_ID: "17",
+    GITHUB_RUN_ATTEMPT: "1",
+    GITHUB_TOKEN: "fixture",
+  };
+  const run = async (responses, attempt = "1") => {
+    const request = async (url) => {
+      if (url.includes("/attempts/2/jobs"))
+        return Response.json({
+          jobs: [
+            {
+              name: "shared preparation",
+              status: "completed",
+              conclusion: "success",
+              started_at: "2026-01-01T00:00:00Z",
+              created_at: "2026-01-01T00:10:00Z",
+            },
+          ],
+        });
+      if (url.endsWith("/artifacts?name=javascript-prepared-1&per_page=100"))
+        return Response.json({ artifacts: [artifact] });
+      if (url.endsWith("/artifacts/42/zip") && responses.length) return responses.shift();
+      return new Response(null, { status: 400 });
+    };
+    await downloadPreparedZip(zip, {
+      env: { ...env, GITHUB_RUN_ATTEMPT: attempt },
+      request,
+      pause: async () => {},
+    });
+    assert.equal(responses.length, 0);
+    assert.equal(await readFile(zip, "utf8"), data);
+  };
+
+  await run([new Response(data)]);
+  // A failed-job rerun can reuse the first attempt's build. A retry must replace partial bytes.
+  const interrupted = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("partial transfer"));
+    },
+    pull(controller) {
+      controller.error(new TypeError("connection closed"));
+    },
+  });
+  await run(
+    [new Response(null, { status: 404 }), new Response(interrupted), new Response(data)],
+    "2",
+  );
+  await assert.rejects(run([new Response("different")]), /mismatched digest/u);
+  delete artifact.digest;
+  await assert.rejects(run([new Response(data)]), /Missing or mismatched digest/u);
+});
+
 test("one job runs the share page's tests while it waits, and people edit together whether or not they pass", () => {
   const { together } = load(workflow).jobs;
   assert.deepEqual(ciEvidence({ together: true }), [together.name]);
@@ -512,7 +578,7 @@ test("one job runs the share page's tests while it waits, and people edit togeth
 
   const { ran, passed } = runJob();
   assert.equal(passed, true);
-  const order = ["install-browser", sharing, "wait-prepared", "unpack-prepared", editing];
+  const order = ["install-browser", sharing, "download-prepared", "unpack-prepared", editing];
   assert.deepEqual(
     ran.filter((name) => order.includes(name)),
     order,
@@ -523,18 +589,17 @@ test("one job runs the share page's tests while it waits, and people edit togeth
     assert.equal(run.passed, false, suite);
     assert.deepEqual(run.ran, ran, suite);
   }
-  // The artifact's second download still covers a failed first one, also after a failed suite.
-  for (const broken of [[], [sharing]]) {
-    const again = runJob([...broken, "prepared-download"]);
-    assert.equal(again.passed, broken.length === 0);
-    assert.ok(again.ran.includes("prepared-download-again") && again.ran.includes(editing));
-  }
+  assert.equal(step("download-prepared").run, "node scripts/verification/wait-preparation.mjs");
+  assert.ok(!together.steps.some((item) => item.uses?.startsWith("actions/download-artifact@")));
+  assert.match(
+    step("unpack-prepared").run,
+    /unzip .*javascript-prepared\.zip.*javascript-prepared\.tar\.zst/u,
+  );
   // Nothing starts without what it needs, and the job never passes.
   for (const broken of [
     ["Install dependencies"],
     ["install-browser"],
-    ["wait-prepared"],
-    ["prepared-download", "prepared-download-again"],
+    ["download-prepared"],
     ["unpack-prepared"],
   ]) {
     const run = runJob(broken);
