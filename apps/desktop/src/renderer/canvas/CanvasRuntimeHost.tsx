@@ -1268,11 +1268,7 @@ export function CanvasRuntimeHost(props: {
         }),
       signedInToSync,
       onSignedInToSyncTaken: () => setSignedInToSync(null),
-      signInExpired: syncStatus?.state === "sign-in-expired",
-      notOnServer: syncStatus?.syncFailure?.cause === "workspace-unavailable",
       syncStatus,
-      protectedFiles: syncStatus?.protectedFiles,
-      protectedFilesConfirmed: syncStatus?.protectedFilesConfirmed,
       onSignInAgain: openSignInAgain,
       onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
         notices.reportFailure({

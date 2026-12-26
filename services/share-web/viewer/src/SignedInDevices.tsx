@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { accountWords } from "@dohc/interface-words/account";
-import { deviceName } from "@dohc/interface-words/devices";
+import { deviceName, signedInAt } from "@dohc/interface-words/devices";
 import {
   type BrowserAccountDevice,
   parseBrowserAccountDeviceRemoved,
@@ -15,16 +15,6 @@ import { ACCOUNT_DEVICE_REMOVE_API, ACCOUNT_DEVICES_API, DEVICES_HASH } from "./
 // A server from before this list refuses it the same way each time.
 const LIST_FAILED =
   "dohc could not load your signed-in devices. Check your connection. If that doesn't help, this server may need an update.";
-
-// The time tells two sign-ins of one kind of device apart.
-const signedInAt = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
 
 class OtherAccountError extends Error {}
 

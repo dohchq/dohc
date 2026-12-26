@@ -34,9 +34,9 @@ const available = (...devices: AccountDevice[]): AccountDevicesResult => ({
   devices,
 });
 
-const row = (sessionKey = "relay|sam") => (
+const row = (sessionKey = "relay|sam", serverUrl = "https://dohc.example.test") => (
   <WorkspaceSessionProvider workspaceId="ws-1">
-    <AccountDevicesRow sessionKey={sessionKey} serverUrl="https://dohc.example.test" />
+    <AccountDevicesRow sessionKey={sessionKey} serverUrl={serverUrl} />
   </WorkspaceSessionProvider>
 );
 const names = () => screen.queryAllByTestId("account-device").map((item) => item.textContent);
@@ -54,6 +54,12 @@ afterEach(() => {
 });
 
 describe("the account's signed-in devices", () => {
+  it("names Drive in the device dialog as in account settings", async () => {
+    bridgeMock.listAccountDevices.mockResolvedValue(available(PHONE, COMPUTER));
+    render(row("drive", "https://drive.dohc.computer"));
+    await removePhone();
+    expect(screen.getByTestId("account-device-dialog").textContent).toContain("dohc Drive");
+  });
   it("puts this computer first, with no Remove", async () => {
     bridgeMock.listAccountDevices.mockResolvedValue(available(PHONE, COMPUTER, BROWSER));
     render(row());

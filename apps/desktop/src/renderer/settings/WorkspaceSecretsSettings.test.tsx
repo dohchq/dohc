@@ -43,6 +43,7 @@ const render = (ui: ReactElement) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  bridgeMock.listWorkspaceSecrets.mockReset();
   (window as unknown as { dohcDesktop: typeof bridgeMock }).dohcDesktop = bridgeMock;
 });
 
@@ -51,6 +52,42 @@ afterEach(() => {
 });
 
 describe("WorkspaceSecretsSettings", () => {
+  it("closes the previous workspace's dialog when the caller switches in place", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listWorkspaceSecrets.mockResolvedValue({
+      kind: "unavailable",
+      storage: "local",
+      message: "Unavailable",
+      canDelete: true,
+    });
+    const panel = (workspaceId: string) => (
+      <WorkspaceSessionProvider workspaceId={workspaceId}>
+        <WorkspaceSecretsSettings workspaceId={workspaceId} />
+      </WorkspaceSessionProvider>
+    );
+    const view = renderUi(panel("ws-1"));
+    await user.click(await screen.findByTestId("workspace-secrets-clear-local"));
+    expect(screen.getByTestId("workspace-secrets-confirm-clear-local")).toBeTruthy();
+    view.rerender(panel("ws-2"));
+    await screen.findByTestId("workspace-secrets-clear-local");
+    expect(screen.queryByTestId("workspace-secrets-confirm-clear-local")).toBeNull();
+  });
+  it("reports a failed re-read over the previous answer and retries it", async () => {
+    const user = userEvent.setup();
+    bridgeMock.listWorkspaceSecrets
+      .mockResolvedValueOnce({
+        kind: "unavailable",
+        storage: "server",
+        message: "Server unavailable",
+      })
+      .mockRejectedValueOnce(Error("Offline"))
+      .mockResolvedValueOnce({ kind: "ready", storage: "server", secrets: [], limit: 50 });
+    render(<WorkspaceSecretsSettings workspaceId="ws-1" />);
+    await user.click(await screen.findByRole("button", { name: "Check again" }));
+    await screen.findByTestId("workspace-secrets-retry");
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByTestId("workspace-secrets-empty")).toBeTruthy();
+  });
   it("deletes a damaged local vault only after the person confirms", async () => {
     const user = userEvent.setup();
     bridgeMock.listWorkspaceSecrets.mockResolvedValue({

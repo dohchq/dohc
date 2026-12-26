@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Globe, Laptop, Smartphone, Tablet, Trash2, type LucideIcon } from "lucide-react";
 import { accountWords } from "@dohc/interface-words/account";
-import { deviceKind, deviceName, type DeviceKind } from "@dohc/interface-words/devices";
+import { deviceKind, deviceName, signedInAt, type DeviceKind } from "@dohc/interface-words/devices";
 import type { AccountDevice } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { FieldError, SecondaryButton } from "../ui/controls";
+import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { SettingRow } from "./SettingRow";
@@ -15,24 +16,6 @@ const ICONS: Record<DeviceKind, LucideIcon> = {
   tablet: Tablet,
   computer: Laptop,
   unknown: Globe,
-};
-
-// The time tells two sign-ins of one kind of device apart.
-const signedInAt = (ms: number) =>
-  new Date(ms).toLocaleString(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
-
-const serverName = (url: string) => {
-  try {
-    return new URL(url).host;
-  } catch {
-    return url;
-  }
 };
 
 // Where the signed-in account is signed in, so a lost device can be removed from this computer. Keyed by account, so

@@ -89,16 +89,8 @@ export type CloudSettings = {
   // this home syncs with it. Taken once.
   signedInToSync?: number | null;
   onSignedInToSyncTaken?: () => void;
-  // The server stopped accepting this computer's sign-in, which only the
-  // workspace's sync status knows: the saved session still matches.
-  signInExpired?: boolean;
-  // Its last sync found that the server doesn't have this workspace.
-  notOnServer?: boolean;
   // How this home's sync is going, for the line under its switch.
   syncStatus?: SyncStatusResult | null;
-  // Sync status's protected-file need and confirmation from the relay check.
-  protectedFiles?: SyncStatusResult["protectedFiles"];
-  protectedFilesConfirmed?: boolean;
   // Signs in again to the same server, with no Disconnect first.
   onSignInAgain?: () => void;
   // The same guard as onChanged applies.
@@ -209,8 +201,12 @@ export function CloudSyncSettings(props: {
   // Sync is on, but nothing syncs. A switch can only read on or off, so the
   // row offers Try again, or Sign in again, and Pause sync in its place.
   const unconfirmed = sync.workspaceSynced && !sync.workspaceSyncConnected;
+  const { syncStatus } = props.cloud;
+  // A conflict can take priority over the expired session in the status line.
   const expired =
-    sync.workspaceSynced && sync.workspaceSyncConnected && props.cloud.signInExpired === true;
+    sync.workspaceSynced &&
+    sync.workspaceSyncConnected &&
+    (syncStatus?.signInExpired === true || syncStatus?.state === "sign-in-expired");
   const held = unconfirmed || expired;
   // The buttons go when either action works or the account is confirmed on
   // its own. Focus they held moves to the switch that takes their place once
@@ -619,9 +615,9 @@ export function CloudSyncSettings(props: {
   const needsServer = !status.connected && !sync.workspaceSynced;
   const secretState: WorkspaceSync["workspaceSecretState"] =
     sync.workspaceSynced && sync.workspaceSyncConnected
-      ? props.cloud.protectedFiles === "locked"
+      ? syncStatus?.protectedFiles === "locked"
         ? "protected-key-missing"
-        : props.cloud.protectedFiles === "need-passphrase"
+        : syncStatus?.protectedFiles === "need-passphrase"
           ? "protected-key-present"
           : sync.workspaceSecretState
       : "none";
@@ -654,8 +650,8 @@ export function CloudSyncSettings(props: {
               ? [
                   status.sessionKey,
                   sync.workspaceSynced,
-                  !!props.cloud.syncStatus?.lastSyncedAtMs,
-                  props.cloud.syncStatus?.syncFailure?.cause === "limit-reached",
+                  !!syncStatus?.lastSyncedAtMs,
+                  syncStatus?.syncFailure?.cause === "limit-reached",
                 ].join("|")
               : null
           }
@@ -701,10 +697,7 @@ export function CloudSyncSettings(props: {
                 </>
               ) : sync.workspaceSynced || (syncBusy === "enable" && passphrasePurpose === null) ? (
                 <>
-                  <SyncProgressLine
-                    status={props.cloud.syncStatus ?? null}
-                    starting={syncBusy === "enable"}
-                  />
+                  <SyncProgressLine status={syncStatus ?? null} starting={syncBusy === "enable"} />
                   <span className="block">
                     {props.cloud.hasReceivedShares ? SYNC_OFF_KEEPS_WITH_RECEIVED : SYNC_OFF_KEEPS}
                   </span>
@@ -779,7 +772,9 @@ export function CloudSyncSettings(props: {
             home={home}
             offered={
               status.connected &&
-              (refusedNotOnServer || (sync.workspaceSynced && props.cloud.notOnServer === true))
+              (refusedNotOnServer ||
+                (sync.workspaceSynced &&
+                  syncStatus?.syncFailure?.cause === "workspace-unavailable"))
             }
           />
           {syncCode ? (
@@ -797,8 +792,8 @@ export function CloudSyncSettings(props: {
           {passphrasePurpose !== null || secretState !== "none" ? (
             <ProtectedFilesRow
               secretState={secretState}
-              protectedFiles={props.cloud.protectedFiles}
-              protectedFilesConfirmed={props.cloud.protectedFilesConfirmed === true}
+              protectedFiles={syncStatus?.protectedFiles}
+              protectedFilesConfirmed={syncStatus?.protectedFilesConfirmed === true}
               workspaceSynced={sync.workspaceSynced}
               purpose={passphrasePurpose}
               passphrase={passphrase}

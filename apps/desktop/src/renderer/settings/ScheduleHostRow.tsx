@@ -69,24 +69,21 @@ export function ScheduleHostRow(props: {
     }
   }, [onError, query.error]);
 
-  const run = useCallback(
-    async (ask: () => Promise<ScheduleHostResult>, fallback: string) => {
-      const token = requests.next();
-      setBusy(true);
-      try {
-        const state = await ask();
-        if (!requests.isCurrent(token)) return;
-        setOverrideState(state);
-        setConfirmingTakeOver(false);
-      } catch (error) {
-        if (!requests.isCurrent(token)) return;
-        onError?.(ipcErrorMessage(error, fallback), error);
-      } finally {
-        if (requests.isCurrent(token)) setBusy(false);
-      }
-    },
-    [onError, requests],
-  );
+  async function run(ask: () => Promise<ScheduleHostResult>, fallback: string) {
+    const token = requests.next();
+    setBusy(true);
+    try {
+      const state = await ask();
+      if (!requests.isCurrent(token)) return;
+      setOverrideState(state);
+      setConfirmingTakeOver(false);
+    } catch (error) {
+      if (!requests.isCurrent(token)) return;
+      onError?.(ipcErrorMessage(error, fallback), error);
+    } finally {
+      if (requests.isCurrent(token)) setBusy(false);
+    }
+  }
   const read = useCallback(() => {
     requests.next();
     setBusy(false);
@@ -104,13 +101,8 @@ export function ScheduleHostRow(props: {
         setConfirmingTakeOver(false);
         setOverrideState(null);
         reportedError.current = null;
-        if (phase === "ready") {
-          setSessionChanging(false);
-          setSessionEpoch((epoch) => epoch + 1);
-        } else {
-          setSessionChanging(true);
-          setSessionEpoch((epoch) => epoch + 1);
-        }
+        setSessionChanging(phase !== "ready");
+        setSessionEpoch((epoch) => epoch + 1);
       }),
     [requests],
   );

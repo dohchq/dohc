@@ -1146,6 +1146,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
         workspaceId,
         privacy,
         onChange: props.onChangePrivacy,
+        onWorkspaceSettingsRead,
         onError: reportUsageRecordStop,
       },
       failedSaves,
