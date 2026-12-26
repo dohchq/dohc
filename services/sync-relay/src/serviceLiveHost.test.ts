@@ -1248,6 +1248,7 @@ it("arms a missing idle deadline on return and preserves it on the next return",
   expect(schedule).toHaveBeenCalledExactlyOnceWith(600_100, expect.any(Function));
   now = 200;
   await returnBeforeDeparture();
+  expect(schedule).toHaveBeenCalledTimes(2);
   expect(schedule).toHaveBeenLastCalledWith(600_100, expect.any(Function));
 });
 
@@ -1988,8 +1989,10 @@ it("keeps the owner queue revision stable during native reads and acknowledgemen
   const driver = targets.mock.contexts[0];
   if (!(driver instanceof ServiceActivationDriver)) throw new Error("Missing activation driver.");
   const { changes } = driver.options;
+  // Granting the retry wakes a parked host, so listen before it can finish a pass.
+  const pass = o.nextPass();
   await refusedNative(o).grant();
-  await o.nextPass();
+  await pass;
   const revision = changes?.();
   expect(revision).toBeDefined();
   await o.host.drain(o.document);
