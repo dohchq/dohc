@@ -1,4 +1,9 @@
 [
+  {"name":"add after empty literal","markdown":"---\na: |\n---\n","key":"c","value":3,"refused":false,"expected":"---\na: |\nc: 3\n---\n"},
+  {"name":"add after empty folded block with clipped lines","markdown":"---\na: > # + in comment\n\n---\n","key":"c","value":3,"refused":false,"expected":"---\na: > # + in comment\nc: 3\n\n---\n"},
+  {"name":"add after empty keep block","markdown":"---\na: |+\n---\n","key":"c","value":3,"refused":false,"expected":"---\na: |+\nc: 3\n---\n"},
+  {"name":"add after one kept blank line","markdown":"---\r\na: |2+ # keep\r\n\r\n---\r\n","key":"c","value":3,"refused":false,"expected":"---\r\na: |2+ # keep\r\n\r\nc: 3\r\n---\r\n"},
+  {"name":"add after two kept folded blank lines","markdown":"---\na: >+\n\n\n---\n","key":"c","value":3,"refused":false,"expected":"---\na: >+\n\n\nc: 3\n---\n"},
   {"name":"replace with multiline value in indented mapping","markdown":"---\n  a: 1\n  b: 2\n---\n\nBody\n","key":"a","value":"first\n\n# value text\n","refused":false,"expected":"---\n  a: |\n    first\n\n    # value text\n  b: 2\n---\n\nBody\n"},
   {"name":"add nested value after indented block scalar","markdown":"---\n    a: |+\n      # value text\n\n    # tail\n---\n\nBody\n","key":"c","value":{"nested":[3]},"refused":false,"expected":"---\n    a: |+\n      # value text\n\n    c:\n      nested:\n        - 3\n    # tail\n---\n\nBody\n"},
   {"name":"replace in two-space mapping","markdown":"---\n  a: 1\n  b: 2\n---\n\nBody\n","key":"a","value":3,"refused":false,"expected":"---\n  a: 3\n  b: 2\n---\n\nBody\n"},

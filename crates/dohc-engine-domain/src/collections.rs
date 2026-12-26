@@ -1775,13 +1775,6 @@ fn frontmatter_node_json(node: &FrontmatterNode) -> Value {
     }
 }
 
-fn frontmatter_node_is_non_finite(node: &FrontmatterNode) -> bool {
-    match node {
-        FrontmatterNode::Scalar { non_finite, .. } => *non_finite,
-        _ => false,
-    }
-}
-
 fn frontmatter_node_has_unsupported_tag(node: &FrontmatterNode) -> bool {
     let unsupported =
         |tag: &Option<Tag>| tag.as_ref().is_some_and(|tag| !yaml_tag_is_supported(tag));
@@ -1932,7 +1925,21 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
         let mut root_key = false;
         let mapping = matches!(event, Event::MappingStart(..));
         let node = match event {
-            Event::Scalar(text, style, anchor, tag) => {
+            Event::Scalar(mut text, style, anchor, tag) => {
+                let block = matches!(style, ScalarStyle::Literal | ScalarStyle::Folded);
+                // At EOF saphyr counts the header break of an empty block as
+                // content. Only a '+' block with a real blank line keeps it.
+                if block && text == "\n" && span.end.line() == line_starts.len() {
+                    let header = &source[line_starts[span.start.line() - 1]..];
+                    let keep = header
+                        .chars()
+                        .skip(span.start.col())
+                        .take_while(|c| !c.is_whitespace())
+                        .any(|c| c == '+');
+                    if !keep || span.end.line() == span.start.line() + 1 {
+                        text = "".into();
+                    }
+                }
                 let tag = tag.map(std::borrow::Cow::into_owned);
                 let FrontmatterScalar {
                     value: resolved,
@@ -1968,9 +1975,11 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
                     && let Some(keys) = root_keys.as_mut()
                     && let Some(last) = keys.last_mut()
                 {
-                    // A keep-chomped block scalar owns the blank lines after it.
-                    last.1 = if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
-                        (text.len() - text.trim_end_matches('\n').len()).saturating_sub(1)
+                    // Only a nonempty content line needs its own terminator.
+                    last.1 = if block {
+                        let content = text.trim_end_matches('\n');
+                        (text.len() - content.len())
+                            .saturating_sub(usize::from(!content.is_empty()))
                     } else {
                         0
                     };
@@ -2145,8 +2154,7 @@ pub struct MarkdownFrontmatterBlock<'a> {
     /// Each top-level entry in document order. `None` unless the root is a
     /// block mapping with one written key per line.
     pub entries: Option<Vec<FrontmatterEntryPosition>>,
-    non_finite_fields: HashSet<String>,
-    unsupported_tag_fields: HashSet<String>,
+    provenance: FrontmatterProvenance,
 }
 
 /// The document's frontmatter block and its root node. `Ok(None)` when the
@@ -2184,8 +2192,7 @@ fn frontmatter_block(
         closing: &markdown[yaml_end..],
         body: &markdown[body_start..],
         entries: Some(Vec::new()),
-        non_finite_fields: HashSet::new(),
-        unsupported_tag_fields: HashSet::new(),
+        provenance: FrontmatterProvenance::default(),
     };
     let yaml_is_empty = yaml.lines().all(|line| {
         let content = line.trim_start_matches([' ', '\t', '\r']);
@@ -2205,11 +2212,17 @@ fn frontmatter_block(
     let mut keys = Vec::with_capacity(entries.len());
     for (key, value) in entries {
         let key = frontmatter_node_key(key).ok_or(())?;
-        if frontmatter_node_is_non_finite(value) {
-            block.non_finite_fields.insert(key.clone());
+        if matches!(
+            value.as_ref(),
+            FrontmatterNode::Scalar {
+                non_finite: true,
+                ..
+            }
+        ) {
+            block.provenance.non_finite_fields.insert(key.clone());
         }
         if frontmatter_node_has_unsupported_tag(value) {
-            block.unsupported_tag_fields.insert(key.clone());
+            block.provenance.unsupported_tag_fields.insert(key.clone());
         }
         keys.push(key);
     }
@@ -2332,8 +2345,7 @@ pub fn frontmatter_preserves_yaml_values(source: &str, candidate: &str, keys: &[
 struct ParsedMarkdownFrontmatter<'a> {
     value: Value,
     body: &'a str,
-    non_finite_fields: HashSet<String>,
-    unsupported_tag_fields: HashSet<String>,
+    provenance: FrontmatterProvenance,
 }
 
 fn parse_markdown_frontmatter(markdown: &str) -> Option<ParsedMarkdownFrontmatter<'_>> {
@@ -2341,14 +2353,12 @@ fn parse_markdown_frontmatter(markdown: &str) -> Option<ParsedMarkdownFrontmatte
         None => ParsedMarkdownFrontmatter {
             value: Value::Object(serde_json::Map::new()),
             body: markdown,
-            non_finite_fields: HashSet::new(),
-            unsupported_tag_fields: HashSet::new(),
+            provenance: FrontmatterProvenance::default(),
         },
         Some((block, _)) => ParsedMarkdownFrontmatter {
             value: Value::Object(block.value),
             body: block.body,
-            non_finite_fields: block.non_finite_fields,
-            unsupported_tag_fields: block.unsupported_tag_fields,
+            provenance: block.provenance,
         },
     })
 }
@@ -2370,15 +2380,8 @@ pub struct FrontmatterProvenance {
 pub fn markdown_frontmatter_json_with_provenance(
     markdown: &str,
 ) -> Option<(Value, FrontmatterProvenance)> {
-    parse_markdown_frontmatter(markdown).map(|frontmatter| {
-        (
-            frontmatter.value,
-            FrontmatterProvenance {
-                non_finite_fields: frontmatter.non_finite_fields,
-                unsupported_tag_fields: frontmatter.unsupported_tag_fields,
-            },
-        )
-    })
+    parse_markdown_frontmatter(markdown)
+        .map(|frontmatter| (frontmatter.value, frontmatter.provenance))
 }
 
 pub fn markdown_frontmatter_json_with_body(markdown: &str) -> Option<(Value, &str)> {
@@ -2438,7 +2441,7 @@ fn validate_record_id_insertion(
     adopted: String,
     record_id: &str,
 ) -> Option<String> {
-    let (parsed, _) = markdown_frontmatter_json_with_body(&adopted)?;
+    let parsed = markdown_frontmatter_json(&adopted)?;
     let mut expected = original.as_object()?.clone();
     expected.insert(
         RECORD_ID_FRONTMATTER_KEY.to_owned(),
@@ -2458,11 +2461,7 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
         return None;
     }
 
-    let (frontmatter, _) = if markdown.is_empty() {
-        (Value::Object(serde_json::Map::new()), markdown)
-    } else {
-        markdown_frontmatter_json_with_body(markdown)?
-    };
+    let frontmatter = markdown_frontmatter_json(markdown)?;
     if let Some(existing_id) = frontmatter.get(RECORD_ID_FRONTMATTER_KEY) {
         let existing_id = existing_id.as_str()?;
         if existing_id == record_id {
@@ -2475,15 +2474,15 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
     }
 
     let first_line = markdown.split_inclusive('\n').next();
+    let line_ending = if first_line.is_some_and(|line| line.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
     if let Some(first_line) = first_line
         && first_line.ends_with('\n')
         && is_frontmatter_delimiter(first_line)
     {
-        let line_ending = if first_line.ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
         if let Some(open) = frontmatter_flow_mapping_start(markdown) {
             let separator = if frontmatter.as_object()?.is_empty() {
                 ""
@@ -2497,44 +2496,19 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
             );
             return validate_record_id_insertion(&frontmatter, adopted, record_id);
         }
-        let mut adopted = String::with_capacity(
-            markdown.len() + RECORD_ID_FRONTMATTER_KEY.len() + record_id.len() + 3,
+        let adopted = format!(
+            "{first_line}{RECORD_ID_FRONTMATTER_KEY}: {record_id}{line_ending}{}",
+            &markdown[first_line.len()..]
         );
-        adopted.push_str(first_line);
-        adopted.push_str(RECORD_ID_FRONTMATTER_KEY);
-        adopted.push_str(": ");
-        adopted.push_str(record_id);
-        adopted.push_str(line_ending);
-        adopted.push_str(&markdown[first_line.len()..]);
         return validate_record_id_insertion(&frontmatter, adopted, record_id);
     }
 
-    let line_ending = markdown
-        .find('\n')
-        .map(|index| {
-            if markdown.as_bytes().get(index.wrapping_sub(1)) == Some(&b'\r') {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        })
-        .unwrap_or("\n");
-    let mut adopted = String::with_capacity(
-        markdown.len() + RECORD_ID_FRONTMATTER_KEY.len() + record_id.len() + 12,
-    );
-    adopted.push_str("---");
-    adopted.push_str(line_ending);
-    adopted.push_str(RECORD_ID_FRONTMATTER_KEY);
-    adopted.push_str(": ");
-    adopted.push_str(record_id);
-    adopted.push_str(line_ending);
-    adopted.push_str("---");
-    if !markdown.is_empty() {
-        adopted.push_str(line_ending);
-        adopted.push_str(line_ending);
-        adopted.push_str(markdown);
-    }
-    Some(adopted)
+    let block = format!("---{line_ending}{RECORD_ID_FRONTMATTER_KEY}: {record_id}{line_ending}---");
+    Some(if markdown.is_empty() {
+        block
+    } else {
+        format!("{block}{line_ending}{line_ending}{markdown}")
+    })
 }
 
 fn json_field_value(value: &Value) -> CollectionFieldValue {
@@ -2746,15 +2720,6 @@ fn insert_relation_edges(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum FieldProvenance<'a> {
-    Parsed {
-        non_finite_fields: &'a HashSet<String>,
-        unsupported_tag_fields: &'a HashSet<String>,
-    },
-    PreserveStored,
-}
-
 fn delete_record_index(
     conn: &Connection,
     workspace_id: &str,
@@ -2785,21 +2750,16 @@ fn replace_index_for_record(
     record_id: &str,
     schema: &CollectionSchema,
     frontmatter: &Value,
-    field_provenance: FieldProvenance<'_>,
+    field_provenance: Option<&FrontmatterProvenance>,
 ) -> Result<(), crate::DomainError> {
     let index_initialized = frontmatter.as_object().is_some_and(|values| {
         values
             .keys()
             .any(|field_name| field_name != RECORD_ID_FRONTMATTER_KEY)
     });
-    let (mut non_finite_fields, mut unsupported_tag_fields) = match field_provenance {
-        FieldProvenance::Parsed {
-            non_finite_fields,
-            unsupported_tag_fields,
-        } => (non_finite_fields.clone(), unsupported_tag_fields.clone()),
-        FieldProvenance::PreserveStored => (HashSet::new(), HashSet::new()),
-    };
-    if matches!(field_provenance, FieldProvenance::PreserveStored) {
+    // Without the parsed Markdown, preserve stored reasons on unchanged values.
+    let mut stored = FrontmatterProvenance::default();
+    if field_provenance.is_none() {
         let mut statement = conn
             .prepare_cached(
                 "SELECT field_name,value_json,validation_reason_json \
@@ -2833,12 +2793,16 @@ fn replace_index_for_record(
             };
             let reason: FieldValueReason = stored_json(&reason_json)?;
             if reason.code == FieldValueReasonCode::NumberNotFinite {
-                non_finite_fields.insert(field_name);
+                stored.non_finite_fields.insert(field_name);
             } else if reason.code == FieldValueReasonCode::UnsupportedTag {
-                unsupported_tag_fields.insert(field_name);
+                stored.unsupported_tag_fields.insert(field_name);
             }
         }
     }
+    let FrontmatterProvenance {
+        non_finite_fields,
+        unsupported_tag_fields,
+    } = field_provenance.unwrap_or(&stored);
     delete_record_index(conn, workspace_id, version_id, record_id)?;
     let mut fields = HashMap::<&str, &FieldDefinition>::new();
     let mut colliding_fields = HashSet::<&str>::new();
@@ -3054,7 +3018,7 @@ pub fn synchronize_collection_frontmatter_index_in_tx(
         &record_id,
         &schema,
         frontmatter,
-        FieldProvenance::PreserveStored,
+        None,
     )
 }
 
@@ -3867,16 +3831,7 @@ fn index_frontmatter_apply_in_tx(
         &record_id,
         &schema,
         after,
-        // A caller that parsed the after state from Markdown knows which
-        // fields held a non-finite number before coercion; without it, keep
-        // the stored reasons.
-        match after_provenance {
-            Some(provenance) => FieldProvenance::Parsed {
-                non_finite_fields: &provenance.non_finite_fields,
-                unsupported_tag_fields: &provenance.unsupported_tag_fields,
-            },
-            None => FieldProvenance::PreserveStored,
-        },
+        after_provenance,
     )?;
     // An apply whose every history insert deduped is a replay of facts this
     // device already surfaced once.
@@ -4041,7 +3996,7 @@ fn revalidate_collection_index_in_tx(
             &record_id,
             schema,
             &Value::Object(values),
-            FieldProvenance::PreserveStored,
+            None,
         )?;
     }
     Ok(())
@@ -5397,10 +5352,7 @@ pub fn reconcile_collections_in_tx(
             record_id,
             schema,
             &frontmatter.value,
-            FieldProvenance::Parsed {
-                non_finite_fields: &frontmatter.non_finite_fields,
-                unsupported_tag_fields: &frontmatter.unsupported_tag_fields,
-            },
+            Some(&frontmatter.provenance),
         )?;
         just_indexed.insert(record_id);
     }
