@@ -1,3 +1,4 @@
+import { quote } from "./persistent-protocol.js";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import {
   DatasetChangeFactsError,
@@ -15,7 +16,6 @@ import {
 // This keeps one record of what happened to each row. A key that changed is recorded as any other change of key is: the
 // old row removed, then the new one added.
 
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 const DELETE = 9;
 // SQLite's own limits: a changeset numbers key columns in one byte, and a query returns up to 2,000 values.
 const MAX_KEY_COLUMNS = 255;

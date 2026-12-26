@@ -1,11 +1,16 @@
-import { spawn } from "node:child_process";
-import { APP_BACKEND_OPERATION_FILES } from "@dohc/security-contract/app-backend";
+import { nodeLauncher } from "./node-launcher.js";
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AppBackendRuntimeError, approvedTables, boundedText, runtimeLimits } from "./protocol.js";
+import {
+  validOperationFiles,
+  AppBackendRuntimeError,
+  approvedTables,
+  boundedText,
+  runtimeLimits,
+} from "./protocol.js";
 import type {
   AppOperationResult,
   AppRuntimeChild,
@@ -57,35 +62,6 @@ async function cleanupOperationDirectory(directory: string, retry = 0): Promise<
     }
   }
 }
-
-const nodeLauncher: AppRuntimeLauncher = (options) => {
-  if (process.versions.electron)
-    throw new Error("Electron must configure an app runtime utility-process launcher.");
-  const child = spawn(
-    process.execPath,
-    ["--disable-warning=ExperimentalWarning", "--max-old-space-size=96", options.entryPath],
-    {
-      env: options.env,
-      cwd: options.cwd,
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-      serialization: "advanced",
-      windowsHide: true,
-    },
-  );
-  child.on("message", options.onMessage);
-  child.on("error", options.onError);
-  child.on("close", options.onExit);
-  return {
-    postMessage(message) {
-      child.send(message as object, (error) => {
-        if (error) options.onError(error);
-      });
-    },
-    kill() {
-      child.kill("SIGKILL");
-    },
-  };
-};
 
 export interface AppBackendRuntimeOptions {
   launch?: AppRuntimeLauncher;
@@ -244,23 +220,7 @@ export async function evaluateAppOperation(
   const secret = input.secret ?? randomBytes(32).toString("base64url");
   if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) throw new Error("Invalid app operation secret.");
   const files = input.files ?? [];
-  if (
-    !Array.isArray(files) ||
-    files.length > APP_BACKEND_OPERATION_FILES ||
-    files.some(
-      (file) =>
-        !/^[A-Za-z0-9._:-]{1,128}$/.test(file.fileId) ||
-        typeof file.name !== "string" ||
-        Buffer.byteLength(file.name) > 512 ||
-        typeof file.contentType !== "string" ||
-        Buffer.byteLength(file.contentType) > 128 ||
-        !/^[a-f0-9]{64}$/.test(file.sha256) ||
-        !Number.isSafeInteger(file.byteLength) ||
-        file.byteLength < 0,
-    ) ||
-    new Set(files.map((file) => file.fileId)).size !== files.length
-  )
-    throw new Error("Invalid app files.");
+  if (!validOperationFiles(files)) throw new Error("Invalid app files.");
   return run(
     {
       kind: "evaluate",

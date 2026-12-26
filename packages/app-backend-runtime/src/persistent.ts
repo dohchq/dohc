@@ -1,9 +1,5 @@
-import { spawn } from "node:child_process";
-import {
-  APP_BACKEND_OPERATION_FILES,
-  appBackendLimit,
-  parseAppBackendJson,
-} from "@dohc/security-contract/app-backend";
+import { nodeLauncher } from "./node-launcher.js";
+import { appBackendLimit, parseAppBackendJson } from "@dohc/security-contract/app-backend";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -13,6 +9,7 @@ import {
   approvedTables,
   boundedText,
   operationLimits,
+  validOperationFiles,
   withDiagnostic,
 } from "./protocol.js";
 import type { AppRuntimeChild, AppRuntimeLauncher, JsonValue } from "./protocol.js";
@@ -109,35 +106,6 @@ function columnNames(names: unknown): boolean {
   }
   return true;
 }
-const nodeLauncher: AppRuntimeLauncher = (options) => {
-  if (process.versions.electron)
-    throw new Error("Electron must configure an app runtime utility-process launcher.");
-  const child = spawn(
-    process.execPath,
-    ["--disable-warning=ExperimentalWarning", "--max-old-space-size=96", options.entryPath],
-    {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-      serialization: "advanced",
-      windowsHide: true,
-    },
-  );
-  child.on("message", options.onMessage);
-  child.on("error", options.onError);
-  child.on("close", options.onExit);
-  return {
-    postMessage(message) {
-      child.send(message as object, (error) => {
-        if (error) options.onError(error);
-      });
-    },
-    kill() {
-      child.kill("SIGKILL");
-    },
-  };
-};
-
 export async function openPersistentAppBackend(
   input: PersistentOpenInput,
   options: PersistentRuntimeOptions = {},
@@ -502,24 +470,7 @@ export async function openPersistentAppBackend(
         operation.tables === undefined ? config.tables : approvedTables(operation.tables);
       if (tables.some((table) => !config.tables.includes(table)))
         reject("invalid_input", "Operation tables exceed Collection access.");
-      if (
-        !Array.isArray(files) ||
-        files.length > APP_BACKEND_OPERATION_FILES ||
-        files.some(
-          (file) =>
-            !file ||
-            !/^[A-Za-z0-9._:-]{1,128}$/.test(file.fileId) ||
-            typeof file.name !== "string" ||
-            Buffer.byteLength(file.name) > 512 ||
-            typeof file.contentType !== "string" ||
-            Buffer.byteLength(file.contentType) > 128 ||
-            !/^[a-f0-9]{64}$/.test(file.sha256) ||
-            !Number.isSafeInteger(file.byteLength) ||
-            file.byteLength < 0,
-        ) ||
-        new Set(files.map((file) => file.fileId)).size !== files.length
-      )
-        reject("invalid_input", "Invalid operation files.");
+      if (!validOperationFiles(files)) reject("invalid_input", "Invalid operation files.");
       // Serialize before admission: invalid JSON and oversized inputs never consume queue slots.
       const inputJson = JSON.stringify(
         parseAppBackendJson(operation.input, limits.inputBytes, operation.profile),

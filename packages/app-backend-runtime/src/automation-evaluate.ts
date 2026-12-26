@@ -1,8 +1,11 @@
-import { randomFillSync } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import {
+  compiledQuickJS,
+  locateRandomState,
+  reseedRandomState,
+  type Allocator,
+} from "./quickjs.js";
 import { newQuickJSWASMModuleFromVariant, newVariant } from "quickjs-emscripten-core";
-import type { QuickJSContext, QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten-core";
+import type { QuickJSHandle, QuickJSWASMModule } from "quickjs-emscripten-core";
 import RELEASE_SYNC from "@jitl/quickjs-wasmfile-release-sync";
 import { en } from "zod/locales";
 import * as z from "zod/mini";
@@ -83,6 +86,48 @@ function outcome(reply: string): AutomationOutcome<JsonValue> | undefined {
   return undefined;
 }
 
+const sourceTooLong = (subject: string): Evaluated => ({
+  result: failure(
+    "too_large",
+    `${subject} is longer than ${AUTOMATION_LIMITS.sourceBytes / KiB} KiB.`,
+  ),
+  prepareMs: 0,
+  runMs: 0,
+});
+const preparationTimedOut = () =>
+  failure(
+    "timeout",
+    `Reading the record and step results took longer than ${AUTOMATION_LIMITS.prepareMs} ms.`,
+  );
+const scopeUnreadable = () =>
+  failure("too_large", "The record and step results are too large to read.");
+const ranTooLong = (subject: string, limitMs: number) =>
+  failure(
+    "timeout",
+    `${subject} ran longer than ${limitMs} ms, so it stopped. Check it for a loop that never ends.`,
+  );
+const usedTooMuchMemory = (subject: string) =>
+  failure("memory", `${subject} used more memory than it is allowed, so it stopped.`);
+
+function checkReply(subject: string, reply: string): AutomationOutcome<JsonValue> {
+  if (Buffer.byteLength(reply) > AUTOMATION_LIMITS.resultBytes) {
+    return failure(
+      "too_large",
+      `${subject} produced more than ${AUTOMATION_LIMITS.resultBytes / KiB} KiB.`,
+    );
+  }
+  // The envelope adds one level. Deeper values cannot cross to the caller's thread.
+  if (jsonDepth(reply) > AUTOMATION_LIMITS.resultDepth + 1) {
+    return failure(
+      "invalid_result",
+      `${subject} nested lists or objects more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
+    );
+  }
+  return (
+    outcome(reply) ?? failure("invalid_result", `${subject} produced a value that cannot be saved.`)
+  );
+}
+
 /** How deeply a JSON text nests lists and objects, read without parsing it. */
 export function jsonDepth(json: string): number {
   let depth = 0,
@@ -122,13 +167,6 @@ const sourceBytes = (item: AutomationWorkerItem) =>
       )
     : Buffer.byteLength(item.source);
 
-let compiled: Promise<WebAssembly.Module> | undefined;
-const compileQuickJS = (): Promise<WebAssembly.Module> =>
-  (compiled ??= (async () => {
-    const wasmPath = fileURLToPath(import.meta.resolve("@jitl/quickjs-wasmfile-release-sync/wasm"));
-    return WebAssembly.compile(await readFile(wasmPath));
-  })());
-
 /**
  * A new QuickJS instance with its own capped WebAssembly memory, so it never reads memory another instance used.
  * QuickJS's own memory limit cannot measure allocations in this build, so the memory's cap is the bound.
@@ -137,58 +175,13 @@ const compileQuickJS = (): Promise<WebAssembly.Module> =>
 export async function newQuickJS(): Promise<QuickJSWASMModule> {
   return newQuickJSWASMModuleFromVariant(
     newVariant(RELEASE_SYNC, {
-      wasmModule: await compileQuickJS(),
+      wasmModule: await compiledQuickJS(),
       wasmMemory: new WebAssembly.Memory({
         initial: INITIAL_MEMORY_BYTES / WASM_PAGE,
         maximum: AUTOMATION_LIMITS.memoryBytes / WASM_PAGE,
       }),
     }),
   );
-}
-
-interface Allocator {
-  _malloc(bytes: number): number;
-  _free(pointer: number): void;
-}
-
-const seedBuf = new BigUint64Array(1);
-
-// Locate QuickJS's uint64_t ctx->random_state so snapshot restores reseed native Math.random() at full C speed.
-function locateRandomState(vm: QuickJSContext, raw: Uint8Array): DataView {
-  const ctxPtr = (vm as unknown as { ctx?: { value?: unknown } }).ctx?.value;
-  if (typeof ctxPtr !== "number" || ctxPtr <= 0 || ctxPtr + 512 > raw.byteLength)
-    throw new Error("QuickJS context pointer missing.");
-  const rand = vm.evalCode("(() => Math.random())");
-  if (rand.error) throw new Error("QuickJS random probe failed.");
-  const sample = (seed?: bigint, view?: DataView) => {
-    if (view && seed !== undefined) view.setBigUint64(0, seed, true);
-    const res = vm.callFunction(rand.value, vm.undefined);
-    if (res.error) throw new Error("QuickJS random probe failed.");
-    return res.value.consume(vm.getNumber);
-  };
-  try {
-    sample();
-    const before = raw.slice(ctxPtr, ctxPtr + 512);
-    sample();
-    for (let slot = 0; slot < 512; slot += 8) {
-      if (raw.subarray(ctxPtr + slot, ctxPtr + slot + 8).every((b, i) => b === before[slot + i]))
-        continue;
-      const view = new DataView(raw.buffer, ctxPtr + slot, 8),
-        saved = view.getBigUint64(0, true),
-        a = sample(0x123456789abcdef1n, view);
-      if (a === sample(0x123456789abcdef1n, view) && a !== sample(0xfedcba9876543211n, view))
-        return view;
-      view.setBigUint64(0, saved, true);
-    }
-    throw new Error("QuickJS's random state layout changed.");
-  } finally {
-    rand.value.dispose();
-  }
-}
-
-function reseedRandomState(view: DataView): void {
-  randomFillSync(seedBuf);
-  view.setBigUint64(0, seedBuf[0] || 1n, true);
 }
 
 function captureSnapshot(raw: Uint8Array): Uint8Array {
@@ -216,7 +209,7 @@ export async function createFormulaSession(
 ): Promise<FormulaSession> {
   const pages = AUTOMATION_LIMITS.memoryBytes / WASM_PAGE;
   const wasmMemory = new WebAssembly.Memory({ initial: pages, maximum: pages });
-  const code = await compileQuickJS();
+  const code = await compiledQuickJS();
   let booted = false;
   let allocator: Allocator | undefined;
   const state = {
@@ -273,7 +266,7 @@ export async function createFormulaSession(
   // Prime cached static handles before capturing the snapshot.
   void [vm.undefined, vm.null, vm.true, vm.false, vm.global];
   const raw = new Uint8Array(wasmMemory.buffer);
-  const randomState = locateRandomState(vm, raw);
+  const { view: randomState } = locateRandomState(vm, raw);
   const room = (text: string): boolean => {
     const pointer = heap._malloc(3 * Buffer.byteLength(text) + 4096);
     if (pointer) heap._free(pointer);
@@ -287,6 +280,7 @@ export async function createFormulaSession(
   let unusable = false;
 
   const dropInitialContext = () => {
+    fallback = true;
     try {
       vm.dispose();
     } finally {
@@ -300,16 +294,7 @@ export async function createFormulaSession(
     if (fallback) return evaluateItem(module, scopeJson, item, clock);
     const subject = subjectOf(item),
       limitMs = itemLimitMs(item);
-    if (sourceBytes(item) > AUTOMATION_LIMITS.sourceBytes) {
-      return {
-        result: failure(
-          "too_large",
-          `${subject} is longer than ${AUTOMATION_LIMITS.sourceBytes / KiB} KiB.`,
-        ),
-        prepareMs: 0,
-        runMs: 0,
-      };
-    }
+    if (sourceBytes(item) > AUTOMATION_LIMITS.sourceBytes) return sourceTooLong(subject);
     const started = clock();
     let ready: number | undefined;
     const done = (result: AutomationOutcome<JsonValue>): Evaluated => {
@@ -329,9 +314,8 @@ export async function createFormulaSession(
       try {
         if (!room(GUEST_SOURCE) || !room(scopeJson)) {
           dropInitialContext();
-          fallback = true;
           cleanPrepare = true;
-          return done(failure("too_large", "The record and step results are too large to read."));
+          return done(scopeUnreadable());
         }
         const guest = vm.evalCode(GUEST_SOURCE, "automation.js");
         let prepared = guest;
@@ -343,43 +327,31 @@ export async function createFormulaSession(
             if (modeArg.value !== 0) modeArg.dispose();
             guest.value.dispose();
             dropInitialContext();
-            fallback = true;
             cleanPrepare = true;
-            return done(failure("too_large", "The record and step results are too large to read."));
+            return done(scopeUnreadable());
           }
           prepared = vm.callFunction(guest.value, vm.undefined, scopeArg, modeArg);
           guest.value.dispose();
           scopeArg.dispose();
           modeArg.dispose();
         }
-        const prepareTimeout =
-          clock() >= deadline
-            ? failure(
-                "timeout",
-                `Reading the record and step results took longer than ${AUTOMATION_LIMITS.prepareMs} ms.`,
-              )
-            : undefined;
+        const prepareTimeout = clock() >= deadline ? preparationTimedOut() : undefined;
         if (prepared.error) {
           prepared.error.dispose();
           dropInitialContext();
-          fallback = true;
           cleanPrepare = true;
-          return done(
-            prepareTimeout ??
-              failure("too_large", "The record and step results are too large to read."),
-          );
+          return done(prepareTimeout ?? scopeUnreadable());
         }
         if (prepareTimeout || state.exhausted || vm.typeof(prepared.value) !== "function") {
           const reply =
             prepareTimeout ??
             (state.exhausted
-              ? failure("too_large", "The record and step results are too large to read.")
+              ? scopeUnreadable()
               : (outcome(
                   vm.typeof(prepared.value) === "string" ? vm.getString(prepared.value) : "",
                 ) ?? failure("too_large", "The record and step results cannot be read.")));
           prepared.value.dispose();
           dropInitialContext();
-          fallback = true;
           cleanPrepare = true;
           return done(reply);
         }
@@ -400,16 +372,9 @@ export async function createFormulaSession(
       state.exhausted = false;
     }
 
-    const timeout = () =>
-      failure(
-        "timeout",
-        `${subject} ran longer than ${limitMs} ms, so it stopped. Check it for a loop that never ends.`,
-      );
     const source = item.kind === "text" ? JSON.stringify(item.parts) : item.source;
     if (!room(source)) {
-      return done(
-        failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
-      );
+      return done(usedTooMuchMemory(subject));
     }
     reseedRandomState(randomState);
     let cleanRun = false;
@@ -440,14 +405,14 @@ export async function createFormulaSession(
         cleanRun = true;
         return done(
           interrupted || clock() >= deadline
-            ? timeout()
-            : failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
+            ? ranTooLong(subject, limitMs)
+            : usedTooMuchMemory(subject),
         );
       }
       try {
         if (interrupted || clock() >= deadline) {
           cleanRun = true;
-          return done(timeout());
+          return done(ranTooLong(subject, limitMs));
         }
         // Only classify host string copy OOM as memory; caught guest OOMs that returned a normal
         // value preserve the exact same behavior as evaluateItem.
@@ -455,33 +420,11 @@ export async function createFormulaSession(
         const reply = vm.typeof(result.value) === "string" ? vm.getString(result.value) : "";
         if (state.exhausted && reply === "") {
           cleanRun = true;
-          return done(
-            failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
-          );
+          return done(usedTooMuchMemory(subject));
         }
-        if (Buffer.byteLength(reply) > AUTOMATION_LIMITS.resultBytes) {
-          cleanRun = true;
-          return done(
-            failure(
-              "too_large",
-              `${subject} produced more than ${AUTOMATION_LIMITS.resultBytes / KiB} KiB.`,
-            ),
-          );
-        }
-        if (jsonDepth(reply) > AUTOMATION_LIMITS.resultDepth + 1) {
-          cleanRun = true;
-          return done(
-            failure(
-              "invalid_result",
-              `${subject} nested lists or objects more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
-            ),
-          );
-        }
+        const checked = checkReply(subject, reply);
         cleanRun = true;
-        return done(
-          outcome(reply) ??
-            failure("invalid_result", `${subject} produced a value that cannot be saved.`),
-        );
+        return done(checked);
       } finally {
         result.value.dispose();
       }
@@ -514,16 +457,7 @@ export function evaluateItem(
 ): Evaluated {
   const subject = subjectOf(item),
     limitMs = itemLimitMs(item);
-  if (sourceBytes(item) > AUTOMATION_LIMITS.sourceBytes) {
-    return {
-      result: failure(
-        "too_large",
-        `${subject} is longer than ${AUTOMATION_LIMITS.sourceBytes / KiB} KiB.`,
-      ),
-      prepareMs: 0,
-      runMs: 0,
-    };
-  }
+  if (sourceBytes(item) > AUTOMATION_LIMITS.sourceBytes) return sourceTooLong(subject);
   const started = clock();
   let ready: number | undefined;
   const done = (result: AutomationOutcome<JsonValue>): Evaluated => {
@@ -550,20 +484,11 @@ export function evaluateItem(
         for (const handle of [guest.value, ...args]) handle.dispose();
       }
       // Native work, such as parsing a large scope, can finish past the limit without an interrupt.
-      const prepareTimeout =
-        clock() >= deadline
-          ? failure(
-              "timeout",
-              `Reading the record and step results took longer than ${AUTOMATION_LIMITS.prepareMs} ms.`,
-            )
-          : undefined;
+      const prepareTimeout = clock() >= deadline ? preparationTimedOut() : undefined;
       if (prepared.error) {
         // No authored code has run yet, so only the scope's size can exhaust the limits.
         prepared.error.dispose();
-        return done(
-          prepareTimeout ??
-            failure("too_large", "The record and step results are too large to read."),
-        );
+        return done(prepareTimeout ?? scopeUnreadable());
       }
       if (prepareTimeout || vm.typeof(prepared.value) !== "function") {
         try {
@@ -576,11 +501,6 @@ export function evaluateItem(
           prepared.value.dispose();
         }
       }
-      const timeout = () =>
-        failure(
-          "timeout",
-          `${subject} ran longer than ${limitMs} ms, so it stopped. Check it for a loop that never ends.`,
-        );
       const source = item.kind === "text" ? JSON.stringify(item.parts) : item.source;
       const args = [vm.newString(source), vm.newNumber(AUTOMATION_LIMITS.resultBytes)];
       ready = clock();
@@ -591,36 +511,14 @@ export function evaluateItem(
         // Only an interrupt or exhausted memory escapes the guest's own error handling.
         result.error.dispose();
         return done(
-          clock() >= deadline
-            ? timeout()
-            : failure("memory", `${subject} used more memory than it is allowed, so it stopped.`),
+          clock() >= deadline ? ranTooLong(subject, limitMs) : usedTooMuchMemory(subject),
         );
       }
       try {
         // Native work, such as converting a huge BigInt, can finish past the limit without an interrupt.
-        if (clock() >= deadline) return done(timeout());
+        if (clock() >= deadline) return done(ranTooLong(subject, limitMs));
         const reply = vm.typeof(result.value) === "string" ? vm.getString(result.value) : "";
-        if (Buffer.byteLength(reply) > AUTOMATION_LIMITS.resultBytes) {
-          return done(
-            failure(
-              "too_large",
-              `${subject} produced more than ${AUTOMATION_LIMITS.resultBytes / KiB} KiB.`,
-            ),
-          );
-        }
-        // The envelope adds one level. Deeper values cannot cross to the caller's thread.
-        if (jsonDepth(reply) > AUTOMATION_LIMITS.resultDepth + 1) {
-          return done(
-            failure(
-              "invalid_result",
-              `${subject} nested lists or objects more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
-            ),
-          );
-        }
-        return done(
-          outcome(reply) ??
-            failure("invalid_result", `${subject} produced a value that cannot be saved.`),
-        );
+        return done(checkReply(subject, reply));
       } finally {
         result.value.dispose();
       }
@@ -662,10 +560,7 @@ export function answerItems(
           runMs: performance.now() - began,
           result:
             error instanceof WebAssembly.RuntimeError
-              ? failure(
-                  "memory",
-                  `${subjectOf(item)} used more memory than it is allowed, so it stopped.`,
-                )
+              ? usedTooMuchMemory(subjectOf(item))
               : failure(
                   "runtime",
                   `The evaluator failed while it ran ${subjectOf(item).toLowerCase()}.`,

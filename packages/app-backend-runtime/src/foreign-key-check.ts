@@ -2,7 +2,7 @@ import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { DatasetChangeFactsError, decodeChangeset } from "./dataset-change-facts.js";
 import type { ChangesetRow } from "./dataset-change-facts.js";
 import { sqlTokens } from "./guest.js";
-import { databaseBytes } from "./persistent-protocol.js";
+import { quote, databaseBytes } from "./persistent-protocol.js";
 
 // Whether foreign keys still hold after some changes, given that they held before.
 //
@@ -14,7 +14,6 @@ import { databaseBytes } from "./persistent-protocol.js";
 // 1/32 of the data. Switching at half that leaves room for tables with many keys.
 const SCAN_SHARE = 1 / 64;
 
-const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 // SQLite ignores case in names for ASCII letters only.
 const fold = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 

@@ -61,7 +61,7 @@ import {
   sqliteEnforcesHardHeapLimit,
   watchBudget,
 } from "./budget-watch.js";
-import { databaseBytes } from "./persistent-protocol.js";
+import { databaseBytes, quote } from "./persistent-protocol.js";
 import type {
   CpuBudgets,
   DatasetCursor,
@@ -393,7 +393,14 @@ function initialize(input: OpenRequest): DatasetCursor {
   // so skip this where RSS is the limit. SQLite ignores the unmap while a statement is open.
   const mapped = workerMemoryLimitBytes === 0n;
   if (mapped) db.exec(`PRAGMA mmap_size=${config.limits.databaseBytes}`);
-  verifyDatasetSchema(db, config.schemaSql, config.tables, config.limits, false, budgets);
+  verifyDatasetSchema(
+    db,
+    config.schemaSql,
+    config.tables,
+    config.limits,
+    !config.checkpointPath,
+    budgets,
+  );
   if (mapped) db.exec("PRAGMA mmap_size=0");
   progress("recording the latest change");
   const existing = db.prepare("SELECT sql FROM sqlite_schema WHERE name=?").get(marker);
@@ -452,7 +459,7 @@ function initialize(input: OpenRequest): DatasetCursor {
     config.tables.map((table) => [
       table,
       opened
-        .prepare(`PRAGMA table_info("${table.replaceAll('"', '""')}")`)
+        .prepare(`PRAGMA table_info(${quote(table)})`)
         .all()
         .map((column) => String(column.name)),
     ]),
@@ -507,8 +514,7 @@ function applyEvent(
   try {
     db.exec("BEGIN IMMEDIATE");
     transaction = true;
-    for (const trigger of triggers)
-      db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
+    for (const trigger of triggers) db.exec(`DROP TRIGGER ${quote(String(trigger.name))}`);
     // Applying runs the app's indexes and generated columns.
     const applied =
       changeset.byteLength === 0 ||
@@ -569,23 +575,28 @@ function applyEvent(
   }
 }
 
+function closeWorker() {
+  sidecar?.close();
+  sidecar = undefined;
+  prior?.close();
+  prior = undefined;
+  recovery = undefined;
+  committed?.close();
+  committed = undefined;
+  db?.setAuthorizer(null);
+  db?.close();
+  db = undefined;
+  lease?.close();
+  lease = undefined;
+}
+
 async function handle(command: PersistentCommand): Promise<PersistentResult> {
   if (command.kind === "open") return initialize(command.input);
   if (!db) reject("invalid_state", "The worker is not open.");
   if (command.kind === "close") {
     progress("closing the records");
     rollback();
-    sidecar?.close();
-    sidecar = undefined;
-    prior?.close();
-    prior = undefined;
-    recovery = undefined;
-    committed?.close();
-    committed = undefined;
-    db.close();
-    db = undefined;
-    lease?.close();
-    lease = undefined;
+    closeWorker();
     return null;
   }
   if (command.kind === "discard") {
@@ -647,8 +658,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     if (triggers.length) {
       db.exec("BEGIN IMMEDIATE");
       transaction = true;
-      for (const trigger of triggers)
-        db.exec(`DROP TRIGGER "${String(trigger.name).replaceAll('"', '""')}"`);
+      for (const trigger of triggers) db.exec(`DROP TRIGGER ${quote(String(trigger.name))}`);
       db.exec("COMMIT");
       transaction = false;
     }
@@ -701,7 +711,6 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       if (command.guest.tables.some((table) => !config.tables.includes(table)))
         reject("invalid_input", "Operation tables exceed Collection access.");
       ({ resultJson, attachedFileIds, metrics } = await appCode(async () => {
-        if (process.env.DOHC_TEST_APP_CODE_READY === "1") process.send!({ testAppCodeReady: true });
         const evaluated = await evaluate(
           db!,
           { ...command.guest, source, limits },
@@ -1064,18 +1073,7 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     // An invalid command must not silently discard an already prepared operation.
     if ((transaction || queryOnly) && !pending) rollback();
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
-      prior?.close();
-      prior = undefined;
-      committed?.close();
-      committed = undefined;
-      recovery = undefined;
-      sidecar?.close();
-      sidecar = undefined;
-      db?.setAuthorizer(null);
-      db?.close();
-      db = undefined;
-      lease?.close();
-      lease = undefined;
+      closeWorker();
     }
     const diagnostic = diagnosticOf(error);
     send({
@@ -1106,11 +1104,7 @@ else {
   process.on("disconnect", () => {
     try {
       rollback();
-      committed?.close();
-      prior?.close();
-      sidecar?.close();
-      db?.close();
-      lease?.close();
+      closeWorker();
     } finally {
       process.exit(0);
     }

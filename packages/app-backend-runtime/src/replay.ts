@@ -3,10 +3,9 @@ import { closeSync, openSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { sqliteFilePath } from "./sqlite-path.js";
 import { DatabaseSync, constants, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
-import { databaseBytes, HEARTBEAT_ROWS, reject, unbudgeted } from "./persistent-protocol.js";
+import { quote, databaseBytes, HEARTBEAT_ROWS, reject, unbudgeted } from "./persistent-protocol.js";
 import type { CpuBudgets } from "./persistent-protocol.js";
 
-const quote = (value: string) => `"${value.replaceAll('"', '""')}"`;
 type Columns = ReturnType<ReturnType<DatabaseSync["prepare"]>["all"]>;
 
 function stageTable(
@@ -219,24 +218,17 @@ export function replayThroughShadow(
     );
     const tables = steps.datasetCheck(bytes, () => {
       // Discover which approved tables the changeset touches using SQLite's own decoder
-      // before staging any rows. On any unexpected table or parse failure, fall back to all tables.
+      // before staging any rows. Stop before copying data if the scan fails.
       const affected = new Set<string>();
-      let fallback = false;
-      try {
-        const scanned = shadow!.applyChangeset(input.changeset, {
-          filter: (name) => {
-            if (input.tables.includes(name)) affected.add(name);
-            else fallback = true;
-            return false;
-          },
-        });
-        if (!scanned) fallback = true;
-      } catch {
-        fallback = true;
-      }
-      const scopedTables = fallback
-        ? input.tables
-        : input.tables.filter((name) => affected.has(name));
+      const scanned = shadow!.applyChangeset(input.changeset, {
+        filter: (name) => {
+          affected.add(name);
+          return false;
+        },
+      });
+      if (!scanned || [...affected].some((name) => !input.tables.includes(name)))
+        reject("invalid_changeset", "dohc cannot reapply this saved change to the Collection.");
+      const scopedTables = input.tables.filter((name) => affected.has(name));
       const staged = scopedTables.map((name) => ({
         name,
         columns: stageTable(database, shadow!, name, () => steps.progress(staging)),
