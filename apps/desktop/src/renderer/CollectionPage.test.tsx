@@ -436,7 +436,7 @@ describe("CollectionPage", () => {
       ...makeBridge(records),
       pushShareDirectWrites: vi.fn(async () => undefined),
       deleteWorkspacePath: vi.fn(async () => {
-        records.splice(0);
+        records.splice(0, 1, { ...draft, id: "rec-b", path: "tasks/Other.md" });
       }),
       createWorkspaceFile: vi.fn(async () => {
         records.push(draft);
@@ -452,12 +452,26 @@ describe("CollectionPage", () => {
     await waitFor(() =>
       expect(api.pushShareDirectWrites).toHaveBeenCalledWith({ workspaceId: "ws-1" }),
     );
+    const cursor = { sortValues: [], recordPath: "tasks/Plan.md", recordId: "rec-1" };
+    api.queryCollectionRecords.mockResolvedValueOnce({
+      collection: { path: "tasks", objectId: "object-test", status: "valid", reasons: [] },
+      records: [],
+      groups: null,
+      nextCursor: cursor,
+    });
     fireEvent.click(screen.getByRole("button", { name: "Discard draft" }));
+    await waitFor(() =>
+      expect(api.queryCollectionRecords).toHaveBeenCalledWith(
+        expect.objectContaining({ cursor, limit: 500 }),
+      ),
+    );
     await waitFor(() => expect(onNotice).toHaveBeenCalled());
     expect(api.deleteWorkspacePath).toHaveBeenCalledWith({
       workspaceId: "ws-1",
       relativePath: draft.path,
     });
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(api.pushShareDirectWrites).toHaveBeenCalledTimes(2));
     act(() => onNotice.mock.calls[0]![1]());
     await waitFor(() =>
       expect(api.createWorkspaceFile).toHaveBeenCalledWith({
@@ -600,6 +614,39 @@ describe("records read alongside the schema", () => {
 });
 
 describe("collection authoring", () => {
+  const statusSchema = (options: string[]): CollectionSchema => ({
+    ...SCHEMA,
+    fields:[...SCHEMA.fields, {name:"Status",type:"select",options}],
+  });
+  async function editStatus() {
+    const bridge = makeBridge([record("rec-1","Plan")], statusSchema(["Ready, set", "Done"]));
+    renderPage(bridge);
+    await screen.findByText("Plan");
+    runAction("collection-fields-button");
+    fireEvent.click(screen.getByRole("button",{name:"Edit field Status"}));
+    return bridge;
+  }
+  it("keeps commas inside existing options when adding another option", async () => {
+    const bridge = await editStatus();
+    const options = screen.getByLabelText("Options") as HTMLInputElement;
+    fireEvent.change(options,{target:{value: options.value + ", Later"}});
+    fireEvent.click(screen.getByRole("button",{name:"Save field"}));
+    await waitFor(() => expect(bridge.writeWorkspaceText).toHaveBeenCalledOnce());
+    const written = parseCollectionSchema(bridge.writeWorkspaceText.mock.calls[0]![0].text);
+    expect(written.schema.fields).toEqual(statusSchema(["Ready, set","Done","Later"]).fields);
+  });
+
+  it("does not overwrite options another editor added while Fields was open", async () => {
+    const bridge = await editStatus();
+    bridge.readWorkspaceText.mockResolvedValueOnce({
+      text:serializeCollectionSchema(statusSchema(["Ready, set","Done","Added elsewhere"])),
+      truncated:false,contentHash:hashFor(0)
+    });
+    fireEvent.click(screen.getByRole("button",{name:"Save field"}));
+    expect(await screen.findByText(/changed while you were editing/)).toBeTruthy();
+    expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
+  });
+
   it("adds a field through one schema rewrite with the file's expected identity", async () => {
     const bridge = makeBridge([record("rec-1", "Plan")]);
     renderPage(bridge);
@@ -648,6 +695,21 @@ const CHECKBOX_SCHEMA: CollectionSchema = {
 };
 
 describe("cell write queue", () => {
+  it("settles a checkbox repair even when the previous value was a large integer", async () => {
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    doc.getMap("frontmatter").set("done", 9007199254740993n);
+    docMock.current = engineDocState({ available: true, doc });
+    const page = renderPage(makeBridge([record("rec-1", "Plan")], CHECKBOX_SCHEMA));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    await waitFor(() => expect(doc.getMap("frontmatter").get("done")).toBe(true));
+    for (const kind of ["saving", "saved-here"] as const) {
+      docMock.current = engineDocState({ available: true, doc, saveState: { kind } });
+      page.rerender(pageWithHost());
+    }
+    expect(hasPendingCollectionFieldWrites()).toBe(false);
+  });
+
   it("keeps a queued edit and finishes it after the page unmounts", async () => {
     const withCheckbox = (id: string, title: string): CollectionRecord => {
       const base = record(id, title);

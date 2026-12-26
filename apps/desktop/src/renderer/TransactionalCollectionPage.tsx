@@ -2976,6 +2976,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       return offerHistory(placementId, historyName, () => historyAction.current?.());
   }, [offerHistory, historyName, placementId]);
 
+  const onNewRecordDraftOpenChange = useRef(props.onNewRecordDraftOpenChange);
+  onNewRecordDraftOpenChange.current = props.onNewRecordDraftOpenChange;
+  useLayoutEffect(() => {
+    onNewRecordDraftOpenChange.current?.(editor !== null);
+  }, [editor !== null]);
+  useLayoutEffect(() => () => onNewRecordDraftOpenChange.current?.(false), []);
+  // A new record keeps the side panel's place, so History asked for while one is open, as by a timeline row, closes unseen.
+  const historyOpen = props.history?.open ?? false;
+  useLayoutEffect(() => {
+    if (editor !== null && historyOpen) props.history?.close(() => {});
+  }, [editor !== null, historyOpen]);
+
   if (!table || !read)
     return (
       <section aria-label={placement ? "List" : "Collection"} className="p-4 text-sm text-muted">
@@ -3025,17 +3037,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (otherPanel?.open) otherPanel.close(show);
     else show();
   };
-  const onNewRecordDraftOpenChange = useRef(props.onNewRecordDraftOpenChange);
-  onNewRecordDraftOpenChange.current = props.onNewRecordDraftOpenChange;
-  useLayoutEffect(() => {
-    onNewRecordDraftOpenChange.current?.(editor !== null);
-  }, [editor !== null]);
-  useLayoutEffect(() => () => onNewRecordDraftOpenChange.current?.(false), []);
-  // A new record keeps the side panel's place, so History asked for while one is open, as by a timeline row, closes unseen.
-  const historyOpen = props.history?.open ?? false;
-  useLayoutEffect(() => {
-    if (editor !== null && historyOpen) props.history?.close(() => {});
-  }, [editor !== null, historyOpen]);
   // A record open from a board, a calendar or another page of records is not among the table's, and its fields change the same way.
   // The new record in the panel is no row either: its values are what the person gave it, and a new record's defaults.
   const liveRows = new Map(rows);

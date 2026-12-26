@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import type { CollectionFieldType, CollectionSchema, OptionColor } from "@dohc/workspace-contracts";
+import type { CollectionFieldType, CollectionSchema, FieldDefinition, OptionColor } from "@dohc/workspace-contracts";
 import { OptionColorPicker } from "@dohc/collection-views/color-picker";
 import { FieldTypeIcon, OptionPill, optionColor } from "@dohc/collection-views/values";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
@@ -20,7 +20,6 @@ import {
   FIELD_TYPE_LABELS,
   inputClass,
   NO_OPTIONS_PROBLEM,
-  parseOptionsText,
   type FieldDraft,
 } from "./FieldForm";
 import { addField, setFieldOptions } from "./schemaAuthoring";
@@ -33,7 +32,7 @@ import { addField, setFieldOptions } from "./schemaAuthoring";
 // success.
 
 export type SchemaApply = (
-  mutate: (schema: CollectionSchema) => CollectionSchema,
+  mutate: (schema: CollectionSchema) => CollectionSchema | null,
 ) => Promise<string | null>;
 
 /**
@@ -46,7 +45,7 @@ export function useSchemaRun(apply: SchemaApply) {
   const [error, setError] = useState<string | null>(null);
   async function run(
     problem: string | null,
-    mutate: (schema: CollectionSchema) => CollectionSchema,
+    mutate: (schema: CollectionSchema) => CollectionSchema | null,
     onSuccess: () => void,
   ) {
     if (pending) return;
@@ -67,6 +66,31 @@ export function useSchemaRun(apply: SchemaApply) {
   return { pending, error, setError, run };
 }
 
+type OptionField = Extract<FieldDefinition, {type:"select"|"multi-select"}>;
+
+// Quote only options that would lose their spelling in a comma-separated input.
+function optionText(value: string) {
+  return /[,"\r\n]/.test(value) || value.trim() !== value ? JSON.stringify(value) : value;
+}
+
+function editedOptions(text: string): string[] | null {
+  const options = new Set<string>();
+  const token = /\s*(?:("(?:[^"\\]|\\.)*")\s*|([^",\s][^,]*)?)(?=,|$)/y;
+  while (token.lastIndex < text.length) {
+    const match = token.exec(text);
+    if (!match) return null;
+    let value: string;
+    try {
+      value = match[1] === undefined ? (match[2] ?? "").trim() : JSON.parse(match[1]);
+    } catch {
+      return null;
+    }
+    if (value) options.add(value);
+    token.lastIndex++;
+  }
+  return [...options];
+}
+
 export function FieldsDialog(props: {
   schema: CollectionSchema;
   relationTargets: readonly string[];
@@ -78,7 +102,7 @@ export function FieldsDialog(props: {
   addType?: CollectionFieldType;
   onClose: () => void;
 }) {
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<OptionField | null>(null);
   const [editOptions, setEditOptions] = useState("");
   // Colors chosen while editing, by option. Saving lays them over the colors
   // in the file then, so a color someone else set meanwhile stays.
@@ -88,18 +112,19 @@ export function FieldsDialog(props: {
 
   const fieldNames = props.schema.fields.map((field) => field.name);
 
-  function beginEdit(field: {name:string; options: readonly string[]}) {
-    setEditing(field.name);
-    setEditOptions(field.options.join(", "));
+  function beginEdit(field: OptionField) {
+    setEditing(field);
+    setEditOptions(field.options.map(optionText).join(", "));
     setEditColors({});
     setError(null);
   }
 
-  async function saveEdit(name: string) {
-    const options = parseOptionsText(editOptions);
+  const options = editedOptions(editOptions);
+  async function saveEdit(field: OptionField) {
+    if (!options) return setError("Check the quotation marks around each option.");
     await run(
       options.length === 0 ? NO_OPTIONS_PROBLEM : null,
-      (schema) => setFieldOptions(schema, name, options, editColors),
+      (schema) => setFieldOptions(schema, field, options, editColors),
       () => setEditing(null),
     );
   }
@@ -131,7 +156,7 @@ export function FieldsDialog(props: {
             </span>
           ) : null}
           {props.schema.fields.map((field) =>
-            editing === field.name ? (
+            editing?.name === field.name ? (
               <div
                 key={field.name}
                 className="flex flex-col gap-1.5 rounded-lg border border-line bg-panel-2 p-2"
@@ -155,7 +180,7 @@ export function FieldsDialog(props: {
                 />
                 {field.type === "select" || field.type === "multi-select" ? (
                   <ul aria-label="Option colors" className="m-0 flex list-none flex-col p-0">
-                    {parseOptionsText(editOptions).map((option) => {
+                    {(options ?? []).map((option) => {
                       const color = Object.hasOwn(editColors, option)
                         ? editColors[option]!
                         : optionColor(field, option);
@@ -185,7 +210,7 @@ export function FieldsDialog(props: {
                   <SecondaryButton disabled={pending} onClick={() => setEditing(null)}>
                     Cancel
                   </SecondaryButton>
-                  <PrimaryButton disabled={pending} onClick={() => void saveEdit(field.name)}>
+                  <PrimaryButton disabled={pending} onClick={() => void saveEdit(editing)}>
                     Save field
                   </PrimaryButton>
                 </div>
