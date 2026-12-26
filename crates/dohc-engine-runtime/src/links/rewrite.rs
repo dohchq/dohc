@@ -528,6 +528,16 @@ mod tests {
     }
 
     #[test]
+    fn a_comment_inside_an_indented_table_cell_keeps_the_next_cell_visible() {
+        let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
+        let body = "A | B\n--- | ---\n  <!-- note --> | [[plan\\|Title]]";
+        assert_eq!(
+            forward(body, "home.md", "plan.md", "next.md", &before, &after).unwrap(),
+            (body.replace("plan", "next"), 1)
+        );
+    }
+
+    #[test]
     fn mixed_indentation_keeps_example_headers_out_of_tables() {
         let (before, after) = renamed(&["plan.md", "home.md"], "plan.md", "next.md");
         let body = " \t| [[plan\\|notes]] |\n| --- |";
