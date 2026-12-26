@@ -70,7 +70,7 @@ function transportError(error: unknown, maxResponseBytes: number): DeclaredHttps
     const message = transportMessages[error.code];
     if (message) return new DeclaredHttpsError(error.code as DeclaredHttpsErrorCode, message);
   }
-  return new DeclaredHttpsError("transport_failed", "The service didn't answer in time.");
+  return new DeclaredHttpsError("transport_failed", "Could not get a response from the service.");
 }
 
 function echoes(text: string, secret: string): boolean {

@@ -247,8 +247,10 @@ export async function resolveSafeOutboundDestination(
   const signal = options.signal ?? AbortSignal.timeout(DEFAULT_DNS_TIMEOUT_MS);
   const lookup = options.lookup ?? resolveSafeAddresses;
   const addresses = await lookup(canonicalHost, signal);
+  if (addresses.length === 0) {
+    throw new SafeOutboundError("dns_failed", "Outbound DNS lookup failed.");
+  }
   if (
-    addresses.length === 0 ||
     addresses.some(
       (row) => !isPublicInternetAddress(row.address) || isIP(row.address) !== row.family,
     )
@@ -288,11 +290,6 @@ export function readSafeOutboundHttps(
   signal?: AbortSignal,
 ): Promise<SafeOutboundResponse> {
   return exchangeSafeOutboundHttps(prepared, signal, true);
-}
-
-function headerText(value: string | string[] | undefined): string | null {
-  if (value === undefined) return null;
-  return Array.isArray(value) ? value.join(", ") : value;
 }
 
 function exchangeSafeOutboundHttps(
@@ -373,45 +370,28 @@ function exchangeSafeOutboundHttps(
       },
     };
     let request: ReturnType<typeof httpsRequest>;
+    const fail = (code: SafeOutboundErrorCode, message: string) => {
+      failure ??= new SafeOutboundError(code, message);
+      request.destroy(failure);
+    };
     try {
       request = httpsRequest(new URL(verified.href), requestOptions, (response) => {
         const status = response.statusCode ?? 0;
         if (rejectRedirects && status >= 300 && status < 400) {
-          const redirectError = new SafeOutboundError(
-            "redirect_refused",
-            "Outbound redirects are not allowed.",
-          );
-          failure ??= redirectError;
           response.resume();
-          request.destroy(redirectError);
-          return;
+          return fail("redirect_refused", "Outbound redirects are not allowed.");
         }
         response.on("error", () => {
-          const transportError = new SafeOutboundError(
-            "transport_failed",
-            "Outbound HTTPS request failed.",
-          );
-          failure ??= transportError;
-          request.destroy(transportError);
+          fail("transport_failed", "Outbound HTTPS request failed.");
         });
         response.on("aborted", () => {
-          const interrupted = new SafeOutboundError(
-            "response_interrupted",
-            "Outbound HTTPS response interrupted.",
-          );
-          failure ??= interrupted;
-          request.destroy(interrupted);
+          fail("response_interrupted", "Outbound HTTPS response interrupted.");
         });
         let received = 0;
         response.on("data", (chunk: Buffer) => {
           received += chunk.length;
           if (received > maxResponseBytes) {
-            const overflow = new SafeOutboundError(
-              "response_too_large",
-              "Outbound HTTPS response exceeded the size limit.",
-            );
-            failure ??= overflow;
-            request.destroy(overflow);
+            fail("response_too_large", "Outbound HTTPS response exceeded the size limit.");
           } else if (keepBody) {
             chunks.push(chunk);
           }
@@ -419,8 +399,8 @@ function exchangeSafeOutboundHttps(
         response.on("end", () => {
           completed = {
             status,
-            contentType: headerText(response.headers["content-type"]),
-            contentEncoding: headerText(response.headers["content-encoding"]),
+            contentType: response.headers["content-type"] ?? null,
+            contentEncoding: response.headers["content-encoding"] ?? null,
             body: Buffer.concat(chunks),
           };
         });
@@ -430,12 +410,7 @@ function exchangeSafeOutboundHttps(
       return;
     }
     const timer = setTimeout(() => {
-      const timeoutError = new SafeOutboundError(
-        "transport_failed",
-        "Outbound HTTPS request timed out.",
-      );
-      failure ??= timeoutError;
-      request.destroy(timeoutError);
+      fail("transport_failed", "Outbound HTTPS request timed out.");
     }, timeoutMs);
     request.on("error", (error) => {
       if (error instanceof SafeOutboundError) {
