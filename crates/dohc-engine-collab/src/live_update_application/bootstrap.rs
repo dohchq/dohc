@@ -346,6 +346,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn accepted_reader_checkpoint_round_trips() {
+        let vector = reader_vector();
+        let (_dir, mut store, _cache, _owner, handle) = fixture(&vector);
+        receive_reader_file(&mut store, &vector);
+        let held = handle.registration.lock().unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                let base = crate::IncomingBase::new(&vector.bytes);
+                let input = input(&vector);
+                let key = crate::DocKey::new("workspace", "main", "object").unwrap();
+                durable::claim_base_in_tx(
+                    tx,
+                    &key,
+                    ContentKind::Richdoc,
+                    &base,
+                    input.baseline_registered_at_ms,
+                )?;
+                insert_bootstrap(tx, &held, &input, 0)?;
+                accepted_history::initialize(tx, &held, &base)?;
+                let mut budget = budget::Budget {
+                    remaining: crate::limits::MAX_YDOC_UPDATE_BYTES,
+                };
+                let history = accepted_history::read_inner(
+                    tx,
+                    &held,
+                    0,
+                    &mut budget,
+                    accepted_history::CHECKPOINT_EVENTS as usize,
+                )?;
+                assert!(history.doc.has_reader_source());
+                Ok::<_, ApplicationError>(())
+            })
+            .unwrap();
+    }
+
     fn receive_reader_file(store: &mut EngineStore, vector: &Vector) {
         receive_text(store, "object", &vector.markdown);
     }
