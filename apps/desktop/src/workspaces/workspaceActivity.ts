@@ -76,6 +76,7 @@ interface WatchedWorkspace {
   heldFiles: NonNullable<SyncStatusResult["heldFiles"]>;
   outsideChanges: NonNullable<SyncStatusResult["outsideChanges"]>;
   outgrownFiles: NonNullable<SyncStatusResult["outgrownFiles"]>;
+  setAsideFiles: NonNullable<SyncStatusResult["setAsideFiles"]>;
   // The engine's latest answer: Collection updates wait for an unfinished
   // pull. Asked at open and after sync passes, and kept as sync engines
   // attach and detach. Reads are numbered so an older answer that resolves
@@ -194,6 +195,7 @@ export interface WorkspaceCaptureHooks {
   onHeldFiles: (files: NonNullable<SyncStatusResult["heldFiles"]>) => void;
   onOutsideChanges?: (changes: NonNullable<SyncStatusResult["outsideChanges"]>) => void;
   onOutgrownFiles?: (paths: NonNullable<SyncStatusResult["outgrownFiles"]>) => void;
+  onSetAsideFiles?: (files: NonNullable<SyncStatusResult["setAsideFiles"]>) => void;
 }
 
 export async function closeWorkspaceActivityAndRelay(options: {
@@ -357,6 +359,7 @@ export function createWorkspaceActivity(
       heldFiles: w?.heldFiles ?? [],
       outsideChanges: w?.outsideChanges ?? [],
       outgrownFiles: w?.outgrownFiles ?? [],
+      setAsideFiles: w?.setAsideFiles ?? [],
       sharingDeclined: snap?.sharingDeclined ?? [],
       ownerAdmissionPending: snap?.ownerAdmissionPending ?? [],
       ...(collectionsWaitingForSync ? { collectionsWaitingForSync } : {}),
@@ -483,6 +486,7 @@ export function createWorkspaceActivity(
         heldFiles: [],
         outsideChanges: [],
         outgrownFiles: [],
+        setAsideFiles: [],
         collectionsWaiting: false,
         collectionsWaitingAsked: 0,
         collectionsWaitingAnswered: 0,
@@ -591,6 +595,15 @@ export function createWorkspaceActivity(
               )
                 return;
               entry.outgrownFiles = paths;
+              notify({ workspaceId: workspace.workspaceId });
+            },
+            onSetAsideFiles: (files) => {
+              if (
+                state.entry !== entry ||
+                JSON.stringify(files) === JSON.stringify(entry.setAsideFiles)
+              )
+                return;
+              entry.setAsideFiles = files;
               notify({ workspaceId: workspace.workspaceId });
             },
           });

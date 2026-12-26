@@ -332,7 +332,7 @@ export function createPhoneCanvasRoutes(
     const page = await readSharedChannelPage({
       ...target,
       query,
-      resolver: options.reads.chatResolverFor(workspaceId),
+      resolver: () => options.reads.chatResolverFor(workspaceId),
       authorize: () => authorize().effectiveSelector,
       activity: options.activity,
       waiter: "phone:" + userId,

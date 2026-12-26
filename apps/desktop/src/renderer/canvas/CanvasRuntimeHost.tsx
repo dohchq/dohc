@@ -79,7 +79,12 @@ import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/us
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
-import { usePrivateCopyReviews } from "../shell/usePrivateCopyReviews";
+import {
+  useWaitingActions,
+  useWaitingMerges,
+  type WaitingAnswer,
+} from "../shell/useWaitingAnswers";
+import type { ActionRequest } from "../../ipc/actionRequestOperations";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -108,6 +113,7 @@ import {
   LazyCloudLogin,
   LazyConflictReviewDialog,
   LazyOpenSharedView,
+  LazyActionRequestDialog,
   LazyPrivateCopyReviewDialog,
   LazyProposalReviewDialog,
   LazyRelayShareDialog,
@@ -237,7 +243,9 @@ export function CanvasRuntimeHost(props: {
   const [folderWentMissing, setFolderWentMissing] = useState(false);
   const [syncSheetTab, setSyncSheetTab] = useState<CanvasSyncTab>("sync");
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
-  const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
+  const [historyModal, setHistoryModal] = useState<
+    SelectedHistoryMoment | { momentId?: undefined; path: string } | "timeline" | null
+  >(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
@@ -816,16 +824,24 @@ export function CanvasRuntimeHost(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
 
-  const openPrivateCopyReview = useCallback(
-    (reviewId: string) => setDialog("privateCopyReview", reviewId),
+  const answersHere = { session, workspaceId, ready: ready && !workspaceStopped };
+  const openMerge = useCallback(
+    ({ id }: WaitingAnswer) => setDialog("privateCopyReview", id),
     [setDialog],
   );
-  const privateCopyReviews = usePrivateCopyReviews({
-    session,
-    workspaceId,
-    ready: ready && !workspaceStopped,
-    open: openPrivateCopyReview,
+  const waitingMerges = useWaitingMerges({ ...answersHere, open: openMerge });
+  const openActionRequest = useCallback(
+    ({ request }: { request: ActionRequest }) => setDialog("actionRequest", request),
+    [setDialog],
+  );
+  const waitingActions = useWaitingActions({
+    ...answersHere,
+    open: openActionRequest,
   });
+  const waitingNotices = useMemo(
+    () => [...waitingMerges.notices, ...waitingActions.notices],
+    [waitingMerges.notices, waitingActions.notices],
+  );
 
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
@@ -868,7 +884,7 @@ export function CanvasRuntimeHost(props: {
         canvas: { id: shared.canvas, appsFor: shared.grantId },
       });
     },
-    privateCopyNotices: privateCopyReviews.notices,
+    waitingNotices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
@@ -1703,6 +1719,47 @@ export function CanvasRuntimeHost(props: {
     aboutNotices,
   ]);
 
+  // The file whose History a conflict's question opened. That History is drawn
+  // above the question, so it offers nothing that would open below it.
+  const askedPath =
+    historyModal && historyModal !== "timeline" && historyModal.momentId === undefined
+      ? historyModal.path
+      : null;
+  const historyDialog =
+    !workspaceStopped && historyModal ? (
+      <LazyCanvasHomeHistoryModal
+        workspaceId={workspaceId}
+        filePath={askedPath}
+        initialMoment={historyModal === "timeline" || !historyModal.momentId ? null : historyModal}
+        {...(askedPath === null
+          ? {
+              onShowCanvas: hasActiveCanvas
+                ? () => {
+                    setHistoryModal(null);
+                    deskRef.current?.openCanvasHistory();
+                  }
+                : undefined,
+              onOpenFile: openHomeFile,
+              onStopAndRestore: stopAndRestore.open,
+              onUndoAgentRun: historyCanUndo ? undoAgentRunFromHistory : undefined,
+              onUndoRestoreBatch: historyCanUndo ? undoRestoreBatch : undefined,
+            }
+          : {})}
+        paused={isHistoryPaused(syncStatus)}
+        beginLineageOperation={beginLineageOperation}
+        onRestored={(momentId) => {
+          notices.onHistoryRestored(momentId);
+          onWorkspaceStateChanged();
+        }}
+        onError={(fallback, error, retry, identity, path) => {
+          if (path && notices.onRestoreRefused(path, error)) return;
+          notices.reportError(fallback, error, retry ?? null, undefined, identity);
+        }}
+        onSettled={notices.clearIdentity}
+        onClose={() => setHistoryModal(null)}
+      />
+    ) : null;
+
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
       <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
@@ -1800,36 +1857,7 @@ export function CanvasRuntimeHost(props: {
         />
       ) : null}
 
-      {!workspaceStopped && historyModal ? (
-        <LazyCanvasHomeHistoryModal
-          workspaceId={workspaceId}
-          onShowCanvas={
-            hasActiveCanvas
-              ? () => {
-                  setHistoryModal(null);
-                  deskRef.current?.openCanvasHistory();
-                }
-              : undefined
-          }
-          initialMoment={historyModal === "timeline" ? null : historyModal}
-          paused={isHistoryPaused(syncStatus)}
-          beginLineageOperation={beginLineageOperation}
-          onRestored={(momentId) => {
-            notices.onHistoryRestored(momentId);
-            onWorkspaceStateChanged();
-          }}
-          onOpenFile={openHomeFile}
-          onStopAndRestore={stopAndRestore.open}
-          onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
-          onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
-          onError={(fallback, error, retry, identity, path) => {
-            if (path && notices.onRestoreRefused(path, error)) return;
-            notices.reportError(fallback, error, retry ?? null, undefined, identity);
-          }}
-          onSettled={notices.clearIdentity}
-          onClose={() => setHistoryModal(null)}
-        />
-      ) : null}
+      {askedPath === null ? historyDialog : null}
 
       {!workspaceStopped && agentRunUndo ? (
         <LazyAgentRunUndoDialog
@@ -1907,12 +1935,16 @@ export function CanvasRuntimeHost(props: {
       {dialog.conflictReview ? (
         <LazyConflictReviewDialog
           workspaceId={workspaceId}
+          covered={askedPath !== null}
           onError={(message, cause) => notices.reportError(message, cause)}
           beginLineageOperation={beginLineageOperation}
           onWorkspaceStateChanged={onWorkspaceStateChanged}
+          onOpenHistory={(path) => setHistoryModal({ path })}
           onClose={() => closeDialog("conflictReview")}
         />
       ) : null}
+
+      {askedPath === null ? null : historyDialog}
 
       {dialog.proposalReview ? (
         <LazyProposalReviewDialog
@@ -1931,7 +1963,7 @@ export function CanvasRuntimeHost(props: {
           key={dialog.privateCopyReview}
           workspaceId={workspaceId}
           reviewId={dialog.privateCopyReview}
-          waiting={privateCopyReviews.isWaiting(dialog.privateCopyReview)}
+          waiting={waitingMerges.isWaiting(dialog.privateCopyReview)}
           onMerged={(message) =>
             notices.showSuccess(message, undefined, undefined, {
               label: "Open History",
@@ -1940,6 +1972,18 @@ export function CanvasRuntimeHost(props: {
           }
           onFailed={(message) => notices.reportFailure({ message })}
           onClose={() => closeDialog("privateCopyReview")}
+        />
+      ) : null}
+
+      {dialog.actionRequest ? (
+        <LazyActionRequestDialog
+          key={dialog.actionRequest.requestId}
+          workspaceId={workspaceId}
+          request={dialog.actionRequest}
+          waiting={waitingActions.isWaiting(dialog.actionRequest.requestId)}
+          onRan={(message) => notices.showSuccess(message)}
+          onFailed={(message) => notices.reportFailure({ message })}
+          onClose={() => closeDialog("actionRequest")}
         />
       ) : null}
 

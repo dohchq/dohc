@@ -17,6 +17,7 @@ import {
   type SyncRelayLogInput,
   type AppendLogBatchGuardContext,
   type AppendLogBatchResult,
+  type FetchChatPageResult,
   type FetchLogPageResult,
   type SyncRelayLogRow,
   type SqliteDb,
@@ -838,7 +839,7 @@ export function fetchChatMessages(
     channelWireId: string;
     authorUserId?: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(
     storage,
     input,
@@ -851,7 +852,7 @@ export function fetchChatMessages(
 export function fetchChannelMessages(
   storage: StorageContext,
   input: ChatPageInput,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "json_extract(create_json, '$.channelWireId') IS NOT NULL",
     params: [],
@@ -869,7 +870,7 @@ export function fetchCommentMessages(
     objectId: string;
     path: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "(json_extract(create_json, '$.linkedObjectId') = ? OR json_extract(create_json, '$.linkedPath') = ?)",
     params: [input.objectId, input.path],
@@ -882,7 +883,7 @@ export function fetchThreadMessages(
   input: ChatPageInput & {
     threadId: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, { sql: "thread_id = ?", params: [input.threadId] });
 }
 
@@ -893,10 +894,12 @@ function fetchPlacedMessages(
   input: ChatPageInput,
   place: { sql: string; params: string[] },
   authorUserId?: string,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   const older = input.direction === "older";
   const coordinates = storage.db
-    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
+    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes,
+      CASE op_kind WHEN 'chat.channel.create' THEN json_extract(payload_json, '$.wireId') END AS channel_wire_id
+    FROM sync_relay_log
     WHERE workspace_id = ? ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
     ORDER BY relay_seq ${older ? "DESC" : "ASC"} LIMIT ?`)
     .iterate(
@@ -904,7 +907,8 @@ function fetchPlacedMessages(
       ...(input.cursor === null ? [] : [input.cursor]),
       CHAT_HISTORY_SCAN_WINDOW,
     );
-  const window: number[] = [];
+  const window: number[] = [],
+    createdChannels: string[] = [];
   let payloadBytes = 0,
     byteLimited = false;
   for (const row of coordinates) {
@@ -914,6 +918,7 @@ function fetchPlacedMessages(
       break;
     }
     window.push(Number(row.relay_seq));
+    if (typeof row.channel_wire_id === "string") createdChannels.push(row.channel_wire_id);
     payloadBytes += bytes;
     if (payloadBytes >= CHAT_HISTORY_SCAN_BYTES) {
       byteLimited = true;
@@ -926,6 +931,7 @@ function fetchPlacedMessages(
       nextCursor: input.cursor ?? 0,
       latestCursor: input.cursor ?? 0,
       hasMore: false,
+      createdChannels,
     };
   const first = window[0]!,
     edge = window[window.length - 1]!;
@@ -966,10 +972,13 @@ function fetchPlacedMessages(
     nextCursor: truncated ? rows[rows.length - 1]!.relaySeq : edge,
     latestCursor: Math.max(first, edge),
     hasMore: truncated || byteLimited || window.length === CHAT_HISTORY_SCAN_WINDOW,
+    createdChannels,
   };
 }
 
 // A deleted message keeps its coordinate as a tombstone, so a retry finds it.
+// Keep the `+` before relay_seq. Without it SQLite walks the whole workspace log,
+// file changes included, to avoid a sort. With it SQLite reads only this sender's rows.
 export function fetchChatMessage(
   storage: StorageContext,
   input: {
@@ -981,7 +990,7 @@ export function fetchChatMessage(
   const row = storage.db
     .prepare(`SELECT * FROM sync_relay_log
     WHERE workspace_id = ? AND origin_id = ? AND op_kind IN ('chat.message.append', 'chat.message.tombstone')
-      AND json_extract(payload_json, '$.messageId') = ? ORDER BY relay_seq LIMIT 1`)
+      AND json_extract(payload_json, '$.messageId') = ? ORDER BY +relay_seq LIMIT 1`)
     .get(input.workspaceId, input.originId, input.messageId);
   return row ? rowToLogRow(row) : null;
 }

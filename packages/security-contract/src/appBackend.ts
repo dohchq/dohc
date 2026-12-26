@@ -10,6 +10,11 @@ export const APP_BACKEND_CATCH_UP_BYTES = 1024 * 1024;
  * A header, so a server without this ignores it and the copy catches up as before.
  */
 export const APP_BACKEND_CATCH_UP_HEADER = "x-dohc-copy-after";
+/**
+ * The owner's kept copy sends "1" in this header of a journal page to get the page's changes with it.
+ * A header, so a server without this ignores it and the copy fetches each change as before.
+ */
+export const DATASET_COPY_CHANGES_HEADER = "x-dohc-copy-changes";
 /** The largest Collection file, on every hop that streams its bytes. */
 export const APP_BACKEND_UPLOAD_BYTES = 100 * 1024 * 1024;
 /** Maximum file metadata entries admitted to one operation by local and shared hosts. */

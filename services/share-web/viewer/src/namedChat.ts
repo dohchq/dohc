@@ -4,7 +4,8 @@ import type { PhoneChatWake } from "@dohc/workspace-contracts/chat-wakes";
 // Client for share-web's named recipient chat HTTP. The README section "Named recipient chat HTTP" is the contract.
 export const CHAT_PAGE_LIMIT = 50;
 export const CHAT_FOLLOW_HOLD_MS = 30_000;
-export const CHAT_EMPTY_PAGE_LIMIT = 20;
+/** The server already reads 16,000 rows of the workspace's log for each page before it answers with an empty one. */
+export const CHAT_EMPTY_PAGE_LIMIT = 3;
 
 export type NamedChatAccess = "read-only" | "read-write";
 /** A Group's lanes: a feed of posts, one running chat, or both. */

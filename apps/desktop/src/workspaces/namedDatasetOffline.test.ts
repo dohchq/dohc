@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createNamedDatasetCacheRegistry, savedPagesAuthority } from "./namedDatasetCache";
 import { createNamedDatasetData } from "./namedDataset";
 import { NamedDatasetOfflineError } from "./namedDatasetTransport";
+import { ipcWireError, isDatasetRateLimited } from "../ipc/errorWords";
 
 const disk = vi.hoisted(() => ({ beforeSync: null as null | (() => Promise<void>) }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -224,6 +225,24 @@ it("tells once when a read's answer came under other access or rules, or was ref
   await expect(f.data().invoke(invocation)).rejects.toThrow(/429/);
   expect(f.onAccessChanged).toHaveBeenCalledTimes(2);
 });
+
+it.each([401, 403, 404, 409, 429, 500, 503])(
+  "tells the window that too many requests refused a read only for a 429: %i",
+  async (status) => {
+    const f = await fixture();
+    await f.data().inspect!(id(1));
+    f.status(status);
+    const refused: unknown = await f
+      .data()
+      .invoke(invocation)
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    const wire = new Error(
+      `Error invoking remote method 'desktop:dataset': ${String(ipcWireError(refused))}`,
+    );
+    expect(isDatasetRateLimited(wire)).toBe(status === 429);
+  },
+);
 
 it("isolates share/workspace scopes and removes the previous account's disk pages", async () => {
   const f = await fixture();

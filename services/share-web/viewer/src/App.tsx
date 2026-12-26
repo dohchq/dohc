@@ -41,6 +41,8 @@ import {
   VIEW_LOG_HOLD_MS,
   VersionMismatchError,
   ViewResponseError,
+  api,
+  currentState,
   fileTitle,
   fileTree,
   isCanvasDrawing,
@@ -48,6 +50,7 @@ import {
   loadCurrentState,
   loadLog,
   loadMeta,
+  untilVisible,
   useBlobPreviewCache,
   useNarrow,
   versionMismatch,
@@ -55,6 +58,7 @@ import {
   withBoundedRetry,
   withoutCanvasFolder,
   type LoadedCurrentState,
+  type LoadedLog,
 } from "./viewFiles";
 
 type LinkEditor = typeof import("./LinkDocumentEditor").LinkDocumentEditor;
@@ -195,7 +199,7 @@ async function establishSession(
   pending: { secret: string | null },
   agentLink: { secret: string | null },
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ session: string; current?: unknown }> {
   const fragment = location.hash.slice(1);
   if (/^[A-Za-z0-9_-]{43}$/u.test(fragment)) pending.secret = fragment;
   const secret = pending.secret;
@@ -206,7 +210,7 @@ async function establishSession(
         fetchShareWeb("/api/exchange", {
           method: "POST",
           credentials: "same-origin",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-dohc-link-files": "1" },
           body: JSON.stringify({ secret }),
           ...(signal ? { signal } : {}),
         }),
@@ -221,19 +225,19 @@ async function establishSession(
       if (response.status >= 400 && response.status < 500) pending.secret = null;
       throw (await versionMismatch(response)) ?? new Error("refused");
     }
-    const body = (await response.json()) as { session?: unknown };
+    const body = (await response.json()) as { session?: unknown; current?: unknown };
     if (typeof body.session !== "string" || !/^[A-Za-z0-9_-]{12}$/u.test(body.session)) {
       throw new Error("refused");
     }
     agentLink.secret = secret;
     pending.secret = null;
     history.replaceState(null, "", `/s/${body.session}${location.search}`);
-    return body.session;
+    return { session: body.session, current: body.current };
   }
   if (location.hash) scrubFragment();
   const pathSession = SESSION_PATH.exec(location.pathname)?.[1];
   if (!pathSession) throw new Error("refused");
-  return pathSession;
+  return { session: pathSession };
 }
 
 function relativeTime(timestamp: number, now: number): string {
@@ -517,12 +521,15 @@ export function App() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const session = await establishSession(
+        const opened = await establishSession(
           pendingExchange.current,
           agentLink.current,
           controller.signal,
         );
-        const log = await loadCurrentState(session, controller.signal);
+        const { session } = opened;
+        // A short list comes with the answer that opened the link. Any other is asked for.
+        const log =
+          currentState(opened.current) ?? (await loadCurrentState(session, controller.signal));
         const files = filesFromAccumulator(log.fileAccumulator);
         if (current) {
           setSelectedPath(fileInHistory());
@@ -660,8 +667,20 @@ export function App() {
     refreshReadyStateRef.current = refresh;
     void (async () => {
       let retryDelayMs = RETRY_INITIAL_MS;
+      let holdMs = VIEW_LOG_HOLD_MS;
+      let reload = false;
+      // What was read of a long catch-up. A file can be missing halfway, so the list waits for the end.
+      let halfway: { shown: ReadyState; log: LoadedLog } | null = null;
       for (;;) {
         if (!current) return;
+        // Everyone on a link shares a few waiting reads, so a hidden tab starts none.
+        if (document.visibilityState === "hidden") {
+          await untilVisible(sessionController.signal);
+          // Reads what was missed at once, then waits for more.
+          holdMs = 0;
+          retryDelayMs = RETRY_INITIAL_MS;
+          continue;
+        }
         if (refreshInFlight) {
           // oxlint-disable-next-line typescript/await-thenable -- await needed: refresh() assigns refreshInFlight, which TypeScript's narrowing misses
           await refreshInFlight;
@@ -669,6 +688,17 @@ export function App() {
         }
         const previous = readyStateRef.current;
         if (!previous || previous.session !== readySession) return;
+        if (reload) {
+          if (await refresh()) {
+            reload = false;
+            retryDelayMs = RETRY_INITIAL_MS;
+          } else {
+            await waitForRetry(retryDelayMs, sessionController.signal).catch(() => undefined);
+            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+          }
+          continue;
+        }
+        const start = halfway?.shown === previous ? halfway.log : previous;
         const expectedVersion = operationVersion;
         const requestController = new AbortController();
         followerController = requestController;
@@ -677,24 +707,30 @@ export function App() {
         try {
           const log = await loadLog(
             readySession,
-            previous.nextCursor,
-            new Map(previous.fileAccumulator),
+            start.nextCursor,
+            new Map(start.fileAccumulator),
             MAX_LOG_PAGES,
             requestController.signal,
-            previous.epochLogFloor,
-            VIEW_LOG_HOLD_MS,
+            start.epochLogFloor,
+            holdMs,
             previous.meta.access !== "edit",
+            // This loop tries again itself, so a tab hidden meanwhile stops asking.
+            api,
           );
           readingLog = false;
           const accessVersionAtStart = accessVersionRef.current;
           const meta = await loadMeta(readySession, requestController.signal);
-          if (commit(previous, { ...log, meta }, expectedVersion, accessVersionAtStart) === null) {
-            continue;
-          }
+          const loaded = { ...(log.hasMore ? previous : log), meta };
+          const shown = commit(previous, loaded, expectedVersion, accessVersionAtStart);
+          if (shown === null) continue;
+          // Edit reads another kind of log, so changing to or from it starts again from the list shown.
+          const sameLog = (shown.meta.access === "edit") === (previous.meta.access === "edit");
+          halfway = log.hasMore && sameLog ? { shown, log } : null;
           retryDelayMs = RETRY_INITIAL_MS;
-          const elapsedMs = Date.now() - requestStartedAtMs;
-          if (log.nextCursor === previous.nextCursor && elapsedMs < VIEW_LOG_HOLD_MS) {
-            await waitForRetry(VIEW_LOG_HOLD_MS - elapsedMs, sessionController.signal);
+          const remainingMs = holdMs - (Date.now() - requestStartedAtMs);
+          holdMs = VIEW_LOG_HOLD_MS;
+          if (log.nextCursor === previous.nextCursor && remainingMs > 0) {
+            await waitForRetry(remainingMs, sessionController.signal);
           }
         } catch (error: unknown) {
           if (!current || operationVersion !== expectedVersion) continue;
@@ -706,25 +742,17 @@ export function App() {
           ) {
             try {
               const meta = await loadMeta(readySession, sessionController.signal);
-              if (meta.access !== "edit" && (await refresh())) continue;
+              if (meta.access !== "edit") {
+                applyDiscussionAccess(readySession, meta.access);
+                reload = true;
+                continue;
+              }
             } catch {
               /* The terminal response below handles removed access. */
             }
           }
           if (error instanceof EpochFloorChangedError) {
-            const reloaded = await refresh();
-            if (reloaded) {
-              retryDelayMs = RETRY_INITIAL_MS;
-              continue;
-            }
-            const latest = readyStateRef.current;
-            if (!latest || latest.session !== readySession) return;
-            try {
-              await waitForRetry(retryDelayMs, sessionController.signal);
-            } catch {
-              return;
-            }
-            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+            reload = true;
             continue;
           }
           if (refuseIfTerminal(error)) return;
@@ -750,7 +778,7 @@ export function App() {
       followerController?.abort();
       sessionController.abort();
     };
-  }, [readySession]);
+  }, [readySession, applyDiscussionAccess]);
 
   const ready = state.status === "ready" ? state : null;
   const meta = ready?.meta ?? null;

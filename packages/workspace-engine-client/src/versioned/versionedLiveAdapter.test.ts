@@ -198,6 +198,7 @@ const WORKSPACE_DECODER_CASES: Array<{
       heldFiles: [],
       outsideChanges: [],
       outgrownFiles: [],
+      setAsideFiles: [],
       retainedCopies: { count: 0, bytes: 0 },
     },
   },

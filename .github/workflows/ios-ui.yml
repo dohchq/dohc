@@ -100,6 +100,10 @@ jobs:
       # A fresh prebuild each run, so the generated ios/ folder is never cached and holds no stale references.
       - name: Generate the iOS project and its UI test target
         timeout-minutes: 15
+        env:
+          # Expo's own builds of Reanimated, Worklets, Screens and SVG, for exactly the versions installed here. EAS Build
+          # reads the same address. A version Expo has not published yet is built from source, which takes longer.
+          EXPO_PRECOMPILED_MODULES_BASE_URL: https://storage.googleapis.com/eas-build-precompiled-modules/
         run: |
           pnpm --filter @dohc/mobile... install --frozen-lockfile
           cd apps/mobile

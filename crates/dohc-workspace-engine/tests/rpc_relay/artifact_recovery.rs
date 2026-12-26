@@ -13,7 +13,7 @@ enum ReaderState {
     Unresponsive,
 }
 
-fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
+pub(super) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
     static NEXT_READER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let reader_id = NEXT_READER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());

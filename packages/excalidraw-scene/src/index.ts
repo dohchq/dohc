@@ -1032,7 +1032,7 @@ function isWorkspaceRelativeRef(ref: string): boolean {
 // a version tie. Exported so a canvas adapter can discard a superseded
 // revision the same way the fold would.
 export function revisionDominates(
-  element: ElementSnapshot,
+  element: Pick<ElementSnapshot, "version" | "versionNonce">,
   version: number,
   nonce: number,
 ): boolean {

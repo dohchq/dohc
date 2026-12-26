@@ -299,9 +299,11 @@ export function createDiscussionRoutes(
         },
       });
       if (!result.ok) {
-        if (result.reason === "rate-limit") {
+        if (result.reason === "rate-limit" || result.reason === "principal-limit") {
           requireFresh();
-          return linkRefusal("link_read_rate_limited");
+          return linkRefusal(
+            result.reason === "principal-limit" ? "link_full" : "link_read_rate_limited",
+          );
         }
         if (result.reason === "invalid-input") {
           return privateErrorResponse(badRequest("discussion message is invalid"));
@@ -328,11 +330,7 @@ export function createDiscussionRoutes(
             RELAY_ERRORS.link_discussion_blocked.status,
           );
         }
-        if (
-          result.reason === "principal-limit" ||
-          result.reason === "lifetime-limit" ||
-          result.reason === "share-limit"
-        ) {
+        if (result.reason === "lifetime-limit" || result.reason === "share-limit") {
           return privateErrorResponse(
             relayError("discussion_limit_reached", "discussion message limit reached"),
           );

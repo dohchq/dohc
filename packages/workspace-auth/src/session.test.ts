@@ -4,10 +4,12 @@ import {
   accountSessionFrom,
   createAccountSessionResolver,
   createPhoneCapableAccountSessionResolver,
+  createPostgresAccountSessions,
   createSessionActorResolver,
   UnauthorizedError,
   type SessionKind,
 } from "./session";
+import { createSignInTurns } from "./signInTurns";
 
 vi.mock("./betterAuth", () => {
   throw new Error("Session helpers must not initialize Better Auth.");
@@ -101,4 +103,12 @@ it("refuses a phone session by default, and only the phone-capable resolver acce
     await expect(
       createPhoneCapableAccountSessionResolver(kindAuth(kind))(request),
     ).resolves.toMatchObject({ sessionId: "sign-in", clientKind: kind });
+});
+
+it("answers busy when the session table can't be read", async () => {
+  const pool = { query: vi.fn().mockRejectedValue(new Error("Query read timeout")) } as never;
+  const turns = createSignInTurns({ pool, sessionCookie: "cookie", busy: () => new Error("busy") });
+  await expect(createPostgresAccountSessions(pool, turns).read(["sign-in"])).rejects.toThrow(
+    "busy",
+  );
 });

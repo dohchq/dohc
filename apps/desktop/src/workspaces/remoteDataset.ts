@@ -393,6 +393,7 @@ export function createRemoteDatasetData(input: {
           input: invocation.input,
           idempotencyKey,
           ...sentAgent(agent),
+          ...(invocation.approved ? { approved: true } : {}),
         },
         signal,
         after === undefined || input.shareId !== undefined

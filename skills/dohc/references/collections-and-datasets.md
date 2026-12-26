@@ -56,6 +56,7 @@ In a workspace you own, use `dohc_call`, or `dohc dataset call '<JSON>'` with a 
 - `id` and `expectedVersion` are a read row's `id` and `version`.
 - Every change needs a new `idempotencyKey`, never used before, such as a short name and random characters. If no answer comes, send the same call with the same key and `expectedDatasetId`, and it saves once. If that is refused, read the records before you use a new key.
 - `replayed: true` means an earlier call with that key saved the change, and this one changed nothing.
+- `refused` with the code `needs_approval` means dohc asks a person about this call in its window. Tell them what it will do, and don't look for another way to make the change. Send the same call with the same key to hear the answer. `declined` means they said no.
 - `expectedDatasetId` refuses a call when another Collection now has that path.
 
 ### Exact `dataset.json` rules
@@ -72,6 +73,7 @@ Every violation fails validation (for full slug-based `formatVersion: 2` details
 - `select` and `multi-select` require non-empty unique `options: string[]`. Other field types must omit `options`.
 - Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner" | "webhook"`), `readOnly`, and `fieldIds` (or `fields` in v2). Only a writable `"action"` can have `"webhook"` access, and only the owner and that action's incoming webhooks run it.
 - `readOnly` must be `true` when `kind === "read"`, and `false` when `kind` is `"create"`, `"edit"`, or `"delete"`. `"action"` may be either.
+- `needsApproval: true` on a writable `"action"` with `"owner"` access and no `profile` makes a person approve each call in dohc. Use it for an action that is hard to take back. Afterwards only a person can change that Collection's rules or delete it, so propose rules changes with `dohc_dataset` and the action `askToApply`.
 - `kind === "delete"` must have `fieldIds: []`.
 - `kind === "create"` must NOT list a `generated: "record-id"` field in `fieldIds`.
 - `kind === "edit"` must NOT list the table's `primaryKey` field in `fieldIds`.

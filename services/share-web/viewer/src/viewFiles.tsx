@@ -203,6 +203,23 @@ export function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<voi
   });
 }
 
+/** Waits until the tab is showing, or until the signal aborts. */
+export function untilVisible(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === "hidden" && !signal.aborted) return;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    signal.addEventListener("abort", check);
+    check();
+  });
+}
+
 export async function apiWithThrottleRetry(
   session: string,
   path: string,
@@ -316,13 +333,15 @@ export async function loadLog(
   expectedEpochLogFloor?: number,
   holdMs?: number,
   currentOnly = false,
-): Promise<LoadedLog> {
+  /** Makes the read that waits. Pass `api` to hear at once that the server is busy. */
+  firstRead = apiWithThrottleRetry,
+): Promise<LoadedLog & { hasMore: boolean }> {
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
-  while (maxPages === undefined || pageNumber < maxPages) {
+  while (true) {
     pageNumber += 1;
-    const response = await apiWithThrottleRetry(
+    const response = await (pageNumber === 1 ? firstRead : apiWithThrottleRetry)(
       session,
       `/api/view/log?since=${cursor}&limit=500${currentOnly ? "&current=true" : ""}${
         pageNumber === 1 && holdMs !== undefined ? `&hold=${String(holdMs)}` : ""
@@ -373,16 +392,17 @@ export async function loadLog(
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
       throw new EpochFloorChangedError();
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
-    if (page.hasMore !== true) {
+    // With `hasMore`, the page limit was reached and the next call goes on from there.
+    if (page.hasMore !== true || pageNumber === maxPages) {
       return {
         fileAccumulator,
         nextCursor: page.nextCursor,
         epochLogFloor: foldEpochLogFloor,
+        hasMore: page.hasMore,
       };
     }
     cursor = page.nextCursor;
   }
-  throw new Error("refused");
 }
 
 export function relayOp(value: unknown, currentOnly = false): value is RelayOp {
@@ -454,7 +474,7 @@ export function viewMeta(value: unknown): ViewMeta | null {
   };
 }
 
-export async function loadCurrentProjection(
+export async function loadCurrentState(
   session: string,
   signal?: AbortSignal,
 ): Promise<LoadedCurrentState> {
@@ -465,8 +485,16 @@ export async function loadCurrentProjection(
       (await tooManyFiles(response)) ??
       new ViewResponseError(response.status)
     );
-  const body = (await response.json()) as Record<string, unknown>;
-  const meta = viewMeta(body);
+  const loaded = currentState(await response.json());
+  if (!loaded) throw new Error("refused");
+  return loaded;
+}
+
+/** The current files in a server's answer, or null when it isn't a complete list. */
+export function currentState(value: unknown): LoadedCurrentState | null {
+  const meta = viewMeta(value);
+  if (!meta) return null;
+  const body = value as Record<string, unknown>;
   const fileAccumulator = accumulatorFromCurrentFiles(body.files);
   if (
     body.ok !== true ||
@@ -477,10 +505,9 @@ export async function loadCurrentProjection(
     typeof body.epochLogFloor !== "number" ||
     !Number.isSafeInteger(body.epochLogFloor) ||
     body.epochLogFloor < 0 ||
-    body.nextCursor < body.epochLogFloor ||
-    !meta
+    body.nextCursor < body.epochLogFloor
   ) {
-    throw new Error("refused");
+    return null;
   }
   return {
     meta,
@@ -489,34 +516,6 @@ export async function loadCurrentProjection(
     nextCursor: body.nextCursor,
     epochLogFloor: body.epochLogFloor,
   };
-}
-
-export async function loadCurrentState(
-  session: string,
-  signal?: AbortSignal,
-): Promise<LoadedCurrentState> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const projection = await loadCurrentProjection(session, signal);
-    if (projection.meta.access !== "edit") return projection;
-    try {
-      const caughtUp = await loadLog(
-        session,
-        projection.nextCursor,
-        projection.fileAccumulator,
-        MAX_LOG_PAGES,
-        signal,
-        projection.epochLogFloor,
-      );
-      return { ...caughtUp, meta: projection.meta, levels: projection.levels };
-    } catch (error: unknown) {
-      if (error instanceof ViewResponseError && error.status === 404) {
-        const meta = await loadMeta(session, signal);
-        if (meta.access !== "edit") continue;
-      }
-      if (!(error instanceof EpochFloorChangedError)) throw error;
-    }
-  }
-  throw new Error("refused");
 }
 
 export async function loadMeta(session: string, signal?: AbortSignal): Promise<ViewMeta> {

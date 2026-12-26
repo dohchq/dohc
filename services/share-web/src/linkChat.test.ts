@@ -1,3 +1,4 @@
+import { LINK_REFUSALS, linkRefusalBody } from "@dohc/security-contract/link-refusal";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -63,8 +64,8 @@ afterEach(async () => {
 
 type LoggedOp = { originId: string; opKind: string; payload: Record<string, unknown> };
 
-async function stack() {
-  const storage = await testStorage();
+async function stack(options?: Parameters<typeof testStorage>[0]) {
+  const storage = await testStorage(options);
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   storage.appendLogBatch({
     workspaceId: WORKSPACE,
@@ -128,6 +129,17 @@ async function stack() {
     const value = (await created.json()) as { grantId: string; url: string };
     return { grantId: value.grantId, secret: linkSecret(value.url) };
   };
+  const commentLink = async () => {
+    const created = await relay(
+      request(
+        OWNER,
+        `/sync/${WORKSPACE}/shares/links`,
+        jsonBody({ paths: ["team"], access: "comment" }),
+      ),
+    );
+    expect(created.status, await created.clone().text()).toBe(200);
+    return linkSecret(((await created.json()) as { url: string }).url);
+  };
   const linkPosts = async () => {
     const page = (await (await relay(request(OWNER, `/sync/${WORKSPACE}/log?since=0`))).json()) as {
       ops: LoggedOp[];
@@ -139,6 +151,7 @@ async function stack() {
   return {
     send,
     link,
+    commentLink,
     linkPosts,
     storage,
     shareId,
@@ -167,6 +180,13 @@ async function browser(s: Stack, secret: string) {
   };
   return {
     read: (path: string) => s.send(`/api/view/chat/${path}`, { headers }),
+    readComments: () => s.send("/api/view/discussion", { headers }),
+    comment: (body: string) =>
+      s.send("/api/view/discussion", {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ body, idempotencyKey: "comment-1" }),
+      }),
     post: (body: Record<string, unknown>, changed: Record<string, string | null> = {}) => {
       const sent = new Headers({ ...headers, "content-type": "application/json" });
       for (const [name, value] of Object.entries(changed)) {
@@ -180,6 +200,30 @@ async function browser(s: Stack, secret: string) {
       });
     },
   };
+}
+
+async function connectDirect(s: Stack, secret: string) {
+  const sessionIds: string[] = [];
+  const client = new Client({ name: "direct-group-agent", version: "1" });
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp/s/${secret}`), {
+      fetch: async (input, init) => {
+        const forwarded = new Request(input, init);
+        const res = await s.send(new URL(forwarded.url).pathname, {
+          method: forwarded.method,
+          headers: forwarded.headers,
+          body: forwarded.body,
+          // @ts-expect-error duplex required for streaming RequestInit in undici
+          duplex: forwarded.body ? "half" : undefined,
+        });
+        const sid = res.headers.get("mcp-session-id");
+        if (sid) sessionIds.push(sid);
+        return res;
+      },
+    }),
+  );
+  clients.push(client);
+  return { client, sessionIds };
 }
 
 const history = `messages?channelWireId=${CHANNEL}`;
@@ -228,32 +272,8 @@ it("lets a read-only link read the channel and refuses its post", async () => {
 it("gives two direct share-link MCP clients separate principals for Group posts and requires OAuth for wait", async () => {
   const s = await stack();
   const link = await s.link("read-write");
-  const connectDirect = async () => {
-    const sessionIds: string[] = [];
-    const client = new Client({ name: "direct-group-agent", version: "1" });
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(`${ORIGIN}/mcp/s/${link.secret}`), {
-        fetch: async (input, init) => {
-          const forwarded = new Request(input, init);
-          const res = await s.send(new URL(forwarded.url).pathname, {
-            method: forwarded.method,
-            headers: forwarded.headers,
-            body: forwarded.body,
-            // @ts-expect-error duplex required for streaming RequestInit in undici
-            duplex: forwarded.body ? "half" : undefined,
-          });
-          const sid = res.headers.get("mcp-session-id");
-          if (sid) sessionIds.push(sid);
-          return res;
-        },
-      }),
-    );
-    clients.push(client);
-    return { client, sessionIds };
-  };
-
-  const first = await connectDirect();
-  const second = await connectDirect();
+  const first = await connectDirect(s, link.secret);
+  const second = await connectDirect(s, link.secret);
   expect(new Set(first.sessionIds).size).toBe(1);
   expect(new Set(second.sessionIds).size).toBe(1);
   expect(first.sessionIds[0]).not.toBe(second.sessionIds[0]);
@@ -316,4 +336,31 @@ it("gives two direct share-link MCP clients separate principals for Group posts 
     ok: false,
     code: "oauth_required",
   });
+});
+
+it("tells a new person that a link is full, in Group chat, a comment and an agent's comment", async () => {
+  const s = await stack({ linkDiscussionPrincipalLimit: 1 });
+  const group = (await s.link("read-write")).secret;
+  const files = await s.commentLink();
+  const post = { body: "Hi", idempotencyKey: "post-1" };
+  const member = await browser(s, group);
+  expect((await member.post(post)).status).toBe(200);
+  expect((await (await browser(s, files)).comment("Hi")).status).toBe(200);
+
+  const visitor = await browser(s, group);
+  const commenter = await browser(s, files);
+  for (const refused of [await visitor.post(post), await commenter.comment("Hi")])
+    expect([refused.status, await refused.json()]).toEqual([403, linkRefusalBody("link_full")]);
+  const { client } = await connectDirect(s, files);
+  const agent = await client.callTool({
+    name: "dohc_post_discussion",
+    arguments: { body: "Hi", idempotencyKey: "agent-1" },
+  });
+  expect(agent.isError).toBe(true);
+  expect(agent.content).toEqual([{ type: "text", text: LINK_REFUSALS.link_full.error }]);
+
+  // A full link still reads, and the people already on it still post.
+  expect((await visitor.read(history)).status).toBe(200);
+  expect((await commenter.readComments()).status).toBe(200);
+  expect((await member.post({ ...post, idempotencyKey: "post-2" })).status).toBe(200);
 });

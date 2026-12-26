@@ -29,6 +29,7 @@ pub mod chats;
 pub mod collections;
 pub mod conflicts;
 pub mod error;
+mod joined_words;
 pub mod live_changes;
 pub mod merge;
 pub mod names;
@@ -156,6 +157,7 @@ pub use conflicts::{
     update_text_conflict_row, write_binary_file_in_tx,
 };
 pub use error::{DiskNotTakenIn, DomainError, HOSTED_REPLICA_WRITE_REFUSED};
+pub use joined_words::holds_both_changes;
 pub use merge::{
     BinaryMergeWrite, CompareTextFileVersions, ComparisonSide, ComparisonStatus, MAX_MERGE_LINES,
     MarkdownMergeResult, MergeTextFileFromVersion, MergeTextFileResult, MergeUnchangedReason,
@@ -208,6 +210,11 @@ pub use store::{
     write_history_text_in_tx, write_projected_text_in_tx, write_published_binary_in_tx,
     write_published_history_text_in_tx, write_published_text_in_tx,
     write_replicated_projected_text_in_tx, write_text_in_tx,
+};
+pub use store::{
+    FileContentKind, SetAsideFile, deleted_while_set_aside_in, end_set_aside_in_tx, file_kind_in,
+    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    was_set_aside_in,
 };
 pub use store::{
     HistoryCursor, HistoryDayPage, HistoryMarkerPosition, HistoryMomentMetadata,

@@ -86,9 +86,14 @@ services:
       postgres-migrate: {condition: service_completed_successfully}
     healthcheck:
       test: [CMD, node, /app/tools/self-host/health.mjs, workspace-api]
-      interval: 5s
+      # workspace-api's database pool keeps an idle connection for longer than this interval: accountPool.ts.
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 3
+      # Failed checks count only after this. A start that waits for Postgres can take over two minutes.
+      # Docker Engine 27 and newer checks every 5 s until the first success or the end of this period.
+      # Leave start_interval out: Compose 2.24.4 refuses it on Docker Engine older than 25.
+      start_period: 100s
 
   sync-relay:
     <<: *service
@@ -147,11 +152,11 @@ services:
       - dohc_self_host_host_data:/host-data
     healthcheck:
       test: [CMD, node, /app/tools/self-host/health.mjs, sync-relay]
-      interval: 5s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 3
       # The first start after an upgrade can build an index over the whole relay log before the relay listens.
-      start_period: 300s
+      start_period: 360s
 
   relay-snapshot:
     <<: *service
@@ -213,9 +218,10 @@ services:
       workspace-api: {condition: service_healthy}
     healthcheck:
       test: [CMD, node, /app/tools/self-host/health.mjs, share-web]
-      interval: 5s
+      interval: 30s
       timeout: 5s
-      retries: 20
+      retries: 3
+      start_period: 50s
 
   gateway:
     image: caddy:2.11.2-alpine

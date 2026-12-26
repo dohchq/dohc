@@ -28,8 +28,9 @@ export type LibraryItem = {
   line?: number;
   // How to read a table's records.
   read?: { operationId: string; revision: number; revisionSha256: string; fieldIds: string[] };
-  // The table record that Search matched.
+  // The table record that Search matched, and the value it matched in.
   recordId?: string;
+  found?: string;
 };
 
 export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
@@ -210,6 +211,7 @@ export async function findRecords(
           ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
           source,
           recordId: String(row.id),
+          found: match.value,
         });
         if (++found === RECORDS_PER_TABLE) return;
       }

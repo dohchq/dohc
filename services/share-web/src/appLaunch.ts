@@ -82,7 +82,8 @@ export const PHONE_APP_MAX_SESSION_MS = 12 * 60 * 60_000;
 /** How long a launch waits for its page to start the app session. */
 export const APP_HANDOFF_MS = 30_000;
 const MAX_LAUNCHES = 512,
-  MAX_PENDING = 4,
+  MAX_PENDING = 64,
+  MAX_BUILDS = 2,
   MAX_BLOB_CACHE_BYTES = 32 * 1024 * 1024;
 const headers = {
   "cache-control": "private, no-store",
@@ -208,6 +209,12 @@ const namedMaterial = (
   material: LaunchMaterial,
 ): material is Extract<AppNamedBrowserMaterial, { ok: true }> =>
   "kind" in material && material.kind === "named";
+/** A document its page hasn't collected yet. While it's being read, dropping it would free nothing. */
+interface StagedDocument {
+  html: string;
+  expires: number;
+  reading?: boolean;
+}
 interface Launch {
   origin: string;
   publicationId: string;
@@ -218,8 +225,7 @@ interface Launch {
   handoffHash?: string;
   cookieHash?: string;
   proofHash?: string;
-  staged?: ReturnType<typeof createAppDocument>;
-  stagedExpires?: number;
+  staged?: StagedDocument;
   rebuilding?: boolean;
   watching?: boolean;
   /** A link launch, where a visitor can sign in to the link's apps: its share page and who signed in, if anyone. */
@@ -229,6 +235,8 @@ interface Launch {
 }
 
 const gzip = promisify(gzipCallback);
+/** A string can take two bytes a character. */
+const stagedBytes = (staged: StagedDocument) => 2 * staged.html.length;
 const acceptsGzip = (value: string | null) =>
   !!value?.split(",").some((part) => {
     const [name, ...params] = part.split(";").map((item) => item.trim().toLowerCase());
@@ -323,7 +331,35 @@ export function createAppLaunchHandler(options: {
     /** Its app or account was deleted. A deadline can end the request first, so its signal can't say this. */
     removed?: boolean;
   }>();
-  const stagedSlots = new Set<Launch>();
+  /** Every document held in memory for a page, oldest first, with those a launch gave up while they were being read. */
+  const documents = new Map<StagedDocument, Launch>();
+  const unstage = (launch: Launch) => {
+    if (launch.staged && !launch.staged.reading) documents.delete(launch.staged);
+    launch.staged = undefined;
+  };
+  /**
+   * Holds a document for its page to collect. All of them share the room of one document of the maximum size, or of
+   * this one if it's larger, so the oldest are pushed out first. Says no when those being read leave too little room.
+   */
+  const stage = (launch: Launch, html: string): boolean => {
+    const staged: StagedDocument = { html, expires: now() + APP_HANDOFF_MS },
+      room = Math.max(MAX_DOCUMENT, stagedBytes(staged));
+    let bytes = stagedBytes(staged);
+    for (const held of documents.keys()) if (held.reading) bytes += stagedBytes(held);
+    if (bytes > room) return false;
+    unstage(launch);
+    for (const held of documents.keys()) if (!held.reading) bytes += stagedBytes(held);
+    for (const [oldest, owner] of documents)
+      if (bytes > room && !oldest.reading) {
+        bytes -= stagedBytes(oldest);
+        unstage(owner);
+      }
+    launch.staged = staged;
+    documents.set(staged, launch);
+    return true;
+  };
+  /** The builds under way, by app. */
+  const building = new Map<string, Promise<unknown>>();
   const issueRate = new TokenBucketLimiter(12, 0.2, 2048),
     sessionRate = new TokenBucketLimiter(12, 0.2, MAX_LAUNCHES);
   const issueAddressRate = new TokenBucketLimiter(600, 10, 10_000),
@@ -541,13 +577,9 @@ export function createAppLaunchHandler(options: {
   }
   function prune() {
     for (const [host, launch] of launches) {
-      if (launch.stagedExpires !== undefined && launch.stagedExpires <= now()) {
-        launch.staged = undefined;
-        stagedSlots.delete(launch);
-      }
+      if (launch.staged && launch.staged.expires <= now()) unstage(launch);
       if (launch.expires <= now()) {
-        launch.staged = undefined;
-        stagedSlots.delete(launch);
+        unstage(launch);
         launches.delete(host);
       }
     }
@@ -561,8 +593,7 @@ export function createAppLaunchHandler(options: {
     for (const [host, launch] of launches)
       if (matches(launch.publicationId, launch.material)) {
         evictPublication(launch.publicationId);
-        launch.staged = undefined;
-        stagedSlots.delete(launch);
+        unstage(launch);
         launches.delete(host);
       }
   }
@@ -718,7 +749,7 @@ export function createAppLaunchHandler(options: {
       const signInUnavailable = () =>
         scope?.removed || request.signal.aborted ? refusal() : unavailable();
       let namedIssue = false;
-      let watching: Launch | undefined;
+      let watching: Launch | undefined, reading: StagedDocument | undefined;
       // A file read holds its slot until its bytes end.
       let held = false,
         ended = false;
@@ -728,6 +759,10 @@ export function createAppLaunchHandler(options: {
         clearTimeout(timer);
         if (scope) requests.delete(scope);
         if (watching) watching.watching = false;
+        if (reading) {
+          reading.reading = false;
+          if (documents.get(reading)?.staged !== reading) documents.delete(reading);
+        }
         if (issue) {
           issuePending--;
           const remaining = issueByAddress.get(address)! - 1;
@@ -1132,14 +1167,22 @@ export function createAppLaunchHandler(options: {
           }
           if (launch.rebuilding || !sessionRate.allow(rateKey(launch, host), now()))
             return namedMaterial(launch.material) ? unavailable() : refusal();
-          if (stagedSlots.size >= 2) {
-            const oldestReady = [...stagedSlots].find((value) => value.staged !== undefined);
-            if (!oldestReady) return namedMaterial(launch.material) ? unavailable() : refusal();
-            oldestReady.staged = undefined;
-            stagedSlots.delete(oldestReady);
-          }
           launch.rebuilding = true;
-          stagedSlots.add(launch);
+          const app = launch.publicationId,
+            left = new Promise((resolve) => signal.addEventListener("abort", resolve));
+          try {
+            // One build an app at a time, so the people after the first find its files in the blob cache. Everyone
+            // waiting wakes in the order they came. Those ahead run out of time first, so a turn comes in time.
+            for (
+              signal.throwIfAborted();
+              building.has(app) || building.size >= MAX_BUILDS;
+              signal.throwIfAborted()
+            )
+              await Promise.race([left, ...building.values()]);
+          } catch {
+            launch.rebuilding = false;
+            throw new RelayUnavailable();
+          }
           const watched = relayAppEvents(
             {
               relayUrl: options.relayUrl,
@@ -1164,30 +1207,32 @@ export function createAppLaunchHandler(options: {
                   : null,
             )
             .catch(() => null);
-          let doc: ReturnType<typeof createAppDocument>;
-          try {
-            doc = await document(launch, signal);
-            signal.throwIfAborted();
-          } catch (error) {
-            stagedSlots.delete(launch);
-            throw error;
-          } finally {
+          // The event check is part of the turn, so finished documents can't pile up behind a slow one.
+          const build = Promise.all([
+            document(launch, signal).then((doc) => {
+              signal.throwIfAborted();
+              return doc;
+            }),
+            watched,
+          ]).finally(() => {
+            building.delete(app);
             launch.rebuilding = false;
-          }
-          const seen = await watched;
-          launch.staged = doc;
-          launch.stagedExpires = now() + APP_HANDOFF_MS;
-          if (launches.get(host) !== launch) {
-            launch.staged = undefined;
-            stagedSlots.delete(launch);
-            return refusal();
-          }
+          });
+          building.set(
+            app,
+            build.then(
+              () => {},
+              () => {},
+            ),
+          );
+          const [doc, seen] = await build;
+          if (launches.get(host) !== launch) return refusal();
           if (launch.expires <= now()) {
-            launch.staged = undefined;
-            stagedSlots.delete(launch);
+            unstage(launch);
             launches.delete(host);
             return refusal();
           }
+          if (!stage(launch, doc.html)) throw new RelayUnavailable();
           const proof = token();
           launch.cookieHash = hash(cookie);
           launch.proofHash = hash(proof);
@@ -1333,26 +1378,29 @@ export function createAppLaunchHandler(options: {
         if (url.pathname !== "/document") return refusal();
         // Compress before the relay check, so a revocation can't land between that check and the response.
         const staged = launch.staged;
+        if (staged?.reading) return unavailable();
+        reading = staged;
+        if (staged) staged.reading = true;
         const compressed =
           staged && acceptsGzip(request.headers.get("accept-encoding"))
             ? await gzip(staged.html)
             : undefined;
         await descriptor(launch, signal);
         signal.throwIfAborted();
-        const doc = launch.staged;
+        // A reload while this was checked has its own page, which collects its own document.
+        if (!staged || launch.staged !== staged) return refusal();
         launch.staged = undefined;
-        stagedSlots.delete(launch);
-        if (!doc) return refusal();
         if (launch.expires <= now()) return refusal();
         if (launches.get(host) !== launch) return refusal();
-        const gzipped = doc === staged ? compressed : undefined;
-        return new Response(gzipped ? new Uint8Array(gzipped) : doc.html, {
+        return new Response(compressed ? new Uint8Array(compressed) : staged.html, {
           headers: {
             ...headers,
             "content-type": "text/html; charset=utf-8",
-            "content-length": String(gzipped ? gzipped.byteLength : Buffer.byteLength(doc.html)),
+            "content-length": String(
+              compressed ? compressed.byteLength : Buffer.byteLength(staged.html),
+            ),
             vary: "Accept-Encoding",
-            ...(gzipped && { "content-encoding": "gzip" }),
+            ...(compressed && { "content-encoding": "gzip" }),
           },
         });
       } catch (error) {

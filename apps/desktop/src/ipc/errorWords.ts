@@ -946,6 +946,11 @@ export function datasetOwnerOnlyError(): Error {
 export function isDatasetOwnerOnly(error: unknown): boolean {
   return parse(error).code === DATASET_OWNER_ONLY;
 }
+/** Main's code for a shared Collection's request the server refused only because too many came at once. */
+export const DATASET_RATE_LIMITED = "dataset_rate_limited";
+export function isDatasetRateLimited(error: unknown): boolean {
+  return parse(error).code === DATASET_RATE_LIMITED;
+}
 export interface DatasetServerErrorInfo {
   readonly status: number;
   readonly retryAfterMs?: number;

@@ -218,6 +218,15 @@ async fn run(
         .await
 }
 
+/// Waits until the download that the last fetch left running has its answer. A
+/// paused clock passes the time the download has, but gives it no turn to run.
+async fn downloaded(relay: &Arc<Relay>) {
+    // Each request on its way holds the relay too.
+    while Arc::strong_count(relay) > 1 {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Waits until earlier large writes left the store's log. While it is full, the
 /// store refuses work that a test then takes for a refusal of its own.
 async fn log_written(actor: &ActorHandle) {
@@ -423,6 +432,7 @@ async fn a_film_arrives_however_slow_the_log_is() {
         if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
             break;
         }
+        downloaded(&relay).await;
         fetched = run(&actor, &relay, fetch()).await;
     }
     arrives(&actor, &relay, fetched).await;

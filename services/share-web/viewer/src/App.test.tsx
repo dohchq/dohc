@@ -31,7 +31,7 @@ vi.mock("./PublishedApps", async () => {
     },
   };
 });
-import { jsonResponse, requestPath as fullRequestPath, settle } from "./testing";
+import { jsonResponse, requestPath as fullRequestPath, setControlValue, settle } from "./testing";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +191,318 @@ describe("App", () => {
       throw new Error(`Unexpected request: ${path}`);
     });
   }
+
+  /** An Edit link whose log reads each wait until the test answers them. */
+  function heldEditLink(
+    files: readonly SharedFile[],
+    blobs: Readonly<Record<string, string>>,
+    save?: (body: unknown) => Response,
+  ) {
+    const reads: string[] = [];
+    const waiting = new Map<string, (response: Response) => void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input, init) => {
+        const path = fullRequestPath(input);
+        if (/^\/api\/view\/(?:current|log)/u.test(path)) reads.push(path);
+        if (path === "/api/view/current") return currentPage(files, 7);
+        if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
+        const blob = blobs[path.slice("/api/view/blob/".length)];
+        if (blob !== undefined) return new Response(blob);
+        if (save && path === "/api/view/collection-writes")
+          return save(JSON.parse(String(init?.body)));
+        return new Promise<Response>((resolve, reject) => {
+          waiting.set(path, resolve);
+          init?.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }),
+    );
+    return {
+      reads,
+      waits: (path: string) => waiting.has(path),
+      answer: (path: string, ops: readonly RelayOp[], nextCursor: number) =>
+        act(async () => waiting.get(path)!(logOpsPage(ops, nextCursor))),
+    };
+  }
+  const HELD_LOG = "/api/view/log?since=7&limit=500&hold=30000";
+  const NEXT_HELD_LOG = "/api/view/log?since=9&limit=500&hold=30000";
+  const shared = (path: string, id: string): SharedFile => ({
+    path,
+    objectId: "share-object:v1:" + id.repeat(64),
+    blobSha256: id.repeat(64),
+    contentKind: "text",
+  });
+  const changed = (
+    relaySeq: number,
+    file: SharedFile,
+    operation: "write" | "delete",
+    after?: string,
+  ): RelayOp => ({
+    relaySeq,
+    opKind: "moment.append",
+    recordedAtMs: relaySeq,
+    payload: {
+      operation,
+      objectId: file.objectId,
+      payloadBeforePath: file.path,
+      payloadBeforeBlobSha256: file.blobSha256,
+      ...(after === undefined
+        ? {}
+        : {
+            payloadAfterPath: file.path,
+            payloadAfterBlobSha256: after,
+            payloadAfterContentKind: "text",
+          }),
+    },
+  });
+
+  it("lists an Edit link's files after one read, while every log read still waits", async () => {
+    const link = heldEditLink([shared("plan.md", "a"), shared("budget.md", "b")], {});
+    await renderApp();
+    expect(
+      [...container.querySelectorAll('[role="treeitem"]')].map((row) => row.textContent).sort(),
+    ).toEqual(["budget.md", "plan.md"]);
+    expect(buttonNamed("Edit file")).toBeDefined();
+    await settle(() => link.waits(HELD_LOG));
+    expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
+  });
+
+  it("brings an edit and a delete made just after the file read with the first held answer", async () => {
+    const kept = shared("plan.md", "a"),
+      gone = shared("budget.md", "b"),
+      edited = "c".repeat(64);
+    const link = heldEditLink([kept, gone], {
+      [kept.blobSha256]: "Fly on Friday.",
+      [gone.blobSha256]: "Two hundred.",
+      [edited]: "Fly on Saturday.",
+    });
+    await renderApp();
+    await settle(() => link.waits(HELD_LOG));
+    await act(async () =>
+      [...container.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+        .find((row) => row.textContent === "plan.md")!
+        .click(),
+    );
+    await settle(() => container.textContent.includes("Fly on Friday."));
+
+    await link.answer(HELD_LOG, [changed(8, kept, "write", edited), changed(9, gone, "delete")], 9);
+    await settle(() => container.textContent.includes("Fly on Saturday."));
+    expect(container.textContent).not.toContain("budget.md");
+    await settle(() => link.waits(NEXT_HELD_LOG));
+    expect(link.reads).toEqual(["/api/view/current", HELD_LOG, NEXT_HELD_LOG]);
+  });
+
+  describe("opened with a link's secret", () => {
+    const secret = "m".repeat(43);
+    const file = shared("plan.md", "a"),
+      edited = "c".repeat(64);
+    const list = { ok: true, ...DEFAULT_META, files: [file], nextCursor: 7, epochLogFloor: 0 };
+    /** Answers each exchange in turn, in front of the link's other reads. */
+    function openLink(...answers: Response[]) {
+      const link = heldEditLink([file], {
+        [file.blobSha256]: "Fly on Friday.",
+        [edited]: "Fly on Saturday.",
+      });
+      const others = fetch;
+      const exchanges: RequestInit[] = [];
+      let revoked = false;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const path = fullRequestPath(input);
+          if (path === "/api/exchange") {
+            exchanges.push(init!);
+            return answers.shift()!;
+          }
+          return revoked && path === "/api/view/current"
+            ? new Response(null, { status: 404 })
+            : others(input, init);
+        }),
+      );
+      history.replaceState(null, "", `/s/#${secret}`);
+      return { ...link, exchanges, revoke: () => (revoked = true) };
+    }
+    const asksForFiles = expect.objectContaining({
+      headers: expect.objectContaining({ "x-dohc-link-files": "1" }),
+      body: JSON.stringify({ secret }),
+    });
+
+    it("shows the files that came with the opening answer and follows from them", async () => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION, current: list }));
+      await renderApp();
+      await settle(() => link.waits(HELD_LOG) && container.textContent.includes("Fly on Friday."));
+      expect(link.reads).toEqual([HELD_LOG]);
+      // An edit made just after the list was read.
+      await link.answer(HELD_LOG, [changed(9, file, "write", edited)], 9);
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      expect(link.reads).not.toContain("/api/view/current");
+    });
+
+    it.each([
+      ["left out, as by an older server", undefined],
+      ["not an object", "files"],
+      ["without its files", { ...list, files: undefined }],
+      ["with a broken file", { ...list, files: [{ ...file, blobSha256: "short" }] }],
+      ["without a place to follow from", { ...list, nextCursor: undefined }],
+      ["not marked ok", { ...list, ok: false }],
+    ])("asks once for a list %s", async (_name, current) => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION, current }));
+      await renderApp();
+      await settle(() => link.waits(HELD_LOG) && container.textContent.includes("Fly on Friday."));
+      expect(link.exchanges).toEqual([asksForFiles]);
+      expect(link.reads).toEqual(["/api/view/current", HELD_LOG]);
+    });
+
+    it("says a link revoked before its list was read isn't available", async () => {
+      const link = openLink(jsonResponse({ ok: true, session: SESSION }));
+      link.revoke();
+      await renderApp();
+      expect(container.querySelector("main.state")?.textContent).toBe(LINK_UNAVAILABLE);
+      expect(link.exchanges).toEqual([asksForFiles]);
+    });
+
+    it("tries again with the same secret after the opening answer was cut off", async () => {
+      const cut = new Response(
+        new ReadableStream({ start: (body) => body.error(new TypeError("terminated")) }),
+      );
+      const link = openLink(cut, jsonResponse({ ok: true, session: SESSION, current: list }));
+      await renderApp(() => buttonNamed("Try again") !== undefined);
+      clickButton("Try again");
+      await settle(() => container.textContent.includes("Fly on Friday."));
+      expect(link.exchanges).toEqual([asksForFiles, asksForFiles]);
+      expect(link.reads).not.toContain("/api/view/current");
+    });
+  });
+
+  it("keeps typed text when a Collection file changed just after the file read", async () => {
+    const file = shared("trip/packing/collection.yaml", "a"),
+      current = "b".repeat(64),
+      typed = "name: Packing list\n";
+    const saved: unknown[] = [];
+    const link = heldEditLink([file], { [file.blobSha256]: "name: Packing\n" }, (body) => {
+      saved.push(body);
+      return jsonResponse(
+        { ok: false, outcome: "stale", path: file.path, currentBlobSha256: current },
+        409,
+      );
+    });
+    await renderApp();
+    clickButton("Edit file");
+    await settle(() => container.querySelector("textarea")?.value === "name: Packing\n");
+    setControlValue(container.querySelector("textarea")!, typed);
+    clickButton("Save");
+    await settle(() => container.textContent.includes("This file changed after you opened it"));
+    expect(saved).toEqual([
+      expect.objectContaining({
+        changes: [expect.objectContaining({ basedOnBlobSha256: file.blobSha256 })],
+      }),
+    ]);
+    expect(container.querySelector("textarea")?.value).toBe(typed);
+
+    await settle(() => link.waits(HELD_LOG));
+    await link.answer(HELD_LOG, [changed(9, file, "write", current)], 9);
+    await settle(() => link.waits(NEXT_HELD_LOG));
+    expect(container.querySelector("textarea")?.value).toBe(typed);
+    expect(container.textContent).toContain("Your text is still here.");
+  });
+
+  it.each(["downgrade", "reset"] as const)(
+    "refreshes current state after a follower %s and keeps following",
+    async (reason) => {
+      const file = shared("note.md", "a"),
+        { objectId } = file;
+      const meta: ViewMeta = {
+        ...DEFAULT_META,
+        access: "view",
+        effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: "view" },
+      };
+      const paths: string[] = [];
+      let inventories = 0;
+      let deliver: ((response: Response) => void) | undefined;
+      let following: ((response: Response) => void) | undefined;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const path = fullRequestPath(input);
+          paths.push(path);
+          if (path === "/api/view/current") {
+            inventories++;
+            return inventories === 1
+              ? currentPage([file], 7, 0, reason === "downgrade" ? DEFAULT_META : meta)
+              : currentPage([{ ...file, blobSha256: "b".repeat(64) }], 8, 0, meta);
+          }
+          if (path === "/api/view/meta") return jsonResponse(meta);
+          if (
+            path ===
+            `/api/view/log?since=7&limit=500${reason === "reset" ? "&current=true" : ""}&hold=30000`
+          ) {
+            return new Promise<Response>((resolve) => {
+              deliver = resolve;
+            });
+          }
+          if (path === "/api/view/log?since=8&limit=500&current=true&hold=30000") {
+            return new Promise<Response>((resolve) => {
+              following = resolve;
+            });
+          }
+          if (path === "/api/view/blob/" + file.blobSha256) return new Response("# Original");
+          if (path === "/api/view/blob/" + "b".repeat(64)) return new Response("# Refreshed");
+          if (path === "/api/view/blob/" + "c".repeat(64)) return new Response("# Changed again");
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener(
+              "abort",
+              () => reject(new DOMException("Aborted", "AbortError")),
+              { once: true },
+            );
+          });
+        }),
+      );
+      await renderApp();
+      await settle(() => deliver !== undefined && container.textContent.includes("Original"));
+      expect(buttonNamed("Edit file") !== undefined).toBe(reason === "downgrade");
+      await act(async () =>
+        deliver?.(
+          reason === "downgrade"
+            ? new Response(null, { status: 404 })
+            : logOpsPage([{ relaySeq: 8, opKind: "files.reset", payload: {} }], 8),
+        ),
+      );
+      await settle(() => following !== undefined && container.textContent.includes("Refreshed"));
+      expect(inventories).toBe(2);
+      expect(container.querySelector(".badge")?.textContent).toBe("View only");
+      expect(buttonNamed("Edit file")).toBeUndefined();
+      if (reason === "downgrade") {
+        expect(paths).toContain("/api/view/meta");
+        expect(paths.indexOf("/api/view/meta")).toBeLessThan(
+          paths.lastIndexOf("/api/view/current"),
+        );
+        expect(
+          paths.filter((path) => path.includes("/api/view/log") && !path.includes("current=true")),
+        ).toEqual([HELD_LOG]);
+      }
+      await act(async () =>
+        following?.(
+          logOpsPage(
+            [
+              {
+                relaySeq: 9,
+                opKind: "file.current",
+                payload: { objectId, file: { ...file, blobSha256: "c".repeat(64) } },
+              },
+            ],
+            9,
+          ),
+        ),
+      );
+      await settle(() => container.textContent.includes("Changed again"));
+      expect(inventories).toBe(2);
+      expect(container.querySelector("main.state")).toBeNull();
+    },
+  );
 
   it("posts only the current viewer contract and navigates with the handoff coordinate", async () => {
     const secrets = [
@@ -694,6 +1006,301 @@ describe("App", () => {
 
     expect(container.querySelector(".badge")?.textContent).toBe("View only");
     expect(container.querySelector(".comments-panel form")).toBeNull();
+  });
+
+  describe("in a hidden tab", () => {
+    const HOLD_MS = 30_000;
+    const HELD = "&hold=30000";
+    const edited = { ...shared("plan.md", "a"), blobSha256: "b".repeat(64) };
+
+    /** A link with comments whose waiting reads answer after 30 seconds, as the server's do. */
+    function timedLink(access: ViewMeta["access"] = "comment") {
+      vi.useFakeTimers();
+      const link = {
+        access,
+        file: shared("plan.md", "a"),
+        cursor: 7,
+        /** Answers a request in place of the link, when it returns a response. */
+        instead: (_path: string): Response | undefined => undefined,
+        sent: [] as string[],
+        aborted: 0,
+      };
+      const text = (sha: string) => (sha.startsWith("a") ? "Fly on Friday." : "Fly on Saturday.");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(async (input, init) => {
+          const path = fullRequestPath(input);
+          link.sent.push(path);
+          const meta: ViewMeta = {
+            ...DEFAULT_META,
+            access: link.access,
+            effectiveSelector: { ...DEFAULT_META.effectiveSelector, access: link.access },
+          };
+          const answer = () => {
+            const instead = link.instead(path);
+            if (instead) return instead;
+            if (path === "/api/view/current") return currentPage([link.file], link.cursor, 0, meta);
+            if (path === "/api/view/meta") return jsonResponse(meta);
+            if (path.startsWith("/api/view/blob/")) return new Response(text(path.slice(15)));
+            if (path.startsWith("/api/view/log?")) {
+              const { cursor, file } = link;
+              const payload = { objectId: file.objectId, file };
+              return logOpsPage(
+                path.includes(`since=${String(cursor)}&`)
+                  ? []
+                  : [{ relaySeq: cursor, opKind: "file.current", payload }],
+                cursor,
+              );
+            }
+            if (path === "/api/view/discussion?direction=newest-first")
+              return jsonResponse({
+                ok: true,
+                activityRevision: 7,
+                messages: [],
+                nextCursor: null,
+                profileName: null,
+              });
+            if (path.startsWith("/api/view/discussion/activity?"))
+              return jsonResponse({
+                profileName: null,
+                ok: true,
+                access: link.access,
+                latestRevision: 7,
+                cursorRevision: 7,
+                hasMore: false,
+                messages: [],
+                composerState: "available",
+              });
+            throw new Error(`Unexpected request: ${path}`);
+          };
+          if (!path.includes(HELD) || link.instead(path)) return answer();
+          return new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(() => resolve(answer()), HOLD_MS);
+            init?.signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              link.aborted += 1;
+              reject(new DOMException("Aborted", "AbortError"));
+            });
+          });
+        }),
+      );
+      return link;
+    }
+    function show(state: "visible" | "hidden") {
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+    }
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    const access = () => container.querySelector(".badge")?.textContent;
+    const comment = () =>
+      container.querySelector<HTMLTextAreaElement>('.comments-panel textarea[name="body"]');
+
+    it("stops asking within one wait, and catches up with a typed comment kept", async () => {
+      const link = timedLink();
+      await renderApp();
+      await settle(() => comment()?.disabled === false);
+      setControlValue(comment()!, "Can we leave earlier?");
+      await pass(HOLD_MS / 2);
+
+      show("hidden");
+      link.sent.length = 0;
+      await pass(10 * 60_000);
+      // The two reads already waiting end by themselves; the first asks for the share's details.
+      expect(link.sent).toEqual(["/api/view/meta"]);
+      expect(link.aborted).toBe(0);
+
+      link.file = edited;
+      link.cursor = 9;
+      link.sent.length = 0;
+      show("visible");
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      await pass(0);
+      expect(link.sent.filter((path) => !path.includes("/blob/")).sort()).toEqual([
+        "/api/view/discussion/activity?since=7&hold=0&limit=100",
+        "/api/view/discussion/activity?since=7&hold=30000&limit=100",
+        "/api/view/log?since=7&limit=500&current=true&hold=0",
+        "/api/view/log?since=9&limit=500&current=true&hold=30000",
+        "/api/view/meta",
+      ]);
+      expect(comment()?.value).toBe("Can we leave earlier?");
+    });
+
+    it("loads once when it opens in the background", async () => {
+      const link = timedLink();
+      show("hidden");
+      await renderApp();
+      await settle(() => container.textContent.includes("Fly on Friday."));
+      await pass(10 * 60_000);
+      expect(link.sent.filter((path) => !path.includes("/blob/")).sort()).toEqual([
+        "/api/view/current",
+        "/api/view/discussion?direction=newest-first",
+      ]);
+      show("visible");
+      await settle(() => comment()?.disabled === false);
+    });
+
+    it("keeps a share that outgrew the file limit open", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.file = edited;
+      link.cursor = 9;
+      // Past the limit a link's holder is told only that there is nothing to read.
+      link.instead = (path) =>
+        path === "/api/view/current" ? new Response(null, { status: 404 }) : undefined;
+      show("visible");
+      await pass(HOLD_MS);
+      expect(container.querySelector("main.state")).toBeNull();
+      expect(container.textContent).toContain("Fly on Saturday.");
+    });
+
+    it("shows a catch-up longer than one read can hold once it has all of it", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.file = edited;
+      link.cursor = 7 + 201 * 500;
+      link.sent.length = 0;
+      link.instead = (path) => {
+        const next = Number(/log\?since=(\d+)/u.exec(path)?.[1] ?? link.cursor) + 500;
+        if (next > link.cursor) return undefined;
+        const full = next === 7 + 200 * 500;
+        // The file is gone in the last change of the first 200 pages, and back in the next page.
+        const payload = { objectId: edited.objectId, file: full ? null : edited };
+        const change = { relaySeq: next, opKind: "file.current" as const, payload };
+        if (full) {
+          vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+          link.access = "view";
+        }
+        const last = next === link.cursor;
+        return logOpsPage(full || last ? [change] : [], next, !last);
+      };
+      const reads = () => link.sent.flatMap((path) => /log\?since=(\d+)/u.exec(path)?.[1] ?? []);
+      show("visible");
+      await settle(() => access() === "View only");
+      await pass(HOLD_MS);
+      expect(container.textContent).toContain("Fly on Friday.");
+      expect(reads()).toHaveLength(200);
+
+      show("visible");
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      expect(new Set(reads()).size).toBe(reads().length);
+    });
+
+    it("starts a long catch-up again when the link changes to Edit halfway", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.cursor = 7 + 201 * 500;
+      link.sent.length = 0;
+      link.instead = (path) => {
+        const next = Number(/log\?since=(\d+)/u.exec(path)?.[1] ?? link.cursor) + 500;
+        if (next > link.cursor) return undefined;
+        const last = next === link.cursor;
+        if (!path.includes("current=true") || next !== 7 + 200 * 500)
+          return logOpsPage([], next, !last);
+        // The file moves in the last page. A View link's log leaves its old path out before then.
+        link.access = "edit";
+        const payload = { objectId: link.file.objectId, file: null };
+        return logOpsPage([{ relaySeq: next, opKind: "file.current", payload }], next, true);
+      };
+      show("visible");
+      await settle(() => link.sent.some((path) => path.includes(`since=${String(link.cursor)}&`)));
+      expect(container.textContent).toContain("Edit file");
+      expect(container.textContent).toContain("plan.md");
+    });
+
+    it("sends no more waiting reads after the server was busy", async () => {
+      const link = timedLink();
+      await renderApp();
+      link.instead = (path) =>
+        path.startsWith("/api/view/log?") && path.includes(HELD)
+          ? new Response(null, { status: 429 })
+          : undefined;
+      await pass(HOLD_MS);
+      show("hidden");
+      link.sent.length = 0;
+      await pass(10 * 60_000);
+      expect(link.sent.filter((path) => path.includes(HELD))).toEqual([]);
+      link.instead = () => undefined;
+      show("visible");
+      await settle(() => link.sent.some((path) => path.includes("log?") && path.includes(HELD)));
+    });
+
+    it("tries again soon when the first reads on return fail", async () => {
+      const link = timedLink();
+      await renderApp();
+      await settle(() => comment()?.disabled === false);
+      const reads = (part: string) => link.sent.filter((path) => path.includes(part)).length;
+      link.instead = (path) =>
+        /\/(?:log|activity)\?/u.test(path) ? new Response(null, { status: 503 }) : undefined;
+      // Long enough for the wait between tries to reach its longest.
+      await pass(2 * 60_000);
+      show("hidden");
+      await pass(HOLD_MS);
+      link.sent.length = 0;
+      show("visible");
+      await pass(500);
+      expect([reads("/log?"), reads("/activity?")]).toEqual([1, 1]);
+      await pass(1_000);
+      expect([reads("/log?"), reads("/activity?")]).toEqual([2, 2]);
+    });
+
+    it("catches up when the browser brings the page back", async () => {
+      const link = timedLink();
+      const listeners = (method: "addEventListener" | "removeEventListener") => {
+        const spy = vi.spyOn(window, method);
+        return () => spy.mock.calls.filter(([type]) => type === "pageshow").map(([, fn]) => fn);
+      };
+      const added = listeners("addEventListener"),
+        removed = listeners("removeEventListener");
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.file = edited;
+      link.cursor = 9;
+      vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      act(() => void window.dispatchEvent(new Event("pageshow")));
+      await settle(() => container.textContent.includes("Fly on Saturday."));
+      expect(added().length).toBeGreaterThan(0);
+      expect(removed()).toEqual(added());
+    });
+
+    it("says a link revoked meanwhile isn't available", async () => {
+      const link = timedLink();
+      await renderApp();
+      show("hidden");
+      await pass(HOLD_MS);
+      link.instead = () => new Response(null, { status: 404 });
+      show("visible");
+      await settle(() => container.querySelector("main.state")?.textContent === LINK_UNAVAILABLE);
+    });
+
+    it("applies removed access at once and keeps the page when the next read fails", async () => {
+      const link = timedLink("edit");
+      await renderApp();
+      link.access = "view";
+      let failures = 0;
+      link.instead = (path) => {
+        // An Edit link's log is gone once the link only allows viewing.
+        if (path.startsWith("/api/view/log?") && !path.includes("current=true"))
+          return new Response(null, { status: 404 });
+        if (path === "/api/view/current" && failures++ === 0)
+          return new Response(null, { status: 503 });
+        // Comments would report the new access too.
+        if (path.includes("/activity?")) return new Response(null, { status: 503 });
+        return undefined;
+      };
+      await pass(HOLD_MS);
+      expect(failures).toBe(1);
+      expect(access()).toBe("View only");
+      await pass(1_000);
+      expect(failures).toBe(2);
+      expect(container.querySelector("main.state")).toBeNull();
+    });
   });
 
   describe("direct app links", () => {

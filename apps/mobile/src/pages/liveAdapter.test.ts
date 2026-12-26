@@ -6,6 +6,7 @@ import {
   encodeLiveFrameSync,
   type LiveFrame,
   type LiveFrameBegin,
+  type LiveFrameSessionPolicy,
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
@@ -14,7 +15,9 @@ import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createLiveAdapter, type LiveProvider } from "../../editor/liveAdapter";
 import { fromBase64, outgoing, toBase64, type FromPage, type ToPage } from "./liveBridge";
-import { liveLimits } from "./liveFixtures";
+import { liveLimits, liveServer, ready } from "./liveFixtures";
+import { createPageLive } from "./pageLive";
+import { createPageReconnect } from "./usePageReconnect";
 
 // A test can hand the page a provider it drives by hand; every other test runs the real one.
 const providers = vi.hoisted(() => ({ next: null as null | (() => LiveProvider) }));
@@ -46,6 +49,95 @@ const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("h
 
 const document = (text: string) => markdownToYDoc(text);
 
+/** The relay's side of one connection. `deliver` carries its bytes to the page. */
+function relaySide(
+  policy: LiveFrameSessionPolicy,
+  provider: () => LiveProvider,
+  epoch: number,
+  deliver: (bytes: Uint8Array) => void,
+) {
+  const relay = createLiveFrameSession("server", policy);
+  const frames: LiveFrame[] = [];
+  const submissions: { begin: LiveFrameBegin; bytes: Uint8Array }[] = [];
+  let vector: Uint8Array | undefined;
+  let transfers = 0;
+  const send = (frame: LiveFrame) => {
+    const lease = relay.send(frame);
+    deliver(lease.value);
+    lease.release();
+  };
+  return {
+    frames,
+    submissions,
+    receive(bytes: Uint8Array) {
+      const received = relay.receive(bytes);
+      frames.push(received.value.frame);
+      const transfer = received.value.transfer?.value;
+      if (transfer?.begin.purpose === "client-vector") vector = transfer.bytes.slice();
+      if (transfer?.begin.purpose === "submit-update")
+        submissions.push({ begin: transfer.begin, bytes: transfer.bytes.slice() });
+      received.value.transfer?.release();
+      received.release();
+    },
+    async sync(doc: Y.Doc, selected = binding) {
+      await vi.waitFor(() => expect(frames.some((frame) => frame.kind === "credit")).toBe(true));
+      send({ kind: "welcome", hostEpoch: parseHostEpoch(epoch), receivePolicy: policy.receive });
+      send({
+        kind: "credit",
+        grantedBytes: policy.maxQueuedBytes,
+        grantedFrames: policy.maxQueuedFrames,
+      });
+      await vi.waitFor(() => expect(vector).toBeDefined());
+      const bytes = encodeLiveFrameSync(
+        {
+          binding: selected,
+          hostVector: Y.encodeStateVector(doc),
+          missingStateUpdate: Y.encodeStateAsUpdate(doc, vector),
+        },
+        policy.receive,
+      );
+      const transferId = ++transfers;
+      send({
+        kind: "begin",
+        purpose: "initial-sync",
+        transferId,
+        totalBytes: bytes.length,
+        digest: hash(bytes),
+        appliedThroughJournalCursor: 0,
+      } as LiveFrameBegin);
+      for (let offset = 0; offset < bytes.length; offset += 900)
+        send({ kind: "chunk", transferId, offset, bytes: bytes.subarray(offset, offset + 900) });
+      await vi.waitFor(() => expect(["live", "quarantined"]).toContain(provider().state().status));
+    },
+    /** The relay can't say yet whether the edit is applied, so the page sends it again. */
+    pending(item: { begin: LiveFrameBegin }) {
+      if (item.begin.purpose !== "submit-update") throw new Error("Expected a submitted update.");
+      send({
+        kind: "result",
+        result: "retry",
+        deliveryId: item.begin.deliveryId,
+        updateDigest: item.begin.digest,
+        reason: "application-pending",
+      });
+    },
+    ack(item: { begin: LiveFrameBegin }) {
+      if (item.begin.purpose !== "submit-update") throw new Error("Expected a submitted update.");
+      send({
+        kind: "result",
+        result: "success",
+        ack: {
+          deliveryId: item.begin.deliveryId,
+          updateDigest: item.begin.digest,
+          journalCursor: 1,
+          acceptingHostEpoch: parseHostEpoch(epoch),
+          localYDocSequence: 1,
+          applicationReplayed: false,
+        },
+      });
+    },
+  };
+}
+
 /** The page, and the app and relay behind each connection the app opens to it. */
 function page(limits = liveLimits()) {
   const policy = limits.provider.frames;
@@ -63,29 +155,15 @@ function page(limits = liveLimits()) {
   const provider = () => adapter.provider()!;
 
   function connect(epoch = 1) {
-    const relay = createLiveFrameSession("server", policy);
     const toPage = outgoing<ToPage>(++gen, adapter.receive);
     const mine = gen;
-    const frames: LiveFrame[] = [];
-    const submissions: { begin: LiveFrameBegin; bytes: Uint8Array }[] = [];
-    let vector: Uint8Array | undefined;
-    let transfers = 0;
+    const relay = relaySide(policy, provider, epoch, (bytes) =>
+      toPage({ type: "frame", data: toBase64(bytes) }),
+    );
     hear = (message) => {
       if (message.gen !== mine || message.type !== "frame") return;
-      const received = relay.receive(fromBase64(message.data));
-      frames.push(received.value.frame);
-      const transfer = received.value.transfer?.value;
-      if (transfer?.begin.purpose === "client-vector") vector = transfer.bytes.slice();
-      if (transfer?.begin.purpose === "submit-update")
-        submissions.push({ begin: transfer.begin, bytes: transfer.bytes.slice() });
-      received.value.transfer?.release();
-      received.release();
+      relay.receive(fromBase64(message.data));
       toPage({ type: "sent" });
-    };
-    const send = (frame: LiveFrame) => {
-      const lease = relay.send(frame);
-      toPage({ type: "frame", data: toBase64(lease.value) });
-      lease.release();
     };
     toPage({
       type: "connect",
@@ -96,56 +174,8 @@ function page(limits = liveLimits()) {
     });
 
     return {
+      ...relay,
       toPage,
-      frames,
-      submissions,
-      async sync(doc: Y.Doc, selected = binding) {
-        await vi.waitFor(() => expect(frames.some((frame) => frame.kind === "credit")).toBe(true));
-        send({ kind: "welcome", hostEpoch: parseHostEpoch(epoch), receivePolicy: policy.receive });
-        send({
-          kind: "credit",
-          grantedBytes: policy.maxQueuedBytes,
-          grantedFrames: policy.maxQueuedFrames,
-        });
-        await vi.waitFor(() => expect(vector).toBeDefined());
-        const bytes = encodeLiveFrameSync(
-          {
-            binding: selected,
-            hostVector: Y.encodeStateVector(doc),
-            missingStateUpdate: Y.encodeStateAsUpdate(doc, vector),
-          },
-          policy.receive,
-        );
-        const transferId = ++transfers;
-        send({
-          kind: "begin",
-          purpose: "initial-sync",
-          transferId,
-          totalBytes: bytes.length,
-          digest: hash(bytes),
-          appliedThroughJournalCursor: 0,
-        } as LiveFrameBegin);
-        for (let offset = 0; offset < bytes.length; offset += 900)
-          send({ kind: "chunk", transferId, offset, bytes: bytes.subarray(offset, offset + 900) });
-        await vi.waitFor(() =>
-          expect(["live", "quarantined"]).toContain(provider().state().status),
-        );
-      },
-      ack(item: { begin: LiveFrameBegin }) {
-        if (item.begin.purpose !== "submit-update") throw new Error("Expected a submitted update.");
-        send({
-          kind: "result",
-          result: "success",
-          ack: {
-            deliveryId: item.begin.deliveryId,
-            updateDigest: item.begin.digest,
-            journalCursor: 1,
-            acceptingHostEpoch: parseHostEpoch(epoch),
-            localYDocSequence: 1,
-            applicationReplayed: false,
-          },
-        });
-      },
       /** The socket ended: the app tells the page. */
       lose() {
         toPage({ type: "lost" });
@@ -328,5 +358,87 @@ describe("the page's live connection", () => {
     app.ack(app.submissions[2]!);
     await vi.waitFor(() => expect(t.provider().state().pendingUpdates).toBe(0));
     expect(body.toString()).toContain("start + more");
+  });
+
+  it.each([
+    ["drops at once", 0, 1],
+    ["drops after a while", 12_000, 1],
+    ["asks for the edit again, then drops", 12_000, 2],
+  ])("stops with sends to spare for Try again when the relay %s", async (_what, after, each) => {
+    // As many sends as a server allows one edit (selfHostLiveProfile.ts).
+    const limits = liveLimits();
+    const allowed = { ...limits, provider: { ...limits.provider, maxDeliveryAttempts: 8 } };
+    const server = liveServer(ready(allowed));
+    const adapter = createLiveAdapter({
+      post: (message) => queueMicrotask(() => live.receive(message)),
+      changed: () => undefined,
+    });
+    const live = createPageLive({
+      client: server.client,
+      workspaceId: "ws-1",
+      accountId: "user-1",
+      path: "plan.md",
+      post: adapter.receive,
+    });
+    const provider = () => adapter.provider()!;
+    const doc = document("base");
+    let connections = 0;
+    /** The relay takes the next connection and brings the page live. */
+    async function accept() {
+      const socket = server.sockets[connections++]!.socket;
+      const relay = relaySide(limits.provider.frames, provider, connections, (bytes) =>
+        socket.frame(...bytes),
+      );
+      socket.send = (data) => relay.receive(new Uint8Array(data));
+      socket.open();
+      await relay.sync(doc);
+      return { relay, socket };
+    }
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const reconnect = createPageReconnect(live);
+    const end = reconnect.start();
+    try {
+      reconnect.front(true);
+      live.start();
+      await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
+      let on = await accept();
+      await vi.advanceTimersByTimeAsync(60_000);
+      type(provider(), " typed");
+      const sends: unknown[] = [];
+      while (true) {
+        await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(1));
+        if (each === 2) {
+          on.relay.pending(on.relay.submissions[0]!);
+          await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(2));
+        }
+        for (const { begin } of on.relay.submissions)
+          sends.push(begin.purpose === "submit-update" && begin.deliveryId);
+        // It drops before the relay confirms the edit.
+        await vi.advanceTimersByTimeAsync(after);
+        on.socket.close();
+        for (let s = 0; s < 60 && server.sockets.length === connections; s++)
+          await vi.advanceTimersByTimeAsync(1_000);
+        if (server.sockets.length === connections) break;
+        on = await accept();
+      }
+      expect(sends).toEqual(Array(3 * each).fill(sends[0]));
+      expect(live.state()).toMatchObject({ phase: "lost", reason: "connection", unsent: true });
+      expect(provider().state()).toMatchObject({ status: "disconnected", pendingUpdates: 1 });
+
+      reconnect.tryAgain();
+      await vi.waitFor(() => expect(server.sockets).toHaveLength(4));
+      on = await accept();
+      await vi.waitFor(() => expect(on.relay.submissions).toHaveLength(1));
+      expect(on.relay.submissions[0]!.begin).toMatchObject({ deliveryId: sends[0] });
+      on.relay.ack(on.relay.submissions[0]!);
+      await vi.waitFor(() => expect(live.state()).toMatchObject({ phase: "open", unsent: false }));
+      expect(yDocToMarkdown(provider().doc)).toContain("base typed");
+    } finally {
+      end();
+      await live.end();
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
   });
 });

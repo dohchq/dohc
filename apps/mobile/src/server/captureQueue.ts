@@ -12,8 +12,8 @@ export const CAPTURE_MAX_BODY_BYTES = 256 * 1024;
 export const photoFits = (base64: string) =>
   (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0) <=
   MAX_INBOX_IMAGE_BYTES;
-/** The server gives a photo 60 s to arrive, and then has it to save. */
-const PHOTO_TIMEOUT_MS = 90_000;
+/** The server gives a photo 120 s to arrive. The phone waits longer, so it hears the answer, with about 30 s for the save. */
+const PHOTO_TIMEOUT_MS = 150_000;
 /** Every photo's lane: one sends at a time, and text goes past it. */
 const PHOTOS = "\0photos";
 

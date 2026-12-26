@@ -1887,6 +1887,20 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return result.recorded;
   }
 
+  async secretFileSetAside(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): Promise<boolean> {
+    this.assertWorkspace(input.workspaceId);
+    const result = await this.request(VERSIONED_METHOD.secretsSetAside, {
+      workspaceId: input.workspaceId,
+      versionId: input.versionId,
+      path: input.path,
+    });
+    return result.setAside;
+  }
+
   async watcherStatus(): Promise<WatcherStatusResult> {
     return this.workspaceRequest(WORKSPACE_METHOD.watcherStatus, {});
   }

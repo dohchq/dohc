@@ -47,7 +47,7 @@ describe("fileWriteOperations & refusals", () => {
     expect(newFileRequestId()).toMatch(/^[A-Za-z0-9._-]{8,96}$/u);
 
     const send = vi.fn(async (_method, path, read, _body, opts) => {
-      expect(opts?.timeoutMs).toBe(path.endsWith("/uploadFile") ? 60_000 : FILE_WRITE_TIMEOUT_MS);
+      expect(opts?.timeoutMs).toBe(path.endsWith("/uploadFile") ? 150_000 : FILE_WRITE_TIMEOUT_MS);
       if (path.endsWith("/deleteFile"))
         return read({
           ok: true,
@@ -97,7 +97,7 @@ describe("fileWriteOperations & refusals", () => {
       "/sync/ws-1/ops/uploadFile",
       expect.any(Function),
       { path: "clip.mp4", requestId: "r4", bytesBase64: "AAAA" },
-      { signal: undefined, timeoutMs: 60_000 },
+      { signal: undefined, timeoutMs: 150_000 },
     );
   });
 });

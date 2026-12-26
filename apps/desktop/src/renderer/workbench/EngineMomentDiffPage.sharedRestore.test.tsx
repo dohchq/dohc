@@ -35,7 +35,7 @@ const textDetail: WorkspaceEngineMomentDetail = {
   moment: { ...base, payload: { before: null, after: text } },
 };
 
-async function open(detail: WorkspaceEngineMomentDetail) {
+async function open(detail: WorkspaceEngineMomentDetail, opensOthers = true) {
   const moment = engineMomentDetailForIpc(detail, {
     named: () => "Someone you shared with",
     agent: () => "Owner",
@@ -52,12 +52,12 @@ async function open(detail: WorkspaceEngineMomentDetail) {
       workspaceId="workspace"
       tabPath={momentDiffTabPath(moment.id)}
       onBeforeRestore={async () => noop}
-      onOpenFile={noop}
+      onOpenFile={opensOthers ? noop : undefined}
       onOpenRulesFile={noop}
       onPathResolved={noop}
       registerActiveUndo={noop}
       onRestored={noop}
-      onStopAndRestore={stopAndRestore}
+      onStopAndRestore={opensOthers ? stopAndRestore : undefined}
       onError={noop}
       onSettled={noop}
       historyAnswer={null}
@@ -67,7 +67,7 @@ async function open(detail: WorkspaceEngineMomentDetail) {
     />,
   );
   await screen.findByTestId("engine-diff-restore-file");
-  fireEvent.click(screen.getByTestId("engine-diff-more"));
+  if (opensOthers) fireEvent.click(screen.getByTestId("engine-diff-more"));
   return { moment };
 }
 
@@ -125,6 +125,10 @@ it("offers Stop and restore only for a change a person the owner shared with, or
       payload: { before: null, after: { ...text, path: "docs/collection.yaml" } },
     },
   };
+  await open(linked, false);
+  expect(screen.queryByTestId("engine-diff-more")).toBeNull();
+  expect(screen.queryByTestId("engine-diff-title-open-file")).toBeNull();
+  cleanup();
   await open(linked);
   fireEvent.click(screen.getByTestId("engine-diff-stop-and-restore"));
   expect(stopAndRestore).toHaveBeenLastCalledWith({

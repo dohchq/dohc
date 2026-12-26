@@ -342,10 +342,12 @@ Share-web forwards only recognized account cookies and its trusted relay exchang
   Messages appear in descending relay sequence order. The limit defaults to 100 and cannot exceed 100.
   Save the first page's `nextCursor` to follow new messages.
   Pass `before=<olderCursor>` to read older pages. Stop when `olderCursor` is null.
-  Each page scans at most 2,000 workspace log rows and resolves earliest thread bindings once in SQL.
+  Each page scans windows of at most 2,000 workspace log rows, up to 8 of them, and stops at the first with a message.
+  It checks access again before each window and resolves earliest thread bindings once per window in SQL.
   The relay applies the share filter before returning messages.
   Each message names its thread's `lane`, `posts` or `chat`, and `parentMessageId`, the chat message a reply answers, or null.
   Empty pages can advance through other channels. Follow and older cursors include those scanned rows.
+  The first page's `nextCursor` is its first window's, so following hears a message that arrives while the page reads on.
   Older-page watermarks must not replace the saved following cursor.
 - `GET /api/named-chat/messages?shareId=<id>&channelWireId=<wire-id>&since=<nextCursor>&hold=30000&limit=50` follows new messages.
   The response is `{shareId, channelWireId, messages, deleted, nextCursor, hasMore}`.
@@ -354,7 +356,8 @@ Share-web forwards only recognized account cookies and its trusted relay exchang
   Messages appear in ascending relay sequence order. Save each returned cursor, including on empty pages.
   If `hasMore` is true, read the next page immediately.
   Hold defaults to zero and accepts integer milliseconds from zero through 30,000.
-  A caught-up read waits for workspace log activity or the timeout.
+  A caught-up read waits for a message, a delete or the timeout. One that follows every Group also ends for a new Group.
+  File changes don't end the wait. The answer's `nextCursor` is past them.
   Cancellation releases the parked waiter. The relay hub bounds waiter counts.
   Follow reads use a separate pool at both services, leaving other requests available.
   The relay caps follow requests per account at the configured `maxPendingRequests`.

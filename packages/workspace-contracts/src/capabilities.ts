@@ -855,6 +855,12 @@ const LISTED_CAPABILITIES = {
   "dataset.operation.batch": capability("Run an approved operation on many records.", {
     mcp: { owner: ["dohc_dataset"] },
   }),
+  "dataset.action.requests.list": capability(
+    "List the actions that wait for a person's yes, with what each would take.",
+  ),
+  "dataset.action.request.settle": capability(
+    "Run an action that waits for a person's yes, or decline it.",
+  ),
   "dataset.operation.cancel": capability("Request cancellation of a running operation.", {
     mcp: { owner: ["dohc_dataset"] },
   }),

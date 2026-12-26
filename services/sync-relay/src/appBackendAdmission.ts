@@ -7,10 +7,13 @@ export interface AppBackendAdmissionScope {
   link?: string;
   /** The account that owns the workspace, when it is the one asking. Null for anyone else. */
   owner: string | null;
+  /** The owner shared this list with them by name, and the server has checked their sign-in and grant. */
+  invited?: boolean;
 }
 type Rate = { capacity: number; refillPerSecond: number };
 export interface AppBackendAdmissionLimits {
   participant: Rate;
+  invited: Rate;
   link: Rate;
   participantFile: Rate;
   linkFile: Rate;
@@ -34,6 +37,8 @@ export interface AppBackendAdmissionLimits {
 }
 export const DEFAULT_APP_BACKEND_ADMISSION_LIMITS: AppBackendAdmissionLimits = {
   participant: { capacity: 30, refillPerSecond: 0.5 },
+  // An edit is two requests, a save and a read, so one edit a second stays under this.
+  invited: { capacity: 60, refillPerSecond: 2 },
   link: { capacity: 600, refillPerSecond: 10 },
   participantFile: { capacity: 120, refillPerSecond: 4 },
   linkFile: { capacity: 1200, refillPerSecond: 20 },
@@ -71,6 +76,7 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
   const bucket = (rate: Rate, keys = limits.maxKeys) =>
     new TokenBucketLimiter(rate.capacity, rate.refillPerSecond, keys);
   const participant = bucket(limits.participant),
+    invited = bucket(limits.invited),
     link = bucket(limits.link),
     participantFile = bucket(limits.participantFile),
     linkFile = bucket(limits.linkFile),
@@ -108,7 +114,10 @@ export function createAppBackendAdmission(overrides: Partial<AppBackendAdmission
       if (!organizer.allow(participantKey, nowMs) || !organizerAccount.allow(owner, nowMs))
         throw refusal(owner);
     } else if (
-      !(fileRead ? participantFile : participant).allow(participantKey, nowMs) ||
+      !(fileRead ? participantFile : scope.invited ? invited : participant).allow(
+        participantKey,
+        nowMs,
+      ) ||
       (scope.link !== undefined && !(fileRead ? linkFile : link).allow(scope.link, nowMs)) ||
       !dataset.allow(scope.dataset, nowMs) ||
       !global.allow("global", nowMs)

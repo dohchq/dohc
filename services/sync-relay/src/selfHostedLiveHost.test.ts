@@ -668,6 +668,42 @@ it("drains a stopped last document, then detaches the workspace and releases it,
   expect(await readFile(join(store, "replica.sqlite"), "utf8")).toBe("hosted");
 });
 
+it("releases a page the host let go while another page of the workspace waits to leave", async () => {
+  const f = await fixture();
+  await f.waitStarted(1);
+  f.share("share-notes", ["notes"]);
+  f.add("notes/c.md", "object-c", "share-notes");
+  await f.waitUpdate(["docs/a.md", "notes/c.md"]);
+  f.pending.add(binding.objectId);
+  f.pending.add("object-c");
+  const stop = (path: string) =>
+    f.storage.setServiceHostEnrollmentEnabled({ ...f.input, path, enabled: false, retire: true });
+  stop(binding.currentPath);
+  stop("notes/c.md");
+  await f.waitUpdate([]);
+  await f.waitPasses();
+  expect(f.events).toEqual([]);
+  f.pending.delete("object-c");
+  await vi.waitFor(
+    () => {
+      f.host.reconcile();
+      expect(f.enrollment("notes/c.md")!.hostDrainedAtMs).not.toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+  await f.waitPasses();
+  expect(f.enrollment()!.hostDrainedAtMs).toBeNull();
+  expect(f.events).toEqual(["release object-c attached=true store=true"]);
+  f.pending.delete(binding.objectId);
+  await vi.waitFor(() => expect(f.enrollment()!.hostDrainedAtMs).not.toBeNull(), {
+    timeout: 10_000,
+  });
+  expect(f.events.slice(1)).toEqual([
+    `detach ${scope.workspaceId}`,
+    `release ${binding.objectId} attached=false store=true`,
+  ]);
+});
+
 it("keeps a diverged store in place and its workspace detached across passes and daemon restarts", async () => {
   const f = await fixture();
   await f.waitStarted(1);

@@ -395,7 +395,9 @@ const setStatus = useDatasetMutation<Input<"setStatus">, Output<"setStatus">>("s
 
 With `"checked": true`, dohc holds every caller to the contract. It refuses input that doesn't fit before the action runs, including a key the contract doesn't name. It refuses a result that doesn't fit before anything is saved, though a result may hold more than the contract names. The owner and their agent read what was wrong and what the action takes. Everyone else hears only that the action can't take that input, or that it did not work. Undo is held to it too, so the contract of an action that `reversedBy` names must still take every `undo` value saved before. Without `checked`, a contract only gives types, so check input in the action's own code and refuse what it can't take.
 
-When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before or can return output the app doesn't expect. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
+An app can't run an action with `"needsApproval": true`. It is refused with the code `needs_approval`. See [Ask a person before an action runs](../how-to/app-backend.md#ask-a-person-before-an-action-runs).
+
+When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before, can return output the app doesn't expect, or starts to need a person's yes. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
 
 ## Staging an app and its Collections together
 

@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred, type Deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
+import { DATASET_RATE_LIMITED, ipcWireError } from "../ipc/errorWords";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
   resetKeptCollectionEditsForTests,
@@ -817,6 +818,314 @@ describe("Undo pressed while an edit still saves", () => {
     expect(undoKey()).toBe(true);
     expect(asked().slice(1)).toEqual([{ [name]: "Alice" }]);
   });
+});
+
+describe("a read in place the server refuses", () => {
+  const acrossIpc = (error: Error) =>
+    new Error(`Error invoking remote method 'desktop:dataset': ${String(ipcWireError(error))}`);
+  const busyWords = "The sharing server returned 429. Try again.";
+  const tooMany = () =>
+    acrossIpc(Object.assign(new Error(busyWords), { code: DATASET_RATE_LIMITED }));
+  const savedCopy = { offline: true, savedAtMs: 1_700_000_000_000 };
+  // The server holds Alice's record and Bea's. Set `refuse` to refuse the reads, or `offline` to answer them
+  // from the copy saved before any change. An answer waits for the `hold` set when it was asked for.
+  async function shared(overrides: Parameters<typeof setup>[0] = {}) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const server = {
+      name: "Alice",
+      version: 2,
+      deleted: false,
+      refuse: null as Error | null,
+      offline: false,
+      hold: Promise.resolve(),
+    };
+    const invoke = vi.fn(
+      async (
+        request: TransactionalInvoke,
+      ): Promise<{ result: AppBackendJson; copy?: typeof savedCopy }> => {
+        if (request.operationId === read) {
+          if (server.refuse) throw server.refuse;
+          if (server.offline) return { result: twoRecords(), copy: savedCopy };
+          const values = { [name]: server.name, [amount]: 5, [status]: "New" };
+          const bea = { [name]: "Bea", [amount]: 7, [status]: "New" };
+          const alice = { id: 1, version: server.version, values };
+          const rows = [...(server.deleted ? [] : [alice]), { id: 2, version: 4, values: bea }];
+          await server.hold;
+          return { result: { rows, nextCursor: null } };
+        }
+        if (request.operationId === remove) {
+          await server.hold;
+          server.deleted = true;
+          return { result: { id: 1 } };
+        }
+        const { values } = request.input as { values: Record<string, string> };
+        const priorValues = { [name]: server.name };
+        server.name = values[name]!;
+        return { result: { id: 1, version: ++server.version, priorValues } };
+      },
+    );
+    const view = setup({ invoke, onServer: true, ...overrides });
+    const reads = () => sent(invoke, read).length;
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    return { ...view, invoke, server, reads, pass };
+  }
+  const changedRules = () => ({ ...dataset(), revision: 2, revisionSha256: "b".repeat(64) });
+
+  it("keeps the list after too many requests, and reads it again soon, one read at a time", async () => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await waitFor(() => expect(reads()).toBe(2));
+    await pass(1_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    // Another change saves meanwhile, and the read that waits is the one that shows it.
+    type("Name", "Alison");
+    await pass(1_000);
+    expect(server.name).toBe("Alison");
+    expect(cell("Name").textContent).toContain("Alison");
+    expect(reads()).toBe(2);
+    // Refused again, it waits as long again.
+    await pass(3_500);
+    expect(reads()).toBe(3);
+    await pass(4_000);
+    expect(reads()).toBe(3);
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(1_500);
+    expect(reads()).toBe(4);
+    expect(cell("Name").textContent).toBe("Alison B");
+    await pass(60_000);
+    expect(reads()).toBe(4);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["lost access or changed rules", "Collection access or rules changed. Reconnect."],
+    ["a server fault", "The sharing server returned 500. Try again."],
+    // Only a share's reads carry the code, so the owner's own list does as it did.
+    ["a 429 that carries no code", busyWords],
+  ])("clears the list at once after %s", async (_what, words) => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = acrossIpc(new Error(words));
+    type("Name", "Alicia");
+    await screen.findByText(/could not load People/);
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    await pass(30_000);
+    expect(reads()).toBe(2);
+  });
+
+  it("clears the list when the read that waited finds access lost", async () => {
+    const { server, pass } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(screen.queryByRole("grid")).not.toBeNull();
+    server.refuse = acrossIpc(new Error("Collection access or rules changed. Reconnect."));
+    await pass(5_000);
+    expect(screen.queryByRole("grid")).toBeNull();
+    screen.getByText(/could not load People/);
+  });
+
+  it("leaves a read that waits in place when records change elsewhere, and still clears the list for lost access", async () => {
+    const { server, reads, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    server.refuse = acrossIpc(new Error("Collection access or rules changed. Reconnect."));
+    await pass(4_000);
+    expect(reads()).toBe(3);
+    expect(screen.queryByRole("grid")).toBeNull();
+    screen.getByText(/could not load People/);
+  });
+
+  // The new rules may hide records the old ones showed.
+  it.each([
+    ["with no read waiting", false],
+    ["while a read waits", true],
+  ])(
+    "clears records read under old rules when too many requests refuse the new read, %s",
+    async (_what, waits) => {
+      const { server, invoke, pass, rerender, props } = await shared();
+      await screen.findByText("Alice");
+      server.refuse = tooMany();
+      if (waits) type("Name", "Alicia");
+      await pass(1_000);
+      expect(screen.queryByRole("grid")).not.toBeNull();
+      rerender(<TransactionalCollectionPage {...props} dataset={changedRules()} />);
+      await pass(1_000);
+      expect(sent(invoke, read).at(-1)!.revision).toBe(2);
+      expect(screen.queryByRole("grid")).toBeNull();
+      screen.getByText(/could not load People/);
+    },
+  );
+
+  it("keeps the list again after a refusal once it was read under the new rules", async () => {
+    const { server, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    rerender(<TransactionalCollectionPage {...props} dataset={changedRules()} />);
+    await pass(1_000);
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+  });
+
+  it("keeps a saved value when the read that waited is answered from an offline copy", async () => {
+    const { server, reads, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    server.refuse = null;
+    server.offline = true;
+    await pass(5_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    expect(reads()).toBe(3);
+    // The page hears that it shows a copy, and reads it as one.
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(10_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    expect(reads()).toBe(4);
+    server.offline = false;
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alicia");
+  });
+
+  it("hides a deleted record while the read that shows it gone waits", async () => {
+    const { server, reads, pass } = await shared({ confirmDelete: async () => true });
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    expect(server.deleted).toBe(true);
+    expect(reads()).toBe(2);
+    expect(cell("Name").textContent).toBe("Bea");
+    expect(screen.queryByText("Alice")).toBeNull();
+  });
+
+  it.each([
+    ["a read in place", false],
+    ["a full read", true],
+  ])("keeps a deleted record away through an offline copy that %s gets", async (_what, full) => {
+    const { server, pass, rerender, props } = await shared({ confirmDelete: async () => true });
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    server.refuse = null;
+    server.offline = true;
+    if (full) rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(5_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // The page hears that it shows a copy, and reads it as one.
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // Someone put the record back, and the server's word wins. So does a copy saved since.
+    server.offline = false;
+    server.deleted = false;
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+  });
+
+  it("keeps a deleted record away when a read sent before the deletion answers after it, and then an offline copy", async () => {
+    const { server, reads, pass, rerender, props } = await shared({
+      confirmDelete: async () => true,
+    });
+    await screen.findByText("Alice");
+    const deletion = deferred<void>(),
+      older = deferred<void>();
+    server.hold = deletion.promise;
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    server.hold = older.promise;
+    rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    deletion.resolve();
+    await pass(1_000);
+    expect(server.deleted).toBe(true);
+    server.offline = true;
+    older.resolve();
+    await pass(1_000);
+    expect(reads()).toBe(3);
+    expect(cell("Name").textContent).toBe("Bea");
+  });
+
+  it("keeps the records a reconnect brought when too many requests refuse the next read, and reads again soon", async () => {
+    const { server, reads, pass, rerender, props, onError } = await shared();
+    await screen.findByText("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    server.offline = false;
+    server.name = "Alison";
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} recordsChanged={1} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alison");
+    // The list's description answers too, so the page reads as an online one.
+    server.refuse = tooMany();
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} recordsChanged={1} />);
+    await pass(1_000);
+    const before = reads();
+    expect(cell("Name").textContent).toBe("Alison");
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(5_000);
+    expect(reads()).toBe(before + 1);
+    expect(cell("Name").textContent).toBe("Alison B");
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("reports a first load that too many requests refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const invoke = vi.fn(async (): Promise<{ result: AppBackendJson }> => {
+      throw tooMany();
+    });
+    const { onError } = setup({ invoke, onServer: true });
+    await screen.findByText(/could not load People/);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["closes", "shows another workspace"])(
+    "reads no more for a page that %s while its read waits",
+    async (what) => {
+      const { server, invoke, pass, unmount, rerender, props } = await shared();
+      await screen.findByText("Alice");
+      server.refuse = tooMany();
+      type("Name", "Alicia");
+      await pass(1_000);
+      expect(sent(invoke, read)).toHaveLength(2);
+      server.refuse = null;
+      if (what === "closes") unmount();
+      else rerender(<TransactionalCollectionPage {...props} workspaceId="workspace-B" />);
+      await pass(30_000);
+      const asked = sent(invoke, read).filter((request) => request.workspaceId === "workspace-A");
+      expect(asked).toHaveLength(2);
+    },
+  );
 });
 
 describe("a value that arrives behind an open editor", () => {

@@ -28,6 +28,7 @@ import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEd
 import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
+import { topModalPanel } from "../modalFocus";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -713,6 +714,32 @@ describe("CanvasRuntimeHost", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Notices/u }));
     await screen.findByTestId(`notice-private-copy-${reviews[0]!.reviewId}`);
     expect(screen.queryByTestId("private-copy-toast")).toBeNull();
+  });
+
+  it("asks about an action that needs a person's yes, and runs it from the toast", async () => {
+    const request = {
+      ...{ requestId: "3f1b7a52-6c1e-4a0e-8b62-0f4c1f0f9d21", action: "Close month" },
+      ...{ operation: "closeMonth", datasetPath: "orders/dataset.json" },
+      ...{ collection: "Orders", askedBy: "Codex", input: '{ "month": "2026-11" }', askedAtMs: 1 },
+    };
+    const settleActionRequest = vi.fn(async () => ({ refused: null }));
+    setupBridge({
+      listActionRequests: vi.fn(async () => ({ requests: [request] })),
+      onActionRequestsChanged: () => () => undefined,
+      settleActionRequest,
+    });
+    renderHost(vi.fn(), {});
+    const toast = await screen.findByTestId("action-request-toast");
+    expect(toast.querySelector("span")!.textContent).toBe(
+      "“Close month” needs your yes. Codex asked to run it in Orders.",
+    );
+    fireEvent.click(within(toast).getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Run “Close month” in Orders?" });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(screen.queryByTestId("action-request")).toBeNull());
+    expect(settleActionRequest).toHaveBeenCalledExactlyOnceWith({
+      ...{ workspaceId: WORKSPACE.workspaceId, requestId: request.requestId, decision: "run" },
+    });
   });
 
   it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {
@@ -1733,6 +1760,58 @@ describe("CanvasRuntimeHost", () => {
     act(() => posted());
     expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
+  it("shows conflicts above every open window, and above them the History they open", async () => {
+    const listHistory = vi.fn(async () => ({ status: "updating" }));
+    setupBridge({
+      listHistory,
+      listWorkspaceVersionConflicts: vi.fn(async () => ({
+        conflicts: [
+          {
+            conflictId: "c-1",
+            path: "Notes/plan.md",
+            sourceVersionId: "main",
+            targetVersionId: "main",
+            origin: "sync",
+            contentKind: "text",
+            currentText: "Bring a small baglarge backpack.",
+            incomingText: "Bring a large backpack.",
+            baseText: "Bring a big suitcase.",
+            waitingVersion: null,
+            incomingPath: null,
+            review: { id: "r-1" },
+          },
+        ],
+        nextAfterConflictId: null,
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    const windows = () => document.querySelectorAll("[data-dohc-modal]").length;
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    await waitFor(() => expect(windows()).toBe(1));
+    act(() => runtime!.openNoticeTarget({ to: "sync-settings" }));
+    await waitFor(() => expect(windows()).toBe(2));
+    act(() => runtime!.openConflicts());
+    const question = await screen.findByTestId("conflict-review-dialog");
+    // The windows below stay open, with what they hold.
+    expect(windows()).toBe(3);
+    expect(topModalPanel()!.contains(question)).toBe(true);
+
+    fireEvent.click(await screen.findByTestId("version-conflict-open-history"));
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(topModalPanel()).toBe(history);
+    expect(listHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ pathPrefix: "Notes/plan.md" }),
+    );
+    // One of the two dims the window.
+    const dims = () => question.closest("[data-dohc-modal]")!.classList.contains("bg-scrim");
+    expect(dims()).toBe(false);
+    fireEvent.click(within(history).getByLabelText("Close"));
+    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    expect(dims()).toBe(true);
   });
 
   it("opens a section a comment links to at that section", async () => {

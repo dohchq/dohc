@@ -238,6 +238,8 @@ pub fn merge_markdown(base: &str, local: &str, remote: &str) -> MarkdownMergeRes
         &base_lines,
         hunks(&base_lines, &local_lines, &local_pairs),
         hunks(&base_lines, &remote_lines, &remote_pairs),
+        &touches,
+        &mut |_| None,
     ) else {
         return MarkdownMergeResult::Conflict;
     };
@@ -1853,16 +1855,16 @@ fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
     }
 }
 
-struct Hunk<'a> {
-    base_start: usize,
-    base_end: usize,
-    replacement: &'a [&'a str],
+pub(crate) struct Hunk<'a, 'text> {
+    pub(crate) base_start: usize,
+    pub(crate) base_end: usize,
+    replacement: &'a [&'text str],
 }
 
 const MATCH_SCORE: u32 = 1 << 16;
 const CHECK_WORK: usize = 4;
 
-fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
+pub(crate) fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
     let (rows, columns) = (base.len(), side.len());
     let width = columns + 1;
     let mut score = vec![0_u32; (rows + 1) * width];
@@ -1897,7 +1899,11 @@ fn align(base: &[&str], side: &[&str], prefer: &[bool]) -> Vec<(usize, usize)> {
     pairs
 }
 
-fn hunks<'a>(base: &[&str], side: &'a [&'a str], pairs: &[(usize, usize)]) -> Vec<Hunk<'a>> {
+pub(crate) fn hunks<'a, 'text>(
+    base: &[&str],
+    side: &'a [&'text str],
+    pairs: &[(usize, usize)],
+) -> Vec<Hunk<'a, 'text>> {
     let mut hunks = Vec::new();
     let (mut base_start, mut side_start) = (0, 0);
     for &(base_end, side_end) in pairs.iter().chain([&(base.len(), side.len())]) {
@@ -1914,19 +1920,24 @@ fn hunks<'a>(base: &[&str], side: &'a [&'a str], pairs: &[(usize, usize)]) -> Ve
     hunks
 }
 
-fn touches(left: &Hunk<'_>, right: &Hunk<'_>) -> bool {
+pub(crate) fn touches(left: &Hunk<'_, '_>, right: &Hunk<'_, '_>) -> bool {
     let left_inserts = left.base_start == left.base_end;
     let right_inserts = right.base_start == right.base_end;
     (left.base_start == right.base_start && (left_inserts || right_inserts))
         || (left.base_start < right.base_end && right.base_start < left.base_end)
 }
 
-fn combine<'a>(
-    base: &[&'a str],
-    local: Vec<Hunk<'a>>,
-    remote: Vec<Hunk<'a>>,
-) -> Option<Vec<&'a str>> {
-    let mut all: Vec<(bool, Hunk<'a>)> = local
+/// `base` with both sides' changes. Where changes that `touch` differ, `clash`
+/// says what stands there, from the text before it, what was there, and what
+/// the local and the remote side have.
+pub(crate) fn combine<'text>(
+    base: &[&'text str],
+    local: Vec<Hunk<'_, 'text>>,
+    remote: Vec<Hunk<'_, 'text>>,
+    touch: &dyn Fn(&Hunk<'_, '_>, &Hunk<'_, '_>) -> bool,
+    clash: &mut impl FnMut([&[&'text str]; 4]) -> Option<Vec<&'text str>>,
+) -> Option<Vec<&'text str>> {
+    let mut all: Vec<(bool, Hunk<'_, 'text>)> = local
         .into_iter()
         .map(|hunk| (false, hunk))
         .chain(remote.into_iter().map(|hunk| (true, hunk)))
@@ -1940,7 +1951,7 @@ fn combine<'a>(
         while let Some(next) = rest.next_if(|(next_side, next)| {
             group
                 .iter()
-                .any(|(side, hunk)| side != next_side && touches(hunk, next))
+                .any(|(side, hunk)| side != next_side && touch(hunk, next))
         }) {
             group.push(next);
         }
@@ -1957,13 +1968,13 @@ fn combine<'a>(
             lines.extend_from_slice(&base[at..end]);
             lines
         };
+        output.extend_from_slice(&base[cursor..start]);
         let local_changed = group.iter().any(|(side, _)| !side);
         let remote_changed = group.iter().any(|(side, _)| *side);
-        let lines = version(!local_changed);
+        let mut lines = version(!local_changed);
         if local_changed && remote_changed && lines != version(true) {
-            return None;
+            lines = clash([&output, &base[start..end], &lines, &version(true)])?;
         }
-        output.extend_from_slice(&base[cursor..start]);
         output.extend(lines);
         cursor = end;
     }

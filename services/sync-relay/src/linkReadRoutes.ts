@@ -13,6 +13,7 @@ import type { createLinkResponseStreams } from "./linkResponseStreams";
 import {
   isAccountRequest,
   readsAsAccount,
+  reserveLinkEgress,
   type LinkAuthority,
   type LinkAuthorityResolver,
   type LinkJsonResponse,
@@ -115,8 +116,9 @@ export function createLinkReadRoutes(
     const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
       return notModified(etag, "Accept-Encoding");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      fresh.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      fresh,
       bytes.byteLength,
       nowMs(),
     );
@@ -229,6 +231,10 @@ export function createLinkReadRoutes(
           (file) => visibleSharePath(fresh.effectiveSelector, file.path) !== null,
         );
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
+        // share-web asks for a short list only, so a longer one is refused before the work on each file.
+        const maxFiles = new URL(request.url).searchParams.get("maxFiles");
+        if (maxFiles !== null && visible.length > Number(maxFiles))
+          return linkRefusal("link_too_many_files");
         const files = visible.map((file) => {
           const path = presentation.projectPath(file.path);
           const blobSha256 = layouts.project(
@@ -514,10 +520,26 @@ export function createLinkReadRoutes(
       throw notFound();
     }
 
+    const requireFreshRead = () => {
+      const fresh = requireFresh();
+      if (!current && !readsAsAccount(fresh.credential) && fresh.access !== "edit")
+        throw notFound();
+      return fresh;
+    };
+    const etag = `"${route.sha256}"`;
+    const held = matchesIfNoneMatch(request.headers.get("if-none-match"), etag);
+    // Someone who already holds the file needs no bytes, so this comes before the download allowance and the blob read.
+    // A shared layout is made from another file, so it is read and checked first.
+    if (held && !source) {
+      requireFreshRead();
+      return notModified(etag);
+    }
+
     const releaseBytes = admitLinkBlobBytes(capability.grantId, byteLength);
     if (!releaseBytes) throw relayError("link_read_rate_limited");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      capability.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      capability,
       byteLength,
       nowMs(),
     );
@@ -531,11 +553,8 @@ export function createLinkReadRoutes(
         ? readSharedLayout(storage.getBlob(share.workspaceId, source), route.sha256)
         : storage.getBlob(share.workspaceId, route.sha256);
       if (!blob || blob.byteLength !== byteLength) throw notFound();
-      const fresh = requireFresh();
-      if (!current && !readsAsAccount(fresh.credential) && fresh.access !== "edit")
-        throw notFound();
-      const etag = `"${route.sha256}"`;
-      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) return notModified(etag);
+      const fresh = requireFreshRead();
+      if (held) return notModified(etag);
       // An agent's download checks its token before every chunk, so it stops
       // once the token expires or its connection or link ends.
       const guard =

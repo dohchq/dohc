@@ -8,6 +8,7 @@ import {
   type NamedLiveBrowserLimits,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
+import { openLivePage } from "./accountFileWrites";
 import { createNamedLiveBrowserSessions } from "./namedLiveBrowserSessions";
 import {
   parseNamedLiveBrowserHttpLimits,
@@ -15,7 +16,7 @@ import {
 } from "./namedLiveBrowserHttp";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { fileSideOf, pathLevel } from "./shareFilter";
-import { LiveHostingRefusal } from "./storage/serviceHostEnrollment";
+import { LiveHostingRefusal, type ServiceHostEnrollment } from "./storage/serviceHostEnrollment";
 import type { createLiveTickets } from "./liveTickets";
 import type { SyncRelayStorage } from "./storage";
 import { type LiveHostChanges } from "./relayWriteChanges";
@@ -35,6 +36,8 @@ export function createNamedDesktopLive(options: {
   readinessLimits: { maxPendingRequests: number; maxPendingPerUser: number; timeoutMs: number };
   /** Whether this server's own live host hosts the records people open from a list a canvas share includes. */
   hostsMemberDocuments(): boolean;
+  /** Whether this server's live host detached the copy it holds the enrollment in, so it never lets the document go. */
+  diverged(enrollment: ServiceHostEnrollment): boolean;
   /** Why this server's live host stopped trying to host the document, if it did. */
   hostBlocked?(document: { workspaceId: string; objectId: string }): string | undefined;
   /** Whether the note takes no editors until its owner acts, as when it is paused or held. */
@@ -80,6 +83,10 @@ export function createNamedDesktopLive(options: {
       { ok: false, code },
       { status: 409, headers: { "cache-control": "private, no-store" } },
     );
+  // Waiting won't help once the host detached its copy. The readiness wait ends as ready, so the
+  // desktop opens again and hears why.
+  const hostDetached = (readiness: boolean) =>
+    readiness ? Response.json({ ready: true }) : hostRefused("session-host-diverged");
   let pending = 0;
   let readinessPending = 0;
   const pendingByUser = new Map<string, number>();
@@ -168,7 +175,7 @@ export function createNamedDesktopLive(options: {
           null;
         if (record && options.hostsMemberDocuments()) {
           try {
-            storage.ensureOwnedLiveDocument({
+            const row = openLivePage(storage, {
               intent: "member-open",
               userId: actor.userId,
               shareId,
@@ -179,8 +186,14 @@ export function createNamedDesktopLive(options: {
                 signal.throwIfAborted();
                 check();
               },
+              diverged: options.diverged,
             });
+            // The desktop waits for the record to be ready, then opens it again.
+            if (!row) return refuse();
+            if (options.diverged(row)) return hostDetached(readiness);
           } catch (error) {
+            if (error instanceof LiveHostingRefusal && error.reason === "session-host-diverged")
+              return hostDetached(readiness);
             if (error instanceof LiveHostingRefusal) return hostRefused(error.reason);
             throw error;
           }

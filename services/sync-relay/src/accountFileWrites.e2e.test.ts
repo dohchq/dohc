@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
 import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
@@ -853,6 +853,72 @@ describe.skipIf(engine.missing)(
         expect(nextCanvasTitle(model.snapshot())).toBe("Canvas 2");
       },
       2 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "opens a page a computer made again under the name of one it deleted",
+      async () => {
+        const stack = await startRealStack();
+        const path = "notes/again.md";
+        const { objectId: first } = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path,
+          requestId: "first-page",
+        });
+        const live = await stack.openPhoneLive(path);
+        await live.editMarkdown("The first page.\n");
+        await live.waitSettled("The first page.");
+        const savedAt = () =>
+          stack.storage.currentFileBlobSha256({ workspaceId: WORKSPACE, versionId: "main", path });
+        const textSha = (text: string) => createHash("sha256").update(text).digest("hex");
+        await vi.waitFor(() => expect(savedAt()).toBe(textSha("The first page.\n")), {
+          timeout: REAL_DAEMON_DEADLINE_MS,
+        });
+        await live.disconnect();
+
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
+          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+          );
+        const file = {
+          workspaceId: WORKSPACE,
+          versionId: "main",
+          path,
+          metadata: { origin: "api" as const },
+        };
+        await pull();
+        await onDesktop((files) => files.deleteTextFile(file));
+        await rm(join(desktopRoot, path), { force: true });
+        await push();
+        const { object } = await onDesktop((files) =>
+          files.writeTextFile({ ...file, text: "The second page.\n", publish: true }),
+        );
+        expect(object.id).not.toBe(first);
+        await push();
+        expect(savedAt()).toBe(textSha("The second page.\n"));
+
+        const again = await stack.openPhoneLive(path);
+        await again.editMarkdown("The second page, edited.\n");
+        await again.waitSettled("The second page, edited.");
+        await again.disconnect();
+        const { text } = await stack.phoneOp<{ text: string }>("readText", { path });
+        expect(text).toContain("The second page.");
+        expect(text).toContain("The second page, edited.");
+        expect(text).not.toContain("The first page.");
+        expect(
+          stack.storage.objectIdAtPathInVersion({
+            workspaceId: WORKSPACE,
+            versionId: "main",
+            path,
+          }),
+        ).toBe(object.id);
+        expect(stack.storage.readServiceHostEnrollmentByObjectId(WORKSPACE, first)).toBeNull();
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
     );
 
     it(

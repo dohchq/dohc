@@ -580,6 +580,7 @@ export function createDatasetRoutes(
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
         participant: auth.userId,
         owner: storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) ? auth.userId : null,
+        invited: route.named,
       },
       route.action,
       options.nowMs(),
@@ -912,14 +913,22 @@ export function createDatasetRoutes(
           const body = record(
             raw,
             ["revision", "revisionSha256", "operationId", "input", "idempotencyKey"],
-            ["agent"],
+            ["agent", "approved"],
           );
           const agent = owningAgent(body.agent);
+          const approved = Object.hasOwn(body, "approved");
+          if (approved && body.approved !== true) throw badRequest("Invalid dataset request.");
           if (
-            agent &&
+            (agent || approved) &&
             (auth.grantId || !storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId))
           )
             throw notFound();
+          // Only the owner's dohc asks a person in its own window.
+          if (approved) {
+            const desktop = await fromDesktop();
+            signal.throwIfAborted();
+            if (!desktop) throw relayError("conflict", "Approve this action in dohc.");
+          }
           const named = request.headers.get(APP_BACKEND_CATCH_UP_HEADER);
           let after: DatasetCursor | undefined;
           if (named !== null) {
@@ -940,6 +949,7 @@ export function createDatasetRoutes(
             input: body.input,
             requestBytes,
             idempotencyKey: text(body.idempotencyKey, 128),
+            ...(approved ? { approved } : {}),
             signal,
           });
           // The owner's kept copy names where it is, and gets the journal after it, so it

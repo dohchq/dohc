@@ -38,13 +38,13 @@ pub use actor::{
     BlockedFile, CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CaptureReader, CheckpointCycle,
     CollectionReconciliation, HistoryPageRead, LeftHolding, LifecycleState,
     MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS, MergeExecutionResult,
-    PathClearSince, PostCommitMaterializeOutcome, REBUILD_JOB_PREFIX, RebuildCarried, RebuildHead,
-    RebuildJob, RebuildRemoval, RebuildUnsent, RelayConfiguration, RelayOperation,
-    RelayOperationOutcome, RollbackExecutionResult, SecretWriteDisk, SelfWriteRecorder,
-    ShareViewIdentityRecord, SharingDeclined, SwitchBlock, TextWriteExecutionResult, UnwrittenFile,
-    VersionSwitch, WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend,
-    YdocCloseMaterialization, YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState,
-    YdocSettleOutcome, YdocSettlement, YdocWriteState, pending_reader_preparation,
+    PathClearSince, PlacedChange, Placement, PostCommitMaterializeOutcome, REBUILD_JOB_PREFIX,
+    RebuildCarried, RebuildHead, RebuildJob, RebuildRemoval, RebuildUnsent, RelayConfiguration,
+    RelayOperation, RelayOperationOutcome, RollbackExecutionResult, SecretWriteDisk,
+    SelfWriteRecorder, SetAsideGroup, ShareViewIdentityRecord, SharingDeclined, SwitchBlock,
+    TextWriteExecutionResult, UnwrittenFile, VersionSwitch, WorkspaceActor, WorkspaceRootGuard,
+    WriteConditions, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome, YdocOpenProbe,
+    YdocOpenState, YdocSettleOutcome, YdocSettlement, YdocWriteState, pending_reader_preparation,
 };
 #[cfg(unix)]
 pub use actor::{

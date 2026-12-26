@@ -10,6 +10,7 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { appBuild, limits } from "./datasetTestFixture";
 import { relayError } from "./errors";
+import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import { pendingCanvasDataKey } from "./storage/canvasShares";
@@ -34,6 +35,7 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "./testing";
+import { expectHiddenChatUnseen, fileChanges, seedLog } from "./testing/chatHistory";
 
 // Sharing a canvas with one person by email (ADR 0023) gives them its folder,
 // its Room and the lists the owner includes, through one relay operation. Level
@@ -267,7 +269,7 @@ const dataGrantCount = (storage: StorageContext) =>
 
 describe("sharing a canvas", () => {
   async function phoneRoom() {
-    const { h } = await setup({
+    const { h, storage } = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,
       lookupUserDisplayName: async (userId) => (userId === OWNER ? "Ada" : "Ben"),
     });
@@ -303,8 +305,30 @@ describe("sharing a canvas", () => {
         ).status,
       ).toBe(200);
     };
-    return { call, change, root, h, roomShareId, shareId };
+    return { call, change, root, h, roomShareId, shareId, storage };
   }
+
+  it("opens a received Room on a phone with its messages after 2,500 file changes", async () => {
+    const { call, storage } = await phoneRoom();
+    seedLog(storage, WS, "files", fileChanges(2_500));
+    expect(await json(await call())).toMatchObject({
+      messages: [{ messageId: "announcement" }],
+      olderCursor: null,
+    });
+  });
+
+  it("shows a received Room on a phone nothing of where other chats have messages", async () => {
+    const { call, root, storage } = await phoneRoom();
+    await expectHiddenChatUnseen(storage, WS, {
+      seen: (id) => chatMessageAppend(id, "fair", "hello", { authorUserId: OWNER }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "outside", "Private", { authorUserId: OWNER, pad }),
+      windows: CHAT_HISTORY_WINDOWS,
+      limit: 40,
+      read: ({ before }) =>
+        call(undefined, before === undefined ? root : `${root}?before=${before}`),
+    });
+  });
 
   it("reads and posts only to the linked phone Room under the current person's name", async () => {
     const { call, root, h, shareId, roomShareId, change } = await phoneRoom();
@@ -901,6 +925,22 @@ describe("sharing a canvas", () => {
     expect((await post(h, OWNER, `/sync/shares/${shareId}/revoke`)).status).toBe(200);
     const fresh = await shared(h, {});
     expect((await h(request(BEN, app.replace(shareId, fresh.shareId)))).status).toBe(404);
+  });
+  it("keeps an app on a shared canvas to an app's rate for the person invited to it", async () => {
+    const { h, open, app, publish, bundle } = await sharedApp();
+    expect((await publish()).status).toBe(200);
+    const { accessRevision } = await json(await open());
+    const statuses: number[] = [];
+    for (let i = 0; i < 31; i++) {
+      const file = await h(
+        request(BEN, `${app}/blobs/${bundle}?authorityRevision=1`, {
+          headers: { "x-dohc-canvas-revision": String(accessRevision) },
+        }),
+      );
+      await file.arrayBuffer();
+      statuses.push(file.status);
+    }
+    expect(statuses).toEqual([...Array<number>(30).fill(200), 429]);
   });
   it("does not give a new object at the same path an existing approval", async () => {
     const { h, open, publish } = await sharedApp();

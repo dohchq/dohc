@@ -253,9 +253,15 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
       }
     });
     // Faces include every admitted peer, even when their grant has no caret authority.
-    options.onPeers(peers.filter((peer) => !peer.isSelf));
+    const others = peers.filter((peer) => !peer.isSelf);
+    const wasAlone = alone;
+    alone = others.length === 0;
+    if (wasAlone && !alone) flushLocalState();
+    options.onPeers(others);
   };
 
+  // While nobody else is here, only the channel's own check-ins go out.
+  let alone = true;
   let lastPublishedClean = JSON.stringify(cleanLocalState());
   let channel: PresenceChannel | null = createPresenceChannel({
     transport: options.transport,
@@ -275,7 +281,7 @@ export function bindDocPresence(options: DocPresenceOptions): DocPresenceBinding
   const flushLocalState = (): void => {
     clearThrottle();
     const serialized = JSON.stringify(cleanLocalState());
-    if (!channel || serialized === lastPublishedClean) return;
+    if (!channel || alone || serialized === lastPublishedClean) return;
     lastPublishedClean = serialized;
     lastPublishAt = Date.now();
     channel.setState(localState());

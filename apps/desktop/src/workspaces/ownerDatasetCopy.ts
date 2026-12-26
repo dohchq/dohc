@@ -120,12 +120,13 @@ async function prefetch(
     files = new Map<number, string>(),
     through = parseRecoveryCursor(head.head);
   let failure: { error: unknown } | undefined;
-  const fetchRecord = async (record: JournalExportRecord) => {
+  const fetchRecord = async (record: JournalExportRecord, sent?: Uint8Array | null) => {
     signal.throwIfAborted();
     const path = join(directory, `${record.cursor.revision}`),
       file = await open(path, "wx", 0o600);
     try {
-      for (let offset = 0; offset < record.byteLength; offset += CHUNK) {
+      if (sent) await file.writeFile(sent);
+      for (let offset = sent?.length ?? 0; offset < record.byteLength; offset += CHUNK) {
         signal.throwIfAborted();
         if (failure) return false;
         const length = Math.min(CHUNK, record.byteLength - offset),
@@ -146,7 +147,12 @@ async function prefetch(
       after = checkpoint.cursor;
     }
     while (after.revision < through.revision) {
-      const page = await source.page({ through: head.head, after, limit: 32, signal });
+      const { changes, ...page } = await source.page({
+        through: head.head,
+        after,
+        limit: 32,
+        signal,
+      });
       const records = page.records.map((raw) => parseRecoveryJournalRecord(raw));
       if (!records.length) break;
       // Check revision order before using revisions as exclusive file names. The
@@ -158,8 +164,8 @@ async function prefetch(
       for (let i = 0; i < records.length; i += PREFETCH_CONCURRENCY) {
         // Drain every open file before removing the spool.
         const fetched = await Promise.all(
-          records.slice(i, i + PREFETCH_CONCURRENCY).map((record) =>
-            fetchRecord(record).catch((error: unknown) => {
+          records.slice(i, i + PREFETCH_CONCURRENCY).map((record, j) =>
+            fetchRecord(record, changes?.[i + j]).catch((error: unknown) => {
               failure ??= { error };
               return false;
             }),

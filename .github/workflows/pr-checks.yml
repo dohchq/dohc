@@ -117,7 +117,7 @@ jobs:
               - 'deny.toml'
               - 'tools/rust-engine-program/**'
               # No Rust job reads the JavaScript shard times or the phone UI scripts.
-              - 'scripts/verification/!(shard-times.json|ios-ui.mjs|android-ui.mjs)'
+              - 'scripts/verification/!(shard-times.json|ios-ui.mjs|android-ui.mjs|android-app.mjs)'
               - 'scripts/verification/*/**'
               - 'packages/ydoc-projection/**'
               # The live fixture oracles and dependency setup are Rust inputs.
@@ -163,6 +163,7 @@ jobs:
               - '.github/workflows/desktop-release.yml'
               - '.github/workflows/packaged-sync.yml'
               - '.github/workflows/packaged-sync-mac.yml'
+              - '.github/workflows/warm-android-app.yml'
               - '.github/workflows/warm-ci-caches.yml'
               # packages/mcp's reference test compares cli-mcp-sdk.md; apps/site renders docs/ into hosted pages.
               - 'docs/README.md'
@@ -345,6 +346,9 @@ jobs:
               - 'apps/desktop/src/shutdownBudgets.ts'
               # shards.test.mjs plans the native proofs from this list of files.
               - 'services/share-web/vitest.self-host-native.config.ts'
+              # verification.test.mjs checks the files that these read by path.
+              - 'apps/mobile/plugins/**'
+              - 'apps/mobile/modules/*/android/**/*.gradle'
 
   javascript-prepare:
     name: shared preparation

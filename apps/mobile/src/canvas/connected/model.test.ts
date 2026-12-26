@@ -364,6 +364,7 @@ it("keeps a saved canvas through an outage, and clears it once the account signs
   await expect.poll(() => first.model.snapshot().canvases[0]?.status).toBe("ready");
   await first.rows.flush();
   first.end();
+  disk.crash(); // Close the first launch's SQLite connection before reopening the same file.
 
   for (const read of ["listFiles", "groupsFull"]) server.on("POST", prefix + read, "offline");
   const out = await launch();

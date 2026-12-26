@@ -1,4 +1,5 @@
 use super::rollback::binary_rollback_job_version_prefix;
+use super::set_aside::{SET_ASIDE_SQL, end_set_aside_in_tx, is_set_aside_in};
 use super::{
     MAX_TEXT_BYTES, MOMENT_TEXT_HYDRATION_CAP_BYTES, VersionedTextStore, alias_object_id,
     bounded_identifier, committed, delete_result_from_moment, delete_text_in_tx, get_file_object,
@@ -487,7 +488,15 @@ where
 
     let existing_alias = alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?;
     let content_sha256 = text_blob_sha256(&input.text);
-    let claim_foreign_head = input.claim_foreign_head
+    let claim_foreign_head = set_aside_file_arrived(
+        tx,
+        &input.workspace_id,
+        &input.version_id,
+        existing_alias.as_deref(),
+        &input.path,
+        &content_sha256,
+        input.now_ms,
+    )? || input.claim_foreign_head
         || refused_recovery_occupies(
             tx,
             &input.workspace_id,
@@ -507,6 +516,7 @@ where
         tx,
         &input.workspace_id,
         &input.version_id,
+        &input.path,
         existing_alias.as_deref(),
         &input.metadata_origin,
         claim_foreign_head,
@@ -842,8 +852,14 @@ pub fn capture_retire_in_tx(
         });
     }
 
-    let Some(object_id) = alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?
-    else {
+    // The folder never held a file that is set aside, so its absence there is
+    // no deletion.
+    let object_id = if is_set_aside_in(tx, &input.workspace_id, &input.version_id, &input.path)? {
+        None
+    } else {
+        alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?
+    };
+    let Some(object_id) = object_id else {
         record_request(
             tx,
             input.request_id.as_deref(),
@@ -1085,7 +1101,15 @@ where
     }
 
     let existing_alias = alias_object_id(tx, &input.workspace_id, &input.version_id, &path)?;
-    let claim_foreign_head = input.claim_foreign_head
+    let claim_foreign_head = set_aside_file_arrived(
+        tx,
+        &input.workspace_id,
+        &input.version_id,
+        existing_alias.as_deref(),
+        &path,
+        &binary_sha256,
+        input.now_ms,
+    )? || input.claim_foreign_head
         || refused_recovery_occupies(
             tx,
             &input.workspace_id,
@@ -1105,6 +1129,7 @@ where
         tx,
         &input.workspace_id,
         &input.version_id,
+        &path,
         existing_alias.as_deref(),
         &input.metadata_origin,
         claim_foreign_head,
@@ -1581,7 +1606,7 @@ fn capture_manifest_seed_in(
     // markers. CROSS JOIN reads snapshots first, so a head's origin is known
     // before its jobs are read; led by path_aliases, every file's jobs are.
     let mut markers = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT a.path, s.blob_sha256, tb.byte_length FROM snapshots s \
              CROSS JOIN path_aliases a ON a.workspace_id = s.workspace_id \
                AND a.version_id = s.version_id AND a.object_id = s.object_id \
@@ -1593,8 +1618,9 @@ fn capture_manifest_seed_in(
                    SELECT 1 FROM materialization_jobs j \
                     WHERE j.status = 'pending' \
                       AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                      AND j.target_path = a.path)",
-        )
+                      AND j.target_path = a.path) \
+               AND NOT {SET_ASIDE_SQL}",
+        ))
         .map_err(DomainError::sql_corrupt)?;
     let rows = markers
         .query_map(params![ws, version], |row| {
@@ -1626,7 +1652,10 @@ fn capture_manifest_seed_in(
              JOIN secret_moments m ON m.workspace_id = f.workspace_id \
                AND m.moment_id = f.latest_moment_id \
              WHERE f.workspace_id = ?1 AND f.version_id = ?2 \
-               AND m.capture_owned = 1",
+               AND m.capture_owned = 1 \
+               AND NOT EXISTS (SELECT 1 FROM set_aside_files aside \
+                   WHERE aside.workspace_id = f.workspace_id \
+                     AND aside.version_id = f.version_id AND aside.path = f.path)",
         )
         .map_err(DomainError::sql_corrupt)?;
     let rows = secrets
@@ -1825,11 +1854,11 @@ enum YdocHeads {
 /// disk: a capture head, a Y.Doc head, or a head dohc placed itself (see
 /// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
 /// both start from this rule, so an edit or delete made while dohc was closed
-/// reaches History when its head is here. The startup list also skips a Y.Doc
-/// head whose producer write is pending. At startup and before a version
-/// change the capture driver also lists the heads [`last_look_candidates_in`]
-/// finds when its own last look at the disk saw their bytes; this rule does
-/// not count those.
+/// reaches History when its head is here. A file set aside is never on disk.
+/// The startup list also skips a Y.Doc head whose producer write is pending.
+/// At startup and before a version change the capture driver also lists the
+/// heads [`last_look_candidates_in`] finds when its own last look at the disk
+/// saw their bytes; this rule does not count those.
 fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     let ydoc = match ydoc {
         YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
@@ -1850,7 +1879,8 @@ fn head_on_disk_sql(ydoc: YdocHeads) -> String {
         ),
     };
     format!(
-        "(s.metadata_origin = '{CAPTURE_ORIGIN}' OR {ydoc} OR {placed})",
+        "((s.metadata_origin = '{CAPTURE_ORIGIN}' OR {ydoc} OR {placed}) \
+          AND NOT {SET_ASIDE_SQL})",
         placed = placed_head_sql()
     )
 }
@@ -1927,11 +1957,13 @@ pub fn head_on_disk_at(
 
 /// SQL that holds when only a look at the disk can count head `s` at alias
 /// `a` as on disk: it is neither a capture head nor a Y.Doc head, which have
-/// their own rules in [`head_on_disk_sql`], and no job is pending at its path
+/// their own rules in [`head_on_disk_sql`], nor set aside, and no job is
+/// pending at its path
 /// in any version, so its bytes are not about to move.
 fn only_seen_head_sql() -> String {
     format!(
         "s.metadata_origin NOT IN ('{CAPTURE_ORIGIN}', '{YDOC_ORIGIN}') \
+         AND NOT {SET_ASIDE_SQL} \
          AND NOT EXISTS (SELECT 1 FROM materialization_jobs p \
              WHERE p.workspace_id IN (a.workspace_id, '') AND p.target_path = a.path \
                AND p.status = 'pending')"
@@ -2648,11 +2680,13 @@ fn reconstruct_write(
 /// a live document's settle) only when it saw the change on disk. The ingest
 /// checks that before admission as well as after: an ingest that cannot write
 /// needs no admission, so a live session holding such a head does not turn
-/// it into a refused capture.
+/// it into a refused capture. A file that is set aside is never claimed: what
+/// is at its path is the person's own.
 fn refuse_unclaimable_head(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
+    path: &str,
     existing_alias: Option<&str>,
     metadata_origin: &str,
     claim_foreign_head: bool,
@@ -2660,6 +2694,9 @@ fn refuse_unclaimable_head(
     let Some(object_id) = existing_alias else {
         return Ok(());
     };
+    if is_set_aside_in(tx, workspace_id, version_id, path)? {
+        return Err(DomainError::CaptureNotOwned);
+    }
     if claim_foreign_head {
         return Ok(());
     }
@@ -2667,6 +2704,32 @@ fn refuse_unclaimable_head(
         Some(head) if head.metadata_origin != metadata_origin => Err(DomainError::CaptureNotOwned),
         _ => Ok(()),
     }
+}
+
+/// Whether the bytes capture found at a path set aside are the file's own. The
+/// folder then has the file: its row ends, and it counts as placed.
+fn set_aside_file_arrived(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    existing_alias: Option<&str>,
+    path: &str,
+    found_sha256: &str,
+    now_ms: i64,
+) -> Result<bool, DomainError> {
+    let Some(object_id) = existing_alias else {
+        return Ok(false);
+    };
+    if !is_set_aside_in(tx, workspace_id, version_id, path)? {
+        return Ok(false);
+    }
+    let head = get_snapshot(tx, workspace_id, version_id, object_id)?;
+    if head.as_ref().and_then(head_sha256) != Some(found_sha256) {
+        return Ok(false);
+    }
+    end_set_aside_in_tx(tx, workspace_id, version_id, path)?;
+    record_head_observed_in_tx(tx, workspace_id, version_id, path, found_sha256, now_ms)?;
+    Ok(true)
 }
 
 /// Whether the path's object is a recovered Y.Doc copy that repair can move and

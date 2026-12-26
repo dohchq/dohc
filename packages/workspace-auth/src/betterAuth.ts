@@ -48,6 +48,10 @@ interface WorkspaceAuthOptions {
   pool: Pool;
   baseURL: string;
   secret: string;
+  // Reads a session and its user in one query. Better Auth calls this option
+  // experimental and applies it to every joined read, so only the sync relay,
+  // which does nothing but check sessions, turns it on.
+  joinedReads?: boolean;
   // share-web forwards its validated viewer Origin when proxying browser auth.
   trustedOrigins?: string[];
   // Delivers account email. A caller with no
@@ -404,6 +408,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     // them. dohc keeps no provider tokens, so the routes that use them are off.
     disabledPaths: ["/list-sessions", "/get-access-token", "/refresh-token", "/account-info"],
     database: options.pool,
+    experimental: { joins: options.joinedReads ?? false },
     ...(options.socialProviders ? { socialProviders: options.socialProviders } : {}),
     // Linking a provider to an existing account needs that account's address
     // verified (Better Auth's default). Provider tokens are dropped before

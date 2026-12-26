@@ -5,6 +5,7 @@ import type { TokenBucketLimiter } from "@dohc/service-http";
 import { AppSignInInputError, type AppAuth } from "@dohc/workspace-auth/appAuth";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { badRequest, notFound, relayError } from "./errors";
+import { serverLogLine } from "./serverLogWords";
 import { hashLinkProfileSecret, type ValidatedLinkCapability } from "./linkSecurity";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -70,6 +71,12 @@ export function createAppSignIn(options: {
       owner: share.granterUserId,
     };
   };
+  // A sign-in that can't be read answers busy, never signed out.
+  const appUser = (scope: { workspaceId: string; appScopeId: string }, token: string) =>
+    appAuth!.resolveSession({ ...scope, token }).catch((error: unknown) => {
+      console.error("[sync-relay] An app sign-in could not be read.", serverLogLine(error));
+      throw relayError("server_busy");
+    });
   return {
     /** The visitor's app user id for a backend call, or undefined when signed out or expired. */
     async appUserOf(
@@ -79,8 +86,7 @@ export function createAppSignIn(options: {
       const token = sessionToken(request);
       if (token === null) return undefined;
       const { workspaceId, appScopeId } = scopeOf(capability.shareId);
-      // A database failure throws, so it answers 503 instead of signing the visitor out.
-      return (await appAuth!.resolveSession({ workspaceId, appScopeId, token }))?.appUserId;
+      return (await appUser({ workspaceId, appScopeId }, token))?.appUserId;
     },
 
     async respond(request: Request, route: LinkAppSignInRoute): Promise<Response> {
@@ -131,7 +137,7 @@ export function createAppSignIn(options: {
           await appAuth.signOut({ ...scope, token });
           return new Response(null, { status: 204 });
         }
-        return Response.json({ user: await appAuth.resolveSession({ ...scope, token }) });
+        return Response.json({ user: await appUser(scope, token) });
       }
       if (route.step === "account") {
         if (

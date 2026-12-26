@@ -26,6 +26,7 @@ import {
 import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
 import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
+import { OWNER_SESSION_CHECK_MS } from "./namedLiveRoutes";
 import type { NamedFrameNativeHost, NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 
@@ -259,6 +260,20 @@ it.each<Record<string, string>>([
   },
 );
 
+it("tells a link that holds its share of tickets that live editing is unavailable for now", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const f = await fixture(limits, true);
+  const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
+  let response = await f.post("/sync/live/link-tickets", ticket);
+  for (let count = 1; response.status === 200 && count <= 16; count++)
+    response = await f.post("/sync/live/link-tickets", ticket);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_live_unavailable" });
+  expect(vi.mocked(console.error).mock.calls).toEqual([
+    ["[sync-relay] live open told to try again: the open failed: Error (1x)"],
+  ]);
+});
+
 it("answers a View link's ticket for a list inside a shared canvas as not found", async () => {
   const f = await fixture(limits, true);
   const canvas = "canvas-11111111-2222-4333-8444-555555555555";
@@ -462,6 +477,67 @@ describe("an owner's phone", () => {
           expect(await f.connect(token, "", browserHeaders).status).toBe(101);
       },
     );
+
+    describe("have their sign-ins read again every minute", () => {
+      const databaseSilent = new Error("Query read timeout");
+      const openBoth = async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        cleanups.push(async () => void vi.useRealTimers());
+        const f = await phoneFixture();
+        const phone = f.connect((await mintPhone(f)).token, "", phoneHeaders);
+        const browser = f.connect((await mintBrowser(f)).token, "", browserHeaders);
+        expect(await Promise.all([phone.status, browser.status])).toEqual([101, 101]);
+        f.readSessions.mockClear();
+        return { f, phone, browser };
+      };
+
+      it("and stay open when the second read works, except a sign-in that read finds gone", async () => {
+        const { f, phone, browser } = await openBoth();
+        f.sessionRows.delete("phone-session");
+        f.readSessions.mockRejectedValueOnce(databaseSilent);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        await phone.closed;
+        expect(f.readSessions.mock.calls).toEqual([
+          [["phone-session", "browser-session"]],
+          [["phone-session", "browser-session"]],
+        ]);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        expect(f.readSessions).toHaveBeenLastCalledWith(["browser-session"]);
+        expect(browser.ws.readyState).toBe(WebSocket.OPEN);
+      });
+
+      it("and all close when both reads fail", async () => {
+        const { f, phone, browser } = await openBoth();
+        f.readSessions.mockRejectedValueOnce(databaseSilent).mockRejectedValueOnce(databaseSilent);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        await Promise.all([phone.closed, browser.closed]);
+        expect(f.readSessions).toHaveBeenCalledTimes(2);
+      });
+
+      it("and all close at one deadline for both reads", async () => {
+        const { f, phone, browser } = await openBoth();
+        const deadline = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+        const unanswered = () => new Promise<never>(() => {});
+        f.readSessions.mockRejectedValueOnce(databaseSilent).mockImplementation(unanswered);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        expect(f.readSessions).toHaveBeenCalledTimes(2);
+        expect(timeout).toHaveBeenCalledTimes(1);
+        deadline.abort();
+        await Promise.all([phone.closed, browser.closed]);
+      });
+
+      it("and all close without a second read once the deadline has passed", async () => {
+        const { f, phone, browser } = await openBoth();
+        const deadline = new AbortController();
+        vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+        f.readSessions.mockImplementation(() => new Promise<never>(() => {}));
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        deadline.abort();
+        await Promise.all([phone.closed, browser.closed]);
+        expect(f.readSessions).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
 

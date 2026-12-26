@@ -21,6 +21,7 @@ import {
   dataDiskVolumeErrors,
   relayDeploymentCheck,
   relayDeploymentError,
+  rollingUpdateSteps,
 } from "../tools/self-host/config.mjs";
 import { parseRecoveryArguments, recoveryComposeArgs } from "./self-host/recovery.mjs";
 import {
@@ -59,6 +60,53 @@ test("auth, relay, and share links advertise the same public origin and exchange
     api.DOHC_AUTH_TRUSTED_PROXIES,
     `${compose.services.gateway.networks.dohc.ipv4_address},${compose.services["share-web"].networks.dohc.ipv4_address}`,
   );
+});
+
+test("the Node services check their health every 30 seconds, and a start still succeeds or fails within its wait", () => {
+  const seconds = (value) => Number(/^(\d+)s$/.exec(value)?.[1]);
+  const waits = rollingUpdateSteps(settings(), new Set());
+  const starts = [
+    // A check fails in about half a second, but workspace-api's waits 3 s for a Postgres that doesn't answer.
+    { name: "workspace-api", startPeriod: "100s", failedCheck: 3.1, slowestStart: 159 },
+    { name: "sync-relay", startPeriod: "360s", failedCheck: 0.5, slowestStart: 405 },
+    { name: "share-web", startPeriod: "50s", failedCheck: 0.5, slowestStart: 110 },
+  ];
+  for (const { name, startPeriod, failedCheck, slowestStart } of starts) {
+    const { test: command, ...timing } = compose.services[name].healthcheck;
+    assert.deepEqual(command, ["CMD", "node", "/app/tools/self-host/health.mjs", name]);
+    // No start_interval: Compose 2.24.4, the oldest we support, refuses it on Docker Engine older than 25.
+    // workspace-api keeps an idle database connection for longer than this interval: accountPool.ts.
+    assert.deepEqual(
+      timing,
+      {
+        interval: "30s",
+        timeout: "5s",
+        retries: 3,
+        start_period: startPeriod,
+      },
+      name,
+    );
+    const step = waits.find((args) => args.includes("--wait") && args.includes(name));
+    const wait = Number(step[step.indexOf("--wait-timeout") + 1]);
+    // The last check that can still pass ends by now, on every Docker Engine. If it fails, the service is unhealthy.
+    const latest =
+      seconds(timing.start_period) +
+      seconds(timing.timeout) +
+      timing.retries * (seconds(timing.interval) + seconds(timing.timeout));
+    assert.ok(
+      latest <= wait,
+      `${name}: the last check ends after ${latest} s, but its wait is ${wait} s`,
+    );
+    // Failed checks count only after the start period, and the first can come right after it. Docker counts each
+    // interval from the end of the check before.
+    const lastChance =
+      seconds(timing.start_period) +
+      (timing.retries - 1) * (seconds(timing.interval) + failedCheck);
+    assert.ok(
+      lastChance >= slowestStart,
+      `${name}: a start that takes ${slowestStart} s can fail after ${lastChance} s`,
+    );
+  }
 });
 
 test("fresh configuration generates independent secrets and refuses invalid private endpoints", () => {
