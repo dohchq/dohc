@@ -693,12 +693,9 @@ impl ActorHandle {
         path: String,
     ) -> Result<bool, RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_file_holds::request_retry_in(tx, &workspace_id, &path)
-            })? {
-                TxnOutcome::Committed(retried) => Ok(retried),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -711,12 +708,9 @@ impl ActorHandle {
         correlation_id: String,
     ) -> Result<String, RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_first_imports::begin_in(tx, &workspace_id, &correlation_id)
-            })? {
-                TxnOutcome::Committed(correlation_id) => Ok(correlation_id),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -736,12 +730,9 @@ impl ActorHandle {
 
     pub async fn finish_first_import(&self, workspace_id: String) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_first_imports::finish_in(tx, &workspace_id)
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -764,16 +755,12 @@ impl ActorHandle {
         moment_id: String,
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 dohc_engine_domain::clear_capture_recovery_in(tx, &workspace_id, &moment_id)
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
-    // --- Synchronous API (must be used outside a runtime) ---
 
     /// Capture and index text against one reconcile-owned policy snapshot.
     #[allow(
@@ -901,7 +888,6 @@ impl ActorHandle {
             inputs.len(),
             false,
         );
-        let token: CancellationToken = CancellationToken::new();
         let mut result = Err(RuntimeError::ActorUnavailable);
         let mut completed: Vec<_> = inputs.iter().map(|_| None).collect();
         let mut indices: Vec<_> = (0..inputs.len()).collect();
@@ -925,21 +911,11 @@ impl ActorHandle {
                 }
                 _ => Arc::default(),
             };
-            let (
-                batch_inputs,
-                search_policy,
-                leases,
-                faults,
-                token,
-                root_dir,
-                root_guard,
-                self_writes,
-            ) = (
+            let (batch_inputs, search_policy, leases, faults, root_dir, root_guard, self_writes) = (
                 inputs.clone(),
                 search_policy.clone(),
                 leases.clone(),
                 faults.clone(),
-                token.clone(),
                 root_dir.clone(),
                 root_guard.clone(),
                 self_writes.clone(),
@@ -954,7 +930,6 @@ impl ActorHandle {
                             &search_policy,
                             &leases,
                             faults.as_ref(),
-                            &token,
                             (&root_dir, root_guard.as_ref()),
                             folds,
                         )
@@ -1097,10 +1072,7 @@ impl ActorHandle {
                     now_ms,
                 )
             })?;
-            match outcome {
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-                TxnOutcome::Committed(_) => Ok(()),
-            }
+            super::committed(outcome).map(drop)
         })
     }
 
@@ -1548,10 +1520,11 @@ pub(super) fn take_in_for_publish(
     text: Option<String>,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<dohc_engine_domain::AutomationClaim>, RuntimeError> {
     let leases = LeaseRegistry::new();
     let Some(text) = text else {
-        return capture_ingest_binary_on_store(store, &input, &leases, faults, token).map(drop);
+        capture_ingest_binary_on_store(store, &input, &leases, faults, token)?;
+        return Ok(Vec::new());
     };
     let input = CaptureIngest {
         workspace_id: input.workspace_id,
@@ -1567,7 +1540,8 @@ pub(super) fn take_in_for_publish(
         claim_foreign_head: input.claim_foreign_head,
     };
     let indexing = CaptureIndexing::ReadRoot(root.to_path_buf());
-    capture_ingest_on_store(store, &input, &indexing, &leases, faults, token).map(drop)
+    capture_ingest_on_store(store, &input, &indexing, &leases, faults, token)
+        .map(|write| write.automation_claims)
 }
 
 fn capture_ingest_on_store(
@@ -1605,24 +1579,20 @@ fn capture_ingest_on_store(
         capture_ingest_in_tx(tx, input, indexing, leases, None)
     }) {
         Err(error) if held_outside(&error) => {
-            match store.write_with(faults, |tx| record_held_outside_change_in(tx, input))? {
-                TxnOutcome::Committed(()) => {
-                    return Err(RuntimeError::CaptureFileHeld {
-                        path: input.path.clone(),
-                    });
-                }
-                TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-            }
+            super::committed(
+                store.write_with(faults, |tx| record_held_outside_change_in(tx, input))?,
+            )?;
+            return Err(RuntimeError::CaptureFileHeld {
+                path: input.path.clone(),
+            });
         }
         Err(error) if unrepresentable(&error) => {
-            match store.write_with(faults, |tx| record_capture_file_hold_in(tx, input))? {
-                TxnOutcome::Committed(()) => {
-                    return Err(RuntimeError::CaptureFileHeld {
-                        path: input.path.clone(),
-                    });
-                }
-                TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-            }
+            super::committed(
+                store.write_with(faults, |tx| record_capture_file_hold_in(tx, input))?,
+            )?;
+            return Err(RuntimeError::CaptureFileHeld {
+                path: input.path.clone(),
+            });
         }
         Err(error @ RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
             if clear_unowned_capture_hold(store, &input.workspace_id, &input.path, faults)? {
@@ -1634,10 +1604,7 @@ fn capture_ingest_on_store(
         }
         result => result?,
     };
-    match outcome {
-        TxnOutcome::Committed(result) => Ok(result),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(outcome)
 }
 
 fn pending_placement_in(
@@ -1671,12 +1638,10 @@ fn clear_unowned_capture_hold(
     {
         return Ok(false);
     }
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         capture_file_holds::clear_in(tx, workspace_id, path)
-    })? {
-        TxnOutcome::Committed(()) => Ok(true),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)?;
+    Ok(true)
 }
 
 fn unrepresentable(error: &RuntimeError) -> bool {
@@ -2152,8 +2117,7 @@ fn capture_ingest_in_tx(
                 &result.snapshot.object_id,
                 &result.snapshot.path,
                 &result.snapshot.text,
-            )
-            .map_err(RuntimeError::from)?,
+            )?,
             CaptureIndexing::UseSnapshot(policy) => update_file_search_index_for_capture(
                 tx,
                 policy,
@@ -2163,8 +2127,7 @@ fn capture_ingest_in_tx(
                 &result.snapshot.path,
                 &result.snapshot.text,
                 result.moment.before_present,
-            )
-            .map_err(RuntimeError::from)?,
+            )?,
         }
     }
     #[cfg(feature = "fault-injection")]
@@ -2183,8 +2146,7 @@ fn capture_ingest_in_tx(
             &result.moment.moment_id,
             result.deduped,
         ),
-    }
-    .map_err(RuntimeError::from)?;
+    }?;
     #[cfg(feature = "fault-injection")]
     drop(journal_phase);
     // An alias change may have released the hold before this observation.
@@ -2224,14 +2186,12 @@ fn capture_ingest_in_tx(
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn capture_ingest_batch_with_reader_on_store(
     store: &mut EngineStore,
     inputs: &[CaptureIngest],
     search_policy: &Arc<SearchPolicySnapshot>,
     leases: &LeaseRegistry,
     faults: &dyn FaultInjector,
-    token: &CancellationToken,
     workspace_root: (&std::path::Path, &dyn WorkspaceRootGuard),
     folds: Arc<reader::PreparedFolds>,
 ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
@@ -2261,9 +2221,6 @@ fn capture_ingest_batch_with_reader_on_store(
         }
         .into());
     }
-    if token.is_cancelled() {
-        return Err(RuntimeError::Cancelled);
-    }
     if inputs.iter().any(|input| {
         input.workspace_id != first.workspace_id || input.version_id != first.version_id
     }) {
@@ -2286,9 +2243,6 @@ fn capture_ingest_batch_with_reader_on_store(
         if bootstrap_main {
             ensure_main_version_in_tx(tx, &first.workspace_id, &first.version_id, first.now_ms)?;
         }
-        if token.is_cancelled() {
-            return Err(RuntimeError::Cancelled);
-        }
         validate_workspace_root(root_dir, Some(root_guard))?;
         let indexing = reader::indexing(
             CaptureIndexing::UseSnapshot(Arc::clone(search_policy)),
@@ -2304,7 +2258,7 @@ fn capture_ingest_batch_with_reader_on_store(
         // common case pays one savepoint per batch rather than one per file.
         tx.execute_batch("SAVEPOINT dohc_capture_batch_fast")
             .map_err(StorageError::persist_public)?;
-        match capture_ingest_batch_all_or_none_in_tx(tx, inputs, &indexing, leases) {
+        match capture_ingest_batch_all_or_none_in_tx(tx, first, inputs, &indexing, leases) {
             Ok(results) => {
                 tx.execute_batch("RELEASE dohc_capture_batch_fast")
                     .map_err(StorageError::persist_public)?;
@@ -2316,7 +2270,9 @@ fn capture_ingest_batch_with_reader_on_store(
                      RELEASE dohc_capture_batch_fast",
                 )
                 .map_err(StorageError::persist_public)?;
-                capture_ingest_batch_with_item_savepoints_in_tx(tx, inputs, &indexing, leases)
+                capture_ingest_batch_with_item_savepoints_in_tx(
+                    tx, first, inputs, &indexing, leases,
+                )
             }
         }
     })?;
@@ -2338,13 +2294,11 @@ fn capture_ingest_batch_with_reader_on_store(
 
 fn capture_ingest_batch_all_or_none_in_tx(
     tx: &Transaction<'_>,
+    first: &CaptureIngest,
     inputs: &[CaptureIngest],
     indexing: &CaptureIndexing,
     leases: &LeaseRegistry,
 ) -> Result<Vec<WriteResult>, RuntimeError> {
-    let first = inputs.first().ok_or(DomainError::InvalidInput {
-        reason: "capture batch is empty",
-    })?;
     let mut results = Vec::with_capacity(inputs.len());
     let mut batch = CaptureBatchSharedContext::new(tx, first)?;
     for input in inputs {
@@ -2357,13 +2311,11 @@ fn capture_ingest_batch_all_or_none_in_tx(
 
 fn capture_ingest_batch_with_item_savepoints_in_tx(
     tx: &Transaction<'_>,
+    first: &CaptureIngest,
     inputs: &[CaptureIngest],
     indexing: &CaptureIndexing,
     leases: &LeaseRegistry,
 ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
-    let first = inputs.first().ok_or(DomainError::InvalidInput {
-        reason: "capture batch is empty",
-    })?;
     let mut results = Vec::with_capacity(inputs.len());
     let mut batch = CaptureBatchSharedContext::new(tx, first)?;
     for input in inputs {
@@ -2498,11 +2450,9 @@ fn capture_ingest_binary_on_store(
                 &input.workspace_id,
                 &input.version_id,
                 &result.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
-        journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment_id, result.deduped)
-            .map_err(RuntimeError::from)?;
+        journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment_id, result.deduped)?;
         result.pending_placement =
             pending_placement_in(tx, &input.workspace_id, &input.path, hold.is_some())?;
         result.released_capture_hold = hold.is_some();
@@ -2531,10 +2481,7 @@ fn capture_ingest_binary_on_store(
         }
         result => result?,
     };
-    match outcome {
-        TxnOutcome::Committed(result) => Ok(result),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(outcome)
 }
 
 pub(super) fn ensure_no_pending_undo_placement(
@@ -3088,8 +3035,7 @@ fn capture_retire_on_store(
                 _ => capture_retire_in_tx(tx, input),
             }
             .map(Some),
-        }
-        .map_err(RuntimeError::from)?;
+        }?;
         // The file is still there, so whatever waits for it keeps waiting.
         let Some(mut result) = retired else {
             let stays = CaptureRetireResult {
@@ -3128,35 +3074,25 @@ fn capture_retire_on_store(
                 &input.workspace_id,
                 &input.version_id,
                 &retired.object.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
-        if let Some(retired) = result.retired.as_ref() {
-            if !result.deduped && !retired.deduped {
-                journal_moment_outbound_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &retired.moment.moment_id,
-                    false,
-                )
-                .map_err(RuntimeError::from)?;
-                asset_jobs = delete_owned_scene_assets_in_tx(tx, retired)?;
-                dohc_engine_sync::retire_ydoc_lineage_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &input.version_id,
-                    &retired.object.object_id,
-                )
-                .map_err(RuntimeError::from)?;
-            } else {
-                journal_moment_outbound_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &retired.moment.moment_id,
-                    true,
-                )
-                .map_err(RuntimeError::from)?;
-            }
+        if let Some(retired) = result.retired.as_ref()
+            && !result.deduped
+            && !retired.deduped
+        {
+            journal_moment_outbound_in_tx(
+                tx,
+                &input.workspace_id,
+                &retired.moment.moment_id,
+                false,
+            )?;
+            asset_jobs = delete_owned_scene_assets_in_tx(tx, retired)?;
+            dohc_engine_sync::retire_ydoc_lineage_in_tx(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &retired.object.object_id,
+            )?;
         }
         result.pending_placement =
             pending_placement_in(tx, &input.workspace_id, &input.path, hold.is_some())?;

@@ -204,33 +204,8 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<WriteResult, RuntimeError> {
-        let root_dir: Option<PathBuf> = None;
-        self.run(move |store, cache| {
-            let selective = input.metadata_origin != "restore";
-            with_local_file_mutation_cache_evict(
-                cache,
-                || {
-                    versioned_text_write_on_store(
-                        store,
-                        &input,
-                        root_dir.as_deref(),
-                        None,
-                        faults.as_ref(),
-                        &token,
-                    )
-                },
-                |result| {
-                    selective.then(|| {
-                        DocKey::new(
-                            &result.snapshot.workspace_id,
-                            &result.snapshot.version_id,
-                            &result.snapshot.object_id,
-                        )
-                    })
-                },
-            )
-        })
-        .await
+        self.write_text_with_options(input, None, None, faults, token)
+            .await
     }
 
     /// Execute an RPC text write with its FTS row in the same transaction.
@@ -253,7 +228,24 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<WriteResult, RuntimeError> {
-        let root_dir: Option<PathBuf> = Some(root_dir);
+        self.write_text_with_options(
+            input,
+            Some(root_dir),
+            restore_before_moment_id,
+            faults,
+            token,
+        )
+        .await
+    }
+
+    async fn write_text_with_options(
+        &self,
+        input: WriteText,
+        root_dir: Option<PathBuf>,
+        restore_before_moment_id: Option<String>,
+        faults: Arc<dyn FaultInjector>,
+        token: CancellationToken,
+    ) -> Result<WriteResult, RuntimeError> {
         self.run(move |store, cache| {
             let selective =
                 restore_before_moment_id.is_none() && input.metadata_origin != "restore";
@@ -332,6 +324,7 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<TextWriteExecutionResult, RuntimeError> {
+        let claims = self.claims.clone();
         self.run(move |store, cache| {
             with_local_file_mutation_cache_reset(cache, || {
                 if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
@@ -339,7 +332,7 @@ impl ActorHandle {
                     let (expected, now) = (conditions.expected_sha256.as_deref(), input.now_ms);
                     let faults = faults.as_ref();
                     take_in_named_disk(
-                        store, &root, ws, version, at, expected, now, faults, &token,
+                        store, &root, ws, version, at, expected, now, faults, &token, &claims,
                     )?;
                 }
                 let write = versioned_text_write_with_publication_on_store(
@@ -408,6 +401,7 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<BinaryWriteExecutionResult, RuntimeError> {
+        let claims = self.claims.clone();
         self.run(move |store, cache| {
             with_local_file_mutation_cache_reset(cache, || {
                 if restore_before_moment_id.is_none() && input.metadata_origin != "restore" {
@@ -415,7 +409,7 @@ impl ActorHandle {
                     let (expected, now) = (conditions.expected_sha256.as_deref(), input.now_ms);
                     let faults = faults.as_ref();
                     take_in_named_disk(
-                        store, &root, ws, version, at, expected, now, faults, &token,
+                        store, &root, ws, version, at, expected, now, faults, &token, &claims,
                     )?;
                 }
                 versioned_binary_write_conditioned_on_store(
@@ -481,7 +475,8 @@ impl ActorHandle {
     /// `confirm_absent` marks a delete whose reason is that the file is gone
     /// from disk, observed off the actor. The actor confirms it on its own
     /// thread and refuses with a retryable error while anything is at the path
-    /// or an unfinished replace moved it aside.
+    /// or an unfinished replace moved it aside. An expected digest requires
+    /// an existing file, so it cannot be combined with this condition.
     #[allow(clippy::too_many_arguments)]
     pub async fn versioned_text_delete_expected_object(
         &self,
@@ -930,34 +925,18 @@ pub(super) fn with_local_file_batch_cache_evict<T, E>(
     key_of: impl Fn(&T) -> Result<DocKey, dohc_engine_collab::CollabError>,
 ) -> Result<Vec<Result<T, E>>, E> {
     let outcome = mutation();
-    match &outcome {
-        Ok(items) => {
-            let mut keys = Vec::with_capacity(items.len());
-            let mut complete = true;
-            for item in items {
-                match item {
-                    Ok(value) => match key_of(value) {
-                        Ok(key) => keys.push(key),
-                        Err(_) => {
-                            complete = false;
-                            break;
-                        }
-                    },
-                    Err(_) => {
-                        complete = false;
-                        break;
-                    }
-                }
-            }
-            if complete {
-                for key in &keys {
-                    doc_cache.remove(key);
-                }
-            } else {
-                doc_cache.clear();
-            }
+    let keys = outcome.as_ref().ok().and_then(|items| {
+        items
+            .iter()
+            .map(|item| key_of(item.as_ref().ok()?).ok())
+            .collect::<Option<Vec<_>>>()
+    });
+    if let Some(keys) = keys {
+        for key in keys {
+            doc_cache.remove(&key);
         }
-        Err(_) => doc_cache.clear(),
+    } else {
+        doc_cache.clear();
     }
     outcome
 }
@@ -1009,7 +988,7 @@ pub(super) fn versioned_text_write_with_publication_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    dohc_engine_domain::validate_write_input(input).map_err(RuntimeError::from)?;
+    dohc_engine_domain::validate_write_input(input)?;
     // The write's author names who changed the record's fields: an agent, an
     // automation at its chain depth, or a person.
     let (actor, attribution) =
@@ -1062,8 +1041,7 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 dohc_engine_domain::write_published_text_in_tx(tx, input, conditions)
             }
             (None, None) => write_text_in_tx(tx, input),
-        }
-        .map_err(RuntimeError::from)?;
+        }?;
         if !result.deduped && conditions.is_some() {
             ensure_publication_version(tx, &input.workspace_id, &input.version_id)?;
         }
@@ -1155,16 +1133,14 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 &result.snapshot.object_id,
                 &result.snapshot.path,
                 &result.snapshot.text,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
         journal_moment_outbound_in_tx(
             tx,
             &input.workspace_id,
             &result.moment.moment_id,
             result.deduped,
-        )
-        .map_err(RuntimeError::from)?;
+        )?;
         if let Some(commit_hook) = commit_hook {
             commit_hook(tx)?;
         }
@@ -1275,8 +1251,7 @@ fn versioned_binary_write_conditioned_on_store(
             fingerprint.as_deref(),
             restore_before_moment_id,
             !puts_back,
-        )
-        .map_err(RuntimeError::from)?;
+        )?;
         if !replayed
             && conditions.is_some_and(|conditions| {
                 conditions.create_only || conditions.expected_sha256.is_some()
@@ -1315,16 +1290,14 @@ fn versioned_binary_write_conditioned_on_store(
                 &input.workspace_id,
                 &input.version_id,
                 &result.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
         journal_moment_outbound_in_tx(
             tx,
             &input.workspace_id,
             &result.moment.moment_id,
             result.deduped,
-        )
-        .map_err(RuntimeError::from)?;
+        )?;
         Ok::<_, RuntimeError>(result)
     })?;
     let result = match outcome {
@@ -1367,6 +1340,7 @@ fn take_in_named_disk(
     now_ms: i64,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
+    claims: &super::ClaimAnnouncer,
 ) -> Result<(), RuntimeError> {
     use dohc_engine_files::materialize::{
         PublicationTarget, placement_is_held_in, read_publication_target,
@@ -1424,8 +1398,13 @@ fn take_in_named_disk(
         track_large: false,
     };
     match super::capture::take_in_for_publish(store, root, input, text, faults, token) {
+        Ok(captured) => {
+            // Capture committed independently of the publication that follows.
+            claims.announce(&captured);
+            Ok(())
+        }
         Err(error @ (RuntimeError::Cancelled | RuntimeError::OperationCrashed)) => Err(error),
-        _ => Ok(()),
+        Err(_) => Ok(()),
     }
 }
 
@@ -1551,11 +1530,16 @@ fn disk_not_taken_in(
         }
         PublicationTarget::Bytes(_) => {}
     }
-    Ok(match (sync_conflict_at(tx, job)?, tracked) {
-        (true, _) => DiskNotTakenIn::Conflict,
-        (false, false) => DiskNotTakenIn::Untracked,
-        (false, true) => DiskNotTakenIn::NameTheHash,
-    })
+    Ok(
+        match (
+            sync_conflict_at(tx, &job.workspace_id, &job.target_path)?,
+            tracked,
+        ) {
+            (true, _) => DiskNotTakenIn::Conflict,
+            (false, false) => DiskNotTakenIn::Untracked,
+            (false, true) => DiskNotTakenIn::NameTheHash,
+        },
+    )
 }
 
 /// Whether capture holds bytes it could not take in at the job's path.
@@ -1580,13 +1564,14 @@ fn path_held(
 /// beside the file.
 fn sync_conflict_at(
     tx: &rusqlite::Transaction<'_>,
-    job: &dohc_engine_storage::MaterializationJob,
+    workspace_id: &str,
+    path: &str,
 ) -> Result<bool, RuntimeError> {
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
            AND target_path=?2 AND status='conflict'
            AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
-        params![job.workspace_id, job.target_path],
+        params![workspace_id, path],
         |row| row.get(0),
     )
     .map_err(|error| StorageError::corrupt_public(error).into())
@@ -1605,15 +1590,7 @@ fn replaced_version_set_aside(
     let Ok(path) = dohc_engine_domain::validate_plaintext_storable_path(path) else {
         return Ok(false);
     };
-    let conflicted: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
-               AND target_path=?2 AND status='conflict'
-               AND job_id NOT GLOB 'authored-mat_*' AND job_id NOT GLOB 'binary-mat_*')",
-            params![workspace_id, path],
-            |row| row.get(0),
-        )
-        .map_err(StorageError::corrupt_public)?;
+    let conflicted = sync_conflict_at(tx, workspace_id, &path)?;
     Ok(conflicted && !dohc_engine_domain::head_on_disk_at(tx, workspace_id, version_id, &path)?)
 }
 
@@ -1767,8 +1744,8 @@ fn versioned_text_rename_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
-    let result = VersionedTextStore::new(store)
-        .rename_text_file_with(input, faults, |tx, result| {
+    let result =
+        VersionedTextStore::new(store).rename_text_file_with(input, faults, |tx, result| {
             if !result.deduped {
                 let resulting = if result.moment.after_content_kind == "text" {
                     dohc_engine_sync::ResultingHead::Text {
@@ -1820,8 +1797,7 @@ fn versioned_text_rename_on_store(
                 result.deduped,
             )?;
             Ok(())
-        })
-        .map_err(RuntimeError::from)?;
+        })?;
     if result.moment.after_content_kind == "binary" {
         let write_ready = materialize_expected_job(
             store,
@@ -1887,6 +1863,14 @@ fn versioned_text_delete_on_store(
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
+    // A disk digest requires an existing file. No disk state can also
+    // satisfy an absence guard, even if the path changes between probes.
+    if confirm_absent && expected_sha256.is_some() {
+        return Err(DomainError::InvalidInput {
+            reason: "delete-requires-both-present-and-absent",
+        }
+        .into());
+    }
     if let Some(expected) = expected_sha256 {
         return checked_delete_on_store(
             store,
@@ -1922,31 +1906,25 @@ fn versioned_text_delete_on_store(
         }
         // Even a file already gone from disk keeps its head while this computer owns it live.
         refuse_owned_page(tx, &input.workspace_id, &input.version_id, &input.path)?;
-        let result = dohc_engine_domain::delete_text_in_tx_checked(tx, input, expected_object_id, None)
-            .map_err(RuntimeError::from)?;
+        let result = dohc_engine_domain::delete_text_in_tx_checked(tx, input, expected_object_id, None)?;
         let asset_jobs = if !result.deduped {
             delete_file_search_index(
                 tx,
                 &input.workspace_id,
                 &input.version_id,
                 &result.object.object_id,
-            )
-            .map_err(RuntimeError::from)?;
-            enqueue_binary_delete(tx, &result).map_err(RuntimeError::from)?;
-            journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment.moment_id, false)
-                .map_err(RuntimeError::from)?;
+            )?;
+            enqueue_binary_delete(tx, &result)?;
+            journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment.moment_id, false)?;
             let asset_jobs = delete_owned_scene_assets_in_tx(tx, &result)?;
             dohc_engine_sync::retire_ydoc_lineage_in_tx(
                 tx,
                 &input.workspace_id,
                 &input.version_id,
                 &result.object.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
             asset_jobs
         } else {
-            journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment.moment_id, true)
-                .map_err(RuntimeError::from)?;
             scene_asset_delete_jobs_in_tx(tx, &result)?
         };
         Ok::<_, RuntimeError>((result, asset_jobs))
@@ -2660,8 +2638,7 @@ pub(super) fn delete_owned_scene_assets_in_tx(
                 author_json: drawing_delete.moment.author_json.clone(),
                 now_ms: drawing_delete.moment.recorded_at_ms,
             },
-        )
-        .map_err(RuntimeError::from)?;
+        )?;
         delete_file_search_index(
             tx,
             &asset_delete.before.workspace_id,
@@ -2669,7 +2646,7 @@ pub(super) fn delete_owned_scene_assets_in_tx(
             &asset_delete.object.object_id,
         )
         .map_err(search_domain)?;
-        if enqueue_binary_delete(tx, &asset_delete).map_err(RuntimeError::from)? {
+        if enqueue_binary_delete(tx, &asset_delete)? {
             jobs.push((
                 binary_delete_job_id(&asset_delete.moment.moment_id),
                 asset_delete.moment.recorded_at_ms,
@@ -2680,39 +2657,32 @@ pub(super) fn delete_owned_scene_assets_in_tx(
             &asset_delete.before.workspace_id,
             &asset_delete.moment.moment_id,
             false,
-        )
-        .map_err(RuntimeError::from)?;
+        )?;
     }
     Ok(jobs)
 }
 
-fn scene_asset_restore_identity(
+// The retained delete moment owns the old object id. Both the new head
+// and its moment need stable ids so replay can recognize them.
+fn scene_asset_restore_ids(
     workspace_id: &str,
     version_id: &str,
     drawing_rollback_moment_id: &str,
     asset_delete_moment_id: &str,
-) -> String {
-    format!("{workspace_id}\0{version_id}\0{drawing_rollback_moment_id}\0{asset_delete_moment_id}")
-}
-
-fn scene_asset_restore_moment_id(
-    workspace_id: &str,
-    version_id: &str,
-    drawing_rollback_moment_id: &str,
-    asset_delete_moment_id: &str,
-) -> String {
-    format!(
+    path: &str,
+) -> (String, String) {
+    let identity = format!(
+        "{workspace_id}\0{version_id}\0{drawing_rollback_moment_id}\0{asset_delete_moment_id}"
+    );
+    let moment_id = format!(
         "moment-scene-asset-rollback-{}",
-        hex_sha256(
-            scene_asset_restore_identity(
-                workspace_id,
-                version_id,
-                drawing_rollback_moment_id,
-                asset_delete_moment_id,
-            )
-            .as_bytes()
-        )
-    )
+        hex_sha256(identity.as_bytes())
+    );
+    let object_id = format!(
+        "scene-asset-rollback-object-{}",
+        hex_sha256(format!("{identity}\0{path}").as_bytes())
+    );
+    (moment_id, object_id)
 }
 
 fn scene_asset_delete_moments(
@@ -3051,6 +3021,14 @@ fn versioned_text_rollback_on_store(
             Ok(())
         },
     )?;
+    let finish =
+        move |materialize_enqueued, materialized, materialize_outcome| RollbackExecutionResult {
+            automation_claims,
+            deduped,
+            materialize_enqueued,
+            materialized,
+            materialize_outcome,
+        };
     if deduped && restored_asset_jobs.is_empty() {
         restored_asset_jobs = match restored_scene_asset_jobs_on_store(
             store,
@@ -3069,13 +3047,7 @@ fn versioned_text_rollback_on_store(
                     "engine: rollback committed but loading its drawing asset restore jobs failed: \
                      {error}"
                 );
-                return Ok(RollbackExecutionResult {
-                    automation_claims: automation_claims.clone(),
-                    deduped,
-                    materialize_enqueued: true,
-                    materialized: false,
-                    materialize_outcome: PostCommitMaterializeOutcome::Error,
-                });
+                return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
             }
         };
     }
@@ -3099,13 +3071,7 @@ fn versioned_text_rollback_on_store(
         }
         _ => {
             eprintln!("engine: rollback committed but loading its restore job(s) failed");
-            return Ok(RollbackExecutionResult {
-                automation_claims: automation_claims.clone(),
-                deduped,
-                materialize_enqueued: true,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
         }
     };
     let has_jobs = job.is_some() || rename_write_job.is_some() || rename_delete_job.is_some();
@@ -3127,13 +3093,7 @@ fn versioned_text_rollback_on_store(
                 "engine: rollback committed but active-version lookup failed; \
                  restore remains pending for normal replay: {error}"
             );
-            return Ok(RollbackExecutionResult {
-                automation_claims: automation_claims.clone(),
-                deduped,
-                materialize_enqueued: true,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
         }
     };
     let target_is_active = active_version.version_id == input.version_id;
@@ -3165,21 +3125,13 @@ fn versioned_text_rollback_on_store(
                 "engine: rollback committed but reconciling the active disk projection failed: \
                  {error}"
             );
-            return Ok(RollbackExecutionResult {
-                automation_claims: automation_claims.clone(),
-                deduped,
-                materialize_enqueued: true,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
         }
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: has_jobs || !restored_asset_jobs.is_empty(),
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-        });
+        return Ok(finish(
+            has_jobs || !restored_asset_jobs.is_empty(),
+            false,
+            PostCommitMaterializeOutcome::Skipped,
+        ));
     }
     let asset_materialize_outcome = materialize_restored_scene_assets(
         store,
@@ -3189,40 +3141,24 @@ fn versioned_text_rollback_on_store(
         self_writes,
         faults,
     );
-    if asset_materialize_outcome != PostCommitMaterializeOutcome::Applied
-        && !restored_asset_jobs.is_empty()
-    {
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: true,
-            materialized: false,
-            materialize_outcome: asset_materialize_outcome,
-        });
+    if asset_materialize_outcome != PostCommitMaterializeOutcome::Applied {
+        return Ok(finish(true, false, asset_materialize_outcome));
     }
     if !has_jobs {
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: !restored_asset_jobs.is_empty(),
-            materialized: !restored_asset_jobs.is_empty(),
-            materialize_outcome: if restored_asset_jobs.is_empty() {
+        return Ok(finish(
+            !restored_asset_jobs.is_empty(),
+            !restored_asset_jobs.is_empty(),
+            if restored_asset_jobs.is_empty() {
                 PostCommitMaterializeOutcome::Skipped
             } else {
                 PostCommitMaterializeOutcome::Applied
             },
-        });
+        ));
     }
 
     if let Some(job) = job {
         if deduped && job.status != JobStatus::Pending {
-            return Ok(RollbackExecutionResult {
-                automation_claims: automation_claims.clone(),
-                deduped: true,
-                materialize_enqueued: false,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-            });
+            return Ok(finish(false, false, PostCommitMaterializeOutcome::Skipped));
         }
         let (materialized, materialize_outcome) = match job.status {
             JobStatus::Complete => (true, PostCommitMaterializeOutcome::Applied),
@@ -3240,34 +3176,16 @@ fn versioned_text_rollback_on_store(
                 (false, PostCommitMaterializeOutcome::Conflict)
             }
         };
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: true,
-            materialized,
-            materialize_outcome,
-        });
+        return Ok(finish(true, materialized, materialize_outcome));
     }
 
     let (Some(write_job), Some(delete_job)) = (rename_write_job, rename_delete_job) else {
         eprintln!("engine: rollback committed with an incomplete rename restore job pair");
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: true,
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Error,
-        });
+        return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
     };
     if deduped && write_job.status != JobStatus::Pending && delete_job.status != JobStatus::Pending
     {
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped: true,
-            materialize_enqueued: false,
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-        });
+        return Ok(finish(false, false, PostCommitMaterializeOutcome::Skipped));
     }
     let (write_materialized, write_outcome) = match write_job.status {
         JobStatus::Complete => (true, PostCommitMaterializeOutcome::Applied),
@@ -3299,24 +3217,12 @@ fn versioned_text_rollback_on_store(
                  failed: {error}"
             );
         }
-        return Ok(RollbackExecutionResult {
-            automation_claims: automation_claims.clone(),
-            deduped,
-            materialize_enqueued: true,
-            materialized: false,
-            materialize_outcome: write_outcome,
-        });
+        return Ok(finish(true, false, write_outcome));
     }
     let delete_job = match store.load_materialization_job(&delete_job.job_id) {
         Ok(Some(job)) => job,
         Ok(None) | Err(_) => {
-            return Ok(RollbackExecutionResult {
-                automation_claims: automation_claims.clone(),
-                deduped,
-                materialize_enqueued: true,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(true, false, PostCommitMaterializeOutcome::Error));
         }
     };
     let (materialized, materialize_outcome) = match delete_job.status {
@@ -3335,13 +3241,7 @@ fn versioned_text_rollback_on_store(
         JobStatus::Cancelled => (true, PostCommitMaterializeOutcome::Superseded),
         JobStatus::Conflict => (false, PostCommitMaterializeOutcome::Conflict),
     };
-    Ok(RollbackExecutionResult {
-        automation_claims: automation_claims.clone(),
-        deduped,
-        materialize_enqueued: true,
-        materialized,
-        materialize_outcome,
-    })
+    Ok(finish(true, materialized, materialize_outcome))
 }
 
 /// A write that brings a deleted drawing back brings back the images deleted
@@ -3591,23 +3491,12 @@ fn restore_scene_assets_in_tx(
             Some(Some(present)) if present == sha256 => continue,
             Some(_) => return Err(DomainError::TargetPathExists),
         }
-        let identity = scene_asset_restore_identity(
+        let (restore_moment_id, restore_object_id) = scene_asset_restore_ids(
             workspace_id,
             version_id,
             drawing_rollback_moment_id,
             &delete_moment_id,
-        );
-        let restore_moment_id = scene_asset_restore_moment_id(
-            workspace_id,
-            version_id,
-            drawing_rollback_moment_id,
-            &delete_moment_id,
-        );
-        // The retained delete moment owns the old object id. The compensating
-        // head needs a new stable id because object ids are globally unique.
-        let restore_object_id = format!(
-            "scene-asset-rollback-object-{}",
-            hex_sha256(format!("{identity}\0{path}").as_bytes())
+            &path,
         );
         dohc_engine_domain::write_binary_file_in_tx(
             tx,
@@ -3707,32 +3596,18 @@ fn restored_scene_asset_jobs_on_store(
                 },
             )
             .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
-        let restores = rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
-        let mut jobs = Vec::with_capacity(restores.len());
-        for (actual_restore_moment_id, actual_restore_object_id, path, sha256) in restores {
+        let mut jobs = Vec::new();
+        for row in rows {
+            let (actual_restore_moment_id, actual_restore_object_id, path, sha256) =
+                row.map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
             let delete_moment_id = dohc_engine_collab::scene_asset_delete_moment_id(
                 workspace_id,
                 version_id,
                 drawing_delete_moment_id,
                 &path,
             );
-            let restore_moment_id = scene_asset_restore_moment_id(
-                workspace_id,
-                version_id,
-                rollback_moment_id,
-                &delete_moment_id,
-            );
-            let identity = scene_asset_restore_identity(
-                workspace_id,
-                version_id,
-                rollback_moment_id,
-                &delete_moment_id,
-            );
-            let restore_object_id = format!(
-                "scene-asset-rollback-object-{}",
-                hex_sha256(format!("{identity}\0{path}").as_bytes())
+            let (restore_moment_id, restore_object_id) = scene_asset_restore_ids(
+                workspace_id, version_id, rollback_moment_id, &delete_moment_id, &path,
             );
             if actual_restore_moment_id != restore_moment_id
                 || actual_restore_object_id != restore_object_id
@@ -3742,24 +3617,10 @@ fn restored_scene_asset_jobs_on_store(
             let job_id = binary_write_job_id(&restore_moment_id);
             let exists: bool = conn
                 .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM moments m \
-                     JOIN materialization_jobs j ON j.workspace_id = m.workspace_id \
-                       AND j.job_id = ?7 \
-                     WHERE m.workspace_id = ?1 AND m.version_id = ?2 \
-                       AND m.moment_id = ?3 AND m.metadata_correlation_id = ?4 \
-                       AND m.operation = 'write' AND m.after_content_kind = 'binary' \
-                       AND m.metadata_origin = 'ydoc' AND m.path = ?5 \
-                       AND m.after_binary_sha256 = ?6 AND j.operation = 'write' \
-                       AND j.target_path = ?5 AND j.content_sha256 = ?6)",
-                    params![
-                        workspace_id,
-                        version_id,
-                        restore_moment_id,
-                        rollback_moment_id,
-                        path,
-                        sha256,
-                        job_id
-                    ],
+                    "SELECT EXISTS (SELECT 1 FROM materialization_jobs
+                     WHERE workspace_id=?1 AND job_id=?2 AND operation='write'
+                       AND target_path=?3 AND content_sha256=?4)",
+                    params![workspace_id, job_id, path, sha256],
                     |row| row.get(0),
                 )
                 .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
@@ -3785,12 +3646,13 @@ fn versioned_text_merge_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let target_is_active = VersionedTextStore::new(store)
-        .get_active_version(&input.workspace_id)
-        .map_err(RuntimeError::from)?
+        .get_active_version(&input.workspace_id)?
         .version_id
         == input.target_version_id;
-    let result = VersionedTextStore::new(store)
-        .merge_text_file_from_version_with(input, faults, |tx, result| {
+    let result = VersionedTextStore::new(store).merge_text_file_from_version_with(
+        input,
+        faults,
+        |tx, result| {
             match result {
                 MergeTextFileResult::Write { write, .. } => {
                     if !write.deduped {
@@ -3872,23 +3734,30 @@ fn versioned_text_merge_on_store(
             };
             journal_moment_outbound_in_tx(tx, &input.workspace_id, moment_id, deduped)?;
             Ok(())
-        })
-        .map_err(RuntimeError::from)?;
+        },
+    )?;
+    let finish =
+        |merge, materialize_enqueued, materialized, materialize_outcome| MergeExecutionResult {
+            merge,
+            materialize_enqueued,
+            materialized,
+            materialize_outcome,
+        };
     let Some((moment_id, deduped)) = merge_moment_outbound_identity(&result) else {
-        return Ok(MergeExecutionResult {
-            merge: result,
-            materialize_enqueued: false,
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-        });
+        return Ok(finish(
+            result,
+            false,
+            false,
+            PostCommitMaterializeOutcome::Skipped,
+        ));
     };
     if !target_is_active {
-        return Ok(MergeExecutionResult {
-            merge: result,
-            materialize_enqueued: false,
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-        });
+        return Ok(finish(
+            result,
+            false,
+            false,
+            PostCommitMaterializeOutcome::Skipped,
+        ));
     }
 
     let job_id = match &result {
@@ -3898,40 +3767,40 @@ fn versioned_text_merge_on_store(
     let job = match store.load_materialization_job(&job_id) {
         Ok(Some(job)) => job,
         Ok(None) if deduped => {
-            return Ok(MergeExecutionResult {
-                merge: result,
-                materialize_enqueued: false,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-            });
+            return Ok(finish(
+                result,
+                false,
+                false,
+                PostCommitMaterializeOutcome::Skipped,
+            ));
         }
         Ok(None) => {
-            return Ok(MergeExecutionResult {
-                merge: result,
-                materialize_enqueued: true,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(
+                result,
+                true,
+                false,
+                PostCommitMaterializeOutcome::Error,
+            ));
         }
         Err(error) => {
             eprintln!(
                 "engine: merge committed but loading its materialization job failed: {error}"
             );
-            return Ok(MergeExecutionResult {
-                merge: result,
-                materialize_enqueued: !deduped,
-                materialized: false,
-                materialize_outcome: PostCommitMaterializeOutcome::Error,
-            });
+            return Ok(finish(
+                result,
+                !deduped,
+                false,
+                PostCommitMaterializeOutcome::Error,
+            ));
         }
     };
     if deduped && job.status != JobStatus::Pending {
-        return Ok(MergeExecutionResult {
-            merge: result,
-            materialize_enqueued: false,
-            materialized: false,
-            materialize_outcome: PostCommitMaterializeOutcome::Skipped,
-        });
+        return Ok(finish(
+            result,
+            false,
+            false,
+            PostCommitMaterializeOutcome::Skipped,
+        ));
     }
     let (materialized, materialize_outcome) = materialize_pending_job(
         store,
@@ -3943,12 +3812,7 @@ fn versioned_text_merge_on_store(
         faults,
         None,
     );
-    Ok(MergeExecutionResult {
-        merge: result,
-        materialize_enqueued: !deduped,
-        materialized,
-        materialize_outcome,
-    })
+    Ok(finish(result, !deduped, materialized, materialize_outcome))
 }
 
 fn merge_moment_outbound_identity(result: &MergeTextFileResult) -> Option<(&str, bool)> {
@@ -4004,63 +3868,61 @@ fn conflict_resolve_on_store(
             .then_some(())
             .ok_or(DomainError::ConflictStaleTarget)
     };
-    let mut result = VersionedTextStore::new(store)
-        .resolve_reviewed_text_conflict_with(
-            input,
-            review_id.map(|id| (id, &still_shows as &dohc_engine_domain::ReviewedAnswer<'_>)),
-            faults,
-            |tx, conflict, _live| {
-                let prepared = dohc_engine_sync::prepare_local_conflict_resolve_v1_in_tx(
-                    tx,
-                    input,
-                    conflict,
-                    review_id.is_some(),
-                )
+    let mut result = VersionedTextStore::new(store).resolve_reviewed_text_conflict_with(
+        input,
+        review_id.map(|id| (id, &still_shows as &dohc_engine_domain::ReviewedAnswer<'_>)),
+        faults,
+        |tx, conflict, _live| {
+            let prepared = dohc_engine_sync::prepare_local_conflict_resolve_v1_in_tx(
+                tx,
+                input,
+                conflict,
+                review_id.is_some(),
+            )
+            .map_err(map_fold_error)?;
+            prepared
+                .ensure_no_live_ydoc_session(leases)
                 .map_err(map_fold_error)?;
-                prepared
-                    .ensure_no_live_ydoc_session(leases)
-                    .map_err(map_fold_error)?;
-                Ok(prepared)
-            },
-            |tx, result, plan| {
-                if let Some(delete) = result.delete.as_ref() {
-                    delete_file_search_index(
-                        tx,
-                        &input.workspace_id,
-                        &delete.before.version_id,
-                        &delete.object.object_id,
-                    )
-                    .map_err(search_domain)?;
-                }
-                if let Some(write) = result.write.as_ref()
-                    && let Some(root_dir) = root_dir
-                {
-                    upsert_file_search_index(
-                        tx,
-                        root_dir,
-                        &input.workspace_id,
-                        &write.snapshot.version_id,
-                        &write.snapshot.object_id,
-                        &write.snapshot.path,
-                        &write.snapshot.text,
-                    )
-                    .map_err(search_domain)?;
-                }
-                if let Some(facts) =
-                    dohc_engine_sync::commit_local_conflict_resolve_v1_in_tx(tx, &plan, result)
-                        .map_err(map_fold_error)?
-                {
-                    automation_claims = dohc_engine_domain::claim_automation_triggers_in_tx(
-                        tx,
-                        &input.workspace_id,
-                        &facts,
-                        result.conflict.updated_at_ms,
-                    )?;
-                }
-                Ok(())
-            },
-        )
-        .map_err(RuntimeError::from)?;
+            Ok(prepared)
+        },
+        |tx, result, plan| {
+            if let Some(delete) = result.delete.as_ref() {
+                delete_file_search_index(
+                    tx,
+                    &input.workspace_id,
+                    &delete.before.version_id,
+                    &delete.object.object_id,
+                )
+                .map_err(search_domain)?;
+            }
+            if let Some(write) = result.write.as_ref()
+                && let Some(root_dir) = root_dir
+            {
+                upsert_file_search_index(
+                    tx,
+                    root_dir,
+                    &input.workspace_id,
+                    &write.snapshot.version_id,
+                    &write.snapshot.object_id,
+                    &write.snapshot.path,
+                    &write.snapshot.text,
+                )
+                .map_err(search_domain)?;
+            }
+            if let Some(facts) =
+                dohc_engine_sync::commit_local_conflict_resolve_v1_in_tx(tx, &plan, result)
+                    .map_err(map_fold_error)?
+            {
+                automation_claims = dohc_engine_domain::claim_automation_triggers_in_tx(
+                    tx,
+                    &input.workspace_id,
+                    &facts,
+                    result.conflict.updated_at_ms,
+                )?;
+            }
+            Ok(())
+        },
+    )?;
     if let Some(write) = result.write.as_mut() {
         write.automation_claims = automation_claims;
     }
@@ -4237,13 +4099,6 @@ mod doc_cache_reset_tests {
         } else {
             b"recipient text\n".as_slice()
         };
-        checked_delete_fixture_with_bytes(binary, bytes)
-    }
-
-    fn checked_delete_fixture_with_bytes(
-        binary: bool,
-        bytes: &[u8],
-    ) -> (ScratchDir, EngineStore, DeleteTextFile, String) {
         let scratch = ScratchDir::new().unwrap();
         let mut store =
             EngineStore::open(&dohc_engine_testkit::engine_db_path(&scratch).unwrap(), 1).unwrap();
@@ -4412,13 +4267,8 @@ mod doc_cache_reset_tests {
                 ] {
                     // A changed pre-publication file exercises Conflict replay. A crash
                     // after staging exercises Applied recovery with an absent path.
-                    if changed
-                        && !matches!(
-                            point,
-                            FaultPoint::StorageAfterCommitBeforeAck
-                                | FaultPoint::MaterializeAfterJobCommit
-                        )
-                    {
+                    let before_disk = point == FaultPoint::StorageAfterCommitBeforeAck;
+                    if changed && !before_disk {
                         continue;
                     }
                     let (root, mut store, input, expected) = checked_delete_fixture(binary);
@@ -4471,11 +4321,6 @@ mod doc_cache_reset_tests {
                         false,
                     )
                     .unwrap();
-                    let before_disk = matches!(
-                        point,
-                        FaultPoint::StorageAfterCommitBeforeAck
-                            | FaultPoint::MaterializeAfterJobCommit
-                    );
                     let applied = publication_applied_on_store(
                         &store,
                         "workspace",
@@ -4610,6 +4455,24 @@ mod owned_page_delete_tests {
         store
             .read_with(|conn| conn.query_row("SELECT EXISTS(SELECT 1 FROM snapshots WHERE workspace_id='workspace' AND path=?1)", [path], |r| r.get(0)))
             .unwrap()
+    }
+
+    #[test]
+    fn checked_delete_cannot_bypass_a_required_absence() {
+        let scratch = ScratchDir::new().unwrap();
+        let root = scratch.path();
+        let mut store =
+            EngineStore::open(&dohc_engine_testkit::engine_db_path(&scratch).unwrap(), 1).unwrap();
+        ensure_mutation_version_on_store(&mut store, "workspace", "main", 1, &NoFaults).unwrap();
+        page(&mut store, root, "plain.md", "plain");
+        let expected = hex_sha256(b"Owned\n");
+        let result = delete(&mut store, root, "plain.md", Some(&expected), true);
+        assert!(matches!(
+            result,
+            Err(RuntimeError::Domain(DomainError::InvalidInput { .. }))
+        ));
+        assert!(head(&store, "plain.md"));
+        assert_eq!(std::fs::read(root.join("plain.md")).unwrap(), b"Owned\n");
     }
 
     /// A delete of a page this computer owns live is refused before anything

@@ -122,12 +122,12 @@ use tokio::sync::{mpsc, oneshot};
 /// than growing an unbounded queue.
 const COMMAND_QUEUE_CAPACITY: usize = 64;
 
-/// Hears the Group automation claims a workspace's chat writes and relay
-/// passes commit, after commit. The host sets it when it opens the workspace.
+/// Receives committed automation claims from chat writes, relay passes and
+/// edits captured during publication. The host sets it when opening the workspace.
 pub type AutomationClaimListener =
     Arc<dyn Fn(&[dohc_engine_domain::AutomationClaim]) + Send + Sync>;
 
-/// The actor's one place to announce Group automation claims. Every handle
+/// The actor's listener for committed automation claims. Every handle
 /// shares it, and the latest listener replaces an earlier one.
 #[derive(Clone, Default)]
 pub(crate) struct ClaimAnnouncer(Arc<std::sync::RwLock<Option<AutomationClaimListener>>>);
@@ -958,8 +958,7 @@ impl ActorHandle {
             .clone()
     }
 
-    /// Hear every Group automation claim this workspace's chat writes and
-    /// relay passes commit. The latest listener replaces an earlier one.
+    /// Register the workspace's [`AutomationClaimListener`], replacing any previous listener.
     pub fn listen_for_automation_claims(&self, listener: AutomationClaimListener) {
         *self
             .claims
@@ -1641,6 +1640,14 @@ async fn wait_for_conversation_retry(
     delay: std::time::Duration,
 ) -> Option<Command> {
     tokio::select! { biased; cmd = rx.recv() => cmd, () = tokio::time::sleep(delay) => None }
+}
+
+fn committed<T>(outcome: dohc_engine_storage::TxnOutcome<T>) -> Result<T, RuntimeError> {
+    use dohc_engine_storage::TxnOutcome;
+    match outcome {
+        TxnOutcome::Committed(value) => Ok(value),
+        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+    }
 }
 
 /// Pay the drain that barrier flushes left owed before a result leaves the

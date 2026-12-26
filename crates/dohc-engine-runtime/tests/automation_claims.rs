@@ -189,6 +189,73 @@ fn claim_rows(db: &Path, workspace_id: &str) -> Vec<(String, String, Option<Stri
         .expect("read claims")
 }
 
+#[tokio::test]
+async fn a_publish_announces_the_outside_edit_it_captured() {
+    let scratch = ScratchDir::new().unwrap();
+    let root = scratch.path();
+    let db = engine_db_path(&scratch).unwrap();
+    let initial = format!("---\nid: {RECORD}\nstatus: open\n---\n\nAlpha");
+    seed_collection_replica(&db, WS, OBJECT, PATH, &initial);
+    enable_sync(&db, WS);
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 10).unwrap().actor;
+    actor
+        .automation_subscribe(
+            WS.into(),
+            subscription(AUTOMATION, Some("status")),
+            150,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let (sent, received) = std::sync::mpsc::channel();
+    actor.listen_for_automation_claims(Arc::new(move |claims| {
+        sent.send(claims.to_vec()).unwrap();
+    }));
+
+    let outside = initial.replace("status: open", "status: done");
+    std::fs::create_dir_all(root.join("tasks")).unwrap();
+    std::fs::write(root.join(PATH), &outside).unwrap();
+    // The publish changes only the body. Only the disk edit changed status.
+    let published = actor
+        .versioned_text_publish(
+            WriteText {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                object_id: OBJECT.into(),
+                path: PATH.into(),
+                text: format!("{outside} updated"),
+                moment_id: "published".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 200,
+                request_id: Some("publish".into()),
+            },
+            root.into(),
+            dohc_engine_runtime::WriteConditions {
+                expected_sha256: Some(dohc_engine_storage::hex_sha256(outside.as_bytes())),
+                ..Default::default()
+            },
+            None,
+            Arc::new(()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(published.write.automation_claims.is_empty());
+    supervisor.close(&db).unwrap();
+    assert_eq!(claim_rows(&db, WS).len(), 1);
+    let announcements: Vec<_> = received.try_iter().flatten().collect();
+    assert_eq!(announcements.len(), 1);
+    assert_eq!(announcements[0].automation_id, AUTOMATION);
+    assert_eq!(announcements[0].record_id.as_deref(), Some(RECORD));
+    assert_eq!(announcements[0].state, AutomationClaimState::Pending);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_local_apply_claims_exactly_once_and_a_synced_apply_never_claims() {
     let initial = format!("---\nid: {RECORD}\nstatus: open\n---\n\nAlpha");
