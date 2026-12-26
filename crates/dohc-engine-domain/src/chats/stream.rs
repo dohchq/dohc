@@ -3,7 +3,7 @@
 
 use super::{
     ChatActorKind, ChatChannel, ChatDecision, ChatMessage, ChatMessageLinkAuthor, ChatReaction,
-    ChatThread, ChatThreadLane, ChatWorkStatus, FEED_LIMIT_MAX, LinkedChatStore,
+    ChatThread, ChatThreadLane, ChatWorkStatus, FEED_LIMIT_MAX, LinkedChatStore, MESSAGE_COLUMNS,
     account_read_scope_for_channel, active_reactions_for_messages, collect,
     hydrate_attachments_for_messages, map_decision_row, map_message_row, message_count_for_thread,
     persisted_nonnegative_safe, require_channel, require_thread,
@@ -169,11 +169,6 @@ pub struct ThreadWithChannel {
     pub message_count: i64,
     pub work: Option<ThreadWork>,
 }
-
-const MESSAGE_COLUMNS: &str = "workspace_id, thread_id, message_order, message_id, author_kind, \
-     author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, \
-     author_owner_display_name, automation_id, chain_depth, author_actor_key, link_grant_id, \
-     link_principal_id, author_agent_id, author_reported, agent_connection_id, work, deleted_at_ms";
 
 fn corrupt(reason: &'static str) -> DomainError {
     DomainError::StateCorrupt { reason }
@@ -478,7 +473,7 @@ fn post_facts(
                      ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT 1), \
                     (SELECT m.message_id FROM chat_messages m \
                      WHERE m.workspace_id = p.workspace_id AND m.thread_id = p.thread_id \
-                       AND m.message_id <> p.opening_id AND m.author_kind = 'agent' \
+                       AND m.message_id <> p.opening_id AND m.author_kind = 'agent' AND m.deleted_at_ms IS NULL \
                      ORDER BY m.created_at_ms DESC, m.message_id DESC LIMIT 1), \
                     (SELECT COUNT(*) FROM chat_decisions d \
                      JOIN chat_messages m ON m.workspace_id = d.workspace_id \
@@ -490,34 +485,20 @@ fn post_facts(
         .map_err(DomainError::sql_corrupt)?;
     let rows = stmt
         .query_map(params![workspace_id, json_ids(thread_ids)?], |row| {
-            let thread_id: String = row.get(0)?;
-            let opening_id: String = row.get(1)?;
-            let message_count: i64 = row.get(2)?;
-            let last_reply_at_ms: Option<i64> = row.get(3)?;
-            let latest_agent_reply_id: Option<String> = row.get(4)?;
-            let open_decision_count: i64 = row.get(5)?;
-            Ok((|| {
-                Ok((
-                    thread_id,
-                    PostFacts {
-                        opening_id,
-                        message_count: checked_count(
-                            message_count,
-                            "stream post message count is corrupt",
-                        )?
-                        .max(1),
-                        last_reply_at_ms,
-                        latest_agent_reply_id,
-                        open_decision_count: checked_count(
-                            open_decision_count,
-                            "stream post decision count is corrupt",
-                        )?,
-                    },
-                ))
-            })())
+            Ok((
+                row.get(0)?,
+                PostFacts {
+                    opening_id: row.get(1)?,
+                    message_count: row.get(2)?,
+                    last_reply_at_ms: row.get(3)?,
+                    latest_agent_reply_id: row.get(4)?,
+                    open_decision_count: row.get(5)?,
+                },
+            ))
         })
         .map_err(DomainError::sql_corrupt)?;
-    Ok(collect(rows)?.into_iter().collect())
+    rows.collect::<Result<_, _>>()
+        .map_err(DomainError::sql_corrupt)
 }
 
 /// Each post's distinct repliers, newest first. A replier is one author kind,

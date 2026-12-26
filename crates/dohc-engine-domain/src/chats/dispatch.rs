@@ -8,11 +8,9 @@ use crate::error::DomainError;
 use dohc_engine_storage::FaultInjector;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
-/// Dispatch metadata uses the TS store's 16,384 UTF-16-code-unit text bound.
 const MAX_DISPATCH_METADATA_UTF16_UNITS: usize = 16_384;
 
-/// Dispatch ids use `agentDispatchStore.ts`'s `normalizeRequiredId`: JS trim,
-/// then reject empty, more than 512 UTF-16 code units, or NUL.
+/// Trim JS whitespace and reject empty ids, NUL and ids above the UTF-16 limit.
 fn normalize_dispatch_id(value: &str, reason: &'static str) -> Result<String, DomainError> {
     let normalized = value.trim_matches(is_js_trim_ws);
     if normalized.is_empty()
@@ -29,9 +27,7 @@ fn normalize_dispatch_run_id(run_id: &str) -> Result<String, DomainError> {
     normalize_dispatch_id(run_id, "Agent run id is invalid.")
 }
 
-/// Claim metadata follows `normalizeCommand`: an omitted command is the empty
-/// string (the oracle's default) and empty/whitespace commands are preserved
-/// verbatim — only NUL (and the daemon's metadata length cap) refuse.
+/// Preserve empty and whitespace-only commands verbatim.
 fn normalize_dispatch_command(command: &str) -> Result<String, DomainError> {
     if command.contains('\0') || command.encode_utf16().count() > MAX_DISPATCH_METADATA_UTF16_UNITS
     {
@@ -43,8 +39,7 @@ fn normalize_dispatch_command(command: &str) -> Result<String, DomainError> {
     }
 }
 
-/// Optional claim log paths follow `normalizeOptionalPath`: absent is allowed;
-/// present values are validated without rewriting what is persisted.
+/// Optional claim log paths are validated without rewriting what is persisted.
 fn normalize_optional_dispatch_path(log_path: Option<&str>) -> Result<Option<String>, DomainError> {
     match log_path {
         None => Ok(None),
@@ -126,11 +121,10 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<bool, DomainError> {
-        let ws = workspace_id.to_owned();
         let trigger = normalize_dispatch_id(trigger_message_id, "Trigger message id is invalid.")?;
         let agent = normalize_dispatch_agent_id(agent_id)?;
         let tid = normalize_dispatch_id(thread_id, "Thread id is invalid.")?;
-        let outcome = self.write_with_pending_chat_replay(&ws, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             let inserted = tx
                 .execute(
                     "INSERT INTO chat_dispatch_ledger \
@@ -138,7 +132,7 @@ impl<'a> LinkedChatStore<'a> {
                   failure_reason, attempt_count, created_at_ms, updated_at_ms) \
                  VALUES (?1, ?2, ?3, ?4, 'pending', NULL, NULL, 0, ?5, ?5) \
                  ON CONFLICT(workspace_id, trigger_message_id, agent_id) DO NOTHING",
-                    params![ws, trigger, agent, tid, now_ms],
+                    params![workspace_id, trigger, agent, tid, now_ms],
                 )
                 .map_err(DomainError::sql_persist)?;
             if inserted == 1 {
@@ -148,7 +142,7 @@ impl<'a> LinkedChatStore<'a> {
                 .query_row(
                     "SELECT thread_id FROM chat_dispatch_ledger \
                      WHERE workspace_id = ?1 AND trigger_message_id = ?2 AND agent_id = ?3",
-                    params![ws, trigger, agent],
+                    params![workspace_id, trigger, agent],
                     |row| row.get(0),
                 )
                 .optional()
@@ -185,13 +179,12 @@ impl<'a> LinkedChatStore<'a> {
     ) -> Result<Option<DispatchClaim>, DomainError> {
         let agent = normalize_dispatch_agent_id(agent_id)?;
         let run = normalize_dispatch_run_id(run_id)?;
-        let ws = workspace_id.to_owned();
         let cmd = normalize_dispatch_command(command)?;
         let log = normalize_optional_dispatch_path(log_path)?;
-        let outcome = self.write_with_pending_chat_replay(&ws, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             // A response can be lost after commit. Recover that exact durable
             // claim before the workspace-wide single-flight guard rejects it.
-            if let Some(existing) = running_dispatch_claim(tx, &ws, &run)? {
+            if let Some(existing) = running_dispatch_claim(tx, workspace_id, &run)? {
                 return Ok::<_, DomainError>(Some(existing));
             }
             // Run ids are globally unique by schema
@@ -219,7 +212,7 @@ impl<'a> LinkedChatStore<'a> {
                 .query_row(
                     "SELECT COUNT(*) FROM chat_dispatch_ledger \
                      WHERE workspace_id = ?1 AND state = 'running'",
-                    params![ws],
+                    params![workspace_id],
                     |r| r.get(0),
                 )
                 .map_err(DomainError::sql_corrupt)?;
@@ -236,7 +229,7 @@ impl<'a> LinkedChatStore<'a> {
                          WHERE p.workspace_id = l.workspace_id AND p.thread_id = l.thread_id \
                            AND p.paused = 1) \
                      ORDER BY l.created_at_ms, l.trigger_message_id, l.agent_id LIMIT 1",
-                    params![ws, agent],
+                    params![workspace_id, agent],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()
@@ -251,7 +244,7 @@ impl<'a> LinkedChatStore<'a> {
                          updated_at_ms = ?5 \
                      WHERE workspace_id = ?1 AND trigger_message_id = ?2 AND agent_id = ?3 \
                        AND state = 'pending'",
-                    params![ws, trigger, agent_id, run, now_ms],
+                    params![workspace_id, trigger, agent_id, run, now_ms],
                 )
                 .map_err(DomainError::sql_persist)?;
             if updated != 1 {
@@ -274,7 +267,7 @@ impl<'a> LinkedChatStore<'a> {
                         AND m.chain_depth IS NOT NULL \
                         AND (?6 NOT GLOB 'message-owner-wake-*' OR \
                              chat_dispatch_ledger.trigger_message_id NOT GLOB 'message-owner-wake-*'))",
-                params![ws, thread_id, agent_id, run, now_ms, trigger],
+                params![workspace_id, thread_id, agent_id, run, now_ms, trigger],
             )
             .map_err(DomainError::sql_persist)?;
             tx.execute(
@@ -282,14 +275,14 @@ impl<'a> LinkedChatStore<'a> {
                  (workspace_id, run_id, thread_id, trigger_message_id, command, started_at_ms, \
                   ended_at_ms, exit_code, failure_reason, log_path, failure_handled, agent_id) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, NULL, ?7, 0, ?8)",
-                params![ws, run, thread_id, trigger, cmd, now_ms, log, agent_id],
+                params![workspace_id, run, thread_id, trigger, cmd, now_ms, log, agent_id],
             )
             .map_err(DomainError::sql_persist)?;
             let next_attempt_count = attempt_count.saturating_add(1);
-            let chain_depth = run_chain_depth(tx, &ws, &thread_id, &run)?;
+            let chain_depth = run_chain_depth(tx, workspace_id, &thread_id, &run)?;
             Ok(Some(DispatchClaim {
                 dispatch: DispatchRecord {
-                    workspace_id: ws.clone(),
+                    workspace_id: workspace_id.to_owned(),
                     trigger_message_id: trigger.clone(),
                     agent_id: agent_id.clone(),
                     thread_id: thread_id.clone(),
@@ -301,7 +294,7 @@ impl<'a> LinkedChatStore<'a> {
                     updated_at_ms: now_ms,
                 },
                 run: AgentRunRecord {
-                    workspace_id: ws.clone(),
+                    workspace_id: workspace_id.to_owned(),
                     run_id: run.clone(),
                     agent_id,
                     thread_id,
@@ -508,8 +501,7 @@ impl<'a> LinkedChatStore<'a> {
             None => (0_i64, 0_i64, String::new(), String::new()),
         };
         self.store.read_with(|conn| {
-            let sql = if run_limit.is_some() {
-                "WITH recent_runs AS (SELECT * FROM agent_run_records \
+            let sql = "WITH recent_runs AS (SELECT * FROM agent_run_records \
                    WHERE workspace_id = ?1 AND thread_id = ?2 \
                    ORDER BY started_at_ms DESC, run_id DESC LIMIT ?3) \
                  SELECT links.message_id, runs.workspace_id, runs.run_id, runs.thread_id, \
@@ -523,33 +515,19 @@ impl<'a> LinkedChatStore<'a> {
                      OR (runs.started_at_ms = ?5 AND runs.run_id < ?6) \
                      OR (runs.started_at_ms = ?5 AND runs.run_id = ?6 \
                        AND links.message_id > ?7)) \
-                 ORDER BY runs.started_at_ms DESC, runs.run_id DESC, links.message_id LIMIT ?8"
-            } else {
-                "SELECT links.message_id, runs.workspace_id, runs.run_id, runs.thread_id, \
-                        runs.trigger_message_id, runs.command, runs.started_at_ms, \
-                        runs.ended_at_ms, runs.exit_code, runs.failure_reason, runs.log_path, \
-                        runs.failure_handled, runs.agent_id \
-                 FROM run_message_links links JOIN agent_run_records runs \
-                   ON runs.workspace_id = links.workspace_id AND runs.run_id = links.run_id \
-                 WHERE runs.workspace_id = ?1 AND runs.thread_id = ?2 \
-                   AND (?3 = 0 OR runs.started_at_ms < ?4 \
-                     OR (runs.started_at_ms = ?4 AND runs.run_id < ?5) \
-                     OR (runs.started_at_ms = ?4 AND runs.run_id = ?5 \
-                       AND links.message_id > ?6)) \
-                 ORDER BY runs.started_at_ms DESC, runs.run_id DESC, links.message_id LIMIT ?7"
-            };
+                 ORDER BY runs.started_at_ms DESC, runs.run_id DESC, links.message_id LIMIT ?8";
             let mut stmt = conn.prepare_cached(sql).map_err(DomainError::sql_corrupt)?;
             let map = |row: &rusqlite::Row<'_>| {
                 let message_id = row.get(0)?;
                 let run = map_run_row(row, 1)?;
                 Ok(run.map(|run| RunRecordLink { message_id, run }))
             };
-            let rows = match run_limit {
-                Some(run_limit) => stmt.query_map(
+            let rows = stmt
+                .query_map(
                     params![
                         workspace_id,
                         thread_id,
-                        run_limit,
+                        run_limit.unwrap_or(-1),
                         has_after,
                         after_started_at_ms,
                         after_run_id,
@@ -557,21 +535,8 @@ impl<'a> LinkedChatStore<'a> {
                         page_limit
                     ],
                     map,
-                ),
-                None => stmt.query_map(
-                    params![
-                        workspace_id,
-                        thread_id,
-                        has_after,
-                        after_started_at_ms,
-                        after_run_id,
-                        after_message_id,
-                        page_limit
-                    ],
-                    map,
-                ),
-            }
-            .map_err(DomainError::sql_corrupt)?;
+                )
+                .map_err(DomainError::sql_corrupt)?;
             collect(rows)
         })
     }
@@ -612,24 +577,8 @@ impl<'a> LinkedChatStore<'a> {
         run_id: &str,
     ) -> Result<Option<AgentRunRecord>, DomainError> {
         let run_id = normalize_dispatch_run_id(run_id)?;
-        self.store.read_with(|conn| {
-            let mut stmt = conn
-                .prepare_cached(
-                    "SELECT workspace_id, run_id, thread_id, trigger_message_id, command, \
-                            started_at_ms, ended_at_ms, exit_code, failure_reason, log_path, \
-                            failure_handled, agent_id FROM agent_run_records \
-                     WHERE run_id = ?1 LIMIT 2",
-                )
-                .map_err(DomainError::sql_corrupt)?;
-            let rows = stmt
-                .query_map(params![run_id], |row| map_run_row(row, 0))
-                .map_err(DomainError::sql_corrupt)?;
-            let mut runs = collect(rows)?;
-            if runs.len() > 1 {
-                return Err(dispatch_corrupt());
-            }
-            Ok(runs.pop().filter(|run| run.workspace_id == workspace_id))
-        })
+        self.store
+            .read_with(|conn| run_in_workspace(conn, workspace_id, &run_id))
     }
 
     pub fn thread_dispatch_paused(
@@ -715,11 +664,10 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<i64, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let thread_id = normalize_dispatch_id(thread_id, "Thread id is invalid.")?;
         let agent_id = normalize_dispatch_agent_id(agent_id)?;
         let reason = normalize_failure_reason(reason)?;
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             let changed = tx
                 .execute(
                     "UPDATE chat_dispatch_ledger SET state = 'failed', failure_reason = ?3, \
@@ -749,14 +697,13 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<i64, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let run_id = normalize_dispatch_run_id(run_id)?;
         let message_ids = message_ids
             .iter()
             .map(|id| normalize_dispatch_id(id, "Message id is invalid."))
             .collect::<Result<Vec<_>, _>>()?;
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
-            let run = require_run_in_workspace(tx, &workspace_id, &run_id)?;
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
+            let run = require_run_in_workspace(tx, workspace_id, &run_id)?;
             if run.ended_at_ms.is_some() {
                 return Ok::<_, DomainError>(0);
             }
@@ -788,18 +735,10 @@ impl<'a> LinkedChatStore<'a> {
         run_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<bool, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let message_id = normalize_dispatch_id(message_id, "Message id is invalid.")?;
         let run_id = normalize_dispatch_run_id(run_id)?;
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
-            let runs = run_rows_by_global_id(tx, &run_id)?;
-            if runs.len() > 1 {
-                return Err(dispatch_corrupt());
-            }
-            if runs
-                .first()
-                .is_none_or(|run| run.workspace_id != workspace_id)
-            {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
+            if run_in_workspace(tx, workspace_id, &run_id)?.is_none() {
                 return Err(DomainError::chat(
                     "run-not-found",
                     "Agent run was not found in this workspace.",
@@ -841,14 +780,13 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<ThreadDispatchPause, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let thread_id = normalize_dispatch_id(thread_id, "Thread id is invalid.")?;
         let reason = if paused {
             reason.map(normalize_failure_reason).transpose()?
         } else {
             None
         };
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             tx.execute(
                 "INSERT INTO chat_dispatch_pause \
                  (workspace_id, thread_id, paused, reason, updated_at_ms) \
@@ -876,17 +814,9 @@ impl<'a> LinkedChatStore<'a> {
         run_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<AgentRunRecord, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let run_id = normalize_dispatch_run_id(run_id)?;
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
-            let mut runs = run_rows_by_global_id(tx, &run_id)?;
-            if runs.len() > 1 {
-                return Err(dispatch_corrupt());
-            }
-            let run = runs
-                .pop()
-                .filter(|run| run.workspace_id == workspace_id)
-                .ok_or_else(|| DomainError::chat("run-not-found", "Agent run was not found."))?;
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
+            let run = require_run_in_workspace(tx, workspace_id, &run_id)?;
             if run.failure_handled {
                 return Ok::<_, DomainError>(run);
             }
@@ -900,7 +830,7 @@ impl<'a> LinkedChatStore<'a> {
             if changed != 1 {
                 return Err(dispatch_corrupt());
             }
-            require_run_in_workspace(tx, &workspace_id, &run_id)
+            require_run_in_workspace(tx, workspace_id, &run_id)
         })?;
         committed(outcome)
     }
@@ -913,11 +843,10 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<bool, DomainError> {
-        let workspace_id = workspace_id.to_owned();
         let trigger_message_id =
             normalize_dispatch_id(trigger_message_id, "Trigger message id is invalid.")?;
         let run_id = normalize_dispatch_run_id(run_id)?;
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             let ended_at_ms: Option<Option<i64>> = tx
                 .query_row(
                     "SELECT ended_at_ms FROM agent_run_records \
@@ -948,7 +877,7 @@ impl<'a> LinkedChatStore<'a> {
                 )
                 .map_err(DomainError::sql_persist)?;
             if changed == 1 {
-                requeue_covered_triggers(tx, &workspace_id, &run_id, 2, now_ms)?;
+                requeue_covered_triggers(tx, workspace_id, &run_id, 2, now_ms)?;
             }
             Ok(changed == 1)
         })?;
@@ -977,28 +906,6 @@ impl<'a> LinkedChatStore<'a> {
             "?2 IS NULL"
         };
         self.store.read_with(|conn| {
-            let duplicate: i64 = conn
-                .query_row(
-                    &format!(
-                        "SELECT EXISTS(SELECT 1 FROM agent_run_records r \
-                     JOIN chat_dispatch_ledger l ON l.workspace_id = r.workspace_id \
-                       AND l.trigger_message_id = r.trigger_message_id AND l.agent_id = r.agent_id \
-                       AND l.run_id = r.run_id \
-                     WHERE r.workspace_id = ?1 AND {thread_filter} AND r.ended_at_ms IS NOT NULL \
-                       AND (l.state = 'failed' OR (l.state = 'done' \
-                         AND (r.exit_code <> 0 OR r.failure_handled = 1) AND NOT EXISTS ( \
-                           SELECT 1 FROM run_message_links m \
-                           WHERE m.workspace_id = r.workspace_id AND m.run_id = r.run_id))) \
-                       AND (SELECT COUNT(*) FROM agent_run_records all_runs \
-                         WHERE all_runs.run_id = r.run_id) <> 1)"
-                    ),
-                    params![workspace_id, thread_id],
-                    |row| row.get(0),
-                )
-                .map_err(DomainError::sql_corrupt)?;
-            if duplicate != 0 {
-                return Err(dispatch_corrupt());
-            }
             let mut stmt = conn
                 .prepare_cached(&format!(
                     "SELECT r.workspace_id, r.run_id, r.thread_id, r.trigger_message_id, \
@@ -1059,15 +966,7 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<(), DomainError> {
-        self.finish_dispatch(
-            workspace_id,
-            run_id,
-            DispatchOutcomeKind::Done,
-            Some(exit_code),
-            None,
-            now_ms,
-            faults,
-        )
+        self.finish_dispatch(workspace_id, run_id, Some(exit_code), None, now_ms, faults)
     }
 
     /// Fail a running dispatch (`failRun`): the `running` ledger row → `failed`
@@ -1082,36 +981,31 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<(), DomainError> {
-        let run = normalize_dispatch_run_id(run_id)?;
-        let reason = normalize_failure_reason(reason)?;
         self.finish_dispatch(
             workspace_id,
-            &run,
-            DispatchOutcomeKind::Failed,
+            run_id,
             exit_code,
-            Some(&reason),
+            Some(reason),
             now_ms,
             faults,
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn finish_dispatch(
         &mut self,
         workspace_id: &str,
         run_id: &str,
-        kind: DispatchOutcomeKind,
         exit_code: Option<i64>,
         reason: Option<&str>,
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<(), DomainError> {
         let run = normalize_dispatch_run_id(run_id)?;
-        let workspace_id = workspace_id.to_owned();
-        let reason = reason.map(str::to_owned);
-        let outcome = self.write_with_pending_chat_replay(&workspace_id, faults, |tx| {
+        let reason = reason.map(normalize_failure_reason).transpose()?;
+        let terminal_state = if reason.is_some() { "failed" } else { "done" };
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             let Some((trigger, ended, ledger_state)) =
-                dispatch_run_context(tx, &workspace_id, &run)?
+                dispatch_run_context(tx, workspace_id, &run)?
             else {
                 return Err(DomainError::chat(
                     "run-not-found",
@@ -1121,7 +1015,7 @@ impl<'a> LinkedChatStore<'a> {
             if ended.is_some() {
                 // Idempotent replay iff the ledger already reached this terminal
                 // state; a mismatched terminal state fails closed.
-                if ledger_state.as_deref() == Some(kind.ledger_state()) {
+                if ledger_state.as_deref() == Some(terminal_state) {
                     return Ok::<_, DomainError>(());
                 }
                 return Err(DomainError::chat(
@@ -1148,14 +1042,7 @@ impl<'a> LinkedChatStore<'a> {
                        updated_at_ms = ?3 \
                      WHERE workspace_id = ?1 AND trigger_message_id = ?2 \
                        AND state = 'running' AND run_id = ?6",
-                    params![
-                        workspace_id,
-                        trigger,
-                        now_ms,
-                        kind.ledger_state(),
-                        reason,
-                        run
-                    ],
+                    params![workspace_id, trigger, now_ms, terminal_state, reason, run],
                 )
                 .map_err(DomainError::sql_persist)?;
             if run_changed != 1 || ledger_changed != 1 {
@@ -1189,8 +1076,7 @@ impl<'a> LinkedChatStore<'a> {
         now_ms: i64,
         faults: &dyn FaultInjector,
     ) -> Result<Vec<String>, DomainError> {
-        let ws = workspace_id.to_owned();
-        let outcome = self.write_with_pending_chat_replay(&ws, faults, |tx| {
+        let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
             // Snapshot the running rows first (can't mutate while iterating).
             let running: Vec<(String, String, i64, Option<String>)> = {
                 let mut stmt = tx
@@ -1202,15 +1088,12 @@ impl<'a> LinkedChatStore<'a> {
                     )
                     .map_err(DomainError::sql_corrupt)?;
                 let rows = stmt
-                    .query_map(params![ws], |r| {
+                    .query_map(params![workspace_id], |r| {
                         Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                     })
                     .map_err(DomainError::sql_corrupt)?;
-                let mut out = Vec::new();
-                for row in rows {
-                    out.push(row.map_err(DomainError::sql_corrupt)?);
-                }
-                out
+                rows.collect::<Result<Vec<_>, _>>()
+                    .map_err(DomainError::sql_corrupt)?
             };
             let mut requeued = Vec::new();
             for (trigger, agent_id, attempt_count, run_id) in running {
@@ -1219,7 +1102,7 @@ impl<'a> LinkedChatStore<'a> {
                         "UPDATE agent_run_records SET ended_at_ms = ?2, exit_code = -1, \
                            failure_reason = 'reclaimed-crashed' \
                          WHERE workspace_id = ?3 AND run_id = ?1 AND ended_at_ms IS NULL",
-                        params![run, now_ms, ws],
+                        params![run, now_ms, workspace_id],
                     )
                     .map_err(DomainError::sql_persist)?;
                 }
@@ -1229,7 +1112,7 @@ impl<'a> LinkedChatStore<'a> {
                            failure_reason = NULL, updated_at_ms = ?3 \
                          WHERE workspace_id = ?1 AND trigger_message_id = ?2 AND agent_id = ?4 \
                            AND state = 'running'",
-                        params![ws, trigger, now_ms, agent_id],
+                        params![workspace_id, trigger, now_ms, agent_id],
                     )
                     .map_err(DomainError::sql_persist)?;
                     requeued.push(trigger);
@@ -1239,33 +1122,17 @@ impl<'a> LinkedChatStore<'a> {
                            failure_reason = 'reclaim-exhausted', updated_at_ms = ?3 \
                          WHERE workspace_id = ?1 AND trigger_message_id = ?2 AND agent_id = ?4 \
                            AND state = 'running'",
-                        params![ws, trigger, now_ms, agent_id],
+                        params![workspace_id, trigger, now_ms, agent_id],
                     )
                     .map_err(DomainError::sql_persist)?;
                 }
                 if let Some(run) = &run_id {
-                    requeue_covered_triggers(tx, &ws, run, max_attempts, now_ms)?;
+                    requeue_covered_triggers(tx, workspace_id, run, max_attempts, now_ms)?;
                 }
             }
             Ok::<_, DomainError>(requeued)
         })?;
         committed(outcome)
-    }
-}
-
-/// A dispatch terminal outcome kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DispatchOutcomeKind {
-    Done,
-    Failed,
-}
-
-impl DispatchOutcomeKind {
-    fn ledger_state(self) -> &'static str {
-        match self {
-            DispatchOutcomeKind::Done => "done",
-            DispatchOutcomeKind::Failed => "failed",
-        }
     }
 }
 
@@ -1372,59 +1239,14 @@ fn running_dispatch_claim(
          WHERE l.workspace_id = ?1 AND l.run_id = ?2 AND l.state = 'running' \
            AND r.ended_at_ms IS NULL",
             params![workspace_id, run_id],
-            |row| {
-                Ok((
-                    DispatchRecord {
-                        workspace_id: row.get(0)?,
-                        trigger_message_id: row.get(1)?,
-                        thread_id: row.get(2)?,
-                        state: row.get(3)?,
-                        run_id: row.get(4)?,
-                        failure_reason: row.get(5)?,
-                        attempt_count: row.get(6)?,
-                        created_at_ms: row.get(7)?,
-                        updated_at_ms: row.get(8)?,
-                        agent_id: row.get(9)?,
-                    },
-                    AgentRunRecord {
-                        workspace_id: row.get(10)?,
-                        run_id: row.get(11)?,
-                        thread_id: row.get(12)?,
-                        trigger_message_id: row.get(13)?,
-                        command: row.get(14)?,
-                        started_at_ms: row.get(15)?,
-                        ended_at_ms: row.get(16)?,
-                        exit_code: row.get(17)?,
-                        failure_reason: row.get(18)?,
-                        log_path: row.get(19)?,
-                        failure_handled: row.get(20)?,
-                        agent_id: row.get(21)?,
-                    },
-                ))
-            },
+            map_dispatch_claim_row,
         )
         .optional()
-        .map_err(DomainError::sql_corrupt)?;
+        .map_err(DomainError::sql_corrupt)?
+        .transpose()?;
     claim
         .map(|(dispatch, run)| dispatch_claim(conn, dispatch, run))
         .transpose()
-}
-
-fn run_rows_by_global_id(
-    conn: &Connection,
-    run_id: &str,
-) -> Result<Vec<AgentRunRecord>, DomainError> {
-    let mut stmt = conn
-        .prepare_cached(
-            "SELECT workspace_id, run_id, thread_id, trigger_message_id, command, \
-                    started_at_ms, ended_at_ms, exit_code, failure_reason, log_path, \
-                    failure_handled, agent_id FROM agent_run_records WHERE run_id = ?1 LIMIT 2",
-        )
-        .map_err(DomainError::sql_corrupt)?;
-    let rows = stmt
-        .query_map(params![run_id], |row| map_run_row(row, 0))
-        .map_err(DomainError::sql_corrupt)?;
-    collect(rows)
 }
 
 fn require_run_in_workspace(
@@ -1432,6 +1254,15 @@ fn require_run_in_workspace(
     workspace_id: &str,
     run_id: &str,
 ) -> Result<AgentRunRecord, DomainError> {
+    run_in_workspace(conn, workspace_id, run_id)?
+        .ok_or_else(|| DomainError::chat("run-not-found", "Agent run was not found."))
+}
+
+fn run_in_workspace(
+    conn: &Connection,
+    workspace_id: &str,
+    run_id: &str,
+) -> Result<Option<AgentRunRecord>, DomainError> {
     conn.query_row(
         "SELECT workspace_id, run_id, thread_id, trigger_message_id, command, \
                 started_at_ms, ended_at_ms, exit_code, failure_reason, log_path, \
@@ -1442,8 +1273,7 @@ fn require_run_in_workspace(
     )
     .optional()
     .map_err(DomainError::sql_corrupt)?
-    .transpose()?
-    .ok_or_else(|| DomainError::chat("run-not-found", "Agent run was not found."))
+    .transpose()
 }
 
 /// Resolve a workspace-scoped run id to `(trigger_message_id, ended_at_ms,
@@ -1480,7 +1310,6 @@ fn map_dispatch_row(
     let attempt_count: i64 = row.get(offset + 6)?;
     let created_at_ms: i64 = row.get(offset + 7)?;
     let updated_at_ms: i64 = row.get(offset + 8)?;
-    let valid_state = matches!(state.as_str(), "pending" | "running" | "done" | "failed");
     let valid_run = match state.as_str() {
         "pending" => run_id.is_none(),
         "running" | "done" => run_id.is_some() && attempt_count > 0,
@@ -1490,8 +1319,7 @@ fn map_dispatch_row(
     let valid_reason = failure_reason
         .as_deref()
         .is_none_or(|reason| state == "failed" && !reason.trim_matches(is_js_trim_ws).is_empty());
-    if !valid_state
-        || !valid_run
+    if !valid_run
         || !valid_reason
         || !persisted_nonnegative_safe(attempt_count)
         || !persisted_nonnegative_safe(created_at_ms)

@@ -26,22 +26,12 @@ pub const OPEN_QUESTIONS_MAX: usize = 200;
 /// bridge contract).
 const DESKTOP_ID_UTF16_UNITS: usize = 200;
 
-struct Limits {
-    /// Decisions walked, open or not.
-    decisions: usize,
-    /// Open decisions whose message is looked up, whoever asked.
-    open: usize,
-    /// Rows read to tell whether the questions' files are hidden.
-    paths: usize,
-    listed: usize,
-}
-
-const LIMITS: Limits = Limits {
-    decisions: 100_000,
-    open: 10_000,
-    paths: 50_000,
-    listed: OPEN_QUESTIONS_MAX,
-};
+/// Decisions walked, open or not.
+const MAX_DECISIONS: usize = 100_000;
+/// Open decisions whose message is looked up, whoever asked.
+const MAX_OPEN: usize = 10_000;
+/// Rows read to tell whether the files for these questions are hidden.
+const MAX_PATHS: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenQuestion {
@@ -71,7 +61,7 @@ impl LinkedChatStore<'_> {
     ) -> Result<OpenQuestions, DomainError> {
         let owner = normalize_author_user_id(owner_user_id)?;
         self.store
-            .read_with(|conn| read(conn, workspace_id, owner.as_deref(), &LIMITS))
+            .read_with(|conn| read(conn, workspace_id, owner.as_deref()))
     }
 }
 
@@ -85,7 +75,6 @@ fn read(
     conn: &Connection,
     workspace_id: &str,
     owner: Option<&str>,
-    limits: &Limits,
 ) -> Result<OpenQuestions, DomainError> {
     let mut truncated = false;
     let mut open = Vec::<(String, String)>::new();
@@ -98,21 +87,21 @@ fn read(
                  WHERE workspace_id = ?1 LIMIT ?2",
             )
             .map_err(DomainError::sql_corrupt)?;
-        let walk = i64::try_from(limits.decisions + 1).unwrap_or(i64::MAX);
+        let walk = i64::try_from(MAX_DECISIONS + 1).unwrap_or(i64::MAX);
         let mut rows = stmt
             .query(params![workspace_id, walk])
             .map_err(DomainError::sql_corrupt)?;
         let mut walked = 0;
         while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
             walked += 1;
-            if walked > limits.decisions {
+            if walked > MAX_DECISIONS {
                 truncated = true;
                 break;
             }
             if !row.get::<_, bool>(0).map_err(DomainError::sql_corrupt)? {
                 continue;
             }
-            if open.len() == limits.open {
+            if open.len() == MAX_OPEN {
                 truncated = true;
                 break;
             }
@@ -187,7 +176,7 @@ fn read(
             )
             .map_err(DomainError::sql_corrupt)?,
         shown: HashMap::new(),
-        paths_left: limits.paths,
+        paths_left: MAX_PATHS,
     };
     let mut questions = Vec::new();
     for Asked {
@@ -210,7 +199,7 @@ fn read(
             truncated = true;
             continue;
         }
-        if questions.len() == limits.listed {
+        if questions.len() == OPEN_QUESTIONS_MAX {
             truncated = true;
             break;
         }
