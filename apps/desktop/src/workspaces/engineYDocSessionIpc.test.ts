@@ -341,7 +341,18 @@ describe("engine Y.Doc IPC adapter", () => {
       restoreFenceGeneration: 1,
     });
     const payload = { sessionId: openPayload.sessionId, lineageGeneration: 1 };
+    // An old flush finishing after cancellation cannot unlock the next handoff.
+    const cancelled = new AbortController();
+    const first = owner.prepareHandoff(cancelled.signal);
+    const oldFlush = deferred<void>();
+    nativeOwner.flush.mockImplementationOnce(() => oldFlush.promise);
+    const stale = h.ipc.prepareOwnerHandoff(sender, payload);
+    cancelled.abort(new Error("handing off later"));
+    await expect(first).rejects.toThrow("handing off later");
+    expect(() => h.capturedOpen()?.assertRecordWritable?.()).not.toThrow();
     const prepared = owner.prepareHandoff(new AbortController().signal);
+    oldFlush.resolve();
+    await expect(stale).rejects.toThrow("Owner handoff session changed.");
     expect(sender.sent.at(-1)?.payload).toEqual(payload);
     expect(() => h.capturedOpen()?.assertRecordWritable?.()).toThrow("Try again");
     await expect(h.ipc.prepareOwnerHandoff(new FakeSender(9), payload)).rejects.toThrow();
@@ -352,7 +363,7 @@ describe("engine Y.Doc IPC adapter", () => {
     const holding = h.ipc.prepareOwnerHandoff(sender, payload).then(() => {
       released = true;
     });
-    expect(nativeOwner.flush).toHaveBeenCalledOnce();
+    expect(nativeOwner.flush).toHaveBeenCalledTimes(2);
     flush.resolve();
     await prepared;
     expect(released).toBe(false);

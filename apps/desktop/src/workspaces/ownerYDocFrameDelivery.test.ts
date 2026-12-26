@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
+import { deferred } from "../testing/deferred";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import {
   createNamedLiveFrameSession,
@@ -54,32 +55,13 @@ const envelope: OwnerYDocDeliveryEnvelope = {
   update: new Uint8Array([1, 2, 3]),
   updateDigest: hash(new Uint8Array([1, 2, 3])),
 };
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 const disposals: (() => void)[] = [];
 afterEach(() => {
   for (const close of disposals.splice(0)) close();
-  vi.useRealTimers();
 });
 
-function fixture(
-  overrides: {
-    binding?: typeof binding;
-    initialCursor?: number;
-    initialResult?: "applied" | "retry";
-    accountId?: string | null;
-    result?: NamedFrameSubmissionResult;
-    state?: Partial<OwnerAcceptedState>;
-    connect?: OwnerYDocFrameDeliveryOptions["connect"];
-  } = {},
-) {
+function fixture(host: { result?: NamedFrameSubmissionResult } = {}) {
   const controller = new AbortController(),
-    submitted = deferred<void>(),
     feedApplied = deferred<void>();
   const queue: NamedFrameAppliedUpdate[] = [],
     waiters: (() => void)[] = [];
@@ -91,21 +73,19 @@ function fixture(
   };
   const acceptedState: OwnerAcceptedState = {
     readState: vi.fn(async () => ({ stateVector: new Uint8Array([0]), journalCursor: 0 })),
-    applyInitialSync: vi.fn(async () => overrides.initialResult ?? "applied"),
+    applyInitialSync: vi.fn(async () => "applied" as const),
     applyAcceptedFrame: vi.fn(async () => {
       feedApplied.resolve();
       return "applied" as const;
     }),
     putRow: vi.fn(async () => "added" as const),
-    ...overrides.state,
   };
   // Each submission the room takes lands at the next position.
   let taken = 0;
   const submit = vi.fn(
     async (input: { deliveryId: string; updateDigest: string; updateBytes: Uint8Array }) => {
-      submitted.resolve();
       return (
-        overrides.result ?? {
+        host.result ?? {
           result: "success" as const,
           ack: {
             ...receipt,
@@ -120,54 +100,50 @@ function fixture(
     },
   );
   let server: ReturnType<typeof createNamedLiveFrameSession> | undefined;
-  const connect = vi.fn<NonNullable<OwnerYDocFrameDeliveryOptions["connect"]>>(
-    overrides.connect ??
-      (async (input) => {
-        server = createNamedLiveFrameSession({
-          frames,
-          host: {
-            hostEpoch: parseHostEpoch(3),
-            invalidated: input.signal,
-            assertCurrent: () => input.signal.throwIfAborted(),
-            close() {},
-            submit,
-            openSync: async () => ({
-              binding: overrides.binding ?? binding,
-              hostVector: new Uint8Array([0]),
-              missingStateUpdate: new Uint8Array([0, 0]),
-              appliedThroughJournalCursor: overrides.initialCursor ?? 0,
-              close() {},
-              nextApplied: async (signal) => {
-                if (!queue.length)
-                  await new Promise<void>((resolve, reject) => {
-                    const abort = () => {
-                      signal.removeEventListener("abort", abort);
-                      reject(new Error("closed"));
-                    };
-                    signal.addEventListener("abort", abort, { once: true });
-                    waiters.push(() => {
-                      signal.removeEventListener("abort", abort);
-                      resolve();
-                    });
-                  });
-                signal.throwIfAborted();
-                return { value: queue.shift()!, release() {} };
-              },
-            }),
+  const connect = vi.fn<NonNullable<OwnerYDocFrameDeliveryOptions["connect"]>>(async (input) => {
+    server = createNamedLiveFrameSession({
+      frames,
+      host: {
+        hostEpoch: parseHostEpoch(3),
+        invalidated: input.signal,
+        assertCurrent: () => input.signal.throwIfAborted(),
+        close() {},
+        submit,
+        openSync: async () => ({
+          binding,
+          hostVector: new Uint8Array([0]),
+          missingStateUpdate: new Uint8Array([0, 0]),
+          appliedThroughJournalCursor: 0,
+          close() {},
+          nextApplied: async (signal) => {
+            if (!queue.length)
+              await new Promise<void>((resolve, reject) => {
+                const abort = () => {
+                  signal.removeEventListener("abort", abort);
+                  reject(new Error("closed"));
+                };
+                signal.addEventListener("abort", abort, { once: true });
+                waiters.push(() => {
+                  signal.removeEventListener("abort", abort);
+                  resolve();
+                });
+              });
+            signal.throwIfAborted();
+            return { value: queue.shift()!, release() {} };
           },
-          transport: { send: async (bytes) => input.receive(bytes), close: input.closed },
-        });
-        return { send: async (bytes) => server!.receive(bytes), close: () => server!.close() };
-      }),
-  );
+        }),
+      },
+      transport: { send: async (bytes) => input.receive(bytes), close: input.closed },
+    });
+    return { send: async (bytes) => server!.receive(bytes), close: () => server!.close() };
+  });
   const delivery = new OwnerYDocFrameDelivery({
     relayUrl: "https://relay.example.test",
     frames,
     attemptTimeoutMs: 10_000,
     signal: controller.signal,
     freshBearer: async () => "actual-owner-bearer",
-    authenticatedAccountId: async () =>
-      overrides.accountId === null ? undefined : (overrides.accountId ?? "owner"),
+    authenticatedAccountId: async () => "owner",
     acceptedState,
     connect,
   });
@@ -181,10 +157,8 @@ function fixture(
     acceptedState,
     connect,
     submit,
-    submitted,
     feedApplied,
     receipt,
-    controller,
     feed: (
       update: NamedFrameAppliedUpdate = { journalCursor: 9, updateBytes: envelope.update },
     ) => {
@@ -256,7 +230,7 @@ it("rejects mutated envelope binding, digest and a replaced authority", async ()
 });
 
 // Like native: a quarantined queue takes only its granted head's receipt, and a refusal
-// records once, only while it is its head's own attempt. A fault fails a write or loses its response.
+// records once, only while it is its head's own attempt.
 function nativeOutbox() {
   const native = {
     state: "active" as "active" | "quarantined",
@@ -264,11 +238,7 @@ function nativeOutbox() {
     reason: null as string | null,
     pending: true,
   };
-  const faults = {
-      quarantine: [] as Array<"failed" | "lost">,
-      acknowledge: [] as Array<"failed" | "lost">,
-    },
-    keys: string[] = [];
+  let failQuarantine = false;
   let recorded: string | undefined;
   const granted = (deliveryId: string) =>
     native.state !== "quarantined" || native.retryDeliveryId === deliveryId;
@@ -299,10 +269,6 @@ function nativeOutbox() {
       }),
     );
     override acknowledgeTaken = vi.fn(async (_outboxId: string, receipt: LiveUpdateReceipt) => {
-      taken();
-      await host.held;
-      const fault = faults.acknowledge.shift();
-      if (fault === "failed") throw new Error("Engine unavailable.");
       if (!granted(receipt.deliveryId)) throw new Error("owner-outbox-frozen");
       Object.assign(native, {
         state: "active",
@@ -310,14 +276,14 @@ function nativeOutbox() {
         reason: null,
         pending: false,
       });
-      if (fault === "lost") throw new Error("Engine response lost.");
       return { acknowledged: 1, pendingBytes: 0, oldestEntryAtMs: null };
     });
     override quarantine = vi.fn(async (input: Parameters<OwnerYDocOutbox["quarantine"]>[0]) => {
-      const fault = faults.quarantine.shift(),
-        refusal = input.refusal!;
-      keys.push(refusal.key);
-      if (fault === "failed") throw new Error("Engine unavailable.");
+      if (failQuarantine) {
+        failQuarantine = false;
+        throw new Error("Engine unavailable.");
+      }
+      const refusal = input.refusal!;
       if (
         refusal.key !== recorded &&
         native.pending &&
@@ -331,15 +297,12 @@ function nativeOutbox() {
         });
         recorded = refusal.key;
       }
-      if (fault === "lost") throw new Error("Engine response lost.");
     });
   }
   const refused = { result: "refused", reason: "invalid-update" } as const;
-  const taken = vi.fn();
   // The session host's answer, read at each submission. Undefined accepts.
   const host: {
     result?: NamedFrameSubmissionResult;
-    held?: Promise<void>;
   } = { result: refused };
   const submissions: unknown[] = [];
   const pass = async (refusals: OwnerKnownRefusals) => {
@@ -361,7 +324,15 @@ function nativeOutbox() {
       engine.dispose();
     }
   };
-  return { native, faults, keys, host, taken, submissions, pass };
+  return {
+    native,
+    host,
+    submissions,
+    pass,
+    failNextQuarantine: () => {
+      failQuarantine = true;
+    },
+  };
 }
 
 it("admits an outstanding Try again once after a crash lost its refusal, and resumes delivery", async () => {
@@ -369,7 +340,7 @@ it("admits an outstanding Try again once after a crash lost its refusal, and res
   let refusals = new OwnerKnownRefusals();
   expect(await o.pass(refusals)).toBe("frozen");
   o.native.retryDeliveryId = envelope.deliveryId;
-  o.faults.quarantine.push("failed");
+  o.failNextQuarantine();
   await expect(o.pass(refusals)).rejects.toThrow("Engine unavailable.");
   expect(o.native).toMatchObject({ state: "quarantined", retryDeliveryId: envelope.deliveryId });
   refusals = new OwnerKnownRefusals();

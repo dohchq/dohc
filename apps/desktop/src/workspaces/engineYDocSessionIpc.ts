@@ -264,7 +264,7 @@ interface LineageReplacement {
 
 interface EngineYDocIpcOwnedSession {
   readonly readOnlyCause: ReadOnlyTransitionCause;
-  ownerHandoff?: { ready(): void; fail(error: unknown): void; done: Promise<void>; finish(): void };
+  ownerHandoff?: { ready(): void; end(error: unknown): void; done: Promise<void> };
   workspace: EngineYDocWorkspace;
   provider: EngineYDocSessionProvider;
   saveSeq: EngineYDocSaveSeqState;
@@ -509,10 +509,7 @@ class DocumentMutationReservations {
     }
     state.mutations += 1;
     const previous = state.tail;
-    let releaseTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      releaseTurn = resolve;
-    });
+    const { promise: turn, resolve: releaseTurn } = Promise.withResolvers<void>();
     state.tail = previous.then(() => turn);
     return previous
       .then(async () => {
@@ -1014,9 +1011,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               lastSaveState === "saved" ||
               lastSaveState === "saved-to-host"),
           close: (options) => {
-            owned.ownerHandoff?.fail(new Error("Owner session closed."));
-            owned.ownerHandoff?.finish();
-            owned.ownerHandoff = undefined;
+            owned.ownerHandoff?.end(new Error("Owner session closed."));
             return provider.close(options);
           },
         };
@@ -1034,7 +1029,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           delivery = "discarded";
           pending.length = 0;
         }
-        return { session: owned, value: owned };
+        return owned;
       },
     });
 
@@ -1736,21 +1731,19 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           assertCurrent();
           signal.throwIfAborted();
           if (owned.ownerHandoff) throw new Error("Owner handoff is already active.");
-          let ready!: () => void, fail!: (error: unknown) => void, finish!: () => void;
-          const prepared = new Promise<void>((resolve, reject) => {
-            ready = resolve;
-            fail = reject;
-          });
-          const done = new Promise<void>((resolve) => {
-            finish = resolve;
-          });
-          const handoff = { ready, fail, done, finish };
-          owned.ownerHandoff = handoff;
-          const abort = () => {
-            fail(signal.reason);
-            finish();
-            if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+          const prepared = Promise.withResolvers<void>();
+          const { promise: done, resolve: finish } = Promise.withResolvers<void>();
+          const handoff = {
+            ready: prepared.resolve,
+            done,
+            end(error: unknown) {
+              prepared.reject(error);
+              finish();
+              if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+            },
           };
+          owned.ownerHandoff = handoff;
+          const abort = () => handoff.end(signal.reason);
           signal.addEventListener("abort", abort, { once: true });
           void done.finally(() => signal.removeEventListener("abort", abort));
           try {
@@ -1762,19 +1755,13 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               }),
             );
           } catch (error) {
-            fail(error);
-            finish();
-            if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+            handoff.end(error);
           }
-          await prepared;
+          await prepared.promise;
           assertCurrent();
         },
         finishHandoff: async (_adopted: boolean) => {
-          const handoff = owned.ownerHandoff;
-          if (!handoff) return;
-          owned.ownerHandoff = undefined;
-          handoff.fail(new Error("Owner handoff ended."));
-          handoff.finish();
+          owned.ownerHandoff?.end(new Error("Owner handoff ended."));
         },
         remoteApplied: async (update: Uint8Array) => {
           assertCurrent();
@@ -1839,9 +1826,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       handoff.ready();
       await handoff.done;
     } catch (error) {
-      handoff.fail(error);
-      handoff.finish();
-      if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+      handoff.end(error);
       throw error;
     }
   }

@@ -13,13 +13,14 @@ interface TestSession {
 }
 
 interface TestOwnerOptions {
-  onReleaseFailed?: (failure: { path: string; sessionId: string; error: unknown }) => void;
+  onReleaseFailed?: (failure: { path: string; error: unknown }) => void;
 }
 
 const AUTHORITY_A = Symbol("attachment-a");
 
 function createOwner(options: TestOwnerOptions = {}) {
   return new EngineYDocSessionOwner<TestSender, TestSession, string, string, string>({
+    onReleaseFailed: () => undefined,
     ...options,
     onOutbound: () => undefined,
   });
@@ -29,9 +30,7 @@ function openInput(input: {
   sender: TestSender;
   generation: number;
   sessionId?: string;
-  openSession: (
-    signals: EngineYDocSessionSignals<string, string, string>,
-  ) => Promise<{ session: TestSession; value: string }>;
+  openSession: (signals: EngineYDocSessionSignals<string, string, string>) => Promise<TestSession>;
 }) {
   return {
     sender: input.sender,
@@ -48,10 +47,9 @@ describe("EngineYDocSessionOwner", () => {
   it("admits only one writable session for a workspace path", async () => {
     const owner = createOwner();
     const sender = { id: 7, label: "window-a" };
-    const firstOpen = deferred<{ session: TestSession; value: string }>();
+    const firstOpen = deferred<TestSession>();
     const competingOpen = vi.fn(async () => ({
-      session: { close: async () => undefined },
-      value: "competing",
+      close: async () => undefined,
     }));
 
     const first = owner.open(
@@ -76,8 +74,7 @@ describe("EngineYDocSessionOwner", () => {
       ).resolves.toEqual({ kind: "refused", reason: "session-in-use" });
       if (sessionId === "while-opening") {
         firstOpen.resolve({
-          session: { close: async () => undefined },
-          value: "first",
+          close: async () => undefined,
         });
         await expect(first).resolves.toMatchObject({ kind: "opened" });
       }
@@ -95,7 +92,7 @@ describe("EngineYDocSessionOwner", () => {
       openInput({
         sender,
         generation: 4,
-        openSession: async () => ({ session: { close }, value: "opened" }),
+        openSession: async () => ({ close }),
       }),
     );
 
@@ -147,8 +144,7 @@ describe("EngineYDocSessionOwner", () => {
       throw releaseError;
     });
     const secondEngineOpen = vi.fn(async () => ({
-      session: { close: async () => undefined },
-      value: "must not open",
+      close: async () => undefined,
     }));
 
     await owner.open(
@@ -156,17 +152,14 @@ describe("EngineYDocSessionOwner", () => {
         sender,
         generation: 1,
         sessionId: "first",
-        openSession: async () => ({ session: { close }, value: "first" }),
+        openSession: async () => ({ close }),
       }),
     );
     await owner.release({ sender, generation: 1, sessionId: "first" });
-    expect(onReleaseFailed).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        path: "notes/a.md",
-        sessionId: "first",
-        error: releaseError,
-      }),
-    );
+    expect(onReleaseFailed).toHaveBeenCalledExactlyOnceWith({
+      path: "notes/a.md",
+      error: releaseError,
+    });
 
     await expect(
       owner.open(

@@ -66,12 +66,6 @@ export type EngineYDocSessionOpenResult<TValue> =
   | { kind: "opened"; value: TValue; lineageGeneration: number }
   | {
       kind: "cancelled";
-      reason:
-        | "lineage-announcement-failed"
-        | "released"
-        | "sender-retired"
-        | "shutting-down"
-        | "superseded";
       release: EngineYDocSessionReleaseOutcome;
     }
   | { kind: "refused"; reason: "session-in-use" }
@@ -98,34 +92,16 @@ export interface OpenEngineYDocOwnedSessionInput<
   TEvent,
   TUpdate,
   TReplacement,
-  TValue,
 > extends EngineYDocSessionCaller<TSender> {
   workspaceId: string;
   authorityId: symbol;
   path: string;
   openSession: (
     signals: EngineYDocSessionSignals<TEvent, TUpdate, TReplacement>,
-  ) => Promise<{ session: TSession; value: TValue }>;
-}
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
+  ) => Promise<TSession>;
 }
 
 type SessionState = "opening" | "open" | "releasing";
-type OpenCancellation = Extract<
-  EngineYDocSessionOpenResult<never>,
-  { kind: "cancelled" }
->["reason"];
 
 interface LineageHandoff<TUpdate, TReplacement> {
   lineageGeneration: number;
@@ -158,9 +134,8 @@ interface SessionRecord<
   readonly workspaceId: string;
   readonly authorityId: symbol;
   readonly path: string;
-  readonly openingRetirement: Deferred<EngineYDocSessionReleaseOutcome>;
+  readonly openingRetirement: PromiseWithResolvers<EngineYDocSessionReleaseOutcome>;
   state: SessionState;
-  cancellation: OpenCancellation | null;
   session: TSession | null;
   closeInFlight: Promise<EngineYDocSessionReleaseOutcome> | null;
   releaseFailure: { error: unknown } | null;
@@ -177,13 +152,7 @@ export interface EngineYDocSessionOwnerOptions<
   TReplacement,
 > {
   onOutbound: (outbound: EngineYDocSessionOutbound<TSender, TEvent, TUpdate, TReplacement>) => void;
-  onReleaseFailed?: (
-    failure: EngineYDocSessionCaller<TSender> & {
-      workspaceId: string;
-      path: string;
-      error: unknown;
-    },
-  ) => void;
+  onReleaseFailed: (failure: { path: string; error: unknown }) => void;
 }
 
 /** Owns renderer-scoped engine Y.Doc sessions across every asynchronous state. */
@@ -200,9 +169,12 @@ export class EngineYDocSessionOwner<
     TUpdate,
     TReplacement
   >["onOutbound"];
-  readonly #onReleaseFailed: NonNullable<
-    EngineYDocSessionOwnerOptions<TSender, TEvent, TUpdate, TReplacement>["onReleaseFailed"]
-  >;
+  readonly #onReleaseFailed: EngineYDocSessionOwnerOptions<
+    TSender,
+    TEvent,
+    TUpdate,
+    TReplacement
+  >["onReleaseFailed"];
   readonly #slots = new Map<string, SessionRecord<TSender, TSession, TUpdate, TReplacement>>();
   readonly #records = new Set<SessionRecord<TSender, TSession, TUpdate, TReplacement>>();
   readonly #senderGenerations = new Map<number, SenderGeneration<TSender>>();
@@ -210,31 +182,15 @@ export class EngineYDocSessionOwner<
 
   constructor(options: EngineYDocSessionOwnerOptions<TSender, TEvent, TUpdate, TReplacement>) {
     this.#onOutbound = options.onOutbound;
-    this.#onReleaseFailed = options.onReleaseFailed ?? (() => undefined);
+    this.#onReleaseFailed = options.onReleaseFailed;
   }
 
-  open<TValue>(
-    input: OpenEngineYDocOwnedSessionInput<
-      TSender,
-      TSession,
-      TEvent,
-      TUpdate,
-      TReplacement,
-      TValue
-    >,
-  ): Promise<EngineYDocSessionOpenResult<TValue>> {
-    if (this.#shuttingDown) {
+  open(
+    input: OpenEngineYDocOwnedSessionInput<TSender, TSession, TEvent, TUpdate, TReplacement>,
+  ): Promise<EngineYDocSessionOpenResult<TSession>> {
+    if (this.#shuttingDown || !this.#admitGeneration(input)) {
       return Promise.resolve({
         kind: "cancelled",
-        reason: "shutting-down",
-        release: { kind: "released" },
-      });
-    }
-    const stale = this.#admitGeneration(input);
-    if (stale) {
-      return Promise.resolve({
-        kind: "cancelled",
-        reason: stale,
         release: { kind: "released" },
       });
     }
@@ -251,7 +207,7 @@ export class EngineYDocSessionOwner<
       return Promise.resolve({ kind: "refused", reason: "session-in-use" });
     }
     if (occupied) {
-      void this.#retire(occupied, "superseded", true);
+      void this.#retire(occupied, true);
     }
     const documentInUse = [...this.#records].some(
       (record) =>
@@ -272,9 +228,8 @@ export class EngineYDocSessionOwner<
       workspaceId: input.workspaceId,
       authorityId: input.authorityId,
       path: input.path,
-      openingRetirement: deferred<EngineYDocSessionReleaseOutcome>(),
+      openingRetirement: Promise.withResolvers<EngineYDocSessionReleaseOutcome>(),
       state: "opening",
-      cancellation: null,
       session: null,
       closeInFlight: null,
       releaseFailure: null,
@@ -415,7 +370,7 @@ export class EngineYDocSessionOwner<
 
   retireAuthority(authorityId: symbol): Promise<EngineYDocSessionReleaseOutcome[]> {
     const records = [...this.#records].filter((record) => record.authorityId === authorityId);
-    return Promise.all(records.map((record) => this.#retire(record, "released", true)));
+    return Promise.all(records.map((record) => this.#retire(record, true)));
   }
 
   release(input: EngineYDocSessionCaller<TSender>): Promise<EngineYDocSessionReleaseResult> {
@@ -426,40 +381,26 @@ export class EngineYDocSessionOwner<
         reason: "session-unavailable",
       });
     }
-    return this.#retire(record, "released", false);
+    return this.#retire(record, false);
   }
 
   retireSender(
     input: EngineYDocSessionIdentity<TSender>,
   ): Promise<EngineYDocSessionReleaseOutcome[]> {
     this.#retireGeneration(input);
-    const records = [...this.#records].filter(
-      (record) =>
-        record.sender === input.sender &&
-        record.senderId === input.sender.id &&
-        record.generation === input.generation,
-    );
-    return Promise.all(records.map((record) => this.#retire(record, "sender-retired", true)));
+    const records = [...this.#records].filter((record) => this.#sameIdentity(record, input));
+    return Promise.all(records.map((record) => this.#retire(record, true)));
   }
 
   shutdown(): Promise<EngineYDocSessionReleaseOutcome[]> {
     this.#shuttingDown = true;
-    return Promise.all(
-      [...this.#records].map((record) => this.#retire(record, "shutting-down", true, true)),
-    );
+    return Promise.all([...this.#records].map((record) => this.#retire(record, true, true)));
   }
 
-  async #finishOpen<TValue>(
+  async #finishOpen(
     record: SessionRecord<TSender, TSession, TUpdate, TReplacement>,
-    input: OpenEngineYDocOwnedSessionInput<
-      TSender,
-      TSession,
-      TEvent,
-      TUpdate,
-      TReplacement,
-      TValue
-    >,
-  ): Promise<EngineYDocSessionOpenResult<TValue>> {
+    input: OpenEngineYDocOwnedSessionInput<TSender, TSession, TEvent, TUpdate, TReplacement>,
+  ): Promise<EngineYDocSessionOpenResult<TSession>> {
     const unreleased = await this.#releaseDocumentRetirements(record);
     if (record.state === "releasing") {
       return this.#cancelWithoutSession(record);
@@ -474,9 +415,8 @@ export class EngineYDocSessionOwner<
     }
 
     const signals = this.#signals(record);
-    let opened: { session: TSession; value: TValue };
     try {
-      opened = await input.openSession(signals);
+      record.session = await input.openSession(signals);
     } catch (error) {
       if (!this.#isCurrentAndActive(record)) {
         return this.#cancelWithoutSession(record);
@@ -485,13 +425,11 @@ export class EngineYDocSessionOwner<
       return { kind: "refused", reason: "open-refused", error };
     }
 
-    record.session = opened.session;
     if (!this.#isCurrentAndActive(record)) {
       const release = await this.#close(record);
       record.openingRetirement.resolve(release);
       return {
         kind: "cancelled",
-        reason: record.cancellation ?? "superseded",
         release,
       };
     }
@@ -499,7 +437,7 @@ export class EngineYDocSessionOwner<
     record.state = "open";
     return {
       kind: "opened",
-      value: opened.value,
+      value: record.session,
       lineageGeneration: record.lineageGeneration,
     };
   }
@@ -515,7 +453,7 @@ export class EngineYDocSessionOwner<
         record.path === opening.path,
     );
     for (const blocker of blockers) {
-      const release = await this.#retire(blocker, blocker.cancellation ?? "superseded", false);
+      const release = await this.#retire(blocker, false);
       if (release.kind === "failed") return release.error;
       if (opening.state === "releasing") return null;
     }
@@ -541,7 +479,7 @@ export class EngineYDocSessionOwner<
         );
       },
       remoteUpdate: (update) => {
-        if (!this.#maySend(record)) return;
+        if (!this.#isCurrentAndActive(record)) return;
         const handoff = record.handoff;
         if (handoff) {
           (record.queuedHandoff ?? handoff).updates.push(update);
@@ -554,7 +492,7 @@ export class EngineYDocSessionOwner<
         });
       },
       replaceLineage: (replacement) => {
-        if (!this.#maySend(record)) return;
+        if (!this.#isCurrentAndActive(record)) return;
         if (record.handoff) {
           record.queuedHandoff = {
             replacement,
@@ -588,7 +526,7 @@ export class EngineYDocSessionOwner<
         lineageGeneration: handoff.lineageGeneration,
       })
     ) {
-      void this.#retire(record, "lineage-announcement-failed", false);
+      void this.#retire(record, false);
     }
   }
 
@@ -602,7 +540,7 @@ export class EngineYDocSessionOwner<
       record.state === "releasing" &&
       this.#records.has(record) &&
       this.#ownsActiveGeneration(record);
-    if (!(this.#maySend(record) || closing)) return false;
+    if (!(this.#isCurrentAndActive(record) || closing)) return false;
     try {
       this.#onOutbound({
         sender: record.sender,
@@ -616,10 +554,6 @@ export class EngineYDocSessionOwner<
     } catch {
       return false;
     }
-  }
-
-  #maySend(record: SessionRecord<TSender, TSession, TUpdate, TReplacement>): boolean {
-    return this.#isCurrentAndActive(record);
   }
 
   #isCurrentAndActive(record: SessionRecord<TSender, TSession, TUpdate, TReplacement>): boolean {
@@ -651,9 +585,7 @@ export class EngineYDocSessionOwner<
     );
   }
 
-  #admitGeneration(
-    input: EngineYDocSessionIdentity<TSender>,
-  ): "sender-retired" | "superseded" | null {
+  #admitGeneration(input: EngineYDocSessionIdentity<TSender>): boolean {
     const current = this.#senderGenerations.get(input.sender.id);
     if (!current || input.generation > current.generation) {
       this.#senderGenerations.set(input.sender.id, {
@@ -662,12 +594,11 @@ export class EngineYDocSessionOwner<
         retired: false,
       });
       this.#retireOlderGenerations(input.sender.id, input.generation);
-      return null;
+      return true;
     }
-    if (input.generation < current.generation || input.sender !== current.sender) {
-      return "superseded";
-    }
-    return current.retired ? "sender-retired" : null;
+    return (
+      input.generation === current.generation && input.sender === current.sender && !current.retired
+    );
   }
 
   #ownsActiveGeneration(record: SessionRecord<TSender, TSession, TUpdate, TReplacement>): boolean {
@@ -685,7 +616,7 @@ export class EngineYDocSessionOwner<
       if (record.senderId !== senderId || record.generation >= generation) {
         continue;
       }
-      void this.#retire(record, "superseded", true);
+      void this.#retire(record, true);
     }
   }
 
@@ -708,7 +639,6 @@ export class EngineYDocSessionOwner<
 
   #retire(
     record: SessionRecord<TSender, TSession, TUpdate, TReplacement>,
-    cancellation: OpenCancellation,
     vacateSlot: boolean,
     shuttingDown = false,
   ): Promise<EngineYDocSessionReleaseOutcome> {
@@ -718,12 +648,10 @@ export class EngineYDocSessionOwner<
     }
     if (record.state === "opening") {
       record.state = "releasing";
-      record.cancellation = cancellation;
       record.handoff = null;
       record.queuedHandoff = null;
       return record.openingRetirement.promise;
     }
-    record.cancellation ??= cancellation;
     if (record.session === null) return record.openingRetirement.promise;
     return this.#close(record);
   }
@@ -745,14 +673,7 @@ export class EngineYDocSessionOwner<
       } catch (error) {
         record.releaseFailure = { error };
         try {
-          this.#onReleaseFailed({
-            sender: record.sender,
-            generation: record.generation,
-            sessionId: record.sessionId,
-            workspaceId: record.workspaceId,
-            path: record.path,
-            error,
-          });
+          this.#onReleaseFailed({ path: record.path, error });
         } catch {
           // Failure reporting cannot change the release result.
         }
@@ -772,10 +693,9 @@ export class EngineYDocSessionOwner<
     record: SessionRecord<TSender, TSession, TUpdate, TReplacement>,
   ): Extract<EngineYDocSessionOpenResult<never>, { kind: "cancelled" }> {
     const release = { kind: "released" } as const;
-    const reason = record.cancellation ?? "superseded";
     this.#forget(record);
     record.openingRetirement.resolve(release);
-    return { kind: "cancelled", reason, release };
+    return { kind: "cancelled", release };
   }
 
   #forget(record: SessionRecord<TSender, TSession, TUpdate, TReplacement>): void {

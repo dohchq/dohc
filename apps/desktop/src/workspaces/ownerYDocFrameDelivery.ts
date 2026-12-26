@@ -82,13 +82,6 @@ export interface OwnerYDocFrameDeliveryOptions {
   connect?: typeof connectOwnerLiveTransport;
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -108,11 +101,11 @@ interface Attempt {
   signal: AbortSignal;
   abort: AbortController;
   protocol: ReturnType<typeof createLiveFrameSession>;
-  ready: ReturnType<typeof deferred<OwnerAuthorityResult>>;
+  ready: PromiseWithResolvers<OwnerAuthorityResult>;
   /** The route's opening sync is installed. */
   open: boolean;
-  delivered: ReturnType<typeof deferred<OwnerYDocDeliveryResult>>;
-  ended: ReturnType<typeof deferred<void>>;
+  delivered: PromiseWithResolvers<OwnerYDocDeliveryResult>;
+  ended: PromiseWithResolvers<void>;
   authority?: FreshOwnerAuthority;
   transport?: OwnerLiveTransport;
   controls: LiveFrame[];
@@ -245,10 +238,10 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
       abort,
       signal: AbortSignal.any([abort.signal, this.options.signal]),
       protocol: createLiveFrameSession("client", this.options.frames),
-      ready: deferred(),
+      ready: Promise.withResolvers(),
       open: false,
-      delivered: deferred(),
-      ended: deferred(),
+      delivered: Promise.withResolvers(),
+      ended: Promise.withResolvers(),
       controls: [{ kind: "hello", receivePolicy: this.options.frames.receive }],
       vector: new Uint8Array(),
       vectorSent: false,
@@ -400,7 +393,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
     attempt.pumping = true;
     try {
       while (this.current(attempt)) {
-        let control = attempt.controls[0];
+        const control = attempt.controls[0];
         if (!control && !attempt.transfer) {
           if (!attempt.authority) return;
           if (!attempt.vectorSent) {
@@ -416,7 +409,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
               begun: false,
               offset: 0,
             };
-          } else if (attempt.authority && attempt.envelope && !attempt.submitted) {
+          } else if (attempt.envelope && !attempt.submitted) {
             const entry = attempt.envelope;
             attempt.transfer = {
               begin: {
@@ -433,7 +426,6 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
               offset: 0,
             };
           } else return;
-          control = attempt.controls[0];
         }
         const transfer = attempt.transfer;
         let frame: LiveFrame;
@@ -546,7 +538,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
               const delivered = attempt.delivered;
               attempt.envelope = undefined;
               attempt.submitted = false;
-              attempt.delivered = deferred();
+              attempt.delivered = Promise.withResolvers();
               delivered.resolve({
                 kind: "receipt",
                 receipt: { deliveryId, updateDigest, journalCursor, acceptingHostEpoch },
