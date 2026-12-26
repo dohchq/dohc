@@ -2279,8 +2279,7 @@ export async function startServiceLiveHost(options: {
                   // sibling keep every dormant document in the workspace from opening. A sibling
                   // waiting out a backoff is not mid-activation, so the open catches up.
                   if (
-                    (activation!.workspaceReady(workspaceId) ||
-                      activation!.workspaceWaiting(workspaceId)) &&
+                    activation!.workspaceWaiting(workspaceId) &&
                     (await pull(attachments.get(workspaceId)!, joined, "open")).hasMore
                   ) {
                     throw new Error("Hosted replication has more pages.");
@@ -3323,8 +3322,7 @@ export async function startServiceLiveHost(options: {
                     /* Reporting must not stop activation. */
                   }
                 };
-                const ready = activation!.workspaceReady(workspaceId);
-                if (ready || activation!.workspaceWaiting(workspaceId)) {
+                if (activation!.workspaceWaiting(workspaceId)) {
                   // A refused push does not cost the pull, so departures are still confirmed while the push keeps failing.
                   await step(push);
                   await step(async () => {
@@ -3430,10 +3428,7 @@ export async function startServiceLiveHost(options: {
               if (
                 !attached.hosted.checked ||
                 attached.hosted.diverged ||
-                !(
-                  activation!.workspaceReady(workspaceId) ||
-                  activation!.workspaceWaiting(workspaceId)
-                ) ||
+                !activation!.workspaceWaiting(workspaceId) ||
                 !attached.hosted.pushedAll
               )
                 return false;
@@ -3868,8 +3863,7 @@ export async function startServiceLiveHost(options: {
               driver &&
               !attached.hosted.historyKnown &&
               attached.hosted.checked &&
-              (driver.workspaceReady(document.workspaceId) ||
-                driver.workspaceWaiting(document.workspaceId))
+              driver.workspaceWaiting(document.workspaceId)
             ) {
               const before = heldNotes(attached.hosted);
               await exclusive(

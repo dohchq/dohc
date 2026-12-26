@@ -26,7 +26,12 @@ import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-document
 import type { OrderedLiveUpdateCutPolicy } from "../../../packages/ydoc-projection/src/orderedLiveUpdateCut";
 import { configRecord } from "./deviceLiveHostConfig";
 import { OwnerCommittedDelivery } from "./ownerCommittedDelivery";
-import { settlementResponse, settlementPending, type CommittedSettlement } from "./liveSettlement";
+import {
+  settleRegistration,
+  settlementResponse,
+  settlementPending,
+  type CommittedSettlement,
+} from "./liveSettlement";
 import { authorityInteger } from "./storage/liveDocumentAuthority";
 import { hostedSeedSource } from "./storage/objectIndex";
 import { liveValidation } from "./liveValidation.js";
@@ -646,33 +651,35 @@ export class ServiceActivationDriver {
       objectId,
     );
   }
+  #check(signal: AbortSignal) {
+    signal.throwIfAborted();
+    this.options.assertCurrent();
+  }
+  #request(workspace: string) {
+    return { id: this.options.nextRequestId(), workspace, deadlineMs: this.options.deadlineMs };
+  }
+  #readinessTargets(workspaceId: string) {
+    return this.#targets.filter(
+      (target) =>
+        target.workspaceId === workspaceId &&
+        !this.dormant(target) &&
+        !this.#held.has(targetKey(target)) &&
+        !this.#blocked.has(targetKey(target)),
+    );
+  }
   workspaceReady(workspaceId: string) {
-    return this.#targets
-      .filter(
-        (target) =>
-          target.workspaceId === workspaceId &&
-          !this.dormant(target) &&
-          !this.#held.has(targetKey(target)) &&
-          !this.#blocked.has(targetKey(target)),
-      )
-      .every((target) => this.#completedTargets.has(targetKey(target)));
+    return this.#readinessTargets(workspaceId).every((target) =>
+      this.#completedTargets.has(targetKey(target)),
+    );
   }
   // Whether each document that holds a workspace's readiness has completed or waits out a back-off. Until a wait lapses,
   // such a workspace has nothing more to do than a ready one, and it pushes as one does: a document that cannot go live
   // never holds back what its siblings settled.
   workspaceWaiting(workspaceId: string) {
-    return this.#targets
-      .filter(
-        (target) =>
-          target.workspaceId === workspaceId &&
-          !this.dormant(target) &&
-          !this.#held.has(targetKey(target)) &&
-          !this.#blocked.has(targetKey(target)),
-      )
-      .every(
-        (target) =>
-          this.#completedTargets.has(targetKey(target)) || this.#waitingOut(targetKey(target)),
-      );
+    return this.#readinessTargets(workspaceId).every(
+      (target) =>
+        this.#completedTargets.has(targetKey(target)) || this.#waitingOut(targetKey(target)),
+    );
   }
   // Whether a target that has not completed waits out a failed activation's back-off, as `#activate` checks before it
   // tries again.
@@ -709,19 +716,15 @@ export class ServiceActivationDriver {
       objectId: saved.source.objectId,
       lineageClaimId: saved.source.lineageClaimId,
     });
-    const check = () => {
-      signal.throwIfAborted();
-      o.assertCurrent();
-    };
     this.#store.departing({
       document,
       activationId: saved.activationId,
       host: o.host,
       registeredAtMs: Date.now(),
-      guard: check,
+      guard: () => this.#check(signal),
     });
     o.registered();
-    check();
+    this.#check(signal);
     return document;
   }
   /**
@@ -742,21 +745,14 @@ export class ServiceActivationDriver {
     if (reconciled?.kind !== "reconciled") return reconciled;
     const o = this.options,
       { registrationId, tip } = reconciled;
-    const settled = await settlementResponse(
-      o.client.sendRequest(
-        {
-          id: o.nextRequestId(),
-          workspace: o.workspace(target.workspaceId)!.handle,
-          deadlineMs: o.deadlineMs,
-          method: "liveApplication.settle",
-          params: { registrationId, terminalReceipt: tip ? { ...tip } : null },
-        },
-        signal,
-      ),
+    const settled = await settleRegistration(
+      o.client,
+      this.#request(o.workspace(target.workspaceId)!.handle),
+      registrationId,
       tip,
+      signal,
     );
-    signal.throwIfAborted();
-    o.assertCurrent();
+    this.#check(signal);
     if (settlementPending(settled)) return settled;
     return { kind: "settled", settlement: settled };
   }
@@ -788,15 +784,6 @@ export class ServiceActivationDriver {
     const o = this.options,
       workspace = o.workspace(target.workspaceId);
     if (!workspace) throw new Error("Service activation workspace is not attached.");
-    const check = () => {
-      signal.throwIfAborted();
-      o.assertCurrent();
-    };
-    const request = () => ({
-      id: o.nextRequestId(),
-      workspace: workspace.handle,
-      deadlineMs: o.deadlineMs,
-    });
     const document = parseLiveDocumentKey(value),
       saved = this.#store.read(
         target.workspaceId,
@@ -811,7 +798,7 @@ export class ServiceActivationDriver {
     ) {
       throw new Error("Retained service activation changed.");
     }
-    check();
+    this.#check(signal);
     const input = { host: o.host, document, adoptionId: saved.activationId };
     let delivery = this.#delivery.departedOwnerDelivery(input);
     if (!delivery || (behind && !delivery.next)) return null;
@@ -830,7 +817,7 @@ export class ServiceActivationDriver {
     try {
       registered = await o.client.sendRequest(
         {
-          ...request(),
+          ...this.#request(workspace.handle),
           method: "liveApplication.register",
           params: {
             binding: { ...delivery.binding, selectorPaths: [...delivery.binding.selectorPaths] },
@@ -844,7 +831,7 @@ export class ServiceActivationDriver {
       if (isHostedDocumentUnready(error)) return { kind: "unready" };
       throw error;
     }
-    check();
+    this.#check(signal);
     const registrationId = authorityInteger(
       configRecord(registered.result, ["registrationId"]).registrationId,
       1,
@@ -857,11 +844,11 @@ export class ServiceActivationDriver {
           reason: "Departed document reconciliation reached its work budget.",
         };
       const ack = await o.client.readLiveApplicationAck(
-        { ...request(), registrationId },
+        { ...this.#request(workspace.handle), registrationId },
         delivery.next,
         signal,
       );
-      check();
+      this.#check(signal);
       if (!ack) break;
       delivery = this.#delivery.recordDepartedApplication(
         { ...input, binding: delivery.binding },
@@ -886,9 +873,7 @@ export class ServiceActivationDriver {
     const o = this.options;
     const response = await o.client.sendRequest(
       {
-        id: o.nextRequestId(),
-        workspace: handle,
-        deadlineMs: o.deadlineMs,
+        ...this.#request(handle),
         method: "liveApplication.prepareRetirement",
         params: { objectId, ...activation },
       },
@@ -913,9 +898,7 @@ export class ServiceActivationDriver {
     const o = this.options;
     const response = await o.client.sendRequest(
       {
-        id: o.nextRequestId(),
-        workspace: handle,
-        deadlineMs: o.deadlineMs,
+        ...this.#request(handle),
         method: "liveApplication.releaseRetirementPreparation",
         params: { objectId, ...activation },
       },
@@ -951,16 +934,11 @@ export class ServiceActivationDriver {
     if (!workspace) throw new Error("Service activation workspace is not attached.");
     if (maxApplications === undefined)
       throw new Error("Service activation retirement requires live settlement.");
-    const check = () => {
-      signal.throwIfAborted();
-      o.assertCurrent();
-    };
+    const check = () => this.#check(signal);
     const send = async (method: string, params: JsonValue) => {
       const response = await o.client.sendRequest(
         {
-          id: o.nextRequestId(),
-          workspace: workspace.handle,
-          deadlineMs: o.deadlineMs,
+          ...this.#request(workspace.handle),
           method,
           params,
         },
@@ -1220,15 +1198,7 @@ export class ServiceActivationDriver {
       c = o.config,
       workspace = o.workspace(target.workspaceId);
     if (!workspace) throw new Error("Service activation workspace is not attached.");
-    const check = () => {
-      signal.throwIfAborted();
-      o.assertCurrent();
-    };
-    const request = () => ({
-      id: o.nextRequestId(),
-      workspace: workspace.handle,
-      deadlineMs: o.deadlineMs,
-    });
+    const check = () => this.#check(signal);
     check();
     const key = targetKey(target),
       generation = this.#retirements.get(key);
@@ -1242,7 +1212,11 @@ export class ServiceActivationDriver {
       const lease = this.#staleLeases.get(key);
       if (!lease) return;
       const released = await o.client.sendRequest(
-        { ...request(), method: "liveApplication.releaseOwnerActivation", params: lease },
+        {
+          ...this.#request(workspace.handle),
+          method: "liveApplication.releaseOwnerActivation",
+          params: lease,
+        },
         signal,
       );
       check();
@@ -1335,7 +1309,7 @@ export class ServiceActivationDriver {
       let capture: NativeOwnerActivation;
       try {
         capture = await o.client.captureOwnerActivation(
-          request(),
+          this.#request(workspace.handle),
           target.path,
           c.maxCaptureBytes,
           signal,
@@ -1525,7 +1499,7 @@ export class ServiceActivationDriver {
         check();
         if (outcome.kind !== "done") return outcome;
         if (held.activationPending) {
-          const nativeState = await held.transport.state(request(), signal);
+          const nativeState = await held.transport.state(this.#request(workspace.handle), signal);
           check();
           this.#store.complete({
             document: document!,
@@ -1559,8 +1533,8 @@ export class ServiceActivationDriver {
     capture: (signal?: AbortSignal) => Promise<NativeOwnerActivation>,
     state: Pick<Owner, "binding" | "ownerUserId" | "activationPending">,
     access?: ServiceActivationAccess,
-    slot = targetKey(target),
   ): Owner {
+    const slot = targetKey(target);
     const o = this.options,
       c = o.config,
       workspace = o.workspace(target.workspaceId)!;
@@ -1581,7 +1555,6 @@ export class ServiceActivationDriver {
       deadlineMs: o.deadlineMs,
       nextRequestId: o.nextRequestId,
       bounds: o.adoption,
-      publish: (signal) => workspace.replica.publish(signal),
       seedDelivery: transport.seedDelivery,
       changes: o.changes,
       ownerAdmission: {
