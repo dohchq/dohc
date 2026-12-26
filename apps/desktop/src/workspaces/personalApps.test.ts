@@ -1,5 +1,4 @@
 import {
-  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -19,6 +18,7 @@ import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { withUnreadablePath } from "../testing/withUnreadablePath";
 import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "../ipc/ownerAppPublicationContract";
 import { compileClosedApp } from "./closedAppCompiler";
@@ -1270,11 +1270,8 @@ it("keeps a Personal app's wait while its folder can't be read", async () => {
   await m.save(["read", "edit"]);
   await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
   const folder = join(m.directory, "personal-apps", "local", "trip");
-  await chmod(folder, 0o000);
-  try {
+  await withUnreadablePath(folder, async () => {
     expect((await m.check()).source).toBeUndefined();
     expect(m.waiting.size).toBe(1);
-  } finally {
-    await chmod(folder, 0o755);
-  }
+  });
 }, 60_000);

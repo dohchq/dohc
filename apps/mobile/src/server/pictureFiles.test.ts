@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Pictures in a real folder, through the parts of expo-file-system the store uses. A new store over the same folder is
@@ -26,7 +26,7 @@ vi.mock("expo-file-system", () => {
       this.uri = join(...parts.map((part) => (typeof part === "string" ? part : part.uri)));
     }
     get name() {
-      return this.uri.slice(this.uri.lastIndexOf("/") + 1);
+      return basename(this.uri);
     }
     get exists() {
       return existsSync(this.uri);
