@@ -148,6 +148,10 @@ export function useAutosavedTextDraft(props: {
   // must not make CodeMirror replay an older controlled value.
   const valueRevision = useRef(0);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  function cancelSaveTimer() {
+    if (saveTimer.current !== null) clearTimeout(saveTimer.current);
+    saveTimer.current = null;
+  }
   const unsavedDraft = useRef(false);
   // One tail owns every writer that has entered, including writers waiting
   // behind an in-flight save. The shell flush can therefore join the whole
@@ -218,10 +222,7 @@ export function useAutosavedTextDraft(props: {
     latestDraft.current = sharedSnapshot.body;
     setSaveState(sharedSnapshot.saveState);
     if (sharedSnapshot.saveState.kind === "saved-here" && !sharedSnapshot.dirty && !bodyChanged) {
-      if (saveTimer.current) {
-        clearTimeout(saveTimer.current);
-        saveTimer.current = null;
-      }
+      cancelSaveTimer();
       unsavedDraft.current = false;
     }
     if (sharedSnapshot.source === localSource.current || !bodyChanged) {
@@ -252,12 +253,9 @@ export function useAutosavedTextDraft(props: {
   }
 
   function captureFailedFlush() {
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    cancelSaveTimer();
     unsavedDraft.current = false;
-    blockedEditGeneration.current = Math.max(blockedEditGeneration.current, editGeneration.current);
+    blockedEditGeneration.current = editGeneration.current;
     captureLatestConflictDraft();
     if (!unmounted.current)
       setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
@@ -288,31 +286,19 @@ export function useAutosavedTextDraft(props: {
         snapshot.readTicket,
       )
     ) {
-      const current = props.localBuffer.getSnapshot();
-      if (
-        activeLocalBuffer.current === props.localBuffer &&
-        props.switchUnresyncedRef.current &&
-        !switchReadPendingRef.current &&
-        current.initialized &&
-        current.contentHash === snapshot.contentHash
-      ) {
-        props.switchUnresyncedRef.current = false;
-      }
+      acceptMatchingRead(props.localBuffer, snapshot.contentHash);
       return false;
     }
     sharedRevision.current = {
       buffer: props.localBuffer,
       revision: props.localBuffer.getSnapshot().revision,
     };
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    cancelSaveTimer();
     if (staleBaseline.current && unsavedDraft.current) {
       captureLatestConflictDraft();
     }
     unsavedDraft.current = false;
-    blockedEditGeneration.current = Math.max(blockedEditGeneration.current, editGeneration.current);
+    blockedEditGeneration.current = editGeneration.current;
     staleBaseline.current = false;
     baseContentRequestId.current = snapshot.requestId;
     if (
@@ -473,10 +459,7 @@ export function useAutosavedTextDraft(props: {
   wasRefused.current = props.switchReadPending;
   if (props.reopenKey !== reopenKeyRef.current || refusalLifted) {
     reopenKeyRef.current = props.reopenKey;
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    cancelSaveTimer();
     if (unsavedDraft.current) {
       setAsideDraft();
       let resyncBody = props.body;
@@ -514,10 +497,7 @@ export function useAutosavedTextDraft(props: {
       madeIn.current = openVersionOf(props.workspaceId);
       return;
     }
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    cancelSaveTimer();
     if (unsavedDraft.current) {
       setAsideDraft();
       setSaveState(SAVED_HERE);
@@ -532,19 +512,28 @@ export function useAutosavedTextDraft(props: {
     showResynced(peerDraftPending ? shared.body : props.body);
   }, [props.switchReadPending]);
 
+  function acceptMatchingRead(buffer: SharedLocalDocument, hash: string | null) {
+    const current = buffer.getSnapshot();
+    if (
+      activeLocalBuffer.current === buffer &&
+      props.switchUnresyncedRef.current &&
+      !switchReadPendingRef.current &&
+      current.initialized &&
+      current.contentHash === hash
+    ) {
+      props.switchUnresyncedRef.current = false;
+    }
+  }
+
   async function writeDraftNow(
-    options: {
-      rejectOnError?: boolean;
-      fromFlush?: boolean;
-      textSnapshot?: string;
-      captureOnFailure?: boolean;
-      releaseUnusedDraft?: boolean;
-    } = {},
+    mode: "autosave" | "flush" | { textSnapshot: string } = "autosave",
   ): Promise<void> {
-    if (flushBarrier.current && !options.fromFlush) {
-      if (options.captureOnFailure && options.textSnapshot !== undefined) {
-        captureLatestConflictDraft(options.textSnapshot);
-        if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
+    const textSnapshot = typeof mode === "object" ? mode.textSnapshot : undefined;
+    const fromFlush = mode === "flush";
+    if (flushBarrier.current && !fromFlush) {
+      if (textSnapshot !== undefined) {
+        captureLatestConflictDraft(textSnapshot);
+        props.localBuffer.releaseUnusedDraft();
       }
       return;
     }
@@ -557,28 +546,19 @@ export function useAutosavedTextDraft(props: {
       ) {
         return;
       }
-      const current = props.localBuffer.getSnapshot();
-      if (
-        activeLocalBuffer.current === props.localBuffer &&
-        props.switchUnresyncedRef.current &&
-        !switchReadPendingRef.current &&
-        current.initialized &&
-        current.contentHash === latestSnapshot.current.contentHash
-      ) {
-        props.switchUnresyncedRef.current = false;
-      }
+      acceptMatchingRead(props.localBuffer, latestSnapshot.current.contentHash);
       if (writesBlocked()) {
         if (props.localBuffer.getSnapshot().dirty) {
           props.localBuffer.markError();
         }
-        if (options.captureOnFailure && options.textSnapshot !== undefined) {
-          captureLatestConflictDraft(options.textSnapshot);
-          if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
+        if (textSnapshot !== undefined) {
+          captureLatestConflictDraft(textSnapshot);
+          props.localBuffer.releaseUnusedDraft();
         }
         return;
       }
-      if (options.textSnapshot !== undefined) {
-        publishOwnedUnmountDraft(props.localBuffer, options.textSnapshot, localSource.current);
+      if (textSnapshot !== undefined) {
+        publishOwnedUnmountDraft(props.localBuffer, textSnapshot, localSource.current);
       }
       const issuedBaseRequestId = baseContentRequestId.current;
       const issuedEditGeneration = editGeneration.current;
@@ -600,7 +580,7 @@ export function useAutosavedTextDraft(props: {
             });
           },
         );
-        if (options.releaseUnusedDraft) props.localBuffer.releaseUnusedDraft();
+        if (textSnapshot !== undefined) props.localBuffer.releaseUnusedDraft();
         const result = await writing;
         answered = true;
         reportSave(
@@ -621,45 +601,33 @@ export function useAutosavedTextDraft(props: {
         }
         if (result.status === "no-baseline") {
           unsavedDraft.current = true;
-          if (options.captureOnFailure && options.textSnapshot !== undefined) {
-            captureLatestConflictDraft(options.textSnapshot);
+          if (textSnapshot !== undefined) {
+            captureLatestConflictDraft(textSnapshot);
           }
           if (!unmounted.current)
             setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-          if (options.rejectOnError) {
+          if (fromFlush) {
             throw new Error("dohc cannot save this draft without the current file version.");
           }
           return;
         }
         if (result.status === "version-changed") {
           // The text belongs to the version it was made in, which offers it when it opens again.
-          if (saveTimer.current) {
-            clearTimeout(saveTimer.current);
-            saveTimer.current = null;
-          }
+          cancelSaveTimer();
           unsavedDraft.current = false;
-          blockedEditGeneration.current = Math.max(
-            blockedEditGeneration.current,
-            editGeneration.current,
-          );
+          blockedEditGeneration.current = editGeneration.current;
           captureLatestConflictDraft();
           if (!unmounted.current) setSaveState(saveProblem("error", VERSION_CHANGED));
-          if (options.rejectOnError) throw new Error(VERSION_CHANGED);
+          if (fromFlush) throw new Error(VERSION_CHANGED);
           return;
         }
         if (result.status === "conflict") {
-          if (saveTimer.current) {
-            clearTimeout(saveTimer.current);
-            saveTimer.current = null;
-          }
+          cancelSaveTimer();
           staleBaseline.current = true;
           keptInHistory.current = result.keptInHistory === true;
           conflictContentHash.current = result.currentContentHash;
           conflictRequestId.current = latestSnapshot.current.requestId;
-          blockedEditGeneration.current = Math.max(
-            blockedEditGeneration.current,
-            editGeneration.current,
-          );
+          blockedEditGeneration.current = editGeneration.current;
           unsavedDraft.current = false;
           // History has the text this write sent. Only typing after it is set aside.
           const newest = latestConflictDraft();
@@ -676,7 +644,7 @@ export function useAutosavedTextDraft(props: {
             );
             reconcileConflictSnapshot();
           }
-          if (options.rejectOnError && setAside) {
+          if (fromFlush && setAside) {
             throw new Error("The file changed on disk while dohc saved it.");
           }
           return;
@@ -709,16 +677,16 @@ export function useAutosavedTextDraft(props: {
           if (issuedText !== null) {
             setTextAside(issuedText);
           }
-          if (options.rejectOnError) throw error;
+          if (fromFlush) throw error;
           return;
         }
         unsavedDraft.current = true;
-        if (options.captureOnFailure && options.textSnapshot !== undefined) {
-          captureLatestConflictDraft(options.textSnapshot);
+        if (textSnapshot !== undefined) {
+          captureLatestConflictDraft(textSnapshot);
         }
         if (!unmounted.current)
           setSaveState(saveProblem("error", "dohc could not confirm the file was saved."));
-        if (options.rejectOnError) throw error;
+        if (fromFlush) throw error;
       }
     };
     const runsNow = writersLive.current === 0;
@@ -736,10 +704,7 @@ export function useAutosavedTextDraft(props: {
   }
 
   async function saveNow(): Promise<void> {
-    if (saveTimer.current) {
-      clearTimeout(saveTimer.current);
-      saveTimer.current = null;
-    }
+    cancelSaveTimer();
     await writeDraftNow();
   }
   saveNowRef.current = saveNow;
@@ -804,7 +769,7 @@ export function useAutosavedTextDraft(props: {
     if (disabledRef.current === true) return;
     unsavedDraft.current = true;
     setSaveState(SAVING);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
+    cancelSaveTimer();
     saveTimer.current = setTimeout(() => void saveNow(), AUTOSAVE_DEBOUNCE_MS);
   }
 
@@ -821,7 +786,7 @@ export function useAutosavedTextDraft(props: {
     };
     return () => {
       unmounted.current = true;
-      if (saveTimer.current) clearTimeout(saveTimer.current);
+      cancelSaveTimer();
       if (!unsavedDraft.current) {
         if (writersLive.current > 0) {
           void writeChain.current.then(() => {
@@ -852,16 +817,7 @@ export function useAutosavedTextDraft(props: {
       // branch while the refusal stays live, so this view is gone before a
       // later success can let it act on the lift. Capturing here needs nothing
       // to survive: it is the last moment this draft exists.
-      const current = localBuffer.getSnapshot();
-      if (
-        activeLocalBuffer.current === localBuffer &&
-        props.switchUnresyncedRef.current &&
-        !switchReadPendingRef.current &&
-        current.initialized &&
-        current.contentHash === latestSnapshot.current.contentHash
-      ) {
-        props.switchUnresyncedRef.current = false;
-      }
+      acceptMatchingRead(localBuffer, latestSnapshot.current.contentHash);
       const text = localBuffer.materializePendingDraft() ?? latestDraft.current;
       if (writesBlocked()) {
         unsavedDraft.current = false;
@@ -870,11 +826,7 @@ export function useAutosavedTextDraft(props: {
         return;
       }
       const operationSettlement = flushInFlight.current;
-      void writeDraftNow({
-        textSnapshot: text,
-        captureOnFailure: true,
-        releaseUnusedDraft: true,
-      }).then(() => {
+      void writeDraftNow({ textSnapshot: text }).then(() => {
         if (operationSettlement) {
           void operationSettlement.then(retireAfterSettlement, retireAfterSettlement);
         } else {
@@ -914,11 +866,8 @@ export function useAutosavedTextDraft(props: {
             !startedAfterUnmount &&
             !writesBlocked()
           ) {
-            if (saveTimer.current) {
-              clearTimeout(saveTimer.current);
-              saveTimer.current = null;
-            }
-            await writeDraftNow({ rejectOnError: true, fromFlush: true });
+            cancelSaveTimer();
+            await writeDraftNow("flush");
           }
           if (options?.captureOnFailure && unsavedDraft.current) captureFailedFlush();
           if (flushConflict.current) {
@@ -936,8 +885,8 @@ export function useAutosavedTextDraft(props: {
       return flush;
     };
     exitFlush.current = flushDraft;
-    // writeDraftNow uses refs for the draft; workspace/path are stable per keyed inspector.
-  }, []);
+    // Reopening can replace the buffer without remounting this inspector.
+  }, [workspaceId, path, localBuffer]);
 
   const pendingDraftTargetRef = useRef({ workspaceId, path });
   pendingDraftTargetRef.current = { workspaceId, path };

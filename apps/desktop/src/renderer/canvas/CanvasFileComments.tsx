@@ -314,6 +314,13 @@ export function FileCommentsColumn(props: {
   // A card moves between the open list and Resolved, so its typed reply lives here.
   const [replies, setReplies] = useState<Record<string, string>>({});
 
+  const draftBox = useRef<HTMLElement>(null);
+  const startComment = useCallback((quote: string | null) => {
+    // Return to an unfinished comment with its original selection and retry target.
+    setDraft((current) => current?.text || current?.threadId ? current : { quote, text: "" });
+    requestAnimationFrame(() => draftBox.current?.querySelector("textarea")?.focus());
+  }, []);
+
   // The Page asks to open a highlighted comment or to start one on a selection.
   const request = useFileCommentRequest(workspaceId, path);
   const { onOpen } = props;
@@ -321,7 +328,7 @@ export function FileCommentsColumn(props: {
     if (!request) return;
     takeFileCommentRequest(workspaceId, path, request);
     onOpen();
-    if (request.kind === "comment") setDraft({ quote: request.quote, text: "" });
+    if (request.kind === "comment") startComment(request.quote);
     else {
       const threadId = request.threadIds[0] ?? null;
       setSelected(threadId);
@@ -332,7 +339,7 @@ export function FileCommentsColumn(props: {
       );
       setRequested(threadId);
     }
-  }, [onOpen, path, request, workspaceId]);
+  }, [onOpen, path, request, startComment, workspaceId]);
   // A Notice can open the window before its comments load, so scroll once the card is there.
   // A card can be taller than the column, so a reply's Notice scrolls to that reply.
   useEffect(() => {
@@ -346,14 +353,6 @@ export function FileCommentsColumn(props: {
     (reply ?? card).scrollIntoView({ block: "nearest" });
     setScrollTo(null);
   }, [scrollTo, threads.ready]);
-
-  // A new draft takes the typing at once, as the Page's Comment button promises.
-  const drafting = draft !== null;
-  const draftBox = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (drafting)
-      requestAnimationFrame(() => document.getElementById("file-comment-draft")?.focus());
-  }, [drafting]);
 
   const comments = useMemo(() => {
     const listed = threads.ready?.comments ?? [];
@@ -431,7 +430,7 @@ export function FileCommentsColumn(props: {
             <button
               type="button"
               data-testid="file-comment-new"
-              onClick={() => setDraft({ quote: null, text: "" })}
+              onClick={() => startComment(null)}
               className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
             >
               <MessageSquarePlus size={13} aria-hidden />

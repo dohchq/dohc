@@ -14,15 +14,15 @@ import {
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
-import { editorHoldsDraft, saveShareDrafts } from "./pendingEditorDrafts";
+import { editorHoldsDraft, saveShareDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
 const releases: Array<() => void> = [];
 
-function documentProps(workspaceId: string, path: string, body: string) {
+function documentProps(workspaceId: string, path: string, body: string, reopenKey?: number) {
   const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, undefined),
+    documentVersionKey(workspaceId, path, reopenKey),
   );
   releases.push(release);
   const contentReadTicket = buffer.beginRead();
@@ -61,6 +61,22 @@ afterEach(() => {
 });
 
 describe("useAutosavedTextDraft", () => {
+  it("flushes the reopened buffer when the window closes before autosave", async () => {
+    const writeWorkspaceText = vi.fn(async () => ({ status: "written", contentHash: "saved" }));
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: documentProps("reopened", "notes.txt", "old"),
+    });
+    const reopened = documentProps("reopened", "notes.txt", "new", 1);
+    editor.rerender({ ...reopened, contentRequestId: 2, latestContentRequestId: 2 });
+    act(() => editor.result.current.setDraft("edited after reopening"));
+    await act(async () => expect(await settlePendingEditorDrafts()).toBe(true));
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "edited after reopening" }),
+    );
+    expect(reopened.localBuffer.getSnapshot().dirty).toBe(false);
+  });
+
   it("tells the widget it is in which file a change from elsewhere came with", () => {
     const edited = vi.fn();
     const widget = { edited, editing: () => () => {} } as unknown as SeenWidget;
