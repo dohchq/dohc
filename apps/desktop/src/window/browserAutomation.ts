@@ -1,3 +1,4 @@
+import type { BrowserRequest } from "@dohc/cli/browser";
 import type { WebContents } from "electron";
 import { isBlockedBrowserAutomationUrl, isDohcServerAddress } from "../security/dohcOrigins";
 import {
@@ -26,18 +27,9 @@ import {
 type Entry = BrowserViewEntry;
 type Cdp = <T>(method: string, params?: object) => Promise<T>;
 type Where = { workspaceId: string; placementId: string; canvasId?: string | undefined };
-export type BrowserWaitUntil = "load" | "domcontentloaded" | "none";
-export type BrowserAct =
-  | { kind: "click" | "hover"; ref: string }
-  | { kind: "type"; ref: string; text: string; clear?: boolean }
-  | { kind: "select"; ref: string; values: string[] }
-  | { kind: "press"; key: string; ref?: string }
-  | { kind: "scroll"; ref?: string; deltaX?: number; deltaY?: number };
-export type BrowserWait =
-  | { kind: "load" }
-  | { kind: "text"; text: string }
-  | { kind: "url"; url: string }
-  | { kind: "idle"; idleMs?: number };
+export type BrowserWaitUntil = NonNullable<Extract<BrowserRequest, { action: "navigate" }>["waitUntil"]>;
+export type BrowserAct = Extract<BrowserRequest, { action: "act" }>["act"];
+export type BrowserWait = Extract<BrowserRequest, { action: "wait" }>["until"];
 export type BrowserCall = Where & {
   agentId: string;
   signal?: AbortSignal | undefined;
@@ -494,14 +486,17 @@ export function createBrowserAutomation(deps: {
           const backendNodeId = resolveRef();
           await reveal(entry, signal, input.kind === "type" || input.kind === "press");
           resolveRef();
-          const visible = async (keyboard = false) => {
+          const visible = async (keyboard = false, releasing = false) => {
             await reveal(entry, signal, false);
-            resolveRef();
-            if (keyboard && !check(entry, true).isFocused()) throw Error(NO_KEYBOARD);
+            // A down event may navigate. Its release targets the same guest, not the old
+            // snapshot node. Human takeover still aborts the write before CDP sends it.
+            if (!releasing) resolveRef();
+            const guest = check(entry, true);
+            if (keyboard && !guest.isFocused()) throw Error(NO_KEYBOARD);
           };
           // The page counts each event it gets from here as no one's, and anything else as the person's.
           const mouse = async (type: keyof typeof MOUSE_EVENTS, at: object) => {
-            await visible();
+            await visible(false, type === "mouseReleased");
             return views.synthetic(entry, MOUSE_EVENTS[type], () =>
               cdp("Input.dispatchMouseEvent", { type, ...at }),
             );
@@ -510,7 +505,7 @@ export function createBrowserAutomation(deps: {
             await visible(true);
             const { down, up } = keyEvents(name)!;
             await views.synthetic(entry, `key:${name}`, () => cdp("Input.dispatchKeyEvent", down));
-            await visible(true);
+            await visible(true, true);
             await cdp("Input.dispatchKeyEvent", up);
           };
           switch (input.kind) {

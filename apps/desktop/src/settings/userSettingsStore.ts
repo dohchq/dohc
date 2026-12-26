@@ -149,7 +149,7 @@ function snapshotOfText(path: string, text: string): UserSettingsSnapshot {
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(text.replace(/^\uFEFF/u, ""));
   } catch {
     return unusable(path, text, "it is not valid JSON");
   }

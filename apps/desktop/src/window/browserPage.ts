@@ -40,6 +40,17 @@ const STATES = ["checked", "disabled", "expanded", "focused", "selected", "requi
 const KEYS = new Map(Object.entries({ Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46 }));
 for (const [index, key] of ["ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown"].entries())
   KEYS.set(key, 37 + index);
+// CDP expects a Windows virtual key, not a character code. Use the US
+// keyboard positions for punctuation and leave other Unicode text unmapped.
+const punctuation = new Map<string, number>();
+for (const [key, pair] of [
+  [186, ";:"], [187, "=+"], [188, ",<"], [189, "-_"], [190, ".>"], [191, "/?"],
+  [192, "`~"], [219, "[{"], [220, "\\|"], [221, "]}"], [222, "'\""],
+] as const) {
+  for (const char of pair) punctuation.set(char, key);
+}
+for (const [index, char] of [...")!@#$%^&*("].entries()) punctuation.set(char, 48 + index);
+
 /** The name Electron gives each mouse event the protocol sends. */
 export const MOUSE_EVENTS = {
   mouseMoved: "mouseMove",
@@ -71,7 +82,7 @@ export function keyEvents(name: string) {
   const typed = named === undefined || name === "Enter";
   const key = {
     key: name,
-    windowsVirtualKeyCode: named ?? name.toUpperCase().charCodeAt(0),
+    windowsVirtualKeyCode: named ?? punctuation.get(name) ?? (/^[a-zA-Z0-9 ]$/.test(name) ? name.toUpperCase().charCodeAt(0) : 0),
     ...(named !== undefined && { code: name }),
   };
   const text = typed ? { text: name === "Enter" ? "\r" : name } : {};

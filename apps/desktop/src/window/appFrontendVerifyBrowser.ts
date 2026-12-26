@@ -245,7 +245,7 @@ const describeExpectation = (exp: AppFrontendBackendExpectation) =>
     .filter(Boolean)
     .join(" ") || "backend call";
 
-export function unmatchedExpectations(
+function unmatchedExpectations(
   calls: readonly AppFrontendBrokerCall[],
   expected: readonly AppFrontendBackendExpectation[],
 ): AppFrontendBackendExpectation[] {
@@ -268,9 +268,41 @@ export function unmatchedExpectations(
   return expected.filter((_, ei) => !matchedExp[ei]);
 }
 
-const clickReadyExpression = (selector: string): string => {
+// Reporting keeps the first calls. Matching keeps up to N candidates for each
+// of N expectations, since the other expectations can use at most N - 1 of them.
+export function backendObservations(startup: readonly AppFrontendBackendExpectation[]) {
+  const report: AppFrontendBrokerCall[] = [];
+  const candidates: AppFrontendBrokerCall[] = [];
+  let expected = startup;
+  let remaining = expected.map(() => expected.length);
+  let after = 0;
+  return {
+    report,
+    click(sequence: number, expectation?: AppFrontendBackendExpectation) {
+      candidates.length = 0;
+      expected = expectation ? [expectation] : [];
+      remaining = expected.map(() => expected.length);
+      after = sequence;
+    },
+    record(start: number, call: AppFrontendBrokerCall) {
+      if (report.length < MAX_ITEMS) report.push(call);
+      if (start <= after) return;
+      let relevant = false;
+      for (const [i, expectation] of expected.entries()) {
+        if (remaining[i]! > 0 && matchesExpectation(call, expectation)) {
+          remaining[i]!--;
+          relevant = true;
+        }
+      }
+      if (relevant) candidates.push(call);
+    },
+    missing: () => unmatchedExpectations(candidates, expected),
+  };
+}
+
+const clickExpression = (selector: string, click: boolean): string => {
   const sel = JSON.stringify(selector);
-  return `(()=>{try{const el=document.querySelector(${sel});if(!el)return "missing";if(el instanceof HTMLElement){if(("disabled" in el&&Boolean(el.disabled))||el.matches(":disabled")||el.getAttribute("aria-disabled")==="true")return "disabled";return "ok";}return "not_clickable";}catch{return "invalid";}})()`;
+  return `(()=>{try{const el=document.querySelector(${sel});if(!el)return "missing";if(el instanceof HTMLElement){if(("disabled" in el&&Boolean(el.disabled))||el.matches(":disabled")||el.getAttribute("aria-disabled")==="true")return "disabled";${click ? "el.focus();el.click();" : ""}return "ok";}return "not_clickable";}catch{return "invalid";}})()`;
 };
 
 const stepExpression = (step: AppFrontendStep): string => {
@@ -282,9 +314,7 @@ const stepExpression = (step: AppFrontendStep): string => {
         : "";
     return `(()=>{try{const el=document.querySelector(${sel});if(!el)return "missing";${textCheck}return "ok";}catch{return "invalid";}})()`;
   }
-  if (step.kind === "click") {
-    return `(()=>{try{const el=document.querySelector(${sel});if(!el)return "missing";if(el instanceof HTMLElement){if(("disabled" in el&&Boolean(el.disabled))||el.matches(":disabled")||el.getAttribute("aria-disabled")==="true")return "disabled";el.focus();el.click();return "ok";}return "not_clickable";}catch{return "invalid";}})()`;
-  }
+  if (step.kind === "click") return clickExpression(step.selector, true);
   return `(()=>{try{const el=document.querySelector(${sel});if(!el)return "missing";const val=${JSON.stringify(step.value)};const fire=(t)=>{t.focus();t.dispatchEvent(new Event("input",{bubbles:true}));t.dispatchEvent(new Event("change",{bubbles:true}));};if(el instanceof HTMLInputElement){if(el.disabled)return "disabled";const k=el.type==="checkbox"||el.type==="radio"?"checked":"value";const next=k==="checked"?val==="true"||val==="1":val;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,k)?.set?.call(el,next);if(k==="value"&&el.value!==val)return "not_fillable";fire(el);return "ok";}if(el instanceof HTMLTextAreaElement){if(el.disabled)return "disabled";Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value")?.set?.call(el,val);fire(el);return "ok";}if(el instanceof HTMLSelectElement){if(el.disabled)return "disabled";Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,"value")?.set?.call(el,val);if(el.value!==val)return "not_fillable";fire(el);return "ok";}return "not_fillable";}catch{return "invalid";}})()`;
 };
 
@@ -329,7 +359,7 @@ async function executeVerification(
   const deadlineAt = Date.now() + input.timeoutMs;
   const remainingMs = () => Math.max(0, deadlineAt - Date.now());
   const handshake = { delivered: false, messageCount: 0 };
-  const recordedCalls: Array<{ startSeq: number; call: AppFrontendBrokerCall }> = [];
+  const calls = backendObservations(input.expectStartupBackend ?? []);
   const startedSeqById = new Map<string, number>();
   let callSeq = 0;
   const diagnostics: AppFrontendDiagnostic[] = [];
@@ -352,9 +382,7 @@ async function executeVerification(
     const text = raw ? input.scrub(raw) : "";
     return text.length ? text : undefined;
   };
-  const pushCall = (startSeq: number, call: AppFrontendBrokerCall) => {
-    if (recordedCalls.length < MAX_ITEMS) recordedCalls.push({ startSeq, call });
-  };
+  const pushCall = calls.record;
   const pushDiag = (diag: AppFrontendDiagnostic) => {
     if (diagnostics.length < MAX_ITEMS) diagnostics.push(diag);
     notify();
@@ -371,7 +399,7 @@ async function executeVerification(
     startupOk,
     stepsOk,
     handshake,
-    brokerCalls: recordedCalls.slice(0, MAX_ITEMS).map((entry) => entry.call),
+    brokerCalls: [...calls.report],
     steps: stepResults,
     diagnostics,
     externalRequestsBlocked,
@@ -507,15 +535,8 @@ async function executeVerification(
     return settled;
   };
 
-  const waitExpectations = async (
-    afterStartSeq: number,
-    expected: readonly AppFrontendBackendExpectation[],
-  ) => {
-    const missing = () =>
-      unmatchedExpectations(
-        recordedCalls.filter((entry) => entry.startSeq > afterStartSeq).map((entry) => entry.call),
-        expected,
-      );
+  const waitExpectations = async () => {
+    const { missing } = calls;
     if (missing().length) {
       await waitUntil(() => missing().length === 0 && inFlight === 0, remainingMs());
       if (missing().length === 0) await waitBrokerIdle();
@@ -808,7 +829,7 @@ async function executeVerification(
         remedy: "Check that index.html loads cleanly and listens for the dohc-app-channel message.",
       });
     } else if (await waitBrokerIdle()) {
-      const missingStartup = await waitExpectations(0, input.expectStartupBackend ?? []);
+      const missingStartup = await waitExpectations();
       for (const expected of missingStartup) {
         pushDiag({
           code: "expected_backend_missing",
@@ -872,6 +893,15 @@ async function executeVerification(
       return buildOutput(false, "steps", true, false);
     }
 
+    const evaluate = async (expression: string, userGesture = false) => {
+      const response = await cdp("Runtime.evaluate", {
+        expression, contextId: appWorld.contextId, returnByValue: true, awaitPromise: false,
+        ...(userGesture && { userGesture }),
+      }, appWorld.sessionId) as { result?: { value?: string }; exceptionDetails?: { text?: string } };
+      if (response.exceptionDetails)
+        throw new Error(response.exceptionDetails.text ?? "Step evaluation failed.");
+      return response.result?.value ?? "invalid";
+    };
     const pollEval = async (
       expr: string,
       stopWhen: (v: string) => boolean,
@@ -883,29 +913,15 @@ async function executeVerification(
       while (true) {
         input.signal.throwIfAborted();
         if (evaluated && Date.now() >= end) return last;
-        let res: { result?: { value?: string }; exceptionDetails?: { text?: string } };
         try {
-          res = (await cdp(
-            "Runtime.evaluate",
-            {
-              expression: expr,
-              contextId: appWorld.contextId,
-              returnByValue: true,
-              awaitPromise: false,
-            },
-            appWorld.sessionId,
-          )) as { result?: { value?: string }; exceptionDetails?: { text?: string } };
+          last = await evaluate(expr);
         } catch (error) {
           if (error instanceof DeadlineExceededError && evaluated) return last;
           throw error;
         }
-        if (res.exceptionDetails)
-          throw new Error(res.exceptionDetails.text ?? "Step evaluation failed.");
-        last = res.result?.value ?? "invalid";
         evaluated = true;
-        if (stopWhen(last) || Date.now() >= end) return last;
-        const pause = Math.min(50, Math.max(0, end - Date.now()));
-        if (pause <= 0) return last;
+        const pause = Math.min(50, end - Date.now());
+        if (stopWhen(last) || pause <= 0) return last;
         await new Promise<void>((r) => setTimeout(r, pause));
       }
     };
@@ -933,26 +949,12 @@ async function executeVerification(
           });
       };
 
-      let clickStartSeq = callSeq;
       let status: string;
       if (step.kind === "click") {
-        status = await pollEval(clickReadyExpression(step.selector), (v) => v !== "missing", 3000);
+        status = await pollEval(clickExpression(step.selector, false), (v) => v !== "missing", 3000);
         if (status === "ok") {
-          clickStartSeq = callSeq;
-          const clickRes = (await cdp(
-            "Runtime.evaluate",
-            {
-              expression: stepExpression(step),
-              contextId: appWorld.contextId,
-              returnByValue: true,
-              awaitPromise: false,
-              userGesture: true,
-            },
-            appWorld.sessionId,
-          )) as { result?: { value?: string }; exceptionDetails?: { text?: string } };
-          if (clickRes.exceptionDetails)
-            throw new Error(clickRes.exceptionDetails.text ?? "Step evaluation failed.");
-          status = clickRes.result?.value ?? "invalid";
+          calls.click(callSeq, step.expectBackend);
+          status = await evaluate(stepExpression(step), true);
         }
       } else {
         status = await pollEval(
@@ -986,7 +988,7 @@ async function executeVerification(
         if (await waitBrokerIdle()) {
           if (
             step.expectBackend &&
-            (await waitExpectations(clickStartSeq, [step.expectBackend])).length
+            (await waitExpectations()).length
           ) {
             failStep(
               "expected_backend_missing",

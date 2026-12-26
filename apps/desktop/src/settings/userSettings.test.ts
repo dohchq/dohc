@@ -189,6 +189,15 @@ describe("desktop user settings model", () => {
 });
 
 describe("desktop user settings store", () => {
+  it("reads a leading UTF-8 byte-order mark without rewriting the file", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    const text = "\uFEFF" + JSON.stringify(DEFAULT_USER_SETTINGS);
+    await writeFile(path, text);
+    expect(await readUserSettingsFile(root)).toMatchObject({ source: "stored" });
+    expect(await readFile(path, "utf8")).toBe(text);
+  });
+
   it("corrupt, unsupported, and oversized files recover to defaults", async () => {
     const corrupt = await createTestScratch("dohc-user-settings-");
     await writeFile(join(corrupt, USER_SETTINGS_FILE), "{not json");

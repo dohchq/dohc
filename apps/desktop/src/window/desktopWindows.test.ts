@@ -278,6 +278,7 @@ describe("desktop workspace windows", () => {
     const second = f.windows.openWorkspaceInWindow(workspace("a"), () => false);
     const other = f.windows.openWorkspaceInWindow(workspace("b"), () => false);
     expect(f.dependencies.createMainWindow).toHaveBeenCalledTimes(2);
+    f.all[0]!.webContents.emit("did-fail-load", {}, -3, "ERR_ABORTED", "app://renderer", true);
     f.all[0]!.finishLoad();
     f.all[1]!.finishLoad();
     expect(await first).toBe(await second);

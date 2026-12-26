@@ -584,7 +584,8 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
         _validatedUrl: string,
         isMainFrame: boolean,
       ) => {
-        if (!isMainFrame) return;
+        // ERR_ABORTED is superseded by another navigation.
+        if (!isMainFrame || errorCode === -3) return;
         settle(() =>
           reject(new Error(`The window failed to load (${errorCode} ${errorDescription}).`)),
         );
