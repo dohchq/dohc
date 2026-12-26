@@ -90,7 +90,7 @@ describe("AgentRunUndoDialog", () => {
     renderDialog({
       onBeforeRestore: async () => {
         drafts.mockReturnValue(["notes/a.txt", "notes/b.txt"]);
-        return vi.fn();
+        return () => {};
       },
     });
     const confirm = await screen.findByTestId("agent-run-undo-confirm");
