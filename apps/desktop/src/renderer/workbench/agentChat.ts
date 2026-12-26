@@ -1,6 +1,6 @@
 import type { ActorPresentation, ChatChannelRecord } from "../../ipc/bridgeContract";
 import { DEFAULT_AGENT_ID, type Agent } from "../../settings/userSettings";
-import { goneAgentPresentation } from "./actorPresentation";
+import { goneAgentPresentation, agentPresentation } from "./actorPresentation";
 import { isPersonalAgentId } from "./chosenColors";
 
 export type SettingsAgent = Pick<Agent, "id" | "name" | "hue">;
@@ -24,7 +24,7 @@ export function agentChatIdentity(
   if (agent) {
     return {
       label: agent.name,
-      presentation: { group: "", hue: agent.hue === "olive" ? null : agent.hue, self: false },
+      presentation: agentPresentation(agent.hue),
     };
   }
   return {

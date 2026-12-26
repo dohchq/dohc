@@ -119,13 +119,6 @@ const bridgeMock = {
       closed: false,
     }),
   ),
-  openAgentThread: vi.fn(
-    async (_payload: { workspaceId: string; agentId: string }): Promise<void> => undefined,
-  ),
-  changeAgentThread: vi.fn(
-    async (_payload: { workspaceId: string; agentId: string; threadId: string }): Promise<void> =>
-      undefined,
-  ),
   setAgentThreadWorkspace: vi.fn(
     async (_payload: { workspaceId: string; agentId: string; on: boolean }): Promise<void> =>
       undefined,
@@ -141,19 +134,13 @@ const { launch: _launch, ...withoutLaunch } = testAgent({ name: "Chief of Staff"
 const CHIEF: AgentSettings = {
   ...withoutLaunch,
   thread: { tool: "t3-code", id: "t-chief" },
-  workspaces: ["ws-1"],
+  workspaces: ["ws-2"],
 };
-const WITH_CHIEF: DesktopUserSettings = {
-  ...SETTINGS,
-  agents: { ...SETTINGS.agents, "t3-code": CHIEF },
-};
-
 beforeEach(() => {
   vi.clearAllMocks();
   // A test that fails before it uses up an answer it queued must not hand it to the next test.
   bridgeMock.readT3CodeConnection.mockReset();
   bridgeMock.allowDohcInT3Code.mockReset();
-  bridgeMock.changeAgentThread.mockReset();
   bridgeMock.setAgentThreadWorkspace.mockReset();
   bridgeMock.startT3CodeThread.mockReset();
   bridgeMock.startT3CodeThread.mockResolvedValue({ threadId: "t-new" });
@@ -190,7 +177,6 @@ function renderList(settings: DesktopUserSettings = SETTINGS) {
   const { rerender } = render(list(settings));
   return {
     onSave,
-    onError,
     rerender: (next: DesktopUserSettings, workspaceId?: string) =>
       rerender(list(next, workspaceId)),
   };
@@ -203,29 +189,22 @@ async function chooseT3Code() {
   await userEvent.click(sheet().getByRole("button", { name: "Next" }));
 }
 
-const withChief = (fields: Partial<AgentSettings>): DesktopUserSettings => ({
-  ...WITH_CHIEF,
-  agents: { ...SETTINGS.agents, "t3-code": { ...CHIEF, ...fields } },
-});
-
 // An agent's thread gets a workspace's messages only once the person turns
 // that workspace on (ADR 0016). Here the agent forwards from ws-2, and the
 // window shows ws-1.
-const ELSEWHERE = withChief({ workspaces: ["ws-2"] });
+const ELSEWHERE: DesktopUserSettings = {
+  ...SETTINGS,
+  agents: { ...SETTINGS.agents, "t3-code": CHIEF },
+};
 const askDialog = () => within(screen.getByTestId("agent-workspace-dialog"));
 const askConfirm = () => screen.getByTestId<HTMLButtonElement>("agent-workspace-confirm");
-// The page of an agent in a workspace it may not forward from, which has no Thread row.
-async function openChiefPageIn(settings: DesktopUserSettings) {
-  const rendered = renderList(settings);
+async function openAsk() {
+  const rendered = renderList(ELSEWHERE);
   await userEvent.click(screen.getByRole("button", { name: "Chief of Staff" }));
-  return { ...rendered, page: within(screen.getByTestId("agent-page")) };
-}
-// The same page with the ask open.
-async function openAsk(settings: DesktopUserSettings = ELSEWHERE) {
-  const opened = await openChiefPageIn(settings);
-  const turnOn = workspaceSwitch(opened.page);
+  const page = within(screen.getByTestId("agent-page"));
+  const turnOn = workspaceSwitch(page);
   await userEvent.click(turnOn);
-  return { ...opened, turnOn };
+  return { ...rendered, page, turnOn };
 }
 
 it("asks before a workspace's messages go to the thread, and says what the thread then holds", async () => {
