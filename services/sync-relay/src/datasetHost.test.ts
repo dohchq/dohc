@@ -10,6 +10,7 @@ import {
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
+import { id, registrationDataset, operationSource, schemaSql } from "./testing/registrationDataset";
 import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { type AppPublicationCandidate } from "@dohc/security-contract/app-publication";
@@ -39,71 +40,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const schemaSql = "CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL);";
-const operationSource = `globalThis.operations={
-  submit(ctx,input){ctx.db.execute('INSERT INTO people VALUES(?,?)',[ctx.requestId,input.name]);return {accepted:true};},
-  read(ctx){return ctx.db.query('SELECT * FROM people ORDER BY id');},
-  edit(ctx,input){ctx.db.execute('UPDATE people SET name=? WHERE id=?',[input.name,input.id]);return true;}
-};`;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Registrations",
-  schemaPath: "registrations/schema.sql",
-  operationsPath: "registrations/operations.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "People",
-      sqlName: "people",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: id(4),
-          name: "Name",
-          sqlColumn: "name",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(5),
-      name: "submit",
-      label: "Submit",
-      tableId: id(2),
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-    {
-      operationId: id(6),
-      name: "read",
-      label: "Read",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    },
-    {
-      operationId: id(7),
-      name: "edit",
-      label: "Edit",
-      tableId: id(2),
-      kind: "edit",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [id(4)],
-    },
-  ],
-};
+const definition = registrationDataset();
 const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
 const scope = { workspaceId: "w", datasetId: definition.datasetId };
 const helper: AppBackendAuth = {

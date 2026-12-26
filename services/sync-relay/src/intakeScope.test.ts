@@ -1,3 +1,4 @@
+import { publicationCandidate } from "./testing/publicationCandidate";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -34,7 +35,6 @@ const limits = { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 };
 const linkKey = "intake-test-key";
 const token = "T".repeat(43);
 const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const digest = (domain: string, value: unknown) => sha(JSON.stringify([domain, value]));
 
 function definitionWith(operations: DatasetDefinition["operations"]): DatasetDefinition {
   return {
@@ -171,45 +171,16 @@ async function relay(publications = true) {
 const register = (r: Awaited<ReturnType<typeof relay>>, body: unknown, who = "owner") =>
   r.http("workspaces", body, { authorization: `Bearer ${who}` });
 
-function candidateFor(capabilities: unknown[], bytes: Uint8Array, extra: object = {}) {
-  const candidate = {
-    versionId: "main",
-    appRoot: "app",
-    entryPath: "app/index.ts",
-    packageMap: {},
-    sourceRevision: "1".repeat(64),
-    sourceDigest: "",
-    dependencyLockDigest: "",
-    bundleDigest: "",
-    buildDigest: "",
-    compilerIdentity: { recipe: "closed-esbuild", version: "0.28.1", binarySha256: "6".repeat(64) },
-    inputs: [{ path: "app/index.ts", sha256: "7".repeat(64), byteLength: 10 }],
-    dependencies: ["app/index.ts"],
-    files: [
-      {
-        path: "bundle.js",
-        sha256: sha(bytes),
-        byteLength: bytes.byteLength,
-        contentType: "text/javascript; charset=utf-8",
-      },
-    ],
+function candidateFor(
+  capabilities: unknown[],
+  bytes: Uint8Array,
+  options: { appRoot?: string; signIn?: true } = {},
+) {
+  return {
+    ...publicationCandidate({ script: bytes, appRoot: options.appRoot }),
     capabilities,
-    ...extra,
+    ...(options.signIn ? { signIn: true } : {}),
   };
-  candidate.sourceDigest = digest("dohc-app-source-v2", {
-    entry: candidate.entryPath,
-    files: candidate.inputs,
-    packages: [],
-  });
-  candidate.dependencyLockDigest = digest("dohc-app-dependencies-v1", candidate.inputs);
-  candidate.bundleDigest = digest("dohc-app-bundle-v1", candidate.files);
-  candidate.buildDigest = digest("dohc-app-build-v1", {
-    sourceDigest: candidate.sourceDigest,
-    dependencyLockDigest: candidate.dependencyLockDigest,
-    compiler: candidate.compilerIdentity,
-    bundleDigest: candidate.bundleDigest,
-  });
-  return candidate;
 }
 
 it("registers an intake once, for its owner and its pin, only on a publishing relay", async () => {
@@ -358,9 +329,6 @@ it("hosts one app on one View link, takes records from visitors, and keeps every
       await publish(
         candidateFor([create], bytes, {
           appRoot: "app/other",
-          entryPath: "app/other/index.ts",
-          inputs: [{ path: "app/other/index.ts", sha256: "7".repeat(64), byteLength: 10 }],
-          dependencies: ["app/other/index.ts"],
         }),
       )
     ).status,
@@ -596,22 +564,29 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     },
     v1.revision,
   );
-  const pubV1 = (await (
-    await r.http(`${ws}/app-publications`, {
+  type Publication = { publicationId: string; authorityRevision: number; active: boolean };
+  const publish = async (
+    expectedCurrentPublicationId: string | null,
+    capability: typeof capV1,
+    bytes: Uint8Array,
+  ) => {
+    const response = await r.http(`${ws}/app-publications`, {
       shareId: link.shareId,
       grantId: link.grantId,
       expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: null,
-      candidate: candidateFor([capV1], bytes1),
-    })
-  ).json()) as { publicationId: string; authorityRevision: number };
-  expect(
-    (
-      await r.http(`${ws}/app-publications/${pubV1.publicationId}/backend/activate`, {
-        authorityRevision: pubV1.authorityRevision,
-      })
-    ).status,
-  ).toBe(200);
+      expectedCurrentPublicationId,
+      candidate: candidateFor([capability], bytes),
+    });
+    return (await response.json()) as Publication;
+  };
+  const activate = async ({ publicationId, authorityRevision }: Publication) => {
+    const response = await r.http(`${ws}/app-publications/${publicationId}/backend/activate`, {
+      authorityRevision,
+    });
+    expect(response.status).toBe(200);
+  };
+  const pubV1 = await publish(null, capV1, bytes1);
+  await activate(pubV1);
 
   // Leave a stale uncommitted visitor attempt on the intake dataset to confirm migration clears it safely.
   r.storage.mintLinkSession({
@@ -739,12 +714,13 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
       })
     ).status,
   ).toBe(409);
-  const attemptsAfterRejected = r.storage.db
-    .prepare(
-      "SELECT COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
-    )
-    .get(DEPLOYMENT, DEPLOYMENT) as { count: number };
-  expect(attemptsAfterRejected.count).toBe(2);
+  const attemptCount = () =>
+    r.storage.db
+      .prepare(
+        "SELECT COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
+      )
+      .get(DEPLOYMENT, DEPLOYMENT)!.count;
+  expect(attemptCount()).toBe(2);
 
   // Valid v2 adds a multi-select field and migrates cleanly:
   // - prepare-migration leaves both attempts untouched
@@ -769,12 +745,7 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     migrationSql: `DROP TABLE "entries";\n${v2Sql}`,
   });
   expect(prepared.status).toBe(200);
-  const attemptsAfterPrepare = r.storage.db
-    .prepare(
-      "SELECT COUNT(*) AS count FROM dohc_dataset_attempts WHERE workspace_id=? AND dataset_id=?",
-    )
-    .get(DEPLOYMENT, DEPLOYMENT) as { count: number };
-  expect(attemptsAfterPrepare.count).toBe(2);
+  expect(attemptCount()).toBe(2);
   const candidate = (await prepared.json()) as { candidateId: string; checkpointSha256: string };
   const approved = await r.http(`${dataset}/approve-migration`, {
     candidateId: candidate.candidateId,
@@ -812,50 +783,13 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     },
     v2.revision,
   );
-  const pubV2a = (await (
-    await r.http(`${ws}/app-publications`, {
-      shareId: link.shareId,
-      grantId: link.grantId,
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: pubV1.publicationId,
-      candidate: candidateFor([capV2], bytes1),
-    })
-  ).json()) as { publicationId: string; authorityRevision: number };
-  expect(
-    (
-      await r.http(`${ws}/app-publications/${pubV2a.publicationId}/backend/activate`, {
-        authorityRevision: pubV2a.authorityRevision,
-      })
-    ).status,
-  ).toBe(200);
+  const pubV2a = await publish(pubV1.publicationId, capV2, bytes1);
+  await activate(pubV2a);
+  const pubV2b = await publish(pubV2a.publicationId, capV2, bytes2);
+  await activate(pubV2b);
 
-  const pubV2b = (await (
-    await r.http(`${ws}/app-publications`, {
-      shareId: link.shareId,
-      grantId: link.grantId,
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: pubV2a.publicationId,
-      candidate: candidateFor([capV2], bytes2),
-    })
-  ).json()) as { publicationId: string; authorityRevision: number };
-  expect(
-    (
-      await r.http(`${ws}/app-publications/${pubV2b.publicationId}/backend/activate`, {
-        authorityRevision: pubV2b.authorityRevision,
-      })
-    ).status,
-  ).toBe(200);
-
-  // Revert back to pubV2a via reactivate + backend/activate.
-  const reverted = (await (
-    await r.http(`${ws}/app-publications`, {
-      shareId: link.shareId,
-      grantId: link.grantId,
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: pubV2b.publicationId,
-      candidate: candidateFor([capV2], bytes1),
-    })
-  ).json()) as { publicationId: string; active: boolean; authorityRevision: number };
+  // Returning to the first bundle still requires reactivation.
+  const reverted = await publish(pubV2b.publicationId, capV2, bytes1);
   expect(reverted.publicationId).toBe(pubV2a.publicationId);
   expect(reverted.active).toBe(false);
   const reactivated = (await (
@@ -864,13 +798,7 @@ it("supports broader field types, atomic intake migration with stale-attempt cle
     })
   ).json()) as { publicationId: string; active: boolean; authorityRevision: number };
   expect(reactivated.active).toBe(true);
-  expect(
-    (
-      await r.http(`${ws}/app-publications/${reactivated.publicationId}/backend/activate`, {
-        authorityRevision: reactivated.authorityRevision,
-      })
-    ).status,
-  ).toBe(200);
+  await activate(reactivated);
 
   // Original v1 publication URL resolves cleanly to the currently active reactivated publication!
   const opened = await r.http(`link/app-publications/${pubV1.publicationId}`, undefined, visitor);

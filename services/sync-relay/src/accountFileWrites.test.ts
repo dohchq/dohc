@@ -1,5 +1,4 @@
 import { seedCurrentFiles } from "./testing/seedCurrentFiles";
-import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   UnauthorizedError,
@@ -28,6 +27,7 @@ import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
   closeTestStorages,
+  sha256 as digest,
   storagePath,
   testHandler,
   testStorage,
@@ -571,7 +571,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     seq: number,
     input: { path: string; objectId: string; bytes: Uint8Array; contentKind?: "binary" | "text" },
   ) {
-    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const sha256 = digest(input.bytes);
     storage.putBlob({ workspaceId, sha256, content: input.bytes, createdAtMs: 10 + seq });
     storage.appendLogBatch({
       workspaceId,
@@ -752,7 +752,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       resolvePhoneCapableAccountSession: resolveAccountSession,
       serverCopies: () => undefined,
     });
-    const pdfEtag = `"${createHash("sha256").update(pdfBytes).digest("hex")}"`;
+    const pdfEtag = `"${digest(pdfBytes)}"`;
     for (const [path, expected] of [
       ["photos/receipt.png", pngBytes],
       ["docs/invoice.pdf", pdfBytes],
@@ -811,8 +811,8 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       path: "docs/invoice.pdf",
     });
     expect(pdfObjectId).toBeTruthy();
-    const prevPdfSha = createHash("sha256").update(pdfBytes).digest("hex");
-    const nextPdfSha = createHash("sha256").update(updatedPdf).digest("hex");
+    const prevPdfSha = digest(pdfBytes);
+    const nextPdfSha = digest(updatedPdf);
     storage.putBlob({
       workspaceId: "trip",
       sha256: nextPdfSha,
@@ -855,7 +855,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     );
     expect(refreshed.status).toBe(200);
     const updatedEtag = refreshed.headers.get("etag");
-    expect(updatedEtag).toBe(`"${createHash("sha256").update(updatedPdf).digest("hex")}"`);
+    expect(updatedEtag).toBe(`"${digest(updatedPdf)}"`);
     expect(updatedEtag).not.toBe(pdfEtag);
     expect(new Uint8Array(await refreshed.arrayBuffer())).toEqual(updatedPdf);
   });

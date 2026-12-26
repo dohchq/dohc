@@ -3,15 +3,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
-} from "@dohc/security-contract/app-publication";
+import { publicationCandidate } from "../testing/publicationCandidate";
 import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
 import type { StorageContext } from "./context";
 import { readAccountUsage } from "./accountPlans";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
-import { approvePhoneApp, issuePhoneAppGrant, redeemPhoneAppGrant } from "./phoneApps";
+import { approvePhoneApp } from "./phoneApps";
 import { rebuildTables } from "./rebuildTables";
 import { createMembershipTables } from "../testing/fixtures/membershipTables";
 import { createSyncRelayHandler } from "../server";
@@ -26,58 +23,21 @@ const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const script = Buffer.from("document.body.textContent='Trip poll';");
 const style = Buffer.from("body { color: red }");
-const candidate = (root = "app"): AppPublicationCandidate => ({
-  versionId: "main",
-  appRoot: root,
-  entryPath: `${root}/index.ts`,
-  packageMap: {},
-  sourceRevision: "1".repeat(64),
-  sourceDigest: "2".repeat(64),
-  dependencyLockDigest: "6".repeat(64),
-  bundleDigest: "7".repeat(64),
-  buildDigest: "8".repeat(64),
-  compilerIdentity: { recipe: "closed-esbuild", version: "0.28.1", binarySha256: "3".repeat(64) },
-  inputs: [
-    { path: `${root}/index.ts`, sha256: "4".repeat(64), byteLength: 20 },
-    { path: "shared/util.ts", sha256: "5".repeat(64), byteLength: 10 },
-  ],
-  dependencies: [`${root}/index.ts`, "shared/util.ts"],
-  files: [
-    {
-      path: "bundle.js",
-      sha256: digest(script),
-      byteLength: script.byteLength,
-      contentType: "text/javascript; charset=utf-8",
-    },
-    {
-      path: "bundle.css",
-      sha256: digest(style),
-      byteLength: style.byteLength,
-      contentType: "text/css; charset=utf-8",
-    },
-  ],
-  capabilities: [],
-});
 const owner = { workspaceId: "w", shareId: "s", grantId: "g", generation: 1, ownerUserId: "owner" };
-const request = (root?: string) => {
-  const value = parseAppPublicationCandidate(candidate(root), limits);
-  const recordDigest = (domain: string, value: unknown) => digest(JSON.stringify([domain, value]));
-  value.sourceDigest = recordDigest("dohc-app-source-v2", {
-    entry: value.entryPath,
-    files: value.inputs,
-    packages: Object.entries(value.packageMap),
-  });
-  value.dependencyLockDigest = recordDigest("dohc-app-dependencies-v1", value.inputs);
-  value.bundleDigest = recordDigest("dohc-app-bundle-v1", value.files);
-  value.buildDigest = recordDigest("dohc-app-build-v1", {
-    sourceDigest: value.sourceDigest,
-    dependencyLockDigest: value.dependencyLockDigest,
-    compiler: value.compilerIdentity,
-    bundleDigest: value.bundleDigest,
-  });
+const request = (appRoot = "app") => {
   return {
     ...owner,
-    candidate: value,
+    candidate: publicationCandidate({
+      script,
+      style,
+      limits,
+      appRoot,
+      binarySha256: "3".repeat(64),
+      inputs: [
+        { path: `${appRoot}/index.ts`, sha256: "4".repeat(64), byteLength: 20 },
+        { path: "shared/util.ts", sha256: "5".repeat(64), byteLength: 10 },
+      ],
+    }),
     limits,
     nowMs: 10,
     blobs: [
@@ -90,7 +50,7 @@ const cleanups: (() => void)[] = [];
 afterEach(() => {
   for (const close of cleanups.splice(0).reverse()) close();
 });
-function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
+function seed(storage: SyncRelayStorage) {
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
   storage.createShare({
@@ -98,7 +58,7 @@ function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
       shareId: "s",
       workspaceId: "w",
       granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths, versionId: null }),
+      selectorJson: JSON.stringify({ paths: ["app", "shared"], versionId: null }),
       createdAtMs: 1,
     },
     grant: {
@@ -116,7 +76,7 @@ function seed(storage: SyncRelayStorage, paths = ["app", "shared"]) {
     },
   });
 }
-function fixture(options: { paths?: string[]; maxPublications?: number } = {}) {
+function fixture(options: { maxPublications?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "publication-test-")),
     path = join(dir, "relay.sqlite");
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
@@ -129,10 +89,9 @@ function fixture(options: { paths?: string[]; maxPublications?: number } = {}) {
     },
   });
   cleanups.push(() => storage.close());
-  seed(storage, options.paths);
+  seed(storage);
   return {
     directory: dir,
-    path,
     get storage() {
       return storage;
     },
@@ -241,14 +200,11 @@ it("rolls back all publication writes on a corrupt upload", () => {
   expect(f.storage.getBlob("w", digest(script))).toBeNull();
 });
 
-function httpFixture(
-  configured = true,
-  handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {},
-) {
+function httpFixture(handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {}) {
   const f = fixture();
   const handler = createSyncRelayHandler({
     storage: f.storage,
-    ...(configured ? { appPublicationLimits: limits } : {}),
+    appPublicationLimits: limits,
     nowMs: () => 20,
     resolveActor: (request, workspaceId) => {
       const token = request.headers.get("authorization");
@@ -417,11 +373,10 @@ function linkFixture(options: { large?: boolean } = {}) {
       expiresAtMs: 100,
     },
   });
-  let now = 20;
   const handler = createSyncRelayHandler({
     storage: f.storage,
     appPublicationLimits: input.limits,
-    nowMs: () => now,
+    nowMs: () => 20,
     linkKey: key,
     resolveActor: () => {
       throw new Error("App reads must not resolve an account.");
@@ -448,9 +403,6 @@ function linkFixture(options: { large?: boolean } = {}) {
     http,
     input,
     capabilityHash,
-    setTime(value: number) {
-      now = value;
-    },
   };
 }
 
@@ -707,7 +659,7 @@ const ownRequest = (
     candidate: { ...input.candidate, sourceRevision },
   };
 };
-const phone = (f: ReturnType<typeof fixture>, publicationId: string, approvalId: string) => {
+const approvePhone = (f: ReturnType<typeof fixture>, publicationId: string, approvalId: string) => {
   approvePhoneApp(f.storage, {
     userId: "owner",
     workspaceId: "w",
@@ -716,29 +668,6 @@ const phone = (f: ReturnType<typeof fixture>, publicationId: string, approvalId:
     newApprovalId: approvalId,
     nowMs: 10,
   });
-  return (name: string) => {
-    issuePhoneAppGrant(f.storage, {
-      userId: "owner",
-      sessionId: "phone",
-      workspaceId: "w",
-      publicationId,
-      authorityRevision: 1,
-      approvalId,
-      grantHash: digest(name),
-      expiresAtMs: 100,
-      nowMs: 10,
-    });
-    return () =>
-      redeemPhoneAppGrant(f.storage, {
-        grantHash: digest(name),
-        launchHash: digest(`launch-${name}`),
-        launchHost: `${name}.apps.test`,
-        workspaceId: "w",
-        publicationId,
-        nowMs: 20,
-        expiresAtMs: 100,
-      });
-  };
 };
 const ownRead = (publicationId: string) => ({
   workspaceId: "w",
@@ -831,7 +760,7 @@ it("keeps every publication and drops Member apps and consents when an old popul
 it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains up to 3 replaced approved versions", async () => {
   const f = fixture();
   const existing = f.storage.publishAppPublication(ownRequest("1".repeat(64), 10)).publicationId;
-  phone(f, existing, "a".repeat(32));
+  approvePhone(f, existing, "a".repeat(32));
   removeLinkMoveMigration(f.raw);
   f.raw.exec(`DROP INDEX idx_sync_relay_owner_rollback;
     DELETE FROM sync_relay_migrations WHERE migration_id='owner-app-rollback-v1';`);
@@ -866,7 +795,7 @@ it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains 
       ownRequest(String(i).repeat(64), i * 100, draft),
     ).publicationId;
     expect(rowExists(f, draft)).toBe(false);
-    phone(f, approved, String(i).repeat(32));
+    approvePhone(f, approved, String(i).repeat(32));
     ids.push(approved);
   }
   await f.storage.collectUnreferencedBlobs("w", { nowMs: 10_000 });
@@ -984,7 +913,7 @@ it("refuses to share an app that sends messages to an agent", async () => {
 
 it("shares and reactivates an app that calls outside services only from the owner's desktop", async () => {
   let clientKind: "browser" | "desktop" = "browser";
-  const f = httpFixture(true, {
+  const f = httpFixture({
     resolveAccountSession: async (request) => ({
       userId: request.headers.get("authorization")!.slice(7),
       sessionId: "session",
