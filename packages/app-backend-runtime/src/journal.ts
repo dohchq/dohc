@@ -365,6 +365,13 @@ export interface DatasetJournal {
     payloadSha256: string;
     authorize: Authorize;
   }): JournalReceipt | null;
+  /** The operation a caller's key committed, without replaying its result. */
+  receiptOperation(input: {
+    scope: DatasetScope;
+    callerKey: string;
+    idempotencyKey: string;
+    authorize: Authorize;
+  }): { operation: string; approvedRevisionHash: string } | null;
   /**
    * Which of these keys already have a receipt, looked up together. It says
    * only that one exists: `receipt` checks it against its event and payload.
@@ -815,12 +822,11 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       return corrupt("A saved change in this Collection's history is damaged.");
     }
   }
-  function readReceipt(
+  function receiptEvent(
     key: DatasetScope,
     callerKey: string,
     idempotencyKey: string,
-    payloadSha256: string,
-  ): JournalReceipt | null {
+  ): JournalEvent | null {
     const row = stmt(
       "SELECT payload_sha256,revision,result_json FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
     ).get(key.workspaceId, key.datasetId, callerKey, idempotencyKey);
@@ -833,7 +839,17 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       event.resultJson !== row.result_json
     )
       return corrupt("This retry's saved result does not match the Collection's history.");
-    if (row.payload_sha256 !== payloadSha256) throw new JournalError("conflict", RETRY_KEY_USED);
+    return event;
+  }
+  function readReceipt(
+    key: DatasetScope,
+    callerKey: string,
+    idempotencyKey: string,
+    payloadSha256: string,
+  ): JournalReceipt | null {
+    const event = receiptEvent(key, callerKey, idempotencyKey);
+    if (!event) return null;
+    if (event.payloadSha256 !== payloadSha256) throw new JournalError("conflict", RETRY_KEY_USED);
     return {
       revision: event.cursor.revision,
       payloadSha256: event.payloadSha256,
@@ -1863,6 +1879,21 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         callback(authorize);
         active(storedHead(key));
         return readReceipt(key, callerKey, idempotencyKey, payloadSha256);
+      });
+    },
+    receiptOperation(input) {
+      const key = scope(input.scope);
+      return read(() => {
+        callback(input.authorize);
+        active(storedHead(key));
+        const event = receiptEvent(
+          key,
+          text(input.callerKey, 1024),
+          text(input.idempotencyKey, 128),
+        );
+        return event
+          ? { operation: event.operation, approvedRevisionHash: event.cursor.approvedRevisionHash }
+          : null;
       });
     },
     receiptKeys(input) {

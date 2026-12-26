@@ -155,16 +155,53 @@ export async function openTripBudget(storage: StorageContext, root: string, work
       input: { values: { [ITEM]: item, [AMOUNT]: amount, [PAID]: false } },
       idempotencyKey: key,
     });
-  const ownerRows = async () =>
+  /** An incompatible rules change. The old create name now means edit. */
+  async function changeRules() {
+    const changed = {
+      ...definition,
+      operations: definition.operations.map((op) => ({
+        ...op,
+        name:
+          op.operationId === CREATE
+            ? "records.edit"
+            : op.operationId === EDIT
+              ? "records.create"
+              : op.name,
+      })),
+    };
+    const source = generateDatasetOperations(changed);
+    const next = describeDatasetRevision({
+      definition: changed,
+      revision: 2,
+      schemaSql,
+      operationSource: source,
+    });
+    const scope = { workspaceId, datasetId: DATASET };
+    const preview = await host.prepareMigration(owner, {
+      workspaceId,
+      revision: next,
+      schemaSql,
+      operationSource: source,
+      expected: host.approvedArtifacts(owner, scope).cursor,
+      migrationSql: "SELECT 1;",
+    });
+    await host.approveMigration(owner, {
+      ...scope,
+      candidateId: preview.candidateId,
+      checkpointSha256: preview.checkpointSha256,
+    });
+    return { ...stamp, revision: 2, revisionSha256: next.revisionSha256 };
+  }
+  const ownerRows = async (rules = stamp) =>
     (
       (
         await host.invoke(owner, {
-          ...stamp,
+          ...rules,
           operationId: LIST,
           input: {},
           idempotencyKey: crypto.randomUUID(),
         })
       ).result as { rows: { id: string; version: number; values: Record<string, unknown> }[] }
     ).rows;
-  return { host, owner, stamp, ownerRows };
+  return { host, owner, stamp, ownerRows, changeRules };
 }

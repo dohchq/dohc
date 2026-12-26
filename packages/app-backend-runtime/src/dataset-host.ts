@@ -2529,6 +2529,40 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ...(archived ? { operations: [] } : {}),
       };
     },
+    /** Look up only this principal's direct data writes. An operation name can be reused after a migration. */
+    savedCreate(
+      context: Context,
+      raw: DatasetScope & { tableId: string; idempotencyKey: string },
+      authorize: () => void,
+    ): boolean {
+      const key = scope(raw),
+        through = access();
+      return readTransaction(() => {
+        if (unclaimed(key)) denied();
+        const permitted = permissions(context, key, through);
+        if (!permitted.discover) denied();
+        const receipt = journal.receiptOperation({
+          scope: key,
+          callerKey: hash(JSON.stringify([permitted.authority.principalKey, through])),
+          idempotencyKey: raw.idempotencyKey,
+          authorize,
+        });
+        if (!receipt) return false;
+        let approved = permitted.revision;
+        if (approved.revisionSha256 !== receipt.approvedRevisionHash) {
+          const row = stmt(
+            "SELECT revision_json FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?",
+          ).get(key.workspaceId, key.datasetId, receipt.approvedRevisionHash);
+          if (!row)
+            throw new DatasetHostError("conflict", "This Collection's saved rules are missing.");
+          approved = storedRevision(String(row.revision_json));
+        }
+        return approved.definition.operations.some(
+          (op) =>
+            op.name === receipt.operation && op.kind === "create" && op.tableId === raw.tableId,
+        );
+      });
+    },
     /** Which run of saved changes the Collection is on. Restoring it starts another. For a caller already let in. */
     hostEpoch(raw: DatasetScope): string {
       return journal.head(scope(raw), () => undefined).cursor.hostEpoch;

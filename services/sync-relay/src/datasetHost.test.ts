@@ -1282,6 +1282,9 @@ it("counts a Collection that moved here, with its earlier rules, as the bytes th
   journal.fence({ expected: sourceCursor, authorize() {} });
   const archive = await source.host.exportRecovery(owner, scope);
   try {
+    const saved = (f: typeof source, idempotencyKey = "first") =>
+      f.host.savedCreate(owner, { ...scope, tableId: id(2), idempotencyKey }, () => {});
+    expect(() => saved(source)).toThrow();
     const f = await fixture();
     const empty = workspaceUsageBytes(f.storage, "w");
     const move = (activate: boolean) =>
@@ -1302,6 +1305,10 @@ it("counts a Collection that moved here, with its earlier rules, as the bytes th
     // The ceiling an earlier release counted goes back whether or not the move had finished.
     for (const activate of [false, true]) {
       await move(activate);
+      if (activate) {
+        expect(saved(f)).toBe(true);
+        expect(saved(f, "absent")).toBe(false);
+      } else expect(() => saved(f)).toThrow();
       const moved = usageOf(f);
       expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
       chargeCeilings(f, [scope.datasetId]);
@@ -1310,6 +1317,7 @@ it("counts a Collection that moved here, with its earlier rules, as the bytes th
       expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
     }
     // The move's own record stays too, so a retry is recognized.
+    expect(saved(f)).toBe(true);
     expect(usageOf(f)).toBeGreaterThanOrEqual(keptBytes(f));
     expect(usageOf(f) - keptBytes(f)).toBeLessThan(5 * 1024);
     await deleteCollection(f);

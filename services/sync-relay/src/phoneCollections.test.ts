@@ -358,18 +358,25 @@ async function phone(keys = KEYS.slice(0, 2)) {
   const storage = base.storage as SyncRelayStorage;
   // What the host does when it reads, which a test can add to, and how a test changes what it describes.
   let during: () => void = () => undefined;
+  let admission: (() => Promise<void>) | undefined;
   let describing = (description: DatasetDescription) => description;
   // The list's history as the host names it, which a test replaces as restoring the list would.
   let history = (real: string) => real;
   const reading: Pick<
     RelayDatasetHost,
-    "list" | "describe" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
+    "list" | "describe" | "savedCreate" | "hostEpoch" | "invoke" | "dataUpload" | "dataReadFile"
   > = {
+    savedCreate(auth, input, authorize) {
+      const saved = host.savedCreate(auth, input, authorize);
+      during();
+      return saved;
+    },
     hostEpoch: (input) => history(host.hostEpoch(input)),
     list: host.list,
     describe: (auth, input) => describing(host.describe(auth, input)),
     invoke: async (auth, input) => {
       during();
+      if (admission) await admission();
       const answer = await host.invoke(auth, input);
       during();
       return answer;
@@ -460,6 +467,9 @@ async function phone(keys = KEYS.slice(0, 2)) {
       ),
     during: (run: () => void) => {
       during = run;
+    },
+    beforeInvoke: (run?: () => Promise<void>) => {
+      admission = run;
     },
     describing: (alter: typeof describing) => {
       describing = alter;
@@ -742,6 +752,124 @@ const guests = async (f: Awaited<ReturnType<typeof phone>>) =>
   rowKeys(await f.op("collectionRecords", { datasetId: DATASET, tableId: GUESTS }));
 const historyOf = async (f: Awaited<ReturnType<typeof phone>>) =>
   ((await f.op("collection", { datasetId: DATASET })).body.result as { history: string }).history;
+
+it("reports only this table's saved creates and checks access again before answering", async () => {
+  const f = await phone();
+  const query = { datasetId: DATASET, tableId: GUESTS, idempotencyKey: id(110) };
+  const check = (extra = {}) => f.op("collectionSaved", { ...query, ...extra });
+  expect(await check()).toEqual(ok({ saved: false }));
+  expect((await addGuest(f)).status).toBe(200);
+  expect(await check()).toEqual(ok({ saved: true }));
+  expect(await check({ tableId: PEOPLE })).toEqual(ok({ saved: false }));
+  await edit(f);
+  expect(await check({ tableId: PEOPLE, idempotencyKey: id(100) })).toEqual(ok({ saved: false }));
+  expect(await f.op("collectionSaved", query, "intruder:phone-2:phone")).toEqual(notFound);
+  expect((await check({ callerKey: "owner" })).status).toBe(400);
+  f.during(() => f.showOnPhone(false));
+  expect(await check()).toEqual(notFound);
+  f.showOnPhone(true);
+  f.during(() => {});
+  f.host.archiveDataset(owner, scope);
+  expect(await check()).toEqual(notFound);
+});
+
+async function changeOperations(
+  f: Awaited<ReturnType<typeof phone>>,
+  operations: DatasetDefinition["operations"],
+) {
+  const changed = { ...definition, operations };
+  const source = generateDatasetOperations(changed);
+  const next = describeDatasetRevision({
+    definition: changed,
+    revision: 2,
+    schemaSql,
+    operationSource: source,
+  });
+  const preview = await f.host.prepareMigration(owner, {
+    workspaceId: scope.workspaceId,
+    revision: next,
+    schemaSql,
+    operationSource: source,
+    migrationSql: "SELECT 1;",
+    expected: f.host.approvedArtifacts(owner, scope).cursor,
+  });
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+}
+
+it("classifies old keys by the saved rules even if an edit name now creates records and a create is gone", async () => {
+  const f = await phone();
+  expect((await edit(f)).body.result).toHaveProperty("saved");
+  expect((await addGuest(f)).body.result).toHaveProperty("saved");
+  const operations = definition.operations
+    .filter((op) => op.operationId !== GUEST_CREATE)
+    .map((op) =>
+      op.operationId === CREATE
+        ? { ...op, name: "edit" }
+        : op.operationId === EDIT
+          ? { ...op, name: "create" }
+          : op,
+    );
+  await changeOperations(f, operations);
+  const query = (tableId: string, key: number) =>
+    f.op("collectionSaved", { datasetId: DATASET, tableId, idempotencyKey: id(key) });
+  expect(await query(PEOPLE, 100)).toEqual(ok({ saved: false }));
+  expect(await query(GUESTS, 110)).toEqual(ok({ saved: true }));
+  // Remove only the old revision from this disposable fixture. Unknown is never a negative receipt.
+  f.storage.db
+    .prepare(
+      "DELETE FROM dohc_dataset_catalog_history WHERE workspace_id=? AND dataset_id=? AND json_extract(revision_json,'$.revisionSha256')=?",
+    )
+    .run(scope.workspaceId, DATASET, revision.revisionSha256);
+  expect((await query(GUESTS, 110)).status).not.toBe(200);
+});
+
+it.each(["history", "rules"])(
+  "refuses a waiting first request after a %s refusal on retry",
+  async (reason) => {
+    const f = await phone();
+    const history = await historyOf(f);
+    let waiting!: () => void, release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      waiting = resolve;
+    });
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.beforeInvoke(() => {
+      waiting();
+      return held;
+    });
+    const first = addGuest(f, { history });
+    await started;
+    f.beforeInvoke();
+    try {
+      if (reason === "history") f.restoring(() => "restored");
+      else
+        await changeOperations(
+          f,
+          definition.operations.map((op) =>
+            op.operationId === GUEST_CREATE ? { ...op, name: "registerGuest" } : op,
+          ),
+        );
+      expect(await addGuest(f, { history })).toEqual(ok({ [reason + "Changed"]: true }));
+    } finally {
+      release();
+    }
+    expect(await first).toEqual(ok({ [reason + "Changed"]: true }));
+    expect(await guests(f)).toHaveLength(0);
+    expect(
+      await f.op("collectionSaved", {
+        datasetId: DATASET,
+        tableId: GUESTS,
+        idempotencyKey: id(110),
+      }),
+    ).toEqual(ok({ saved: false }));
+  },
+);
 
 it("names a list's history the same way for its description and its records", async () => {
   const f = await phone();

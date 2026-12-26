@@ -496,6 +496,192 @@ it("uploads attachment files on create and downloads attached files from table c
   }
 });
 
+it.each(["retry", "cancel"] as const)(
+  "keeps an invitation's saved message after %s even when the table no longer loads",
+  async (action) => {
+    Object.defineProperties(HTMLDialogElement.prototype, {
+      showModal: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = true;
+        },
+      },
+      close: {
+        configurable: true,
+        value(this: HTMLDialogElement) {
+          this.open = false;
+        },
+      },
+    });
+    try {
+      let sends = 0,
+        lookups = 0;
+      const rules = described(false);
+      const table = rules.tables[0]!;
+      const fields = [{ fieldId: ITEM, name: "Item", type: "text" }];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+          const { operation, args, grantId } = JSON.parse(String(init?.body));
+          if (operation === "collection" && !lookups)
+            return jsonResponse({
+              ok: true,
+              result: { ...rules, tables: [{ ...table, canCreate: true, createFields: fields }] },
+            });
+          if (operation === "collectionRecords")
+            return jsonResponse({
+              ok: true,
+              result: { status: "ready", rows: [], nextCursor: null, files: {} },
+            });
+          if (operation === "collectionCreate" && ++sends > 1)
+            return jsonResponse({ ok: true, result: { historyChanged: true } });
+          if (operation === "collectionSaved") {
+            expect(grantId).toBe("gift");
+            expect(Object.keys(args).sort()).toEqual(["datasetId", "idempotencyKey", "tableId"]);
+            lookups++;
+            return jsonResponse({ ok: true, result: { saved: true } });
+          }
+          return offline();
+        }),
+      );
+      act(() =>
+        root.render(
+          <CollectionTable
+            target={{ grantId: "gift" }}
+            collection={{ datasetId: "trip", name: "Trip budget" }}
+            onDirty={() => {}}
+          />,
+        ),
+      );
+      await settle(() => !!button("New record"));
+      act(() => button("New record")!.click());
+      setControlValue(control(), "Lunch");
+      act(() => button("Save record")!.click());
+      await settle(() => !!button("Try again"));
+      if (action === "cancel") {
+        act(() => button("Cancel")!.click());
+        expect(host.querySelector("dialog")?.textContent).toContain("Stop checking this change?");
+        act(() => button("Discard")!.click());
+      } else act(() => button("Try again")!.click());
+      await settle(() => !!button("OK"));
+      expect(lookups).toBe(1);
+      expect(sends).toBe(action === "cancel" ? 1 : 2);
+      act(() => button("OK")!.click());
+      expect(button("OK")).toBeUndefined();
+    } finally {
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+      Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    }
+  },
+);
+
+it("allows a write-only invitation to create and cancel a refused first attempt without a receipt check", async () => {
+  const operations: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { operation } = JSON.parse(String(init?.body));
+      operations.push(operation);
+      if (operation === "collection") {
+        const rules = described(false);
+        const table = {
+          ...rules.tables[0]!,
+          canCreate: true,
+          createFields: [{ fieldId: ITEM, name: "Item", type: "text" }],
+        };
+        return jsonResponse({ ok: true, result: { ...rules, tables: [table] } });
+      }
+      if (operation === "collectionRecords")
+        return jsonResponse({ ok: true, result: { status: "unavailable" } });
+      return refused("constraint")();
+    }),
+  );
+  await act(async () =>
+    root.render(
+      <CollectionTable
+        target={{ grantId: "gift" }}
+        collection={{ datasetId: "trip", name: "Trip budget" }}
+        onDirty={() => {}}
+      />,
+    ),
+  );
+  act(() => button("New record")!.click());
+  setControlValue(control(), "Lunch");
+  await act(async () => button("Save record")!.click());
+  expect(host.textContent).toContain("Refused.");
+  await act(async () => button("Cancel")!.click());
+  expect(button("New record")).toBeDefined();
+  expect(operations).toEqual(["collection", "collectionRecords", "collectionCreate"]);
+});
+
+it.each(["failed", "required", "another restore"] as const)(
+  "keeps a shared draft for copying while its rules reload and after %s",
+  async (mode) => {
+    let reads = 0,
+      sends = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const { operation } = JSON.parse(String(init?.body));
+        if (operation === "collection") {
+          if (++reads === 2) {
+            await held;
+            if (mode === "failed") return offline();
+          }
+          const rules = described(false);
+          const table = {
+            ...rules.tables[0]!,
+            tableId: reads > 2 ? "other" : "records",
+            canCreate: true,
+            createFields: [
+              { fieldId: ITEM, name: "Item", type: "text" },
+              ...(mode === "required" && reads > 1
+                ? [{ fieldId: "new", name: "New", type: "unsupported", required: true }]
+                : []),
+            ],
+          };
+          return jsonResponse({ ok: true, result: { ...rules, tables: [table] } });
+        }
+        if (operation === "collectionRecords")
+          return jsonResponse({ ok: true, result: { status: "ready", rows: [] } });
+        if (operation === "collectionSaved")
+          return jsonResponse({ ok: true, result: { saved: false } });
+        if (operation === "collectionCreate" && ++sends > 1)
+          return jsonResponse({ ok: true, result: { historyChanged: true } });
+        return offline();
+      }),
+    );
+    act(() =>
+      root.render(
+        <CollectionTable
+          target={{ grantId: "gift" }}
+          collection={{ datasetId: "trip", name: "Trip budget" }}
+          onDirty={() => {}}
+        />,
+      ),
+    );
+    await settle(() => !!button("New record"));
+    act(() => button("New record")!.click());
+    setControlValue(control(), "Lunch");
+    await act(async () => button("Save record")!.click());
+    await act(async () => button("Try again")!.click());
+    expect(reads).toBe(2);
+    expect(button("Save record")?.disabled).not.toBe(false);
+    await act(async () => release());
+    if (mode === "another restore") {
+      expect(control().value).toBe("Lunch");
+      await act(async () => button("Save record")!.click());
+      expect(reads).toBe(3);
+    }
+    expect(button("Save record")).toBeUndefined();
+    expect(host.querySelector("pre")?.textContent).toContain("Lunch");
+  },
+);
+
 it("locks uncertain create drafts so retries reuse the exact attempt and warns on rulesChanged", async () => {
   const creates: Array<Record<string, unknown>> = [];
   let mode: "fail" | "refuse" | "rulesChanged" | "succeed" = "fail";
@@ -533,6 +719,8 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
           result: { status: "ready", rows: [], nextCursor: null, files: {}, relations: {} },
         });
       }
+      if (operation === "collectionSaved")
+        return jsonResponse({ ok: true, result: { saved: false } });
       if (operation === "collectionCreate") {
         creates.push(args);
         if (mode === "fail") throw new Error("network down");
@@ -580,6 +768,9 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
   mode = "rulesChanged";
   act(() => host.querySelector<HTMLFormElement>("form.named-create-form")!.requestSubmit());
   await settle(() => host.textContent!.includes("while retrying an unconfirmed save"));
+  expect(host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")?.value).toBe(
+    "Lunch",
+  );
   expect(creates).toHaveLength(3);
   expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
   expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);

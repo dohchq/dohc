@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from "vitest";
 import { createServerClient } from "./client";
 import { listWriteProblem, readLists, writeList, type ListCursor } from "./receivedLists";
 import { testServer } from "./testServer";
+import { savedCreate } from "./phoneCollections";
 
 const path = "/sync/account/received-canvases/share-1/lists";
 const list = { datasetId: "fair", name: "Print fair" };
@@ -34,6 +35,73 @@ function setup() {
 }
 
 describe("lists for a specific phone invitation", () => {
+  it("bounds the entire receipt check including a stalled body after slow headers", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = createServerClient({
+        ...testServer(),
+        token: "phone",
+        signal: new AbortController().signal,
+        fetch: async (_, init) => {
+          await new Promise((resolve) => setTimeout(resolve, 4900));
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                init.signal!.addEventListener("abort", () =>
+                  controller.error(new Error("aborted")),
+                );
+              },
+            }),
+          );
+        },
+      });
+      const result = vi.fn();
+      const check = savedCreate(
+        client,
+        { listsPath: path },
+        {
+          datasetId: list.datasetId,
+          tableId: table.tableId,
+          idempotencyKey: crypto.randomUUID(),
+          revision: 1,
+          revisionSha256: description.revisionSha256,
+          values: {},
+        },
+      ).then(result);
+      await vi.advanceTimersByTimeAsync(4999);
+      expect(result).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(result).toHaveBeenCalledWith(null);
+      await check;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("asks for a receipt without sending values or the old write revision", async () => {
+    const { server, client } = setup();
+    server.on("POST", path, ok({ saved: true }), { status: 404 }, { status: 503 });
+    const args = {
+      datasetId: list.datasetId,
+      tableId: table.tableId,
+      idempotencyKey: crypto.randomUUID(),
+    };
+    const ask = () =>
+      savedCreate(
+        client,
+        { listsPath: path },
+        {
+          ...args,
+          revision: 1,
+          revisionSha256: description.revisionSha256,
+          values: { name: "Paper" },
+        },
+      );
+    expect(await ask()).toBe(true);
+    expect(server.calls[0]?.body).toEqual({ operation: "collectionSaved", args });
+    expect(await ask()).toBe(false);
+    expect(await ask()).toBeNull();
+  });
   it("keeps an oversized change editable before it becomes an uncertain save", () => {
     const change = (name: string) => ({
       writeRevision: "b".repeat(64),

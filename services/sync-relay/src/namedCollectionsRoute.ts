@@ -27,6 +27,7 @@ const OPERATIONS = new Set([
   "collectionRecords",
   "collectionEdit",
   "collectionCreate",
+  "collectionSaved",
   "collectionDelete",
   "collectionRelationOptions",
 ]);

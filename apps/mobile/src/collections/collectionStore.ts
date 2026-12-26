@@ -336,7 +336,7 @@ export interface WorkspaceCollections {
    */
   sendAgain(id: string, agreed?: boolean): Promise<Again>;
   /** Discards one. False when the phone still has it. */
-  discardUnsent(id: string): Promise<boolean>;
+  discardUnsent(id: string, expectedKey?: string): Promise<boolean>;
   /** Opens an edit's record over the list on screen, whose view stays. `gone` when the list no longer has it. */
   openUnsent(id: string): Promise<"opened" | "gone" | "failed">;
   stop(): void;
@@ -682,9 +682,12 @@ export function createWorkspaceCollections(
     const outcome = await sending;
     if (outcome.kind !== "saved" || !("id" in outcome.answer)) {
       // Entering it again needs the rules and the history as they are now.
-      const reason = unsent().find((each) => each.id === id)?.why?.kind;
+      const keptChange = unsent().find((each) => each.id === id);
+      const reason = keptChange?.why?.kind;
       if (
-        (reason === "rulesChanged" || reason === "historyChanged") &&
+        (keptChange?.state === "saved" ||
+          reason === "rulesChanged" ||
+          reason === "historyChanged") &&
         isLive() &&
         view?.datasetId === datasetId
       )
@@ -1327,7 +1330,8 @@ export function createWorkspaceCollections(
       if (!isLive() || !datasetId || !tableId || !description) return null;
       const last = unsent().find((each) => each.id === id && each.change.kind === "create");
       // Its line was showing a record that has saved or been discarded since.
-      if (id !== undefined && !last) return null;
+      if (id !== undefined && (!last || last.state === "checking" || last.state === "saved"))
+        return null;
       if (last) used.add(last.id);
       return {
         id: last?.id ?? crypto.randomUUID(),
@@ -1453,7 +1457,13 @@ export function createWorkspaceCollections(
           const problem = isLive() ? shownProblem(error) : null;
           return {
             why: problem && { kind: "problem", problem },
-            check: problem === "refused",
+            check:
+              problem === "refused" &&
+              !(
+                entry.change.kind === "create" &&
+                error instanceof ServerError &&
+                error.problem === "not-found"
+              ),
           };
         }
       };
@@ -1461,7 +1471,22 @@ export function createWorkspaceCollections(
       if (entry.change.kind === "edit") return (await sending).kind;
       return land(id, entry.change.request, sending);
     },
-    discardUnsent: (id) => kept.discard(place, id),
+    async discardUnsent(id, expectedKey) {
+      if (
+        expectedKey &&
+        unsent().find((each) => each.id === id)?.change.request.idempotencyKey !== expectedKey
+      )
+        return false;
+      const removed = await kept.discard(place, id);
+      const found = unsent().find((each) => each.id === id);
+      if (
+        found?.state === "saved" &&
+        isLive() &&
+        view?.datasetId === found.change.request.datasetId
+      )
+        void read("refresh", true);
+      return removed;
+    },
     async openUnsent(id) {
       const change = unsent().find((each) => each.id === id)?.change;
       if (change?.kind !== "edit") return "failed";

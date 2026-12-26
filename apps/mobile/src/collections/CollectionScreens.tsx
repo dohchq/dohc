@@ -313,7 +313,9 @@ function Records({
               onRetry={() =>
                 tryAgain(collections, entry.id).then((sent) => added(sent === "opened"))
               }
-              onDiscard={() => void collections.discardUnsent(entry.id)}
+              onDiscard={() =>
+                void collections.discardUnsent(entry.id, entry.change.request.idempotencyKey)
+              }
               enter={
                 reachable
                   ? {
@@ -392,7 +394,11 @@ function Records({
   const sorted = Boolean(view?.sort);
   const savingNew = adding?.state.kind === "saving" && !sheetOpen;
   const createsWithFields = (table?.createFields.length ?? 0) > 0;
-  const createDisabled = createsWithFields ? adding?.state.kind === "saving" : adding !== undefined;
+  const createDisabled = createsWithFields
+    ? adding?.state.kind === "saving" ||
+      addingKept?.state === "checking" ||
+      addingKept?.state === "saved"
+    : adding !== undefined;
   // The header's buttons read the latest render's handlers, so the header is sent again only when what it shows changes.
   const headerActions = useLatest({
     pickSort: () => void pickSort(),
@@ -642,10 +648,12 @@ function Records({
               cause={problemText}
               onRetry={() => retry(tryAgain(collections, entry.id))}
               onDiscard={() =>
-                void collections.discardUnsent(entry.id).then((done) => {
-                  // The form goes with its record.
-                  if (done) setForm((now) => (now?.id === entry.id ? null : now));
-                })
+                void collections
+                  .discardUnsent(entry.id, entry.change.request.idempotencyKey)
+                  .then((done) => {
+                    // The form goes with its record.
+                    if (done) setForm((now) => (now?.id === entry.id ? null : now));
+                  })
               }
             />
           )}
