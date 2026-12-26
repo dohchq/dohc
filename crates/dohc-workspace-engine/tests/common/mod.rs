@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
+pub mod http;
+pub mod secrets;
+pub mod ydoc;
+
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// Retry only a transaction's busy refusal; other errors retain their meaning.
@@ -108,6 +112,73 @@ pub fn keyed_request(
     }
 }
 
+pub async fn open_workspace(
+    transport: &InProcessTransport<EngineService>,
+    id: u64,
+    params: Value,
+) -> WorkspaceHandle {
+    let opened = call_with_busy_retry(
+        transport,
+        RequestContext::unbounded(),
+        request(id, "workspace.open", None, params),
+    )
+    .await
+    .unwrap_or_else(|error| panic!("workspace.open request {id} failed: {error:?}"));
+    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
+}
+
+pub async fn wait_until_capture_ready(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    mut id: u64,
+    timeout: Duration,
+) -> u64 {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let status = call_with_busy_retry(
+            transport,
+            RequestContext::unbounded(),
+            request(id, "watcher.status", Some(handle.clone()), json!({})),
+        )
+        .await
+        .expect("watcher.status");
+        if status.result["phase"] == json!("ready") {
+            return id;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "startup capture never became ready: {}",
+            status.result
+        );
+        id += 1;
+        tokio::task::yield_now().await;
+    }
+}
+
+pub async fn write_text(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    id: u64,
+    version_id: &str,
+    path: &str,
+    text: &str,
+) {
+    call_keyed(
+        transport,
+        handle,
+        id,
+        "versionedText.write",
+        &format!("write-{id}"),
+        json!({
+            "versionId": version_id,
+            "path": path,
+            "text": text,
+            "origin": "api",
+        }),
+    )
+    .await;
+}
+
 pub async fn call(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
@@ -160,13 +231,31 @@ pub async fn call_error(
     method: &str,
     params: Value,
 ) -> WireError {
-    call_with_busy_retry(
+    match call_with_busy_retry(
         transport,
         RequestContext::unbounded(),
         request(id, method, Some(handle.clone()), params),
     )
     .await
-    .unwrap_err()
+    {
+        Ok(response) => panic!("{method} request {id} unexpectedly succeeded: {response:?}"),
+        Err(error) => error,
+    }
+}
+
+pub fn names_in(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("folder")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 pub fn write_file(root: &Path, path: &str, bytes: &[u8]) {

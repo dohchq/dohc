@@ -5,6 +5,7 @@
 //! can still edit and the relay never took, which stays in place.
 
 use super::*;
+use dohc_engine_protocol::error::WireError;
 
 const SHARE: &str = "membership";
 const A_BYTES: &[u8] = b"open file body";
@@ -38,12 +39,7 @@ fn moment(seq: i64, moment_id: &str, object_id: &str, path: &str, bytes: &[u8]) 
 
 /// The relay's log for the member under one visibility: `open/a.md`, `c.md`
 /// and `d.md` always, and `hidden/b.md` when the member reaches it.
-fn serve(relay: &FakeRelay, signature: &str, visibility: &str, with_hidden: bool) {
-    serve_with(relay, signature, visibility, with_hidden, &[]);
-}
-
-/// `serve`, with more ops after those, each with its file's bytes.
-fn serve_with(
+fn serve(
     relay: &FakeRelay,
     signature: &str,
     visibility: &str,
@@ -87,35 +83,13 @@ struct ClosedCopy {
 
 /// A copy that pulled under `v1`, holds its files on disk as main writes
 /// them, and was closed by a pull the relay served under `v2`.
-async fn closed_copy(workspace_id: &str, hidden_before: bool, hidden_after: bool) -> ClosedCopy {
-    closed_copy_with(workspace_id, hidden_before, hidden_after, |_, _, _| {
-        Box::pin(async {})
-    })
-    .await
+async fn closed_copy(workspace_id: &str) -> ClosedCopy {
+    closed_copy_with(workspace_id, &[], |_, _, _| Box::pin(async {})).await
 }
 
+/// Serve any extra operations under both visibilities.
 async fn closed_copy_with<F>(
     workspace_id: &str,
-    hidden_before: bool,
-    hidden_after: bool,
-    edit: F,
-) -> ClosedCopy
-where
-    F: for<'b> FnOnce(
-        &'b InProcessTransport<EngineService>,
-        &'b WorkspaceHandle,
-        &'b ScratchDir,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'b>>,
-{
-    closed_copy_serving(workspace_id, hidden_before, hidden_after, &[], edit).await
-}
-
-/// `closed_copy_with`, with the relay serving `more` ops under both
-/// visibilities.
-async fn closed_copy_serving<F>(
-    workspace_id: &str,
-    hidden_before: bool,
-    hidden_after: bool,
     more: &[(Value, &'static [u8])],
     edit: F,
 ) -> ClosedCopy
@@ -127,7 +101,7 @@ where
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'b>>,
 {
     let relay = FakeRelay::start(RelayState::default());
-    serve_with(&relay, "r1", "v1", hidden_before, more);
+    serve(&relay, "r1", "v1", true, more);
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, &relay, 1, workspace_id).await;
@@ -151,20 +125,13 @@ where
     )
     .await;
     // Main writes a share view's files itself.
-    let write = |path: &str, bytes: &[u8]| {
-        let target = scratch.path().join(path);
-        std::fs::create_dir_all(target.parent().expect("parent")).expect("folder");
-        std::fs::write(target, bytes).expect("file");
-    };
-    write("open/a.md", A_BYTES);
-    write("open/c.md", C_BYTES);
-    write("open/d.md", D_BYTES);
-    if hidden_before {
-        write("hidden/b.md", B_BYTES);
-    }
+    write_file(scratch.path(), "open/a.md", A_BYTES);
+    write_file(scratch.path(), "open/c.md", C_BYTES);
+    write_file(scratch.path(), "open/d.md", D_BYTES);
+    write_file(scratch.path(), "hidden/b.md", B_BYTES);
     edit(&transport, &handle, &scratch).await;
 
-    serve_with(&relay, "r2", "v2", hidden_after, more);
+    serve(&relay, "r2", "v2", false, more);
     let closed = call(&transport, &handle, &mut id, "share.view.pull", pull).await;
     let rebuild_id = closed["rebuildId"].as_str().expect("closed").to_owned();
     close(&transport, &handle, &mut id).await;
@@ -178,32 +145,18 @@ where
 }
 
 fn rebuild_params(copy: &ClosedCopy) -> Value {
-    let mut params = json!({
+    json!({
         "rootDir": copy.scratch.path().to_string_lossy(),
         "workspaceId": copy.workspace_id,
         "rebuildId": copy.rebuild_id,
         "shareId": SHARE,
         "grantedSelector": grant("r2", "v2"),
-        "relay": {
-            "baseUrl": copy.relay.base_url,
-            "bearerToken": BEARER,
-            "allowInsecureLoopbackForTests": true,
-        },
-    });
-    if copy
-        .live_drafts
-        .as_array()
-        .is_some_and(|drafts| !drafts.is_empty())
-    {
-        params["liveDrafts"] = copy.live_drafts.clone();
-    }
-    params
+        "relay": copy.relay.config(),
+        "liveDrafts": copy.live_drafts,
+    })
 }
 
-async fn rebuild_on(
-    service: &Arc<EngineService>,
-    copy: &ClosedCopy,
-) -> Result<Value, WireErrorView> {
+async fn rebuild_on(service: &Arc<EngineService>, copy: &ClosedCopy) -> Result<Value, WireError> {
     let transport = InProcessTransport::new(Arc::clone(service));
     transport
         .call(
@@ -212,16 +165,6 @@ async fn rebuild_on(
         )
         .await
         .map(|response| response.result)
-        .map_err(|error| WireErrorView {
-            code: error.code,
-            message: error.message,
-        })
-}
-
-#[derive(Debug)]
-struct WireErrorView {
-    code: ErrorCode,
-    message: String,
 }
 
 async fn rebuild(copy: &ClosedCopy) -> Value {
@@ -317,11 +260,7 @@ async fn reopen(copy: &ClosedCopy) -> (InProcessTransport<EngineService>, Worksp
                 json!({
                     "rootDir": copy.scratch.path().to_string_lossy(),
                     "workspaceId": copy.workspace_id,
-                    "relay": {
-                        "baseUrl": copy.relay.base_url,
-                        "bearerToken": BEARER,
-                        "allowInsecureLoopbackForTests": true,
-                    },
+                    "relay": copy.relay.config(),
                 }),
             ),
         )
@@ -331,49 +270,29 @@ async fn reopen(copy: &ClosedCopy) -> (InProcessTransport<EngineService>, Worksp
     (transport, handle)
 }
 
-/// The names in a folder, sorted.
-fn names_in(folder: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(folder)
-        .expect("folder")
-        .map(|entry| {
-            entry
-                .expect("entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    names.sort();
-    names
-}
-
 /// Narrowing a copy with an unsent edit, a new file, an unsent delete and an
 /// unsent move: the disk ends equal to the new store, the edit and the new
 /// file are in the recovery folder, and the delete and the move are undone
 /// and listed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_narrowing_saves_unsent_work_and_undoes_unsent_deletes_and_moves() {
-    let copy = closed_copy_with(
-        "rpc-rebuild-unsent",
-        true,
-        false,
-        |transport, handle, scratch| {
-            Box::pin(async move {
-                let mut id = 50;
-                let root = scratch.path();
-                call(
-                    transport,
-                    handle,
-                    &mut id,
-                    "versionedText.write",
-                    json!({
-                        "versionId": "main", "objectId": "object-a", "path": "open/a.md",
-                        "text": "my edit", "momentId": "edit-a", "origin": "api", "nowMs": 3_000,
-                    }),
-                )
-                .await;
-                std::fs::write(root.join("open/a.md"), "my edit").expect("edit");
-                call(
+    let copy = closed_copy_with("rpc-rebuild-unsent", &[], |transport, handle, scratch| {
+        Box::pin(async move {
+            let mut id = 50;
+            let root = scratch.path();
+            call(
+                transport,
+                handle,
+                &mut id,
+                "versionedText.write",
+                json!({
+                    "versionId": "main", "objectId": "object-a", "path": "open/a.md",
+                    "text": "my edit", "momentId": "edit-a", "origin": "api", "nowMs": 3_000,
+                }),
+            )
+            .await;
+            std::fs::write(root.join("open/a.md"), "my edit").expect("edit");
+            call(
                 transport,
                 handle,
                 &mut id,
@@ -384,31 +303,30 @@ async fn a_narrowing_saves_unsent_work_and_undoes_unsent_deletes_and_moves() {
                 }),
             )
             .await;
-                std::fs::write(root.join("open/new.md"), "my new file").expect("new");
-                call(
-                    transport,
-                    handle,
-                    &mut id,
-                    "versionedText.delete",
-                    json!({ "versionId": "main", "path": "open/c.md", "origin": "api" }),
-                )
-                .await;
-                std::fs::remove_file(root.join("open/c.md")).expect("delete");
-                call(
-                    transport,
-                    handle,
-                    &mut id,
-                    "versionedText.rename",
-                    json!({
-                        "versionId": "main", "fromPath": "open/d.md", "toPath": "open/moved.md",
-                        "origin": "api",
-                    }),
-                )
-                .await;
-                std::fs::rename(root.join("open/d.md"), root.join("open/moved.md")).expect("move");
-            })
-        },
-    )
+            std::fs::write(root.join("open/new.md"), "my new file").expect("new");
+            call(
+                transport,
+                handle,
+                &mut id,
+                "versionedText.delete",
+                json!({ "versionId": "main", "path": "open/c.md", "origin": "api" }),
+            )
+            .await;
+            std::fs::remove_file(root.join("open/c.md")).expect("delete");
+            call(
+                transport,
+                handle,
+                &mut id,
+                "versionedText.rename",
+                json!({
+                    "versionId": "main", "fromPath": "open/d.md", "toPath": "open/moved.md",
+                    "origin": "api",
+                }),
+            )
+            .await;
+            std::fs::rename(root.join("open/d.md"), root.join("open/moved.md")).expect("move");
+        })
+    })
     .await;
     let result = rebuild(&copy).await;
     assert_eq!(result["state"], "rebuilt", "{result}");
@@ -452,12 +370,7 @@ async fn a_narrowing_saves_unsent_work_and_undoes_unsent_deletes_and_moves() {
 
 /// A grant whose reach hides the root and gives Edit in each of `edit`.
 fn edit_in(edit: &[&str]) -> Value {
-    edit_in_under("r2", "v2", edit)
-}
-
-/// `edit_in`, under the reach `signature` and `visibility` name.
-fn edit_in_under(signature: &str, visibility: &str, edit: &[&str]) -> Value {
-    let mut granted = grant(signature, visibility);
+    let mut granted = grant("r2", "v2");
     granted["access"] = json!("edit");
     granted["reach"]["rootLevel"] = Value::Null;
     granted["reach"]["folders"] = edit
@@ -491,8 +404,7 @@ async fn rebuild_under(copy: &ClosedCopy, granted: &Value) -> Value {
 async fn a_member_s_new_files_stay_where_they_can_still_edit() {
     let copy = closed_copy_with(
         "rpc-rebuild-keeps-new",
-        true,
-        false,
+        &[],
         |transport, handle, scratch| {
             Box::pin(async move {
                 let mut id = 50;
@@ -629,7 +541,7 @@ async fn a_file_left_out_under_another_spelling_stays_in_place() {
 }
 
 async fn a_left_out_file_stays_in_place(workspace_id: &str, folder: &'static str) {
-    let copy = closed_copy_with(workspace_id, true, false, |_, _, scratch| {
+    let copy = closed_copy_with(workspace_id, &[], |_, _, scratch| {
         Box::pin(async move {
             let root = scratch.path();
             std::fs::write(
@@ -700,7 +612,7 @@ pub(crate) fn hold_unreadable(path: &std::path::Path) -> Option<Unreadable> {
 /// the file and moves nothing. Once the file can be read, Try again saves it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unreadable_file_stops_the_rebuild_until_it_can_be_read() {
-    let copy = closed_copy_with("rpc-rebuild-unreadable", true, false, |_, _, scratch| {
+    let copy = closed_copy_with("rpc-rebuild-unreadable", &[], |_, _, scratch| {
         Box::pin(async move {
             std::fs::write(scratch.path().join("hidden/ideas.md"), "a rain barrel").expect("ideas");
         })
@@ -740,7 +652,7 @@ async fn an_unreadable_file_stops_the_rebuild_until_it_can_be_read() {
 
 /// A copy whose member edited `open/a.md` to "my edit" and didn't send it.
 async fn edited_copy(workspace_id: &str) -> ClosedCopy {
-    closed_copy_with(workspace_id, true, false, |transport, handle, scratch| {
+    closed_copy_with(workspace_id, &[], |transport, handle, scratch| {
         Box::pin(async move {
             let mut id = 50;
             call(
@@ -809,7 +721,7 @@ async fn a_folder_linked_elsewhere_stops_the_rebuild_and_moves_nothing() {
 /// with what each message replies to, its decision and its attachments.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unsent_chat_is_saved_with_its_replies_decisions_and_attachments() {
-    let copy = closed_copy_with("rpc-rebuild-chat", true, false, |transport, handle, _| {
+    let copy = closed_copy_with("rpc-rebuild-chat", &[], |transport, handle, _| {
         Box::pin(async move {
             let mut id = 50;
             call(
@@ -881,7 +793,7 @@ async fn unsent_chat_is_saved_with_its_replies_decisions_and_attachments() {
 /// The folder moves with one rename, so its files keep their inodes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_live_draft_and_the_displaced_folder_are_saved() {
-    let mut copy = closed_copy_with("rpc-rebuild-displaced", true, false, |_, _, scratch| {
+    let mut copy = closed_copy_with("rpc-rebuild-displaced", &[], |_, _, scratch| {
         Box::pin(async move {
             let displaced = scratch.path().join(".dohc/engine/displaced");
             std::fs::create_dir_all(&displaced).expect("displaced");
@@ -933,8 +845,8 @@ async fn a_live_draft_and_the_displaced_folder_are_saved() {
 
 /// Stop the rebuild at `point` as a crash would, then run it again on a new
 /// service, as after a restart. It must finish as if nothing had stopped it.
-async fn crash_then_resume(workspace_id: &str, point: &str, phase: &str) -> ClosedCopy {
-    let mut copy = closed_copy(workspace_id, true, false).await;
+async fn crash_then_resume(workspace_id: &str, point: &str) {
+    let mut copy = closed_copy(workspace_id).await;
     copy.live_drafts =
         json!([{ "recordId": "draft-1", "path": "open/a.md", "text": "typed but not sent" }]);
     let service = Arc::new(EngineService::new());
@@ -943,7 +855,7 @@ async fn crash_then_resume(workspace_id: &str, point: &str, phase: &str) -> Clos
     assert_eq!(crashed.message, "rebuild-crash-for-harness", "{point}");
     assert_eq!(
         manifest(&copy).expect("manifest")["phase"],
-        phase,
+        "swapping",
         "{point}"
     );
     drop(service);
@@ -988,7 +900,6 @@ async fn crash_then_resume(workspace_id: &str, point: &str, phase: &str) -> Clos
         Vec::<String>::new(),
         "{point}"
     );
-    copy
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -996,12 +907,7 @@ async fn a_rebuild_stopped_in_swapping_resumes_from_each_valid_state() {
     // Before either store rename: live and staging. After the first: staging
     // and aside. After the second: live and aside.
     for (index, point) in ["rename-0", "rename-1", "rename-2"].into_iter().enumerate() {
-        crash_then_resume(
-            &format!("rpc-rebuild-crash-swapping-{index}"),
-            point,
-            "swapping",
-        )
-        .await;
+        crash_then_resume(&format!("rpc-rebuild-crash-swapping-{index}"), point).await;
     }
 }
 
@@ -1009,7 +915,7 @@ async fn a_rebuild_stopped_in_swapping_resumes_from_each_valid_state() {
 /// rebuild and change nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_swap_in_an_unknown_state_stops_and_changes_nothing() {
-    let copy = closed_copy("rpc-rebuild-swap-unknown", true, false).await;
+    let copy = closed_copy("rpc-rebuild-swap-unknown").await;
     let service = Arc::new(EngineService::new());
     service.crash_rebuild_at_for_harness("rename-0");
     rebuild_on(&service, &copy).await.expect_err("crashed");
@@ -1034,7 +940,7 @@ async fn a_swap_in_an_unknown_state_stops_and_changes_nothing() {
 /// rebuild is named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restarted_engine_names_a_rebuild_whose_closing_answer_was_lost() {
-    let mut copy = closed_copy("rpc-rebuild-lost-answer", true, false).await;
+    let mut copy = closed_copy("rpc-rebuild-lost-answer").await;
     let closed_with = std::mem::take(&mut copy.rebuild_id);
     let root = copy.scratch.path().to_string_lossy().into_owned();
     let status = || async {
@@ -1069,11 +975,10 @@ async fn a_restarted_engine_names_a_rebuild_whose_closing_answer_was_lost() {
     assert!(!copy.scratch.path().join("hidden/b.md").exists());
 }
 
-/// The departure form of the test above. The owner moves `open/a.md`, which
-/// the first page brought in, out of the member's reach while the first pull
-/// is still paging. The page that marks the move closes the copy, and the
-/// rebuild leaves nothing of the file in the store: no History, path, object
-/// or bytes.
+/// The owner moves `open/a.md` out of the member's reach after the first
+/// page brings it in, while the first pull is still paging. The page that
+/// marks the move closes the copy, and the rebuild leaves no History, path,
+/// object or bytes for the file in the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_departure_marked_after_a_first_pulls_first_page_leaves_nothing_after_the_rebuild() {
     let workspace_id = "rpc-relay-first-pull-departed-later";
@@ -1206,7 +1111,7 @@ async fn paged_copy(
         share_page_limit: Some(2),
         ..RelayState::default()
     });
-    serve(&relay, "r1", "v1", false);
+    serve(&relay, "r1", "v1", false, &[]);
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, &relay, 1, workspace_id).await;
@@ -1235,9 +1140,10 @@ fn assert_closed_at_the_move(closed: &Value, scratch: &ScratchDir) {
 /// A first page is read again before its cursor commits, after the owner
 /// moved a file it brought in out of the member's reach. The copy stored the
 /// head the first page named, so the page that marks the move closes it,
-/// although the cursor is still at the start. With `restart`, the engine
-/// restarts between the two reads.
-async fn first_page_read_again(workspace_id: &str, restart: bool) {
+/// although the cursor is still at the start and the engine has restarted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_first_page_read_again_after_a_restart_closes_the_copy_at_a_later_move() {
+    let workspace_id = "rpc-relay-first-page-restart";
     let (relay, scratch, mut transport, mut handle, pull) = paged_copy(workspace_id).await;
     let mut id = 10;
     // The first page, seq 1 and 2, names the head at 3.
@@ -1257,19 +1163,12 @@ async fn first_page_read_again(workspace_id: &str, restart: bool) {
         // One page: seq 2, 3 and the move at 5.
         state.share_page_limit = Some(3);
     }
-    if restart {
-        close(&transport, &handle, &mut id).await;
-        transport = InProcessTransport::new(Arc::new(EngineService::new()));
-        handle = open_workspace(&transport, &scratch, &relay, 20, workspace_id).await;
-    }
+    close(&transport, &handle, &mut id).await;
+    transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    handle = open_workspace(&transport, &scratch, &relay, 20, workspace_id).await;
     let closed = call(&transport, &handle, &mut id, "share.view.pull", pull).await;
     assert_closed_at_the_move(&closed, &scratch);
     close(&transport, &handle, &mut id).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_first_page_read_again_after_a_restart_closes_the_copy_at_a_later_move() {
-    first_page_read_again("rpc-relay-first-page-restart", true).await;
 }
 
 /// A comment stands in the log before its file. The rebuild reads on until the
@@ -1301,34 +1200,28 @@ async fn a_rebuild_keeps_comments_that_come_before_their_file() {
         ),
     ];
     let workspace_id = "rpc-relay-rebuild-early-comment";
-    let copy = closed_copy_serving(
-        workspace_id,
-        true,
-        false,
-        &more,
-        move |transport, handle, scratch| {
-            Box::pin(async move {
-                let pull = json!({ "workspaceId": workspace_id, "shareId": SHARE,
+    let copy = closed_copy_with(workspace_id, &more, move |transport, handle, scratch| {
+        Box::pin(async move {
+            let pull = json!({ "workspaceId": workspace_id, "shareId": SHARE,
                     "grantedSelector": grant("r1", "v1") });
-                let mut id = 40;
-                let pulled = call(transport, handle, &mut id, "share.view.pull", pull).await;
-                assert_eq!(pulled["goesBack"], json!(false), "{pulled}");
-                let cursor = json!({ "workspaceId": workspace_id,
+            let mut id = 40;
+            let pulled = call(transport, handle, &mut id, "share.view.pull", pull).await;
+            assert_eq!(pulled["goesBack"], json!(false), "{pulled}");
+            let cursor = json!({ "workspaceId": workspace_id,
                     "pendingCursor": pulled["pendingCursor"] });
-                call(transport, handle, &mut id, "sync.commitCursor", cursor).await;
-                std::fs::write(scratch.path().join("open/e.md"), E_BYTES).expect("file");
-                let read = json!({ "threadId": "early", "upToSequence": 1, "nowMs": 9 });
-                call(
-                    transport,
-                    handle,
-                    &mut id,
-                    "chats.readState.markThreadRead",
-                    read,
-                )
-                .await;
-            })
-        },
-    )
+            call(transport, handle, &mut id, "sync.commitCursor", cursor).await;
+            std::fs::write(scratch.path().join("open/e.md"), E_BYTES).expect("file");
+            let read = json!({ "threadId": "early", "upToSequence": 1, "nowMs": 9 });
+            call(
+                transport,
+                handle,
+                &mut id,
+                "chats.readState.markThreadRead",
+                read,
+            )
+            .await;
+        })
+    })
     .await;
     let held = |table: &str| {
         let db = Connection::open(engine_db_path(&copy.scratch).expect("db")).expect("open");

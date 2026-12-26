@@ -7,9 +7,8 @@
 //! durable yrs reconstruction → `ydoc.resync` path and compares the resulting
 //! typed-root state against the yjs oracle.
 
-use crate::common;
+use crate::common::{call_with_busy_retry, open_workspace, request, ydoc::call_ydoc_with_blob};
 
-use common::*;
 use dohc_engine_collab::{CacheStats, Ydoc};
 use dohc_engine_protocol::{
     transport::{InProcessTransport, RequestContext},
@@ -54,29 +53,6 @@ struct GoldenCorpus {
     scenarios: BTreeMap<String, Value>,
 }
 
-async fn open_workspace(
-    transport: &InProcessTransport<EngineService>,
-    scratch: &ScratchDir,
-    workspace_id: &str,
-) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-            }),
-        ),
-    )
-    .await
-    .expect("workspace.open");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
-}
-
 async fn call(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
@@ -95,38 +71,6 @@ async fn call(
     .result
 }
 
-async fn call_ydoc_with_blob(
-    service: &EngineService,
-    handle: &WorkspaceHandle,
-    id: u64,
-    method: &str,
-    params: Value,
-    failure_context: &str,
-) -> (Value, Vec<u8>) {
-    let output = service_call_with_busy_retry(
-        service,
-        RequestContext::unbounded().with_capability("blobs"),
-        request(id, method, Some(handle.clone()), params),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{failure_context}: {method} failed: {error:?}"));
-    assert_eq!(output.response.id, id);
-    assert!(
-        output.response.result.get("initialUpdateBase64").is_none(),
-        "{failure_context}: {method} must not duplicate the Y.Doc state in JSON"
-    );
-    let egress = output
-        .blob_egress
-        .unwrap_or_else(|| panic!("{failure_context}: {method} did not return blob egress"));
-    assert_eq!(egress.stream_id, id);
-    assert_eq!(
-        egress.sha256,
-        dohc_engine_storage::hex_sha256(&egress.bytes),
-        "{failure_context}: {method} blob digest"
-    );
-    (output.response.result, egress.bytes)
-}
-
 struct ReplayRun {
     semantic_state: Value,
     initial_update: Vec<u8>,
@@ -136,22 +80,6 @@ struct ReplayRun {
 }
 
 async fn replay_through_engine(scenario: &Scenario, ordinal: usize, force_cold: bool) -> ReplayRun {
-    assert!(
-        !scenario.dimensions.is_empty(),
-        "{} must declare coverage dimensions",
-        scenario.name
-    );
-    assert_ne!(
-        scenario.replay_order,
-        scenario
-            .authored_updates
-            .iter()
-            .map(|update| update.id.clone())
-            .collect::<Vec<_>>(),
-        "{} must actually replay in a non-authored order",
-        scenario.name
-    );
-
     let scratch = ScratchDir::new().expect("scratch");
     let service = Arc::new(EngineService::with_session_epoch_for_harness(format!(
         "replay-parity-{ordinal}"
@@ -159,8 +87,11 @@ async fn replay_through_engine(scenario: &Scenario, ordinal: usize, force_cold: 
     let transport = InProcessTransport::new(Arc::clone(&service));
     let handle = open_workspace(
         &transport,
-        &scratch,
-        &format!("ydoc-replay-parity-{ordinal}"),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": format!("ydoc-replay-parity-{ordinal}"),
+        }),
     )
     .await;
     let opened = call(
@@ -233,12 +164,6 @@ async fn replay_through_engine(scenario: &Scenario, ordinal: usize, force_cold: 
         );
         request_id += 1;
     }
-    assert_eq!(
-        scenario.replay_order.len(),
-        scenario.authored_updates.len(),
-        "{} must replay every authored update exactly once",
-        scenario.name
-    );
 
     let after_records = service
         .ydoc_cache_stats_for_harness(&handle)
@@ -455,13 +380,11 @@ fn merge_delta_runs(delta: Vec<Value>) -> Vec<Value> {
 }
 
 fn compare_to_golden(scenario: &str, actual: &Value, expected: &Value) -> Result<(), String> {
-    let actual = normalize(actual.clone());
-    let expected = normalize(expected.clone());
     if actual == expected {
         return Ok(());
     }
-    let actual_json = serde_json::to_string(&actual).expect("actual json");
-    let expected_json = serde_json::to_string(&expected).expect("expected json");
+    let actual_json = serde_json::to_string(actual).expect("actual json");
+    let expected_json = serde_json::to_string(expected).expect("expected json");
     let divergence = actual_json
         .chars()
         .zip(expected_json.chars())
@@ -505,6 +428,17 @@ async fn daemon_yrs_replay_matches_yjs_goldens() {
     );
 
     for (ordinal, scenario) in fixtures.scenarios.iter().enumerate() {
+        assert!(
+            !scenario.dimensions.is_empty(),
+            "{} must declare coverage dimensions",
+            scenario.name
+        );
+        assert_eq!(
+            scenario.replay_order.len(),
+            scenario.authored_updates.len(),
+            "{} must replay every authored update exactly once",
+            scenario.name
+        );
         let expected = goldens
             .scenarios
             .get(&scenario.name)

@@ -9,7 +9,7 @@ use dohc_engine_protocol::{
     wire::WorkspaceHandle,
 };
 use dohc_engine_testkit::ScratchDir;
-use dohc_workspace_engine::{EngineService, LiveApplicationHostConfig};
+use dohc_workspace_engine::EngineService;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -18,24 +18,17 @@ async fn open(
     scratch: &ScratchDir,
     received: bool,
 ) -> WorkspaceHandle {
-    let response = call_with_busy_retry(
+    open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": if received { "received" } else { "owned" },
-                "captureMode": "none",
-                "projectCollections": received,
-            }),
-        ),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": if received { "received" } else { "owned" },
+            "captureMode": "none",
+            "projectCollections": received,
+        }),
     )
     .await
-    .expect("open handle");
-    serde_json::from_value(response.result["workspace"].clone()).unwrap()
 }
 
 #[tokio::test]
@@ -142,7 +135,8 @@ async fn received_ydoc_put_scene_asset() {
     assert_eq!(error.code, ErrorCode::Forbidden);
 }
 
-async fn received_live_application_provision(trusted: bool) {
+#[tokio::test]
+async fn received_live_application_provision_owner_dispatch() {
     let workspace = ScratchDir::new().unwrap();
     let received = ScratchDir::new().unwrap();
     let (service, owner, _ingress) = EngineService::ordinary_live_host(
@@ -162,7 +156,7 @@ async fn received_live_application_provision(trusted: bool) {
         .unwrap(),
     )
     .unwrap();
-    let transport = InProcessTransport::new(service.clone());
+    let transport = InProcessTransport::new(service);
     let workspace_handle = open(&transport, &workspace, false).await;
     let received_handle = open(&transport, &received, true).await;
     let host = json!({
@@ -170,34 +164,20 @@ async fn received_live_application_provision(trusted: bool) {
         "instanceId": "instance", "connectionId": "connection",
     });
     let provision = async |handle: WorkspaceHandle| {
-        if trusted {
-            service
-                .provision_live_application(
-                    owner.handle(),
-                    LiveApplicationHostConfig {
-                        workspace: handle,
-                        namespace: "relay-history".into(),
-                        coordinate: serde_json::from_value(host.clone()).unwrap(),
-                        max_registrations: 4,
-                    },
-                )
-                .await
-        } else {
-            let mut context = RequestContext::unbounded();
-            context.connection = Some(owner.handle());
-            call_with_busy_retry(
-                &transport,
-                context,
-                request(
-                    2,
-                    "liveApplication.provisionOwner",
-                    Some(handle),
-                    json!({"relayNamespace": "relay-history", "host": host}),
-                ),
-            )
-            .await
-            .map(|response| assert_eq!(response.result["provisioned"], true))
-        }
+        let mut context = RequestContext::unbounded();
+        context.connection = Some(owner.handle());
+        call_with_busy_retry(
+            &transport,
+            context,
+            request(
+                2,
+                "liveApplication.provisionOwner",
+                Some(handle),
+                json!({"relayNamespace": "relay-history", "host": host}),
+            ),
+        )
+        .await
+        .map(|response| assert_eq!(response.result["provisioned"], true))
     };
     let received_result = provision(received_handle.clone()).await;
     let workspace_result = provision(workspace_handle.clone()).await;
@@ -224,11 +204,6 @@ async fn received_live_application_provision(trusted: bool) {
         error.message,
         "received shares do not host live applications"
     );
-}
-
-#[tokio::test]
-async fn received_live_application_provision_owner_dispatch() {
-    received_live_application_provision(false).await;
 }
 
 #[tokio::test]

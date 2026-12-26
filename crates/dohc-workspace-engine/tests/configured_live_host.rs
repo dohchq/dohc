@@ -1,7 +1,7 @@
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::limits::WireLimits;
 use dohc_engine_protocol::wire::{
-    Envelope, Hello, PROTOCOL_VERSION, Request, decode_control, encode_control,
+    Envelope, Hello, PROTOCOL_VERSION, Request, WorkspaceHandle, decode_control, encode_control,
 };
 use dohc_engine_testkit::ScratchDir;
 use serde_json::{Value, json};
@@ -45,6 +45,13 @@ impl Drop for Daemon {
     }
 }
 impl Daemon {
+    fn start(config: Option<&Path>) -> Self {
+        let mut daemon = Self(command(config).spawn().unwrap());
+        daemon.hello("configured-test-secret");
+        assert!(matches!(daemon.read(), Envelope::HelloAck(_)));
+        daemon
+    }
+
     /// Closes stdin and expects a clean exit. A failure shows the daemon's stderr.
     fn close_cleanly(&mut self) {
         drop(self.0.stdin.take());
@@ -63,14 +70,14 @@ impl Daemon {
         &mut self,
         id: u64,
         method: &str,
-        workspace: dohc_engine_protocol::wire::WorkspaceHandle,
+        workspace: Option<WorkspaceHandle>,
         params: Value,
         streams: &[(u64, &[u8])],
     ) -> Envelope {
         self.send(Envelope::Request(Request {
             id,
             method: method.into(),
-            workspace: Some(workspace),
+            workspace,
             deadline_ms: Some(30_000),
             idempotency_key: None,
             progress: false,
@@ -137,24 +144,10 @@ impl Daemon {
         &mut self,
         id: u64,
         method: &str,
-        workspace: Option<dohc_engine_protocol::wire::WorkspaceHandle>,
+        workspace: Option<WorkspaceHandle>,
         params: Value,
     ) -> Envelope {
-        self.send(Envelope::Request(Request {
-            id,
-            method: method.into(),
-            workspace,
-            deadline_ms: Some(30_000),
-            idempotency_key: None,
-            progress: false,
-            params,
-        }));
-        loop {
-            let envelope = self.read();
-            if !matches!(envelope, Envelope::Event(_)) {
-                return envelope;
-            }
-        }
+        self.streamed(id, method, workspace, params, &[])
     }
 }
 
@@ -192,7 +185,7 @@ fn production_entrypoint_settles_bootstrap_and_replays_receipt_coverage() {
     else {
         panic!("discovery")
     };
-    let workspace: dohc_engine_protocol::wire::WorkspaceHandle =
+    let workspace: WorkspaceHandle =
         serde_json::from_value(hosts.result["workspaces"][0]["workspaceHandle"].clone()).unwrap();
     let db = rusqlite::Connection::open_with_flags(
         root.join(".dohc/engine/engine.db"),
@@ -228,7 +221,19 @@ fn production_entrypoint_settles_bootstrap_and_replays_receipt_coverage() {
         panic!("registration")
     };
     let registration = registered.result["registrationId"].clone();
-    let response=daemon.streamed(3,"liveApplication.bootstrap",workspace.clone(),json!({"registrationId":registration,"baselineStreamId":1,"baseline":{"bootstrapId":"baseline","bootstrapMomentId":"baseline-moment","baselineMomentRelaySequence":0,"baselineRegisteredAtMs":1,"baselineDigest":hex_sha256(&bytes),"baselineByteLength":bytes.len(),"projectedMarkdownDigest":hex_sha256(markdown.as_bytes()),"projectedMarkdownByteLength":markdown.len()}}),&[(1,&bytes)]);
+    let response = daemon.streamed(
+        3,
+        "liveApplication.bootstrap",
+        Some(workspace.clone()),
+        json!({"registrationId": registration, "baselineStreamId": 1, "baseline": {
+            "bootstrapId": "baseline", "bootstrapMomentId": "baseline-moment",
+            "baselineMomentRelaySequence": 0, "baselineRegisteredAtMs": 1,
+            "baselineDigest": hex_sha256(&bytes), "baselineByteLength": bytes.len(),
+            "projectedMarkdownDigest": hex_sha256(markdown.as_bytes()),
+            "projectedMarkdownByteLength": markdown.len()
+        }}),
+        &[(1, &bytes)],
+    );
     assert!(matches!(response, Envelope::Response(_)), "{response:?}");
     assert!(!root.join("note.md").exists());
     let params = json!({"registrationId":registration,"terminalReceipt":null});
@@ -255,7 +260,20 @@ fn production_entrypoint_settles_bootstrap_and_replays_receipt_coverage() {
     };
     assert_eq!(replayed.result, settled.result);
     let receipt = json!({"deliveryId":"noop","updateDigest":hex_sha256(&[0,0]),"journalCursor":2,"acceptingHostEpoch":1});
-    let response=daemon.streamed(6,"liveApplication.apply",workspace.clone(),json!({"registrationId":registration,"rangeCount":0,"rangeStreamId":3,"rangeDigest":hex_sha256(&[]),"updateStreamId":2,"updateByteLength":2,"accepted":{"receipt":receipt,"binding":binding,"authority":{"principalKind":"owner","principalId":"person","grantId":null,"grantGeneration":null},"receivedAtMs":2}}),&[(2,&[0,0]),(3,&[])]);
+    let response = daemon.streamed(
+        6,
+        "liveApplication.apply",
+        Some(workspace.clone()),
+        json!({
+            "registrationId": registration, "rangeCount": 0, "rangeStreamId": 3,
+            "rangeDigest": hex_sha256(&[]), "updateStreamId": 2, "updateByteLength": 2,
+            "accepted": {"receipt": receipt, "binding": binding,
+                "authority": {"principalKind": "owner", "principalId": "person",
+                    "grantId": null, "grantGeneration": null},
+                "receivedAtMs": 2}
+        }),
+        &[(2, &[0, 0]), (3, &[])],
+    );
     assert!(matches!(response, Envelope::Response(_)), "{response:?}");
     let Envelope::Response(covered) = daemon.request(
         7,
@@ -305,14 +323,12 @@ fn configured_host_admits_only_the_claim_ledger_for_its_replicated_workspaces() 
     }));
     let path = scratch.path().join("host.json");
     std::fs::write(&path, config.to_string()).unwrap();
-    let mut daemon = Daemon(command(Some(&path)).spawn().unwrap());
-    daemon.hello("configured-test-secret");
-    assert!(matches!(daemon.read(), Envelope::HelloAck(_)));
+    let mut daemon = Daemon::start(Some(&path));
     let Envelope::Response(response) = daemon.request(1, "liveApplication.hosts", None, json!({}))
     else {
         panic!("expected discovery")
     };
-    let handle = |index: usize| -> dohc_engine_protocol::wire::WorkspaceHandle {
+    let handle = |index: usize| -> WorkspaceHandle {
         serde_json::from_value(response.result["workspaces"][index]["workspaceHandle"].clone())
             .unwrap()
     };
@@ -378,9 +394,7 @@ fn configured_host_admits_only_the_claim_ledger_for_its_replicated_workspaces() 
 
 #[test]
 fn ordinary_daemon_has_no_host_and_configuration_does_not_bypass_auth() {
-    let mut ordinary = Daemon(command(None).spawn().unwrap());
-    ordinary.hello("configured-test-secret");
-    assert!(matches!(ordinary.read(), Envelope::HelloAck(_)));
+    let mut ordinary = Daemon::start(None);
     let Envelope::Response(response) = ordinary.request(1, "engine.ping", None, json!({})) else {
         panic!("expected ping")
     };
@@ -407,9 +421,7 @@ fn ordinary_and_configured_processes_share_writer_exclusion_and_crash_release() 
     std::fs::create_dir(&root).unwrap();
     let path = scratch.path().join("host.json");
     std::fs::write(&path, configuration(&root).to_string()).unwrap();
-    let mut first = Daemon(command(Some(&path)).spawn().unwrap());
-    first.hello("configured-test-secret");
-    assert!(matches!(first.read(), Envelope::HelloAck(_)));
+    let mut first = Daemon::start(Some(&path));
     let alias = scratch.path().join("workspace-alias");
     let alias_config = scratch.path().join("alias.json");
     if dohc_engine_testkit::try_make_dir_alias(&root, &alias).unwrap() {
@@ -424,9 +436,7 @@ fn ordinary_and_configured_processes_share_writer_exclusion_and_crash_release() 
     assert!(!second.status.success());
     assert!(second.stdout.is_empty());
     assert!(String::from_utf8_lossy(&second.stderr).contains("workspace-owned"));
-    let mut ordinary = Daemon(command(None).spawn().unwrap());
-    ordinary.hello("configured-test-secret");
-    assert!(matches!(ordinary.read(), Envelope::HelloAck(_)));
+    let mut ordinary = Daemon::start(None);
     let params = json!({"rootDir":root, "workspaceId":"workspace", "captureMode":"none"});
     let Envelope::Error(error) = ordinary.request(1, "workspace.open", None, params.clone()) else {
         panic!("second writer must refuse")
@@ -446,9 +456,7 @@ fn ordinary_and_configured_processes_share_writer_exclusion_and_crash_release() 
         ordinary.request(3, "workspace.close", Some(handle), json!({})),
         Envelope::Response(_)
     ));
-    let mut reopened = Daemon(command(Some(&path)).spawn().unwrap());
-    reopened.hello("configured-test-secret");
-    assert!(matches!(reopened.read(), Envelope::HelloAck(_)));
+    let mut reopened = Daemon::start(Some(&path));
     reopened.close_cleanly();
     let other_root = scratch.path().join("other-root");
     std::fs::create_dir_all(other_root.join(".dohc/engine")).unwrap();
@@ -472,9 +480,7 @@ fn ordinary_and_configured_processes_share_writer_exclusion_and_crash_release() 
     )
     .unwrap();
     std::fs::remove_file(other_root.join(".dohc/engine/engine.db")).unwrap();
-    let mut owner = Daemon(command(Some(&path)).spawn().unwrap());
-    owner.hello("configured-test-secret");
-    assert!(matches!(owner.read(), Envelope::HelloAck(_)));
+    let mut owner = Daemon::start(Some(&path));
     std::fs::hard_link(
         root.join(".dohc/engine/engine.db"),
         other_root.join(".dohc/engine/engine.db"),
@@ -495,9 +501,7 @@ fn hardlink_reopen_refuses_orphaned_wal_and_original_root_recovers_acknowledged_
     let scratch = ScratchDir::new().unwrap();
     let root = scratch.path().join("workspace");
     std::fs::create_dir(&root).unwrap();
-    let mut owner = Daemon(command(None).spawn().unwrap());
-    owner.hello("configured-test-secret");
-    assert!(matches!(owner.read(), Envelope::HelloAck(_)));
+    let mut owner = Daemon::start(None);
     let Envelope::Response(opened) = owner.request(
         1,
         "workspace.open",
@@ -525,9 +529,7 @@ fn hardlink_reopen_refuses_orphaned_wal_and_original_root_recovers_acknowledged_
     owner.0.kill().unwrap();
     owner.0.wait().unwrap();
     assert!(root.join(".dohc/engine/engine.db-wal").exists());
-    let mut next = Daemon(command(None).spawn().unwrap());
-    next.hello("configured-test-secret");
-    assert!(matches!(next.read(), Envelope::HelloAck(_)));
+    let mut next = Daemon::start(None);
     for (id, read_only) in [(1, false), (2, true)] {
         let Envelope::Error(error) = next.request(id, "workspace.open", None, json!({
             "rootDir":other_root,"workspaceId":"workspace","captureMode":"none","skipStartupMaintenance":read_only

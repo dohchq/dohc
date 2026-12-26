@@ -7,12 +7,6 @@ const RECOVERY_FAILURE: &str = "dohc could not write this document's changes to 
 
 const HELD: &str = "markdown-write-held";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReaderState {
-    Ready,
-    Unresponsive,
-}
-
 pub(super) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
     static NEXT_READER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let reader_id = NEXT_READER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -49,25 +43,16 @@ pub(super) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_re
     }
 }
 
-fn cold_reader(
+/// Give the running workspace a cold reader whose checks of `notes` are
+/// still to run, as configuring a reader at launch does.
+async fn install_cold_reader(
+    scratch: &ScratchDir,
     reader_root: &ScratchDir,
     notes: &[(String, DocKey, Ydoc)],
-    reader_state: ReaderState,
-) -> (
-    Arc<ReaderResolver>,
-    Arc<dohc_engine_reader::Reader>,
-    dohc_engine_reader::Config,
 ) {
-    let config = witness_reader(
-        reader_root,
-        if reader_state == ReaderState::Unresponsive {
-            "startup-hang"
-        } else {
-            "witness-safe"
-        },
-    );
-    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(config.clone())));
-    let resolver = Arc::new(ReaderResolver::new(Arc::clone(&reader)));
+    let config = witness_reader(reader_root, "witness-safe");
+    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(config)));
+    let resolver = Arc::new(ReaderResolver::new(reader));
     for (path, key, doc) in notes {
         assert!(doc.has_markdown_witness(), "every note keeps its witness");
         assert!(
@@ -78,27 +63,14 @@ fn cold_reader(
             "the note's check must still be pending before recovery"
         );
     }
-    (resolver, reader, config)
-}
-
-/// Give the running workspace a cold reader whose checks of `notes` are
-/// still to run, as configuring a reader at launch does.
-async fn install_cold_reader(
-    scratch: &ScratchDir,
-    reader_root: &ScratchDir,
-    notes: &[(String, DocKey, Ydoc)],
-    reader_state: ReaderState,
-) -> (Arc<ReaderResolver>, Arc<dohc_engine_reader::Reader>) {
-    let (resolver, reader, _) = cold_reader(reader_root, notes, reader_state);
     let opened = WorkspaceSupervisor::global()
         .open(&engine_db_path(scratch).unwrap(), 100)
         .unwrap();
     opened
         .actor
-        .configure_reader_resolver(Arc::clone(&resolver))
+        .configure_reader_resolver(resolver)
         .await
         .unwrap();
-    (resolver, reader)
 }
 
 /// Open a note on B and give it text with a Markdown witness.
@@ -169,7 +141,6 @@ struct Notes {
     a_id: u64,
     notes: Vec<(String, DocKey, Ydoc)>,
     sessions_b: Vec<(String, Value, String)>,
-    sessions_a: Vec<String>,
 }
 
 impl Notes {
@@ -216,26 +187,18 @@ impl Notes {
         let mut a_id = 1;
         seed_main(&a_transport, &a, &mut a_id, WORKSPACE).await;
         seed_sync_identity(&a_transport, &a, &mut a_id, WORKSPACE).await;
-        call(
-            &a_transport,
-            &a,
-            &mut a_id,
-            "sync.claim",
-            json!({"workspaceId":WORKSPACE}),
-        )
-        .await;
         pull_materialize_and_commit(&a_transport, &a, &mut a_id, WORKSPACE).await;
-        let mut sessions_a = Vec::new();
         for (path, _, _) in &notes[..waiting] {
-            let opened = call(
+            call(
                 &a_transport,
                 &a,
                 &mut a_id,
                 "ydoc.open",
                 json!({"versionId":"main","path":path,"contentKind":"richdoc"}),
             )
-            .await;
-            sessions_a.push(opened["sessionId"].as_str().unwrap().to_owned());
+            .await["sessionId"]
+                .as_str()
+                .expect("A opened a session");
         }
         let mut notes = Self {
             relay,
@@ -252,9 +215,9 @@ impl Notes {
             a_id,
             notes,
             sessions_b,
-            sessions_a,
         };
-        notes.edit_on_b(0..waiting).await;
+        notes.type_on_b(0..waiting).await;
+        notes.save_on_b(0..waiting).await;
         notes.pull().await;
         for index in 0..waiting {
             assert_eq!(
@@ -265,11 +228,6 @@ impl Notes {
         }
         assert_eq!(notes.pending_artifacts(), waiting as i64);
         notes
-    }
-
-    async fn edit_on_b(&mut self, indexes: std::ops::Range<usize>) {
-        self.type_on_b(indexes.clone()).await;
-        self.save_on_b(indexes).await;
     }
 
     /// Send edits that B has not saved to its own files.
@@ -324,9 +282,11 @@ impl Notes {
         publish_pushed_ops(&self.relay, WORKSPACE, &self.b_scratch);
     }
 
-    async fn restart_a(&mut self, reader_state: ReaderState) -> Duration {
-        self.sessions_a.clear();
-        let (_, _, config) = cold_reader(&self.reader_root, &self.notes, reader_state);
+    async fn restart_a_with_unresponsive_reader(&mut self) -> Duration {
+        for (_, _, doc) in &self.notes {
+            assert!(doc.has_markdown_witness(), "every note keeps its witness");
+        }
+        let config = witness_reader(&self.reader_root, "startup-hang");
         let service = std::mem::replace(&mut self.a_service, Arc::new(EngineService::new()));
         let transport = std::mem::replace(
             &mut self.a_transport,
@@ -334,37 +294,20 @@ impl Notes {
         );
         drop(transport);
         drop(service);
-        let db = engine_db_path(&self.a_scratch).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while WorkspaceSupervisor::global()
-                .generation_of(&db)
-                .unwrap()
-                .is_some()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("dropped engine must release its store actor");
+        wait_for_store_release(&self.a_scratch).await;
         self.a_service.configure_reader(config);
-        write_root_binding(self.a_scratch.path(), TOKEN).unwrap();
+        let params = uncaptured_params(&self.a_scratch, &self.relay, WORKSPACE);
         let started = std::time::Instant::now();
         let opened = call_with_busy_retry(
             &self.a_transport,
             RequestContext::unbounded(),
-            request(1, "workspace.open", None, json!({
-                "rootDir":self.a_scratch.path().to_string_lossy(),
-                "workspaceId":WORKSPACE,
-                "captureMode":"none",
-                "reconcileCollections":false,
-                "relay":{"baseUrl":self.relay.base_url,"bearerToken":BEARER,"allowInsecureLoopbackForTests":true}
-            })),
+            request(1, "workspace.open", None, params),
         )
         .await;
         let elapsed = started.elapsed();
         self.a =
             serde_json::from_value(opened.expect("open workspace").result["workspace"].clone())
-                .unwrap();
+                .expect("handle");
         elapsed
     }
 
@@ -498,9 +441,10 @@ impl Notes {
     }
 }
 
-async fn assert_reader_failure(reader_state: ReaderState) -> Notes {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_note_check_waits_for_a_new_reader() {
     let mut notes = Notes::new(2, 0).await;
-    let opened = notes.restart_a(reader_state).await;
+    let opened = notes.restart_a_with_unresponsive_reader().await;
     assert!(
         opened < Duration::from_secs(5),
         "open waits for no reader start: {opened:?}"
@@ -514,12 +458,7 @@ async fn assert_reader_failure(reader_state: ReaderState) -> Notes {
     notes.assert_a_notice_per_note().await;
     assert_eq!(notes.pending_artifacts(), 2);
     notes.assert_sync_continues().await;
-    notes
-}
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_failed_note_check_waits_for_a_new_reader() {
-    let mut notes = assert_reader_failure(ReaderState::Unresponsive).await;
     let pulled = notes.pull().await;
     assert!(
         pulled < Duration::from_secs(5),
@@ -527,13 +466,7 @@ async fn a_failed_note_check_waits_for_a_new_reader() {
     );
     notes.assert_a_notice_per_note().await;
     notes.assert_files(false);
-    install_cold_reader(
-        &notes.a_scratch,
-        &notes.reader_root,
-        &notes.notes,
-        ReaderState::Ready,
-    )
-    .await;
+    install_cold_reader(&notes.a_scratch, &notes.reader_root, &notes.notes).await;
     notes.pull().await;
     notes.assert_files(true);
     assert!(notes.notice_paths().await.is_empty());
@@ -544,7 +477,7 @@ async fn a_failed_note_check_waits_for_a_new_reader() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_note_whose_check_cannot_finish_holds_only_itself() {
     let mut notes = Notes::new(0, 2).await;
-    notes.restart_a(ReaderState::Unresponsive).await;
+    notes.restart_a_with_unresponsive_reader().await;
     notes.type_on_b(0..2).await;
     // A note A has never seen, which B has not saved either.
     let (note, session) = create_note(
@@ -582,13 +515,7 @@ async fn a_note_whose_check_cannot_finish_holds_only_itself() {
     assert_eq!(notes.file(1), notes.sessions_b[1].2);
     assert!(!new_note.exists());
 
-    install_cold_reader(
-        &notes.a_scratch,
-        &notes.reader_root,
-        &notes.notes[1..],
-        ReaderState::Ready,
-    )
-    .await;
+    install_cold_reader(&notes.a_scratch, &notes.reader_root, &notes.notes[1..]).await;
     notes.wait_for_held(&[]).await;
     for index in 0..3 {
         notes.wait_for_file(index).await;

@@ -1,6 +1,7 @@
 //! A Sketch's added images on two devices of one person.
 
 use super::*;
+use crate::common::ydoc::image_update;
 
 const PATH: &str = "board.excalidraw";
 
@@ -82,32 +83,6 @@ impl Device {
     async fn pull(&mut self, workspace: &str) {
         pull_materialize_and_commit(&self.transport, &self.handle, &mut self.id, workspace).await;
     }
-}
-
-fn image_update(asset: &Value, element: &str) -> String {
-    let id = asset["id"].as_str().unwrap();
-    let portable = json!({
-        "type": "excalidraw", "version": 2, "source": "https://excalidraw.com",
-        "elements": [{
-            "id": element, "type": "image", "version": 1, "versionNonce": 1,
-            "isDeleted": false, "index": "a0", "fileId": asset["id"]
-        }],
-        "appState": {},
-        "files": { (id): {
-            "id": id, "mimeType": "image/png", "created": 7,
-            "dataURL": "data:image/png;base64,AQIDBA=="
-        } }
-    })
-    .to_string();
-    let scene = dohc_engine_collab::import_portable_scene(&portable).unwrap();
-    let records = std::collections::BTreeMap::from([(id.to_owned(), asset.to_string())]);
-    base64::engine::general_purpose::STANDARD.encode(
-        dohc_engine_collab::merge_updates(&[
-            scene.initial_update,
-            dohc_engine_collab::encode_scene_asset_records(&records).unwrap(),
-        ])
-        .unwrap(),
-    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

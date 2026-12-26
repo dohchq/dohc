@@ -27,37 +27,7 @@ async fn open_with(
         .as_object_mut()
         .expect("object")
         .extend(extra.as_object().expect("extra").clone());
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(id, "workspace.open", None, params),
-    )
-    .await
-    .expect("open");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("handle")
-}
-
-async fn write_text(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    id: u64,
-    path: &str,
-    text: &str,
-) {
-    call_keyed(
-        transport,
-        handle,
-        id,
-        "versionedText.write",
-        &format!("write-{id}"),
-        json!({
-            "versionId": "main",
-            "path": path,
-            "text": text,
-            "origin": "api",
-        }),
-    )
-    .await;
+    open_workspace(transport, id, params).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -77,6 +47,7 @@ async fn retrieval_query_ranks_pages_collections_datasets_and_chats_with_graph_a
         &transport,
         &handle,
         3,
+        "main",
         "notes/kyoto-plan.md",
         "# Kyoto Trip Plan\n\nReserve [[notes/ryokan-guide]] for autumn foliage.\n",
     )
@@ -85,6 +56,7 @@ async fn retrieval_query_ranks_pages_collections_datasets_and_chats_with_graph_a
         &transport,
         &handle,
         4,
+        "main",
         "notes/ryokan-guide.md",
         "# Ryokan Guide\n\nTraditional wooden inns in Arashiyama.\n",
     )
@@ -93,6 +65,7 @@ async fn retrieval_query_ranks_pages_collections_datasets_and_chats_with_graph_a
         &transport,
         &handle,
         5,
+        "main",
         "private/kyoto-secrets.md",
         "# Secret Kyoto Notes\n\nTOP_SECRET_KYOTO_BUDGET\n",
     )
@@ -101,6 +74,7 @@ async fn retrieval_query_ranks_pages_collections_datasets_and_chats_with_graph_a
         &transport,
         &handle,
         6,
+        "main",
         "data/expenses/dataset.json",
         r#"{"formatVersion":1,"name":"Kyoto Expenses","tables":[{"name":"expenses","fields":[{"name":"vendor","type":"text"},{"name":"yen","type":"number"}]}]}"#,
     )

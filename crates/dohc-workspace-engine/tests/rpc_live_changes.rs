@@ -2,9 +2,7 @@ use crate::common;
 
 use common::*;
 use dohc_engine_protocol::{
-    error::ErrorCode,
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
+    error::ErrorCode, transport::InProcessTransport, wire::WorkspaceHandle,
 };
 use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::EngineService;
@@ -16,24 +14,17 @@ async fn open(
     scratch: &ScratchDir,
     received: bool,
 ) -> WorkspaceHandle {
-    let response = call_with_busy_retry(
+    open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": "workspace",
-                "captureMode": "none",
-                "projectCollections": received,
-            }),
-        ),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": "workspace",
+            "captureMode": "none",
+            "projectCollections": received,
+        }),
     )
     .await
-    .expect("open handle");
-    serde_json::from_value(response.result["workspace"].clone()).unwrap()
 }
 
 fn person() -> Value {
@@ -42,43 +33,6 @@ fn person() -> Value {
 
 fn agent() -> Value {
     json!({ "kind": "agent", "agentId": "agent-1", "agentName": "Planner", "onBehalfOf": "person-1", "depth": 1 })
-}
-
-async fn begin(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    object: &str,
-    action: &str,
-    author: Value,
-    before: &str,
-) -> Value {
-    call(
-        transport,
-        handle,
-        10,
-        "ydoc.liveChange.begin",
-        json!({ "objectId": object, "path": "notes/plan.md", "action": action, "author": author, "before": before }),
-    )
-    .await
-}
-
-async fn finish(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    object: &str,
-    change: &Value,
-    outcome: &str,
-) -> bool {
-    call(
-        transport,
-        handle,
-        11,
-        "ydoc.liveChange.finish",
-        json!({ "objectId": object, "changeId": change["changeId"], "outcome": outcome }),
-    )
-    .await["finished"]
-        .as_bool()
-        .unwrap()
 }
 
 async fn list(
@@ -97,17 +51,23 @@ async fn list(
         .clone()
 }
 
-fn last(action: &str, author: Value, change: &Value) -> Value {
-    json!({ "action": action, "path": "notes/plan.md", "atMs": change["atMs"], "author": author })
-}
-
 #[tokio::test]
 async fn an_interrupted_change_stays_pending_across_a_reopen() {
     let scratch = ScratchDir::new().unwrap();
     let change = {
         let transport = InProcessTransport::new(Arc::new(EngineService::new()));
         let handle = open(&transport, &scratch, false).await;
-        let change = begin(&transport, &handle, "doc", "resumed", agent(), "retired").await;
+        let change = call(
+            &transport,
+            &handle,
+            10,
+            "ydoc.liveChange.begin",
+            json!({
+                "objectId": "doc", "path": "notes/plan.md", "action": "resumed",
+                "author": agent(), "before": "retired",
+            }),
+        )
+        .await;
         call(&transport, &handle, 13, "workspace.close", json!({})).await;
         change
     };
@@ -117,10 +77,20 @@ async fn an_interrupted_change_stays_pending_across_a_reopen() {
     let listed = list(&transport, &handle, &[]).await;
     assert_eq!(listed[0]["objectId"], "doc");
     assert_eq!(listed[0]["pending"]["changeId"], change["changeId"]);
-    assert!(finish(&transport, &handle, "doc", &change, "applied").await);
+    let result = call(
+        &transport,
+        &handle,
+        11,
+        "ydoc.liveChange.finish",
+        json!({ "objectId": "doc", "changeId": change["changeId"], "outcome": "applied" }),
+    )
+    .await;
+    assert_eq!(result["finished"], true);
     assert_eq!(
         list(&transport, &handle, &["doc"]).await,
-        json!([{ "objectId": "doc", "last": last("resumed", agent(), &change) }])
+        json!([{ "objectId": "doc", "last": {
+            "action": "resumed", "path": "notes/plan.md", "atMs": change["atMs"], "author": agent(),
+        }}])
     );
 }
 

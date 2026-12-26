@@ -2,9 +2,7 @@ use crate::common;
 
 use common::*;
 use dohc_engine_protocol::{
-    error::ErrorCode,
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
+    error::ErrorCode, transport::InProcessTransport, wire::WorkspaceHandle,
 };
 use dohc_engine_storage::{EngineStore, NoFaults};
 use dohc_engine_sync::{ReplicationEnvelope, apply_chat_envelope};
@@ -13,65 +11,51 @@ use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-async fn open_workspace(
+async fn open_chat_workspace(
     transport: &InProcessTransport<EngineService>,
     scratch: &ScratchDir,
-    id: u64,
     workspace_id: &str,
 ) -> WorkspaceHandle {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let opened = call_with_busy_retry(
+    open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-            }),
-        ),
+        1,
+        json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id }),
     )
     .await
-    .expect("open workspace");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
 }
 
 async fn call(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
-    id: &mut u64,
     method: &str,
     params: Value,
 ) -> Value {
-    *id += 1;
     // Boxed so the scenario retains a pointer while the bounded busy retry runs.
-    Box::pin(call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(*id, method, Some(handle.clone()), params),
-    ))
-    .await
-    .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
-    .result
+    Box::pin(common::call(transport, handle, 1, method, params)).await
 }
 
 async fn call_error(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
-    id: &mut u64,
     method: &str,
     params: Value,
 ) -> dohc_engine_protocol::error::WireError {
-    *id += 1;
-    Box::pin(call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(*id, method, Some(handle.clone()), params),
-    ))
-    .await
-    .unwrap_err()
+    Box::pin(common::call_error(transport, handle, 1, method, params)).await
+}
+
+async fn project_channel(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+) -> Value {
+    let channels = call(transport, handle, "chats.channels.list", json!({})).await;
+    channels["channels"]
+        .as_array()
+        .expect("channels")
+        .iter()
+        .find(|channel| channel["channelId"] == "channel-project")
+        .expect("project channel")
+        .clone()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -79,14 +63,12 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let first = ScratchDir::new().expect("first scratch");
     let second = ScratchDir::new().expect("second scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let mut first_handle = open_workspace(&transport, &first, 1, "rpc-chat-first").await;
-    let second_handle = open_workspace(&transport, &second, 2, "rpc-chat-second").await;
-    let mut id = 10;
+    let mut first_handle = open_chat_workspace(&transport, &first, "rpc-chat-first").await;
+    let second_handle = open_chat_workspace(&transport, &second, "rpc-chat-second").await;
 
     let created = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.create",
         json!({
             "channelId": "channel-project",
@@ -102,7 +84,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.channels.create",
             json!({
                 "channelId": reserved,
@@ -118,7 +99,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let general = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.ensureGeneral",
         json!({ "nowMs": 11 }),
     )
@@ -126,7 +106,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let general_wire = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.getWireId",
         json!({ "channelId": "channel-general" }),
     )
@@ -135,7 +114,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let unknown_wire = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.getWireId",
         json!({ "channelId": "missing-channel" }),
     )
@@ -145,7 +123,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let agent = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.ensureAgent",
         json!({
             "agentId": "default",
@@ -157,14 +134,7 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     assert_eq!(agent["kind"], json!("agent"));
     assert_eq!(agent["channelId"], json!("channel-agent-default"));
 
-    let channels = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
+    let channels = call(&transport, &first_handle, "chats.channels.list", json!({})).await;
     assert_eq!(channels["channels"].as_array().expect("channels").len(), 3);
     let project = channels["channels"]
         .as_array()
@@ -187,7 +157,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let found = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.findBySlug",
         json!({ "slug": "Project Alpha" }),
     )
@@ -197,7 +166,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let unknown_channel = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "missing-channel",
@@ -217,7 +185,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let reserved_first_message = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-project",
@@ -237,7 +204,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let overlong_first_message = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-project",
@@ -254,7 +220,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let byte_heavy_first_message = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-project",
@@ -272,7 +237,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let started = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-project",
@@ -294,7 +258,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let overlong_send = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "thread-1",
@@ -310,7 +273,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let byte_heavy_send = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "thread-1",
@@ -329,7 +291,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-general",
@@ -345,7 +306,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "cursor-cap-thread",
@@ -360,7 +320,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "cursor-cap-owner",
@@ -374,7 +333,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let cursor_cap_page = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "cursor-cap-owner", "limit": 1 }),
     )
@@ -390,7 +348,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let cursor_cap_seen = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.markSeen",
         json!({
             "ownerUserId": "cursor-cap-owner",
@@ -406,7 +363,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let cursor_cap_remainder = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({
             "ownerUserId": "cursor-cap-owner",
@@ -423,7 +379,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let search_started = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-general",
@@ -440,7 +395,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let reserved_message = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "thread-search",
@@ -459,7 +413,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "versions.ensureMain",
         json!({ "workspaceId": "rpc-chat-first" }),
     )
@@ -467,7 +420,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "search.queryPage",
         json!({ "query": "search seed", "nowMs": 1002 }),
     )
@@ -475,7 +427,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "thread-search",
@@ -490,7 +441,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let write_time_search = call(
         &transport,
         &first_handle,
-        &mut id,
         "search.queryPage",
         json!({ "query": "r2indexsentinel", "nowMs": 1004 }),
     )
@@ -505,31 +455,11 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             .any(|result| result["surface"] == "chat" && result["threadId"] == "thread-search")
     );
 
-    let channels = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
-    let project = channels["channels"]
-        .as_array()
-        .expect("channels")
-        .iter()
-        .find(|channel| channel["channelId"].as_str() == Some("channel-project"))
-        .expect("project channel");
+    let project = project_channel(&transport, &first_handle).await;
     assert_eq!(project["threadCount"], json!(1));
     assert_eq!(project["unreadCount"], json!(0));
 
-    let threads = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.threads.list",
-        json!({}),
-    )
-    .await;
+    let threads = call(&transport, &first_handle, "chats.threads.list", json!({})).await;
     assert_eq!(threads["threads"].as_array().expect("threads").len(), 3);
     assert_eq!(
         threads["threads"]
@@ -547,7 +477,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let sent = call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.messages.send",
             json!({
                 "threadId": "thread-1",
@@ -563,27 +492,13 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         assert_eq!(sent["id"], json!(format!("message-{sequence:03}")));
     }
 
-    let channels = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
-    let project = channels["channels"]
-        .as_array()
-        .expect("channels")
-        .iter()
-        .find(|channel| channel["channelId"].as_str() == Some("channel-project"))
-        .expect("project channel");
+    let project = project_channel(&transport, &first_handle).await;
     assert_eq!(project["threadCount"], json!(1));
     assert_eq!(project["unreadCount"], json!(501));
 
     let first_page = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.list",
         json!({ "threadId": "thread-1", "limit": 999 }),
     )
@@ -602,7 +517,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.threads.start",
             json!({
                 "channelId": "channel-project",
@@ -620,7 +534,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             call(
                 &transport,
                 &first_handle,
-                &mut id,
                 "chats.messages.send",
                 json!({
                     "threadId": "thread-big",
@@ -636,7 +549,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let cut = call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.messages.list",
             json!({ "threadId": "thread-big", "limit": 500 }),
         )
@@ -652,7 +564,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let rest = call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.messages.list",
             json!({ "threadId": "thread-big", "limit": 500, "afterMessageOrder": cursor }),
         )
@@ -664,7 +575,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let second_page = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.list",
         json!({
             "threadId": "thread-1",
@@ -682,7 +592,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let unknown_thread = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.messages.list",
         json!({ "threadId": "missing-thread", "limit": 10 }),
     )
@@ -692,7 +601,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let read_before = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.readState.get",
         json!({ "threadId": "thread-1" }),
     )
@@ -701,7 +609,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let read_after = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.readState.markThreadRead",
         json!({
             "threadId": "thread-1",
@@ -713,27 +620,13 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     .await;
     assert_eq!(read_after["lastReadSequence"], json!(502));
 
-    let channels = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
-    let project = channels["channels"]
-        .as_array()
-        .expect("channels")
-        .iter()
-        .find(|channel| channel["channelId"].as_str() == Some("channel-project"))
-        .expect("project channel");
+    let project = project_channel(&transport, &first_handle).await;
     assert_eq!(project["threadCount"], json!(2));
     assert_eq!(project["unreadCount"], json!(6));
 
     let big_read = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.readState.get",
         json!({ "threadId": "thread-big" }),
     )
@@ -741,7 +634,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.readState.markThreadRead",
         json!({
             "threadId": "thread-big",
@@ -751,26 +643,12 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         }),
     )
     .await;
-    let channels = call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
-    let project = channels["channels"]
-        .as_array()
-        .expect("channels")
-        .iter()
-        .find(|channel| channel["channelId"].as_str() == Some("channel-project"))
-        .expect("project channel");
+    let project = project_channel(&transport, &first_handle).await;
     assert_eq!(project["unreadCount"], json!(0));
 
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.channels.create",
         json!({
             "channelId": "channel-dm",
@@ -788,7 +666,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.follows.set",
             json!({
                 "ownerUserId": "owner-1",
@@ -805,7 +682,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let follow = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "owner-1",
@@ -823,7 +699,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let mismatched_replication_owner = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "owner-1",
@@ -838,7 +713,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "owner-1",
@@ -853,7 +727,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let forged_origin = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "owner-1",
@@ -868,7 +741,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let follows = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.list",
         json!({ "ownerUserId": "owner-1" }),
     )
@@ -878,7 +750,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let feed = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "owner-1", "limit": 100 }),
     )
@@ -897,7 +768,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let mismatched_read_owner = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.markSeen",
         json!({
             "ownerUserId": "owner-1",
@@ -910,7 +780,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let marked = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.markSeen",
         json!({
             "ownerUserId": "owner-1",
@@ -929,7 +798,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let garbage_cursor = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.markSeen",
         json!({
             "ownerUserId": "owner-1",
@@ -941,7 +809,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let feed_after_seen = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "owner-1", "limit": 100 }),
     )
@@ -967,7 +834,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.follows.set",
         json!({
             "ownerUserId": "feed-budget-owner",
@@ -987,7 +853,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.threads.start",
             json!({
                 "channelId": "channel-project",
@@ -1004,19 +869,16 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let budget_page = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "feed-budget-owner", "limit": 100 }),
     )
     .await;
     let budget_first_count = budget_page["items"].as_array().expect("budget feed").len();
-    // Hydrated items embed the huge thread id several times (message.threadId,
-    // thread.id, opening message), so the exact per-page count is a function
-    // of the serialization shape — assert the structural property instead:
-    // the byte budget cuts the page, and cursor pages walk to the full total.
+    // The exact count depends on serialization. Check that the byte budget
+    // cuts the page and that following the cursors still reaches every item.
     assert!(
         (1..8).contains(&budget_first_count),
-        "large thread ids must cut the feed page by serialized bytes"
+        "large message bodies must cut the feed page by serialized bytes"
     );
     let mut budget_total = budget_first_count;
     let mut budget_cursor = budget_page["nextCursor"].as_str().map(str::to_owned);
@@ -1024,7 +886,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let page = call(
             &transport,
             &first_handle,
-            &mut id,
             "chats.feed.listPersonal",
             json!({
                 "ownerUserId": "feed-budget-owner",
@@ -1046,7 +907,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let caller_supplied_bookmark_id = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.save",
         json!({
             "bookmarkId": "caller-controlled",
@@ -1063,7 +923,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let bookmark = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.save",
         json!({
             "ownerUserId": "owner-1",
@@ -1086,7 +945,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let bookmarks = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.list",
         json!({ "ownerUserId": "owner-1" }),
     )
@@ -1102,7 +960,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let wrong_projection_path = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markReady",
         json!({
             "ownerUserId": "owner-1",
@@ -1119,7 +976,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let ready = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markReady",
         json!({
             "ownerUserId": "owner-1",
@@ -1143,7 +999,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let bookmarks = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.list",
         json!({ "ownerUserId": "owner-1" }),
     )
@@ -1155,7 +1010,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let moved_bookmark = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.save",
         json!({
             "ownerUserId": "owner-1",
@@ -1173,7 +1027,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let moved_ready = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markReady",
         json!({
             "ownerUserId": "owner-1",
@@ -1194,7 +1047,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let archived = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.archive",
         json!({ "ownerUserId": "owner-1", "bookmarkId": &bookmark_id }),
     )
@@ -1205,7 +1057,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let archived_again = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.archive",
         json!({ "ownerUserId": "owner-1", "bookmarkId": &bookmark_id }),
     )
@@ -1215,7 +1066,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let stale_failure = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markFailed",
         json!({
             "ownerUserId": "owner-1",
@@ -1233,7 +1083,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let failed = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markFailed",
         json!({
             "ownerUserId": "owner-1",
@@ -1252,7 +1101,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let retried = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.retryFailed",
         json!({ "ownerUserId": "owner-1", "bookmarkId": &bookmark_id, "generation": 3 }),
     )
@@ -1265,7 +1113,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let reactivated = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.save",
         json!({
             "ownerUserId": "owner-1",
@@ -1282,7 +1129,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let stale_stale = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markStale",
         json!({
             "ownerUserId": "owner-1",
@@ -1297,7 +1143,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let stale = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markStale",
         json!({
             "ownerUserId": "owner-1",
@@ -1312,7 +1157,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let invalid_generation = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.bookmarks.markFailed",
         json!({
             "ownerUserId": "owner-1",
@@ -1327,7 +1171,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let enqueued = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.enqueue",
         json!({ "agentId": "default", "triggerMessageId": "message-001", "threadId": "thread-1", "nowMs": 2400 }),
     )
@@ -1336,7 +1179,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let duplicate = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.enqueue",
         json!({ "agentId": "default", "triggerMessageId": "message-001", "threadId": "thread-1", "nowMs": 2400 }),
     )
@@ -1345,7 +1187,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let conflicting_thread = call_error(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.enqueue",
         json!({ "agentId": "default", "triggerMessageId": "message-001", "threadId": "thread-big", "nowMs": 2400 }),
     )
@@ -1355,7 +1196,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.dispatch.claimNextPending",
             json!({ "agentId": "default", "runId": run_id, "command": "agent", "nowMs": 2401 }),
         )
@@ -1366,7 +1206,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.dispatch.claimNextPending",
             json!({ "agentId": "default", "runId": "run-1", "command": invalid_command, "nowMs": 2401 }),
         )
@@ -1377,7 +1216,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.dispatch.claimNextPending",
             json!({
                 "agentId": "default",
@@ -1393,7 +1231,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let claimed = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({
             "agentId": "default",
@@ -1420,7 +1257,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let retried_claim = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({
             "agentId": "default",
@@ -1434,7 +1270,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let blocked_claim = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({ "agentId": "default", "runId": "run-other", "nowMs": 2402 }),
     )
@@ -1443,7 +1278,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let cross_workspace = call_error(
         &transport,
         &second_handle,
-        &mut id,
         "chats.dispatch.complete",
         json!({ "runId": "run-1", "exitCode": 0, "nowMs": 2402 }),
     )
@@ -1452,7 +1286,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.complete",
         json!({ "runId": "run-1", "exitCode": 0, "nowMs": 2403 }),
     )
@@ -1461,7 +1294,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.enqueue",
         json!({ "agentId": "default", "triggerMessageId": "message-002", "threadId": "thread-1", "nowMs": 2410 }),
     )
@@ -1469,7 +1301,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({ "agentId": "default", "runId": "run-fail", "nowMs": 2411 }),
     )
@@ -1478,7 +1309,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
         let error = call_error(
             &transport,
             &first_handle,
-            &mut id,
             "chats.dispatch.fail",
             json!({
                 "runId": "run-fail",
@@ -1493,7 +1323,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.fail",
         json!({ "runId": "run-fail", "reason": "  test failure  ", "exitCode": 7, "nowMs": 2412 }),
     )
@@ -1502,7 +1331,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.enqueue",
         json!({ "agentId": "default", "triggerMessageId": "message-003", "threadId": "thread-1", "nowMs": 2420 }),
     )
@@ -1510,47 +1338,28 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({ "agentId": "default", "runId": "run-crashed", "nowMs": 2421 }),
     )
     .await;
     // No worker is killed here: closing the workspace simulates the process
     // boundary. The next actual open performs the one safe reclaim sweep.
-    call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
-    id += 1;
-    first_handle = open_workspace(&transport, &first, id, "rpc-chat-first").await;
+    call(&transport, &first_handle, "workspace.close", json!({})).await;
+    first_handle = open_chat_workspace(&transport, &first, "rpc-chat-first").await;
     let retry = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({ "agentId": "default", "runId": "run-retry", "nowMs": 2423 }),
     )
     .await;
     assert_eq!(retry["dispatch"]["attemptCount"], json!(2));
 
-    call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
-    id += 1;
-    first_handle = open_workspace(&transport, &first, id, "rpc-chat-first").await;
+    call(&transport, &first_handle, "workspace.close", json!({})).await;
+    first_handle = open_chat_workspace(&transport, &first, "rpc-chat-first").await;
     let no_claim = call(
         &transport,
         &first_handle,
-        &mut id,
         "chats.dispatch.claimNextPending",
         json!({ "agentId": "default", "runId": "run-none", "nowMs": 2425 }),
     )
@@ -1559,28 +1368,14 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
 
     // The second handle derives a different workspace id server-side and sees
     // none of the first workspace's state across every list family.
-    let second_channels = call(
-        &transport,
-        &second_handle,
-        &mut id,
-        "chats.channels.list",
-        json!({}),
-    )
-    .await;
+    let second_channels = call(&transport, &second_handle, "chats.channels.list", json!({})).await;
     assert!(
         second_channels["channels"]
             .as_array()
             .expect("channels")
             .is_empty()
     );
-    let second_threads = call(
-        &transport,
-        &second_handle,
-        &mut id,
-        "chats.threads.list",
-        json!({}),
-    )
-    .await;
+    let second_threads = call(&transport, &second_handle, "chats.threads.list", json!({})).await;
     assert!(
         second_threads["threads"]
             .as_array()
@@ -1590,7 +1385,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let second_follows = call(
         &transport,
         &second_handle,
-        &mut id,
         "chats.follows.list",
         json!({ "ownerUserId": "owner-1" }),
     )
@@ -1604,7 +1398,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let second_feed = call(
         &transport,
         &second_handle,
-        &mut id,
         "chats.feed.listPersonal",
         json!({ "ownerUserId": "owner-1", "limit": 20 }),
     )
@@ -1613,7 +1406,6 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
     let second_bookmarks = call(
         &transport,
         &second_handle,
-        &mut id,
         "chats.bookmarks.list",
         json!({ "ownerUserId": "owner-1" }),
     )
@@ -1625,22 +1417,8 @@ async fn chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle() {
             .is_empty()
     );
 
-    call(
-        &transport,
-        &first_handle,
-        &mut id,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
-    call(
-        &transport,
-        &second_handle,
-        &mut id,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
+    call(&transport, &first_handle, "workspace.close", json!({})).await;
+    call(&transport, &second_handle, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1648,9 +1426,8 @@ async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
     const THREADS: usize = 10_050;
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let mut handle = open_workspace(&transport, &scratch, 1, "rpc-chat-many").await;
-    let mut id = 10;
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+    let mut handle = open_chat_workspace(&transport, &scratch, "rpc-chat-many").await;
+    call(&transport, &handle, "workspace.close", json!({})).await;
     {
         let db = engine_db_path(&scratch).expect("db");
         let mut store = EngineStore::open(&db, 30).expect("reopen own store");
@@ -1671,20 +1448,12 @@ async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
             })
             .expect("threads");
     }
-    id += 1;
-    handle = open_workspace(&transport, &scratch, id, "rpc-chat-many").await;
+    handle = open_chat_workspace(&transport, &scratch, "rpc-chat-many").await;
 
     let mut listed = Vec::new();
     let mut params = json!({ "pageLimit": 500 });
     loop {
-        let page = call(
-            &transport,
-            &handle,
-            &mut id,
-            "chats.threads.list",
-            params.clone(),
-        )
-        .await;
+        let page = call(&transport, &handle, "chats.threads.list", params.clone()).await;
         let threads = page["threads"].as_array().expect("threads");
         assert!(!threads.is_empty() && threads.len() <= 500);
         listed.extend(
@@ -1705,19 +1474,17 @@ async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
             .all(|(n, thread_id)| *thread_id == format!("thread-{n:05}")),
         "every thread is listed once, oldest first"
     );
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+    call(&transport, &handle, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_handle_overrides_a_spoofed_workspace_identity() {
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &scratch, 1, "rpc-b2-scope").await;
-    let mut id = 10;
+    let handle = open_chat_workspace(&transport, &scratch, "rpc-b2-scope").await;
     let spoofed = call_error(
         &transport,
         &handle,
-        &mut id,
         "chats.dispatch.listPending",
         json!({ "workspaceId": "foreign" }),
     )
@@ -1733,12 +1500,10 @@ async fn workspace_handle_overrides_a_spoofed_workspace_identity() {
 async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &scratch, 1, "rpc-connected-reader").await;
-    let mut id = 10;
+    let handle = open_chat_workspace(&transport, &scratch, "rpc-connected-reader").await;
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.channels.ensureAgent",
         json!({
             "agentId": "terminal",
@@ -1750,7 +1515,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel-agent-terminal", "threadId": "dm", "messageId": "first",
@@ -1767,7 +1531,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
         call(
             &transport,
             &handle,
-            &mut id,
             "chats.messages.send",
             json!({
                 "threadId": "dm", "messageId": message, "authorKind": "human",
@@ -1787,7 +1550,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let page = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listRequestsPage",
         json!({ "reader": reader, "pageLimit": 1 }),
     )
@@ -1815,7 +1577,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let rest = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listRequestsPage",
         json!({
             "reader": reader,
@@ -1838,7 +1599,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let unnamed = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listUnreadRequests",
         json!({ "reader": { "kind": "unnamed", "requesters": ["me"], "unattributedCounts": true } }),
     )
@@ -1848,7 +1608,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let first = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listUnreadRequests",
         json!({ "reader": reader, "pageLimit": 1 }),
     )
@@ -1860,7 +1619,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let refused = call_error(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listUnreadRequests",
         json!({ "reader": someone_else, "pageLimit": 1, "cursor": cursor }),
     )
@@ -1873,7 +1631,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let unknown_field = call_error(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listRequestsPage",
         json!({ "reader": {
             "kind": "unnamed", "requesters": ["me"], "unattributedCounts": true,
@@ -1885,7 +1642,6 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
     let no_person = call_error(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listRequestsPage",
         json!({ "reader": { "kind": "unnamed" } }),
     )
@@ -1901,12 +1657,10 @@ async fn an_agent_you_run_pages_its_persons_requests_under_its_own_reader() {
 async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader() {
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &scratch, 1, "rpc-unnamed-reader").await;
-    let mut id = 10;
+    let handle = open_chat_workspace(&transport, &scratch, "rpc-unnamed-reader").await;
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.channels.create",
         json!({ "channelId": "channel", "name": "Channel", "kind": "channel", "nowMs": 1 }),
     )
@@ -1914,7 +1668,6 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel", "threadId": "asks", "messageId": "first",
@@ -1927,7 +1680,6 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
         call(
             &transport,
             &handle,
-            &mut id,
             "chats.messages.send",
             json!({
                 "threadId": "asks", "messageId": message, "authorKind": "human",
@@ -1941,7 +1693,6 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
     let first = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listUnreadRequests",
         json!({ "reader": reader, "pageLimit": 1 }),
     )
@@ -1950,7 +1701,6 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
     let rest = call(
         &transport,
         &handle,
-        &mut id,
         "chats.agentReadState.listUnreadRequests",
         json!({ "reader": reader, "pageLimit": 10, "cursor": first["nextCursor"] }),
     )
@@ -1973,7 +1723,6 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
         let refused = call_error(
             &transport,
             &handle,
-            &mut id,
             "chats.agentReadState.listUnreadRequests",
             json!({ "reader": other.clone(), "pageLimit": 1, "cursor": first["nextCursor"] }),
         )
@@ -1990,14 +1739,12 @@ async fn an_unnamed_agent_pages_only_its_persons_requests_under_its_own_reader()
 async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &scratch, 1, "actor-key").await;
-    let mut id = 1;
+    let handle = open_chat_workspace(&transport, &scratch, "actor-key").await;
     let installation_key = r#"{"kind":"installation","installationId":"device-a"}"#;
     let account_key = r#"{"kind":"account","issuer":"https://accounts.test","userId":"alice"}"#;
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.channels.create",
         json!({
             "channelId": "channel", "name": "General", "kind": "channel", "nowMs": 10,
@@ -2007,7 +1754,6 @@ async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     let opening = call(
         &transport,
         &handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId": "channel", "threadId": "thread", "messageId": "opening",
@@ -2020,7 +1766,6 @@ async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     let signed_in = call(
         &transport,
         &handle,
-        &mut id,
         "chats.messages.send",
         json!({
             "threadId": "thread", "messageId": "signed-in", "authorKind": "human",
@@ -2030,7 +1775,7 @@ async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     )
     .await;
     assert_eq!(signed_in["authorActorKey"], account_key);
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+    call(&transport, &handle, "workspace.close", json!({})).await;
 
     let db = engine_db_path(&scratch).expect("db");
     let mut store = EngineStore::open(&db, 30).expect("reopen own store");
@@ -2098,11 +1843,10 @@ async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     assert_eq!(received_keys, vec![None, None]);
     drop(store);
 
-    let reopened = open_workspace(&transport, &scratch, 100, "actor-key").await;
+    let reopened = open_chat_workspace(&transport, &scratch, "actor-key").await;
     let listed = call(
         &transport,
         &reopened,
-        &mut id,
         "chats.messages.list",
         json!({ "threadId": "thread" }),
     )
@@ -2122,7 +1866,7 @@ async fn local_chat_actor_key_survives_restart_and_never_enters_replication() {
     {
         assert!(row.get("authorActorKey").is_none());
     }
-    call(&transport, &reopened, &mut id, "workspace.close", json!({})).await;
+    call(&transport, &reopened, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2132,12 +1876,10 @@ async fn passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission() {
     };
     let source = ScratchDir::new().expect("source");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &source, 1, "actor-key-passive").await;
-    let mut id = 1;
+    let handle = open_chat_workspace(&transport, &source, "actor-key-passive").await;
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.channels.create",
         json!({
             "channelId":"channel", "name":"General", "kind":"channel", "nowMs":10
@@ -2148,7 +1890,6 @@ async fn passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission() {
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.threads.start",
         json!({
             "channelId":"channel", "threadId":"pulled-thread", "messageId":"pulled-message",
@@ -2157,7 +1898,7 @@ async fn passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission() {
         }),
     )
     .await;
-    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+    call(&transport, &handle, "workspace.close", json!({})).await;
     let owner = EngineStore::open(&engine_db_path(&source).unwrap(), 30).unwrap();
     let envelopes: Vec<ReplicationEnvelope> = owner.read_with(|conn| {
         let mut query = conn.prepare("SELECT origin_id, origin_seq, op_kind, payload_json, recorded_at_ms FROM replication_log WHERE op_kind LIKE 'chat.%' ORDER BY origin_seq")?;
@@ -2265,13 +2006,11 @@ async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
     let first = ScratchDir::new().expect("first scratch");
     let second = ScratchDir::new().expect("second scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &first, 1, "rpc-questions").await;
-    let other = open_workspace(&transport, &second, 2, "rpc-questions-other").await;
-    let mut id = 10;
+    let handle = open_chat_workspace(&transport, &first, "rpc-questions").await;
+    let other = open_chat_workspace(&transport, &second, "rpc-questions-other").await;
     call(
         &transport,
         &handle,
-        &mut id,
         "chats.channels.create",
         json!({ "channelId": "channel", "name": "General", "kind": "channel", "nowMs": 10 }),
     )
@@ -2294,7 +2033,7 @@ async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
         if let Some(account) = account {
             params["authorUserId"] = json!(account);
         }
-        call(&transport, &handle, &mut id, "chats.threads.start", params).await;
+        call(&transport, &handle, "chats.threads.start", params).await;
     }
     let listed = |message: &str, now: i64| {
         json!({
@@ -2313,20 +2052,12 @@ async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
         ),
         (Value::Null, json!([listed("local", 20)])),
     ] {
-        let found = call(
-            &transport,
-            &handle,
-            &mut id,
-            method,
-            json!({ "ownerUserId": owner }),
-        )
-        .await;
+        let found = call(&transport, &handle, method, json!({ "ownerUserId": owner })).await;
         assert_eq!(found, json!({ "questions": questions, "truncated": false }));
     }
     let elsewhere = call(
         &transport,
         &other,
-        &mut id,
         method,
         json!({ "ownerUserId": "owner" }),
     )
@@ -2335,7 +2066,6 @@ async fn open_questions_come_from_the_named_owner_and_this_workspace_alone() {
     let spoofed = call_error(
         &transport,
         &other,
-        &mut id,
         method,
         json!({ "ownerUserId": "owner", "workspaceId": "rpc-questions" }),
     )

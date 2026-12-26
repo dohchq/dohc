@@ -6,15 +6,15 @@ use crate::capture_after_switch::{Home, WS, store};
 const DOCS: [&str; 4] = ["docs/a.md", "docs/b.md", "docs/pic.png", "docs/sub/c.md"];
 const RENAMED: [&str; 4] = ["Docs/a.md", "Docs/b.md", "Docs/pic.png", "Docs/sub/c.md"];
 
-async fn device(relay: &FakeRelay) -> Home {
-    let home = Home::on_relay(json!({
-        "baseUrl": relay.base_url,
-        "bearerToken": BEARER,
-        "allowInsecureLoopbackForTests": true,
-    }))
-    .await;
+pub(super) async fn unclaimed_device(relay: &FakeRelay) -> Home {
+    let home = Home::on_relay(relay.config()).await;
     home.call("versions.ensureMain", json!({"workspaceId": WS}))
         .await;
+    home
+}
+
+async fn device(relay: &FakeRelay) -> Home {
+    let home = unclaimed_device(relay).await;
     home.call("sync.claim", json!({"workspaceId": WS})).await;
     home
 }
@@ -200,6 +200,16 @@ async fn record_renames(home: &Home, version: &str, files: &[(&str, &str)]) {
         )
         .await;
     }
+}
+
+/// Rename each file and record it before moving the next one.
+async fn rename_files_in_app(home: &Home, version: &str, files: &[(&str, &str)]) {
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    for &(from, to) in files {
+        rename_on_disk(home, from, to);
+        record_renames(home, version, &[(from, to)]).await;
+    }
+    home.call("capture.release", json!({"holdId": hold})).await;
 }
 
 /// Rename the folder as the app does: capture is held while the disk changes,
@@ -638,7 +648,7 @@ async fn a_rename_that_arrives_in_parts_ends_with_one_name() {
 /// Keep a file or folder open as a program does that lets others read and write
 /// it but not rename it. Windows then refuses to rename any folder above it.
 #[cfg(windows)]
-fn keep_open(home: &Home, path: &str) -> std::fs::File {
+pub(super) fn keep_open(home: &Home, path: &str) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt as _;
     const FILE_SHARE_READ_WRITE: u32 = 3;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
@@ -1519,10 +1529,7 @@ async fn a_file_named_as_the_disk_does_is_the_file_history_has() {
     assert_eq!(text(&home, "Docs/copy.md"), "saved\n");
 
     // And a file's own new capitals, which leave its folder's name alone.
-    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
-    rename_on_disk(&home, "Docs/copy.md", "Docs/Copy.md");
-    record_renames(&home, "main", &[("Docs/copy.md", "Docs/Copy.md")]).await;
-    home.call("capture.release", json!({"holdId": hold})).await;
+    rename_files_in_app(&home, "main", &[("Docs/copy.md", "Docs/Copy.md")]).await;
     look(&home).await;
     assert_history(
         &home,
@@ -1650,10 +1657,7 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     assert_recorded(&home, "main", "docs/A.md", "edited\n");
 
     // In the app.
-    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
-    rename_on_disk(&home, "Docs/b.md", "Docs/B.md");
-    record_renames(&home, "main", &[("Docs/b.md", "Docs/B.md")]).await;
-    home.call("capture.release", json!({"holdId": hold})).await;
+    rename_files_in_app(&home, "main", &[("Docs/b.md", "Docs/B.md")]).await;
     settled(&home).await;
     expected[1] = "docs/B.md";
     assert_history(&home, "main", &expected);
@@ -1673,10 +1677,7 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     // And with a version change that has the other capitals.
     let draft = home.create_version("Draft").await;
     look(&home).await;
-    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
-    rename_on_disk(&home, "Docs/a.md", "Docs/A.md");
-    record_renames(&home, &draft, &[("Docs/a.md", "Docs/A.md")]).await;
-    home.call("capture.release", json!({"holdId": hold})).await;
+    rename_files_in_app(&home, &draft, &[("Docs/a.md", "Docs/A.md")]).await;
     settled(&home).await;
     let drafted = ["Docs/A.md", "Docs/B.md", "Docs/pic.png", "Docs/sub/c.md"];
     for (version, listed) in [("main", expected), (&draft, drafted), ("main", expected)] {
@@ -1699,12 +1700,12 @@ async fn a_files_new_capitals_arrive_in_a_folder_the_disk_names_otherwise() {
     }
     look(&there).await;
     rename_outside_with_a_page_open(&there, "docs", "Docs").await;
-    let hold = here.call("capture.hold", json!({})).await["holdId"].clone();
-    for (from, to) in [("docs/a.md", "docs/A.md"), ("docs/pic.png", "docs/Pic.png")] {
-        rename_on_disk(&here, from, to);
-        record_renames(&here, "main", &[(from, to)]).await;
-    }
-    here.call("capture.release", json!({"holdId": hold})).await;
+    rename_files_in_app(
+        &here,
+        "main",
+        &[("docs/a.md", "docs/A.md"), ("docs/pic.png", "docs/Pic.png")],
+    )
+    .await;
     settled(&here).await;
     sync(&relay, &here, &there).await;
     settled(&there).await;
@@ -1877,14 +1878,7 @@ async fn a_picture_renamed_only_in_case_stays_on_disk() {
         ("docs/pic.png", "docs/Pic.png"),
         ("docs/Pic.png", "docs/pic.png"),
     ] {
-        let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
-        rename_on_disk(&home, from, to);
-        home.call(
-            "versionedText.rename",
-            json!({"versionId": "main", "fromPath": from, "toPath": to, "origin": "api"}),
-        )
-        .await;
-        home.call("capture.release", json!({"holdId": hold})).await;
+        rename_files_in_app(&home, "main", &[(from, to)]).await;
         look(&home).await;
         assert_eq!(home.disk(to), bytes, "{to}");
         let mut expected = DOCS.map(|file| if file == "docs/pic.png" { to } else { file });
@@ -2130,13 +2124,7 @@ async fn a_rule_under_another_spelling_keeps_what_history_has() {
         let path = format!("kept/{name}");
         write_file(here.root(), &path, name.as_bytes());
         // Old enough for capture to tell the file from another when it moves.
-        std::fs::File::options()
-            .write(true)
-            .open(here.root().join(&path))
-            .and_then(|file| {
-                file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600))
-            })
-            .expect("backdate the file");
+        here.settle(&[&path]);
     }
     look(&here).await;
     sync(&relay, &here, &there).await;

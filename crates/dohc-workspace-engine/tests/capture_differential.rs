@@ -17,10 +17,7 @@ use crate::common;
 
 use base64::Engine as _;
 use common::*;
-use dohc_engine_protocol::{
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
-};
+use dohc_engine_protocol::{transport::InProcessTransport, wire::WorkspaceHandle};
 use dohc_engine_storage::{EngineStore, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::EngineService;
@@ -73,58 +70,6 @@ struct Projection {
     byte_length: Option<u64>,
     #[serde(rename = "everTracked")]
     ever_tracked: bool,
-}
-
-async fn open_workspace(
-    transport: &InProcessTransport<EngineService>,
-    root: &Path,
-    id: u64,
-) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": root.to_string_lossy(),
-                "workspaceId": WORKSPACE_ID,
-            }),
-        ),
-    )
-    .await
-    .expect("workspace open");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
-}
-
-async fn close_workspace(
-    transport: &InProcessTransport<EngineService>,
-    handle: WorkspaceHandle,
-    id: u64,
-) {
-    call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(id, "workspace.close", Some(handle), json!({})),
-    )
-    .await
-    .expect("workspace close");
-}
-
-async fn flush(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    id: u64,
-) -> bool {
-    let response = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(id, "capture.flush", Some(handle.clone()), json!({})),
-    )
-    .await
-    .expect("capture.flush");
-    response.result["settled"] == json!(true)
 }
 
 fn apply_to_disk(root: &Path, step: &Step) {
@@ -305,7 +250,8 @@ async fn drive_step_to_visibility(
     let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         *id += 1;
-        let settled = flush(transport, handle, *id).await;
+        let settled =
+            call(transport, handle, *id, "capture.flush", json!({})).await["settled"] == true;
         if settled && project_path(db, &step.path) == expected {
             return;
         }
@@ -393,14 +339,15 @@ async fn run_capture_scenario(name: &str) {
     let db = engine_db_path(&scratch).expect("db path");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let mut id: u64 = 1;
-    let mut handle = open_workspace(&transport, scratch.path(), id).await;
+    let params = json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID});
+    let handle = open_workspace(&transport, id, params.clone()).await;
 
     for step in &scenario.steps {
         apply_to_disk(scratch.path(), step);
         drive_step_to_visibility(&transport, &handle, &db, step, &mut id, &scenario.name).await;
     }
     id += 1;
-    close_workspace(&transport, handle.clone(), id).await;
+    call(&transport, &handle, id, "workspace.close", json!({})).await;
 
     if !scenario.offline.is_empty() {
         for step in &scenario.offline {
@@ -410,11 +357,11 @@ async fn run_capture_scenario(name: &str) {
         // offline window — the same contract the TS oracle exercises with
         // a fresh engine's startup pass.
         id += 1;
-        handle = open_workspace(&transport, scratch.path(), id).await;
+        let handle = open_workspace(&transport, id, params).await;
         let deadline = tokio::time::Instant::now() + WAIT;
         loop {
             id += 1;
-            if flush(&transport, &handle, id).await {
+            if call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] == true {
                 break;
             }
             assert!(
@@ -425,7 +372,7 @@ async fn run_capture_scenario(name: &str) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         id += 1;
-        close_workspace(&transport, handle.clone(), id).await;
+        call(&transport, &handle, id, "workspace.close", json!({})).await;
     }
 
     for path in &scenario.watch {
