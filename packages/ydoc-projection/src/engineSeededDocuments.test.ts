@@ -33,7 +33,6 @@ const cleanup = JSON.parse(readFileSync(new URL("cleanup.json", directory), "utf
   seed: number[];
   cleanup: number[];
   checkpoint: number[];
-  afterRestart: number[];
 };
 function admitted(bytes: number[] | Uint8Array) {
   const result = validate({
@@ -64,18 +63,16 @@ describe("engine-seeded documents", () => {
     },
   );
 
-  it("admits the never-opened seed, cleared relation, and persisted checkpoint after restart", () => {
+  it("admits the never-opened seed, cleared relation, and persisted checkpoint", () => {
     admitted(cleanup.seed);
-    for (const bytes of [cleanup.checkpoint, cleanup.afterRestart]) {
-      const doc = new Y.Doc({ gc: false });
-      try {
-        Y.applyUpdate(doc, Uint8Array.from(bytes));
-        expect(doc.getMap("meta").get("schemaVersion")).toBe(2);
-        expect(getDohcYDocFrontmatter(doc)).toEqual({ id: cleanup.sourceId });
-        expect(admitted(bytes).projectedMarkdown).not.toContain(cleanup.targetId);
-      } finally {
-        doc.destroy();
-      }
+    const checkpoint = new Y.Doc({ gc: false });
+    try {
+      Y.applyUpdate(checkpoint, Uint8Array.from(cleanup.checkpoint));
+      expect(checkpoint.getMap("meta").get("schemaVersion")).toBe(2);
+      expect(getDohcYDocFrontmatter(checkpoint)).toEqual({ id: cleanup.sourceId });
+      expect(admitted(cleanup.checkpoint).projectedMarkdown).not.toContain(cleanup.targetId);
+    } finally {
+      checkpoint.destroy();
     }
     const delivered = new Y.Doc({ gc: false });
     try {

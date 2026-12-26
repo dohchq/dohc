@@ -350,8 +350,7 @@ pub(super) fn kept(
     for (index, entry) in entries.iter().enumerate() {
         let end = entries.get(index + 1).map_or(yaml.len(), |next| next.line);
         let region = &yaml[entry.line..end];
-        let (text, trivia) =
-            region.split_at(entry_text_end(region, entry.kept_blank_lines, indent.len()));
+        let (text, trivia) = region.split_at(entry_text_end(region, entry, indent.len()));
         if let Some(current) = rendered.get(&entry.key) {
             if !written.contains(&entry.key) {
                 kept.extend(
@@ -406,8 +405,12 @@ fn rendered_entries(value: &serde_json::Map<String, Value>) -> BTreeMap<&str, Op
 
 /// Where an entry's own text ends: before its trailing blank lines and
 /// comments at or above the mapping's indentation, which belong to the entry
-/// below it, except the blank lines a keep-chomped block scalar keeps.
-fn entry_text_end(region: &str, kept_blank_lines: usize, indent: usize) -> usize {
+/// below it, except lines retained by a block scalar.
+fn entry_text_end(
+    region: &str,
+    entry: &dohc_engine_domain::collections::FrontmatterEntryPosition,
+    indent: usize,
+) -> usize {
     let mut start = region.len();
     while start > 0 {
         let line_start = region[..start - 1].rfind('\n').map_or(0, |index| index + 1);
@@ -419,7 +422,10 @@ fn entry_text_end(region: &str, kept_blank_lines: usize, indent: usize) -> usize
         }
         start = line_start;
     }
-    for _ in 0..kept_blank_lines {
+    for _ in 0..entry.kept_blank_lines {
+        if entry.line + start >= entry.block_end {
+            break;
+        }
         let Some(line_end) = region[start..].find('\n').map(|index| start + index + 1) else {
             break;
         };
