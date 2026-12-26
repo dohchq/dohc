@@ -1,6 +1,8 @@
-import { settle } from "./laws.ts";
+import { move, settle } from "./laws.ts";
 import {
   CHART_TILE,
+  STEP,
+  type Facing,
   GATE_TILE,
   HEIGHT,
   LANDINGS,
@@ -23,10 +25,10 @@ import { applyWrite, type PlayerState, type Thing, type Write } from "./types.ts
 import {
   LINES,
   OPEN_WATER,
-  SHORE_OF,
+  LAND,
+  SHORES,
   STRAIT,
   has,
-  isFloor,
   isSpot,
   isWater,
   kindOf,
@@ -37,33 +39,18 @@ import {
 } from "./world.ts";
 import { Writer, type Backend } from "./writer.ts";
 
-export type Facing = "up" | "down" | "left" | "right";
-export const STEP: Readonly<Record<Facing, Tile>> = {
-  up: { x: 0, y: -1 },
-  down: { x: 0, y: 1 },
-  left: { x: -1, y: 0 },
-  right: { x: 1, y: 0 },
-};
+export { STEP, type Facing } from "./map.ts";
 
 // A load faces you toward your region's shore, where what you write washes up.
 const FACING_SHORE: Readonly<Record<Region, Facing>> = { south: "left", yard: "up", islet: "down" };
 
-const LAND_SPOTS = (Object.entries(SPOT_TILES) as [Spot, Tile][]).filter(
-  ([spot]) =>
-    !isFloor(spot) &&
-    !OPEN_WATER.has(spot) &&
-    spot !== "stream" &&
-    spot !== "nest" &&
-    spot !== "ledge",
-);
+const LAND_SPOTS = [...SHORES, ...LAND].map((spot) => [spot, SPOT_TILES[spot]] as const);
 
 export type GameEvent =
   | { readonly kind: "step"; readonly step: Step }
   | { readonly kind: "say"; readonly topic: string; readonly detail?: string }
-  | { readonly kind: "sfx"; readonly name: string; readonly x?: number }
-  | { readonly kind: "region"; readonly region: Region }
-  | { readonly kind: "refused"; readonly message: string }
-  | { readonly kind: "rewrite-asked"; readonly line: number }
+  | { readonly kind: "sfx"; readonly name: string }
+  | { readonly kind: "refused" }
   | { readonly kind: "parcel"; readonly line: number; readonly word: string };
 
 export interface Visitor {
@@ -138,11 +125,7 @@ export class Game {
       backend,
       player: () => this.player,
       events: {
-        committed: () => {},
-        refused: (write, error) => {
-          this.emit({ kind: "refused", message: messageOf(error) });
-          void write;
-        },
+        refused: () => this.emit({ kind: "refused" }),
         idle: (latest) => this.follow(latest),
       },
     });
@@ -284,7 +267,7 @@ export class Game {
     if (water) return this.putIn(held, water);
     const spot = this.dropSpot();
     if (!spot) return this.emit({ kind: "say", topic: "nowhere" });
-    this.act(move(held, spot));
+    this.act(move(held, spot, "visitor"));
   }
 
   private pickUp(line: number | null): void {
@@ -303,7 +286,7 @@ export class Game {
         return this.emit({ kind: "say", topic: "standing-on" });
     }
     if (!kind.known) this.emit({ kind: "parcel", line, word: thing.word });
-    this.act(move(thing, "pack"));
+    this.act(move(thing, "pack", "visitor"));
   }
 
   private putIn(held: Thing, water: Spot): void {
@@ -312,11 +295,11 @@ export class Game {
     const shore = this.shoreUnder();
     if (has(kind, "carries") && STRAIT.includes(water as never) && shore) {
       // Push off: set the boat on the sand and climb in, in one motion.
-      this.act(move(held, shore));
+      this.act(move(held, shore, "visitor"));
       v.arrival = null;
       return this.board({ ...held, where: shore });
     }
-    this.act(move(held, water));
+    this.act(move(held, water, "visitor"));
   }
 
   // A boat on a strait shore that E, or a click on it, would board.
@@ -351,8 +334,7 @@ export class Game {
       region: to,
     };
     this.emit({ kind: "sfx", name: "crossing" });
-    this.act(move(boat, north ? "islet-shore" : "north-shore"));
-    this.writer.nudge();
+    this.act(move(boat, north ? "islet-shore" : "north-shore", "visitor"));
   }
 
   // The thing you'd pick up: the hovered one if it's within reach, else the nearest one in front of you.
@@ -397,7 +379,11 @@ export class Game {
       const from = this.scene.target;
       const key = `${held.line} ${held.word} ${spot} ${this.player.onOpenWater}`;
       if (this.thrown?.from !== from || this.thrown.key !== key) {
-        const lands = settle(applyWrite(from, move(held, spot)), this.world, this.player);
+        const lands = settle(
+          applyWrite(from, move(held, spot, "visitor")),
+          this.world,
+          this.player,
+        );
         this.thrown = {
           from,
           key,
@@ -414,16 +400,13 @@ export class Game {
     const face = this.facingTile();
     const near = (tile: Tile, from: Tile) => Math.abs(tile.x - from.x) + Math.abs(tile.y - from.y);
     let best: { spot: Spot; distance: number } | null = null;
+    const inside = insideWorkshop(this.visitor.tile.x, this.visitor.tile.y);
     for (const [spot, tile] of LAND_SPOTS) {
+      if (insideWorkshop(tile.x, tile.y) !== inside) continue;
       const distance = Math.min(near(tile, face), near(tile, this.visitor.tile) + 1);
       if (distance <= 4 && (!best || distance < best.distance)) best = { spot, distance };
     }
-    if (!best) return null;
-    // Only the keeper's side of the gate counts as the workshop.
-    const tile = SPOT_TILES[best.spot as keyof typeof SPOT_TILES];
-    if (insideWorkshop(tile.x, tile.y) !== insideWorkshop(this.visitor.tile.x, this.visitor.tile.y))
-      return null;
-    return best.spot;
+    return best?.spot ?? null;
   }
 
   // Click to walk, to a tile, a thing, or a body of water. Beside stops next to the goal, for a thing afloat.
@@ -587,8 +570,7 @@ export class Game {
   // The gull wakes when you take something shiny out over open water, by foot or by boat, and warns you once.
   private gullWarns(held: Thing, island: Island): boolean {
     const v = this.visitor;
-    const fed = island.at("ledge").some((t) => island.is(t, "tasty"));
-    if (!island.is(held, "shiny") || fed || v.warned === held.line) return false;
+    if (!island.is(held, "shiny") || island.gullFed || v.warned === held.line) return false;
     v.warned = held.line;
     v.path = [];
     v.arrival = null;
@@ -604,12 +586,7 @@ export class Game {
     if (region !== island.region) this.crossRegion(region);
     const held = this.heldThing();
     if (!nearOpenWater(v.tile)) v.warned = null;
-    if (
-      held &&
-      island.is(held, "shiny") &&
-      nearOpenWater(v.tile) &&
-      !island.at("ledge").some((t) => island.is(t, "tasty"))
-    ) {
+    if (held && island.is(held, "shiny") && nearOpenWater(v.tile) && !island.gullFed) {
       if (this.now - this.gullAlert > 2500) this.emit({ kind: "sfx", name: "gull-cry" });
       this.gullAlert = this.now;
     }
@@ -623,15 +600,7 @@ export class Game {
   private crossRegion(region: Region): void {
     const visitor = this.thing(LINES.visitor);
     if (!visitor || visitor.where === region) return;
-    this.act({
-      kind: "move",
-      line: LINES.visitor,
-      version: visitor.version,
-      from: visitor.where,
-      to: region,
-      law: "visitor",
-    });
-    this.emit({ kind: "region", region });
+    this.act(move(visitor, region, "visitor"));
   }
 
   // Called each frame after the scene moves: if the thing you stand on is gone, you swim to your shore.
@@ -691,10 +660,6 @@ export class Game {
   get moving(): boolean {
     return this.now < this.visitor.moveEnd;
   }
-
-  writeShore(): Spot {
-    return SHORE_OF[this.island.region];
-  }
 }
 
 const SLOW = 0.3;
@@ -706,17 +671,6 @@ function walkCurve(t: number, from: number, to: number): number {
   const t2 = t * t;
   const t3 = t2 * t;
   return (t3 - 2 * t2 + t) * from + (3 * t2 - 2 * t3) + (t3 - t2) * to;
-}
-
-function move(thing: Thing, to: string): Write {
-  return {
-    kind: "move",
-    line: thing.line,
-    version: thing.version,
-    from: thing.where,
-    to,
-    law: "visitor",
-  };
 }
 
 function add(a: Tile, b: Tile): Tile {
@@ -739,10 +693,4 @@ function nearOpenWater(tile: Tile): boolean {
 
 function dist(a: Point, b: Point): number {
   return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-export function messageOf(error: unknown): string {
-  if (error && typeof error === "object" && "message" in error && typeof error.message === "string")
-    return error.message;
-  return "The island couldn't save that change. Try again!";
 }

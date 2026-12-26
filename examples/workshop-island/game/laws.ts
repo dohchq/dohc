@@ -1,16 +1,14 @@
+import { Island } from "./progress.ts";
 import { applyWrite, type Law, type PlayerState, type Thing, type Write } from "./types.ts";
 import {
   CURRENT_TO,
   FLOOR_OF,
-  LINES,
   WATER_ABOVE,
   canBurnAt,
-  has,
   isFloor,
   isSpot,
   isWater,
   kindOf,
-  type Kind,
   type World,
 } from "./world.ts";
 
@@ -22,7 +20,8 @@ export function nextReaction(
   world: World,
   player: PlayerState,
 ): Write | null {
-  const island = new Snapshot(things, world);
+  const placed = things.filter((thing) => isSpot(thing.where)).sort((a, b) => a.line - b.line);
+  const island = new Island(placed, world);
   for (const law of LAWS) {
     const write = law(island, player);
     if (write) return write;
@@ -49,49 +48,7 @@ export function settle(
   return { writes, things: current, settled: false };
 }
 
-class Snapshot {
-  // Only things at a spot obey the laws. The visitor line holds a region and the sky line holds "sky".
-  readonly placed: readonly Thing[];
-  readonly things: readonly Thing[];
-  readonly world: World;
-  private readonly kinds = new Map<number, Kind>();
-
-  constructor(things: readonly Thing[], world: World) {
-    this.things = things;
-    this.world = world;
-    this.placed = [...things]
-      .filter((thing) => isSpot(thing.where))
-      .sort((a, b) => a.line - b.line);
-  }
-
-  kind(thing: Thing): Kind {
-    let kind = this.kinds.get(thing.line);
-    if (!kind) this.kinds.set(thing.line, (kind = kindOf(this.world, thing.word)));
-    return kind;
-  }
-
-  is(thing: Thing, flag: Parameters<typeof has>[1]): boolean {
-    return has(this.kind(thing), flag);
-  }
-
-  at(where: string): Thing[] {
-    return this.placed.filter((thing) => thing.where === where);
-  }
-
-  // A fed gull doesn't hunt.
-  get gullFed(): boolean {
-    return this.at("ledge").some((thing) => this.is(thing, "tasty"));
-  }
-
-  get gateOpen(): boolean {
-    return this.placed.some(
-      (thing) =>
-        thing.line === LINES.key && thing.where === "gate" && this.kind(thing).name === "key",
-    );
-  }
-}
-
-const move = (thing: Thing, to: string, law: Law): Write => ({
+export const move = (thing: Thing, to: string, law: Law): Write => ({
   kind: "move",
   line: thing.line,
   version: thing.version,
@@ -99,7 +56,7 @@ const move = (thing: Thing, to: string, law: Law): Write => ({
   to,
   law,
 });
-const rewrite = (thing: Thing, word: string, law: Law): Write => ({
+export const rewrite = (thing: Thing, word: string, law: Law): Write => ({
   kind: "rewrite",
   line: thing.line,
   version: thing.version,
@@ -107,18 +64,19 @@ const rewrite = (thing: Thing, word: string, law: Law): Write => ({
   law,
 });
 
-type LawFn = (island: Snapshot, player: PlayerState) => Write | null;
+type LawFn = (island: Island, player: PlayerState) => Write | null;
 
 const LAWS: readonly LawFn[] = [
   // 1. No nest, no perch.
   (island) => {
     const atNest = island.at("nest");
-    if (!atNest.length || atNest.some((thing) => island.kind(thing).name === "nest")) return null;
+    if (!atNest.length || atNest.some((thing) => kindOf(island.world, thing.word).name === "nest"))
+      return null;
     return move(atNest[0]!, "bay", "nest");
   },
   // 2. Fire burns the lowest-numbered thing that burns, on land and high places.
   (island) => {
-    for (const thing of island.placed) {
+    for (const thing of island.things) {
       if (!canBurnAt(thing.where) || !island.is(thing, "burns")) continue;
       const fire = island
         .at(thing.where)
@@ -129,7 +87,7 @@ const LAWS: readonly LawFn[] = [
   },
   // 3. Out: a brief hot thing with nothing it could burn goes out, anywhere but the hearth.
   (island) => {
-    for (const thing of island.placed) {
+    for (const thing of island.things) {
       if (!island.is(thing, "brief") || !island.is(thing, "hot") || thing.where === "hearth")
         continue;
       const fuel =
@@ -143,7 +101,7 @@ const LAWS: readonly LawFn[] = [
   },
   // 4. Doused.
   (island) => {
-    const thing = island.placed.find(
+    const thing = island.things.find(
       (candidate) =>
         (isWater(candidate.where) || isFloor(candidate.where)) && island.is(candidate, "hot"),
     );
@@ -157,7 +115,7 @@ const LAWS: readonly LawFn[] = [
   },
   // 6. Water.
   (island) => {
-    for (const thing of island.placed) {
+    for (const thing of island.things) {
       if (!isWater(thing.where)) continue;
       const heavy = island.is(thing, "heavy");
       if (thing.where === "stream") {
@@ -175,7 +133,7 @@ const LAWS: readonly LawFn[] = [
   },
   // 7. Rising: anything that wouldn't sink rises off the floor.
   (island) => {
-    for (const thing of island.placed) {
+    for (const thing of island.things) {
       if (!isFloor(thing.where)) continue;
       if (island.is(thing, "heavy") && !island.is(thing, "floats")) continue;
       return move(thing, WATER_ABOVE[thing.where], "rising");
@@ -184,13 +142,15 @@ const LAWS: readonly LawFn[] = [
   },
   // 8. High places. The nest holds against the wind; the ledge doesn't.
   (island) => {
-    for (const thing of island.placed) {
+    for (const thing of island.things) {
       if (thing.where === "ledge") {
         if (island.is(thing, "flies")) return move(thing, "beach", "high");
         if (island.is(thing, "heavy")) return move(thing, "bay", "high");
       }
       if (thing.where === "nest" && island.is(thing, "heavy")) {
-        const nest = island.at("nest").find((candidate) => island.kind(candidate).name === "nest");
+        const nest = island
+          .at("nest")
+          .find((candidate) => kindOf(island.world, candidate.word).name === "nest");
         if (nest) return rewrite(nest, "sticks", "high");
       }
     }

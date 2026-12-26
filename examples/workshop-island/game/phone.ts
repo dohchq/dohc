@@ -1,12 +1,11 @@
 // Where the island is played. The dohc window runs on a computer, so a phone or tablet is away from it: there's no
 // History beside Things, no world.json to approve, and no work summary, and crates come in on the computer.
-const agent = typeof navigator === "undefined" ? "" : navigator.userAgent;
+const agent = navigator.userAgent;
 export const AWAY =
   /\b(iPhone|iPad|iPod|Android)\b/.test(agent) ||
-  (/\bMacintosh\b/.test(agent) && typeof navigator !== "undefined" && navigator.maxTouchPoints > 1);
+  (/\bMacintosh\b/.test(agent) && navigator.maxTouchPoints > 1);
 // A finger: taps where a mouse clicks, and no keys or hover.
-export const TOUCH =
-  AWAY || (typeof matchMedia === "function" && matchMedia("(pointer: coarse)").matches);
+export const TOUCH = AWAY || matchMedia("(pointer: coarse)").matches;
 
 // The keeper's words for a finger. Keys go, and a click is a tap.
 const FOR_TOUCH: readonly (readonly [RegExp, string])[] = [
