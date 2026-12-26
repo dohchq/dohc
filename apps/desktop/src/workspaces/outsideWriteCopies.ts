@@ -206,14 +206,15 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
     return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
   }
-  function couldBeKept(path: string) {
-    const leaf = posix.basename(path).toLowerCase();
-    return leaf.includes(" (kept copy") || (process.platform === "win32" && leaf.includes("~"));
+  function keptName(path: string) {
+    return posix.basename(path).toLowerCase().includes(" (kept copy");
   }
   // Another page can take a kept name, even through an alias of its folder.
   // Check the original itself before allowing an ordinary write to replace it.
   async function movedOriginal(path: string, source: CopySource) {
-    if (!couldBeKept(path)) return;
+    // A Windows short name can alias a copy only while the entry exists.
+    if (!keptName(path) && !(process.platform === "win32" && posix.basename(path).includes("~")))
+      return;
     const { rows, errors } = await records();
     if (errors.length) throw errors[0];
     let moved: SavedCopy | undefined;
@@ -481,7 +482,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         if (stored && !unlinked && incoming.sha256 !== source?.sha256)
           throw new Error(`Cannot place ${path} through a linked folder.`);
         if (source === null) {
-          if (couldBeKept(path)) await beforeReuse(path).catch((cause) => copyFailure(path, cause));
+          if (keptName(path)) await beforeReuse(path).catch((cause) => copyFailure(path, cause));
           return { kept: false, useHead: plain, diskSha256: null };
         }
         const diskSha256 = source.sha256;
