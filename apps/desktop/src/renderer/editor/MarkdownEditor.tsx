@@ -234,7 +234,7 @@ export type BlockNavigationTarget = {
 
 export type MarkdownEditorProps = {
   value: string;
-  onDirty: (materialize?: () => string) => void;
+  onDirty: (materialize: () => string) => void;
   onFocus?: () => void;
   workspaceId: string;
   path: string;
