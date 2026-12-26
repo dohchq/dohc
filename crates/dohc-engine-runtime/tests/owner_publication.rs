@@ -277,7 +277,7 @@ fn client_busy_budget() -> std::time::Duration {
 /// write admission refuses it, the delivery goes again once the checkpoint
 /// admission waited on has finished, as the sync server sends a refused
 /// delivery again, within the client's busy budget. The delivery names no
-/// new content; `deliver_seen` names what the relay found new.
+/// new content.
 async fn deliver_declared(
     actor: &ActorHandle,
     handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,

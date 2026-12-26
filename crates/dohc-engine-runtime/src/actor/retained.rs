@@ -59,8 +59,8 @@ impl Worker {
                 let mut cursor = 0;
                 let mut delay = Duration::ZERO;
                 let mut generation = 0;
-                // Each refused source's last wait and the time it may be read
-                // and tried again. A restart forgets them, at one read each.
+                // Delay and next read time for each failed or refused unlink.
+                // A restart forgets them, at one read each.
                 let mut backoff: std::collections::HashMap<i64, (Duration, i64)> =
                     std::collections::HashMap::new();
                 loop {
@@ -148,7 +148,11 @@ impl Worker {
                                 }),
                                 Ok(Inspection::Release(source)) => {
                                     let result = release(&handle, &path, row, Some(source));
-                                    finish_release(&mut backoff, id, now, result)
+                                    finish_release(&mut backoff, id, now, result, || {
+                                        handle.run_blocking(move |s, _| {
+                                            Ok(s.retained_displacement(id)?.is_some())
+                                        })
+                                    })
                                 }
                                 Ok(Inspection::Missing) => {
                                     release(&handle, &path, row, None).map(|_| ())
@@ -202,17 +206,22 @@ fn finish_release(
     id: i64,
     now: i64,
     result: Result<Released, RuntimeError>,
+    still_retained: impl FnOnce() -> Result<bool, RuntimeError>,
 ) -> Result<(), RuntimeError> {
-    match &result {
-        Ok(Released::Done) => {
-            backoff.remove(&id);
-        }
-        Ok(Released::Refused) | Err(RuntimeError::Materialize(_)) => {
-            let wait = next_retry(backoff.get(&id).map(|&(w, _)| w));
-            let at = now.saturating_add(wait.as_millis().min(i64::MAX as u128) as i64);
-            backoff.insert(id, (wait, at));
-        }
-        Ok(Released::Held) | Err(_) => {}
+    // Cleanup and the actor's drain can fail after the row is gone. Only
+    // recheck on an I/O error and always report the original failure.
+    let retry = match &result {
+        Ok(Released::Done) => false,
+        Ok(Released::Refused) => true,
+        Err(RuntimeError::Materialize(_)) => still_retained().unwrap_or(false),
+        Ok(Released::Held) | Err(_) => return result.map(|_| ()),
+    };
+    if retry {
+        let wait = next_retry(backoff.get(&id).map(|&(w, _)| w));
+        let at = now.saturating_add(wait.as_millis().min(i64::MAX as u128) as i64);
+        backoff.insert(id, (wait, at));
+    } else {
+        backoff.remove(&id);
     }
     result.map(|_| ())
 }

@@ -94,7 +94,7 @@ fn generation(w: &RetainedWindow) -> i64 {
 /// or artifact.
 #[tokio::test]
 async fn change_contribution_bytes() {
-    let (mut w, desktop, _client) = held_for_a_queued_fold_of(Retained::Carried).await;
+    let (mut w, desktop, _client) = held_for_a_queued_fold().await;
     outbox_only(&mut w, "Drafted.");
     rebound(&mut w);
     let before = inspected_window(&w.store);

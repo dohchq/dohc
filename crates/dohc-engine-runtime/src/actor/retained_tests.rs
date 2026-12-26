@@ -18,12 +18,33 @@ fn failed_unlink_keeps_its_error_and_observes_the_retry_delay() {
     };
     for (now, retry_at) in [(100, 30_100), (30_100, 90_100)] {
         assert!(matches!(
-            finish_release(&mut backoff, 1, now, failed()),
+            finish_release(&mut backoff, 1, now, failed(), || Ok(true)),
             Err(RuntimeError::Materialize(_))
         ));
         assert_eq!(backoff.get(&1).map(|entry| entry.1), Some(retry_at));
     }
-    finish_release(&mut backoff, 1, 90_100, Ok(Released::Done)).unwrap();
+    assert!(matches!(
+        finish_release(&mut backoff, 1, 90_100, failed(), || Ok(false)),
+        Err(RuntimeError::Materialize(_))
+    ));
+    assert!(backoff.is_empty());
+    finish_release(
+        &mut backoff,
+        1,
+        100_000,
+        Ok(Released::Refused),
+        || unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(backoff[&1].1, 130_000);
+    finish_release(
+        &mut backoff,
+        1,
+        130_000,
+        Ok(Released::Done),
+        || unreachable!(),
+    )
+    .unwrap();
     assert!(backoff.is_empty());
 }
 
