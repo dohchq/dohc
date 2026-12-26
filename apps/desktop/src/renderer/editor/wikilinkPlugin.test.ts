@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { EditorState, TextSelection } from "@tiptap/pm/state";
+import { EditorView } from "@tiptap/pm/view";
 import { describe, expect, it } from "vitest";
 import { getDohcProseMirrorSchema } from "@dohc/ydoc-projection";
 import {
@@ -23,6 +24,31 @@ function docFromParagraphs(texts: string[]) {
 }
 
 describe("wikilinkPlugin incremental decorations", () => {
+  it("keeps an explicit filename when navigating to a heading with duplicate stems", () => {
+    const known = wikilinkLookup([
+      { path: "Plan.md", title: "Root plan" },
+      { path: "other/Plan.md", title: "Other plan" },
+    ]);
+    const state = EditorState.create({
+      schema,
+      doc: docFromParagraphs(["See [[Plan.md#Steps]]"]),
+      plugins: [
+        makeWikilinkPlugin(
+          () => known,
+          () => {},
+        ),
+      ],
+    });
+    const view = new EditorView(null, { state });
+    try {
+      const pill = view.dom.querySelector(".dohc-wikilink-pill");
+      expect(pill?.textContent).toBe("Root plan");
+      expect(pill?.getAttribute("data-wikilink-target")).toBe("Plan.md#Steps");
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("keeps a typed alias out of the navigation target and resolves headings by file", () => {
     const known = wikilinkLookup([{ path: "Plan.md", title: "Our plan" }]);
     const state = EditorState.create({
@@ -40,7 +66,7 @@ describe("wikilinkPlugin incremental decorations", () => {
     expect(wikilinkPluginKey.getState(state)!.previews).toMatchObject([
       { target: "Plan", display: "The plan", resolved: true },
       { target: "PLAN#Steps", display: "Our plan", resolved: true },
-      { target: "plan#Steps", display: "First step", resolved: true },
+      { target: "plan.md#Steps", display: "First step", resolved: true },
     ]);
   });
 

@@ -80,8 +80,7 @@ export function wikilinkLookup(
 type WikilinkRange = {
   from: number;
   to: number;
-  /** The path text written between `[[` and `]]`, with `.md`
-   *  stripped (matches the rename cascade's convention). */
+  /** Keep the written filename and fragment for the engine's resolver. */
   target: string;
   alias: string | undefined;
 };
@@ -133,11 +132,10 @@ function textblockWikilinkRanges(block: ProseMirrorNode, start: number): Wikilin
       const [, path, label] = /^((?:\\(?:.|$)|[^|\\])*)(?:\|(.*))?$/.exec(m[2]!) ?? [];
       if (!path) continue;
       const unescape = (part: string) => part.replace(/\\([\\\]|])/g, "$1");
-      const target = unescape(path).replace(/\.md(?=#|$)/i, "");
       ranges.push({
         from: start + pos + m.index,
         to: start + pos + m.index + m[0].length,
-        target,
+        target: unescape(path),
         alias: label && unescape(label),
       });
     }
@@ -198,7 +196,7 @@ function displayFor(
 ) {
   const file = wikilinkFile(target, knownFiles);
   return {
-    display: alias || (file ? defaultDisplayName(file) : target),
+    display: alias || (file ? defaultDisplayName(file) : target.replace(/\.md(?=#|$)/i, "")),
     resolved: file !== undefined || target.startsWith("#"),
   };
 }

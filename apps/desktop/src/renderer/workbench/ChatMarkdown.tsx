@@ -178,8 +178,7 @@ type HastNode = {
 };
 function hastText(node: HastNode | undefined): string {
   if (!node) return "";
-  if (node.type === "text") return node.value;
-  if (node.type !== "element") return null;
+  if (node.type === "text") return node.value ?? "";
   return (node.children ?? []).map(hastText).join("");
 }
 
@@ -216,7 +215,8 @@ function codeBlockLanguage(node: HastNode | undefined): string {
 
 function renderHighlightNodes(nodes: readonly RootContent[], prefix: string): ReactNode[] {
   return nodes.map((node, index) => {
-    if (node.type === "text") return node.value ?? "";
+    if (node.type === "text") return node.value;
+    if (node.type !== "element") return null;
     const key = `${prefix}-${index}`;
     const children = renderHighlightNodes(node.children, key);
     const className = highlightClassName(node);

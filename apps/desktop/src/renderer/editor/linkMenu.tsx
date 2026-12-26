@@ -135,8 +135,9 @@ export function computeLinkMenuState(
   function resolve(current: EditorView) {
     if (current !== view || current.isDestroyed || !current.editable) return null;
     const next = current.state.doc;
-    if (next === doc) return { from, to };
-    if (!positions || !anchors) return null;
+    // An identical replacement can leave PM's document unchanged even
+    // though the original Yjs characters have been deleted.
+    if (!positions || !anchors) return next === doc ? { from, to } : null;
     const span = anchoredSpan(positions, current.state, anchors, text);
     if (
       !span ||

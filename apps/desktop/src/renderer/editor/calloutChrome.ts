@@ -82,6 +82,7 @@ function updateCalloutAttr(
 }
 
 const refreshControls = new WeakMap<Element, () => void>();
+const pausedDrafts = new WeakSet<HTMLInputElement>();
 
 function buildCalloutHeader(
   view: EditorView,
@@ -277,6 +278,7 @@ function buildCalloutHeader(
       event.preventDefault();
       const callout = resolveCallout(view, getPos);
       if (callout && view.editable !== false) {
+        pausedDrafts.delete(input);
         const patch: Record<string, unknown> = {};
         if (input.value !== focusTitle && input.value !== String(callout.attrs.title ?? "")) {
           patch.title = input.value;
@@ -300,6 +302,7 @@ function buildCalloutHeader(
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      pausedDrafts.delete(input);
       // Cancel to the current node title, not the stale closure snapshot.
       const liveTitle = liveCalloutTitle() ?? attrs.title;
       input.value = liveTitle;
@@ -309,6 +312,8 @@ function buildCalloutHeader(
     }
   });
   function commitTitle() {
+    if (!view.editable) return;
+    pausedDrafts.delete(input);
     const liveTitle = liveCalloutTitle();
     if (liveTitle === null) return;
     // Input still shows what it did at focus => no user edit this session; do
@@ -324,6 +329,7 @@ function buildCalloutHeader(
   });
   input.addEventListener("change", commitTitle);
   input.addEventListener("blur", () => {
+    if (!view.editable && pausedDrafts.has(input)) return;
     commitTitle();
     // Re-sync to the live title in case a remote/agent change landed while the
     // input was focused (reconcileTitleInputs defers to focused inputs, so the
@@ -332,6 +338,10 @@ function buildCalloutHeader(
   });
 
   const refresh = () => {
+    // Disabling a focused control can synchronously blur it. Keep a real
+    // draft through the pause, without writing it when editing resumes.
+    if (!view.editable && focusedElementIn(input) === input && input.value !== focusTitle)
+      pausedDrafts.add(input);
     input.disabled = typeTrigger.disabled = !view.editable;
     setTypeMenuOpen(false);
     showFold(attrs.fold === "-");
@@ -391,7 +401,7 @@ function reconcileTitleInputs(view: EditorView, from: number, to: number): void 
     const dom = view.nodeDOM(pos);
     if (!(dom instanceof HTMLElement)) return;
     const input = dom.querySelector<HTMLInputElement>(".dohc-callout-title-input");
-    if (!input || focusedElementIn(input) === input) return;
+    if (!input || focusedElementIn(input) === input || pausedDrafts.has(input)) return;
     const title = String(node.attrs.title ?? "");
     if (input.value !== title) input.value = title;
   });

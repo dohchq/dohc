@@ -72,6 +72,24 @@ function liveTitle(editor: Editor): string {
 }
 
 describe("callout header title staleness", () => {
+  it.each(["Enter", "Escape"])("keeps a draft across a read-only pause until %s", (key) => {
+    const editor = makeEditor("> [!note] Original\n> body");
+    const input = titleInput(editor);
+    input.focus();
+    input.value = "Local draft";
+    editor.setEditable(false);
+    // Chromium blurs a focused control when it becomes disabled.
+    input.blur();
+    expect(liveTitle(editor)).toBe("Original");
+    externallySetTitle(editor, "Remote title");
+    editor.setEditable(true);
+    expect(titleInput(editor).value).toBe("Local draft");
+    expect(liveTitle(editor)).toBe("Remote title");
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key }));
+    expect(liveTitle(editor)).toBe(key === "Enter" ? "Local draft" : "Remote title");
+  });
+
   it("lets a reader open a folded callout locally and restores the saved fold when editing resumes", () => {
     const editor = makeEditor("> [!note]- Original\n> body");
     const saved = editor.state.doc;
