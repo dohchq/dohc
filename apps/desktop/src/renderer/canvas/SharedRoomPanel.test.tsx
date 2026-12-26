@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ChatMessageRecord } from "../../ipc/bridgeContract";
+import type { ChatMessageRecord, SharedRoom } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
@@ -17,7 +17,7 @@ import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
 import { recordShakes } from "../shakes.testSupport";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { SharedRoomPanel, useSharedRoomDraft, type SharedRoom } from "./SharedRoomPanel";
+import { SharedRoomPanel, useSharedRoomDraft } from "./SharedRoomPanel";
 
 // The card reads its Collection's change file; here only whether it may act shows.
 vi.mock("../workbench/CollectionChangeCard", () => ({
@@ -144,6 +144,29 @@ it("shows no unsent answer at View, and drops it once the question is answered",
   render(panel(atView));
   await screen.findByTestId("chats-lane-decision-resolved");
   await waitFor(() => expect(localStorage).toHaveLength(0));
+});
+
+it("reports another failed notice retry even after the Room closes", async () => {
+  chat.post("earlier", "held", "Held post").delivery = "not-sent";
+  const sendSharedRoomPosts = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Offline"))
+    .mockRejectedValueOnce(new Error("Still offline"));
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, sendSharedRoomPosts });
+  const view = render(panel(atComment));
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+  const retry = onError.mock.calls[0]![2] as () => void;
+  view.unmount();
+  retry();
+  await waitFor(() =>
+    expect(onError).toHaveBeenLastCalledWith(
+      "dohc could not send your post.",
+      expect.objectContaining({ message: "Still offline" }),
+      expect.any(Function),
+    ),
+  );
+  expect(sendSharedRoomPosts).toHaveBeenLastCalledWith({ workspaceId: VIEW });
 });
 
 it("shows this person's own posts as waiting to send or not sent, and sends them on Try again", async () => {

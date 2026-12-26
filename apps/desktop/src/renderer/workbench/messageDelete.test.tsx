@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
 import "../../testing/legendListMock";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
-import { ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
+import { ChatMessageList } from "./chatMessages";
 import { MessageDeleteRole, useMessageDelete } from "./messageDelete";
 
 afterEach(() => {
@@ -42,20 +41,20 @@ function stubDelete() {
     request: DeleteAsk;
     answer: ReturnType<typeof deferred<{ deleted: true }>>;
   }> = [];
-  const deleteMessage = vi.fn((request: DeleteAsk) => {
+  const deleteMessage = (request: DeleteAsk) => {
     const answer = deferred<{ deleted: true }>();
     deletes.push({ request, answer });
     return answer.promise;
-  });
+  };
   vi.stubGlobal("dohcDesktop", { deleteMessage });
-  return { deleteMessage, deletes };
+  return deletes;
 }
 
-function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
+function Chat(props: { messages: ChatMessageRecord[] }) {
   const remove = useMessageDelete({
     workspaceId: "ws",
     viewerAuthorId: "user-me",
-    enabled: props.enabled ?? true,
+    enabled: true,
   });
   return (
     <>
@@ -64,22 +63,6 @@ function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
         messages={remove.shown(props.messages)}
         loading={false}
         emptyLabel="No messages"
-        listRef={createRef<ChatMessageListHandle>()}
-        reactionControls={{
-          reactions: [
-            {
-              reactionId: "r1",
-              messageId: "message-deleted",
-              threadId: "thread-1",
-              emoji: "👍",
-              authorId: "user-sam",
-              authorKind: "human",
-              authorDisplayName: "Sam",
-            },
-          ],
-          viewerAuthorId: "user-me",
-          onToggle: () => {},
-        }}
         rowActions={(message) => remove.action(message, "chat-delete")}
       />
       {remove.dialog}
@@ -112,7 +95,7 @@ describe("Delete on a message", () => {
   });
 
   it("asks, shows progress, and closes with the message gone when the relay deletes", async () => {
-    const { deletes } = stubDelete();
+    const deletes = stubDelete();
     renderChat([mine]);
     await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
     fireEvent.click(deleteIn("message-mine")!);

@@ -2267,7 +2267,7 @@ export function NoticeCenter(props: {
               tabIndex={-1}
               onKeyDown={(event) => {
                 if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  moveBetweenRows(event);
+                  if (!(event.target instanceof HTMLPreElement)) moveBetweenRows(event);
                   return;
                 }
                 if (event.key !== "Escape" || event.defaultPrevented) return;

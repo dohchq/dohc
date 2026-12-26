@@ -148,6 +148,8 @@ import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
+import { MessageDeleteRole } from "../workbench/messageDelete";
+import { MessageLinks, useMessageLinkMaker } from "../workbench/messageLinks";
 import { LastRowsProvider } from "../lastRows";
 import {
   settlePreviousWorkspace,
@@ -163,6 +165,7 @@ import {
   CanvasRoom,
   EarlierChats,
   EarlierChatsButton,
+  RoomAgents,
 } from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
@@ -501,6 +504,7 @@ export function roomUse(
 }
 
 export function CanvasShell(props: Props) {
+  const makeMessageLink = useMessageLinkMaker(props.workspace);
   return (
     <WorkspaceSessionProvider workspaceId={props.workspace.workspaceId}>
       <CollectionFieldMarksProvider workspaceId={props.workspace.workspaceId}>
@@ -508,7 +512,13 @@ export function CanvasShell(props: Props) {
           key={props.workspace.workspaceId}
           workspaceId={props.workspace.workspaceId}
         >
-          <Home {...props} />
+          <MessageDeleteRole owner={!!props.workspace.sync}>
+            <MessageLinks.Provider value={makeMessageLink}>
+              <RoomAgents workspaceId={props.workspace.workspaceId}>
+                <Home {...props} />
+              </RoomAgents>
+            </MessageLinks.Provider>
+          </MessageDeleteRole>
         </LastRowsProvider>
       </CollectionFieldMarksProvider>
     </WorkspaceSessionProvider>

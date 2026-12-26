@@ -64,6 +64,29 @@ beforeEach(() => {
 });
 
 describe("ChatLane", () => {
+  it("labels an unnamed agent in the reply peek with the same owner as the open thread", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "parent", body: "Status?" }),
+        message({
+          id: "reply",
+          body: "Done",
+          parentMessageId: "parent",
+          authorKind: "agent",
+          authorDisplayName: "Agent",
+          authorOwnerDisplayName: "Rei",
+          createdAtMs: Date.now() + 1,
+        }),
+      ],
+    });
+    render(lane());
+    const peek = await screen.findByTestId("chats-lane-thread-peek");
+    expect(within(peek).getByText("Rei's agent")).toBeTruthy();
+    fireEvent.click(peek);
+    await screen.findByTestId("chats-lane-thread-composer");
+    expect(screen.getAllByText("Rei's agent").some((name) => !peek.contains(name))).toBe(true);
+  });
+
   it("does not cache a newer revision over an older content snapshot", async () => {
     const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
     bridgeMock.listChatMessages.mockReturnValueOnce(snapshot.promise);
