@@ -32,7 +32,7 @@ fn journal(incoming: &Path) -> PathBuf {
 fn open(path: &Path) -> io::Result<File> {
     let file = OpenOptions::new()
         .access_mode(0x80 | 0x100) // FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES
-        .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+        .custom_flags(super::FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || super::metadata_is_reparse_point(&metadata) {
@@ -95,7 +95,7 @@ fn read(path: &Path) -> io::Result<Restore> {
     // A journal contains two paths and fixed-size metadata, never file content.
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(0x0020_0000)
+        .custom_flags(super::FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() || super::metadata_is_reparse_point(&metadata) {

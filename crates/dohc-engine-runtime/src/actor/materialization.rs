@@ -3,7 +3,7 @@ use super::set_aside::QueuedWrite;
 use super::switch_files::{BlockedFile, is_secret_switch_job, waiting_write_blocks};
 use super::versions::{projection_target_alias, switch_projection_job_id};
 use crate::error::RuntimeError;
-use dohc_engine_crypto::{SecretDataKey, SecretPlaintext, load_key_file};
+use dohc_engine_crypto::{SecretDataKey, load_key_file};
 use dohc_engine_domain::{
     DomainError, SecretFileStore, VersionedTextStore, binary_rename_write_job_id,
     decode_binary_rollback_job_identity,
@@ -25,13 +25,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Ordered by severity so a batch can report its worst outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PostCommitMaterializeOutcome {
-    Parked,
     Applied,
-    Skipped,
-    Conflict,
     Superseded,
+    Skipped,
+    Parked,
+    Conflict,
     Error,
 }
 
@@ -475,20 +476,6 @@ fn later_secret_job_pending(
         .map_err(RuntimeError::from)
 }
 
-fn secret_plaintext_for_job(
-    store: &mut EngineStore,
-    key: &SecretDataKey,
-    coordinates: &SecretJobCoordinates,
-) -> Result<Option<SecretPlaintext>, RuntimeError> {
-    SecretFileStore::new(store, key)
-        .materialize_secret_file(
-            &coordinates.workspace_id,
-            &coordinates.version_id,
-            &coordinates.path,
-        )
-        .map_err(RuntimeError::from)
-}
-
 fn active_projection_coordinates(
     store: &EngineStore,
 ) -> Result<Vec<(String, String)>, RuntimeError> {
@@ -587,6 +574,7 @@ fn switch_projection_matches_active(
     Ok(None)
 }
 
+#[derive(Default)]
 pub(super) struct MaterializationReplaySummary {
     pub(super) parked: usize,
     pub(super) completed: usize,
@@ -659,7 +647,7 @@ fn rollback_write_matches_active_snapshot(
     store: &EngineStore,
     write_job: &MaterializationJob,
     workspace_id: &str,
-    version_id: Option<&str>,
+    version_id: &str,
     additionally_absent_path: Option<&str>,
 ) -> Result<bool, RuntimeError> {
     store
@@ -676,7 +664,7 @@ fn rollback_write_matches_active_snapshot(
                  JOIN snapshots s ON s.workspace_id = a.workspace_id \
                    AND s.version_id = a.version_id AND s.object_id = a.object_id \
                  WHERE w.workspace_id = ?4 \
-                   AND (?5 IS NULL OR a.version_id = ?5) \
+                   AND a.version_id = ?5 \
                    AND CASE COALESCE(s.content_kind, 'text') \
                          WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?2 \
                    AND (?3 IS NULL OR NOT EXISTS ( \
@@ -705,17 +693,17 @@ fn rollback_delete_matches_active_absence(
     store: &EngineStore,
     delete_job: &MaterializationJob,
     workspace_id: &str,
-    version_id: Option<&str>,
+    version_id: &str,
 ) -> Result<bool, RuntimeError> {
     store
         .read_with(|conn| {
             conn.query_row(
                 "SELECT 1 FROM versioned_workspaces w \
                  WHERE w.workspace_id = ?2 \
-                   AND (?3 IS NULL OR COALESCE( \
+                   AND COALESCE( \
                        (SELECT av.version_id FROM active_versions av \
                         WHERE av.workspace_id = w.workspace_id), \
-                       w.main_version_id) = ?3) \
+                       w.main_version_id) = ?3 \
                    AND NOT EXISTS ( \
                      SELECT 1 FROM path_aliases a \
                      WHERE a.workspace_id = w.workspace_id \
@@ -750,7 +738,6 @@ pub(super) fn rollback_job_matches_active(
     if workspace_id != replay_workspace_id {
         return Ok(Some(false));
     }
-    let version_id = Some(version_id);
     if job.job_id.starts_with("binary-rename-1-delete-mat_") {
         let write_id = binary_rename_write_job_id(rollback_id);
         let Some(write_job) = store.load_materialization_job(&write_id)? else {
@@ -1150,18 +1137,7 @@ fn replay_materializations(
 ) -> Result<MaterializationReplaySummary, RuntimeError> {
     super::store_root::check_root()?;
     if store.is_passive() {
-        return Ok(MaterializationReplaySummary {
-            parked: 0,
-            completed: 0,
-            failed: 0,
-            store_busy: 0,
-            file_locked: 0,
-            selected_seen: 0,
-            blocked: 0,
-            hard_errors: Vec::new(),
-            failed_jobs: Vec::new(),
-            kept_out: Vec::new(),
-        });
+        return Ok(MaterializationReplaySummary::default());
     }
     let loaded_holds;
     let holds = match scope.holds {
@@ -1171,22 +1147,18 @@ fn replay_materializations(
             &loaded_holds
         }
     };
+    let options = MaterializeOptions {
+        holds: Some(holds),
+        policy: DurabilityPolicy::per_os(),
+        replacer: &StdReplacer,
+        backoff: &StdBackoff,
+        now_ms,
+        faults,
+    };
     if workspace_recovery {
         // A crash can leave a replace half done, including for a job that will not
         // run again. Resolve those first, so no displaced file is left unsettled.
-        recover_displacements(
-            store,
-            root_dir,
-            Some(scope.workspace_id),
-            &MaterializeOptions {
-                holds: Some(holds),
-                policy: DurabilityPolicy::per_os(),
-                replacer: &StdReplacer,
-                backoff: &StdBackoff,
-                now_ms,
-                faults,
-            },
-        )?;
+        recover_displacements(store, root_dir, Some(scope.workspace_id), &options)?;
         reconcile_settlement_attempts(store, scope.workspace_id, now_ms, faults)?;
     }
     if selected.is_none() {
@@ -1209,10 +1181,7 @@ fn replay_materializations(
         job.status == JobStatus::Pending
             && !job.job_id.starts_with("restore-delete-mat_")
             && (job.workspace_id.is_empty() || job.workspace_id == scope.workspace_id)
-            && match selected {
-                Some(selected) => selected.contains(&job.job_id),
-                None => !job.job_id.starts_with(super::rebuild::REBUILD_JOB_PREFIX),
-            }
+            && (selected.is_some() || !job.job_id.starts_with(super::rebuild::REBUILD_JOB_PREFIX))
     });
     let jobs = secret_alias_deletes_first(switch_parent_deletes_first(
         projection_writes_in_moment_order(store, scope.workspace_id, jobs)?,
@@ -1225,18 +1194,7 @@ fn replay_materializations(
         .count()
         > 8;
     let summary = (|| -> Result<MaterializationReplaySummary, RuntimeError> {
-        let mut summary = MaterializationReplaySummary {
-            parked: 0,
-            completed: 0,
-            failed: 0,
-            store_busy: 0,
-            file_locked: 0,
-            selected_seen: 0,
-            blocked: 0,
-            hard_errors: Vec::new(),
-            failed_jobs: Vec::new(),
-            kept_out: Vec::new(),
-        };
+        let mut summary = MaterializationReplaySummary::default();
         let mut secret_key: Option<SecretDataKey> = None;
         // Writes this replay cancelled as superseded, before it reached them.
         let mut superseded: HashSet<String> = HashSet::new();
@@ -1356,7 +1314,15 @@ fn replay_materializations(
                     match switch_projection_matches_active(store, job, true)? {
                         Some(coordinates) => coordinates,
                         None => {
-                            store.mark_materialization_complete(&job.job_id, now_ms)?;
+                            if job.operation == MaterializationOperation::Write {
+                                if complete_secret_job_unrun(store, root_dir, job, now_ms).is_err()
+                                {
+                                    summary.failed += 1;
+                                    continue;
+                                }
+                            } else {
+                                store.mark_materialization_complete(&job.job_id, now_ms)?;
+                            }
                             if scope.file_outcomes_settled {
                                 summary.completed += 1;
                             } else if selected.is_some() {
@@ -1412,19 +1378,7 @@ fn replay_materializations(
                         summary.completed += 1;
                         continue;
                     }
-                    match materialize_secret_delete_one(
-                        store,
-                        root_dir,
-                        job,
-                        &MaterializeOptions {
-                            holds: Some(holds),
-                            policy: DurabilityPolicy::per_os(),
-                            replacer: &StdReplacer,
-                            backoff: &StdBackoff,
-                            now_ms,
-                            faults,
-                        },
-                    ) {
+                    match materialize_secret_delete_one(store, root_dir, job, &options) {
                         Ok(JobOutcome::Completed | JobOutcome::AlreadyMaterialized) => {
                             summary.completed += 1;
                         }
@@ -1457,14 +1411,20 @@ fn replay_materializations(
                     };
                     secret_key = Some(key);
                 }
-                let plaintext = match secret_plaintext_for_job(
+                let plaintext = match SecretFileStore::new(
                     store,
                     secret_key.as_ref().expect("secret key loaded"),
-                    &coordinates,
+                )
+                .materialize_secret_file(
+                    &coordinates.workspace_id,
+                    &coordinates.version_id,
+                    &coordinates.path,
                 ) {
                     Ok(Some(plaintext)) => plaintext,
                     Ok(None) => {
-                        store.mark_materialization_complete(&job.job_id, now_ms)?;
+                        if complete_secret_job_unrun(store, root_dir, job, now_ms).is_err() {
+                            summary.failed += 1;
+                        }
                         continue;
                     }
                     Err(_) => {
@@ -1476,20 +1436,8 @@ fn replay_materializations(
                 if let Some(self_writes) = scope.self_writes {
                     self_writes.record(scope.workspace_id, &job.target_path, &plaintext_sha);
                 }
-                let outcome = materialize_secret_one(
-                    store,
-                    root_dir,
-                    job,
-                    plaintext.as_bytes(),
-                    &MaterializeOptions {
-                        holds: Some(holds),
-                        policy: DurabilityPolicy::per_os(),
-                        replacer: &StdReplacer,
-                        backoff: &StdBackoff,
-                        now_ms,
-                        faults,
-                    },
-                );
+                let outcome =
+                    materialize_secret_one(store, root_dir, job, plaintext.as_bytes(), &options);
                 match outcome {
                     Ok(JobOutcome::Parked) => {
                         if let Some(self_writes) = scope.self_writes {
@@ -1543,17 +1491,7 @@ fn replay_materializations(
                 }) && job.operation == MaterializationOperation::Write
                 {
                     match dohc_engine_files::materialize_write_conflict(
-                        store,
-                        root_dir,
-                        job,
-                        &MaterializeOptions {
-                            holds: Some(holds),
-                            policy: DurabilityPolicy::per_os(),
-                            replacer: &StdReplacer,
-                            backoff: &StdBackoff,
-                            now_ms,
-                            faults,
-                        },
+                        store, root_dir, job, &options,
                     ) {
                         Ok(JobOutcome::Conflict) => summary.completed += 1,
                         Ok(JobOutcome::Parked) => summary.parked += 1,
@@ -1663,18 +1601,7 @@ fn replay_materializations(
             let outcome = injected.map_or_else(
                 || {
                     dohc_engine_files::materialize::materialize_one_ordinary_prepared(
-                        store,
-                        root_dir,
-                        job,
-                        &MaterializeOptions {
-                            holds: Some(holds),
-                            policy: DurabilityPolicy::per_os(),
-                            replacer: &StdReplacer,
-                            backoff: &StdBackoff,
-                            now_ms,
-                            faults,
-                        },
-                        &prepared,
+                        store, root_dir, job, &options, &prepared,
                     )
                 },
                 Err,
@@ -2108,10 +2035,7 @@ pub(super) fn materialize_pending_job(
         },
     );
     let (materialized, reported) = match outcome {
-        Ok(JobOutcome::Parked) => {
-            self_writes.retract(workspace_id, &job.target_path, &job.content_sha256);
-            (false, PostCommitMaterializeOutcome::Parked)
-        }
+        Ok(JobOutcome::Parked) => (false, PostCommitMaterializeOutcome::Parked),
         Ok(JobOutcome::Completed | JobOutcome::AlreadyMaterialized) => {
             (true, PostCommitMaterializeOutcome::Applied)
         }
@@ -2168,28 +2092,6 @@ pub(super) fn materialize_expected_job(
             .0
         }
         JobStatus::Conflict | JobStatus::Cancelled => false,
-    }
-}
-
-pub(super) fn worse_materialize_outcome(
-    left: PostCommitMaterializeOutcome,
-    right: PostCommitMaterializeOutcome,
-) -> PostCommitMaterializeOutcome {
-    if materialize_outcome_severity(right) > materialize_outcome_severity(left) {
-        right
-    } else {
-        left
-    }
-}
-
-const fn materialize_outcome_severity(outcome: PostCommitMaterializeOutcome) -> u8 {
-    match outcome {
-        PostCommitMaterializeOutcome::Applied => 0,
-        PostCommitMaterializeOutcome::Superseded => 1,
-        PostCommitMaterializeOutcome::Skipped => 2,
-        PostCommitMaterializeOutcome::Parked => 3,
-        PostCommitMaterializeOutcome::Conflict => 4,
-        PostCommitMaterializeOutcome::Error => 5,
     }
 }
 
@@ -2266,11 +2168,122 @@ fn reconcile_settlement_attempts(
 }
 
 #[cfg(test)]
-mod rollback_identity_tests {
+mod replay_tests {
     use super::*;
     use dohc_engine_domain::binary_rollback_job_identity;
     use dohc_engine_storage::Preimage;
     use dohc_engine_testkit::ScratchDir;
+
+    #[test]
+    fn parked_write_only_retracts_its_own_identity() {
+        use dohc_engine_storage::capture_file_holds::CaptureFileHold;
+        struct Count(AtomicU64);
+        impl SelfWriteRecorder for Count {
+            fn record(&self, _: &str, _: &str, _: &str) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+            fn retract(&self, _: &str, _: &str, _: &str) {
+                self.0.fetch_sub(1, Ordering::Relaxed);
+            }
+            fn forget(&self, _: &str, _: &str) {
+                unreachable!()
+            }
+        }
+        let root = ScratchDir::new().unwrap();
+        let db = dohc_engine_testkit::engine_db_path(&root).unwrap();
+        let mut store = EngineStore::open(&db, 1).unwrap();
+        let job = pending_write("write-mat_test", "ws");
+        let holds = dohc_engine_files::PlacementHolds::from_holds(
+            "ws",
+            &[CaptureFileHold {
+                workspace_id: "ws".into(),
+                source_version_id: "main".into(),
+                object_id: "o".into(),
+                path: job.target_path.clone(),
+                observed_sha256: job.content_sha256.clone(),
+                observed_size: 5,
+                reason: "busy".into(),
+                observed_at_ms: 1,
+                attempt_count: 1,
+                retry_requested: false,
+            }],
+        );
+        let count = Count(AtomicU64::new(1));
+        assert_eq!(
+            materialize_pending_job(
+                &mut store,
+                root.path(),
+                "ws",
+                &job,
+                &count,
+                2,
+                &NoFaults,
+                Some(&holds)
+            ),
+            (false, PostCommitMaterializeOutcome::Parked)
+        );
+        assert_eq!(count.0.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn superseded_secret_switch_waits_for_temp_removal() {
+        use dohc_engine_storage::{MaterializationJobSpec, enqueue_job};
+        let root = ScratchDir::new().unwrap();
+        let db = dohc_engine_testkit::engine_db_path(&root).unwrap();
+        let mut store = EngineStore::open(&db, 1).unwrap();
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &NoFaults)
+            .unwrap();
+        let job = MaterializationJobSpec {
+            job_id: "version-switch-secret-mat_old".into(),
+            workspace_id: "ws".into(),
+            target_path: ".env".into(),
+            content_sha256: store.put_binary_blob(b"placeholder").unwrap(),
+            preimage: Preimage::Absent,
+            target_generation: 1,
+            now_ms: 1,
+        };
+        store
+            .write_with(&NoFaults, |tx| enqueue_job(tx, &job))
+            .unwrap();
+        let replay = |store: &mut EngineStore| {
+            replay_pending_materializations(
+                store,
+                root.path(),
+                MaterializationReplayScope {
+                    holds: None,
+                    workspace_id: "ws",
+                    self_writes: None,
+                    progress: None,
+                    file_outcomes_settled: true,
+                    released_hold_paths: None,
+                    planned_against_active_heads: false,
+                },
+                2,
+                &NoFaults,
+                None,
+                false,
+            )
+            .unwrap()
+        };
+        let status = |store: &EngineStore| {
+            store
+                .load_materialization_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .status
+        };
+        let temp = root.join(".dohc-write-version-switch-secret-mat-old.tmp");
+        std::fs::create_dir(&temp).unwrap();
+        assert_eq!(replay(&mut store).failed, 1);
+        assert_eq!(status(&store), JobStatus::Pending);
+        std::fs::remove_dir(&temp).unwrap();
+        std::fs::write(&temp, b"interrupted").unwrap();
+        assert_eq!(replay(&mut store).completed, 1);
+        assert_eq!(status(&store), JobStatus::Complete);
+        assert!(!temp.exists());
+        assert!(!root.join(".env").exists());
+    }
 
     fn pending_write(job_id: &str, workspace_id: &str) -> MaterializationJob {
         MaterializationJob {

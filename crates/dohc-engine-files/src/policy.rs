@@ -91,7 +91,7 @@ enum ReservedMode {
 }
 
 fn validate_workspace_path(path: &str, mode: ReservedMode) -> Option<String> {
-    if path.bytes().any(|byte| byte.is_ascii_control()) || is_absolute_path_like(path) {
+    if !canonical_workspace_path_meets_shared_bounds(path) || is_absolute_path_like(path) {
         return None;
     }
     let decoded = decode_until_stable(path);
@@ -103,10 +103,9 @@ fn validate_workspace_path(path: &str, mode: ReservedMode) -> Option<String> {
         if segment.is_empty() || *segment == "." {
             continue;
         }
-        if *segment == ".."
-            || segment
-                .chars()
-                .all(|character| character == '.' || character == ' ')
+        if segment
+            .chars()
+            .all(|character| character == '.' || character == ' ')
         {
             return None;
         }
@@ -119,9 +118,6 @@ fn validate_workspace_path(path: &str, mode: ReservedMode) -> Option<String> {
     if normalized.is_empty() {
         return None;
     }
-    if !canonical_workspace_path_meets_shared_bounds(&normalized) {
-        return None;
-    }
     let reserved = match mode {
         ReservedMode::Write => is_reserved_path(&normalized),
         ReservedMode::Read => is_dohc_metadata_path(&normalized),
@@ -132,7 +128,7 @@ fn validate_workspace_path(path: &str, mode: ReservedMode) -> Option<String> {
     Some(normalized)
 }
 
-fn is_absolute_path_like(path: &str) -> bool {
+pub(crate) fn is_absolute_path_like(path: &str) -> bool {
     if path.starts_with('/') || path.starts_with("\\\\") {
         return true;
     }
@@ -143,47 +139,28 @@ fn is_absolute_path_like(path: &str) -> bool {
         && matches!(bytes[2], b'/' | b'\\')
 }
 
-fn decode_until_stable(path: &str) -> String {
-    let mut decoded = path.to_owned();
-    loop {
-        let next = decode_one_pass(&decoded);
-        if next == decoded {
-            return decoded;
-        }
-        decoded = next;
-    }
-}
-
-fn decode_one_pass(path: &str) -> String {
-    let bytes = path.as_bytes();
-    let mut out = String::with_capacity(path.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let pair = [
-                bytes[index + 1].to_ascii_lowercase(),
-                bytes[index + 2].to_ascii_lowercase(),
-            ];
-            let replacement = match pair {
-                [b'2', b'5'] => Some('%'),
-                [b'2', b'e'] => Some('.'),
-                [b'2', b'f'] => Some('/'),
-                [b'5', b'c'] => Some('\\'),
-                _ => None,
-            };
-            if let Some(replacement) = replacement {
-                out.push(replacement);
-                index += 3;
+/// Only %25 can introduce another escape. Consume each nested pair once,
+/// then decode a final dot or separator, leaving unknown escapes intact.
+pub(crate) fn decode_until_stable(path: &str) -> String {
+    let mut parts = path.split('%');
+    let mut decoded = String::with_capacity(path.len());
+    decoded.push_str(parts.next().unwrap_or_default());
+    for part in parts {
+        let rest = part.trim_start_matches("25");
+        let replacement = match rest.as_bytes() {
+            [b'2', b'e' | b'E', ..] => '.',
+            [b'2', b'f' | b'F', ..] => '/',
+            [b'5', b'c' | b'C', ..] => '\\',
+            _ => {
+                decoded.push('%');
+                decoded.push_str(rest);
                 continue;
             }
-        }
-        let Some(character) = path[index..].chars().next() else {
-            break;
         };
-        out.push(character);
-        index += character.len_utf8();
+        decoded.push(replacement);
+        decoded.push_str(&rest[2..]);
     }
-    out
+    decoded
 }
 
 fn strip_windows_alias_suffix(segment: &str) -> &str {
@@ -220,9 +197,7 @@ fn has_ignored_segment(path: &str) -> bool {
 /// `dohc_engine_sync::classify_share_path` decides which relayed ops may
 /// replay, and `replay_share_delete` carries no floor of its own, so a delete
 /// of secret material is refused only while the boundary and this floor name
-/// the same secrets. They did, in two copies, by coincidence — a class added
-/// here alone made deletes of it replayable. One rule, one place, so a
-/// new class reaches both callers at once.
+/// the same secrets.
 ///
 /// The search floor (`search_policy.rs`) reads the same rule through
 /// [`segments_are_secret`], keeping its own per-platform normalization:
@@ -311,6 +286,18 @@ mod tests {
                 ".env.sample.",
             ],
         );
+    }
+
+    #[test]
+    fn workspace_path_limit_applies_before_decoding() {
+        let path = format!(
+            "{}%252e",
+            "a".repeat(MAX_CANONICAL_WORKSPACE_PATH_BYTES - 5)
+        );
+        assert_cases(PathClassification::Tracked, &[&path]);
+        let over = format!("{path}b");
+        assert_cases(PathClassification::Ignored, &[&over]);
+        assert_cases_read(PathClassification::Ignored, &[&over]);
     }
 
     #[test]
