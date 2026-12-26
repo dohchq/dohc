@@ -299,7 +299,7 @@ export default function OwnerCanvas({
 
   const [needFiles, setNeedFiles] = useState(false);
   const files = useHomeFiles(session, needFiles, answer);
-  const cache = useBlobPreviewCache(session);
+  const cache = useBlobPreviewCache(accountKnown ? session : null);
   const ended = useCallback(
     (reason: Ended) => (reason === "signed-out" ? onSessionEnded() : recheck()),
     [onSessionEnded, recheck],

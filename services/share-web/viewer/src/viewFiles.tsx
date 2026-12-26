@@ -8,11 +8,12 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { parsePublicExcalidrawScene } from "./excalidraw";
+import { parsePublicExcalidrawScene, type PublicExcalidrawScene } from "./excalidraw";
 import { useImageRetryHandlers } from "./imageRetry";
 import { MarkdownContent } from "./MarkdownContent";
 import { DohcMark, Icon, fileIcon } from "./icons";
@@ -39,7 +40,7 @@ import {
 export const ExcalidrawView = lazy(() => import("./ExcalidrawView"));
 
 export class ExcalidrawRenderBoundary extends Component<
-  { children: ReactNode; fallback: ReactNode },
+  { children: ReactNode; onError: () => void },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -48,8 +49,12 @@ export class ExcalidrawRenderBoundary extends Component<
     return { failed: true };
   }
 
+  componentDidCatch() {
+    this.props.onError();
+  }
+
   render(): ReactNode {
-    return this.state.failed ? this.props.fallback : this.props.children;
+    return this.state.failed ? null : this.props.children;
   }
 }
 
@@ -747,7 +752,7 @@ export function FileTree(props: {
   );
 }
 
-export function FileView(props: {
+interface FileViewProps {
   session: string;
   file: SharedFile;
   files: SharedFile[];
@@ -756,39 +761,53 @@ export function FileView(props: {
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
   /** The page names a file that `files` lacks, as when only this file has been read. */
   onMissingFile?: () => void;
-}) {
+}
+
+export function FileView(props: FileViewProps) {
+  // A new object at the same path is a different file. Without an object ID
+  // we can't distinguish a save from a replacement, so reset on each hash.
+  const { file, session } = props;
+  const identity = file.objectId ?? file.blobSha256;
+  return (
+    <FilePreview
+      key={JSON.stringify([session, file.path, identity, file.contentKind])}
+      {...props}
+    />
+  );
+}
+
+type Preview =
+  | TextPreview
+  | { status: "drawing"; scene: PublicExcalidrawScene }
+  | { status: "refreshing" | "unavailable" };
+
+function FilePreview(props: FileViewProps) {
   const missing = useRef(false);
   const cacheKey = `${props.session}:${props.file.blobSha256}`;
-  const initial = props.cache?.get(cacheKey);
-  const [previewText, setPreviewText] = useState<string | null>(
-    initial?.status === "ready" ? initial.text : null,
-  );
-  const [previewIsDownload, setPreviewIsDownload] = useState(initial?.status === "download");
-  const [fileStatus, setFileStatus] = useState<"ready" | "refreshing" | "unavailable">("ready");
+  const [preview, setPreview] = useState<Preview>();
   const [readAttempt, setReadAttempt] = useState(0);
-  const rendersMarkdown = props.file.contentKind === "text" && isMarkdown(props.file.path);
-  const rendersExcalidraw = props.file.contentKind === "text" && isExcalidraw(props.file.path);
-  // Any other text file shows its source as plain text, never as markup.
-  const rendersSourceText =
-    props.file.contentKind === "text" &&
-    !rendersMarkdown &&
-    !rendersExcalidraw &&
-    !isRasterImage(props.file.path);
-  const rendersTextPreview = rendersMarkdown || rendersExcalidraw || rendersSourceText;
+  const rendersTextPreview = props.file.contentKind === "text" && !isRasterImage(props.file.path);
+  const rendersExcalidraw = isExcalidraw(props.file.path);
   const fileMap = useMemo(
     () => new Map(props.files.map((file) => [file.path, file])),
     [props.files],
   );
-  useEffect(() => {
-    let current = true;
-    const cached = readAttempt === 0 && rendersTextPreview ? props.cache?.get(cacheKey) : undefined;
-    setPreviewText(cached?.status === "ready" ? cached.text : null);
-    setPreviewIsDownload(cached?.status === "download");
-    setFileStatus("ready");
-    if (!rendersTextPreview || cached)
-      return () => {
-        current = false;
-      };
+  // Cancel a superseded read at commit and replace any old status before paint.
+  useLayoutEffect(() => {
+    if (!rendersTextPreview) return;
+    const show = (value: TextPreview) => {
+      if (rendersExcalidraw && value.status === "ready") {
+        const scene = parsePublicExcalidrawScene(value.text);
+        setPreview(scene ? { status: "drawing", scene } : { status: "download" });
+      } else setPreview(value);
+    };
+    const cached = props.cache?.get(cacheKey);
+    if (cached) return show(cached);
+    // Only a completed preview can stay while the next read runs. Errors
+    // and download links belong to the exact revision that produced them.
+    setPreview((last) =>
+      last?.status === "ready" || last?.status === "drawing" ? last : undefined,
+    );
     const abortController = new AbortController();
     void apiWithThrottleRetry(
       props.session,
@@ -797,30 +816,34 @@ export function FileView(props: {
     )
       .then(async (response) => {
         if (!response.ok) throw new ViewResponseError(response.status);
-        const preview = await readTextPreview(response);
-        if (!current) return;
-        props.cache?.set(cacheKey, preview);
-        if (preview.status === "download") setPreviewIsDownload(true);
-        else setPreviewText(preview.text);
+        const value = await readTextPreview(response);
+        if (abortController.signal.aborted) return;
+        props.cache?.set(cacheKey, value);
+        show(value);
       })
       .catch(async (error: unknown) => {
-        if (!current || abortController.signal.aborted) return;
+        if (abortController.signal.aborted) return;
         props.cache?.clear();
         if (!(error instanceof ViewResponseError) || error.status !== 404) {
-          setFileStatus("unavailable");
+          setPreview({ status: "unavailable" });
           return;
         }
-        setFileStatus("refreshing");
+        setPreview({ status: "refreshing" });
         const changed = await props.onStaleBlob(props.file.path, props.file.blobSha256);
-        if (current && !abortController.signal.aborted && !changed) {
-          setFileStatus("unavailable");
+        if (!abortController.signal.aborted && !changed) {
+          setPreview({ status: "unavailable" });
         }
       });
-    return () => {
-      current = false;
-      abortController.abort();
-    };
-  }, [cacheKey, props.cache, props.file.path, props.onStaleBlob, readAttempt, rendersTextPreview]);
+    return () => abortController.abort();
+  }, [
+    cacheKey,
+    props.cache,
+    props.file.path,
+    props.onStaleBlob,
+    readAttempt,
+    rendersTextPreview,
+    rendersExcalidraw,
+  ]);
 
   const onMissingFile = props.onMissingFile;
   useEffect(() => {
@@ -833,10 +856,10 @@ export function FileView(props: {
     return value;
   };
 
-  if (fileStatus === "refreshing") {
+  if (preview?.status === "refreshing") {
     return <p className="file-status muted">This file changed. Refreshing.</p>;
   }
-  if (fileStatus === "unavailable") {
+  if (preview?.status === "unavailable") {
     return (
       <div role="alert">
         <p className="file-status muted">This file isn't available right now.</p>
@@ -850,14 +873,11 @@ export function FileView(props: {
       </div>
     );
   }
-  if (rendersMarkdown) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
+  if (rendersTextPreview && !preview) return <FileLoading />;
+  if (preview?.status === "ready" && isMarkdown(props.file.path)) {
     return (
       <MarkdownContent
-        markdown={previewText}
+        markdown={preview.text}
         resolveImage={(href) =>
           found(href, resolveSharedImage(href, props.file.path, fileMap, props.session))
         }
@@ -869,32 +889,20 @@ export function FileView(props: {
       />
     );
   }
-  if (rendersExcalidraw) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
-    const scene = parsePublicExcalidrawScene(previewText);
-    if (!scene) return <DownloadCard file={props.file} session={props.session} />;
+  if (preview?.status === "drawing") {
     return (
-      <ExcalidrawRenderBoundary
-        key={props.file.blobSha256}
-        fallback={<DownloadCard file={props.file} session={props.session} />}
-      >
+      <ExcalidrawRenderBoundary onError={() => setPreview({ status: "download" })}>
         <Suspense fallback={<FileLoading />}>
-          <ExcalidrawView scene={scene} />
+          <ExcalidrawView scene={preview.scene} />
         </Suspense>
       </ExcalidrawRenderBoundary>
     );
   }
-  if (rendersSourceText) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
+  // Any other text file shows its source as plain text, never as markup.
+  if (preview?.status === "ready") {
     return (
       <pre className="source-text">
-        <code>{previewText}</code>
+        <code>{preview.text}</code>
       </pre>
     );
   }

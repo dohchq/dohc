@@ -215,7 +215,6 @@ function FileBody(
   const readView = (
     <>
       <FileView
-        key={`${file.path}\n${file.blobSha256}`}
         session={`owner.${props.workspaceId}`}
         file={file}
         files={files === "too-many" ? NO_FILES : (files as SharedFile[])}
