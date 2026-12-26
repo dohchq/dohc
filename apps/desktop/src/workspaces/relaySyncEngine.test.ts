@@ -298,6 +298,23 @@ describe("large files", () => {
     await sync.stop();
   });
 
+  it("keeps an unfinished upload pending during a newer edit's debounce", async () => {
+    const sync = engine({ capture: capture() });
+    sendLargeFilesMock.mockImplementationOnce(async () => {
+      sync.queueSync();
+      return { ...sent, hasChanges: true, hasMore: true };
+    });
+    await sync.start();
+    expect(pushMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    await sync.stop();
+  });
+
   it("resume after an ordinary push during a long download", async () => {
     sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
     const operations = mockOperations();
