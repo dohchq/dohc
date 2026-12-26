@@ -196,6 +196,29 @@ it("keeps a retried rename visible through a failed request", async () => {
   expect(screen.getByLabelText<HTMLSelectElement>("Change").value).toBe("renameField");
   expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(change.name);
 });
+it("requires a new selection when a retried rename lost its field", () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(27),
+    name: "Given name",
+  };
+  const onPrepare = vi.fn(() => deferred<DatasetMigrationPreparation>().promise);
+  setup({ retry: { change }, onPrepare });
+  const field = screen.getByLabelText<HTMLSelectElement>("Field");
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Rename" });
+  expect(field.value).toBe("");
+  expect(screen.getByText(/That field is no longer available/)).toBeTruthy();
+  expect(submit.disabled).toBe(true);
+  expect(onPrepare).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: id(3) } });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Surname" } });
+  fireEvent.click(submit);
+  expect(onPrepare).toHaveBeenCalledExactlyOnceWith(
+    { ...change, fieldId: id(3), name: "Surname" },
+    expect.any(AbortSignal),
+  );
+});
 function calendar(saving = Promise.resolve()) {
   const { result } = renderHook(
     () => {

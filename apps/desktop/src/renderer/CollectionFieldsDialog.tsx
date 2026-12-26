@@ -183,6 +183,13 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   const locked = useRef(false);
   const selectedField = columns.find((field) => field.fieldId === fieldId);
   const selectedRemovableField = removableFields.find((field) => field.fieldId === fieldId);
+  const choicesFor = (change: DatasetSchemaChange["kind"]) =>
+    change === "removeField"
+      ? removableFields
+      : change === "changeField"
+        ? columns.filter((field) => field.type !== "vector")
+        : columns;
+  const needsField = kind === "renameField" || kind === "changeField" || kind === "removeField";
   const setControlRef = (target: DialogErrorTarget, element: HTMLElement | null) => {
     controls.current[target] = element;
   };
@@ -379,6 +386,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   }
   function prepare(button?: string) {
     if (locked.current || !active.current) return;
+    if (!button && needsField && !fieldId) return;
     const result = button
       ? parseSchemaChange({ kind: "addButton", tableId: props.tableId, name: button })
       : validateDraft();
@@ -516,7 +524,20 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     setError(null);
     // The notice can reopen this dialog after a refresh. Keep the submitted values visible if the change is refused.
     if (change.kind !== "addButton") setKind(change.kind);
-    if ("fieldId" in change) selectField(change.fieldId);
+    if ("fieldId" in change) {
+      const choices = choicesFor(change.kind);
+      if (!choices.some((field) => field.fieldId === change.fieldId)) {
+        selectField("");
+        setError({
+          target: "form",
+          message: choices.length
+            ? "That field is no longer available. Choose a field to continue."
+            : "No fields are available for this change.",
+        });
+        return;
+      }
+      selectField(change.fieldId);
+    }
     if (change.kind === "addField") {
       const { field } = change;
       setName(field.name);
@@ -627,27 +648,12 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               const next = event.target.value as DatasetSchemaChange["kind"];
               setKind(next);
               setError(null);
-              if (next === "renameField") {
+              if (next === "renameField" || next === "changeField" || next === "removeField") {
+                const choices = choicesFor(next);
                 selectField(
-                  columns.some((field) => field.fieldId === fieldId)
+                  choices.some((field) => field.fieldId === fieldId)
                     ? fieldId
-                    : (columns[0]?.fieldId ?? ""),
-                );
-                return;
-              }
-              if (next === "changeField") {
-                selectField(
-                  selectedField?.type === "vector" || !selectedField
-                    ? (columns.find((field) => field.type !== "vector")?.fieldId ?? "")
-                    : fieldId,
-                );
-                return;
-              }
-              if (next === "removeField") {
-                selectField(
-                  removableFields.some((field) => field.fieldId === fieldId)
-                    ? fieldId
-                    : (removableFields[0]?.fieldId ?? ""),
+                    : (choices[0]?.fieldId ?? ""),
                 );
                 return;
               }
@@ -672,12 +678,14 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             <option value="addField">Add field</option>
             <option value="renameField">Rename field</option>
             <option value="changeField">Edit field</option>
-            {removableFields.length > 0 && <option value="removeField">Remove field</option>}
+            {(removableFields.length > 0 || kind === "removeField") && (
+              <option value="removeField">Remove field</option>
+            )}
             <option value="renameTable">{props.canvas ? "Rename list" : "Rename table"}</option>
             {!props.canvas && <option value="renameCollection">Rename Collection</option>}
           </select>
         </label>
-        {(kind === "renameField" || kind === "changeField" || kind === "removeField") && (
+        {needsField && (
           <label className="text-[12px] text-muted">
             Field
             <select
@@ -687,10 +695,12 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               value={fieldId}
               onChange={(event) => selectField(event.target.value)}
             >
-              {(kind === "removeField"
-                ? removableFields
-                : columns.filter((field) => kind !== "changeField" || field.type !== "vector")
-              ).map((field) => (
+              {!fieldId && (
+                <option value="" disabled>
+                  Choose a field
+                </option>
+              )}
+              {choicesFor(kind).map((field) => (
                 <option key={field.fieldId} value={field.fieldId}>
                   {field.name}
                 </option>
@@ -1098,7 +1108,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <SecondaryButton type="button" disabled={pending} onClick={props.onClose}>
             Cancel
           </SecondaryButton>
-          <PrimaryButton type="submit" disabled={pending}>
+          <PrimaryButton type="submit" disabled={pending || (needsField && !fieldId)}>
             {pending
               ? pendingKind === "addButton" || pendingKind === "addField"
                 ? "Adding…"
