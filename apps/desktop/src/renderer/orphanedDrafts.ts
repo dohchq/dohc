@@ -474,7 +474,7 @@ export function useOrphanedDraftPaths(workspaceId: string): ReadonlySet<string> 
 export function atRiskOrphanedDraftIds(): readonly number[] {
   const ids: number[] = [];
   for (const kept of drafts.values()) {
-    for (const draft of kept) if (!isOrphanedDraftStored(draft.id)) ids.push(draft.id);
+    for (const draft of kept) if (!isStoredDraftCurrent(draft.id)) ids.push(draft.id);
   }
   return ids;
 }
@@ -484,18 +484,15 @@ export function orphanedDraftPath(workspaceId: string, id: number): string | und
   return findWorkspaceDraft(workspaceId, (draft) => draft.id === id)?.path;
 }
 
-export function orphanedDraftStoreSettled(id: number): Promise<void> {
-  return storedDraftSettled(id);
-}
-
-export function isOrphanedDraftStored(id: number): boolean {
-  return isStoredDraftCurrent(id);
-}
+export {
+  storedDraftSettled as orphanedDraftStoreSettled,
+  isStoredDraftCurrent as isOrphanedDraftStored,
+};
 
 // Whether storage refused a draft it should keep. A path storage never keeps
 // stays in this run, behind the close warning.
 export function orphanedDraftStorageRefused(path: string, id: number): boolean {
-  return persistable(path) && !isStoredDraftPending(id) && !isOrphanedDraftStored(id);
+  return persistable(path) && !isStoredDraftPending(id) && !isStoredDraftCurrent(id);
 }
 
 export type OrphanedDraftRow = {
@@ -546,7 +543,7 @@ export function useAllOrphanedDrafts(): readonly OrphanedDraftRow[] {
             workspaceLabel,
             path,
             draft,
-            persisted: isOrphanedDraftStored(draft.id),
+            persisted: isStoredDraftCurrent(draft.id),
           });
         }
       }

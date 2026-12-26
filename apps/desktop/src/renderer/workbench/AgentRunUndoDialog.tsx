@@ -9,6 +9,8 @@ import {
 } from "@dohc/workspace-contracts/agent-run-undo";
 import { isCanvasLayoutPath } from "../../canvasFolder";
 import { bridge } from "../bridge";
+import { ipcErrorMessage } from "../ipcError";
+import { restoreReviewPaths } from "../restoreReviewPaths";
 import { saveWaitingEngineDocs, withClosedCleanEngineDocSessions } from "../collab/engineDocLease";
 import { Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
@@ -143,22 +145,28 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
 
   const plan = planQuery.value;
   const shownAgentName = plan?.agentName ?? props.agentName;
-  const { effectiveRestorable, effectiveSkipped } = useMemo(
-    () => ({
-      effectiveRestorable: plan?.restorable ?? [],
-      effectiveSkipped: [...(plan?.skipped ?? [])].sort((left, right) =>
-        comparePaths(left.path, right.path),
-      ),
-    }),
-    [plan],
-  );
+  const { effectiveRestorable, effectiveSkipped } = useMemo(() => {
+    const held = new Set(plan ? restoreReviewPaths(workspaceId) : []);
+    const effectiveSkipped = [...(plan?.skipped ?? [])];
+    const effectiveRestorable = (plan?.restorable ?? []).filter(({ path }) => {
+      if (!held.has(path)) return true;
+      effectiveSkipped.push({
+        path,
+        reason: "local-changes",
+        detail: "This window has unsaved changes to this file.",
+      });
+      return false;
+    });
+    effectiveSkipped.sort((left, right) => comparePaths(left.path, right.path));
+    return { effectiveRestorable, effectiveSkipped };
+  }, [plan, workspaceId]);
 
   const removesFiles = effectiveRestorable.some((item) => item.action === "delete");
   const reopen = onReopen ?? null;
   const errorIdentity = `agent-run-undo:${JSON.stringify([workspaceId, kind, agentRunId])}`;
 
   async function runUndo() {
-    if (runningRef.current || effectiveRestorable.length === 0) return;
+    if (!plan || runningRef.current || effectiveRestorable.length === 0) return;
     runningRef.current = true;
     setRunning(true);
     setStaleMessage(null);
@@ -173,7 +181,12 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
         workspaceId,
         targetPaths,
         async () => {
+          const held = new Set(restoreReviewPaths(workspaceId));
+          const reviewPaths = plan.restorable
+            .map((item) => item.path)
+            .filter((path) => held.has(path));
           result = await bridge().undoAgentRun({
+            ...(reviewPaths.length ? { reviewPaths } : {}),
             workspaceId,
             agentRunId,
             ...(isRestoreBatch ? { kind } : {}),
@@ -366,11 +379,12 @@ export function AgentRunUndoDialog(props: AgentRunUndoDialogProps) {
             <div className="flex items-start gap-2 text-[13px] text-danger">
               <TriangleAlert size={15} aria-hidden className="mt-0.5 shrink-0" />
               <span>
-                {planQuery.error instanceof Error
-                  ? planQuery.error.message
-                  : isRestoreBatch
+                {ipcErrorMessage(
+                  planQuery.error,
+                  isRestoreBatch
                     ? "dohc could not check the files for this undo."
-                    : "dohc could not check the files for this agent run."}
+                    : "dohc could not check the files for this agent run.",
+                )}
               </span>
             </div>
             <SecondaryButton size="compact" onClick={() => void planQuery.retry()}>

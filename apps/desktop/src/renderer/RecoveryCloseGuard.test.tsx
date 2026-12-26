@@ -43,6 +43,12 @@ import {
 
 let disk = draftFilesForTests();
 
+function dispatchUnload() {
+  const event = new Event("beforeunload", { cancelable: true });
+  act(() => void window.dispatchEvent(event));
+  return event;
+}
+
 function seedStoredDraft(): void {
   disk.set(
     "00000000-0000-4000-8000-000000000007",
@@ -152,10 +158,7 @@ describe("RecoveryCloseGuard", () => {
     );
     screen.getByTestId("app-content");
 
-    const first = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(first);
-    });
+    const first = dispatchUnload();
     expect(
       first.defaultPrevented,
       "close guard: remove the beforeunload interception. The close proceeds unannounced and every set-aside edit dies with it.",
@@ -188,16 +191,10 @@ describe("RecoveryCloseGuard", () => {
     expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
 
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
-    const second = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(second);
-    });
+    dispatchUnload();
     await user.click(await screen.findByTestId("recovery-close-anyway"));
     expect(closeSpy).toHaveBeenCalled();
-    const third = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(third);
-    });
+    const third = dispatchUnload();
     expect(third.defaultPrevented).toBe(false);
     closeSpy.mockRestore();
   });
@@ -310,10 +307,7 @@ describe("RecoveryCloseGuard", () => {
     expect(anyway.textContent).toBe("Reload anyway");
     await user.click(anyway);
     expect(reloadRenderer).toHaveBeenCalledOnce();
-    const unload = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(unload);
-    });
+    const unload = dispatchUnload();
     expect(unload.defaultPrevented).toBe(false);
   });
 
@@ -362,10 +356,7 @@ describe("RecoveryCloseGuard with working storage", () => {
         <div />
       </RecoveryCloseGuard>,
     );
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(event);
-    });
+    const event = dispatchUnload();
     expect(event.defaultPrevented).toBe(true);
     await screen.findByTestId("recovery-close-warning");
     const rows = screen.getAllByTestId("recovery-list-row");
@@ -435,10 +426,7 @@ describe("main.tsx composition", () => {
       expect(addEventListenerSpy).toHaveBeenCalledWith("beforeunload", expect.any(Function)),
     );
 
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(event);
-    });
+    const event = dispatchUnload();
     expect(event.defaultPrevented).toBe(true);
     await screen.findByTestId("recovery-close-warning");
     // The dialog names the at-risk draft, and only it: importing main.tsx
@@ -555,14 +543,6 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     );
   }
 
-  function dispatchUnload(): Event {
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    return event;
-  }
-
   it("a close waits for the whole queued tail, then closes on its own", async () => {
     const { settleSave, awaitStaged } = stubWriteBridge();
     renderGuardWithHost();
@@ -641,11 +621,7 @@ describe("RecoveryCloseGuard with another account's unfinished work", () => {
         values: { Town: value },
       }),
     );
-  const unload = () => {
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => void window.dispatchEvent(event));
-    return event.defaultPrevented;
-  };
+  const unload = () => dispatchUnload().defaultPrevented;
   afterEach(() => {
     resetAccountNoticesForTests();
     resetListAccountForTests();
@@ -771,14 +747,6 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     return { change, lose, answers };
   }
 
-  function dispatchUnload(): Event {
-    const event = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(event);
-    });
-    return event;
-  }
-
   function renderGuard() {
     return render(
       <RecoveryCloseGuard>
@@ -865,10 +833,7 @@ it("holds last-window unload until pending Y.Doc deliveries and their main check
         <span>Workspace</span>
       </RecoveryCloseGuard>,
     );
-    const unload = new Event("beforeunload", { cancelable: true });
-    act(() => {
-      window.dispatchEvent(unload);
-    });
+    const unload = dispatchUnload();
     expect(unload.defaultPrevented).toBe(true);
     expect(close).not.toHaveBeenCalled();
     await act(async () => {

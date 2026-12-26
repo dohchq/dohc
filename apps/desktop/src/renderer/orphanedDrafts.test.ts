@@ -66,12 +66,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetOrphanedDrafts();
   vi.unstubAllGlobals();
 });
 
 it("reports workspace-scoped set-aside paths from memory and storage across restart", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
   const id = captureOrphanedDraft("workspace", "a.md", "Owner text KEEP");
   captureOrphanedDraft("other", "b.md", "Other text");
   expect(retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
@@ -80,14 +79,9 @@ it("reports workspace-scoped set-aside paths from memory and storage across rest
   next.dismissOrphanedDraft("workspace", "a.md", id);
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual([]);
   next.resetOrphanedDrafts();
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("lets go of a removed home's edits, but not of text it has not saved yet", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
-  await loadDraftFiles();
   captureOrphanedDraft("removed", "a.md", "agreed");
   const newer = captureOrphanedDraft("removed", "b.md", "seen");
   await draftFileWritesSettled();
@@ -103,14 +97,9 @@ it("lets go of a removed home's edits, but not of text it has not saved yet", as
     "typed since",
   ]);
   expect(atRiskOrphanedDraftIds()).toEqual([newer]);
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("leaves another window's copy alone when main deletes this one's with its home", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
-  await loadDraftFiles();
   captureOrphanedDraft("removed", "a.md", "same text", {
     objectId: "object",
     updateBase64: "AAA=",
@@ -124,13 +113,9 @@ it("leaves another window's copy alone when main deletes this one's with its hom
   await draftFileWritesSettled();
   expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
   expect([...disk.files.keys()]).toEqual([theirs]);
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("retains the visible and stored draft when main cannot discard its matching copy", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
   vi.stubGlobal("crypto", webcrypto);
   stubBridge({
     discardLiveDraftRecovery: vi.fn(async () => {
@@ -146,8 +131,6 @@ it("retains the visible and stored draft when main cannot discard its matching c
   const next = await relaunch();
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
   next.resetOrphanedDrafts();
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 function seedStoredDrafts(rows: readonly object[]): void {
@@ -158,10 +141,6 @@ function storedText(): string {
 }
 
 describe("orphanedDrafts remap", () => {
-  afterEach(() => {
-    resetOrphanedDrafts();
-  });
-
   it("merges into the target's existing drafts instead of overwriting", () => {
     captureOrphanedDraft("ws-1", "target.md", "already there");
     captureOrphanedDraft("ws-1", "a.md", "moving in");
@@ -175,8 +154,6 @@ describe("orphanedDrafts remap", () => {
 
 describe("orphanedDrafts persistence", () => {
   afterEach(() => {
-    resetOrphanedDrafts();
-    disk.clear();
     vi.restoreAllMocks();
   });
 

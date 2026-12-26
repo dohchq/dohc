@@ -1,6 +1,5 @@
 import { CircleAlert, Clock } from "lucide-react";
 import { useMemo } from "react";
-import type { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { bridge } from "./bridge";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "./workspace/workspaceSession";
@@ -13,11 +12,6 @@ import {
   buildUnifiedDiffLines,
   computeTextDiff,
 } from "./workbench/unifiedDiff";
-
-export type HeldChangeRead =
-  | { kind: "loading" }
-  | { kind: "failed" }
-  | { kind: "ready"; change: HeldChange | null };
 
 const TITLE_ID = "held-change-title";
 
@@ -35,12 +29,18 @@ export function HeldChangeDialog(props: {
     key: JSON.stringify([props.workspaceId, props.path]),
     load: () => bridge().readHeldChange({ workspaceId: props.workspaceId, path: props.path }),
   });
-  const read: HeldChangeRead =
-    query.pending || (query.value === undefined && query.error === null)
-      ? { kind: "loading" }
-      : query.error !== null
-        ? { kind: "failed" }
-        : { kind: "ready", change: query.value!.change };
+  const loading = query.pending || (query.value === undefined && query.error === null);
+  const failed = !loading && query.error !== null;
+  const change = loading || failed ? undefined : query.value?.change;
+  const sides = change && "held" in change ? change : null;
+  // dohc refuses a preview it can't make equal to what saving writes.
+  const unavailable = change && "unavailable" in change ? change.unavailable : null;
+  const diff = useMemo(
+    () => (sides ? computeTextDiff(sides.file ?? undefined, sides.held, 800) : null),
+    [sides],
+  );
+  const lines = useMemo(() => (diff ? buildUnifiedDiffLines(diff) : null), [diff]);
+  const name = props.path.split("/").at(-1) ?? props.path;
   return (
     <Overlay
       onClose={props.onClose}
@@ -53,35 +53,6 @@ export function HeldChangeDialog(props: {
           "dohc-elevated dohc-pop-in flex max-h-[85vh] w-[min(760px,calc(100vw-32px))] flex-col rounded-xl border border-line bg-panel text-ink",
       }}
     >
-      <HeldChangeCard
-        path={props.path}
-        read={read}
-        onRetry={() => void query.retry()}
-        onClose={props.onClose}
-      />
-    </Overlay>
-  );
-}
-
-/** The review's contents without its overlay, which the states page draws in place. */
-export function HeldChangeCard(props: {
-  path: string;
-  read: HeldChangeRead;
-  onRetry: () => void;
-  onClose: () => void;
-}) {
-  const change = props.read.kind === "ready" ? props.read.change : null;
-  const sides = change && "held" in change ? change : null;
-  // dohc refuses a preview it can't make equal to what saving writes.
-  const unavailable = change && "unavailable" in change ? change.unavailable : null;
-  const diff = useMemo(
-    () => (sides ? computeTextDiff(sides.file ?? undefined, sides.held, 800) : null),
-    [sides],
-  );
-  const lines = useMemo(() => (diff ? buildUnifiedDiffLines(diff) : null), [diff]);
-  const name = props.path.split("/").at(-1) ?? props.path;
-  return (
-    <>
       <div className="flex flex-col gap-2 border-b border-line px-6 py-4">
         <div className="flex items-center gap-3">
           <h2
@@ -110,20 +81,20 @@ export function HeldChangeCard(props: {
         )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-6">
-        {props.read.kind === "loading" ? <PendingState label="Reading the held change…" /> : null}
-        {props.read.kind === "failed" ? (
-          <ReadFailed testId="held-change-failed" onRetry={props.onRetry}>
+        {loading ? <PendingState label="Reading the held change…" /> : null}
+        {failed ? (
+          <ReadFailed testId="held-change-failed" onRetry={query.retry}>
             dohc could not read the held change.
           </ReadFailed>
         ) : null}
         {unavailable === "fileUnreadable" ? (
-          <ReadFailed testId="held-change-file-unreadable" onRetry={props.onRetry}>
+          <ReadFailed testId="held-change-file-unreadable" onRetry={query.retry}>
             dohc could not read this file to compare it.
           </ReadFailed>
         ) : null}
         {/* Sync can finish while the review is open, so this one retries. */}
         {unavailable === "waitingForSync" ? (
-          <ReadFailed testId="held-change-waiting" waiting onRetry={props.onRetry}>
+          <ReadFailed testId="held-change-waiting" waiting onRetry={query.retry}>
             Waiting for edits to sync.
           </ReadFailed>
         ) : null}
@@ -132,7 +103,7 @@ export function HeldChangeCard(props: {
             dohc cannot preview this change.
           </p>
         ) : null}
-        {props.read.kind === "ready" && change === null ? (
+        {change === null ? (
           <p data-testid="held-change-gone" className="m-0 text-[13px] text-muted">
             dohc no longer holds a change to this note.
           </p>
@@ -151,7 +122,7 @@ export function HeldChangeCard(props: {
       <div className="flex justify-end border-t border-line px-6 py-4">
         <SecondaryButton onClick={props.onClose}>Close</SecondaryButton>
       </div>
-    </>
+    </Overlay>
   );
 }
 

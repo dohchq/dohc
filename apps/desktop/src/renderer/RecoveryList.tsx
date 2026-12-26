@@ -65,32 +65,21 @@ export function DismissDraftControls(props: { onDismiss: () => void | Promise<vo
     );
   }
   return (
-    <DismissConfirm
-      dismissing={dismissing}
-      onDismiss={dismiss}
-      onKeep={() => setConfirming(false)}
-    />
-  );
-}
-
-// What Dismiss turns into. The states page draws it too.
-export function DismissConfirm(props: {
-  dismissing: boolean;
-  onDismiss: () => void;
-  onKeep: () => void;
-}) {
-  return (
     <span className="flex items-center gap-2">
       <span className="text-[12px] text-danger">Deletes the only copy.</span>
       <DangerButton
         size="row"
         data-testid="recovery-dismiss-confirm"
-        disabled={props.dismissing}
-        onClick={props.onDismiss}
+        disabled={dismissing}
+        onClick={dismiss}
       >
         Dismiss edit
       </DangerButton>
-      <SecondaryButton size="row" data-testid="recovery-dismiss-cancel" onClick={props.onKeep}>
+      <SecondaryButton
+        size="row"
+        data-testid="recovery-dismiss-cancel"
+        onClick={() => setConfirming(false)}
+      >
         Keep
       </SecondaryButton>
     </span>
