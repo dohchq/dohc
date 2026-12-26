@@ -29,6 +29,7 @@ describe("phone sketch server operations", () => {
       readOnly: true,
     };
     expect(SketchReadResult.parse(scene)).toEqual(scene);
+    expect(SketchReadResult.safeParse({ ...scene, readOnly: "true" }).success).toBe(false);
     expect(
       SketchReadResult.safeParse({
         ...scene,

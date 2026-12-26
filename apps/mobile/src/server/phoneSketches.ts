@@ -45,7 +45,8 @@ export type SketchScene = Readonly<Omit<z.output<typeof SketchScene>, "elements"
 };
 
 export const SketchReadResult = z.union([
-  SketchScene.extend({ kind: z.literal("sketch") }),
+  // Stored sketches have already been normalized by the wire reader. Reject a damaged flag.
+  SketchScene.extend({ kind: z.literal("sketch"), readOnly: z.literal(true).optional() }),
   z.object({ kind: z.enum(["missing", "too-large", "invalid"]) }),
 ]);
 export type SketchReadResult =

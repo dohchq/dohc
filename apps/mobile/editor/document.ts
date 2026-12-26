@@ -176,6 +176,13 @@ export function mountDocument(page: PageConfig) {
   let postedIds = "";
   const emptyLabel = page.emptyPropertyLabel ?? "—";
   let activeDoc: Y.Doc | null = null;
+  // The static read owns its properties document. The live provider owns its own document.
+  let readDoc: Y.Doc | null = null;
+  const releaseRead = () => {
+    readDoc?.destroy();
+    readDoc = null;
+  };
+  window.addEventListener("pagehide", releaseRead, { once: true });
   const endEditing = () => {
     (document.activeElement as HTMLElement | null)?.blur();
     window.getSelection()?.removeAllRanges();
@@ -183,6 +190,7 @@ export function mountDocument(page: PageConfig) {
   const renderProperties = (doc: Y.Doc | null) => {
     if (!doc) {
       title.textContent = page.title;
+      icon.textContent = "";
       icon.hidden = true;
       propertyList.replaceChildren();
       propertyList.hidden = true;
@@ -190,10 +198,13 @@ export function mountDocument(page: PageConfig) {
     }
     const values = frontmatterMapValues(doc.getMap("frontmatter"));
     // Reserved metadata belongs above the body. Named Collection fields stay in the property list.
-    const identity = (key: "title" | "icon") =>
-      propertyFields.some((field) => field.name === key)
-        ? ""
-        : formatProperty(values[key], undefined, {}, "").trim();
+    const identity = (key: "title" | "icon") => {
+      if (propertyFields.some((field) => field.name === key && field.type !== "button")) return "";
+      const value = values[key];
+      return typeof value === "boolean"
+        ? String(value)
+        : formatProperty(value, undefined, {}, "").trim();
+    };
     title.textContent = identity("title") || page.title;
     icon.textContent = identity("icon");
     icon.hidden = !icon.textContent;
@@ -296,17 +307,21 @@ export function mountDocument(page: PageConfig) {
     delete app.__dohcCopyMarkdown;
     toolbar.detach();
     showsNote = false;
+    releaseRead();
     body.replaceChildren();
     // Only the live session mounts an editor. A read needs the properties and the static body.
     const drawn = readNote(markdown);
-    if (drawn === null) {
+    if (!drawn || !opensFormat(drawn.doc)) {
       activeDoc = null;
       renderProperties(null);
+      if (drawn) {
+        drawn.doc.destroy();
+        return refuseFormat();
+      }
       body.append(element("pre", "source", markdown));
       return;
     }
-    if (!opensFormat(drawn.doc)) return refuseFormat();
-    activeDoc = drawn.doc;
+    readDoc = activeDoc = drawn.doc;
     showsNote = true;
     renderProperties(drawn.doc);
     app.__dohcCopyMarkdown = () => post("markdown", { markdown: copiedMarkdown(markdown) });
@@ -352,6 +367,7 @@ export function mountDocument(page: PageConfig) {
       endEditing,
       toolbar,
       onPropertiesDoc(doc) {
+        releaseRead();
         activeDoc = doc;
         renderProperties(doc);
       },

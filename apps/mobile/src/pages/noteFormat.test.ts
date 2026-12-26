@@ -242,6 +242,8 @@ describe("a newer read of the page", () => {
     };
 
   it("binds no editor to a newer read in a format it doesn't know, leaves no copy or edit bound, and tells the app", () => {
+    const first = markdownToYDoc("---\ntitle: Vacation\nicon: 🌴\nOwner: Ada\n---\nPacking list");
+    hoisted.readDoc = first;
     mountDocument(page);
     hoisted.readDoc = note(3);
     app().__dohcReplaceRead("Packing list");
@@ -249,6 +251,10 @@ describe("a newer read of the page", () => {
     expect(hoisted.mounted).toHaveLength(0);
     expect(hoisted.posted).toContain("unsupportedFormat");
     expect(app().__dohcCopyMarkdown).toBeUndefined();
+    expect(rootEl.children.find((node) => node.className === "title")?.textContent).toBe("Trip");
+    expect(rootEl.children.find((node) => node.className === "properties")?.hidden).toBe(true);
+    expect(first.isDestroyed).toBe(true);
+    expect(hoisted.readDoc.isDestroyed).toBe(true);
   });
 });
 
@@ -258,6 +264,16 @@ describe("a page that can't be edited here", () => {
       __dohcCopyMarkdown(): void;
       __dohcReplaceRead(markdown: string): void;
     };
+
+  it("shows reserved scalar metadata even when a button shares its name", () => {
+    mountDocument({
+      ...page,
+      markdown: "---\ntitle: false\nicon: true\n---\nPacking list",
+      propertyFields: [{ name: "title", type: "button" }],
+    });
+    expect(rootEl.children.find((node) => node.className === "title")?.textContent).toBe("false");
+    expect(rootEl.children.find((node) => node.className === "icon")?.textContent).toBe("true");
+  });
 
   it("keeps a Collection’s named title and icon in the properties", () => {
     mountDocument({
