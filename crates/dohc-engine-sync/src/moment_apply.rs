@@ -702,10 +702,11 @@ pub(crate) fn redelivered_conflicts_opened(
     if envelope.op_kind != "moment.append" {
         return Ok(0);
     }
-    let payload: MomentAppendPayload =
-        Deserialize::deserialize(&envelope.payload).map_err(|_| SyncError::InvalidInput {
-            reason: "moment.append payload is malformed",
-        })?;
+    // A malformed operation can be redelivered after its refusal was
+    // committed. It never opened a conflict, so don't stop the pull.
+    let Ok(payload) = MomentAppendPayload::deserialize(&envelope.payload) else {
+        return Ok(0);
+    };
     store.read_with(|conn| {
         conn.query_row(
             "SELECT COUNT(*) FROM conflicts \

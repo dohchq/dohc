@@ -1859,6 +1859,59 @@ fn moment_delete_with_unsettled_lineage_stays_unacked() {
 }
 
 #[test]
+fn redelivering_a_refused_payload_opens_no_conflicts() {
+    let (_scratch, mut store) = test_store();
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    for kind in ["moment.append", "conflict.open"] {
+        let mut op = envelope(kind, 0, "ws", json!({}));
+        op.op_kind = kind.to_owned();
+        let mut apply = || {
+            apply_replication_envelope(&mut store, &mut cache, &op, &NoFaults, &crate::NoLiveLeases)
+                .unwrap()
+                .primary
+        };
+        assert!(matches!(apply(), ApplyDisposition::Refused(_)));
+        assert!(matches!(apply(), ApplyDisposition::Skipped));
+        assert_eq!(
+            crate::router::redelivered_conflicts_opened(&store, &op).unwrap(),
+            0
+        );
+    }
+}
+
+#[test]
+fn incomplete_attribution_is_a_durable_moment_refusal() {
+    let (_scratch, mut store) = test_store();
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    for (seq, payload) in [
+        json!({"momentId":"m","attributionUnavailable":null}),
+        json!({"attributionUnavailable":{"settlementId":"id","reason":"unknown"}}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let op = envelope("peer", seq as i64, "ws", payload);
+        let mut apply = || {
+            apply_replication_envelope(&mut store, &mut cache, &op, &NoFaults, &crate::NoLiveLeases)
+                .unwrap()
+                .primary
+        };
+        assert!(matches!(apply(), ApplyDisposition::Refused(_)));
+        assert!(matches!(apply(), ApplyDisposition::Skipped));
+        assert_eq!(
+            read_replication_acked_seq(&store, "ws", "peer").unwrap(),
+            seq as i64
+        );
+    }
+    assert_eq!(
+        store
+            .table_row_count("live_settlement_attribution_unavailable")
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
 fn malformed_moment_append_is_refused_and_acked_before_the_origin_continues() {
     let (_scratch, mut store) = test_store();
     let malformed = envelope("malformed-moment-peer", 0, "ws", json!({}));

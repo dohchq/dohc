@@ -121,6 +121,31 @@ fn native_authors(snapshot: &Value, confirmed: bool) -> Result<Value, SyncError>
     Ok(Value::Array(converted))
 }
 
+fn attribution_fields<'a>(
+    envelope: &ReplicationEnvelope,
+    mark: &'a Value,
+) -> Result<(&'a str, &'a str), SyncError> {
+    if envelope.op_kind != "moment.append"
+        || envelope.payload.get("settlementReference").is_some()
+        || envelope
+            .payload
+            .get("authors")
+            .is_some_and(|v| !v.is_null())
+    {
+        return Err(invalid("unavailable attribution cannot claim authors"));
+    }
+    let id = mark["settlementId"]
+        .as_str()
+        .ok_or_else(|| invalid("invalid unavailable attribution"))?;
+    let reason = mark["reason"]
+        .as_str()
+        .ok_or_else(|| invalid("invalid unavailable attribution"))?;
+    if id.is_empty() || id.len() > 512 || reason.is_empty() || reason.len() > 4096 {
+        return Err(invalid("invalid unavailable attribution"));
+    }
+    Ok((id, reason))
+}
+
 pub(crate) fn refresh_in_tx(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,
@@ -128,27 +153,13 @@ pub(crate) fn refresh_in_tx(
     validate(envelope)?;
     let Some(admission) = &envelope.settlement_admission else {
         if let Some(mark) = envelope.payload.get("attributionUnavailable") {
-            if envelope.op_kind != "moment.append"
-                || envelope.payload.get("settlementReference").is_some()
-                || envelope
-                    .payload
-                    .get("authors")
-                    .is_some_and(|v| !v.is_null())
-            {
-                return Err(invalid("unavailable attribution cannot claim authors"));
-            }
-            let id = mark["settlementId"]
+            let moment = envelope.payload["momentId"]
                 .as_str()
                 .ok_or_else(|| invalid("invalid unavailable attribution"))?;
-            let reason = mark["reason"]
-                .as_str()
-                .ok_or_else(|| invalid("invalid unavailable attribution"))?;
-            if id.is_empty() || id.len() > 512 || reason.is_empty() || reason.len() > 4096 {
-                return Err(invalid("invalid unavailable attribution"));
-            }
-            let marked_before:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM live_settlement_attribution_unavailable WHERE workspace_id=?1 AND moment_id=?2)",params![envelope.workspace_id,envelope.payload["momentId"].as_str()],|r|r.get(0)).map_err(SyncError::corrupt)?;
-            tx.execute("INSERT INTO live_settlement_attribution_unavailable(workspace_id,moment_id,settlement_id,reason) VALUES (?1,?2,?3,?4) ON CONFLICT(workspace_id,moment_id) DO NOTHING",params![envelope.workspace_id,envelope.payload["momentId"].as_str(),id,reason]).map_err(SyncError::persist)?;
-            tx.execute("UPDATE moments SET author_json=NULL,metadata_summary='Attribution unavailable' WHERE workspace_id=?1 AND moment_id=?2 AND EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=?1 AND r.origin_id=?3 AND r.origin_seq=?4 AND (r.imported=0 OR r.apply_disposition='applied'))",params![envelope.workspace_id,envelope.payload["momentId"].as_str(),envelope.origin_id,envelope.origin_seq]).map_err(SyncError::persist)?;
+            let (id, reason) = attribution_fields(envelope, mark)?;
+            let marked_before:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM live_settlement_attribution_unavailable WHERE workspace_id=?1 AND moment_id=?2)",params![envelope.workspace_id,moment],|r|r.get(0)).map_err(SyncError::corrupt)?;
+            tx.execute("INSERT INTO live_settlement_attribution_unavailable(workspace_id,moment_id,settlement_id,reason) VALUES (?1,?2,?3,?4) ON CONFLICT(workspace_id,moment_id) DO NOTHING",params![envelope.workspace_id,moment,id,reason]).map_err(SyncError::persist)?;
+            tx.execute("UPDATE moments SET author_json=NULL,metadata_summary='Attribution unavailable' WHERE workspace_id=?1 AND moment_id=?2 AND EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=?1 AND r.origin_id=?3 AND r.origin_seq=?4 AND (r.imported=0 OR r.apply_disposition='applied'))",params![envelope.workspace_id,moment,envelope.origin_id,envelope.origin_seq]).map_err(SyncError::persist)?;
             let local:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3 AND imported=0)",params![envelope.workspace_id,envelope.origin_id,envelope.origin_seq],|r|r.get(0)).map_err(SyncError::corrupt)?;
             if local && (!marked_before || reason == "terminal-owner-source") {
                 tx.execute("INSERT INTO replication_pending_refusals(workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) VALUES (?1,?2,?3,'moment.append','invalid-input',?4) ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",params![envelope.workspace_id,envelope.origin_id,envelope.origin_seq,REFUSAL_MESSAGE]).map_err(SyncError::persist)?;

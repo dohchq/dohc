@@ -329,7 +329,9 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         let mut mutation_committed = true;
         // Refused audits a held audit waits on, held with it.
         let mut recovered = Vec::new();
-        let server_refusal = crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        let server_refusal = crate::settlement_publication::refresh_in_tx(tx,envelope);
+        let invalid_mark = envelope.settlement_admission.is_none()
+            && matches!(server_refusal, Err(SyncError::InvalidInput { .. }));
         let before = if matches!(envelope.op_kind.as_str(), "moment.append" | "ydoc.update") {
             let order = tx.query_row(
                 "SELECT COALESCE(MAX(moment_order), -1) FROM moments WHERE workspace_id=?1",
@@ -340,8 +342,10 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
             None
         };
         let mutation_result = match server_refusal {
-            Some(refusal) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
-            None => crate::large_file_names::free_claimed_name_in_tx(tx, envelope, &mut moves)
+            Err(error) if invalid_mark => Err(error),
+            Err(error) => return Err(error),
+            Ok(Some(refusal)) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
+            Ok(None) => crate::large_file_names::free_claimed_name_in_tx(tx, envelope, &mut moves)
                 .and_then(|()| mutation(tx, envelope))
                 .map_err(|error| match error {
                     SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
@@ -498,7 +502,9 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
             _ if kept => crate::kept_replay::mark_replayed_in_tx(tx, envelope)?,
             _ => {}
         }
-        crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        if !invalid_mark {
+            crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        }
         if hosted {
             crate::hosted::record_unmaterialized_in_tx(tx, envelope)?;
         } else {
@@ -725,8 +731,14 @@ fn redelivered<T>(
         }
         keep_relay_place(tx, envelope)?;
     }
-    if let Some(refusal) = crate::settlement_publication::refresh_in_tx(tx, envelope)? {
-        return Ok(Admission::Refused(refusal));
+    match crate::settlement_publication::refresh_in_tx(tx, envelope) {
+        Ok(Some(refusal)) => return Ok(Admission::Refused(refusal)),
+        // An invalid mark was already refused with the matching payload.
+        Err(SyncError::InvalidInput { .. }) if envelope.settlement_admission.is_none() => {
+            return Ok(Admission::Skipped);
+        }
+        Err(error) => return Err(error),
+        Ok(None) => {}
     }
     crate::live_audit::refresh_confirmed_application_in_tx(tx, envelope)?;
     Ok(Admission::Skipped)
