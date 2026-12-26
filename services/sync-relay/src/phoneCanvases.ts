@@ -28,7 +28,7 @@ import {
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
 import type { AutomationReplica } from "./automationReplicas";
-import { RelayError } from "./errors";
+import { unconfirmed } from "./errors";
 import {
   EMPTY_SKETCH_DOCUMENT,
   hasOpenTextConflict,
@@ -161,11 +161,7 @@ export async function createPhoneCanvas(
     storage.findChannelCreateFolderPath(workspaceId, roomId) !== folderPath ||
     (await hasOpenTextConflict(files, workspaceId, "main", path))
   )
-    throw new RelayError(
-      "server_busy",
-      "Your server could not confirm the new canvas yet. Try again.",
-      503,
-    );
+    throw unconfirmed("the new canvas");
   return { ok: true, path, objectId } as const;
 }
 

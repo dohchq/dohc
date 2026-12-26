@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
@@ -100,14 +101,11 @@ type RelationTarget = {
   labelFieldId: string | null;
 };
 
-const sameTarget = (a: RelationTarget | null, b: RelationTarget): boolean =>
-  a !== null &&
-  a.datasetId === b.datasetId &&
-  a.revision === b.revision &&
-  a.revisionSha256 === b.revisionSha256 &&
-  a.fieldId === b.fieldId &&
-  a.readOperationId === b.readOperationId &&
-  a.labelFieldId === b.labelFieldId;
+function fieldOf(description: DatasetDescription, tableId: string, fieldId: string) {
+  return description.tables
+    .find((table) => table.tableId === tableId)
+    ?.fields.find((field) => field.fieldId === fieldId);
+}
 
 const initialValue = (field: DescribedField): AppBackendJson =>
   field.type === "button"
@@ -140,11 +138,7 @@ function relationOption(row: unknown, fieldId: string, labelFieldId: string | nu
   if (!isRelationKey(key)) return null;
   const raw = labelFieldId ? (values as Record<string, unknown>)[labelFieldId] : undefined;
   const trimmed = typeof raw === "string" ? raw.trim() : "";
-  const label = trimmed
-    ? trimmed.length > RELATION_LABEL_MAX
-      ? trimmed.slice(0, RELATION_LABEL_MAX)
-      : trimmed
-    : String(key);
+  const label = trimmed.slice(0, RELATION_LABEL_MAX) || String(key);
   return { value: key, label };
 }
 
@@ -174,11 +168,7 @@ function id(value: unknown): string {
 function cursor(value: unknown): { id: string | number; value: AppBackendJson } | undefined {
   if (value === undefined || value === null) return undefined;
   const { id: key, value: sorted } = args(value, ["id", "value"]);
-  if (
-    !(typeof key === "string" && key.length > 0 && key.length <= 1024) &&
-    !(typeof key === "number" && Number.isSafeInteger(key))
-  )
-    throw badRequest("Invalid Collection cursor.");
+  if (!isRecordId(key)) throw badRequest("Invalid Collection cursor.");
   try {
     return { id: key, value: parseAppBackendJson(sorted, APP_BACKEND_INPUT_BYTES) };
   } catch {
@@ -816,9 +806,7 @@ export function createPhoneCollections(options: {
       const description = allowedDescription(datasetId);
       if (history !== undefined && historyOf(datasetId) !== history)
         return historyChanged(datasetId);
-      const field = description.tables
-        .find((table) => table.tableId === tableId)
-        ?.fields.find((field) => field.fieldId === fieldId);
+      const field = fieldOf(description, tableId, fieldId);
       if (!field) throw notFound();
       if (unsupported(field)) return refusedHere;
       const edit = editOperation(host, auth, workspaceId, description, tableId, field);
@@ -835,9 +823,7 @@ export function createPhoneCollections(options: {
         field.type === "relation"
           ? () => {
               const latest = allowedDescription(datasetId);
-              const latestField = latest.tables
-                .find((t) => t.tableId === tableId)
-                ?.fields.find((item) => item.fieldId === fieldId);
+              const latestField = fieldOf(latest, tableId, fieldId);
               if (
                 !latestField ||
                 !editOperation(host, auth, workspaceId, latest, tableId, latestField)
@@ -891,9 +877,7 @@ export function createPhoneCollections(options: {
         search = searchTerm(body.search);
       const description = allowedDescription(datasetId);
       const pickTarget = (desc: DatasetDescription) => {
-        const field = desc.tables
-          .find((t) => t.tableId === tableId)
-          ?.fields.find((f) => f.fieldId === fieldId);
+        const field = fieldOf(desc, tableId, fieldId);
         if (field?.type !== "relation" || !field.relation) return null;
         if (
           editOperation(host, auth, workspaceId, desc, tableId, field) === undefined &&
@@ -905,7 +889,7 @@ export function createPhoneCollections(options: {
       const target = pickTarget(description);
       if (!target) throw notFound();
       const verify = async () => {
-        if (!sameTarget(pickTarget(await answers(datasetId)), target)) throw notFound();
+        if (!isDeepStrictEqual(pickTarget(await answers(datasetId)), target)) throw notFound();
       };
       let raw: AppBackendJson;
       try {
@@ -971,9 +955,7 @@ export function createPhoneCollections(options: {
         throw badRequest(error instanceof Error ? error.message : "Invalid attachment upload.");
       }
       const description = allowedDescription(datasetId);
-      const field = description.tables
-        .find((table) => table.tableId === tableId)
-        ?.fields.find((item) => item.fieldId === fieldId);
+      const field = fieldOf(description, tableId, fieldId);
       if (field?.type !== "attachment") throw notFound();
       if (
         !editOperation(host, auth, workspaceId, description, tableId, field) &&
@@ -1086,9 +1068,7 @@ export function createPhoneCollections(options: {
             fresh.revisionSha256 !== description.revisionSha256 ||
             freshRead?.operationId !== read.operationId ||
             !freshRead.fieldIds.includes(fieldId) ||
-            fresh.tables
-              .find((item) => item.tableId === tableId)
-              ?.fields.find((item) => item.fieldId === fieldId)?.type !== "attachment"
+            fieldOf(fresh, tableId, fieldId)?.type !== "attachment"
           )
             throw notFound();
         } catch (error) {
@@ -1335,11 +1315,16 @@ export function createPhoneCollections(options: {
     )
       throw notFound();
     for (const { relation, target } of targets)
-      if (!sameTarget(relationTarget(host, auth, workspaceId, fresh, relation), target))
+      if (!isDeepStrictEqual(relationTarget(host, auth, workspaceId, fresh, relation), target))
         throw notFound();
     const relations: Record<string, Record<string, string>> = {};
     for (const group of resolved) {
-      if (!sameTarget(relationTarget(host, auth, workspaceId, fresh, group.relation), group.target))
+      if (
+        !isDeepStrictEqual(
+          relationTarget(host, auth, workspaceId, fresh, group.relation),
+          group.target,
+        )
+      )
         continue;
       for (const fieldId of group.fieldIds) {
         if (!freshRead.fieldIds.includes(fieldId)) continue;

@@ -52,7 +52,6 @@ import {
 } from "@dohc/workspace-contracts/workspace-paths";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import {
-  DaemonRefusalError,
   isYdocObjectChangedRefusal,
   VersionedLiveAdapter,
   type WriteAuthor,
@@ -66,6 +65,8 @@ import { lossyNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
 import {
   assertOutsideCollection,
   createIdempotentBinaryFile,
+  createIdempotentFile,
+  parentDir,
   parseBase64Bytes,
   parseFields,
   parseObjectId,
@@ -76,7 +77,7 @@ import {
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
 import type { AutomationReplica } from "./automationReplicas";
 import { replicaRecordEditContext, replicaRecordEngine } from "./automationRecordEdits";
-import { badRequest, RelayError } from "./errors";
+import { badRequest, unconfirmed } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -88,30 +89,26 @@ import {
 } from "./storage/appCollections";
 import type { StorageContext } from "./storage/context";
 
-export type PhoneDocumentCollectionReadOperation =
-  | "documentCollections"
-  | "documentCollectionRecords"
-  | "documentRecordLinks";
-export type PhoneDocumentCollectionWriteOperation =
-  | "createDocumentCollection"
-  | "createDocumentRecord"
-  | "editDocumentRecordFields"
-  | "captureInboxItem"
-  | "captureInboxPhoto";
+const readOperations = [
+  "documentCollections",
+  "documentCollectionRecords",
+  "documentRecordLinks",
+] as const;
+const writeOperations = [
+  "createDocumentCollection",
+  "createDocumentRecord",
+  "editDocumentRecordFields",
+  "captureInboxItem",
+  "captureInboxPhoto",
+] as const;
+export type PhoneDocumentCollectionReadOperation = (typeof readOperations)[number];
+export type PhoneDocumentCollectionWriteOperation = (typeof writeOperations)[number];
 export const isPhoneDocumentCollectionReadOperation = (
   name: string,
-): name is PhoneDocumentCollectionReadOperation =>
-  name === "documentCollections" ||
-  name === "documentCollectionRecords" ||
-  name === "documentRecordLinks";
+): name is PhoneDocumentCollectionReadOperation => readOperations.some((op) => op === name);
 export const isPhoneDocumentCollectionWriteOperation = (
   name: string,
-): name is PhoneDocumentCollectionWriteOperation =>
-  name === "createDocumentCollection" ||
-  name === "createDocumentRecord" ||
-  name === "editDocumentRecordFields" ||
-  name === "captureInboxItem" ||
-  name === "captureInboxPhoto";
+): name is PhoneDocumentCollectionWriteOperation => writeOperations.some((op) => op === name);
 
 /** How many records an answer holds unless the phone asks for another number. */
 const PHONE_DOC_COLLECTION_PAGE = 50;
@@ -123,8 +120,6 @@ const MAX_LIVE_OVERLAY_BYTES = 2 * 1024 * 1024;
 const MAX_DISPLAY_TITLE = 256;
 const MAX_DESCRIPTION = 1024;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-const parentDir = (path: string) =>
-  path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const clipText = (text: string, max: number) => {
   if (text.length <= max) return text;
   const chars = [...text];
@@ -201,9 +196,8 @@ interface BoundedFrontmatterCache {
 }
 
 const SETTLED_FRONTMATTER_MAX_ENTRIES = 1_024;
-const SETTLED_FRONTMATTER_MAX_BYTES = 4 * 1024 * 1024;
+const FRONTMATTER_MAX_BYTES = 4 * 1024 * 1024;
 const LIVE_FRONTMATTER_MAX_ENTRIES = 512;
-const LIVE_FRONTMATTER_MAX_BYTES = 4 * 1024 * 1024;
 
 // Scoped per storage/DB instance so independent databases and tests never share cached entries.
 const settledFrontmatterCaches = new WeakMap<object, BoundedFrontmatterCache>();
@@ -238,7 +232,6 @@ function setCachedFrontmatter(
   key: string,
   value: Record<string, unknown> | null,
   maxEntries: number,
-  maxBytes: number,
 ): Readonly<Record<string, unknown>> | null {
   const frozen = value ? Object.freeze(value) : null;
   let bytes = Buffer.byteLength(key, "utf8") + 64;
@@ -249,13 +242,13 @@ function setCachedFrontmatter(
       return frozen;
     }
   }
-  if (bytes > maxBytes) return frozen;
+  if (bytes > FRONTMATTER_MAX_BYTES) return frozen;
   const previous = cache.entries.get(key);
   if (previous) {
     cache.totalBytes -= previous.bytes;
     cache.entries.delete(key);
   }
-  while (cache.entries.size >= maxEntries || cache.totalBytes + bytes > maxBytes) {
+  while (cache.entries.size >= maxEntries || cache.totalBytes + bytes > FRONTMATTER_MAX_BYTES) {
     const oldest = cache.entries.entries().next().value;
     if (!oldest) break;
     cache.entries.delete(oldest[0]);
@@ -298,20 +291,13 @@ function readFrontmatter(
   try {
     text = new TextDecoder("utf-8", { fatal: full }).decode(bytes);
   } catch {
-    return setCachedFrontmatter(
-      cache,
-      cacheKey,
-      null,
-      SETTLED_FRONTMATTER_MAX_ENTRIES,
-      SETTLED_FRONTMATTER_MAX_BYTES,
-    );
+    return setCachedFrontmatter(cache, cacheKey, null, SETTLED_FRONTMATTER_MAX_ENTRIES);
   }
   return setCachedFrontmatter(
     cache,
     cacheKey,
     loadMarkdownFrontmatter(text)?.meta ?? null,
     SETTLED_FRONTMATTER_MAX_ENTRIES,
-    SETTLED_FRONTMATTER_MAX_BYTES,
   );
 }
 
@@ -366,13 +352,7 @@ function overlayLiveFrontmatter(
     );
     const values = frontmatterMapValues(doc.getMap("frontmatter"));
     return cacheKey !== null
-      ? setCachedFrontmatter(
-          cache,
-          cacheKey,
-          values,
-          LIVE_FRONTMATTER_MAX_ENTRIES,
-          LIVE_FRONTMATTER_MAX_BYTES,
-        )
+      ? setCachedFrontmatter(cache, cacheKey, values, LIVE_FRONTMATTER_MAX_ENTRIES)
       : values;
   } catch {
     return null;
@@ -661,7 +641,6 @@ export function runPhoneDocumentCollectionRead(
   if (relationFields.length > 0) {
     for (const record of records) {
       for (const field of relationFields) {
-        if (!Object.hasOwn(record.values, field.name)) continue;
         const val = record.values[field.name];
         for (const item of Array.isArray(val) ? val : [val])
           if (typeof item === "string" && isRecordId(item)) relationIds.add(item);
@@ -688,57 +667,6 @@ export function runPhoneDocumentCollectionRead(
     },
     cursor,
   };
-}
-
-async function createIdempotentFile(
-  files: VersionedLiveAdapter,
-  input: {
-    readonly workspaceId: string;
-    readonly path: string;
-    readonly text: string;
-    readonly requestId: string;
-    readonly correlationId: string;
-    readonly author: WriteAuthor;
-  },
-): Promise<{ readonly ok: true; readonly objectId: string } | { readonly ok: false }> {
-  try {
-    const written = await files.writeTextFile({
-      workspaceId: input.workspaceId,
-      versionId: "main",
-      path: input.path,
-      text: input.text,
-      publish: true,
-      createOnly: true,
-      requestId: input.requestId,
-      metadata: { origin: "api", correlationId: input.correlationId },
-      author: input.author,
-    });
-    return { ok: true, objectId: written.object.id };
-  } catch (error) {
-    if (!(error instanceof DaemonRefusalError)) throw error;
-    const existing = await files.readTextFile({
-      workspaceId: input.workspaceId,
-      versionId: "main",
-      path: input.path,
-    });
-    if (existing)
-      return existing.metadataCorrelationId === input.correlationId
-        ? { ok: true, objectId: existing.objectId }
-        : { ok: false };
-    if (
-      error.message === "target-path-exists" ||
-      error.message === "invalid-input" ||
-      (
-        await files.listTextFileMetadata({
-          workspaceId: input.workspaceId,
-          versionId: "main",
-          under: input.path,
-        })
-      ).length > 0
-    )
-      return { ok: false };
-    throw error;
-  }
 }
 
 interface InboxPhoto {
@@ -772,8 +700,6 @@ export async function runPhoneDocumentCollectionWrite(
   const author: WriteAuthor = { kind: "human", humanId: owner };
   const objectAt = (path: string) =>
     deps.storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path });
-  const unconfirmed = (what: string) =>
-    new RelayError("server_busy", `Your server could not confirm ${what} yet. Try again.`, 503);
   const withCopy = <T>(
     work: (replica: AutomationReplica, files: VersionedLiveAdapter) => Promise<T>,
   ) =>
@@ -1123,16 +1049,7 @@ export async function runPhoneDocumentCollectionWrite(
         if (schemaFile.contentKind !== "text")
           return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       } else {
-        if (
-          (
-            await files.listTextFilePage({
-              workspaceId,
-              versionId: "main",
-              under: INBOX_COLLECTION_PATH,
-              limit: 1,
-            })
-          ).files.length > 0
-        )
+        if (await folderNamed(INBOX_COLLECTION_PATH))
           // A person's own folder that happens to share the name stays theirs.
           return occupied(
             `A folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then try again.`,
