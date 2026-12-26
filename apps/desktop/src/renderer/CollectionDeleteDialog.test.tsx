@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { CollectionDeleteDialog, type CollectionDeletePreview } from "./CollectionDeleteDialog";
+import type { DatasetDeletePreview } from "@dohc/cli/dataset";
+import { CollectionDeleteDialog } from "./CollectionDeleteDialog";
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const preview = (after: string | null = null): CollectionDeletePreview => ({
+const preview = (after: string | null = null): DatasetDeletePreview => ({
   cursor: {
     workspaceId: "w",
     datasetId: id(1),
@@ -18,8 +19,30 @@ const preview = (after: string | null = null): CollectionDeletePreview => ({
   generation: 2,
   reason: "done",
   apps: after
-    ? [{ appId: "admin", binding: { operationIds: [id(5)] } }]
-    : [{ appId: "form", binding: { operationIds: [id(4)] } }],
+    ? [
+        {
+          appId: "admin",
+          binding: {
+            kind: "dataset",
+            datasetId: id(1),
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            operationIds: [id(5)],
+          },
+        },
+      ]
+    : [
+        {
+          appId: "form",
+          binding: {
+            kind: "dataset",
+            datasetId: id(1),
+            revision: 1,
+            revisionSha256: "a".repeat(64),
+            operationIds: [id(4)],
+          },
+        },
+      ],
   nextCursor: after ? null : "next",
   irreversible: true,
 });

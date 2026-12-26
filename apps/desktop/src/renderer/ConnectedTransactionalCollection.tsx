@@ -29,7 +29,13 @@ import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { dirnameOf } from "./path";
 import { hasKeptRecordDraft } from "./keptRecords";
 import { useListReports } from "./accountNotices";
-import { listAccount, readSettled, useListAccount, type ListShown } from "./listAccount";
+import {
+  accountIsOpen,
+  listAccount,
+  readSettled,
+  useListAccount,
+  type ListShown,
+} from "./listAccount";
 import {
   TransactionalCollectionPage,
   type TransactionalCollectionPageProps,
@@ -650,7 +656,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     key: `${datasetId}\0${tableId}\0${keepsChanges ? "owner" : "none"}\0${signedOutCopy}`,
     load: async (signal): Promise<OfflineCollectionWritesRead | null> => {
       const read = bridge().readOfflineCollectionWrites;
-      if (!keepsChanges || !datasetId || !read) return null;
+      if (!keepsChanges || !read) return null;
       return whenSettled(() => read({ workspaceId, datasetId, tableId, account }), signal);
     },
   });
@@ -681,14 +687,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const { copyToken, copyOf = account } = offlineWrites.value ?? {};
   const saveChanges = useMemo((): TransactionalCollectionPageProps["onSaveChanges"] => {
     const save = bridge().saveOfflineCollectionWrites;
-    return keepsChanges && datasetId && save
+    return keepsChanges && save
       ? (change) => save({ workspaceId, datasetId, tableId, account: copyOf, copyToken, change })
       : undefined;
   }, [keepsChanges, datasetId, workspaceId, tableId, copyOf, copyToken]);
   // Without a kept copy, main can't ask the server, so a change that may have run waits for the person.
   const checkChanges = useMemo(
     (): TransactionalCollectionPageProps["onCheckChanges"] =>
-      keepsChanges && datasetId
+      keepsChanges
         ? (keys) => checkCollectionChanges({ workspaceId, datasetId, tableId, account }, keys)
         : undefined,
     [keepsChanges, datasetId, workspaceId, tableId, account],
@@ -1099,6 +1105,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       </>
     );
   // History at the right of the view, beside the records it describes.
+  async function loadRevision(revisionSha256: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const result = await bridge().dataset({
+      action: "historyRevision",
+      workspaceId,
+      datasetPath,
+      expectedDatasetId: datasetId,
+      revisionSha256,
+    });
+    signal.throwIfAborted();
+    if (result.kind !== "history-revision")
+      throw Error("The saved Collection rules are unavailable.");
+    return result;
+  }
   const renderPanel: TransactionalCollectionPageProps["panel"] = (records) =>
     history && owner && !copy?.offline ? (
       <CollectionHistoryPanel
@@ -1123,20 +1143,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           setHistoryRestore(undefined);
           setReviewingSchema(true);
         }}
-        onLoadRevision={async (revisionSha256, signal) => {
-          signal.throwIfAborted();
-          const result = await bridge().dataset({
-            action: "historyRevision",
-            workspaceId,
-            datasetPath,
-            expectedDatasetId: datasetId,
-            revisionSha256,
-          });
-          signal.throwIfAborted();
-          if (result.kind !== "history-revision")
-            throw Error("The saved Collection rules are unavailable.");
-          return result;
-        }}
+        onLoadRevision={loadRevision}
         onRestoreRevision={async (targetRevisionSha256, changedRevisionSha256, signal) => {
           signal.throwIfAborted();
           const sequence = request.current;
@@ -1459,9 +1466,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             signal.throwIfAborted();
             const sequence = request.current;
             const dot = file.name.lastIndexOf(".");
-            const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
-            const extension = dot > 0 ? file.name.slice(dot) : ".txt";
-            const relativePath = `${stem}-${crypto.randomUUID()}${extension}`;
+            const relativePath = `${file.name.slice(0, dot)}-${crypto.randomUUID()}${file.name.slice(dot)}`;
             const result = await bridge().createWorkspaceFile({
               workspaceId,
               relativePath,
@@ -1551,9 +1556,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           reviewer={reviewer}
           buttonStates={buttonStates}
           onChooseButton={table ? chooseButton : undefined}
-          onButtonAdded={table ? chooseButton : undefined}
           onLoadPreview={loadMigrationPreview}
           retry={fieldRetry}
+          onRetryHandled={() => setFieldRetry(null)}
           onRetry={(change) => {
             void retryFieldChange(change);
           }}
@@ -1567,7 +1572,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             setReviewingSchema(true);
           }}
           onPrepare={async (change, signal, checkUnused) => {
-            setFieldRetry(null);
             signal.throwIfAborted();
             const result = await bridge().dataset({
               action: "prepareSchemaChange",
@@ -1639,9 +1643,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       )}
       {deletion && (
         <DeleteCollectionRecordDialog
-          collectionName={
-            dataset.tables.find((table) => table.tableId === tableId)?.name ?? dataset.name
-          }
+          collectionName={table?.name ?? dataset.name}
           recordId={deletion.id}
           recordLabel={recordLabel(
             deletion,
@@ -1668,20 +1670,10 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onError={onError}
           onLoadPreview={loadMigrationPreview}
           onLoadSource={async (signal) => {
-            signal.throwIfAborted();
             const sequence = request.current;
-            const result = await bridge().dataset({
-              action: "historyRevision",
-              workspaceId,
-              datasetPath,
-              expectedDatasetId: datasetId,
-              revisionSha256: dataset.revisionSha256,
-            });
-            signal.throwIfAborted();
+            const result = await loadRevision(dataset.revisionSha256, signal);
             if (sequence !== request.current)
               throw Error("The Collection changed. Review its current rules again.");
-            if (result.kind !== "history-revision")
-              throw Error("The saved Collection rules are unavailable.");
             return {
               path: result.revision.definition.operationsPath,
               source: result.operationSource,
@@ -1716,17 +1708,31 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onCreate={async (input, signal) => {
             signal.throwIfAborted();
             const sequence = request.current;
-            const result = await bridge().dataset({
-              ...addressInput(input),
-              action: "createForm",
-              workspaceId,
-            });
-            signal.throwIfAborted();
-            if (sequence !== request.current) return;
-            if (result.kind === "partial") throw new CreationPartialError(result);
-            if (result.kind !== "form-created")
-              throw Error("dohc could not confirm the form files.");
-            setCreatingForm(false);
+            // A refresh may replace this dialog, but the host can still write
+            // files. Report the outcome without acting on the replacement.
+            let result;
+            try {
+              result = await bridge().dataset({
+                ...addressInput(input),
+                action: "createForm",
+                workspaceId,
+              });
+              if (result.kind === "partial") throw new CreationPartialError(result);
+              if (result.kind !== "form-created")
+                throw Error("dohc could not confirm the form files.");
+            } catch (error) {
+              if (!signal.aborted) throw error;
+              if (pageOpen.current) onError("dohc could not create this form.", error, null);
+              return;
+            }
+            if (!pageOpen.current || !accountIsOpen(account)) return;
+            if (!signal.aborted) setCreatingForm(false);
+            if (onNotice && (signal.aborted || sequence !== request.current)) {
+              onNotice(
+                `Created the form in ${result.appRoot}. Review the current Collection rules before sharing it.`,
+              );
+              return;
+            }
             onFormCreated(result.appRoot, input.title);
           }}
         />

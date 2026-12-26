@@ -141,6 +141,9 @@ function setup(overrides: Partial<CollectionFieldsDialogProps> = {}) {
     onClose: vi.fn(),
     onError: vi.fn(),
     onReviewSource: vi.fn(),
+    onRetry: vi.fn(),
+    onRetryHandled: vi.fn(),
+    onNotice: vi.fn(),
     ...overrides,
   };
   return { props, ...render(<CollectionFieldsDialog {...props} />) };
@@ -150,6 +153,100 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("shows the actual button action while a different change is selected", () => {
+  const onPrepare = vi.fn(() => deferred<DatasetMigrationPreparation>().promise);
+  setup({
+    dataset: {
+      ...dataset,
+      operations: [
+        {
+          operationId: id(18),
+          name: "publish",
+          label: "Publish",
+          kind: "action",
+          tableId: id(2),
+          access: "owner",
+          readOnly: false,
+          fieldIds: [id(3)],
+        },
+      ],
+    },
+    onChooseButton: vi.fn(),
+    onPrepare,
+  });
+  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "renameField" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add as button: Publish" }));
+  expect(onPrepare).toHaveBeenCalledWith(
+    { kind: "addButton", name: "Publish", tableId: id(2) },
+    expect.any(AbortSignal),
+  );
+  expect(screen.queryByRole("button", { name: "Renaming…" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Adding…" })).toBeTruthy();
+});
+it("keeps a retried rename visible through a failed request", async () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(3),
+    name: "Given name",
+  };
+  const onPrepare = vi.fn().mockRejectedValue(new Error("offline"));
+  const { props } = setup({ retry: { change }, onPrepare });
+  await waitFor(() => expect(props.onError).toHaveBeenCalledOnce());
+  expect(onPrepare).toHaveBeenCalledWith(change, expect.any(AbortSignal));
+  expect(screen.getByLabelText<HTMLSelectElement>("Change").value).toBe("renameField");
+  expect(screen.getByLabelText<HTMLInputElement>("Name").value).toBe(change.name);
+});
+it("requires a new selection when a retried rename lost its field", () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(27),
+    name: "Given name",
+  };
+  const onPrepare = vi.fn(() => deferred<DatasetMigrationPreparation>().promise);
+  setup({ retry: { change }, onPrepare });
+  const field = screen.getByLabelText<HTMLSelectElement>("Field");
+  const submit = screen.getByRole<HTMLButtonElement>("button", { name: "Rename" });
+  expect(field.value).toBe("");
+  expect(screen.getByText(/That field is no longer available/)).toBeTruthy();
+  expect(submit.disabled).toBe(true);
+  expect(onPrepare).not.toHaveBeenCalled();
+  fireEvent.change(field, { target: { value: id(3) } });
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Surname" } });
+  fireEvent.click(submit);
+  expect(onPrepare).toHaveBeenCalledExactlyOnceWith(
+    { ...change, fieldId: id(3), name: "Surname" },
+    expect.any(AbortSignal),
+  );
+});
+it("does not replay a refused retry when a later revision restores its field", () => {
+  const change = {
+    kind: "renameField" as const,
+    tableId: id(2),
+    fieldId: id(27),
+    name: "Given name",
+  };
+  let retry: CollectionFieldsDialogProps["retry"] = { change };
+  const { props, rerender } = setup({
+    retry,
+    onRetryHandled: () => {
+      retry = null;
+    },
+  });
+  const restored = structuredClone(dataset);
+  restored.revision++;
+  restored.revisionSha256 = "c".repeat(64);
+  restored.tables[0]!.fields.push({
+    fieldId: change.fieldId,
+    name: "First",
+    type: "text",
+    required: false,
+    unique: false,
+  });
+  rerender(<CollectionFieldsDialog {...props} dataset={restored} retry={retry} />);
+  expect(props.onPrepare).not.toHaveBeenCalled();
+});
 function calendar(saving = Promise.resolve()) {
   const { result } = renderHook(
     () => {

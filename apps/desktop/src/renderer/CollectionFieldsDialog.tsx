@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { useCollectionRequest } from "./useCollectionRequest";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import {
   datasetColumnFields,
@@ -52,20 +53,19 @@ export interface CollectionFieldsDialogProps {
   onDiscard: CollectionMigrationReviewDialogProps["onDiscard"];
   onLoadPreview: CollectionMigrationReviewDialogProps["onLoadPreview"];
   onError: CollectionMigrationReviewDialogProps["onError"];
-  onNotice?(message: string): void;
+  onNotice(message: string): void;
   onClose(): void;
   onReviewSource(): void;
   /** What each of the table's Button fields does now, by name; null while main has not answered. */
   buttonStates?: ReadonlyMap<string, AutomationButtonState> | null;
   /** Opens the ⚡ builder on a button nothing uses, with its trigger filled in. */
   onChooseButton?(field: string): void;
-  /** A button named for an action was approved: the ⚡ builder opens on what it does. */
-  onButtonAdded?(field: string): void;
   addType?: FieldType;
   /** A change to prepare as the dialog opens: a failed one's Try again, after the page read the Collection again. */
   retry?: { change: DatasetSchemaChange } | null;
+  onRetryHandled(): void;
   /** Try again on a failed change. The Collection may have changed since this dialog opened, so the page reads it first. */
-  onRetry?(change: DatasetSchemaChange): void;
+  onRetry(change: DatasetSchemaChange): void;
   reviewer?: CollectionMigrationReviewDialogProps["reviewer"];
 }
 type FieldType = Extract<DatasetSchemaChange, { kind: "changeField" }>["type"];
@@ -166,7 +166,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     change: DatasetSchemaChange;
   } | null>(null);
   const buttonFields = table?.fields.filter((field) => field.type === "button") ?? [];
-  const actions = props.onButtonAdded
+  const actions = props.onChooseButton
     ? props.dataset.operations.filter(
         (operation) =>
           operation.tableId === props.tableId &&
@@ -175,15 +175,22 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           !table?.fields.some((field) => field.name === operation.label),
       )
     : [];
-  const [pending, setPending] = useState(false),
+  const [pendingKind, setPendingKind] = useState<DatasetSchemaChange["kind"] | null>(null),
     [error, setError] = useState<DialogError | null>(null);
+  const pending = pendingKind !== null;
   const id = useId();
   const controls = useRef<Partial<Record<DialogErrorTarget, HTMLElement | null>>>({});
-  const lifetime = useRef<AbortController | null>(null),
-    active = useRef(true),
-    locked = useRef(false);
+  const { alive: active, active: lifetime } = useCollectionRequest();
+  const locked = useRef(false);
   const selectedField = columns.find((field) => field.fieldId === fieldId);
   const selectedRemovableField = removableFields.find((field) => field.fieldId === fieldId);
+  const choicesFor = (change: DatasetSchemaChange["kind"]) =>
+    change === "removeField"
+      ? removableFields
+      : change === "changeField"
+        ? columns.filter((field) => field.type !== "vector")
+        : columns;
+  const needsField = kind === "renameField" || kind === "changeField" || kind === "removeField";
   const setControlRef = (target: DialogErrorTarget, element: HTMLElement | null) => {
     controls.current[target] = element;
   };
@@ -201,13 +208,6 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     );
     setError(null);
   }
-  useLayoutEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-      lifetime.current?.abort();
-    };
-  }, []);
   useEffect(() => {
     if (!error || error.target === "form") return;
     controls.current[error.target]?.focus();
@@ -228,15 +228,18 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     try {
       return { ok: true, change: DatasetSchemaChange.parse(raw) };
     } catch {
-      return { ok: false, error: { target: "form", message: "Check the field values." } };
+      return refuse("form", "Check the field values.");
     }
+  }
+  function refuse(target: DialogErrorTarget, message: string) {
+    return { ok: false as const, error: { target, message } };
   }
   function validateDraft():
     | { ok: true; change: DatasetSchemaChange }
     | { ok: false; error: DialogError } {
     if (kind === "removeField") {
       if (!selectedRemovableField) {
-        return { ok: false, error: { target: "form", message: "Choose a field to remove." } };
+        return refuse("form", "Choose a field to remove.");
       }
       return parseSchemaChange({
         kind,
@@ -255,44 +258,26 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
       if (selectedField?.type === "select" || selectedField?.type === "multi-select") {
         const trimmed = editOptions.map((option) => option.trim());
         if (!trimmed.length) {
-          return { ok: false, error: { target: "options", message: NO_OPTIONS_PROBLEM } };
+          return refuse("options", NO_OPTIONS_PROBLEM);
         }
         if (trimmed.some((option) => !option.length)) {
-          return {
-            ok: false,
-            error: {
-              target: "options",
-              message: "Enter text for every option or remove blank ones.",
-            },
-          };
+          return refuse("options", "Enter text for every option or remove blank ones.");
         }
         if (trimmed.length > 100 || trimmed.some((option) => option.length > 200)) {
-          return {
-            ok: false,
-            error: {
-              target: "options",
-              message: "Use up to 100 options, each 200 characters or less.",
-            },
-          };
+          return refuse("options", "Use up to 100 options, each 200 characters or less.");
         }
         if (new Set(trimmed).size !== trimmed.length) {
-          return {
-            ok: false,
-            error: { target: "options", message: "Remove duplicate options." },
-          };
+          return refuse("options", "Remove duplicate options.");
         }
         if (
           selectedField.type === "select" &&
           typeof selectedField.default === "string" &&
           !trimmed.includes(selectedField.default)
         ) {
-          return {
-            ok: false,
-            error: {
-              target: "options",
-              message: `Keep "${selectedField.default}" (used as the default) or edit the default in source.`,
-            },
-          };
+          return refuse(
+            "options",
+            `Keep "${selectedField.default}" (used as the default) or edit the default in source.`,
+          );
         }
         if (
           selectedField.type === "multi-select" &&
@@ -301,25 +286,19 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             (entry) => typeof entry === "string" && !trimmed.includes(entry),
           )
         ) {
-          return {
-            ok: false,
-            error: {
-              target: "options",
-              message: "Keep options used in the field's default or edit the default in source.",
-            },
-          };
+          return refuse(
+            "options",
+            "Keep options used in the field's default or edit the default in source.",
+          );
         }
         payload.options = trimmed;
       }
       return parseSchemaChange(payload);
     }
     const label = name.trim();
-    if (!label) return { ok: false, error: { target: "name", message: "Enter a name." } };
+    if (!label) return refuse("name", "Enter a name.");
     if (label.length > 128) {
-      return {
-        ok: false,
-        error: { target: "name", message: "Shorten the name to 128 characters or less." },
-      };
+      return refuse("name", "Shorten the name to 128 characters or less.");
     }
     if (kind === "renameCollection") {
       return parseSchemaChange({ kind, name: label });
@@ -334,16 +313,13 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           (kind === "addField" || field.fieldId !== fieldId),
       )
     ) {
-      return {
-        ok: false,
-        error: { target: "name", message: "A field already uses this name. Choose another name." },
-      };
+      return refuse("name", "A field already uses this name. Choose another name.");
     }
     if (kind === "renameField") {
       return parseSchemaChange({ kind, tableId: props.tableId, fieldId, name: label });
     }
     if (type === "relation") {
-      return { ok: false, error: { target: "form", message: "Choose a field type." } };
+      return refuse("form", "Choose a field type.");
     }
     const field: Extract<DatasetSchemaChange, { kind: "addField" }>["field"] = {
       name: label,
@@ -354,45 +330,24 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
     if (type === "select" || type === "multi-select") {
       const parsedOptions = parseOptionsText(options);
       if (!parsedOptions.length) {
-        return { ok: false, error: { target: "options", message: NO_OPTIONS_PROBLEM } };
+        return refuse("options", NO_OPTIONS_PROBLEM);
       }
       if (parsedOptions.length > 100 || parsedOptions.some((option) => option.length > 128)) {
-        return {
-          ok: false,
-          error: {
-            target: "options",
-            message: "Use up to 100 options, each 128 characters or less.",
-          },
-        };
+        return refuse("options", "Use up to 100 options, each 128 characters or less.");
       }
       field.options = parsedOptions;
     }
     const appliesDefault = hasDefault && type !== "attachment";
     if (field.required && !appliesDefault) {
-      return {
-        ok: false,
-        error: {
-          target: "rules-default",
-          message: "A new required field needs a default for existing records.",
-        },
-      };
+      return refuse("rules-default", "A new required field needs a default for existing records.");
     }
     if (field.unique && appliesDefault) {
-      return {
-        ok: false,
-        error: {
-          target: "rules-unique",
-          message: "A unique field cannot have a default value.",
-        },
-      };
+      return refuse("rules-unique", "A unique field cannot have a default value.");
     }
     if (appliesDefault) {
       if (type === "number") {
         if (!defaultText.trim() || !Number.isFinite(Number(defaultText))) {
-          return {
-            ok: false,
-            error: { target: "default", message: "Enter a number for the default." },
-          };
+          return refuse("default", "Enter a number for the default.");
         }
         field.default = Number(defaultText);
       } else if (type === "checkbox") {
@@ -400,40 +355,28 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
       } else if (type === "date") {
         const parsed = parseDateInput(defaultText, today, { allowRelative: false });
         if (!parsed) {
-          return {
-            ok: false,
-            error: {
-              target: "default",
-              message: parseDateInput(defaultText, today)
-                ? "Default dates are fixed. Enter a calendar date, such as 2026-12-05 or Dec 5."
-                : "Enter a date, such as 2026-12-05 or Dec 5.",
-            },
-          };
+          return refuse(
+            "default",
+            parseDateInput(defaultText, today)
+              ? "Default dates are fixed. Enter a calendar date, such as 2026-12-05 or Dec 5."
+              : "Enter a date, such as 2026-12-05 or Dec 5.",
+          );
         }
         field.default = formatIsoDate(parsed);
       } else if (type === "select") {
         if (!field.options?.includes(defaultText)) {
-          return {
-            ok: false,
-            error: { target: "default", message: `Choose one of ${label}'s options.` },
-          };
+          return refuse("default", `Choose one of ${label}'s options.`);
         }
         field.default = defaultText;
       } else if (type === "multi-select") {
         const chosen = parseOptionsText(defaultText);
         if (chosen.some((entry) => !field.options?.includes(entry))) {
-          return {
-            ok: false,
-            error: { target: "default", message: "Use only options listed above." },
-          };
+          return refuse("default", "Use only options listed above.");
         }
         field.default = chosen;
       } else if (type === "url") {
         if (!isDatasetWebAddress(defaultText)) {
-          return {
-            ok: false,
-            error: { target: "default", message: "Enter an http:// or https:// URL." },
-          };
+          return refuse("default", "Enter an http:// or https:// URL.");
         }
         field.default = defaultText;
       } else {
@@ -444,6 +387,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   }
   function prepare(button?: string) {
     if (locked.current || !active.current) return;
+    if (!button && needsField && !fieldId) return;
     const result = button
       ? parseSchemaChange({ kind: "addButton", tableId: props.tableId, name: button })
       : validateDraft();
@@ -472,7 +416,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
   async function prepareChange(change: DatasetSchemaChange) {
     if (locked.current || !active.current) return;
     locked.current = true;
-    setPending(true);
+    setPendingKind(change.kind);
     const abort = new AbortController();
     lifetime.current = abort;
     let preparedToDiscard: string | null = null;
@@ -541,25 +485,20 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           abort.signal,
         );
         preparedToDiscard = null;
-        if (change.kind === "addButton") props.onButtonAdded?.(change.name);
+        if (change.kind === "addButton") props.onChooseButton?.(change.name);
         const recovery = datasetRevisionHistoryReversible(
           preparation.previousRevision,
           preparation.revision,
         )
           ? "Undo from History."
           : "Undo from History until a record is saved.";
-        props.onNotice?.(`${directApplySummary(change)}. ${recovery}`);
+        props.onNotice(`${directApplySummary(change)}. ${recovery}`);
         if (active.current && !abort.signal.aborted) props.onClose();
         return;
       }
       setReview({ preparation, change });
     } catch (error) {
-      if (preparedToDiscard) {
-        const discardId = preparedToDiscard;
-        preparedToDiscard = null;
-        discardPrepared(discardId);
-      }
-      const { onRetry } = props;
+      if (preparedToDiscard) discardPrepared(preparedToDiscard);
       // Records that stop the change are named here, where it was asked; trying again would refuse again.
       const refusal = fieldChangeRefusalWords(error);
       if (refusal !== null) {
@@ -570,22 +509,56 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             ? "dohc could not apply this field change."
             : "dohc could not prepare this field change.",
           error,
-          onRetry
-            ? () => onRetry(change)
-            : () => {
-                if (active.current) void prepareChange(change);
-              },
+          () => props.onRetry(change),
         );
     } finally {
       if (active.current) {
         locked.current = false;
-        setPending(false);
+        setPendingKind(null);
       }
     }
   }
   const { retry } = props;
   useEffect(() => {
-    if (retry) void prepareChange(retry.change);
+    if (!retry || locked.current || review) return;
+    // A later revision remounts this dialog. Never replay a refused retry on that revision.
+    props.onRetryHandled();
+    const { change } = retry;
+    setError(null);
+    // The notice can reopen this dialog after a refresh. Keep the submitted values visible if the change is refused.
+    if (change.kind !== "addButton") setKind(change.kind);
+    if ("fieldId" in change) {
+      const choices = choicesFor(change.kind);
+      if (!choices.some((field) => field.fieldId === change.fieldId)) {
+        selectField("");
+        setError({
+          target: "form",
+          message: choices.length
+            ? "That field is no longer available. Choose a field to continue."
+            : "No fields are available for this change.",
+        });
+        return;
+      }
+      selectField(change.fieldId);
+    }
+    if (change.kind === "addField") {
+      const { field } = change;
+      setName(field.name);
+      setType(field.type);
+      setOptions(field.options?.join(", ") ?? "");
+      setRequired(field.required);
+      setUnique(field.unique);
+      setHasDefault(Object.hasOwn(field, "default"));
+      setDefaultText(
+        Array.isArray(field.default) ? field.default.join(", ") : String(field.default ?? ""),
+      );
+      setRulesOpen(field.required || field.unique || Object.hasOwn(field, "default"));
+    } else if (change.kind === "changeField") {
+      setType(change.type);
+      setRequired(change.required);
+      if (change.options) setEditOptions(change.options);
+    } else if ("name" in change && change.kind !== "addButton") setName(change.name);
+    void prepareChange(change);
   }, [retry]);
   if (review)
     return (
@@ -603,7 +576,7 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
         onApprove={async (input, signal) => {
           await props.onApprove(input, signal);
           // The button exists now. What it does is chosen in the builder, where it can be saved.
-          if (review.change.kind === "addButton") props.onButtonAdded?.(review.change.name);
+          if (review.change.kind === "addButton") props.onChooseButton?.(review.change.name);
         }}
         onDiscard={props.onDiscard}
         onLoadPreview={props.onLoadPreview}
@@ -678,27 +651,12 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               const next = event.target.value as DatasetSchemaChange["kind"];
               setKind(next);
               setError(null);
-              if (next === "renameField") {
+              if (next === "renameField" || next === "changeField" || next === "removeField") {
+                const choices = choicesFor(next);
                 selectField(
-                  columns.some((field) => field.fieldId === fieldId)
+                  choices.some((field) => field.fieldId === fieldId)
                     ? fieldId
-                    : (columns[0]?.fieldId ?? ""),
-                );
-                return;
-              }
-              if (next === "changeField") {
-                selectField(
-                  selectedField?.type === "vector" || !selectedField
-                    ? (columns.find((field) => field.type !== "vector")?.fieldId ?? "")
-                    : fieldId,
-                );
-                return;
-              }
-              if (next === "removeField") {
-                selectField(
-                  removableFields.some((field) => field.fieldId === fieldId)
-                    ? fieldId
-                    : (removableFields[0]?.fieldId ?? ""),
+                    : (choices[0]?.fieldId ?? ""),
                 );
                 return;
               }
@@ -723,12 +681,14 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
             <option value="addField">Add field</option>
             <option value="renameField">Rename field</option>
             <option value="changeField">Edit field</option>
-            {removableFields.length > 0 && <option value="removeField">Remove field</option>}
+            {(removableFields.length > 0 || kind === "removeField") && (
+              <option value="removeField">Remove field</option>
+            )}
             <option value="renameTable">{props.canvas ? "Rename list" : "Rename table"}</option>
             {!props.canvas && <option value="renameCollection">Rename Collection</option>}
           </select>
         </label>
-        {(kind === "renameField" || kind === "changeField" || kind === "removeField") && (
+        {needsField && (
           <label className="text-[12px] text-muted">
             Field
             <select
@@ -738,10 +698,12 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
               value={fieldId}
               onChange={(event) => selectField(event.target.value)}
             >
-              {(kind === "removeField"
-                ? removableFields
-                : columns.filter((field) => kind !== "changeField" || field.type !== "vector")
-              ).map((field) => (
+              {!fieldId && (
+                <option value="" disabled>
+                  Choose a field
+                </option>
+              )}
+              {choicesFor(kind).map((field) => (
                 <option key={field.fieldId} value={field.fieldId}>
                   {field.name}
                 </option>
@@ -1149,13 +1111,13 @@ function ScopedFields(props: CollectionFieldsDialogProps) {
           <SecondaryButton type="button" disabled={pending} onClick={props.onClose}>
             Cancel
           </SecondaryButton>
-          <PrimaryButton type="submit" disabled={pending}>
+          <PrimaryButton type="submit" disabled={pending || (needsField && !fieldId)}>
             {pending
-              ? kind === "addField"
+              ? pendingKind === "addButton" || pendingKind === "addField"
                 ? "Adding…"
-                : kind === "changeField"
+                : pendingKind === "changeField"
                   ? "Saving…"
-                  : kind === "removeField"
+                  : pendingKind === "removeField"
                     ? "Removing…"
                     : "Renaming…"
               : kind === "addField"

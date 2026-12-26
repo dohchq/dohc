@@ -35,13 +35,9 @@ const RESERVED_VALUE_LABELS = new Set([
 const NUMERIC_STRING = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const SPECIAL_CHAR =
   /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/u;
-const SPECIAL_CHAR_GLOBAL =
-  /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/gu;
+const SPECIAL_CHAR_GLOBAL = new RegExp(SPECIAL_CHAR, "gu");
 
-function ownValue(
-  record: Record<string, MigrationPreviewValue> | null,
-  column: string,
-): MigrationPreviewValue | undefined {
+function ownValue<T>(record: Record<string, T> | null, column: string): T | undefined {
   return record && Object.hasOwn(record, column) ? record[column] : undefined;
 }
 
@@ -84,10 +80,9 @@ export function recordCount(count: number): string {
   return `${count} ${count === 1 ? "record" : "records"}`;
 }
 
+const conjunction = new Intl.ListFormat("en", { type: "conjunction" });
 export function joinList(items: readonly string[]): string {
-  if (items.length <= 1) return items[0] ?? "";
-  if (items.length === 2) return `${items[0]} and ${items[1]}`;
-  return `${items.slice(0, -1).join(", ")}, and ${items[items.length - 1]}`;
+  return conjunction.format(items);
 }
 
 export function migrationTableLabel(
@@ -264,19 +259,13 @@ export function summarizeMigrationPreview(
           (field) => field.sqlColumn === prior.sqlColumn && field.fieldId !== prior.fieldId,
         );
         if (!reusedByOtherField) continue;
-        const beforeCount = Object.hasOwn(table.beforeValues, prior.sqlColumn)
-          ? (table.beforeValues[prior.sqlColumn] ?? 0)
-          : 0;
+        const beforeCount = ownValue(table.beforeValues, prior.sqlColumn) ?? 0;
         const possibleKept = Math.min(beforeCount, keptRows);
         if (possibleKept <= 0) continue;
         reusedRenamedColumns.add(prior.sqlColumn);
-        const clearedCount = Object.hasOwn(table.clearedValues, prior.sqlColumn)
-          ? (table.clearedValues[prior.sqlColumn] ?? 0)
-          : 0;
+        const clearedCount = ownValue(table.clearedValues, prior.sqlColumn) ?? 0;
         const guaranteedKept = Math.max(clearedCount, beforeCount - table.deletedRows);
-        const afterRenamedCount = Object.hasOwn(table.afterValues, nextSameId.sqlColumn)
-          ? (table.afterValues[nextSameId.sqlColumn] ?? 0)
-          : 0;
+        const afterRenamedCount = ownValue(table.afterValues, nextSameId.sqlColumn) ?? 0;
         const shortfall = Math.max(0, guaranteedKept - afterRenamedCount);
         const unverified = Math.max(0, possibleKept - shortfall);
         if (shortfall > 0) {
@@ -317,9 +306,7 @@ export function summarizeMigrationPreview(
         clearedValues += count;
         continue;
       }
-      const afterRenamedCount = Object.hasOwn(table.afterValues, renamedTo)
-        ? (table.afterValues[renamedTo] ?? 0)
-        : 0;
+      const afterRenamedCount = ownValue(table.afterValues, renamedTo) ?? 0;
       const shortfall = Math.max(0, count - afterRenamedCount);
       const unverified = count - shortfall;
       if (shortfall > 0) {
@@ -399,9 +386,7 @@ function summarySentence(
         `${recordCount(unmatched.beforeRows)} in ${tableLabel(unmatched.table)} replaced with ${recordCount(unmatched.afterRows)} ${why}`,
       );
     }
-    const headline = joinList(parts);
-    const capitalized = headline.charAt(0).toUpperCase() + headline.slice(1);
-    return `${capitalized}. ${recordCount(totals.beforeRows)} before, ${recordCount(totals.afterRows)} after.`;
+    return `${joinList(parts)}. ${recordCount(totals.beforeRows)} before, ${recordCount(totals.afterRows)} after.`;
   }
   const headline =
     parts.length > 0 ? joinList(parts) : `${recordCount(totals.changedRows)} changed`;
