@@ -597,7 +597,7 @@ export async function runDrive(options, host = systemHost) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(posix.resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   if (!args.length || args.includes("--help")) console.log(usage);
   else {

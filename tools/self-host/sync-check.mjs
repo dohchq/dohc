@@ -2,12 +2,11 @@
 // Checks from outside that an edit saved by one device reaches another, and pings a monitor. See "Get an alert when
 // edits stop arriving" in docs/how-to/self-host.md. It needs only Node 22 or later, so this file can run on any computer.
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { pathToFileURL } from "node:url";
 
 const usage = `node sync-check.mjs sign-in --server https://HOST --state FILE
 node sync-check.mjs run --state FILE
@@ -426,7 +425,8 @@ async function main(args) {
   return true;
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+// Standalone copies also support Node 22 before import.meta.main.
+if (import.meta.main ?? (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename)) {
   try {
     if (!(await main(process.argv.slice(2)))) process.exitCode = 1;
   } catch (error) {

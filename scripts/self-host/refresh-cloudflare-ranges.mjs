@@ -1,7 +1,7 @@
 import { mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isIP } from "node:net";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 const sources = ["https://www.cloudflare.com/ips-v4", "https://www.cloudflare.com/ips-v6"];
 const rangesFile = new URL("../../tools/self-host/cloudflare-proxies.caddy", import.meta.url);
@@ -82,7 +82,7 @@ export async function refreshCloudflareRanges({
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   try {
     await refreshCloudflareRanges();
     console.log(
