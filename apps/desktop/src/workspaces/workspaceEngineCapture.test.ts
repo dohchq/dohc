@@ -426,7 +426,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const onError = vi.fn();
     const engine = capture(root, {
       onError,
-      rustEngineSessions: mockLiveSessions(loopback, requests, undefined, async (request) => {
+      rustEngineSessions: mockLiveSessions(loopback, requests, async (request) => {
         if (request.method === "files.replace" && !edited) {
           edited = true;
           await write(root, "film.mov", "a second edit");
