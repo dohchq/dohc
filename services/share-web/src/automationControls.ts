@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { MAX_RELAY_RESPONSE_BYTES } from "./relayLimits";
 import { readBoundedJson } from "@dohc/service-http";
 import { MAX_AUTOMATIONS_FILE_BYTES } from "@dohc/workspace-contracts/automations";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
@@ -50,7 +51,7 @@ export function createSharedAutomationControls(options: {
     );
     if (!response.ok) throw new Error("This share is unavailable. Try again.");
     const inventory = fileInventorySchema.parse(
-      await readBoundedJson(response, 1024 * 1024, options.signal),
+      await readBoundedJson(response, MAX_RELAY_RESPONSE_BYTES, options.signal),
     );
     const file = inventory.files.find((file) => file.path === path);
     // A file selector never grants a sibling lookup.

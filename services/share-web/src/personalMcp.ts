@@ -20,6 +20,7 @@ import {
   registerLiveDocumentTools,
   ResponseTooLargeError,
   sentPost,
+  settled,
   toolError,
   toolResult,
   type McpAnalyticsEvent,
@@ -328,20 +329,12 @@ export async function servePersonalMcp(
 }
 
 function utf8Prefix(text: string, maxBytes: number): string {
-  let bytes = 0,
-    end = 0;
-  for (const char of text) {
-    const point = char.codePointAt(0) ?? 0;
-    bytes += point < 0x80 ? 1 : point < 0x800 ? 2 : point < 0x10000 ? 3 : 4;
-    if (bytes > maxBytes) break;
-    end += char.length;
-  }
+  const { read: end } = new TextEncoder().encodeInto(text, new Uint8Array(maxBytes));
   return text.slice(0, end);
 }
 
 function refusal(status: number, value: object): McpAnswer {
-  const result = Response.json(value, { status });
-  return { body: result.body, status: result.status, headers: result.headers };
+  return Response.json(value, { status });
 }
 
 function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
@@ -497,21 +490,6 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
       }
     },
   );
-
-  const settled = (bytes: Buffer, binary: boolean) => {
-    if (!binary) {
-      try {
-        const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-        return toolResult({ ok: true, source: "settled", encoding: "utf8", content });
-      } catch {}
-    }
-    return toolResult({
-      ok: true,
-      source: "settled",
-      encoding: "base64",
-      content: bytes.toString("base64"),
-    });
-  };
 
   server.registerTool(
     "dohc_read_file",

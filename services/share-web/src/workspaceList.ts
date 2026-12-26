@@ -1,3 +1,8 @@
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+} from "./namedRelayCalls";
 import { readBoundedJson } from "@dohc/service-http";
 import {
   BROWSER_WORKSPACES_ROUTE,
@@ -5,11 +10,6 @@ import {
 } from "@dohc/security-contract/workspace-members";
 import { WORKSPACES_API } from "../viewer/src/workspacesWire";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const headers = { "cache-control": "private, no-store" };
 const signedOut = () => Response.json({ ok: false, code: "signed_out" }, { status: 401, headers });
@@ -23,20 +23,13 @@ const contentType = (response: Response) =>
  * The relay derives the account from the forwarded session cookie, never from
  * anything the browser names.
  */
-export function createWorkspaceListClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
-  const limits = parseNamedLiveBrowserClientLimits(options.limits);
+export function createWorkspaceListClient(options: NamedClientOptions) {
+  const limits = options.limits;
   const door = createAccountDoor(options, "Invalid workspace list configuration.");
   const refuse = () => Response.json({ ok: false, error: "not found" }, { status: 404, headers });
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: (input) => options.fetchRelay(input),

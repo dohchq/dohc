@@ -1,14 +1,19 @@
+import { isRecord } from "@dohc/workspace-core/records";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  cacheHeaders,
+  refuse,
+  unavailable,
+  signedOut,
+  rateLimited,
+} from "./namedRelayCalls";
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import {
   AppBackendLimitError,
   parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { fromThisSite } from "./fetchSite";
 
 export const NAMED_COLLECTION_ATTACHMENT_UPLOAD_API = "/api/named/collection-attachment/upload";
 export const NAMED_COLLECTION_ATTACHMENT_READ_API = "/api/named/collection-attachment/read";
@@ -18,11 +23,6 @@ const MAX_TARGET_HEADER_BYTES = 512;
 const MAX_META_HEADER_BYTES = 4096;
 const READ_REQUEST_BYTES = 4096;
 const UPLOAD_RESPONSE_BYTES = 16 * 1024;
-const cacheHeaders = { "cache-control": "private, no-store" };
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 const isRecordId = (value: unknown): value is string | number =>
   (typeof value === "string" && value.length > 0 && value.length <= 1024) ||
@@ -32,7 +32,7 @@ function parseAttachmentFilename(rawHeader: string | null): string {
   if (rawHeader && rawHeader.length <= MAX_META_HEADER_BYTES) {
     try {
       const parsed: unknown = JSON.parse(decodeURIComponent(rawHeader));
-      if (record(parsed) && typeof parsed.name === "string" && parsed.name.trim()) {
+      if (isRecord(parsed) && typeof parsed.name === "string" && parsed.name.trim()) {
         const sanitized = parsed.name.replace(/[\r\n\0/\\]+/gu, "_").trim();
         // Truncate by Unicode code points so surrogate pairs are never split.
         const cleaned = Array.from(sanitized).slice(0, 200).join("").trim();
@@ -44,24 +44,16 @@ function parseAttachmentFilename(rawHeader: string | null): string {
 }
 
 function contentDispositionAttachment(filename: string): string {
-  const safeName =
-    typeof (filename as { toWellFormed?: () => string }).toWellFormed === "function"
-      ? (filename as { toWellFormed(): string }).toWellFormed()
-      : filename;
+  const safeName = filename.toWellFormed();
   const ascii =
     safeName
       .replace(/[^\x20-\x7e]/gu, "_")
       .replace(/["\\;]/gu, "_")
       .trim() || "attachment";
-  let encoded: string;
-  try {
-    encoded = encodeURIComponent(safeName).replace(
-      /[!'()*]/gu,
-      (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
-    );
-  } catch {
-    encoded = encodeURIComponent(ascii);
-  }
+  const encoded = encodeURIComponent(safeName).replace(
+    /[!'()*]/gu,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
@@ -71,37 +63,10 @@ function contentDispositionAttachment(filename: string): string {
  * in share-web; download streams the relay's bytes back with strict attachment
  * download headers (`Content-Disposition: attachment`, `nosniff`, `CSP: sandbox`).
  */
-export function createNamedCollectionAttachmentsClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
-  const limits = parseNamedLiveBrowserClientLimits(options.limits);
-  const origin = new URL(options.publicOrigin);
-  if (
-    origin.protocol !== "https:" ||
-    origin.origin !== options.publicOrigin ||
-    options.exchangeKey.length < 32
-  ) {
-    throw new TypeError("Invalid named Collection attachments configuration.");
-  }
-
+export function createNamedCollectionAttachmentsClient(options: NamedClientOptions) {
+  const limits = options.limits;
+  const door = createAccountDoor(options, "Invalid named Collection attachments configuration.");
   let pending = 0;
-  const refuse = () =>
-    Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
-  const unavailable = () => new Response(null, { status: 503, headers: cacheHeaders });
-  const rateLimited = () =>
-    Response.json(
-      { ok: false, error: "too many requests", code: "share_access_rate_limited" },
-      { status: 429, headers: cacheHeaders },
-    );
-  const signedOut = () =>
-    Response.json(
-      { ok: false, error: "signed out", code: "signed_out" },
-      { status: 401, headers: cacheHeaders },
-    );
 
   function admitHeaders(
     request: Request,
@@ -111,15 +76,8 @@ export function createNamedCollectionAttachmentsClient(options: {
     const url = new URL(request.url);
     if (
       url.pathname !== expectedPath ||
-      url.search ||
       request.method !== "POST" ||
-      request.signal.aborted ||
-      request.headers.get("host") !== origin.host ||
-      !fromThisSite(request) ||
-      request.headers.get("origin") !== options.publicOrigin ||
-      (requireJson &&
-        request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
-          "application/json")
+      !door.admits(request, requireJson ? "json" : "upload")
     ) {
       return refuse();
     }
@@ -153,13 +111,13 @@ export function createNamedCollectionAttachmentsClient(options: {
       } catch {
         return refuse();
       }
-      const targetKeys = record(targetObj) ? Object.keys(targetObj) : [];
+      const targetKeys = isRecord(targetObj) ? Object.keys(targetObj) : [];
       if (
-        !record(targetObj) ||
+        !isRecord(targetObj) ||
         targetKeys.length !== 1 ||
         (targetKeys[0] !== "grantId" && targetKeys[0] !== "workspaceId") ||
         typeof targetObj[targetKeys[0]!] !== "string" ||
-        !record(metaObj) ||
+        !isRecord(metaObj) ||
         typeof metaObj.datasetId !== "string" ||
         typeof metaObj.tableId !== "string" ||
         typeof metaObj.fieldId !== "string" ||
@@ -233,11 +191,11 @@ export function createNamedCollectionAttachmentsClient(options: {
           }
           const result = await readBoundedJson(response, UPLOAD_RESPONSE_BYTES, signal);
           if (
-            !record(result) ||
+            !isRecord(result) ||
             (response.status === 200
               ? Object.keys(result).sort().join() !== "ok,result" ||
                 result.ok !== true ||
-                !record(result.result)
+                !isRecord(result.result)
               : result.ok !== false || typeof result.code !== "string")
           ) {
             return refuse();
@@ -290,12 +248,15 @@ export function createNamedCollectionAttachmentsClient(options: {
       };
 
       try {
-        const input = await readBoundedJson(request, READ_REQUEST_BYTES, signal);
-        const keyShape = record(input) ? Object.keys(input).sort().join() : "";
+        const input = await readBoundedJson(request, READ_REQUEST_BYTES, signal).catch((error) => {
+          if (signal.aborted) throw error;
+          return null;
+        });
+        const keyShape = isRecord(input) ? Object.keys(input).sort().join() : "";
         const isGrant = keyShape === "datasetId,fieldId,fileId,grantId,recordId,tableId";
         const isWorkspace = keyShape === "datasetId,fieldId,fileId,recordId,tableId,workspaceId";
         if (
-          !record(input) ||
+          !isRecord(input) ||
           (!isGrant && !isWorkspace) ||
           typeof input.datasetId !== "string" ||
           typeof input.tableId !== "string" ||
@@ -318,17 +279,11 @@ export function createNamedCollectionAttachmentsClient(options: {
           },
         };
         const response = await options.fetchRelay(
-          new Request(new URL("/sync/live/named-collection-attachment/read", options.relayUrl), {
+          door.relayRequest("/sync/live/named-collection-attachment/read", {
             method: "POST",
-            redirect: "manual",
             signal,
+            cookie,
             body: JSON.stringify(relayPayload),
-            headers: {
-              cookie,
-              origin: options.publicOrigin,
-              "x-dohc-relay-exchange-key": options.exchangeKey,
-              "content-type": "application/json",
-            },
           }),
         );
         if (response.redirected || response.headers.has("location")) {

@@ -1,3 +1,13 @@
+import { isRecord } from "@dohc/workspace-core/records";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+  cacheHeaders,
+  refuse,
+  unavailable,
+  signedOut,
+} from "./namedRelayCalls";
 import {
   MAX_DISCUSSION_ACTIVITY_HOLD_MS,
   MAX_NAMED_CHAT_FOLLOW_REQUESTS,
@@ -5,24 +15,13 @@ import {
 import { readBoundedJson } from "@dohc/service-http";
 import { CHAT_WAKE_ID, ChatWakeState } from "@dohc/workspace-contracts/chat-wakes";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
-
-const cacheHeaders = { "cache-control": "private, no-store" };
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 const MESSAGE_KEYS =
   "authorDisplayName,authorKind,authorOwnerDisplayName,authorUserId,body,bodyTooLarge,createdAtMs,lane,linkAgent,messageId,parentMessageId,relaySeq,startsPost,threadId";
 
 /** A message in a follow of every Group a workspace share reaches also names its Group. */
 function groupMessage(value: unknown): boolean {
-  if (!record(value) || typeof value.channelWireId !== "string") return false;
+  if (!isRecord(value) || typeof value.channelWireId !== "string") return false;
   const { channelWireId: _group, ...rest } = value;
   return message(rest);
 }
@@ -32,7 +31,7 @@ const DELETED_KEYS = "deletedAtMs,messageId,relaySeq,threadId";
 /** A delete a page passes: the reader replaces that message's line. */
 function deletedEntry(value: unknown): boolean {
   return (
-    record(value) &&
+    isRecord(value) &&
     Object.keys(value).sort().join() === DELETED_KEYS &&
     typeof value.messageId === "string" &&
     typeof value.threadId === "string" &&
@@ -43,7 +42,7 @@ function deletedEntry(value: unknown): boolean {
 }
 
 function message(value: unknown): boolean {
-  if (!record(value)) return false;
+  if (!isRecord(value)) return false;
   // A deleted message's line keeps who wrote it and when, and has no body.
   const { deletedAtMs, ...line } = value;
   if (Object.hasOwn(value, "deletedAtMs")) {
@@ -51,7 +50,7 @@ function message(value: unknown): boolean {
       return false;
     value = line;
   }
-  if (!record(value) || Object.keys(value).sort().join() !== MESSAGE_KEYS) return false;
+  if (!isRecord(value) || Object.keys(value).sort().join() !== MESSAGE_KEYS) return false;
   return (
     ["messageId", "threadId", "authorDisplayName"].every((key) => typeof value[key] === "string") &&
     (value.lane === "posts" || value.lane === "chat") &&
@@ -87,7 +86,7 @@ function wakesMatch(value: Record<string, unknown>): boolean {
     Array.isArray(value.wakes) &&
     value.wakes.every(
       (wake) =>
-        record(wake) &&
+        isRecord(wake) &&
         Object.keys(wake).sort().join() === "agentName,state,wakeId" &&
         typeof wake.wakeId === "string" &&
         CHAT_WAKE_ID.test(wake.wakeId) &&
@@ -110,7 +109,7 @@ function resultMatches(
     const { deleted } = value;
     return (
       Object.keys(value).sort().join() === "deleted,shareId" &&
-      record(deleted) &&
+      isRecord(deleted) &&
       Object.keys(deleted).sort().join() === "deletedAtMs,messageId,threadId" &&
       typeof deleted.messageId === "string" &&
       typeof deleted.threadId === "string" &&
@@ -144,7 +143,7 @@ function resultMatches(
       Array.isArray(value.channels) &&
       value.channels.every(
         (channel) =>
-          record(channel) &&
+          isRecord(channel) &&
           Object.keys(channel).sort().join() === "access,channelWireId,kind,name,type" &&
           typeof channel.channelWireId === "string" &&
           (channel.type === "posts" || channel.type === "chat" || channel.type === "both") &&
@@ -182,22 +181,12 @@ function resultMatches(
   );
 }
 
-export function createNamedRecipientChatClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
-  const limits = parseNamedLiveBrowserClientLimits(options.limits),
+export function createNamedRecipientChatClient(options: NamedClientOptions) {
+  const limits = options.limits,
     door = createAccountDoor(options, "Invalid named chat configuration.");
-  const refuse = () =>
-    Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
-  const unavailable = () => new Response(null, { status: 503, headers: cacheHeaders });
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: options.fetchRelay,
@@ -205,7 +194,6 @@ export function createNamedRecipientChatClient(options: {
   const followCalls = createNamedRelayCalls({
     maxPending: MAX_NAMED_CHAT_FOLLOW_REQUESTS,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: options.fetchRelay,
@@ -239,11 +227,7 @@ export function createNamedRecipientChatClient(options: {
     )
       return refuse();
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
-    if (!cookie)
-      return Response.json(
-        { ok: false, error: "signed out", code: "signed_out" },
-        { status: 401, headers: cacheHeaders },
-      );
+    if (!cookie) return signedOut();
     if (
       pool.full ||
       (following && (followsByCookie.get(cookie) ?? 0) >= limits.maxPendingRequests)
@@ -275,7 +259,7 @@ export function createNamedRecipientChatClient(options: {
               );
           }
           // The owner's page names their workspace, and keys its chat `owner:<workspace>`.
-          const key = write ? record(input) && input.shareId : url.searchParams.get("shareId");
+          const key = write ? isRecord(input) && input.shareId : url.searchParams.get("shareId");
           const owned =
             url.searchParams.get("workspaceId") ??
             (typeof key === "string" && key.startsWith("owner:") ? key.slice(6) : null);
@@ -300,7 +284,7 @@ export function createNamedRecipientChatClient(options: {
           )
             return refuse();
           const result = await readBoundedJson(response, limits.maxResponseBytes, signal);
-          if (!record(result)) return refuse();
+          if (!isRecord(result)) return refuse();
           if (response.status === 200) {
             // A workspace share's follow names no Group and no file, and gets every Group it reaches.
             const onFile = url.searchParams.has("path");

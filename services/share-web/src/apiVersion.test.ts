@@ -38,6 +38,10 @@ const secret = "A".repeat(43),
 const routes = [
   ["POST", "/api/exchange"],
   ["POST", "/api/view/collection-writes"],
+  ["GET", "/api/workspaces"],
+  ["GET", "/api/named-chat/messages"],
+  ["POST", "/api/named-chat/wakes"],
+  ["GET", `/api/view/blob/${"a".repeat(64)}`],
   ["POST", mcpPath],
 ];
 function fixture() {

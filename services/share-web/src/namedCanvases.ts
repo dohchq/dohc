@@ -1,11 +1,11 @@
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+} from "./namedRelayCalls";
 import { readBoundedJson } from "@dohc/service-http";
 import { BrowserCanvases } from "@dohc/workspace-contracts/canvas-view";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 export const NAMED_CANVASES_API = "/api/named/canvases";
 const REQUEST_BYTES = 4096;
@@ -14,14 +14,8 @@ const RESPONSE_BYTES = 8 * 1024 * 1024;
 const headers = { "cache-control": "private, no-store" };
 
 /** Opens one canvas of a workspace the signed-in browser's account owns. */
-export function createNamedCanvasesClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
-  const limits = parseNamedLiveBrowserClientLimits(options.limits),
+export function createNamedCanvasesClient(options: NamedClientOptions) {
+  const limits = options.limits,
     door = createAccountDoor(options, "Invalid named canvases configuration.");
   const refusal = (status: number, error: string, code?: string) =>
     Response.json({ ok: false, error, ...(code ? { code } : {}) }, { status, headers });
@@ -30,7 +24,6 @@ export function createNamedCanvasesClient(options: {
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: options.fetchRelay,

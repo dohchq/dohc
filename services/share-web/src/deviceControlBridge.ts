@@ -210,13 +210,9 @@ export function createDeviceControlBridge(options: {
           if (registered) {
             if (binary) {
               if (!attached) throw new Error("Early relay bytes.");
-              const bytes = Buffer.isBuffer(data)
-                ? data
-                : Array.isArray(data)
-                  ? Buffer.concat(data)
-                  : Buffer.from(data);
-              fromRelay!.receive(bytes.length);
-              toDevice!.write(bytes, true);
+              if (!Buffer.isBuffer(data)) throw new Error("Expected binary WebSocket data.");
+              fromRelay!.receive(data.length);
+              toDevice!.write(data, true);
             } else {
               if (attached) {
                 const total = parseDeviceLiveHostCredit(JSON.parse(data.toString()));
@@ -258,13 +254,9 @@ export function createDeviceControlBridge(options: {
                 if (!registered || !started) throw new Error("Early device bytes.");
                 if (isBinary) {
                   if (!attached) throw new Error("Early native bytes.");
-                  const segment = Buffer.isBuffer(bytes)
-                    ? bytes
-                    : Array.isArray(bytes)
-                      ? Buffer.concat(bytes)
-                      : Buffer.from(bytes);
-                  fromDevice!.receive(segment.length);
-                  toRelay!.write(segment, true);
+                  if (!Buffer.isBuffer(bytes)) throw new Error("Expected binary WebSocket data.");
+                  fromDevice!.receive(bytes.length);
+                  toRelay!.write(bytes, true);
                 } else {
                   if (attached) {
                     const total = parseDeviceLiveHostCredit(JSON.parse(bytes.toString()));

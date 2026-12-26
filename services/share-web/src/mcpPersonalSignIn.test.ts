@@ -19,7 +19,6 @@ import {
 } from "../../sync-relay/src/testing";
 import {
   authorizePath,
-  LOOPBACK_REDIRECT,
   pkce,
   registeredClient,
   signInAgent,
@@ -202,17 +201,15 @@ async function stack(options: { account?: boolean; live?: boolean } = {}) {
     workspaceId: string,
     account: TestAccount = ADA,
     clientName = "Trip helper",
-    redirectUri = LOOPBACK_REDIRECT,
   ) {
     const as = browser(send, jar);
-    const clientId = await registeredClient(send, clientName, redirectUri);
+    const clientId = await registeredClient(send, clientName);
     const { verifier, challenge } = pkce();
     let page = await as(
       authorizePath({
         clientId,
         resource: personalResource(ORIGIN, workspaceId),
         challenge,
-        redirectUri,
         state: "consent",
       }),
     );

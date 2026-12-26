@@ -60,20 +60,11 @@ async function untilAborted<T>(
     signal.removeEventListener("abort", abort);
   }
 }
-function browserRequest(
-  request: IncomingMessage,
-  origin: string,
-  signal: AbortSignal,
-): Request | null {
+export function liveCookie(request: IncomingMessage): string | null {
   const cookies: string[] = [];
   for (let i = 0; i < request.rawHeaders.length; i += 2)
     if (request.rawHeaders[i]!.toLowerCase() === "cookie") cookies.push(request.rawHeaders[i + 1]!);
-  return cookies.length === 1
-    ? new Request(new URL("/api/live/link", origin), {
-        signal,
-        headers: { cookie: cookies[0]!, host: new URL(origin).host, origin },
-      })
-    : null;
+  return cookies.length === 1 ? cookies[0]! : null;
 }
 /** Opens a live socket at the relay's `url` with a ticket, paused once open, or null when refused or cancelled. */
 export function openLiveSocket(
@@ -89,18 +80,11 @@ export function openLiveSocket(
     const target = new URL(url);
     target.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const invalidated = new AbortController();
-    let socket: WebSocket | undefined,
-      settled = false;
-    const finish = (value: LiveGatewayHostRoute | null) => {
-      if (!settled) {
-        settled = true;
-        done(value);
-      }
-    };
+    let socket: WebSocket | undefined;
     const stop = () => {
       invalidated.abort();
       socket?.terminate();
-      finish(null);
+      done(null);
     };
     try {
       socket = new WebSocket(target, ["dohc-live-v1", `dohc-live-ticket.${ticketToken}`], {
@@ -113,7 +97,7 @@ export function openLiveSocket(
       socket.once("close", (code, reason) => {
         if (!forwardedLiveClose(code, reason.toString())) invalidated.abort();
         signal.removeEventListener("abort", stop);
-        finish(null);
+        done(null);
       });
       socket.once("unexpected-response", (_request, response) => {
         response.destroy();
@@ -130,7 +114,7 @@ export function openLiveSocket(
           stop();
           return;
         }
-        finish({ socket: socket!, invalidated: invalidated.signal });
+        done({ socket: socket!, invalidated: invalidated.signal });
       });
     } catch {
       stop();
@@ -416,13 +400,13 @@ export function createLinkLiveClient(options: {
     discriminator,
     signal,
   ): Promise<LiveGatewaySession | null> => {
-    const request = browserRequest(incoming, options.publicOrigin, signal);
-    if (!request || pending >= limits.maxPendingRequests) return null;
+    const cookie = liveCookie(incoming);
+    if (!cookie || pending >= limits.maxPendingRequests) return null;
     pending++;
     const work = (async (): Promise<LiveGatewaySession | null> => {
       try {
         const result = await relayRequest(
-          await holder(discriminator, request.headers.get("cookie"), signal),
+          await holder(discriminator, cookie, signal),
           "/sync/live/link-session",
           { discriminator },
           signal,
@@ -453,13 +437,9 @@ export function createLinkLiveClient(options: {
     return untilAborted(work, signal, () => null);
   };
   const openHostRoute: LiveGatewayOptions["openHostRoute"] = async (input, signal, receive) => {
-    const request = browserRequest(input.request, options.publicOrigin, signal);
-    if (!request) return null;
-    const credential = await holder(
-      input.discriminator,
-      request.headers.get("cookie"),
-      signal,
-    ).catch(() => null);
+    const cookie = liveCookie(input.request);
+    if (!cookie) return null;
+    const credential = await holder(input.discriminator, cookie, signal).catch(() => null);
     return openRoute(
       credential === "unavailable" ? null : credential,
       input.discriminator,
@@ -508,18 +488,7 @@ export function createLinkLiveClient(options: {
         "x-dohc-agent-resource": input.resource,
       },
     };
-    const call = (document: boolean, body: Record<string, unknown>, signal: AbortSignal) =>
-      admitted(signal, false, async (admittedSignal) =>
-        liveInput(document, body)
-          ? answer(document, body, credential, admittedSignal, false)
-          : refused(),
-      );
-    return {
-      document: (path, signal) => call(true, { discriminator, path }, signal),
-      ticket: (objectId, signal) => call(false, { discriminator, objectId }, signal),
-      open: (ticketToken, signal, receive) =>
-        openRoute(credential, discriminator, ticketToken, signal, receive),
-    };
+    return agentAccess(discriminator, () => credential);
   }
   /**
    * A direct share-link MCP session's live access, using its link capability
@@ -537,6 +506,12 @@ export function createLinkLiveClient(options: {
         "x-dohc-link-profile-secret": input.profileSecret,
       },
     });
+    return agentAccess(input.discriminator, credential);
+  }
+  function agentAccess(
+    discriminator: string,
+    credential: () => RelayCredential,
+  ): LinkLiveAgentAccess {
     const call = (document: boolean, body: Record<string, unknown>, signal: AbortSignal) =>
       admitted(signal, false, async (admittedSignal) =>
         liveInput(document, body)
@@ -544,11 +519,10 @@ export function createLinkLiveClient(options: {
           : refused(),
       );
     return {
-      document: (path, signal) => call(true, { discriminator: input.discriminator, path }, signal),
-      ticket: (objectId, signal) =>
-        call(false, { discriminator: input.discriminator, objectId }, signal),
+      document: (path, signal) => call(true, { discriminator, path }, signal),
+      ticket: (objectId, signal) => call(false, { discriminator, objectId }, signal),
       open: (ticketToken, signal, receive) =>
-        openRoute(credential(), input.discriminator, ticketToken, signal, receive),
+        openRoute(credential(), discriminator, ticketToken, signal, receive),
     };
   }
   return { handle, resolveSession, openHostRoute, agent, direct };

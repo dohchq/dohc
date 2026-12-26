@@ -300,7 +300,6 @@ export function createLiveGateway(options: LiveGatewayOptions) {
     let done = false;
     let draining = false,
       closingWithReason = false;
-    let refusalCode: LiveConnectionLimitCode | undefined;
     function refuseClose(closeCode: number, reason: string) {
       if (done) return;
       if (!browser)
@@ -457,12 +456,11 @@ export function createLiveGateway(options: LiveGatewayOptions) {
           "live_grant_limit",
         ],
       ]);
-      if (typeof reserved === "string") refusalCode = reserved;
-      else release = reserved;
-      if (refusalCode) {
-        refuseClose(LIVE_CONNECTION_LIMIT_CLOSE_CODE, refusalCode);
+      if (typeof reserved === "string") {
+        refuseClose(LIVE_CONNECTION_LIMIT_CLOSE_CODE, reserved);
         return;
       }
+      release = reserved;
       const bufferScopes: [string, number][] = [
         [JSON.stringify(["workspace", session.workspaceId]), limits.maxBufferedBytesPerWorkspace],
         [

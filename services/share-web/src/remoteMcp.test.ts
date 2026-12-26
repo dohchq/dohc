@@ -23,6 +23,8 @@ function fixture(
   automationText?: string,
   sendBlobContentKind = false,
 ) {
+  let inventory: unknown[] | undefined;
+  let pending: Promise<void> | undefined;
   const calls: Request[] = [];
   const tokens = new Set<string>();
   let revoked = false;
@@ -109,6 +111,7 @@ function fixture(
         return Response.json(linkRefusalBody(refusalCode), {
           status: refusalCode === "link_read_rate_limited" ? 429 : 503,
         });
+      if (pending) await pending;
       // As the relay does for an agent, the share answer names the link's grant.
       if (path === "/sync/link/share")
         return Response.json({
@@ -120,6 +123,8 @@ function fixture(
           lastSettledAtMs: 123,
           grantId: "grant-a",
         });
+      if (path === "/sync/link/current" && inventory)
+        return Response.json({ ok: true, files: inventory, nextCursor: 123 });
       if (path === "/sync/link/current")
         return Response.json({
           ok: true,
@@ -209,6 +214,12 @@ function fixture(
   }
   return {
     calls,
+    hold(value: Promise<void>) {
+      pending = value;
+    },
+    list(files: unknown[]) {
+      inventory = files;
+    },
     send,
     token,
     connect,
@@ -224,6 +235,55 @@ function fixture(
     },
   };
 }
+
+it("pages a large shared file list within the tool result limit", async () => {
+  const f = fixture();
+  const client = await f.connect(f.token());
+  const files = Array.from({ length: 5000 }, (_, i) => ({
+    path: `Meeting notes for the team/session-${i}.md`,
+    objectId: `share-object:v1:${i.toString(16).padStart(64, "0")}`,
+    blobSha256: first,
+    contentKind: "text",
+  }));
+  f.list(files);
+  const read = async (offset?: number) => {
+    const value = (await client.callTool({ name: "dohc_list_files", arguments: { offset } }))
+      .structuredContent;
+    expect(value).toMatchObject({ ok: true, nextCursor: 123 });
+    expect(Buffer.byteLength(JSON.stringify(value))).toBeLessThanOrEqual(1024 * 1024);
+    return value as { files: unknown[]; nextOffset?: number };
+  };
+  const page = await read();
+  expect(page.nextOffset).toBe(page.files.length);
+  const last = await read(page.nextOffset);
+  expect(last.nextOffset).toBeUndefined();
+  expect([...page.files, ...last.files]).toEqual(files);
+});
+
+it("reports local MCP capacity as retryable for a signed-in agent", async () => {
+  const f = fixture();
+  const bearer = f.token();
+  const pending = Promise.withResolvers<void>();
+  f.hold(pending.promise);
+  const send = () =>
+    f.send(mcpPath, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${bearer}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+  const active = Array.from({ length: 4 }, send);
+  try {
+    await vi.waitFor(() => expect(f.calls.length).toBe(4));
+    expect((await send()).status).toBe(503);
+  } finally {
+    pending.resolve();
+    await Promise.all(active);
+  }
+});
 
 it("sends each agent's own token and address to the relay, with no profile, and refuses a revoked one", async () => {
   const f = fixture();

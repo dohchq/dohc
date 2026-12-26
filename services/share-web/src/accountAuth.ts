@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { getCookies, parseSetCookieHeader, splitSetCookieHeader } from "better-auth/cookies";
 import { isIP } from "node:net";
 import { readBoundedJson } from "@dohc/service-http";
@@ -19,16 +20,12 @@ interface AccountAuthOptions extends AccountAuthConfig {
 /** As much of a browser's user agent as the list of devices shows. */
 const MAX_USER_AGENT_CHARS = 256;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
 function userProjection(
   value: unknown,
   withEmail: boolean,
 ): { id: string; name: string; email?: string } | null {
   if (
-    !record(value) ||
+    !isRecord(value) ||
     typeof value.id !== "string" ||
     value.id.length === 0 ||
     typeof value.name !== "string"
@@ -121,11 +118,7 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
       return refuse(404);
     }
 
-    const controller = new AbortController();
-    const abort = (): void => controller.abort(request.signal.reason);
-    request.signal.addEventListener("abort", abort, { once: true });
-    if (request.signal.aborted) abort();
-    const deadline = setTimeout(() => controller.abort(), options.timeoutMs);
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(options.timeoutMs)]);
     let upstreamStarted = false;
     let upstreamResponse: Response | undefined;
     try {
@@ -143,8 +136,8 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
       if (cookie) headers.set("cookie", cookie);
       let body: string | undefined;
       if (mutation) {
-        const input = await readBoundedJson(request, options.maxRequestBytes, controller.signal);
-        if (!record(input)) return refuse(404);
+        const input = await readBoundedJson(request, options.maxRequestBytes, signal);
+        if (!isRecord(input)) return refuse(404);
         if (operation === "sign-in") {
           if (
             Object.keys(input).sort().join(",") !== "email,password" ||
@@ -162,7 +155,7 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
         }
         headers.set("content-type", "application/json");
       }
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       const path =
         operation === "session"
           ? "get-session"
@@ -176,12 +169,11 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
           headers,
           body,
           redirect: "manual",
-          signal: controller.signal,
+          signal,
         }),
       );
       upstreamResponse = upstream;
       if (upstream.status === 429) {
-        await upstream.body?.cancel().catch(() => undefined);
         const response = refuse(429);
         const retryAfter =
           upstream.headers.get("x-retry-after") ?? upstream.headers.get("retry-after");
@@ -204,43 +196,43 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
       ) {
         let refusal: unknown;
         try {
-          refusal = await readBoundedJson(upstream, options.maxResponseBytes, controller.signal);
+          refusal = await readBoundedJson(upstream, options.maxResponseBytes, signal);
         } catch {
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
           return refuse(401);
         }
         // Better Auth checks the password before EMAIL_NOT_VERIFIED. Expose only that fixed refusal.
-        if (record(refusal) && refusal.code === "EMAIL_NOT_VERIFIED") {
+        if (isRecord(refusal) && refusal.code === "EMAIL_NOT_VERIFIED") {
           return Response.json({ ok: false, code: "EMAIL_NOT_VERIFIED" }, { status: 403 });
         }
       }
       if (upstream.status !== 200 || upstream.headers.has("location") || upstream.redirected) {
-        await upstream.body?.cancel().catch(() => undefined);
         return refuse(upstream.status >= 400 && upstream.status < 500 ? 401 : 503);
       }
       if (
         upstream.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json"
       ) {
-        await upstream.body?.cancel().catch(() => undefined);
         return refuse(503);
       }
-      const result = await readBoundedJson(upstream, options.maxResponseBytes, controller.signal);
+      const result = await readBoundedJson(upstream, options.maxResponseBytes, signal);
       const setCookies = checkedCookies(upstream, operation);
       let output: unknown;
       if (operation === "session" && result === null) output = { user: null };
       else if (operation === "sign-out") {
-        if (!record(result) || result.success !== true) return refuse(503);
+        if (!isRecord(result) || result.success !== true) return refuse(503);
         output = { ok: true };
       } else {
-        const user = record(result)
-          ? userProjection(result.user, operation === "session" && emailReads.has(request))
-          : null;
-        if (!user || !record(result)) return refuse(503);
+        if (!isRecord(result)) return refuse(503);
+        const user = userProjection(
+          result.user,
+          operation === "session" && emailReads.has(request),
+        );
+        if (!user) return refuse(503);
         if (operation === "sign-in" && result.redirect !== false) return refuse(503);
         if (
           operation === "session" &&
-          (!record(result.session) || result.session.userId !== user.id)
+          (!isRecord(result.session) || result.session.userId !== user.id)
         )
           return refuse(503);
         output = operation === "sign-in" ? { ok: true, user } : { user };
@@ -252,8 +244,6 @@ export function createAccountAuthHandler(options: AccountAuthOptions) {
       return refuse(upstreamStarted ? 503 : 404);
     } finally {
       await upstreamResponse?.body?.cancel().catch(() => undefined);
-      clearTimeout(deadline);
-      request.signal.removeEventListener("abort", abort);
     }
   };
 }
