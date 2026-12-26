@@ -5535,6 +5535,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     ],
                 )
                 .map_err(SyncError::persist)?;
+                crate::live_audit::rebase_publications(
+                    tx, workspace_id, &old_origin_id, shared_prefix_length, new_origin_id,
+                )?;
                 let affected_chat_lww_cells = rebase_chat_projection_suffix(
                     tx,
                     workspace_id,

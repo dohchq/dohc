@@ -1804,6 +1804,142 @@ fn ordinary_audit_evidence_cannot_credit_an_imported_moment() {
 }
 
 #[test]
+fn origin_recovery_preserves_live_publication_coordinates() {
+    for cut in [
+        "after application update",
+        "before base update",
+        "after base update",
+    ] {
+        let mut f = fixture(true);
+        bootstrap(&mut f, false).unwrap();
+        let authors = json!([{"kind":"human","humanId":"owner","humanName":"Owner"}]);
+        let receipt = accept_authored(
+            &mut f,
+            1,
+            ServerDerivedLiveUpdateAuthority::Owner {
+                principal_id: "owner".into(),
+            },
+            Some(serde_json::from_value(authors.clone()).unwrap()),
+        );
+        settle_interval(&mut f, receipt, "settled");
+        let ops = operations(&f.store);
+        let mut echo = ops
+            .iter()
+            .find(|op| op.op_kind == application_record::EVENT_OP)
+            .unwrap()
+            .clone();
+        echo.relay_seq = Some(echo.origin_seq + 1);
+        echo.admitted_author_snapshot = Some(authors);
+        let edit = ops
+            .iter()
+            .find(|op| {
+                op.op_kind == "ydoc.update"
+                    && op.payload["updateBlobSha256"] == echo.payload["updateBlobSha256"]
+            })
+            .unwrap();
+        f.store
+            .write_with(&NoFaults, |tx| {
+                refresh_confirmed_application_in_tx(tx, &echo)?;
+                // A second copy sorts first after recovery, even if the original
+                // edit is still part of the shared prefix.
+                journal_local_op_in_tx(tx, "ws", "ydoc.update", &edit.payload, 302)?;
+                Ok::<_, SyncError>(())
+            })
+            .unwrap();
+        assert_eq!(count(&f.store, "live_audit_projection_authors"), 1);
+        let old = operations(&f.store);
+        let published = old.iter().find(|op| op.op_kind == BASE_OP).unwrap();
+        let update = published.payload["record"]["baseCoordinate"]["originSeq"]
+            .as_u64()
+            .unwrap() as usize;
+        let event = old
+            .iter()
+            .find(|op| op.op_kind == application_record::EVENT_OP)
+            .unwrap();
+        let prefix = match cut {
+            "before base update" => update,
+            "after base update" => update + 1,
+            _ => event.origin_seq as usize,
+        };
+        let relay = crate::tests::FakeRelay::default();
+        *relay.pull.lock().unwrap() = Some(crate::PullResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: old[..prefix].to_vec(),
+            next_cursor: prefix as i64,
+            has_more: false,
+        });
+        let result = crate::RelaySyncClient::new(relay)
+            .recover_origin(&mut f.store, "ws", "new-origin", &NoFaults)
+            .expect("recover the journal with its live audit publications");
+        assert_eq!(result.shared_prefix_length, prefix as i64);
+        assert_eq!(result.preserved_ops, old.len() - prefix);
+        // Re-export checks the saved records against the journaled payloads
+        // and the updates they name. The shared prefix must remain unchanged.
+        let mut recovered = operations(&f.store);
+        assert_eq!(recovered, old[..prefix]);
+        recovered
+            .extend(crate::list_replication_ops(&f.store, "ws", "new-origin", -1, 500).unwrap());
+        let entry = |kind: &str| recovered.iter().find(|op| op.op_kind == kind).unwrap();
+        let base = entry(BASE_OP);
+        if prefix == event.origin_seq as usize {
+            assert_eq!(entry(application_record::EVENT_OP).payload, event.payload);
+        }
+        if update < prefix {
+            assert_eq!(base.payload, published.payload);
+        } else {
+            let moved = &base.payload["record"]["baseCoordinate"];
+            assert_eq!(moved["originId"], "new-origin");
+            assert_eq!(moved["originSeq"], 0);
+        }
+        let retry = f
+            .store
+            .write_with(&NoFaults, |tx| {
+                assert_eq!(
+                    journal_live_base_in_tx(tx, "relay", &f.binding, 400)?,
+                    Some(base.origin_seq)
+                );
+                assert_eq!(
+                    journal_live_event_in_tx(tx, "relay", &f.binding, 1, 400)?,
+                    Some(entry(application_record::EVENT_OP).origin_seq)
+                );
+                let settlement = entry(settlement_record::SETTLEMENT_OP);
+                let id = settlement.payload["record"]["settlementId"]
+                    .as_str()
+                    .unwrap();
+                assert_eq!(
+                    journal_live_settlement_in_tx(tx, "ws", id, 400)?,
+                    Some(settlement.origin_seq)
+                );
+                Ok::<_, SyncError>(())
+            })
+            .expect("re-export the recovered history");
+        assert_eq!(retry, dohc_engine_storage::TxnOutcome::Committed(()));
+        let projection: (String, i64, String) =
+            f.store
+                .read_with(|conn| {
+                    conn.query_row(
+            "SELECT origin_id,origin_seq,record_digest FROM live_audit_projection_authors
+             JOIN live_audit_projection_contributions USING(workspace_id,origin_id,origin_seq)
+             WHERE workspace_id='ws'", [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+                })
+                .unwrap();
+        let expected = recovered
+            .iter()
+            .find(|op| op.op_kind == "ydoc.update" && op.payload == edit.payload)
+            .unwrap();
+        assert_eq!(projection.0, expected.origin_id);
+        assert_eq!(projection.1, expected.origin_seq);
+        assert_eq!(
+            projection.2,
+            entry(application_record::EVENT_OP).payload["manifest"]["recordDigest"]
+        );
+    }
+}
+
+#[test]
 fn first_bootstrap_settlement_publishes_admitted_baseline_then_chains() {
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
