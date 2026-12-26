@@ -2272,6 +2272,50 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  it("dismisses a recovered Stop and restore notice for this workspace and target", async () => {
+    const target = { kind: "person", userId: "person-1" },
+      dismissStopAndRestore = vi.fn(async () => undefined).mockRejectedValueOnce(Error("Busy"));
+    setupBridge({
+      onCollectionAutomationsChanged: () => () => {},
+      pendingStopAndRestores: async () => [
+        {
+          target,
+          label: "Ana",
+          receipts: [],
+          filesUndone: true,
+          result: {
+            status: "restored",
+            restored: [],
+            review: [],
+            runsUndone: 1,
+            runsLeft: 0,
+            keptFields: [],
+            fieldsMissing: 0,
+            runChangesKept: 0,
+            wroteAutomations: true,
+            sendsMessages: false,
+            unfinished: { step: "runs", message: "Resolve the conflict." },
+          },
+        },
+      ],
+      dismissStopAndRestore,
+    });
+    renderHost();
+    await screen.findByText("dohc has not finished undoing runs.");
+    fireEvent.click(screen.getByRole("button", { name: /Notices/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Notices" });
+    const row = (
+      await within(dialog).findByText("dohc has not finished undoing runs.")
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Dismiss notice" }));
+    const expected = { workspaceId: WORKSPACE.workspaceId, target };
+    expect(dismissStopAndRestore).toHaveBeenCalledExactlyOnceWith(expected);
+    const failed = (
+      await within(dialog).findByText(/could not dismiss Stop and restore progress/u)
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(dismissStopAndRestore).toHaveBeenNthCalledWith(2, expected));
+  });
   it("keeps the conflict announcement stable across later sync passes", async () => {
     setupBridge({
       getSyncStatus: async (): Promise<SyncStatusResult> => ({
@@ -3204,6 +3248,76 @@ describe("CanvasRuntimeHost", () => {
         expect.objectContaining({ momentId: "m-1" }),
       ),
     );
+  });
+  it("names a Collection's operation in History and opens its List from the timeline", async () => {
+    const datasetId = "00000000-0000-4000-8000-000000000001";
+    const datasetPath = "Budget/dataset.json";
+    const dataset = {
+      datasetId,
+      datasetPath,
+      name: "Budget",
+      tables: [{ tableId: "guests", name: "Guests" }],
+      operations: [{ name: "addGuest", label: "Add guest" }],
+    };
+    const archived = {
+      ...dataset,
+      datasetId: "00000000-0000-4000-8000-000000000002",
+      datasetPath: "Archive/dataset.json",
+      name: "Archive",
+      archived: true,
+    };
+    const read = vi.fn(async ({ action, after }: { action: string; after?: string }) => {
+      if (action !== "list") return new Promise(() => {});
+      return after
+        ? { kind: "list", datasets: [dataset], nextCursor: null }
+        : {
+            kind: "list",
+            datasets: [archived],
+            nextCursor: "next",
+          };
+    });
+    const { api } = setupBridge({
+      dataset: read,
+      listHistory: vi.fn(async () => ({
+        status: "ready",
+        workspaceId: WORKSPACE.workspaceId,
+        versionId: "main",
+        nextCursor: null,
+        entries: [dataset, archived].map(({ datasetId, name }) => ({
+          kind: "collection",
+          datasetId,
+          name,
+          sortAtMs: 90,
+          change: {
+            revision: 2,
+            operation: "addGuest",
+            callerReference: null,
+            recordedAtMs: 90,
+            approvedRevisionHash: "a".repeat(64),
+            changesetBytes: 1,
+            attachmentCount: 0,
+          },
+        })),
+        unavailableSources: [],
+        omittedSources: 0,
+        completeness: "complete",
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+    act(() => runtime!.openHomeHistory());
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(await within(history).findAllByText("Add guest")).toHaveLength(2);
+    const link = within(history).getByTestId("history-collection-open");
+    expect(link.getAttribute("aria-label")).toBe("Open Collection History for Budget");
+    fireEvent.click(link);
+    await waitFor(() =>
+      expect(read).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "describe", datasetPath, expectedDatasetId: datasetId }),
+      ),
+    );
+    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
   });
   it.each([
     ["offers", SYNCED, true],

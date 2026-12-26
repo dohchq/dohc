@@ -8,42 +8,24 @@ import { CanvasHomeHistoryModal } from "./CanvasHomeHistoryModal";
 const mocks = vi.hoisted(() => ({
   undoRun: vi.fn(async () => undefined),
   refresh: vi.fn(async () => undefined),
-  activityListener: null as null | ((event: { workspaceId?: string }) => void),
 }));
 
 vi.mock("../shell/useHistoryPage", () => ({
-  useHistoryPage: () => ({
-    history: { moments: [], hasMore: false },
-    loading: false,
-    loadingMore: false,
-    error: null,
-    refresh: mocks.refresh,
-    loadMore: vi.fn(),
-  }),
+  useHistoryPage: () => ({ refresh: mocks.refresh }),
 }));
 
-vi.mock("../workbench/EngineHistory", () => ({
-  EngineHistoryView: (props: { onOpenMoment: (momentId: string, path: string) => void }) => (
-    <button type="button" onClick={() => props.onOpenMoment("moment-1", "notes/a.md")}>
-      Open moment 1
-    </button>
-  ),
-}));
+vi.mock("../workbench/EngineHistory", () => ({ EngineHistoryView: () => null }));
 
 vi.mock("../workbench/EngineMomentDiffPage", async () => {
   const { useEffect } = await import("react");
   return {
     EngineMomentDiffPage: (props: {
       momentId: string;
-      onPathResolved?: (momentId: string, path: string | null) => void;
       registerActiveUndo?: (
         handler: { acceptsEvent: (event: Event) => boolean; run: () => Promise<void> } | null,
       ) => void;
     }) => {
-      const { momentId, onPathResolved, registerActiveUndo } = props;
-      useEffect(() => {
-        onPathResolved?.(momentId, "notes/a.md");
-      }, [momentId, onPathResolved]);
+      const { momentId, registerActiveUndo } = props;
       useEffect(() => {
         registerActiveUndo?.({
           acceptsEvent: () => true,
@@ -58,15 +40,9 @@ vi.mock("../workbench/EngineMomentDiffPage", async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.activityListener = null;
   vi.stubGlobal("dohcDesktop", {
     platform: "win32",
-    onWorkspaceActivity: (listener: (event: { workspaceId?: string }) => void) => {
-      mocks.activityListener = listener;
-      return () => {
-        if (mocks.activityListener === listener) mocks.activityListener = null;
-      };
-    },
+    onWorkspaceActivity: () => () => {},
   });
 });
 
@@ -75,21 +51,25 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function Moment() {
+  return (
+    <CanvasHomeHistoryModal
+      workspaceId="ws-1"
+      initialMoment={{ momentId: "moment-1", path: "notes/a.md" }}
+      beginLineageOperation={async () => () => undefined}
+      onRestored={vi.fn()}
+      onOpenFile={vi.fn()}
+      onStopAndRestore={vi.fn()}
+      onError={vi.fn()}
+      onSettled={vi.fn()}
+      onClose={vi.fn()}
+    />
+  );
+}
+
 describe("CanvasHomeHistoryModal", () => {
   it("ignores ordinary keys like Tab and only undoes on the undo shortcut or menu undo event", async () => {
-    render(
-      <CanvasHomeHistoryModal
-        workspaceId="ws-1"
-        initialMoment={{ momentId: "moment-1", path: "notes/a.md" }}
-        beginLineageOperation={async () => () => undefined}
-        onRestored={vi.fn()}
-        onOpenFile={vi.fn()}
-        onStopAndRestore={vi.fn()}
-        onError={vi.fn()}
-        onSettled={vi.fn()}
-        onClose={vi.fn()}
-      />,
-    );
+    render(<Moment />);
     expect((await screen.findByTestId("mock-diff")).textContent).toBe("moment-1");
 
     fireEvent.keyDown(window, { key: "Tab" });
@@ -125,17 +105,7 @@ describe("CanvasHomeHistoryModal", () => {
   it("leaves the undo shortcut to a dialog open over History", async () => {
     const modal = (above: boolean) => (
       <>
-        <CanvasHomeHistoryModal
-          workspaceId="ws-1"
-          initialMoment={{ momentId: "moment-1", path: "notes/a.md" }}
-          beginLineageOperation={async () => () => undefined}
-          onRestored={vi.fn()}
-          onOpenFile={vi.fn()}
-          onStopAndRestore={vi.fn()}
-          onError={vi.fn()}
-          onSettled={vi.fn()}
-          onClose={vi.fn()}
-        />
+        <Moment />
         {above ? (
           <Overlay onClose={vi.fn()} panelProps={{ "aria-label": "Undo run" }}>
             <button type="button" disabled>

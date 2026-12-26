@@ -1,30 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Fragment, type ReactNode } from "react";
+import "../../testing/legendListMock";
 import type { TimelineEntry } from "../../ipc/bridgeContract";
 import { EngineHistoryView, type HistoryCollections } from "./EngineHistory";
-
-// This suite checks what each row says and offers, not viewport measurement.
-// The real virtualizer is covered by history-virtualization.spec.ts.
-vi.mock("@legendapp/list/react", () => ({
-  LegendList: ({
-    data,
-    renderItem,
-    ListFooterComponent,
-  }: {
-    data: unknown[];
-    renderItem: (props: { item: unknown; index: number }) => ReactNode;
-    ListFooterComponent: ReactNode;
-  }) => (
-    <>
-      {data.map((item, index) => (
-        <Fragment key={index}>{renderItem({ item, index })}</Fragment>
-      ))}
-      {ListFooterComponent}
-    </>
-  ),
-}));
 
 afterEach(cleanup);
 

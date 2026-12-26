@@ -616,8 +616,7 @@ export function EngineMomentDiffPage({
         ? "Restoring returns this binary file byte-for-byte to how it was before this change."
         : "Restoring returns this file to how it was before this change.";
   // Restoring a create moment removes the file ("deleted"): no open-file
-  // affordances for a file that is no longer in the folder (mirrors the
-  // legacy HistoryDiffPage guard).
+  // affordances for a file that is no longer in the folder.
   const canOpenFile =
     restoreState.status === "restored" && restoreState.restored === "deleted"
       ? false

@@ -133,6 +133,8 @@ export interface ConnectedTransactionalCollectionProps {
   onTitle?(title: string): void;
   /** A success notice; the ⚡ panel's can carry an Undo. */
   onNotice?: CanvasContext["notice"];
+  /** Only open History for the requested dataset. Its path may have been reused. */
+  historyFocus?: { datasetId: string; onHandled(): void };
   /** Asks the page to open its ⚡ panel on one automation, as a notice's Open does. */
   automationFocus?: AutomationFocus | null;
   /** The page took the ask; the asker clears it. */
@@ -889,6 +891,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   useLayoutEffect(() => {
     if (automations.toggle.open) setHistory(null);
   }, [automations.toggle.open]);
+  useEffect(() => {
+    const focus = props.historyFocus;
+    if (!focus || !datasetId) return;
+    focus.onHandled();
+    if (owner && !dataset?.archived && !copy?.offline && focus.datasetId === datasetId)
+      openHistory(true);
+  }, [props.historyFocus, datasetId]);
   // A notice's ask opens the ⚡ panel on its automation, unless a new-record draft holds the panel, as for History.
   useEffect(() => {
     if (!automationFocus) return;

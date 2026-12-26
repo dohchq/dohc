@@ -4,6 +4,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { refuse } from "../reducedMotion";
 import { bridge } from "../bridge";
+import { IconButton, SecondaryButton } from "../ui/controls";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -140,25 +141,20 @@ export function CanvasHomeFilesModal(props: {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
         <h2 className="m-0 text-base font-semibold text-ink">Files</h2>
         <div className="flex items-center gap-1.5">
-          <button
+          <SecondaryButton
+            size="compact"
+            className="inline-flex items-center gap-1"
             ref={newNote}
-            type="button"
             data-testid="home-new-note"
             disabled={busy}
             onClick={() => void createNote()}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-ink transition-colors hover:bg-hover"
           >
             <Plus size={13} aria-hidden />
             New note
-          </button>
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={props.onClose}
-            className="grid size-7 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-          >
+          </SecondaryButton>
+          <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">
             <X size={16} aria-hidden />
-          </button>
+          </IconButton>
         </div>
       </header>
 
