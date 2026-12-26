@@ -187,8 +187,6 @@ function fixture() {
     client,
     rows,
     states,
-    authorities,
-    daemons,
     spawns,
     setLaunch: (value: typeof launch) => {
       launch = value;

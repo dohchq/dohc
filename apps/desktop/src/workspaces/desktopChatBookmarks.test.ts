@@ -133,7 +133,6 @@ function fixture() {
     checkGeneratedTextArchive: vi.fn(async (_path: string): Promise<void> => undefined),
     generatedTextArchiveMoved: vi.fn(async (_input: MovedInput): Promise<boolean> => false),
   };
-  const disposed = vi.fn();
   const authorities = createWorkspaceAuthorityOwner({
     findWorkspace: () => workspace,
     canonicalizeRoot: (root: string) => `canonical:${root}`,
@@ -142,13 +141,9 @@ function fixture() {
       bookmarkProjectionPending: false,
       bookmarkProjectionRunning: false,
     }),
-    disposeState: disposed,
   });
   const warmCredentialCache = vi.fn(async (): Promise<void> => undefined);
   const sharedViewOf = vi.fn(() => false);
-  const engineCaptureFor = vi.fn(() => capture);
-  const linkedChatStoreFor = vi.fn(() => store);
-  const filesWritten = vi.fn();
   const owner = createDesktopChatBookmarks({
     findWorkspace: () => workspace,
     requireWorkspaceAuthority: (id) => authorities.acquire(id),
@@ -160,32 +155,24 @@ function fixture() {
         rootPath: lease.binding.canonicalRootPath,
       };
     },
-    linkedChatStoreFor,
+    linkedChatStoreFor: () => store,
     warmCredentialCache,
     localUserId: () => "owner",
     sharedViewOf,
-    filesWritten,
-    activity: { listOpenWorkspaceIds: () => [workspace.workspaceId], engineCaptureFor },
+    filesWritten: () => {},
+    activity: {
+      listOpenWorkspaceIds: () => [workspace.workspaceId],
+      engineCaptureFor: () => capture,
+    },
   });
   return {
     owner,
-    authorities,
-    disposed,
     workspace,
     bookmark,
     store,
     capture,
-    messages,
     warmCredentialCache,
     sharedViewOf,
-    engineCaptureFor,
-    linkedChatStoreFor,
-    filesWritten,
-    state() {
-      const lease = authorities.acquire(workspace.workspaceId);
-      lease.release();
-      return lease.state;
-    },
   };
 }
 
