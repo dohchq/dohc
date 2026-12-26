@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createEngineMarkdownReader } from "./engine-markdown-reader.js";
-import { getDohcProseMirrorSchema, formatOneNote, yDocToMarkdown } from "./import-export.js";
+import {
+  getDohcProseMirrorSchema,
+  formatOneNote,
+  yDocToMarkdown,
+  markdownToYDoc,
+  CURRENT_READING,
+} from "./import-export.js";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import { forgedSources } from "./artifact-witness.fixture.js";
 import rows from "./engine-markdown-reader.fixture.json";
@@ -113,6 +119,24 @@ function bind(doc: Y.Doc, source: string) {
   meta.set("dohcMarkdownSourceSha256", sha(source));
   meta.set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
 }
+it("proves a checkpoint from before image descriptions kept math", () => {
+  const source = "![a $x$ b](a.png)\n";
+  // Earlier readers left the two spaces around the missing math token.
+  for (const doc of [
+    markdownToYDoc("![a  b](a.png)\n", { clientID: 7 }),
+    markdownToYDoc(source, { clientID: 17, ...CURRENT_READING }),
+  ]) {
+    try {
+      bind(doc, source);
+      expect(
+        reader.prove({ ...context, source, checkpoint: Y.encodeStateAsUpdate(doc) }).kind,
+      ).toBe("accepted");
+    } finally {
+      doc.destroy();
+    }
+  }
+});
+
 function tree(doc: Y.Doc) {
   return yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment("body"), getDohcProseMirrorSchema());
 }

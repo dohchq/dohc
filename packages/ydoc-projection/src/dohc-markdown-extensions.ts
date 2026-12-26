@@ -213,6 +213,20 @@ function splitWikilinkInner(inner: string): [string, string | null] {
 }
 
 function imageAltText(token: MarkdownToken): string {
+  if (!token.tokens) return token.text ?? "";
+  const reading = markdownParseState.images;
+  if (reading === true) return token.tokens.map(imageAltPart).join("");
+  // File seeds and earlier witnesses used only the immediate child fields.
+  const previous = token.tokens
+    .map((child) => String(child.content ?? child.text ?? child.value ?? ""))
+    .join("");
+  if (!reading) return previous;
+  const current = token.tokens.map(imageAltPart).join("");
+  if (previous !== current) reading.changed = true;
+  return current;
+}
+
+function imageAltPart(token: MarkdownToken): string {
   switch (token.type) {
     case "mathInline":
       return String(token.tex ?? "");
@@ -222,11 +236,11 @@ function imageAltText(token: MarkdownToken): string {
       return String(token.label ?? token.target ?? "");
     case "highlight":
       return (token.tokens ?? [])
-        .map(imageAltText)
+        .map(imageAltPart)
         .join("")
         .replaceAll(HIGHLIGHT_EQUALS_PLACEHOLDER, "=");
     default:
-      return token.tokens?.map(imageAltText).join("") ?? String(token.text ?? token.value ?? "");
+      return String(token.content ?? token.text ?? token.value ?? "");
   }
 }
 
@@ -1151,8 +1165,13 @@ export const DohcCodeBlock = Extension.create({
 });
 
 // Standalone editor managers must also wait for later reference definitions. `loose` reads a
-// list the file spaces with blank lines as `loose: true`.
-export const markdownListParseState = { references: true, loose: false };
+// list the file spaces with blank lines as `loose: true`. When checking a seed,
+// record whether the image descriptions differ from those an earlier reader wrote.
+export const markdownParseState = {
+  references: true,
+  loose: false,
+  images: true as boolean | { changed: boolean },
+};
 
 function markdownLists(projected = false) {
   const tokenizer = new Tokenizer();
@@ -1185,7 +1204,7 @@ function markdownLists(projected = false) {
           /^[0-9]{1,9}([.)]) [A-Za-z][^\n\t]*(?:\n[0-9]{1,9}\1 [A-Za-z][^\n\t]*)*(?=\n\n[A-Za-z]|\n?$)/u.exec(
             src,
           );
-        if (flat && (!markdownListParseState.references || !flat[0].includes("["))) {
+        if (flat && (!markdownParseState.references || !flat[0].includes("["))) {
           const raw = flat[0];
           const ordered = /^[0-9]/u.test(raw);
           const lines = raw.split("\n");
@@ -1249,7 +1268,7 @@ function markdownLists(projected = false) {
       if (token.type !== "list") return [];
       const lists: JSONContent[] = [];
       // Each part of a loose list that mixes plain and task items is loose.
-      const loose = !projected && markdownListParseState.loose && token.loose === true;
+      const loose = !projected && markdownParseState.loose && token.loose === true;
       let separate = false;
       for (const item of token.items ?? []) {
         const emptyTask = /^[ ]*[-+*] \[([ xX])\] *\n?$/u.exec(item.raw ?? "");

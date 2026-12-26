@@ -5,6 +5,8 @@ import frontmatterFixtureJson from "../../../crates/dohc-engine-domain/tests/fix
 import rawHtml from "./fixtures/raw-html.json";
 import * as Y from "yjs";
 import {
+  CURRENT_READING,
+  keepsFileSpelling,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
@@ -661,10 +663,38 @@ describe("Y.Doc markdown import/export", () => {
     expect(image?.attrs?.alt).toBe("Math x and hello {{atom:time now}}");
   });
 
+  it("uses the reshaped seed for new image descriptions without changing existing reshaped seeds", () => {
+    const source = "![a $x$ b](a.png)\n";
+    expect(keepsFileSpelling(source)).toBe(true);
+    expect(keepsFileSpelling("![a x b](a.png)\n")).toBe(false);
+    const current = markdownToYDoc(source, { clientID: 17, ...CURRENT_READING });
+    const withLink = source + "\nhttps://example.com\n";
+    const previous = markdownToYDoc(withLink.replace("$x$", ""), {
+      clientID: 17,
+      ...CURRENT_READING,
+    });
+    const seeded = markdownToYDoc(withLink, { clientID: 17, ...CURRENT_READING });
+    try {
+      expect(yDocToMarkdown(current)).toBe("![a x b](a.png)\n");
+      expect(keepsFileSpelling(withLink)).toBe(true);
+      expect(Y.encodeStateAsUpdate(seeded)).toEqual(Y.encodeStateAsUpdate(previous));
+    } finally {
+      current.destroy();
+      previous.destroy();
+      seeded.destroy();
+    }
+  });
+
   it("writes unsent images with the note's escaping and title", () => {
     const markdown = '![a\\]b](<my file.png> "title")';
     const doc = markdownToYDoc(markdown);
-    expect(findUnsentText(doc, Y.encodeStateAsUpdate(doc), new DeletedText()).text).toBe(markdown);
+    try {
+      expect(findUnsentText(doc, Y.encodeStateAsUpdate(doc), new DeletedText()).text).toBe(
+        markdown,
+      );
+    } finally {
+      doc.destroy();
+    }
   });
 
   it("keeps bold on just the first adjacent inline code run", () => {

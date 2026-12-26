@@ -36,7 +36,7 @@ import {
   DohcProjectedMarkdownLists,
   MarkdownParagraph,
   MarkdownTaskList,
-  markdownListParseState,
+  markdownParseState,
   readInline,
   writingTableCellTokens,
 } from "./dohc-markdown-extensions.js";
@@ -717,19 +717,22 @@ export function readNote(
   return { doc, body: parsed };
 }
 
-/**
- * Whether a file's note keeps a link's short spelling, punctuation written as text, or a loose
- * list, which gives its seed another client.
- */
-export function keepsFileSpelling(markdown: string): boolean {
-  const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
-  const keeps = (node: JSONContent): boolean =>
+function alreadyReshaped(node: JSONContent): boolean {
+  return (
     node.attrs?.loose === true ||
     !!node.marks?.some((mark) => mark.attrs?.spelling || mark.type === LITERAL_PUNCTUATION) ||
-    !!node.content?.some(keeps);
-  return keeps(
-    readingLinkSpelling(true, () => parseRichdocMarkdown(body, undefined, undefined, true, true)),
+    !!node.content?.some(alreadyReshaped)
   );
+}
+
+/** Whether this file needs the second format-2 seed client. */
+export function keepsFileSpelling(markdown: string): boolean {
+  const { body } = parseFrontmatter(markdown, markdown.includes("\r\n"));
+  const images = { changed: false };
+  const parsed = readingLinkSpelling(true, () =>
+    parseRichdocMarkdown(body, undefined, undefined, true, true, images),
+  );
+  return images.changed || alreadyReshaped(parsed);
 }
 
 /**
@@ -766,13 +769,14 @@ export function formatOneSchema(): Schema {
 
 /**
  * Each reading a witness of a file's text may have been saved under, oldest first: before short
- * link spellings, since them, since literal punctuation, and since loose lists.
+ * link spellings, since them, since literal punctuation, loose lists and image descriptions.
  */
 export const MARKDOWN_READINGS = [
   {},
   { linkSpelling: true },
   { linkSpelling: true, literalPunctuation: true },
   { linkSpelling: true, literalPunctuation: true, looseLists: true },
+  { linkSpelling: true, literalPunctuation: true, looseLists: true, imageDescriptions: true },
 ] as const satisfies readonly NewNoteOptions[];
 
 /** The reading dohc opens a file under today. */
@@ -788,20 +792,29 @@ type NewNoteOptions = {
   literalPunctuation?: boolean;
   /** Whether a list the file spaces with blank lines reads as `loose`. */
   looseLists?: boolean;
+  /** Keep custom inline text in images when a distinct seed client is available. */
+  imageDescriptions?: boolean;
 };
 
 function newNote(markdown: string, options: NewNoteOptions) {
   const usesCrlf = markdown.includes("\r\n");
   const { meta, body, frontmatterSource } = parseFrontmatter(markdown, usesCrlf);
-  const tiptapJson = readingLinkSpelling(options.linkSpelling ?? false, () =>
-    parseRichdocMarkdown(
-      body,
-      options.reading,
-      undefined,
-      options.literalPunctuation,
-      options.looseLists,
-    ),
-  );
+  const read = (images: false | { changed: boolean }) =>
+    readingLinkSpelling(options.linkSpelling ?? false, () =>
+      parseRichdocMarkdown(
+        body,
+        options.reading,
+        undefined,
+        options.literalPunctuation,
+        options.looseLists,
+        images,
+      ),
+    );
+  const images = options.imageDescriptions ? { changed: false } : false;
+  let tiptapJson = read(images);
+  // Older builds already used the second seed client for short links, literal
+  // punctuation and loose lists. Neither client can name a new shape for those files.
+  if (images && images.changed && alreadyReshaped(tiptapJson)) tiptapJson = read(false);
   // Checked before the Y.Doc is built, which costs far more memory than parsing.
   if (options.maxElements !== undefined && !withinElements(tiptapJson, options.maxElements))
     throw new MarkdownCapacityError();
@@ -832,6 +845,7 @@ export function parseRichdocMarkdown(
   note?: string,
   literalPunctuation = false,
   looseLists = false,
+  images: boolean | { changed: boolean } = true,
 ): JSONContent {
   markdown = markdown.replace(/\r\n?/gu, "\n");
   const reservedSentinels = new Set(markdown.match(PARSE_SENTINEL_RE) ?? []);
@@ -950,8 +964,9 @@ export function parseRichdocMarkdown(
   let parsed: JSONContent;
   try {
     // Include escaped and multiline labels, including definitions inside quotes.
-    markdownListParseState.references = markdown.includes("]:") || !!note?.includes("]:");
-    markdownListParseState.loose = looseLists;
+    markdownParseState.references = markdown.includes("]:") || !!note?.includes("]:");
+    markdownParseState.loose = looseLists;
+    markdownParseState.images = images;
     parsed = (reading === "projection" ? projectedMarkdownManager() : markdownManager).parse(
       prepared,
     );
@@ -960,8 +975,9 @@ export function parseRichdocMarkdown(
     parseTabs = new Map();
     noteLinks = undefined;
     literalSentinel = undefined;
-    markdownListParseState.references = true;
-    markdownListParseState.loose = false;
+    markdownParseState.references = true;
+    markdownParseState.loose = false;
+    markdownParseState.images = true;
     rawHtmlMarkup = { lt: "<", gt: ">", used: false };
     writtenLinks = { openers: new Set(), runs: new Map(), length: -1, sentinels: new WeakMap() };
   }
