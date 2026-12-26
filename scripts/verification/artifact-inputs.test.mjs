@@ -290,7 +290,7 @@ test("only an archive that main uploaded, and that will not expire soon, is reus
   const artifact = (id, run = {}, extra = {}) => ({
     name: "rust-tests-key",
     expired: false,
-    expires_at: new Date(5 * day).toISOString(),
+    expires_at: new Date(8 * day).toISOString(),
     workflow_run: { id, head_branch: "main", repository_id: 1, head_repository_id: 1, ...run },
     ...extra,
   });
@@ -326,6 +326,13 @@ test("only an archive that main uploaded, and that will not expire soon, is reus
   assert.equal(await find(refused), null);
   assert.equal(await find([...refused, artifact(7)]), 7);
   assert.equal(await find([artifact(7)], 500), null);
+  // A job rerun later in the week still needs the original archive.
+  for (const remaining of [3 * day, 7 * day, 7 * day + 30 * 60_000]) {
+    assert.equal(
+      await find([artifact(7, {}, { expires_at: new Date(remaining).toISOString() })]),
+      null,
+    );
+  }
   // A PR can also have main as its head branch. Only a push to main publishes the shared archive.
   for (const change of [
     { event: "pull_request" },

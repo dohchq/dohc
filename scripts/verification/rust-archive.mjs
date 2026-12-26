@@ -132,8 +132,8 @@ export async function mainArchiveRun(
       ({ name: found, expired, expires_at, workflow_run: run }) =>
         found === name &&
         !expired &&
-        // Failed jobs may run again tomorrow, and download it then.
-        Date.parse(expires_at) - now() > 2 * DAY &&
+        // Leave a full week for shard reruns, plus time to finish the build job.
+        Date.parse(expires_at) - now() > 7 * DAY + 60 * 60_000 &&
         run?.head_branch === "main" &&
         run.repository_id === Number(env.GITHUB_REPOSITORY_ID) &&
         run.head_repository_id === run.repository_id,

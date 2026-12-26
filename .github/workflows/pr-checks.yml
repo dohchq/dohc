@@ -648,7 +648,8 @@ jobs:
             .agent-artifacts/verification/rust-inventory.json
           include-hidden-files: true
           if-no-files-found: error
-          retention-days: 7
+          # Up to five days for reuse and a full week for rerunning failed shards.
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 12 || 7 }}
           compression-level: 0
       # The empty store is generated once per run, even when the binaries came from main.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -734,6 +735,9 @@ jobs:
         with:
           name: rust-empty-store
           path: .agent-artifacts/verification
+          # A failed shard may rerun after an earlier attempt of this run built the database.
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
       - name: Run every assigned test from the shared native archive
         run: node scripts/verification/cloud-rust.mjs tests ${{ matrix.shard }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
