@@ -4,12 +4,11 @@
 // "could not"), no em or en dashes, no exclamation marks, no hype or filler
 // words, and lowercase "dohc".
 import { globSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
+import { childNodes } from "./lib/source-modules.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 
 const genericConfirm = /^(?:OK|Yes|Confirm)$/u;
 const confirmTokens = new Set([
@@ -56,28 +55,6 @@ const copyChecks = [
     "Write 'dohc' in lowercase, even at the start of a sentence.",
   ],
 ];
-
-function childNodes(node) {
-  const result = [];
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      [
-        "loc",
-        "start",
-        "end",
-        "extra",
-        "comments",
-        "leadingComments",
-        "trailingComments",
-        "innerComments",
-      ].includes(key)
-    )
-      continue;
-    for (const child of Array.isArray(value) ? value : [value])
-      if (typeof child?.type === "string") result.push(child);
-  }
-  return result;
-}
 
 export function scanInterfaceWordsSource(path, source) {
   const program = parse(source, { sourceType: "module", plugins: ["typescript"] }).program;
@@ -149,7 +126,7 @@ export function checkInterfaceWords(root) {
   return { failures, files: files.length };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const root = process.argv[2] ? resolve(process.argv[2]) : repoRoot;
   const { failures, files } = checkInterfaceWords(root);
   if (failures.length) {

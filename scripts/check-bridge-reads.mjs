@@ -3,10 +3,10 @@
 // A read inside the load of a call to the imported useWorkspaceQuery is owned by that query.
 // Deliberate evasion is outside this check: adding a fingerprint to scripts/bridge-reads.json also means raising the ceiling below, in a reviewed diff.
 import { globSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { join, posix, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { parse } from "@babel/parser";
 import { isRendererSource } from "./check-ui-rules.mjs";
+import { childNodes } from "./lib/source-modules.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const inventoryPath = "scripts/bridge-reads.json";
@@ -14,7 +14,6 @@ const inventoryPath = "scripts/bridge-reads.json";
 // Raise it only with a new entry for a read that cannot use the query: see `unowned` below.
 const ceiling = 129;
 const queryModule = "apps/desktop/src/renderer/workspace/useWorkspaceQuery";
-const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 const fix =
   "Read it in the load of useWorkspaceQuery; apps/desktop/src/renderer/workspace/useWorkspaceQuery.ts says how a late or superseded answer is dropped.";
 const unowned =
@@ -89,28 +88,6 @@ function readName(method, argument) {
   }
   if (notReads.has(method)) return null;
   return readVerb.test(method) || namedReads.has(method) ? method : null;
-}
-
-function childNodes(node) {
-  const result = [];
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      [
-        "loc",
-        "start",
-        "end",
-        "extra",
-        "comments",
-        "leadingComments",
-        "trailingComments",
-        "innerComments",
-      ].includes(key)
-    )
-      continue;
-    for (const child of Array.isArray(value) ? value : [value])
-      if (typeof child?.type === "string") result.push(child);
-  }
-  return result;
 }
 
 // Owned when an enclosing function is the load of a useWorkspaceQuery call.
@@ -353,7 +330,7 @@ export function checkBridgeReads(root, inventory, limit = inventory?.sites?.leng
   return { failures, sites };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const root = process.argv[2] ? resolve(process.argv[2]) : repoRoot;
   const inventory = JSON.parse(readFileSync(join(root, inventoryPath), "utf8"));
   const { failures, sites } = checkBridgeReads(root, inventory, ceiling);
