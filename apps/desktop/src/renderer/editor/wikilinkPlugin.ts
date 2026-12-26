@@ -80,7 +80,7 @@ export function wikilinkLookup(
 type WikilinkRange = {
   from: number;
   to: number;
-  /** Keep the written filename and fragment for the engine's resolver. */
+  /** Navigation target without the optional display alias. */
   target: string;
   alias: string | undefined;
 };
@@ -132,10 +132,13 @@ function textblockWikilinkRanges(block: ProseMirrorNode, start: number): Wikilin
       const [, path, label] = /^((?:\\(?:.|$)|[^|\\])*)(?:\|(.*))?$/.exec(m[2]!) ?? [];
       if (!path) continue;
       const unescape = (part: string) => part.replace(/\\([\\\]|])/g, "$1");
+      const target = unescape(path);
       ranges.push({
         from: start + pos + m.index,
         to: start + pos + m.index + m[0].length,
-        target: unescape(path),
+        // Bare links historically resolve by stem across folders. Heading
+        // links instead need their explicit filename to disambiguate stems.
+        target: target.includes("#") ? target : target.replace(/\.md$/i, ""),
         alias: label && unescape(label),
       });
     }

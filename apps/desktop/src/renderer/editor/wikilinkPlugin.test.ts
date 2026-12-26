@@ -24,14 +24,16 @@ function docFromParagraphs(texts: string[]) {
 }
 
 describe("wikilinkPlugin incremental decorations", () => {
-  it("keeps an explicit filename when navigating to a heading with duplicate stems", () => {
-    const known = wikilinkLookup([
-      { path: "Plan.md", title: "Root plan" },
-      { path: "other/Plan.md", title: "Other plan" },
-    ]);
+  it.each([
+    { written: "Plan.md#Steps", target: "Plan.md#Steps", title: "Root plan" },
+    { written: "Plan.md", target: "Plan", title: "Other plan" },
+  ])("preserves navigation for [[$written]] from a third folder", ({ written, target, title }) => {
+    const files = [{ path: "other/Plan.md", title: "Other plan" }];
+    if (written.includes("#")) files.push({ path: "Plan.md", title: "Root plan" });
+    const known = wikilinkLookup(files);
     const state = EditorState.create({
       schema,
-      doc: docFromParagraphs(["See [[Plan.md#Steps]]"]),
+      doc: docFromParagraphs([`See [[${written}]]`]),
       plugins: [
         makeWikilinkPlugin(
           () => known,
@@ -42,8 +44,8 @@ describe("wikilinkPlugin incremental decorations", () => {
     const view = new EditorView(null, { state });
     try {
       const pill = view.dom.querySelector(".dohc-wikilink-pill");
-      expect(pill?.textContent).toBe("Root plan");
-      expect(pill?.getAttribute("data-wikilink-target")).toBe("Plan.md#Steps");
+      expect(pill?.textContent).toBe(title);
+      expect(pill?.getAttribute("data-wikilink-target")).toBe(target);
     } finally {
       view.destroy();
     }
