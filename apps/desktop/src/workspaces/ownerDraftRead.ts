@@ -31,10 +31,16 @@ export async function readOwnerDraftState(
         );
         after = page.next;
       } while (!draft && after);
-    } catch {
-      // Without owner delivery there is no draft to read, and a note that was
-      // never shared reads from its file as before.
-      return null;
+    } catch (error) {
+      // Engines without owner delivery have no drafts. A failed lookup
+      // otherwise leaves us unable to tell whether the file is current.
+      if (
+        error instanceof EngineRequestError &&
+        error.wireError?.code === "OVERLOADED" &&
+        error.wireError.message === "owner delivery capacity"
+      )
+        return null;
+      throw error;
     }
     // Drafts belong to main; another active version keeps its own file.
     if (!draft || (await activeVersionId()) !== draft.binding.mainVersionId) return null;

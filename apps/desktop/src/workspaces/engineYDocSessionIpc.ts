@@ -5,6 +5,7 @@ import {
   isCaptureFileHeldRefusal,
   isUnanswered,
 } from "../ipc/errorWords";
+import { sameArtifactAssetDescriptor } from "../renderer/excalidrawAssets";
 import { engineSaveState } from "./engineYDocSaveState";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -312,20 +313,8 @@ interface Arrival {
  * last update included, is bounded per workspace attachment and goes with it.
  * The records are all there is: nothing else is kept per renderer session.
  */
-export class EngineYDocArrivals {
+class EngineYDocArrivals {
   readonly #byAuthority = new Map<symbol, Map<string, Arrival>>();
-  readonly #limit: number;
-
-  constructor(limit = YDOC_PENDING_MAX_RECORDS) {
-    this.#limit = limit;
-  }
-
-  /** How many updates are remembered, across every workspace attachment. */
-  get size(): number {
-    let size = 0;
-    for (const arrivals of this.#byAuthority.values()) size += arrivals.size;
-    return size;
-  }
 
   person(
     input: {
@@ -356,7 +345,7 @@ export class EngineYDocArrivals {
     }
     const person = current();
     arrivals.set(key, { person, source: input.source });
-    if (arrivals.size > this.#limit) arrivals.delete(arrivals.keys().next().value!);
+    if (arrivals.size > YDOC_PENDING_MAX_RECORDS) arrivals.delete(arrivals.keys().next().value!);
     return person;
   }
 
@@ -479,18 +468,6 @@ type SessionOutbound = EngineYDocSessionOutbound<
   LineageReplacement
 >;
 
-function sameArtifactAsset(left: ArtifactAssetDescriptor, right: ArtifactAssetDescriptor): boolean {
-  return (
-    left.id === right.id &&
-    left.mimeType === right.mimeType &&
-    left.created === right.created &&
-    left.ref === right.ref &&
-    left.sha256 === right.sha256 &&
-    left.lastRetrieved === right.lastRetrieved &&
-    left.version === right.version
-  );
-}
-
 interface DocumentReservationState {
   openings: number;
   mutations: number;
@@ -504,10 +481,6 @@ class LiveDocumentOwnedError extends Error {
   }
 }
 
-function liveDocumentMutationRefusal(): Error {
-  return new LiveDocumentOwnedError();
-}
-
 /** Atomic admission shared by canonical Y.Doc opens and direct mutations. */
 class DocumentMutationReservations {
   readonly #states = new Map<symbol, Map<string, DocumentReservationState>>();
@@ -517,10 +490,7 @@ class DocumentMutationReservations {
     const admittedMutations = state.tail;
     state.openings += 1;
     await admittedMutations;
-    let released = false;
     return () => {
-      if (released) return;
-      released = true;
       state.openings -= 1;
       this.#deleteIdle(authorityId, path, state);
     };
@@ -535,7 +505,7 @@ class DocumentMutationReservations {
     const state = this.#state(authorityId, path);
     if (state.openings > 0 || ownsDocument()) {
       this.#deleteIdle(authorityId, path, state);
-      return Promise.reject(liveDocumentMutationRefusal());
+      return Promise.reject(new LiveDocumentOwnedError());
     }
     state.mutations += 1;
     const previous = state.tail;
@@ -546,7 +516,7 @@ class DocumentMutationReservations {
     state.tail = previous.then(() => turn);
     return previous
       .then(async () => {
-        if (ownsDocument()) throw liveDocumentMutationRefusal();
+        if (ownsDocument()) throw new LiveDocumentOwnedError();
         return mutation();
       })
       .finally(() => {
@@ -1129,7 +1099,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         const requested = input.descriptor;
         const pinned = () =>
           [owned.artifactAssetsById.get(requested.id), ...owned.retiredArtifactAssets].find(
-            (candidate) => candidate !== undefined && sameArtifactAsset(candidate, requested),
+            (candidate) =>
+              candidate !== undefined && sameArtifactAssetDescriptor(candidate, requested),
           );
         let descriptor = pinned();
         if (!descriptor) {
@@ -1889,7 +1860,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       (owned, replacement) => {
         for (const descriptor of owned.artifactAssetsById.values()) {
           if (
-            !owned.retiredArtifactAssets.some((retired) => sameArtifactAsset(retired, descriptor))
+            !owned.retiredArtifactAssets.some((retired) =>
+              sameArtifactAssetDescriptor(retired, descriptor),
+            )
           ) {
             owned.retiredArtifactAssets.push(descriptor);
           }

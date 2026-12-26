@@ -78,6 +78,25 @@ describe("readOwnerDraftState", () => {
     );
   });
 
+  it("propagates a draft list failure even after a successful page", async () => {
+    const engine = client([[draft("first", "one.md")], [draft("plan", "plan.md")]]);
+    const failure = new EngineRequestError(2, {
+      code: "OVERLOADED",
+      message: "request queue busy",
+      retry: "no",
+    });
+    engine.ownerYDocListDrafts
+      .mockResolvedValueOnce({
+        drafts: [draft("first", "one.md")],
+        next: cursor("first"),
+      })
+      .mockRejectedValueOnce(failure);
+    await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toBe(
+      failure,
+    );
+    expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
+  });
+
   it("leaves the file as the text of a frozen draft, a fork, or a workspace without owner delivery", async () => {
     const frozen = client([[draft("plan", "plan.md", 1, "quarantined")]]);
     expect(await readOwnerDraftState(frozen as never, "handle", "plan.md", main)).toBeNull();
