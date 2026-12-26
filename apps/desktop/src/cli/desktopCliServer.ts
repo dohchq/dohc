@@ -734,7 +734,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             : {}),
           recordShareMove: dependencies.recordShareMove,
           linkRewrites: {
-            workspaceId: workspace.workspaceId,
             signal: operation.signal,
             history: {
               rewriteHistoryLinks: (input) => operationHistory.rewriteHistoryLinks!(input),

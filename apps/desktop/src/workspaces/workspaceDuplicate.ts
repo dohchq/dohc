@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { writeRecoveryJson } from "./workspaceDeleteRecovery";
+import { lstat, rm } from "node:fs/promises";
 import { z } from "zod";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import type { DohcPathGuard } from "@dohc/workspace-core";
@@ -59,21 +60,8 @@ async function readPending(path: string, source: string) {
     `dohc did not duplicate ${source} because it can't use the pending Duplicate at ${PENDING_GUARD.path}/${basename(path)}. Check History for an earlier copy. Then remove that file and try again.`,
   );
 }
-async function savePending(path: string, record: z.infer<typeof PendingDuplicate>) {
-  const temp = path + "." + randomUUID() + ".tmp";
-  try {
-    // 0600 whatever the umask: the reader ignores a receipt others can write.
-    const file = await open(temp, "wx", 0o600);
-    try {
-      await file.writeFile(JSON.stringify(record));
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await rename(temp, path);
-  } finally {
-    await rm(temp, { force: true });
-  }
+function savePending(path: string, record: z.infer<typeof PendingDuplicate>) {
+  return writeRecoveryJson(path, record);
 }
 
 export async function duplicateWorkspaceFile(

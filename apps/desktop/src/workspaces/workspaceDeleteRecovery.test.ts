@@ -15,12 +15,17 @@ import { openedLocalState } from "../testing/preparedLocalState";
 
 const faults = vi.hoisted(() => ({
   failRecord: false,
+  busyRecord: false,
 }));
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof import("node:fs/promises")>();
   return {
     ...actual,
     rename: async (from: string, to: string) => {
+      if (faults.busyRecord && to.endsWith(".json")) {
+        faults.busyRecord = false;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
       if (faults.failRecord && to.endsWith(".json")) {
         faults.failRecord = false;
         throw new Error("Interrupted after engine commit");
@@ -150,6 +155,14 @@ function recovery(result: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>
 }
 
 describe("delete recovery", () => {
+  it.skipIf(process.platform !== "win32")("keeps Undo after a busy recovery record", async () => {
+    const f = await fixture();
+    faults.busyRecord = true;
+    const id = recovery(await f.remove());
+    expect(faults.busyRecord).toBe(false);
+    expect(await f.undo(id)).toMatchObject({ ok: true, restored: ["folder/rowless.txt"] });
+    await f.placeTracked();
+  });
   it("reports skipped tracked members even when they have no manual trash entry", async () => {
     const f = await fixture();
     const id = recovery(await f.remove());

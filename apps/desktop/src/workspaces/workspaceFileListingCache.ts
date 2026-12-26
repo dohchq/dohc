@@ -26,8 +26,6 @@ export class WorkspaceFileListingCache {
   // in #listings still answers its own callers.
   readonly #walking = new Map<ListingEntry, string>();
 
-  constructor(private readonly platform: NodeJS.Platform = process.platform) {}
-
   list(options: {
     workspaceId: string;
     attachmentId: symbol;
@@ -119,7 +117,7 @@ export class WorkspaceFileListingCache {
   observe(workspaceId: string, attachmentId: symbol, facts: readonly FileObservationFact[]): void {
     // Rules are read separately on every IPC response; they cannot change this path cache.
     const visible = facts.filter(
-      (fact) => !isWorkspaceVisibilityPolicyPath(fact.path, this.platform),
+      (fact) => !isWorkspaceVisibilityPolicyPath(fact.path, process.platform),
     );
     for (const [walk, id] of this.#walking) {
       if (id !== workspaceId || walk.attachmentId !== attachmentId) continue;
@@ -149,8 +147,8 @@ export class WorkspaceFileListingCache {
     if (
       !event.paths?.length ||
       activityPathsAffectWorkspaceListing(
-        event.paths.filter((path) => !isWorkspaceVisibilityPolicyPath(path, this.platform)),
-        this.platform,
+        event.paths.filter((path) => !isWorkspaceVisibilityPolicyPath(path, process.platform)),
+        process.platform,
       )
     ) {
       this.#listings.delete(event.workspaceId);

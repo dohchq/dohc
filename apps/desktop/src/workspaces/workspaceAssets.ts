@@ -8,20 +8,11 @@ import {
 } from "@dohc/workspace-core";
 import { documentWords } from "@dohc/interface-words/documents";
 import { isUtf8 } from "node:buffer";
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { runInKeyedLane } from "../keyedLane";
+import { randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
-import {
-  link,
-  lstat,
-  mkdir,
-  open,
-  readdir,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { link, lstat, mkdir, open, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { TextDecoder } from "node:util";
@@ -261,9 +252,6 @@ export interface PreparedWorkspaceFileRead {
   readAsset(): Promise<WorkspaceAssetSource>;
   readText(): Promise<WorkspaceTextReadResult>;
   withVerifiedPath<T>(run: (absolutePath: string) => Promise<T>): Promise<T>;
-  withVerifiedPathSync<T>(
-    run: (absolutePath: string) => T extends PromiseLike<unknown> ? never : T,
-  ): Promise<T>;
 }
 
 export interface ResolvedWorkspaceFileRead {
@@ -335,7 +323,7 @@ class PreparedWorkspaceFileReadCapability implements PreparedWorkspaceFileRead {
     return this.#withVerifiedHandle(async (handle) => {
       let bytes: Buffer;
       try {
-        bytes = (await readFileHandleExact(handle, WORKSPACE_ASSET_MAX_BYTES)).bytes;
+        bytes = await readFileHandleExact(handle, WORKSPACE_ASSET_MAX_BYTES);
       } catch (error) {
         if (error instanceof BoundedFileReadTooLargeError) {
           throw new Error(`Asset too large to serve (${error.size} bytes): ${this.#spelledPath}`);
@@ -354,28 +342,6 @@ class PreparedWorkspaceFileReadCapability implements PreparedWorkspaceFileRead {
     return withOrderedWorkspaceTargetPath(this.#rootPath, this.#realTarget, () =>
       this.#withVerifiedHandle(readTextHandle),
     );
-  }
-
-  withVerifiedPathSync<T>(
-    run: (absolutePath: string) => T extends PromiseLike<unknown> ? never : T,
-  ): Promise<T> {
-    return this.#withVerifiedHandle(async () => {
-      await this.#assertCanonicalPath();
-      try {
-        const result = run(this.#realTarget);
-        if (
-          (typeof result === "object" || typeof result === "function") &&
-          result !== null &&
-          "then" in result &&
-          typeof result.then === "function"
-        ) {
-          throw new Error("Verified file path operations must finish synchronously.");
-        }
-        return result;
-      } finally {
-        await this.#assertCanonicalPath();
-      }
-    });
   }
 
   withVerifiedPath<T>(run: (absolutePath: string) => Promise<T>): Promise<T> {
@@ -521,15 +487,8 @@ export type WorkspaceTextWriteResult =
   | { status: "written"; contentHash: string }
   | { status: "conflict"; currentContentHash: string | null };
 
-function hashContent(content: Uint8Array | string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-export function workspaceTextReadResultFromBytes(
-  bytes: Buffer,
-  totalByteLength = bytes.byteLength,
-): WorkspaceTextReadResult {
-  const truncated = totalByteLength > MAX_TEXT_BYTES;
+export function workspaceTextReadResultFromBytes(bytes: Buffer): WorkspaceTextReadResult {
+  const truncated = bytes.byteLength > MAX_TEXT_BYTES;
   const content = bytes.subarray(0, Math.min(bytes.byteLength, MAX_TEXT_BYTES));
   if (truncated) {
     return {
@@ -543,7 +502,7 @@ export function workspaceTextReadResultFromBytes(
   return {
     text: content.toString("utf8"),
     truncated: false,
-    contentHash: hashContent(content),
+    contentHash: sha256Hex(content),
     ...(isUtf8(content) ? {} : { notUtf8: true as const }),
   };
 }
@@ -565,72 +524,42 @@ function siblingTempPath(target: string, now: number, uniqueId: string): string 
   return join(dirname(target), `.dohc-write-${process.pid}-${now}-${uniqueId}.tmp`);
 }
 
-export function createAtomicTextWriter(deps: {
-  now: () => number;
-  uniqueId: () => string;
-  writeFile: (temp: string, text: string) => Promise<void>;
-  rename: (temp: string, target: string) => Promise<void>;
-  wait?: (milliseconds: number) => Promise<void>;
-  platform?: NodeJS.Platform;
-  remove: (temp: string) => Promise<void>;
-  readCurrentContentHash: (target: string) => Promise<string | null>;
-}) {
-  return async (
-    target: string,
-    text: string,
-    expectedContentHash: string,
-  ): Promise<WorkspaceTextWriteResult> => {
-    const temp = siblingTempPath(target, deps.now(), deps.uniqueId());
-    let committed = false;
-    try {
-      await deps.writeFile(temp, text);
-      // Optimistic preimage check, not a filesystem compare-and-swap. An
-      // uncooperative process can still change the target between this read
-      // and the rename, and the rename destroys that change. A conflict means
-      // we observed a mismatch before the atomic replacement; written means
-      // that replacement landed. The Rust materializer instead moves the
-      // target aside and checks what it moved.
-      const currentContentHash = await deps.readCurrentContentHash(target);
-      if (currentContentHash !== expectedContentHash) {
-        return { status: "conflict", currentContentHash };
-      }
-      try {
-        await renameWithRetry(temp, target, deps, async () => {
-          const currentContentHash = await deps.readCurrentContentHash(target);
-          if (currentContentHash !== expectedContentHash) {
-            throw new WorkspaceTextRetryConflictError(currentContentHash);
-          }
-        });
-      } catch (error) {
-        if (error instanceof WorkspaceTextRetryConflictError) {
-          return { status: "conflict", currentContentHash: error.currentContentHash };
-        }
-        throw error;
-      }
-      committed = true;
-      return { status: "written", contentHash: hashContent(text) };
-    } finally {
-      if (!committed) await deps.remove(temp).catch(() => undefined);
-    }
-  };
-}
-
-async function enqueueOrdered<T>(
-  tails: Map<string, Promise<void>>,
-  key: string,
-  run: () => Promise<T>,
-): Promise<T> {
-  const previous = tails.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(run);
-  const tail = current.then(
-    () => undefined,
-    () => undefined,
-  );
-  tails.set(key, tail);
+async function writeTextAtomically(
+  target: string,
+  text: string,
+  expectedContentHash: string,
+): Promise<WorkspaceTextWriteResult> {
+  const temp = siblingTempPath(target, Date.now(), randomUUID());
+  let committed = false;
   try {
-    return await current;
+    await writeFile(temp, text, "utf8");
+    // Optimistic preimage check, not a filesystem compare-and-swap. An
+    // uncooperative process can still change the target between this read
+    // and the rename, and the rename destroys that change. A conflict means
+    // we observed a mismatch before the atomic replacement; written means
+    // that replacement landed. The Rust materializer instead moves the
+    // target aside and checks what it moved.
+    const currentContentHash = await readCurrentContentHash(target);
+    if (currentContentHash !== expectedContentHash) {
+      return { status: "conflict", currentContentHash };
+    }
+    try {
+      await renameWithRetry(temp, target, {}, async () => {
+        const currentContentHash = await readCurrentContentHash(target);
+        if (currentContentHash !== expectedContentHash) {
+          throw new WorkspaceTextRetryConflictError(currentContentHash);
+        }
+      });
+    } catch (error) {
+      if (error instanceof WorkspaceTextRetryConflictError) {
+        return { status: "conflict", currentContentHash: error.currentContentHash };
+      }
+      throw error;
+    }
+    committed = true;
+    return { status: "written", contentHash: sha256Hex(text) };
   } finally {
-    if (tails.get(key) === tail) tails.delete(key);
+    if (!committed) await rm(temp, { force: true }).catch(() => undefined);
   }
 }
 
@@ -665,7 +594,7 @@ class WorkspaceOperationSupersededError extends Error {
   }
 }
 
-export function createWorkspaceOperationScheduler() {
+function createWorkspaceOperationScheduler() {
   const states = new Map<string, WorkspaceOperationState>();
   const activeLeases = new WeakMap<WorkspaceOperationLease, string>();
   const resolvedPathKey = (value: string) =>
@@ -775,107 +704,28 @@ export function createWorkspaceOperationScheduler() {
   };
 }
 
-export type WorkspaceOperationScheduler = ReturnType<typeof createWorkspaceOperationScheduler>;
-
-export function createOrderedWorkspaceTextAccess(deps: {
-  resolveTarget: (
-    rootPath: string,
-    relativePath: string,
-    access: "read" | "write",
-  ) => Promise<string>;
-  readTarget: (target: string) => Promise<WorkspaceTextReadResult>;
-  writeTarget: (
-    target: string,
-    text: string,
-    expectedContentHash: string,
-  ) => Promise<WorkspaceTextWriteResult>;
-  scheduler?: WorkspaceOperationScheduler;
-}) {
-  const rootTails = new Map<string, Promise<void>>();
-  const targetTails = new Map<string, Promise<void>>();
-  const scheduler = deps.scheduler ?? createWorkspaceOperationScheduler();
-
-  const admit = async <T>(
-    rootPath: string,
-    relativePath: string,
-    access: "read" | "write",
-    run: (target: string) => Promise<T>,
-  ): Promise<T> => {
-    // Different relative spellings can resolve to one file. Queue before
-    // resolution at workspace scope, then admit the resolved operation in
-    // that order. The target queue owns the operation so other files proceed.
-    let admittedOperation!: Promise<T>;
-    await enqueueOrdered(rootTails, workspacePathKey(rootPath), async () => {
-      const target = await deps.resolveTarget(rootPath, relativePath, access);
-      admittedOperation = enqueueOrdered(targetTails, workspacePathKey(target), () => run(target));
-    });
-    return admittedOperation;
-  };
-
-  return {
-    read: (rootPath: string, relativePath: string) =>
-      scheduler.shared(rootPath, () => admit(rootPath, relativePath, "read", deps.readTarget)),
-    write: (rootPath: string, relativePath: string, text: string, expectedContentHash: string) =>
-      scheduler.shared(rootPath, () =>
-        admit(rootPath, relativePath, "write", (target) =>
-          deps.writeTarget(target, text, expectedContentHash),
-        ),
-      ),
-    // The caller already holds scheduler admission for this root. Re-entering
-    // it can deadlock behind a later exclusive request, so retain only the
-    // existing root/target ordering here.
-    writeInLease: (
-      rootPath: string,
-      lease: WorkspaceOperationLease,
-      relativePath: string,
-      text: string,
-      expectedContentHash: string,
-    ): Promise<WorkspaceTextWriteResult> => {
-      try {
-        scheduler.assertActiveLease(rootPath, lease);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return admit(rootPath, relativePath, "write", (target) => {
-        scheduler.assertActiveLease(rootPath, lease);
-        return deps.writeTarget(target, text, expectedContentHash);
-      });
-    },
-    // The callback must not read, write, or take another lock on this target.
-    // Re-entering targetTails would deadlock on the lock it holds.
-    orderedOnResolvedTarget: <T>(
-      rootPath: string,
-      resolvedTarget: string,
-      run: () => Promise<T>,
-    ): Promise<T> =>
-      scheduler.shared(rootPath, () =>
-        enqueueOrdered(targetTails, workspacePathKey(resolvedTarget), run),
-      ),
-    // The caller already owns scheduler admission for this exact root. Taking
-    // another shared admission can deadlock behind a queued exclusive request.
-    orderedOnResolvedTargetInLease: <T>(
-      rootPath: string,
-      lease: WorkspaceOperationLease,
-      resolvedTarget: string,
-      run: () => Promise<T>,
-    ): Promise<T> => {
-      try {
-        scheduler.assertActiveLease(rootPath, lease);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return enqueueOrdered(targetTails, workspacePathKey(resolvedTarget), () => {
-        scheduler.assertActiveLease(rootPath, lease);
-        return run();
-      });
-    },
-  };
+const rootTails = new Map<string, Promise<void>>();
+const targetTails = new Map<string, Promise<void>>();
+async function admitTextOperation<T>(
+  rootPath: string,
+  relativePath: string,
+  access: "read" | "write",
+  run: (target: string) => Promise<T>,
+): Promise<T> {
+  // Different relative spellings can resolve to one file. Queue before
+  // resolution at workspace scope, then admit the resolved operation in
+  // that order. The target queue owns the operation so other files proceed.
+  let admittedOperation!: Promise<T>;
+  await runInKeyedLane(rootTails, workspacePathKey(rootPath), async () => {
+    const target = await resolveTextTarget(rootPath, relativePath, access);
+    admittedOperation = runInKeyedLane(targetTails, workspacePathKey(target), () => run(target));
+  });
+  return admittedOperation;
 }
 
 async function readTextHandle(handle: FileHandle): Promise<WorkspaceTextReadResult> {
   try {
-    const result = await readFileHandleTruncated(handle, MAX_TEXT_BYTES);
-    return workspaceTextReadResultFromBytes(result.bytes, result.totalByteLength);
+    return workspaceTextReadResultFromBytes(await readFileHandleTruncated(handle, MAX_TEXT_BYTES));
   } catch (error) {
     throwWorkspaceBoundedReadError(error);
   }
@@ -921,15 +771,6 @@ export async function refuseSaveOverNonUtf8(
     throw new Error(documentWords.notUtf8);
 }
 
-const atomicTextWriter = createAtomicTextWriter({
-  now: Date.now,
-  uniqueId: randomUUID,
-  writeFile: async (temp, text) => writeFile(temp, text, "utf8"),
-  rename,
-  remove: async (temp) => rm(temp, { force: true }),
-  readCurrentContentHash,
-});
-
 const workspaceOperationScheduler = createWorkspaceOperationScheduler();
 
 export function assertActiveWorkspaceOperationLease(
@@ -939,51 +780,52 @@ export function assertActiveWorkspaceOperationLease(
   workspaceOperationScheduler.assertActiveLease(rootPath, lease);
 }
 
-const orderedWorkspaceTextAccess = createOrderedWorkspaceTextAccess({
-  resolveTarget: async (rootPath, relativePath, access) => {
-    // Resolution runs in the root's queue, so every read of a workspace waits
-    // on it. A read opens the target next anyway and fails there the same way
-    // if it is missing, so it skips the separate existence stat a write needs.
-    if (access === "read") {
-      return (await resolveWorkspaceFileTarget(rootPath, relativePath, "read")).realTarget;
+async function resolveTextTarget(
+  rootPath: string,
+  relativePath: string,
+  access: "read" | "write",
+): Promise<string> {
+  // Resolution runs in the root's queue, so every read of a workspace waits
+  // on it. A read opens the target next anyway and fails there the same way
+  // if it is missing, so it skips the separate existence stat a write needs.
+  if (access === "read") {
+    return (await resolveWorkspaceFileTarget(rootPath, relativePath, "read")).realTarget;
+  }
+  try {
+    return (await resolveWorkspaceFile(rootPath, relativePath, access)).realTarget;
+  } catch (error) {
+    if (access === "write" && isMissingTargetError(error)) {
+      throw new WorkspaceTextTargetMissingError();
     }
-    try {
-      return (await resolveWorkspaceFile(rootPath, relativePath, access)).realTarget;
-    } catch (error) {
-      if (access === "write" && isMissingTargetError(error)) {
-        throw new WorkspaceTextTargetMissingError();
-      }
-      throw error;
-    }
-  },
-  readTarget: readTextTarget,
-  writeTarget: async (target, text, expectedContentHash) => {
-    await refuseSaveOverNonUtf8(target, expectedContentHash);
-    return atomicTextWriter(target, text, expectedContentHash);
-  },
-  scheduler: workspaceOperationScheduler,
-});
+    throw error;
+  }
+}
 
+// The callback must not read, write, or take another lock on this target.
+// Re-entering targetTails would deadlock on the lock it holds.
 export function withOrderedWorkspaceTargetPath<T>(
   rootPath: string,
   resolvedTarget: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  return orderedWorkspaceTextAccess.orderedOnResolvedTarget(rootPath, resolvedTarget, run);
+  return workspaceOperationScheduler.shared(rootPath, () =>
+    runInKeyedLane(targetTails, workspacePathKey(resolvedTarget), run),
+  );
 }
 
-export function withOrderedWorkspaceTargetPathInLease<T>(
+// The caller already owns scheduler admission for this exact root. Taking
+// another shared admission can deadlock behind a queued exclusive request.
+export async function withOrderedWorkspaceTargetPathInLease<T>(
   rootPath: string,
   lease: WorkspaceOperationLease,
   resolvedTarget: string,
   run: () => Promise<T>,
 ): Promise<T> {
-  return orderedWorkspaceTextAccess.orderedOnResolvedTargetInLease(
-    rootPath,
-    lease,
-    resolvedTarget,
-    run,
-  );
+  assertActiveWorkspaceOperationLease(rootPath, lease);
+  return runInKeyedLane(targetTails, workspacePathKey(resolvedTarget), () => {
+    assertActiveWorkspaceOperationLease(rootPath, lease);
+    return run();
+  });
 }
 
 /** Writes text to a file whose turn the caller holds. Taking the turn again would wait for itself. */
@@ -995,7 +837,7 @@ export async function writeWorkspaceTextInTurn(
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw new Error(`Text exceeds the ${MAX_TEXT_BYTES}-byte editor limit`);
   }
-  return atomicTextWriter(resolvedTarget, text, expectedContentHash);
+  return writeTextAtomically(resolvedTarget, text, expectedContentHash);
 }
 
 export function withSharedWorkspaceOperation<T>(
@@ -1029,43 +871,24 @@ export async function writeWorkspaceText(
   relativePath: string,
   text: string,
   expectedContentHash: string,
+  lease?: WorkspaceOperationLease,
 ): Promise<WorkspaceTextWriteResult> {
   if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
     throw new Error(`Text exceeds the ${MAX_TEXT_BYTES}-byte editor limit`);
   }
   try {
-    return await orderedWorkspaceTextAccess.write(
-      rootPath,
-      relativePath,
-      text,
-      expectedContentHash,
-    );
-  } catch (error) {
-    if (error instanceof WorkspaceTextTargetMissingError) {
-      return { status: "conflict", currentContentHash: null };
-    }
-    throw error;
-  }
-}
-
-export async function writeWorkspaceTextInLease(
-  rootPath: string,
-  lease: WorkspaceOperationLease,
-  relativePath: string,
-  text: string,
-  expectedContentHash: string,
-): Promise<WorkspaceTextWriteResult> {
-  if (Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
-    throw new Error(`Text exceeds the ${MAX_TEXT_BYTES}-byte editor limit`);
-  }
-  try {
-    return await orderedWorkspaceTextAccess.writeInLease(
-      rootPath,
-      lease,
-      relativePath,
-      text,
-      expectedContentHash,
-    );
+    const write = () =>
+      admitTextOperation(rootPath, relativePath, "write", async (target) => {
+        if (lease) assertActiveWorkspaceOperationLease(rootPath, lease);
+        await refuseSaveOverNonUtf8(target, expectedContentHash);
+        return writeTextAtomically(target, text, expectedContentHash);
+      });
+    if (!lease) return await workspaceOperationScheduler.shared(rootPath, write);
+    // The caller already holds scheduler admission for this root. Re-entering
+    // it can deadlock behind a later exclusive request, so retain only the
+    // existing root/target ordering here.
+    assertActiveWorkspaceOperationLease(rootPath, lease);
+    return await write();
   } catch (error) {
     if (error instanceof WorkspaceTextTargetMissingError) {
       return { status: "conflict", currentContentHash: null };
@@ -1204,7 +1027,7 @@ export async function writeWorkspaceAssetInLease(
       throw changedCollision();
     }
     const existing = await readFileHandleExact(handle, MAX_ASSET_WRITE_BYTES);
-    if (Buffer.from(bytes).equals(existing.bytes)) return;
+    if (Buffer.from(bytes).equals(existing)) return;
   } catch (error) {
     if (
       error instanceof BoundedFileReadChangedError ||
@@ -1226,5 +1049,7 @@ export async function readWorkspaceText(
   rootPath: string,
   relativePath: string,
 ): Promise<WorkspaceTextReadResult> {
-  return orderedWorkspaceTextAccess.read(rootPath, relativePath);
+  return workspaceOperationScheduler.shared(rootPath, () =>
+    admitTextOperation(rootPath, relativePath, "read", readTextTarget),
+  );
 }

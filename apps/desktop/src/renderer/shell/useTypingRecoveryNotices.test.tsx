@@ -99,6 +99,17 @@ const options = () => ({
   clearKind: vi.fn(),
   clearIdentity: vi.fn(),
 });
+it("keeps discard available without offering a file target when the path is lost", async () => {
+  const input = options();
+  state.read.mockResolvedValue({ failures: [{ ...refused, path: "" }] });
+  render(<Harness {...input} />);
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledOnce());
+  const row = input.reportShellFailure.mock.calls[0]![0];
+  expect(row.target).toBeUndefined();
+  act(row.action.additional[0].run);
+  expect(screen.getByRole("dialog").textContent).toContain("an unknown file");
+});
+
 it("asks once before Discard, keeps the copy on Cancel, and cancels on a workspace switch", async () => {
   const input = options();
   state.read.mockResolvedValue({ failures: [refused] });

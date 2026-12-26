@@ -1,3 +1,4 @@
+import { runInKeyedLane } from "../keyedLane";
 import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
 import { pullLinkedRoom, type LinkedRoom } from "./linkedRoom";
 import {
@@ -221,16 +222,7 @@ export function createLinkedRoomSync(dependencies: {
     },
     // Pushes this view's Room in the given mode, after any push already running.
     send(view: string, mode: RoomPushMode): Promise<void> {
-      const next = (sending.get(view) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => sendNow(view, mode));
-      sending.set(view, next);
-      void next
-        .finally(() => {
-          if (sending.get(view) === next) sending.delete(view);
-        })
-        .catch(() => undefined);
-      return next;
+      return runInKeyedLane(sending, view, () => sendNow(view, mode));
     },
   };
 }

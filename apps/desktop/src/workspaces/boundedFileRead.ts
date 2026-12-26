@@ -12,23 +12,11 @@ export class BoundedFileReadTooLargeError extends Error {
   }
 }
 
-export interface BoundedFileReadResult {
-  bytes: Buffer;
-  /** Exact size when bounded; limit + 1 when a stable file is truncated. */
-  totalByteLength: number;
-}
-
 async function statHandle(handle: BoundedFileHandle) {
   try {
     return await handle.stat({ bigint: true });
   } catch {
     throw new BoundedFileReadUnverifiableError();
-  }
-}
-
-function assertLimit(maxBytes: number): void {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes >= Number.MAX_SAFE_INTEGER) {
-    throw new RangeError("Bounded file read limit must be a safe integer.");
   }
 }
 
@@ -41,9 +29,6 @@ async function fillFromStart(handle: BoundedFileHandle, buffer: Buffer): Promise
     } catch {
       throw new BoundedFileReadUnverifiableError();
     }
-    if (!Number.isSafeInteger(bytesRead) || bytesRead < 0 || bytesRead > buffer.length - total) {
-      throw new BoundedFileReadUnverifiableError();
-    }
     if (bytesRead === 0) break;
     total += bytesRead;
   }
@@ -54,11 +39,9 @@ async function readStableFileHandle(
   handle: BoundedFileHandle,
   maxBytes: number,
   oversized: "reject" | "truncate",
-): Promise<BoundedFileReadResult> {
-  assertLimit(maxBytes);
+): Promise<Buffer> {
   const before = await statHandle(handle);
   if (!before.isFile()) throw new BoundedFileReadNotFileError();
-  if (before.size < 0n) throw new BoundedFileReadUnverifiableError();
   const limit = BigInt(maxBytes);
   const truncated = before.size > limit;
   if (truncated && oversized === "reject") {
@@ -72,20 +55,14 @@ async function readStableFileHandle(
   if (after.size !== before.size || bytesRead !== expectedBytes) {
     throw new BoundedFileReadChangedError();
   }
-  return {
-    bytes: buffer.subarray(0, expectedBytes),
-    totalByteLength: expectedBytes,
-  };
+  return buffer.subarray(0, expectedBytes);
 }
 
 /**
  * Read one stable file exactly. The extra byte detects growth without ever
  * allocating in proportion to an already-oversized file.
  */
-export function readFileHandleExact(
-  handle: BoundedFileHandle,
-  maxBytes: number,
-): Promise<BoundedFileReadResult> {
+export function readFileHandleExact(handle: BoundedFileHandle, maxBytes: number): Promise<Buffer> {
   return readStableFileHandle(handle, maxBytes, "reject");
 }
 
@@ -93,6 +70,6 @@ export function readFileHandleExact(
 export function readFileHandleTruncated(
   handle: BoundedFileHandle,
   maxBytes: number,
-): Promise<BoundedFileReadResult> {
+): Promise<Buffer> {
   return readStableFileHandle(handle, maxBytes, "truncate");
 }

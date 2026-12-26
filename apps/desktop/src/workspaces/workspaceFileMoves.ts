@@ -42,10 +42,10 @@ import {
 } from "./workspaceEngineCapture";
 import {
   historyExcludesSubtree,
+  historyAdmission,
   historyPathAdmission,
   policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
-  type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
 import {
   assertMoveParentCase,
@@ -356,15 +356,6 @@ async function historyFilesUnder(
   };
   await walk(entry);
   return files;
-}
-
-// The policy the capture seam read for this change, once it left the queue.
-function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string) => boolean {
-  if (policy.errors.length)
-    throw new Error(
-      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
-    );
-  return historyPathAdmission(policy);
 }
 
 // An agent's change refuses a file the rules leave out, unless History has it.

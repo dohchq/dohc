@@ -1,3 +1,4 @@
+import { runInKeyedLane } from "../keyedLane";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -232,23 +233,14 @@ async function replaceRecord(
   await atomicWriteFile(path, recordText(workspaceId, holder));
 }
 
-const queues = new Map<string, Promise<unknown>>();
+const queues = new Map<string, Promise<void>>();
 
 /**
  * Runs `work` after every claim, adoption or new store in the workspace
  * that this process started before it.
  */
 export function holderWork<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-  const run = (queues.get(workspaceId) ?? Promise.resolve()).then(work, work);
-  const settled = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  queues.set(workspaceId, settled);
-  void settled.then(() => {
-    if (queues.get(workspaceId) === settled) queues.delete(workspaceId);
-  });
-  return run;
+  return runInKeyedLane(queues, workspaceId, work);
 }
 
 /** An older home may show a temporary app only if there is no storage decision to bypass.
