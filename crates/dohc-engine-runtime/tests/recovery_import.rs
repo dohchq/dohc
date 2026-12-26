@@ -1,61 +1,12 @@
 use crate::support;
+use crate::support::capture::{FILE, WS, capture, input, inspect, open};
 use dohc_engine_collab::{ContentKind, LeaseRegistry, Regime, Ydoc};
 use dohc_engine_domain::{CaptureIngest, ChangeActorKind, ChangeAttribution};
+use dohc_engine_runtime::actor::{RecoveryImport, RecoveryImportOutcome, RecoveryUpdate};
 use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor, YdocOpenState};
-use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, StorageError};
+use dohc_engine_storage::{FaultPoint, NoFaults, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::{path::Path, sync::Arc};
-
-const WS: &str = "capture-recovery";
-const FILE: &str = "note.txt";
-
-fn input(text: &str, now_ms: i64) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: FILE.into(),
-        text: text.into(),
-        metadata_origin: "capture".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head: true,
-    }
-}
-async fn capture(actor: &ActorHandle, text: &str) {
-    actor
-        .capture_ingest(
-            input(text, 10),
-            LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("capture");
-}
-async fn open(actor: &ActorHandle) -> YdocOpenState {
-    actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open")
-}
-fn inspect<T>(db: &Path, f: impl FnOnce(&mut EngineStore) -> T) -> T {
-    f(&mut EngineStore::open(db, 30).expect("inspect"))
-}
-
-use dohc_engine_runtime::actor::{RecoveryImport, RecoveryImportOutcome, RecoveryUpdate};
-use dohc_engine_storage::hex_sha256;
 
 fn checkpoint(state: &YdocOpenState, doc: &Ydoc, bytes: Vec<u8>) -> RecoveryImport {
     RecoveryImport {
@@ -236,25 +187,18 @@ fn typed(request_id: &str, update: Vec<u8>) -> RecoveryUpdate {
         attribution: agent(),
     }
 }
-fn disk(root: &Path, path: &str) -> Vec<u8> {
-    std::fs::read(root.join(path)).unwrap()
+fn disk(root: &Path) -> Vec<u8> {
+    std::fs::read(root.join(NOTE)).unwrap()
 }
-async fn settle(
-    actor: &ActorHandle,
-    root: &Path,
-    state: &YdocOpenState,
-    path: &str,
-    kind: ContentKind,
-    now_ms: i64,
-) {
+async fn settle(actor: &ActorHandle, root: &Path, state: &YdocOpenState, now_ms: i64) {
     actor
         .ydoc_settle(
             root.to_path_buf(),
             state.key.clone(),
-            path.into(),
-            kind,
+            NOTE.into(),
+            ContentKind::Richdoc,
             state.lineage_claim_id.clone(),
-            Some(hex_sha256(&disk(root, path))),
+            Some(hex_sha256(&disk(root))),
             format!("settle-{now_ms}"),
             Arc::new(()),
             now_ms,
@@ -269,8 +213,6 @@ async fn settle(
 async fn record(
     actor: &ActorHandle,
     state: &YdocOpenState,
-    path: &str,
-    kind: ContentKind,
     update: Vec<u8>,
     request_id: &str,
     now_ms: i64,
@@ -278,8 +220,8 @@ async fn record(
     actor
         .ydoc_record_update(
             state.key.clone(),
-            path.into(),
-            kind,
+            NOTE.into(),
+            ContentKind::Richdoc,
             state.regime,
             update,
             Some("writer".into()),
@@ -296,15 +238,10 @@ async fn record(
         .await
         .unwrap();
 }
-fn checkpoint_at(
-    state: &YdocOpenState,
-    path: &str,
-    doc: &Ydoc,
-    disk_sha256: String,
-) -> RecoveryImport {
+fn checkpoint_at(state: &YdocOpenState, doc: &Ydoc, disk_sha256: String) -> RecoveryImport {
     RecoveryImport {
         key: state.key.clone(),
-        path: path.into(),
+        path: NOTE.into(),
         expected_claim_id: state.lineage_claim_id.clone(),
         expected_state_vector_sha256: hex_sha256(&doc.encode_state_vector()),
         expected_disk_sha256: Some(disk_sha256),
@@ -331,17 +268,9 @@ fn receipts(db: &Path, request_id: &str) -> i64 {
 
 const NOTE: &str = "note.md";
 
-struct Rich {
-    scratch: ScratchDir,
-    db: std::path::PathBuf,
-    supervisor: WorkspaceSupervisor,
-    actor: ActorHandle,
-    state: YdocOpenState,
-    input: Option<RecoveryImport>,
-    settled: Vec<u8>,
-}
-
-async fn rich(seed: &str) -> Rich {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_checkpoint_from_another_serializer_is_refused_and_kept() {
+    let seed = "# Note\n\nAnchor.\n";
     let scratch = ScratchDir::new().unwrap();
     std::fs::write(scratch.path().join(NOTE), seed).unwrap();
     let db = engine_db_path(&scratch).unwrap();
@@ -380,94 +309,44 @@ async fn rich(seed: &str) -> Rich {
             .unwrap();
     }
     let full = doc.encode_full_state();
-    record(&actor, &state, NOTE, ContentKind::Richdoc, full, "seed", 3).await;
-    settle(
-        &actor,
-        scratch.path(),
-        &state,
-        NOTE,
-        ContentKind::Richdoc,
-        4,
-    )
-    .await;
-    let at_base = disk(scratch.path(), NOTE);
+    record(&actor, &state, full, "seed", 3).await;
+    settle(&actor, scratch.path(), &state, 4).await;
+    let at_base = disk(scratch.path());
     let update = doc.richdoc_append_paragraph("Warm.");
-    record(
-        &actor,
-        &state,
-        NOTE,
-        ContentKind::Richdoc,
-        update,
-        "warm",
-        5,
-    )
-    .await;
-    let mut input = checkpoint_at(&state, NOTE, &doc, hex_sha256(&at_base));
-    settle(
-        &actor,
-        scratch.path(),
-        &state,
-        NOTE,
-        ContentKind::Richdoc,
-        6,
-    )
-    .await;
+    record(&actor, &state, update, "warm", 5).await;
+    let mut input = checkpoint_at(&state, &doc, hex_sha256(&at_base));
+    settle(&actor, scratch.path(), &state, 6).await;
+    let before_import = doc.project(ContentKind::Richdoc).unwrap().content;
     input.updates.push(typed(
         "outage-typing",
         doc.richdoc_append_paragraph("Typed after the quit."),
     ));
     input.text = doc.project(ContentKind::Richdoc).unwrap().content;
     input.state = doc.encode_full_state();
-    let settled = disk(scratch.path(), NOTE);
-    Rich {
-        scratch,
-        db,
-        supervisor,
-        actor,
-        state,
-        input: Some(input),
-        settled,
-    }
-}
+    let settled = disk(scratch.path());
 
-async fn assert_typing_kept(
-    rich: Rich,
-    text: &str,
-    outcome: Result<RecoveryImportOutcome, dohc_engine_runtime::RuntimeError>,
-) -> &'static str {
-    let Rich {
-        scratch,
-        db,
-        supervisor,
-        actor,
-        state,
-        settled,
-        ..
-    } = rich;
-    let recoveries = actor.capture_recoveries(WS.into()).await.unwrap();
-    let kept = match outcome {
-        Ok(RecoveryImportOutcome::Replayed) => {
-            assert!(recoveries.is_empty());
-            "replayed"
-        }
-        Ok(RecoveryImportOutcome::Imported { moment_id }) => {
-            let moment = actor
-                .get_moment(WS.into(), moment_id)
-                .await
-                .unwrap()
-                .unwrap();
-            assert_eq!(moment.before_text.as_deref(), Some(text));
-            "imported"
-        }
-        Err(dohc_engine_runtime::RuntimeError::RecoveryImportRefused {
-            reason: "acknowledged-state-missing",
-        }) => {
-            assert!(recoveries.is_empty());
-            "refused"
-        }
-        other => panic!("typing must stay recoverable, got {other:?}"),
-    };
-    assert_eq!(disk(scratch.path(), NOTE), settled);
+    // Text from a serializer that adds a second final newline can't be
+    // replayed to exactly that text, so main keeps the checkpoint.
+    input.text.push('\n');
+    let text = input.text.clone();
+    let outcome = import(&actor, scratch.path(), input).await;
+    assert!(
+        matches!(
+            &outcome,
+            Err(dohc_engine_runtime::RuntimeError::RecoveryImportRefused {
+                reason: "acknowledged-state-missing",
+            })
+        ),
+        "unexpected import result {outcome:?}"
+    );
+    assert!(
+        actor
+            .capture_recoveries(WS.into())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(disk(scratch.path()), settled);
     supervisor.close(&db).unwrap();
     let projected = inspect(&db, |store| {
         store
@@ -477,22 +356,7 @@ async fn assert_typing_kept(
             })
             .unwrap()
     });
-    assert_eq!(projected == text, kept == "replayed");
-    assert_eq!(
-        receipts(&db, "outage-typing"),
-        i64::from(kept == "replayed")
-    );
-    kept
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_checkpoint_from_another_serializer_is_refused_and_kept() {
-    // Text from a serializer that adds a second final newline can't be
-    // replayed to exactly that text, so main keeps the checkpoint.
-    let mut rich = rich("# Note\n\nAnchor.\n").await;
-    rich.input.as_mut().unwrap().text.push('\n');
-    let input = rich.input.take().unwrap();
-    let text = input.text.clone();
-    let outcome = import(&rich.actor, rich.scratch.path(), input).await;
-    assert_eq!(assert_typing_kept(rich, &text, outcome).await, "refused");
+    assert_eq!(projected, before_import);
+    assert_ne!(projected, text);
+    assert_eq!(receipts(&db, "outage-typing"), 0);
 }

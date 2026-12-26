@@ -1,0 +1,81 @@
+use dohc_engine_collab::{ContentKind, LeaseRegistry};
+use dohc_engine_domain::{CaptureIngest, VersionedTextStore};
+use dohc_engine_runtime::{ActorHandle, CancellationToken, YdocOpenState};
+use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
+use std::{path::Path, sync::Arc};
+
+pub const WS: &str = "capture-recovery";
+pub const FILE: &str = "note.txt";
+
+pub fn input(text: &str, now_ms: i64) -> CaptureIngest {
+    CaptureIngest {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        path: FILE.into(),
+        text: text.into(),
+        metadata_origin: "capture".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+    }
+}
+
+pub async fn capture(actor: &ActorHandle, text: &str) {
+    actor
+        .capture_ingest(
+            input(text, 10),
+            LeaseRegistry::new(),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("capture");
+}
+
+pub async fn open(actor: &ActorHandle) -> YdocOpenState {
+    actor
+        .ydoc_open_state(
+            WS.into(),
+            1,
+            true,
+            None,
+            "main".into(),
+            FILE.into(),
+            Some(ContentKind::Plaintext),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("open")
+}
+
+pub fn inspect<T>(db: &Path, f: impl FnOnce(&mut EngineStore) -> T) -> T {
+    f(&mut EngineStore::open(db, 30).expect("inspect"))
+}
+
+pub fn initialize_replicating_workspace(db: &Path, workspace_id: &str) {
+    let mut store = EngineStore::open(db, 1).expect("open store");
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version(workspace_id, "main", 1, &NoFaults)
+        .expect("ensure main version");
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO sync_identity \
+                 (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
+                 VALUES (?1, 'origin-local', 'epoch-local', 'stream-local', 1)",
+                [workspace_id],
+            )
+            .map_err(StorageError::persist_public)?;
+            tx.execute(
+                "INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) \
+                 VALUES (?1, 'origin-local', 0)",
+                [workspace_id],
+            )
+            .map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        })
+        .expect("seed sync state");
+}

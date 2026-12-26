@@ -1,15 +1,16 @@
 //! Capture records a move it saw outside dohc as a rename of the same file,
 //! or records nothing and leaves the two paths to the usual add and delete.
 
+use crate::support::capture::initialize_replicating_workspace;
 use dohc_engine_collab::{DocKey, Lease, LeaseRegistry};
-use dohc_engine_domain::{CaptureIngestBinary, VersionedTextStore, derive_capture_object_id};
+use dohc_engine_domain::{CaptureIngestBinary, derive_capture_object_id};
 use dohc_engine_files::{MAX_CAPTURE_TEXT_BYTES, RespelledFolder};
 use dohc_engine_runtime::actor::{RespelledFolders, RespelledFoldersOutcome};
 use dohc_engine_runtime::{
     ActorHandle, CaptureIngest, CaptureMove, CaptureMoveKind, CaptureMoveOutcome,
     CaptureMoveRefusal, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
 };
-use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, StorageError, hex_sha256};
+use dohc_engine_storage::{FaultInjector, FaultPoint, hex_sha256};
 use dohc_engine_testkit::capture::ExistingRootGuard;
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::PathBuf;
@@ -36,7 +37,7 @@ impl Fixture {
     fn new() -> Self {
         let scratch = ScratchDir::new().expect("scratch");
         let db = engine_db_path(&scratch).expect("db");
-        initialize_replicating_workspace(&db);
+        initialize_replicating_workspace(&db, WS);
         let supervisor = WorkspaceSupervisor::new();
         let handle = supervisor.open(&db, 1).expect("open actor").actor;
         let fixture = Fixture {
@@ -142,6 +143,42 @@ impl Fixture {
         })
     }
 
+    fn waiting_write(&self, path: &str, content: &[u8], now_ms: i64) {
+        self.seed(
+            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+             preimage_present, target_generation, created_at_ms, workspace_id) \
+             VALUES ('job-waiting', ?2, ?3, 0, 99, ?4, ?1)",
+            (WS, path, hex_sha256(content), now_ms),
+        );
+    }
+
+    fn open_conflict(&self, path: &str, id: &str) {
+        self.seed(
+            "INSERT INTO conflicts (workspace_id, conflict_id, path, \
+             target_version_id, source_version_id, created_at_ms, updated_at_ms, \
+             status, chosen_from, metadata_origin, base_exists, base_path, \
+             current_exists, current_path, incoming_exists, incoming_path) \
+             VALUES (?1, ?3, ?2, 'main', 'draft', 12, 12, 'open', \
+             'current', 'merge', 0, ?2, 0, ?2, 1, ?2)",
+            [WS, path, id],
+        );
+    }
+
+    fn bind_live_page(&self, path: &str) {
+        self.seed(
+            "INSERT INTO ydoc_owner_bindings (workspace_id, main_version_id, \
+             object_id, lineage_claim_id, binding_json, relay_database_namespace, \
+             binding_revision, accepted_cursor, native_head_sequence, \
+             checkpoint_digest, max_pending_bytes, max_pending_age_ms) \
+             VALUES (?1, 'main', ?2, ?3, '{}', 'relay', 1, 0, 0, ?3, 1, 1)",
+            [
+                WS,
+                self.object(path).as_str(),
+                hex_sha256(b"claim").as_str(),
+            ],
+        );
+    }
+
     /// Write rows the actor has no command for, behind its back. Foreign keys
     /// are off on this connection, so a row needs only what the check reads.
     fn seed(&self, sql: &str, params: impl rusqlite::Params) {
@@ -226,31 +263,6 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         self.supervisor.close(&self.db).expect("close actor");
     }
-}
-
-fn initialize_replicating_workspace(db: &std::path::Path) {
-    let mut store = EngineStore::open(db, 1).expect("open store");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .expect("ensure main version");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO sync_identity \
-                 (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
-                 VALUES (?1, 'origin-local', 'epoch-local', 'stream-local', 1)",
-                [WS],
-            )
-            .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) \
-                 VALUES (?1, 'origin-local', 0)",
-                [WS],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("seed sync state");
 }
 
 fn moved_as(content_kind: &str) -> CaptureMoveKind {
@@ -448,29 +460,13 @@ fn a_binary_move_writes_nothing_to_disk() {
 /// Puts the case in place. A lease it takes is held until the case ends.
 type Setup = fn(&Fixture, &LeaseRegistry) -> Option<Lease>;
 
-struct Case {
-    name: &'static str,
-    setup: Setup,
-    input: CaptureMove,
-    refusal: CaptureMoveRefusal,
-}
-
-fn case(name: &'static str, setup: Setup, input: CaptureMove, refusal: CaptureMoveRefusal) -> Case {
-    Case {
-        name,
-        setup,
-        input,
-        refusal,
-    }
-}
-
 /// Whatever could lose or misplace History records nothing, so capture
 /// treats the two paths as it does any other add and delete.
 #[test]
 fn a_move_history_cannot_keep_changes_nothing() {
     let none: Setup = |_, _| None;
-    let cases = [
-        case(
+    let cases: [(&str, Setup, CaptureMove, CaptureMoveRefusal); _] = [
+        (
             "the old path is back on disk",
             |fixture, _| {
                 fixture.put(FROM, b"alpha");
@@ -479,7 +475,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::FromPresent,
         ),
-        case(
+        (
             "a new spelling the disk does not store",
             |fixture, _| {
                 fixture.put(FROM, b"alpha");
@@ -491,7 +487,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             },
             CaptureMoveRefusal::FromPresent,
         ),
-        case(
+        (
             "a version that is not on disk",
             none,
             CaptureMove {
@@ -500,31 +496,31 @@ fn a_move_history_cannot_keep_changes_nothing() {
             },
             CaptureMoveRefusal::NotActiveVersion,
         ),
-        case(
+        (
             "a folder's access rules",
             none,
             text_move(FROM, "archive/.dohc-access", "alpha"),
             CaptureMoveRefusal::NotTrackable,
         ),
-        case(
+        (
             "a path capture keeps private",
             none,
             text_move(FROM, ".env", "alpha"),
             CaptureMoveRefusal::NotTrackable,
         ),
-        case(
+        (
             "the same path",
             none,
             text_move(FROM, FROM, "alpha"),
             CaptureMoveRefusal::NotTrackable,
         ),
-        case(
+        (
             "no file at the old path",
             none,
             text_move("notes/missing.md", TO, "alpha"),
             CaptureMoveRefusal::NoHead,
         ),
-        case(
+        (
             "a head dohc has not seen on disk",
             |fixture, _| {
                 fixture.seed(
@@ -536,13 +532,13 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::NotOnDisk,
         ),
-        case(
+        (
             "other bytes",
             none,
             text_move(FROM, TO, "alpha, edited"),
             CaptureMoveRefusal::ContentChanged,
         ),
-        case(
+        (
             "another kind",
             none,
             CaptureMove {
@@ -551,7 +547,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             },
             CaptureMoveRefusal::ContentChanged,
         ),
-        case(
+        (
             "a file already at the new path",
             |fixture, _| {
                 fixture.capture(TO, "alpha", 12);
@@ -560,21 +556,16 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::TargetTaken,
         ),
-        case(
+        (
             "a write waiting for the new path",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
-                     preimage_present, target_generation, created_at_ms, workspace_id) \
-                     VALUES ('job-waiting', ?2, ?3, 0, 99, 12, ?1)",
-                    [WS, TO, hex_sha256(b"alpha").as_str()],
-                );
+                fixture.waiting_write(TO, b"alpha", 12);
                 None
             },
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Pending,
         ),
-        case(
+        (
             "a delete waiting for the old path",
             |fixture, _| {
                 fixture.seed(
@@ -589,7 +580,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Pending,
         ),
-        case(
+        (
             "capture holds a change at the old path",
             |fixture, _| {
                 fixture.seed(
@@ -610,7 +601,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Held,
         ),
-        case(
+        (
             "a live page's outside change is held at the new path",
             |fixture, _| {
                 fixture.seed(
@@ -629,7 +620,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Held,
         ),
-        case(
+        (
             "an open conflict on the file",
             |fixture, _| {
                 fixture.seed(
@@ -647,44 +638,25 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Conflict,
         ),
-        case(
+        (
             "an open conflict at the new path",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO conflicts (workspace_id, conflict_id, path, \
-                     target_version_id, source_version_id, created_at_ms, updated_at_ms, \
-                     status, chosen_from, metadata_origin, base_exists, base_path, \
-                     current_exists, current_path, incoming_exists, incoming_path) \
-                     VALUES (?1, 'conflict-2', ?2, 'main', 'draft', 12, 12, 'open', \
-                     'current', 'merge', 0, ?2, 0, ?2, 1, ?2)",
-                    [WS, TO],
-                );
+                fixture.open_conflict(TO, "conflict-2");
                 None
             },
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::Conflict,
         ),
-        case(
+        (
             "the page is live",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO ydoc_owner_bindings (workspace_id, main_version_id, \
-                     object_id, lineage_claim_id, binding_json, relay_database_namespace, \
-                     binding_revision, accepted_cursor, native_head_sequence, \
-                     checkpoint_digest, max_pending_bytes, max_pending_age_ms) \
-                     VALUES (?1, 'main', ?2, ?3, '{}', 'relay', 1, 0, 0, ?3, 1, 1)",
-                    [
-                        WS,
-                        fixture.object(FROM).as_str(),
-                        hex_sha256(b"claim").as_str(),
-                    ],
-                );
+                fixture.bind_live_page(FROM);
                 None
             },
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::LivePage,
         ),
-        case(
+        (
             "an open document on the file",
             |fixture, leases| {
                 let key = DocKey::new(WS, "main", fixture.object(FROM)).unwrap();
@@ -693,7 +665,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             text_move(FROM, TO, "alpha"),
             CaptureMoveRefusal::LiveSession,
         ),
-        case(
+        (
             "an open document for a new file at the new path",
             |_, leases| {
                 let key =
@@ -704,13 +676,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             CaptureMoveRefusal::LiveSession,
         ),
     ];
-    for Case {
-        name: case,
-        setup,
-        input,
-        refusal,
-    } in cases
-    {
+    for (case, setup, input, refusal) in cases {
         let fixture = Fixture::new();
         let leases = LeaseRegistry::new();
         let _held = setup(&fixture, &leases);
@@ -960,12 +926,7 @@ fn a_folder_with_a_file_that_must_wait_keeps_its_name() {
         (
             "a write waiting for a file",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
-                     preimage_present, target_generation, created_at_ms, workspace_id) \
-                     VALUES ('job-waiting', 'notes/(sub)/b.md', ?2, 0, 99, 14, ?1)",
-                    [WS, hex_sha256(b"beta").as_str()],
-                );
+                fixture.waiting_write("notes/(sub)/b.md", b"beta", 14);
                 None
             },
             CaptureMoveRefusal::Pending,
@@ -973,15 +934,7 @@ fn a_folder_with_a_file_that_must_wait_keeps_its_name() {
         (
             "an open conflict",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO conflicts (workspace_id, conflict_id, path, \
-                     target_version_id, source_version_id, created_at_ms, updated_at_ms, \
-                     status, chosen_from, metadata_origin, base_exists, base_path, \
-                     current_exists, current_path, incoming_exists, incoming_path) \
-                     VALUES (?1, 'conflict-1', ?2, 'main', 'draft', 12, 12, 'open', \
-                     'current', 'merge', 0, ?2, 0, ?2, 1, ?2)",
-                    [WS, "notes/(sub)/b.md"],
-                );
+                fixture.open_conflict("notes/(sub)/b.md", "conflict-1");
                 None
             },
             CaptureMoveRefusal::Conflict,
@@ -1015,18 +968,7 @@ fn a_folder_with_a_file_that_must_wait_keeps_its_name() {
         (
             "a live page",
             |fixture, _| {
-                fixture.seed(
-                    "INSERT INTO ydoc_owner_bindings (workspace_id, main_version_id, \
-                     object_id, lineage_claim_id, binding_json, relay_database_namespace, \
-                     binding_revision, accepted_cursor, native_head_sequence, \
-                     checkpoint_digest, max_pending_bytes, max_pending_age_ms) \
-                     VALUES (?1, 'main', ?2, ?3, '{}', 'relay', 1, 0, 0, ?3, 1, 1)",
-                    [
-                        WS,
-                        fixture.object("notes/(sub)/b.md").as_str(),
-                        hex_sha256(b"claim").as_str(),
-                    ],
-                );
+                fixture.bind_live_page("notes/(sub)/b.md");
                 None
             },
             CaptureMoveRefusal::LivePage,

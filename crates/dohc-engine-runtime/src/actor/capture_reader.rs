@@ -248,8 +248,6 @@ fn prepare_native(
                     &input.text,
                 )?)
             });
-            #[cfg(test)]
-            tests::after_native_fold(actor);
             // A failed read drops this reader, and the next note opens its own.
             let fold = fold.ok()?;
             reader.0 = Some(store);

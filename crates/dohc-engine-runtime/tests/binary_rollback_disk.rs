@@ -18,16 +18,12 @@ const BYTES: &[u8] = &[0, 1, 2, 3, 0xff];
 const UPDATED_BYTES: &[u8] = &[9, 8, 7, 6, 0xfe];
 
 fn binary_write(path: &str, moment_id: &str) -> WriteBinary {
-    binary_write_for("main", path, moment_id, BYTES)
-}
-
-fn binary_write_for(version_id: &str, path: &str, moment_id: &str, bytes: &[u8]) -> WriteBinary {
     WriteBinary {
         workspace_id: WORKSPACE.to_owned(),
-        version_id: version_id.to_owned(),
+        version_id: "main".to_owned(),
         object_id: format!("object-{moment_id}"),
         path: path.to_owned(),
-        bytes: bytes.to_vec(),
+        bytes: BYTES.to_vec(),
         moment_id: moment_id.to_owned(),
         metadata_origin: "api".to_owned(),
         metadata_summary: None,
@@ -38,10 +34,10 @@ fn binary_write_for(version_id: &str, path: &str, moment_id: &str, bytes: &[u8])
     }
 }
 
-fn rollback(version_id: &str, path: &str, moment_id: &str) -> RollbackTextFileMutation {
+fn rollback(path: &str, moment_id: &str) -> RollbackTextFileMutation {
     RollbackTextFileMutation {
         workspace_id: WORKSPACE.to_owned(),
-        version_id: version_id.to_owned(),
+        version_id: "main".to_owned(),
         path: path.to_owned(),
         mutation_moment_id: moment_id.to_owned(),
         request_id: None,
@@ -94,7 +90,7 @@ async fn conflicted_rename_rollback_terminates_delete_and_capture_sees_survivor(
 
     let rolled_back = actor
         .versioned_text_rollback(
-            rollback("main", "conflict-new.bin", "conflicted-rollback"),
+            rollback("conflict-new.bin", "conflicted-rollback"),
             scratch.path().to_path_buf(),
             Arc::new(()),
             Arc::new(NoFaults),
@@ -233,17 +229,8 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
         .versioned_binary_write(
             WriteBinary {
                 workspace_id: WORKSPACE_A.to_owned(),
-                version_id: "main".to_owned(),
                 object_id: "workspace-a-object".to_owned(),
-                path: "shared.bin".to_owned(),
-                bytes: BYTES.to_vec(),
-                moment_id: "workspace-a-write".to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 10,
-                request_id: None,
+                ..binary_write("shared.bin", "workspace-a-write")
             },
             root_a.path().to_path_buf(),
             Arc::new(()),
@@ -257,12 +244,7 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
         .versioned_text_rollback(
             RollbackTextFileMutation {
                 workspace_id: WORKSPACE_A.to_owned(),
-                version_id: "main".to_owned(),
-                path: "shared.bin".to_owned(),
-                mutation_moment_id: "workspace-a-write".to_owned(),
-                request_id: None,
-                metadata_origin: "restore".to_owned(),
-                author_json: None,
+                ..rollback("shared.bin", "workspace-a-write")
             },
             root_a.path().to_path_buf(),
             Arc::new(()),

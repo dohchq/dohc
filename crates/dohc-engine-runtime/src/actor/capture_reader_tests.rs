@@ -6,10 +6,7 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-enum Change {
-    Remote(DocKey),
-}
-type Hooks = Mutex<HashMap<PathBuf, VecDeque<Change>>>;
+type Hooks = Mutex<HashMap<PathBuf, VecDeque<DocKey>>>;
 fn hooks() -> &'static Hooks {
     static HOOKS: OnceLock<Hooks> = OnceLock::new();
     HOOKS.get_or_init(Default::default)
@@ -24,47 +21,19 @@ pub(super) async fn after_prepare(
         .unwrap()
         .get_mut(root)
         .and_then(VecDeque::pop_front);
-    match change {
-        Some(Change::Remote(key)) => {
-            actor
-                .run(move |store, _| {
-                    let doc =
-                        store.read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))?;
-                    let delta = doc.richdoc_append_paragraph("Remote update");
-                    store.write_with(&NoFaults, |tx| {
-                        dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
-                    })?;
-                    Ok(())
-                })
-                .await?
-        }
-        None => {}
-    }
-    Ok(())
-}
-
-type NativeHooks = Mutex<HashMap<PathBuf, VecDeque<(DocKey, Vec<u8>)>>>;
-fn native_hooks() -> &'static NativeHooks {
-    static HOOKS: OnceLock<NativeHooks> = OnceLock::new();
-    HOOKS.get_or_init(Default::default)
-}
-
-pub(super) fn after_native_fold(actor: &ActorHandle) {
-    let change = native_hooks()
-        .lock()
-        .unwrap()
-        .get_mut(actor.database_path())
-        .and_then(VecDeque::pop_front);
-    if let Some((key, update)) = change {
+    if let Some(key) = change {
         actor
-            .run_blocking(move |store, _| {
+            .run(move |store, _| {
+                let doc = store.read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))?;
+                let delta = doc.richdoc_append_paragraph("Remote update");
                 store.write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::record_update_in_tx(tx, &key, &update, None, None, 4)
+                    dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
                 })?;
                 Ok(())
             })
-            .unwrap();
+            .await?
     }
+    Ok(())
 }
 
 fn input(text: &str) -> CaptureIngest {
@@ -91,10 +60,6 @@ fn fixture_with_source(joined: bool, source: &str) -> (ScratchDir, EngineStore, 
     let doc = Ydoc::wire();
     doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Before\n\n- parent\n  - child\n")
         .unwrap();
-    fixture_of(joined, source, &doc)
-}
-
-fn fixture_of(joined: bool, source: &str, doc: &Ydoc) -> (ScratchDir, EngineStore, DocKey) {
     let scratch = ScratchDir::new().unwrap();
     let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
     VersionedTextStore::new(&mut store)
@@ -335,24 +300,14 @@ async fn outside_reader_fold_owner_and_joined_keep_tree_marks_settle_and_history
     }
 }
 
-async fn refuse_stale_preparation(change_file: bool) {
+#[tokio::test]
+#[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
+async fn outside_reader_fold_refuses_file_staleness() {
     let (scratch, mut store, key) = fixture(false);
     let source = "Changed\n\n- parent\n  - child\n";
     std::fs::write(scratch.path().join("note.md"), source).unwrap();
     let prepared = fold(&store, &key, source).await;
-    if change_file {
-        std::fs::write(scratch.path().join("note.md"), "second outside edit").unwrap();
-    } else {
-        let doc = store
-            .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
-            .unwrap();
-        let delta = doc.richdoc_append_paragraph("Remote update");
-        store
-            .write_with(&NoFaults, |tx| {
-                dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
-            })
-            .unwrap();
-    }
+    std::fs::write(scratch.path().join("note.md"), "second outside edit").unwrap();
     assert!(is_stale(&commit(
         &mut store,
         scratch.path(),
@@ -364,12 +319,6 @@ async fn refuse_stale_preparation(change_file: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.text, "Before\n\n- parent\n  - child\n");
-}
-
-#[tokio::test]
-#[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
-async fn outside_reader_fold_refuses_file_staleness() {
-    refuse_stale_preparation(true).await;
 }
 
 #[tokio::test]
@@ -661,10 +610,10 @@ async fn outside_reader_fold_round1_later_batch_failure_keeps_committed_receipts
     sibling.path = "sibling.md".into();
     std::fs::write(scratch.path().join("note.md"), &rich.text).unwrap();
     std::fs::write(scratch.path().join("sibling.md"), &sibling.text).unwrap();
-    hooks().lock().unwrap().insert(
-        scratch.path().to_owned(),
-        VecDeque::from([Change::Remote(key)]),
-    );
+    hooks()
+        .lock()
+        .unwrap()
+        .insert(scratch.path().to_owned(), VecDeque::from([key]));
     let results = round1_batch(
         actor,
         scratch.path().to_owned(),

@@ -1,3 +1,5 @@
+pub mod capture;
+
 pub fn fake_reader(
     scratch: &dohc_engine_testkit::ScratchDir,
     mode: &str,
