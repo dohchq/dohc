@@ -672,8 +672,11 @@ function generateNKeysBetweenBounded(
 // Order keys for elements to put above everything in this drawing, which lists
 // its elements in order.
 export function keysAbove(elements: readonly ElementSnapshot[], count: number): string[] {
-  const top = elements.findLast((element) => typeof element.index === "string")?.index;
-  return generateNKeysBetween((top as string | undefined) ?? null, null, count);
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const index = elements[i]!.index;
+    if (typeof index === "string") return generateNKeysBetween(index, null, count);
+  }
+  return generateNKeysBetween(null, null, count);
 }
 
 export function repairImportedIndices(
