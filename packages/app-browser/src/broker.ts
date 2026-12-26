@@ -147,7 +147,7 @@ function attachBroker(
     backendTokens = backendBurst,
     fileTokens = fileBurst,
     collectionTokens = collectionBurst,
-    updated = Date.now(),
+    updated = performance.now(),
     waitingReads = 0,
     copying = false,
     nextCopyAt = 0,
@@ -398,8 +398,50 @@ function attachBroker(
       const timer = setTimeout(done, ms);
       controller.signal.addEventListener("abort", done, { once: true });
     });
+  // Enforce the limit while streaming. A transferred file needs its own exact buffer.
+  const readBody = async (
+    body: ReadableStream<Uint8Array> | null,
+    limit: number,
+    exact = false,
+  ) => {
+    if (!body) return null;
+    const reader = body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const item = await reader.read();
+        if (closed) return null;
+        if (item.done) break;
+        total += item.value.byteLength;
+        if (total > limit) throw Error();
+        chunks.push(item.value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    const single = chunks.length === 1 ? chunks[0]! : null;
+    let bytes: Uint8Array;
+    if (
+      single &&
+      (!exact ||
+        (single.buffer instanceof ArrayBuffer &&
+          single.byteOffset === 0 &&
+          single.byteLength === single.buffer.byteLength))
+    ) {
+      bytes = single;
+    } else {
+      bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+    }
+    return bytes;
+  };
   const refill = () => {
-    const now = Date.now();
+    const now = performance.now();
     backendTokens = Math.min(backendBurst, backendTokens + (now - updated) / backendRefillMs);
     fileTokens = Math.min(fileBurst, fileTokens + (now - updated) / fileRefillMs);
     collectionTokens = Math.min(
@@ -442,12 +484,10 @@ function attachBroker(
   const knownOperation = (v: unknown): string | undefined =>
     typeof v === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(v) ? v : undefined;
   const defaultCopyText = async (text: string) => {
-    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
-      try {
-        await navigator.clipboard.writeText(text);
-        return;
-      } catch {}
-    }
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch {}
     if (typeof document === "undefined" || typeof document.execCommand !== "function")
       throw Error("Clipboard unavailable");
     const area = document.createElement("textarea");
@@ -468,23 +508,18 @@ function attachBroker(
   };
   const defaultPrint = (options: { height?: number }) => {
     let cleaned = false,
-      afterFired = false,
       timer: ReturnType<typeof setTimeout> | undefined;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
       clearTimeout(timer);
       printing = false;
-      window.removeEventListener("afterprint", onAfter);
+      window.removeEventListener("afterprint", cleanup);
       lifetime.removeEventListener("abort", cleanup);
       document.body?.classList.remove("dohc-printing");
       document.documentElement?.style.removeProperty("--dohc-print-h");
     };
-    const onAfter = () => {
-      afterFired = true;
-      cleanup();
-    };
-    window.addEventListener("afterprint", onAfter, { once: true });
+    window.addEventListener("afterprint", cleanup, { once: true });
     lifetime.addEventListener("abort", cleanup, { once: true });
     if (options.height !== undefined) {
       document.documentElement?.style.setProperty("--dohc-print-h", `${options.height}px`);
@@ -496,10 +531,10 @@ function attachBroker(
       cleanup();
       return;
     }
-    if (afterFired) cleanup();
-    else timer = setTimeout(cleanup, 1000);
+    if (!cleaned) timer = setTimeout(cleanup, 1000);
   };
   const close = () => {
+    clearInterval(arm);
     closed = true;
     controller.abort();
     pageEnds.clear();
@@ -518,18 +553,8 @@ function attachBroker(
           clearInterval(arm);
         }
       }, 250);
-  lifetime.addEventListener(
-    "abort",
-    () => {
-      clearInterval(arm);
-      close();
-    },
-    { once: true },
-  );
-  if (lifetime.aborted) {
-    clearInterval(arm);
-    close();
-  }
+  if (lifetime.aborted) close();
+  else lifetime.addEventListener("abort", close, { once: true });
   frame.addEventListener("load", () => {
     if (closed) return;
     if (loaded) {
@@ -860,7 +885,7 @@ function attachBroker(
       });
     };
     const sendRead = async (): Promise<Response> => {
-      const until = Date.now() + readWaitMs;
+      const until = performance.now() + readWaitMs;
       for (;;) {
         refill();
         let waitMs = Math.ceil((readTokens - backendTokens) * backendRefillMs),
@@ -877,7 +902,7 @@ function attachBroker(
           // The host's own limits count other tabs and people too, so spread the retries out.
           waitMs = Math.max(250, backendRefillMs) * (1 + Math.random() / 4);
         }
-        if (Date.now() + waitMs > until)
+        if (performance.now() + waitMs > until)
           return (
             response ??
             new Response(null, {
@@ -921,24 +946,9 @@ function attachBroker(
             response.headers.get("content-type")?.split(";", 1)[0] === "application/json" &&
             response.body
           ) {
-            const reader429 = response.body.getReader();
-            const chunks429: Uint8Array[] = [];
-            let size429 = 0;
             try {
-              while (true) {
-                const item = await reader429.read();
-                if (closed) return;
-                if (item.done) break;
-                size429 += item.value.byteLength;
-                if (size429 > 2048) throw Error();
-                chunks429.push(item.value);
-              }
-              const raw = new Uint8Array(size429);
-              let pos = 0;
-              for (const chunk of chunks429) {
-                raw.set(chunk, pos);
-                pos += chunk.byteLength;
-              }
+              const raw = await readBody(response.body, 2048);
+              if (!raw) return;
               const parsed: unknown = JSON.parse(
                 new TextDecoder("utf-8", { fatal: true }).decode(raw),
               );
@@ -969,8 +979,6 @@ function attachBroker(
               }
             } catch {
               if (closed) return;
-            } finally {
-              await reader429.cancel().catch(() => {});
             }
           } else {
             await response.body?.cancel().catch(() => {});
@@ -1013,9 +1021,7 @@ function attachBroker(
         if (mime === "application/octet-stream" && rawMeta && rawMeta.length <= 4096) {
           try {
             parsedMeta = JSON.parse(decodeURIComponent(rawMeta));
-          } catch {
-            parsedMeta = null;
-          }
+          } catch {}
         }
         if (
           !record(parsedMeta) ||
@@ -1035,43 +1041,11 @@ function attachBroker(
         }
         fileMeta = parsedMeta;
       }
-      // Always enforce the response cap while streaming; reuse single-chunk buffers without copying.
-      const reader = response.body?.getReader();
-      if (!reader) {
+      const bytes = await readBody(response.body, responseBytes, binaryFile);
+      if (!bytes) {
+        if (closed) return;
         reject(503);
         return finish(503, false);
-      }
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      try {
-        while (true) {
-          const item = await reader.read();
-          if (closed) return;
-          if (item.done) break;
-          total += item.value.byteLength;
-          if (total > responseBytes) throw Error();
-          chunks.push(item.value);
-        }
-      } finally {
-        await reader.cancel().catch(() => {});
-      }
-      const single = chunks.length === 1 ? chunks[0]! : null;
-      let bytes: Uint8Array;
-      if (
-        single &&
-        (!binaryFile ||
-          (single.buffer instanceof ArrayBuffer &&
-            single.byteOffset === 0 &&
-            single.byteLength === single.buffer.byteLength))
-      ) {
-        bytes = single;
-      } else {
-        bytes = new Uint8Array(total);
-        let offset = 0;
-        for (const chunk of chunks) {
-          bytes.set(chunk, offset);
-          offset += chunk.byteLength;
-        }
       }
       const size = bytes.byteLength;
       if (binaryFile) {
