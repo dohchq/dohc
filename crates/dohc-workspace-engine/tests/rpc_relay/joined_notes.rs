@@ -62,6 +62,17 @@ async fn changed_apart(
     (relay, [a, b], own)
 }
 
+// Dropping the service starts shutdown on another thread. Wait for both
+// owners to release their databases before removing the scratch folders.
+async fn close_both([mut a, mut b]: [Computer; 2]) {
+    let (first, second) = tokio::join!(
+        a.call("workspace.close", json!({})),
+        b.call("workspace.close", json!({})),
+    );
+    assert_eq!(first["closed"], true, "{first}");
+    assert_eq!(second["closed"], true, "{second}");
+}
+
 const ALL_WAYS: [[Way; 2]; 4] = [[File, File], [Page, File], [File, Page], [Page, Page]];
 
 /// Who is asked after A and B changed `base` to `mine` and `other` apart, in
@@ -108,6 +119,7 @@ async fn expect_way(
         assert_eq!(asked.len(), usize::from(asks), "{case}, computer {at}");
         assert!(computer.has_in_history(&own[at]).await, "{case}");
     }
+    close_both(computers).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -197,6 +209,53 @@ async fn changes_of_other_words_join_without_a_question() {
     ] {
         expect(name, texts, false, &joined).await;
     }
+}
+
+/// Clearing the file and then writing it again removes the original line
+/// that the other computer appended to. Both saves must remain recoverable.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_cleared_then_rewritten_beside_an_append_asks_on_both_computers() {
+    let base = "Dinner is at seven.\n";
+    let mine = "Dinner is at seven. Ana brings snacks.\n";
+    let other = "Dinner is at seven. Bo drives.\n";
+    let relay = FakeRelay::start(RelayState::default());
+    let mut b = Computer::new(&relay).await;
+    b.change(Page, base).await;
+    b.push(&relay).await;
+    let mut a = Computer::new(&relay).await;
+    a.pull().await;
+    a.save_file(mine).await;
+    for (before, after) in [(base, ""), ("", other)] {
+        std::fs::write(b.scratch.join(b.path), after).unwrap();
+        b.wait_for_save(before, after).await;
+    }
+    b.push(&relay).await;
+    for _ in 0..3 {
+        a.sync(&relay).await;
+        b.sync(&relay).await;
+    }
+    let joined = a.file();
+    assert_eq!(joined, b.file());
+    for sentence in [base.trim_end(), "Ana brings snacks.", "Bo drives."] {
+        assert_eq!(joined.matches(sentence).count(), 1, "{joined:?}");
+    }
+    for (computer, own, incoming) in [(&mut a, mine, other), (&mut b, other, mine)] {
+        let asked = computer.asked().await;
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        let question = &asked[0];
+        assert_eq!(question["status"], "open");
+        assert_eq!(question["base"]["snapshot"]["text"], base);
+        assert_eq!(question["current"]["snapshot"]["text"], joined);
+        assert_eq!(question["incoming"]["snapshot"]["text"], incoming);
+        let history = computer.history().await;
+        assert!(
+            history.iter().any(|m| m["path"] == computer.path
+                && m["syncRecordOnly"] == false
+                && m["afterText"] == own),
+            "{history:?}"
+        );
+    }
+    close_both([a, b]).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
