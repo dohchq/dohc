@@ -556,12 +556,7 @@ export function Periods() {
                           period.id === firstOpen?.id && "is-next",
                         )}
                       >
-                        <span className="b-month-name">
-                          {new Date(`${period.startDate}T00:00:00Z`).toLocaleString(undefined, {
-                            month: "short",
-                            timeZone: "UTC",
-                          })}
-                        </span>
+                        <span className="b-month-name">{shortMonth(period.id)}</span>
                         <span className="b-month-count b-mono">
                           {period.entries ? period.entries.toLocaleString() : "–"}
                         </span>
