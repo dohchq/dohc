@@ -6,12 +6,6 @@ import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 
-export function documentCollectionFolder(path: string): string | null {
-  if (!path.endsWith("/collection.yaml")) return null;
-  const folder = path.slice(0, -"/collection.yaml".length);
-  return folder.length > 0 ? folder : null;
-}
-
 export function useCreateCollectionRecord(params: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];

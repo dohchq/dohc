@@ -4,7 +4,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AgentMark } from "../AgentMark";
 import type { Author } from "../conversation/types";
 import { useTheme, type IdentityHue } from "../theme";
-import { AS_REPORTED, agentCardLabel, type AgentCard } from "./agentCard";
+import { AS_REPORTED } from "@dohc/interface-words/notices";
+import { agentCardLabel, type AgentCard } from "./agentCard";
 
 // Shared sheet layout for SampleAgentCard and ServerAgentCard. It paints no background of its own, so the sheet's
 // surface fills it to the bottom edge. Android's sheet reaches under the navigation bar, so its lines stop above it.

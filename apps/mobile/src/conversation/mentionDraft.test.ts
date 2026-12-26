@@ -1,9 +1,9 @@
+import { matchMentionCandidates } from "@dohc/workspace-contracts/chat-mentions";
 import { describe, expect, it } from "vitest";
 import type { FieldChange } from "../../modules/chat-composer";
 import {
   acceptsReport,
   activeMention,
-  mentionMatches,
   phoneMentions,
   replaceRequest,
   snapshotOf,
@@ -77,7 +77,9 @@ describe("the @name menu", () => {
   ]);
   const handles = (text: string, fields: Partial<FieldChange> = {}) => {
     const active = activeMention(snap(text, fields));
-    return active && mentionMatches(active, people).map((candidate) => candidate.handle);
+    return (
+      active && matchMentionCandidates(active.query, people).map((candidate) => candidate.handle)
+    );
   };
 
   it("offers the matches for an @ at the start and mid-sentence, best first", () => {

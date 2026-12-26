@@ -3,6 +3,12 @@ import { IDENTITY_HUES } from "./agentHues";
 export const COLLECTION_SCHEMA_FILENAME = "collection.yaml";
 export const RECORD_ID_FRONTMATTER_KEY = "id";
 
+/** The non-root folder of a Document Collection placed by its schema file. */
+export function documentCollectionFolder(path: string): string | null {
+  const suffix = "/" + COLLECTION_SCHEMA_FILENAME;
+  return path.endsWith(suffix) ? path.slice(0, -suffix.length) || null : null;
+}
+
 export const COLLECTION_FIELD_TYPES = [
   "text",
   "number",

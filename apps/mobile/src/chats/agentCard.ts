@@ -1,13 +1,9 @@
-// An agent's card, in the words from the desktop's AgentBadge.tsx and reportedAgent.ts.
-// What a client reports about its agent, dohc can't check and never fills in, so it always carries "(as reported)".
-export const AS_REPORTED = "(as reported)";
-
-/** What the agent's client reported about itself. */
-export interface ReportedAgent {
-  readonly product?: string;
-  readonly version?: string;
-  readonly model?: string;
-}
+import {
+  AS_REPORTED,
+  agentCardWords,
+  reportedClaim,
+  type ReportedAgent,
+} from "@dohc/interface-words/notices";
 
 /** A connected agent wrote outside a run dohc started; your own agents run in dohc; a share's agent post could be either. */
 export type AgentKind = "connected" | "own" | "unknown";
@@ -30,27 +26,6 @@ export interface AgentCard {
   readonly kindLine?: string;
   /** Line 3 without its mark, absent when the client reported nothing. The mark follows it and never breaks. */
   readonly reported?: string;
-}
-
-export const agentCardWords = {
-  unnamed: "Agent",
-  connected: "Connected agent",
-  ownerUnavailable: "Owner name unavailable",
-  ownedBy: (owner: string) => `Owned by ${owner}`,
-} as const;
-
-/** Line 3 without its mark: `Claude Code 2.1 · Claude Opus 5.5`; the product alone with no version; the model alone with
- * no product. */
-export function reportedClaim(reported: ReportedAgent | undefined): string | undefined {
-  const product = reported?.product
-    ? reported.version
-      ? `${reported.product} ${reported.version}`
-      : reported.product
-    : undefined;
-  const parts = [product, reported?.model].filter(
-    (part): part is string => part !== undefined && part !== "",
-  );
-  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 export function agentCard(input: AgentCardInput): AgentCard {

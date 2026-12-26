@@ -5,7 +5,10 @@ import { haptics } from "../haptics";
 import { SymbolView } from "expo-symbols";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
-import { formatChatFileReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
+import {
+  formatChatFileReferenceToken,
+  matchMentionCandidates,
+} from "@dohc/workspace-contracts/chat-mentions";
 import { ArrowUp, Plus, SquarePen, X } from "../icons";
 import {
   useContext,
@@ -59,7 +62,6 @@ import {
   askReplacement,
   composing,
   mentionCompletion,
-  mentionMatches,
   NO_REPLACING,
   phoneMentions,
   replacementAnswered,
@@ -267,7 +269,7 @@ export function Composer({
   useLayoutEffect(() => {
     if (start !== undefined) refreshRoomMentions?.();
   }, [start, refreshRoomMentions]);
-  const matches = candidates && active ? mentionMatches(active, candidates) : null;
+  const matches = candidates && active ? matchMentionCandidates(active.query, candidates) : null;
   const pick = (candidate: PhoneMention) => {
     if (field === null || active === null) return;
     const asked = askReplacement(replacing, field, mentionCompletion(field, active, candidate));

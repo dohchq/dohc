@@ -8,10 +8,8 @@ import type { ExcalidrawPresenceFactory } from "../collab/excalidrawPresence";
 import type { AutomationFocus } from "../collections/AutomationsPanel";
 import type { CollectionTableView } from "../collectionTableViews";
 import { useCollectionWriteLineage } from "../collections/recordFieldWrites";
-import {
-  documentCollectionFolder,
-  useCreateCollectionRecord,
-} from "../collections/useCreateCollectionRecord";
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
+import { useCreateCollectionRecord } from "../collections/useCreateCollectionRecord";
 import { EditCopyNotice } from "../fileInspectorUi";
 import type { HeadingTarget } from "../MarkdownView";
 import { dialogPanel, Overlay } from "../Overlay";

@@ -33,7 +33,7 @@ import {
 } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
-import { documentCollectionFolder } from "../collections/useCreateCollectionRecord";
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
 import type { HeadingTarget } from "../MarkdownView";
 import { basenameOf } from "../path";
 import { useReducedMotion } from "../useReducedMotion";

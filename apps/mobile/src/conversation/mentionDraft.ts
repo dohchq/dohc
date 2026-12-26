@@ -2,7 +2,6 @@ import {
   activeMentionQuery,
   applyMentionCompletion,
   codeRanges,
-  matchMentionCandidates,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
 import type { PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
@@ -189,17 +188,6 @@ export function activeMention(snapshot: FieldSnapshot | null): ActiveMention | n
     ([start, end]) => active.start >= start && active.start < end,
   );
   return inCode ? null : active;
-}
-
-/** The candidates for `active`, best first, as the desktop ranks them, six at most. */
-export function mentionMatches(
-  active: ActiveMention,
-  candidates: readonly PhoneMention[],
-): readonly PhoneMention[] {
-  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  return matchMentionCandidates(active.query, candidates).flatMap(
-    (candidate) => byId.get(candidate.id) ?? [],
-  );
 }
 
 /** The edit that turns `active` into `candidate`'s `@handle ` with the caret after the space, keeping what follows. */

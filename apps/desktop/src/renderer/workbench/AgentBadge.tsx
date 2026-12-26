@@ -6,7 +6,7 @@ import type { ActorPresentation, ChatReportedAgentRecord } from "../../ipc/bridg
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
 import { AGENT_TOOLS, launchCommand } from "../../agents/agentToolCatalog";
 import { useAgentInk } from "./ChatAvatar";
-import { AS_REPORTED, reportedAgentLine } from "./reportedAgent";
+import { AS_REPORTED, agentCardWords, reportedClaim } from "@dohc/interface-words/notices";
 
 export const AgentSettingsContext = createContext<DesktopUserSettings | null>(null);
 
@@ -53,7 +53,7 @@ export function AgentBadge(props: {
   // it takes the plug and its card claims no kind.
   const plug = props.presentation?.connected;
   const connected = plug === true;
-  const label = connected ? "Connected agent" : "Agent";
+  const label = connected ? agentCardWords.connected : agentCardWords.unnamed;
   const Mark = plug ? Plug : AgentGlyph;
   const ownAgent =
     !plug && props.presentation?.self && settings && author.authorAgentId
@@ -71,11 +71,13 @@ export function AgentBadge(props: {
       : "tool" in launch
         ? `${AGENT_TOOLS.find((tool) => tool.id === launch.tool)?.name ?? "Its tool"} on this computer`
         : "Your runner command";
-  const reported = reportedAgentLine(author.authorReported);
+  const reported = reportedClaim(author.authorReported);
   // A plug card says "(as reported)" once: on the reported line when it has
   // one, else on a name the agent gave.
   const nameAsReported =
-    Boolean(plug) && !reported && (props.named ?? author.authorDisplayName !== "Agent");
+    Boolean(plug) &&
+    !reported &&
+    (props.named ?? author.authorDisplayName !== agentCardWords.unnamed);
   return (
     <PeekCard
       openOnClick
@@ -89,10 +91,10 @@ export function AgentBadge(props: {
           {author.linkAgent || plug === "unknown" ? null : (
             <span className="text-muted">
               {connected
-                ? "Connected agent"
+                ? agentCardWords.connected
                 : author.authorOwnerDisplayName
-                  ? `Owned by ${author.authorOwnerDisplayName}`
-                  : "Owner name unavailable"}
+                  ? agentCardWords.ownedBy(author.authorOwnerDisplayName)
+                  : agentCardWords.ownerUnavailable}
             </span>
           )}
           {runsWith ? (
@@ -109,8 +111,7 @@ export function AgentBadge(props: {
               data-testid={`${props.testIdPrefix}-agent-reported`}
               className="wrap-anywhere text-muted"
             >
-              {reported.slice(0, -AS_REPORTED.length)}
-              <span className="whitespace-nowrap">{AS_REPORTED}</span>
+              {reported} <span className="whitespace-nowrap">{AS_REPORTED}</span>
             </span>
           ) : null}
         </>
