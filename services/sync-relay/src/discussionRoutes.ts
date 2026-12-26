@@ -21,10 +21,10 @@ import {
 } from "./linkAuthority";
 import { hashLinkProfileSecret, type ValidatedLinkCapability } from "./linkSecurity";
 import { agentName } from "./storage/agentConnections";
+import { validDiscussionUserId } from "./storage/discussion";
 import { cursorCodec, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { AuthorizedShareAction } from "./shareAuthorization";
 import {
-  LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT,
   LINK_DISCUSSION_PAGE_LIMIT,
   type SyncRelayShareDiscussionCursor,
   type SyncRelayShareDiscussionMessageRow,
@@ -202,18 +202,6 @@ export function createDiscussionRoutes(
           })),
         }
       : {}),
-  });
-
-  const publicDiscussionActivityPage = (
-    page: SyncRelayShareDiscussionActivityPage,
-    access: "view" | "comment" | "edit",
-    composerState: "available" | "blocked" | "paused",
-    profileName: string | null,
-  ): Record<string, unknown> => ({
-    ...discussionActivityPage(page, "public"),
-    access,
-    composerState,
-    profileName,
   });
 
   const respondToLinkDiscussion = async (request: Request): Promise<Response> => {
@@ -430,12 +418,12 @@ export function createDiscussionRoutes(
       return privateResponse(
         linkJsonResponse(
           { shareId: capability.shareId, grantId: capability.grantId },
-          publicDiscussionActivityPage(
-            page,
-            fresh.access,
+          {
+            ...discussionActivityPage(page, "public"),
+            access: fresh.access,
             composerState,
-            principal?.displayName ?? null,
-          ),
+            profileName: principal?.displayName ?? null,
+          },
           request.signal,
         ),
       );
@@ -457,10 +445,7 @@ export function createDiscussionRoutes(
         request,
         request.method === "GET" ? (url.searchParams.get("workspaceId") ?? "") : "",
       );
-      if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT
-      ) {
+      if (!validDiscussionUserId(actor.userId)) {
         throw badRequest("discussion actor id is invalid");
       }
       await claimPendingShares(actor.userId);
@@ -574,10 +559,7 @@ export function createDiscussionRoutes(
     try {
       const url = new URL(request.url);
       const actor = await resolveActor(request, url.searchParams.get("workspaceId") ?? "");
-      if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT
-      ) {
+      if (!validDiscussionUserId(actor.userId)) {
         throw badRequest("discussion actor id is invalid");
       }
       await claimPendingShares(actor.userId);
@@ -664,8 +646,7 @@ export function createDiscussionRoutes(
     try {
       const actor = await resolveActor(request, share.workspaceId);
       if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT ||
+        !validDiscussionUserId(actor.userId) ||
         !isCurrentDiscussionOwner(shareId, actor.userId)
       ) {
         return privateRefused();
@@ -777,12 +758,8 @@ function parseDiscussionDirection(value: string | null): "oldest-first" | "newes
 }
 
 function parseOptionalDiscussionWorkspaceId(searchParams: URLSearchParams): string | undefined {
-  const values = searchParams.getAll("workspaceId");
-  if (values.length === 0) return undefined;
-  if (values.length !== 1) {
-    throw badRequest("workspaceId is invalid");
-  }
-  return parseWorkspaceId(values[0]);
+  const value = searchParams.get("workspaceId");
+  return value === null ? undefined : parseWorkspaceId(value);
 }
 
 function parseDiscussionListQuery(searchParams: URLSearchParams): {
