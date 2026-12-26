@@ -235,16 +235,18 @@ describe("portable export", () => {
         sha256: "A".repeat(64),
       }),
     ).toThrow("lowercase");
-    expect(() =>
-      putSceneAsset(doc, {
-        id: "x",
-        mimeType: "image/png",
-        created: 1,
-        ref: "x",
-        sha256: SHA256,
-        dataURL: "bytes",
-      }),
-    ).toThrow("unsupported property");
+    for (const unsupported of [{ dataURL: "bytes" }, { extra: true }]) {
+      expect(() =>
+        putSceneAsset(doc, {
+          id: "x",
+          mimeType: "image/png",
+          created: 1,
+          ref: "assets/a.png",
+          sha256: SHA256,
+          ...unsupported,
+        }),
+      ).toThrow("unsupported property");
+    }
     expect(() =>
       putSceneAsset(doc, {
         id: "x",
@@ -254,16 +256,6 @@ describe("portable export", () => {
         sha256: SHA256,
       }),
     ).toThrow("workspace-relative");
-    expect(() =>
-      putSceneAsset(doc, {
-        id: "x",
-        mimeType: "image/png",
-        created: 1,
-        ref: "assets/a.png",
-        sha256: SHA256,
-        extra: true,
-      }),
-    ).toThrow("unsupported property");
     expect(() =>
       insertElementRevision(doc, element("selection", 1, 1, { type: "selection" })),
     ).toThrow("selection");
