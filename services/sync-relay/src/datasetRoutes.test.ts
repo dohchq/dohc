@@ -101,9 +101,11 @@ it("distinguishes malformed Collection copy inputs from a changed copy", async (
   const { head, checkpoint } = await (await f.http(`${path}/capture`)).json();
   const page = (after: unknown) => f.http(`${path}/page`, { through: head, after, limit: 1 });
   const blob = (record: unknown) => f.http(`${path}/blob`, { record, offset: 0, length: 1 });
-  expect((await page({ ...head, digest: "0".repeat(64) })).status).toBe(409);
+  const stale = { ...head, digest: "0".repeat(64) };
+  expect((await page(stale)).status).toBe(409);
   expect((await page(null)).status).toBe(400);
   expect((await blob(null)).status).toBe(400);
+  expect((await blob({ cursor: stale })).status).toBe(400);
   expect((await blob({ ...checkpoint, definitionJson: "{" })).status).toBe(400);
   expect((await page(head)).status).toBe(200);
 });
