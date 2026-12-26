@@ -406,30 +406,39 @@ impl ActorLiveApplicationOwner {
         cancel: tokio_util::sync::CancellationToken,
         reconstruction: AdmittedNativeHistoryReconstruction,
     ) -> Result<LiveSettlementResult, RuntimeError> {
-        current(&self.actor, &self.token)?;
-        let (reply, receive) = oneshot::channel();
-        self.actor
-            .tx
-            .send(Command::LiveApplication(Box::new(
-                Request::SettleRetirement {
-                    workspace_id: self.workspace_id.clone(),
-                    token: self.token.clone(),
-                    scope,
-                    coordinate,
-                    key,
-                    terminal,
-                    max_applications,
-                    root,
-                    now_ms,
-                    faults,
-                    cancel,
-                    reconstruction,
-                    reply,
-                },
-            )))
-            .await
-            .map_err(|_| RuntimeError::ActorUnavailable)?;
-        receive.await.map_err(|_| RuntimeError::ActorUnavailable)?
+        for attempt in 0..=2 {
+            current(&self.actor, &self.token)?;
+            let (reply, receive) = oneshot::channel();
+            self.actor
+                .tx
+                .send(Command::LiveApplication(Box::new(
+                    Request::SettleRetirement {
+                        workspace_id: self.workspace_id.clone(),
+                        token: self.token.clone(),
+                        scope: scope.clone(),
+                        coordinate: coordinate.clone(),
+                        key: key.clone(),
+                        terminal: terminal.clone(),
+                        max_applications,
+                        root: root.clone(),
+                        now_ms,
+                        faults: faults.clone(),
+                        cancel: cancel.clone(),
+                        reconstruction: reconstruction.clone(),
+                        reply,
+                    },
+                )))
+                .await
+                .map_err(|_| RuntimeError::ActorUnavailable)?;
+            let result = receive_reserved(receive).await;
+            if !super::wait_for_reader(&result, attempt, self.actor.markdown_recovery.clone()).await
+            {
+                let settled = result?;
+                current(&self.actor, &self.token)?;
+                return Ok(settled);
+            }
+        }
+        unreachable!()
     }
 
     /// Retire captured handles immediately and await durable invalidation.
@@ -928,7 +937,7 @@ pub(super) enum Request {
         faults: Arc<dyn FaultInjector>,
         cancel: tokio_util::sync::CancellationToken,
         reconstruction: AdmittedNativeHistoryReconstruction,
-        reply: Reply<LiveSettlementResult>,
+        reply: ReservedReply<LiveSettlementResult>,
     },
     Register {
         workspace_id: String,
@@ -1300,7 +1309,6 @@ impl Request {
                 reconstruction,
                 reply,
             } => {
-                let _reservation = reconstruction.reservation;
                 let result = registry.owner(&workspace_id, &token).and_then(|_| {
                     if cancel.is_cancelled() {
                         return Err(RuntimeError::Cancelled);
@@ -1327,7 +1335,7 @@ impl Request {
                         },
                     )
                 });
-                let _ = reply.send(result);
+                reply_reserved(store, reply, reconstruction.reservation, result);
             }
             Self::Register {
                 workspace_id,

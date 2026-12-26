@@ -18,10 +18,6 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_reader_source(false).await
-    }
-
-    async fn with_reader_source(keep_reader: bool) -> Self {
         let data: serde_json::Value = serde_json::from_str(include_str!(
             "../../../dohc-engine-collab/tests/reader-resolver.json"
         ))
@@ -89,10 +85,8 @@ impl Fixture {
             .unwrap()
             .doc;
         let before = wire.transact().state_vector();
-        if !keep_reader {
-            wire.get_or_insert_map("meta")
-                .remove(&mut wire.transact_mut(), "dohcMarkdownSourceReader");
-        }
+        wire.get_or_insert_map("meta")
+            .remove(&mut wire.transact_mut(), "dohcMarkdownSourceReader");
         let doc = Ydoc::wire();
         doc.apply(&original.encode_full_state()).unwrap();
         doc.apply(&wire.transact().encode_state_as_update_v1(&before))
@@ -308,22 +302,13 @@ impl Fixture {
         &self,
         action: crate::actor::HeldChangeAction,
     ) -> Result<crate::actor::HeldChangeResult, RuntimeError> {
-        self.held_action_as(action, r#"[{"kind":"human","humanId":"drop-owner"}]"#)
-            .await
-    }
-
-    async fn held_action_as(
-        &self,
-        action: crate::actor::HeldChangeAction,
-        author_json: &str,
-    ) -> Result<crate::actor::HeldChangeResult, RuntimeError> {
         self.actor
             .held_note_change(
                 self.key.clone(),
                 "note.md".into(),
                 self.scratch.path().to_owned(),
                 action,
-                Some(author_json.to_owned()),
+                Some(r#"[{"kind":"human","humanId":"drop-owner"}]"#.to_owned()),
                 40,
             )
             .await

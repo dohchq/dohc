@@ -3,19 +3,7 @@ use super::*;
 const ELSEWHERE: &str = "other";
 
 async fn release_elsewhere(host: &mut WindowHost) {
-    let captured = host
-        .actor
-        .capture_imported_owner_activation(
-            ELSEWHERE.into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    let captured = capture_window(&host.actor, ELSEWHERE).await.unwrap();
     let owner = host
         .actor
         .live_application_owner("workspace".into())

@@ -26,40 +26,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        Self::with_size(0)
-    }
-
-    fn with_size(size: usize) -> Self {
-        Self::with_source(size, false)
-    }
-
-    fn with_source(size: usize, canonical: bool) -> Self {
         let source: serde_json::Value = serde_json::from_str(include_str!(
             "../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
         ))
         .unwrap();
-        let mut text = source[if canonical { "canonical" } else { "markdown" }]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let mut bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
-        if canonical {
-            let doc = Ydoc::wire();
-            doc.rewrite_content_to_markdown(ContentKind::Richdoc, &text)
-                .unwrap();
-            bytes = doc.encode_full_state();
-        }
-        if size > 0 {
-            let doc = Ydoc::wire();
-            doc.apply(&bytes).unwrap();
-            doc.richdoc_append_paragraph(&"x".repeat(size));
-            text = doc.project(ContentKind::Richdoc).unwrap().content;
-            bytes = doc.encode_full_state();
-        }
-        Self::with_seed(text, bytes)
-    }
-
-    fn with_seed(text: String, bytes: Vec<u8>) -> Self {
+        let text = source["markdown"].as_str().unwrap().to_owned();
+        let bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
         let root = ScratchDir::new().unwrap();
         let db = engine_db_path(&root).unwrap();
         let mut store = EngineStore::open(&db, 0).unwrap();
@@ -140,17 +112,7 @@ impl Fixture {
         owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
         expected_local_sequence: i64,
     ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
-        self.adopt_cut(owner, self.cut(expected_local_sequence, vec![], None))
-            .await
-    }
-
-    fn cut(
-        &self,
-        expected_local_sequence: i64,
-        events: Vec<AdmittedLiveUpdate>,
-        terminal_receipt: Option<LiveUpdateReceipt>,
-    ) -> OwnerAdoptionCut {
-        OwnerAdoptionCut {
+        let cut = OwnerAdoptionCut {
             relay_database_namespace: "relay".into(),
             adoption_id: "adoption".into(),
             source_moment_id: "original".into(),
@@ -160,48 +122,25 @@ impl Fixture {
             baseline_registered_at_ms: 3,
             baseline_bytes: self.bytes.clone(),
             expected_local_sequence,
-            events,
-            terminal_receipt,
+            events: vec![],
+            terminal_receipt: None,
             retained_prefix: None,
             reconstruction: adoption_reconstruction(),
             outbox_limits: dohc_engine_collab::OwnerOutboxLimits {
                 max_pending_bytes: 1_000_000,
                 max_pending_age_ms: 100_000,
             },
-        }
-    }
-
-    async fn adopt_cut(
-        &self,
-        owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
-        cut: OwnerAdoptionCut,
-    ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
-        let handle = self.register(owner, "instance").await;
-        handle
-            .adopt_owner(cut, 1_000_000, 100, Arc::new(NoFaults), Arc::new(()))
-            .await
-            .unwrap();
-        handle
-    }
-
-    async fn register(
-        &self,
-        owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
-        instance: &str,
-    ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
-        owner
+        };
+        let handle = owner
             .register(
                 "relay".into(),
-                ApplicationHostCoordinate {
-                    host_id: "host".into(),
-                    host_epoch: 1,
-                    instance_id: instance.into(),
-                    connection_id: "connection".into(),
-                },
+                window_host_coordinate(),
                 self.binding.clone(),
             )
             .await
-            .unwrap()
+            .unwrap();
+        adopt(&handle, cut).await;
+        handle
     }
 
     async fn record(&self, actor: &ActorHandle, update: Vec<u8>, request: &str, now_ms: i64) {
@@ -338,7 +277,7 @@ fn client_busy_budget() -> std::time::Duration {
 /// write admission refuses it, the delivery goes again once the checkpoint
 /// admission waited on has finished, as the sync server sends a refused
 /// delivery again, within the client's busy budget. The delivery names no
-/// new content; `deliver_seen` names what the relay found new.
+/// new content.
 async fn deliver_declared(
     actor: &ActorHandle,
     handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
@@ -346,21 +285,6 @@ async fn deliver_declared(
     cursor: i64,
     bytes: &[u8],
     declaration: AgentDeclaration,
-) -> (LiveUpdateReceipt, ApplicationResult) {
-    let unseen = (vec![], vec![]);
-    deliver_seen(actor, handle, binding, cursor, bytes, declaration, unseen).await
-}
-
-/// `deliver_declared` with the struct and delete ranges the relay, holding
-/// its accepted state, found new in `bytes`.
-async fn deliver_seen(
-    actor: &ActorHandle,
-    handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
-    binding: &dohc_engine_collab::LiveObjectBinding,
-    cursor: i64,
-    bytes: &[u8],
-    declaration: AgentDeclaration,
-    (first_seen, first_seen_deletes): (Vec<LiveUpdateStructRange>, Vec<LiveUpdateStructRange>),
 ) -> (LiveUpdateReceipt, ApplicationResult) {
     let receipt = LiveUpdateReceipt {
         delivery_id: format!("remote-{cursor}"),
@@ -378,7 +302,7 @@ async fn deliver_seen(
                 },
                 received_at_ms: 20 + cursor,
             },
-            first_seen,
+            first_seen: vec![],
 
             canonical_version: Some(2),
 
@@ -389,7 +313,7 @@ async fn deliver_seen(
                     .collect(),
             ),
 
-            first_seen_deletes: Some(first_seen_deletes),
+            first_seen_deletes: Some(vec![]),
 
             checkpoint_coverage: None,
         },
@@ -796,16 +720,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
     let mut stale = f.binding.clone();
     stale.selector_paths = vec!["notes".into()];
     let _new_handle = owner
-        .register(
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "host".into(),
-                host_epoch: 1,
-                instance_id: "instance".into(),
-                connection_id: "connection".into(),
-            },
-            stale,
-        )
+        .register("relay".into(), window_host_coordinate(), stale)
         .await
         .unwrap();
     assert!(
@@ -822,16 +737,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
             .is_err()
     );
     let handle = owner
-        .register(
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "host".into(),
-                host_epoch: 1,
-                instance_id: "instance".into(),
-                connection_id: "connection".into(),
-            },
-            f.binding.clone(),
-        )
+        .register("relay".into(), window_host_coordinate(), f.binding.clone())
         .await
         .unwrap();
     let receipt = LiveUpdateReceipt {
@@ -900,14 +806,10 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
 }
 
 fn observed_release_fixture() -> Fixture {
-    observed_release_fixture_with_size(0)
-}
-
-fn observed_release_fixture_with_size(size: usize) -> Fixture {
     use dohc_engine_collab::owner_outbox::draft::{
         ObservedOwnerBinding, install_observed_binding_in_tx,
     };
-    let mut f = Fixture::with_size(size);
+    let mut f = Fixture::new();
     let key = DocKey::new("workspace", "main", "object").unwrap();
     let state = dohc_engine_collab::load_persisted(&f.store, &key)
         .unwrap()
@@ -939,41 +841,23 @@ fn observed_release_fixture_with_size(size: usize) -> Fixture {
     f
 }
 
-fn release_snapshot(f: &Fixture) -> Vec<Vec<String>> {
-    f.store
-        .read_with(|conn| {
-            [
-                "owner_live_stops",
-                "ydoc_owner_bindings",
-                "ydoc_owner_applied_frames",
-                "owner_ydoc_outboxes",
-                "owner_ydoc_outbox_entries",
-                "binary_blobs",
-                "ydoc_docs",
-                "ydoc_updates",
-                "ydoc_snapshots",
-                "replication_log",
-                "moments",
-            ]
-            .iter()
-            .map(|table| {
-                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-                let columns = stmt.column_count();
-                let mut rows = stmt
-                    .query_map([], |row| {
-                        (0..columns)
-                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    })
-                    .unwrap()
-                    .map(|row| format!("{:?}", row.unwrap()))
-                    .collect::<Vec<_>>();
-                rows.sort();
-                Ok::<_, dohc_engine_storage::StorageError>(rows)
-            })
-            .collect()
-        })
-        .unwrap()
+fn release_snapshot(f: &Fixture) -> Vec<String> {
+    table_rows(
+        &f.store,
+        &[
+            "owner_live_stops",
+            "ydoc_owner_bindings",
+            "ydoc_owner_applied_frames",
+            "owner_ydoc_outboxes",
+            "owner_ydoc_outbox_entries",
+            "binary_blobs",
+            "ydoc_docs",
+            "ydoc_updates",
+            "ydoc_snapshots",
+            "replication_log",
+            "moments",
+        ],
+    )
 }
 
 const OWNER_PERSON: &str = "owner-account";
@@ -982,18 +866,6 @@ async fn stop_action(
     actor: &ActorHandle,
     f: &Fixture,
     action: &str,
-) -> Result<
-    Vec<dohc_engine_collab::owner_outbox::release::OwnerLiveStop>,
-    dohc_engine_collab::OwnerOutboxError,
-> {
-    stop_action_at_cursor(actor, f, action, 0).await
-}
-
-async fn stop_action_at_cursor(
-    actor: &ActorHandle,
-    f: &Fixture,
-    action: &str,
-    accepted_cursor: i64,
 ) -> Result<
     Vec<dohc_engine_collab::owner_outbox::release::OwnerLiveStop>,
     dohc_engine_collab::OwnerOutboxError,
@@ -1012,7 +884,7 @@ async fn stop_action_at_cursor(
                 None
             },
             None,
-            Some(accepted_cursor),
+            Some(0),
             None,
             Some(OWNER_PERSON.into()),
             action.into(),
@@ -1794,6 +1666,16 @@ async fn measure_stop_release_of_a_collection_record() {
     }
 }
 
+async fn adopt(
+    handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
+    cut: OwnerAdoptionCut,
+) {
+    handle
+        .adopt_owner(cut, 1_000_000, 100, Arc::new(NoFaults), Arc::new(()))
+        .await
+        .unwrap();
+}
+
 fn imported_cut(
     captured: &ImportedOwnerActivation,
     prefix: Option<RetainedPrefix>,
@@ -1880,13 +1762,7 @@ async fn import_envelope(
     };
     let mut cache = witness_cache(root).await;
     let applied = loop {
-        match settled_apply(
-            store,
-            &mut cache,
-            &op,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
-        ) {
+        match settled_apply(store, &mut cache, &op) {
             Ok(applied) => break applied,
             Err(dohc_engine_sync::SyncError::MarkdownWitnessCheckPending { pending, .. }) => {
                 pending.resolve().await;
@@ -1954,6 +1830,8 @@ struct HostWindow {
     lineage: String,
     base: Vec<u8>,
     covered_bytes: Vec<u8>,
+    activation_id: String,
+    covered: LiveUpdateReceipt,
     root: ScratchDir,
 }
 
@@ -1969,30 +1847,14 @@ struct WindowHost {
 }
 
 async fn window_host() -> WindowHost {
-    let root = ScratchDir::new().unwrap();
-    let db = engine_db_path(&root).unwrap();
-    let mut store = EngineStore::open(&db, 0).unwrap();
-    let source: serde_json::Value = serde_json::from_str(include_str!(
-        "../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let base: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
+    let base = owner_source_base();
     let lineage = hex_sha256(&base);
-    dohc_engine_domain::VersionedTextStore::new(&mut store)
-        .ensure_main_version("workspace", "main", 0, &NoFaults)
-        .unwrap();
-    execute(&mut store, "INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES ('workspace','origin','epoch','stream',1);
-        INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) VALUES ('workspace','origin',0);
-        INSERT INTO sync_relay_cursors (workspace_id,cursor,replication_epoch,stream_identity) VALUES ('workspace','1','epoch','stream')");
-    import_envelope(&root, &mut store, "owner-peer", 1, &base, &lineage, true).await;
-    std::fs::create_dir(root.path().join("notes")).unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 3).unwrap().actor;
-    configure_window_witness(&actor, &root).await;
-    actor
-        .materialize_replay_pending(root.path().to_owned(), "workspace".into(), 20)
-        .await
-        .unwrap();
+    let Desktop {
+        actor,
+        supervisor,
+        store,
+        root,
+    } = replica_of("origin", &base, &lineage, &[]).await;
     WindowHost {
         actor,
         supervisor,
@@ -2012,18 +1874,7 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         base,
         root,
     } = host;
-    let first = actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    let first = capture_window(&actor, "relay").await.unwrap();
     let coordinate = window_host_coordinate();
     let binding = window_binding(&lineage);
     let owner = actor
@@ -2034,16 +1885,7 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         .register("relay".into(), coordinate.clone(), binding.clone())
         .await
         .unwrap();
-    handle
-        .adopt_owner(
-            imported_cut(&first, None),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    adopt(&handle, imported_cut(&first, None)).await;
     let owned = Ydoc::wire();
     owned.apply(&base).unwrap();
     let covered_bytes = owned.richdoc_append_paragraph("Covered paragraph");
@@ -2075,8 +1917,82 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         lineage,
         base,
         covered_bytes,
+        activation_id: first.activation_id,
+        covered,
         root,
     }
+}
+
+#[tokio::test]
+async fn retirement_resolves_a_cold_witness_before_returning_settlement_capacity() {
+    let host = window_host().await;
+    let actor = host.actor.clone();
+    let w = adopt_window(host, false).await;
+    let scope = dohc_engine_runtime::actor::OwnedRetirementScope {
+        namespace: "relay".into(),
+        max_deliveries: 8,
+        max_applications: 8,
+    };
+    let key = RetirementKey {
+        object_id: "object".into(),
+        lineage_claim_id: w.lineage.clone(),
+        activation_id: w.activation_id.clone(),
+        restore_fence_generation: 0,
+        accepted_through: 10,
+    };
+    w.owner
+        .begin_retirement(scope.clone(), window_host_coordinate(), key.clone(), false)
+        .await
+        .unwrap();
+    // Adoption used a prepared witness. Retirement must resolve its own.
+    support::configure_witness_reader(&actor, &w.root).await;
+    let slot = Arc::new(());
+    let observed = Arc::downgrade(&slot);
+    w.owner
+        .settle_retirement(
+            scope,
+            window_host_coordinate(),
+            key,
+            Some(w.covered.clone()),
+            100,
+            w.root.path().to_owned(),
+            30,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+            AdmittedNativeHistoryReconstruction {
+                policy: adoption_reconstruction(),
+                reservation: slot,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        observed.upgrade().is_none(),
+        "retirement still holds the settlement slot"
+    );
+    assert!(
+        std::fs::read_to_string(w.root.path().join(WINDOW_PATH))
+            .unwrap()
+            .contains("Covered paragraph")
+    );
+    w.close().await;
+}
+
+async fn capture_window(
+    actor: &ActorHandle,
+    namespace: &str,
+) -> Result<ImportedOwnerActivation, dohc_engine_runtime::RuntimeError> {
+    actor
+        .capture_imported_owner_activation(
+            namespace.into(),
+            window_key(),
+            WINDOW_PATH.into(),
+            1_000_000,
+            None,
+            CancellationToken::new(),
+            Arc::new(()),
+        )
+        .await
 }
 
 fn window_key() -> DocKey {
@@ -2227,7 +2143,13 @@ async fn configure_window_witness(actor: &ActorHandle, root: &ScratchDir) {
         .unwrap();
 }
 
-async fn window_store(root: &ScratchDir, origin: &str, base: &[u8], lineage: &str) -> EngineStore {
+async fn window_store(
+    root: &ScratchDir,
+    origin: &str,
+    base: &[u8],
+    lineage: &str,
+    synced: &[Vec<u8>],
+) -> EngineStore {
     let mut store = EngineStore::open(&engine_db_path(root).unwrap(), 0).unwrap();
     dohc_engine_domain::VersionedTextStore::new(&mut store)
         .ensure_main_version("workspace", "main", 0, &NoFaults)
@@ -2237,6 +2159,18 @@ async fn window_store(root: &ScratchDir, origin: &str, base: &[u8], lineage: &st
         INSERT INTO sync_relay_cursors (workspace_id,cursor,replication_epoch,stream_identity) VALUES ('workspace','1','epoch','stream')"));
     import_envelope(root, &mut store, "owner-peer", 1, base, lineage, true).await;
     std::fs::create_dir(root.path().join("notes")).unwrap();
+    for (index, update) in synced.iter().enumerate() {
+        import_envelope(
+            root,
+            &mut store,
+            &format!("peer-{index}"),
+            2 + index as i64,
+            update,
+            lineage,
+            false,
+        )
+        .await;
+    }
     store
 }
 
@@ -2244,7 +2178,6 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
     let root = ScratchDir::new().unwrap();
     let base = owner_source_base();
     let lineage = hex_sha256(&base);
-    let mut store = window_store(&root, "origin", &base, &lineage).await;
     let edited = Ydoc::wire();
     edited.apply(&base).unwrap();
     let inside = edited
@@ -2257,19 +2190,8 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
         let scratch = edited.richdoc_append_paragraph("Scratch");
         let removed = edited.richdoc_remove_block(2);
         synced = vec![inside.clone(), scratch, removed];
-        for (index, update) in synced.iter().enumerate() {
-            import_envelope(
-                &root,
-                &mut store,
-                &format!("peer-{index}"),
-                2 + index as i64,
-                update,
-                &lineage,
-                false,
-            )
-            .await;
-        }
     }
+    let mut store = window_store(&root, "origin", &base, &lineage, &synced).await;
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor
         .open(&engine_db_path(&root).unwrap(), 3)
@@ -2285,41 +2207,18 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
         .materialize_replay_pending(root.path().to_owned(), "workspace".into(), 20)
         .await
         .unwrap();
-    let first = actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
-    let coordinate = ApplicationHostCoordinate {
-        host_id: "host".into(),
-        host_epoch: 1,
-        instance_id: "instance".into(),
-        connection_id: "connection".into(),
-    };
+    let first = capture_window(&actor, "relay").await.unwrap();
+    let coordinate = window_host_coordinate();
     let owner = actor
         .live_application_owner("workspace".into())
         .await
         .unwrap();
-    owner
+    let handle = owner
         .register("relay".into(), coordinate.clone(), window_binding(&lineage))
         .await
-        .unwrap()
-        .adopt_owner(
-            imported_cut(&first, None),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
         .unwrap();
+    adopt(&handle, imported_cut(&first, None)).await;
+    drop(handle);
     if retained != Retained::Seed {
         record_owned(&actor, &lineage, inside, "retained").await;
     }
@@ -2452,8 +2351,8 @@ impl RetainedWindow {
     }
 }
 
-fn ingress_rows(store: &EngineStore) -> Vec<String> {
-    table_rows(
+fn document_rows(store: &EngineStore) -> Vec<String> {
+    let mut rows = table_rows(
         store,
         &[
             "moments",
@@ -2470,23 +2369,13 @@ fn ingress_rows(store: &EngineStore) -> Vec<String> {
             "live_device_settlements",
             "live_device_update_applications",
             "live_accepted_updates",
-        ],
-    )
-}
-
-fn document_rows(store: &EngineStore) -> Vec<String> {
-    let mut rows = ingress_rows(store);
-    rows.extend(table_rows(
-        store,
-        &[
             "path_aliases",
             "owner_ydoc_outboxes",
             "engine_requests",
             "materialization_jobs",
         ],
-    ));
+    );
     rows.retain(|row| !row.contains("neighbour"));
-    rows.sort();
     rows
 }
 
@@ -2541,19 +2430,7 @@ async fn desktop_of(base: &[u8], lineage: &str, synced: &[Vec<u8>]) -> Desktop {
 
 async fn replica_of(origin: &str, base: &[u8], lineage: &str, synced: &[Vec<u8>]) -> Desktop {
     let root = ScratchDir::new().unwrap();
-    let mut store = window_store(&root, origin, base, lineage).await;
-    for (index, update) in synced.iter().enumerate() {
-        import_envelope(
-            &root,
-            &mut store,
-            &format!("peer-{index}"),
-            2 + index as i64,
-            update,
-            lineage,
-            false,
-        )
-        .await;
-    }
+    let store = window_store(&root, origin, base, lineage, synced).await;
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor
         .open(&engine_db_path(&root).unwrap(), 3)
@@ -3002,14 +2879,18 @@ fn settled_apply(
     store: &mut EngineStore,
     cache: &mut dohc_engine_collab::WriterDocCache,
     op: &dohc_engine_sync::ReplicationEnvelope,
-    faults: &dyn dohc_engine_storage::FaultInjector,
-    leases: &dyn dohc_engine_sync::LeaseProbe,
 ) -> Result<
     dohc_engine_sync::ApplyOutcome<dohc_engine_sync::RoutedApply>,
     dohc_engine_sync::SyncError,
 > {
     loop {
-        match dohc_engine_sync::apply_replication_envelope(store, cache, op, faults, leases) {
+        match dohc_engine_sync::apply_replication_envelope(
+            store,
+            cache,
+            op,
+            &NoFaults,
+            &dohc_engine_sync::NoLiveLeases,
+        ) {
             Err(dohc_engine_sync::SyncError::ValidationPending(pending)) => {
                 pending.validate().wait().unwrap();
             }
@@ -3100,14 +2981,7 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
     w.store.put_binary_blob(&safe).unwrap();
     let mut after = ydoc_row("after", &safe, &w.lineage, WINDOW_PATH, false);
     after.relay_seq = Some(30);
-    let applied = settled_apply(
-        &mut w.store,
-        &mut cache,
-        &after,
-        &NoFaults,
-        &dohc_engine_sync::NoLiveLeases,
-    )
-    .unwrap();
+    let applied = settled_apply(&mut w.store, &mut cache, &after).unwrap();
     assert!(
         matches!(
             applied.primary,
@@ -3134,19 +3008,7 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         .materialize_replay_pending(w.root.path().to_owned(), "workspace".into(), 50)
         .await
         .unwrap();
-    let next = w
-        .actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    let next = capture_window(&w.actor, "relay").await.unwrap();
     assert_eq!(
         next.source.predecessor_activation_id.as_deref(),
         Some(w.first.activation_id.as_str())
@@ -3155,7 +3017,8 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         .boundary
         .clone()
         .expect("an adopted chain keeps its boundary");
-    w.owner
+    let handle = w
+        .owner
         .register_activation(
             "relay".into(),
             w.coordinate.clone(),
@@ -3163,24 +3026,21 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
             next.activation_id.clone(),
         )
         .await
-        .unwrap()
-        .adopt_owner(
-            imported_cut(
-                &next,
-                Some(RetainedPrefix {
-                    terminal_receipt: boundary.terminal_receipt,
-                    event_count: boundary.event_count,
-                    history_evidence_digest: boundary.history_evidence_digest,
-                    predecessor_activation_id: w.first.activation_id.clone(),
-                }),
-            ),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
         .unwrap();
+    adopt(
+        &handle,
+        imported_cut(
+            &next,
+            Some(RetainedPrefix {
+                terminal_receipt: boundary.terminal_receipt,
+                event_count: boundary.event_count,
+                history_evidence_digest: boundary.history_evidence_digest,
+                predecessor_activation_id: w.first.activation_id.clone(),
+            }),
+        ),
+    )
+    .await;
+    drop(handle);
     assert!(w.text().contains(RETAINED));
     desktop.close().await;
     drop(cache);
@@ -3258,19 +3118,6 @@ fn settled_drain(w: &mut RetainedWindow) -> dohc_engine_sync::YdocDrainResult {
     }
 }
 
-fn queued_updates(store: &EngineStore) -> Vec<(String, i64, String, Option<String>)> {
-    store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT origin_id,origin_seq,ingress_kind,relay_namespace FROM ydoc_deferred_updates \
-                 ORDER BY relay_seq",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
-            .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap()
-}
-
 fn pass_commit(
     store: &mut EngineStore,
     client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
@@ -3296,17 +3143,7 @@ async fn held_for_a_queued_fold() -> (
     Desktop,
     dohc_engine_sync::RelaySyncClient<HostedFeed>,
 ) {
-    held_for_a_queued_fold_of(Retained::Carried).await
-}
-
-async fn held_for_a_queued_fold_of(
-    retained: Retained,
-) -> (
-    RetainedWindow,
-    Desktop,
-    dohc_engine_sync::RelaySyncClient<HostedFeed>,
-) {
-    let mut w = retained_window(retained).await;
+    let mut w = retained_window(Retained::Carried).await;
     let desktop = desktop_of(&w.base, &w.lineage, &[]).await;
     let (fold, fold_bytes) = desktop
         .fold(&format!("{}\nA desktop edit.\n", desktop.file()))
@@ -3323,7 +3160,7 @@ async fn held_for_a_queued_fold_of(
         hosted_status(&w.store, "object"),
         dohc_engine_sync::HostedDocumentStatus::Held(hold)
     );
-    assert_eq!(queued_updates(&w.store).len(), 1);
+    assert_eq!(w.store.table_row_count("ydoc_deferred_updates").unwrap(), 1);
     (w, desktop, client)
 }
 
@@ -3789,8 +3626,6 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             &mut w.store,
             &mut dohc_engine_collab::WriterDocCache::new(),
             &op,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
         );
         assert!(
             matches!(
@@ -3808,8 +3643,6 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             &mut w.store,
             &mut dohc_engine_collab::WriterDocCache::new(),
             &unplaced,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
         );
         assert!(
             matches!(
@@ -3821,18 +3654,7 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             "{case}: {refused:?}"
         );
         unchanged(&w, "no relay position");
-        let captured = w
-            .actor
-            .capture_imported_owner_activation(
-                "relay".into(),
-                window_key(),
-                WINDOW_PATH.into(),
-                1_000_000,
-                None,
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await;
+        let captured = capture_window(&w.actor, "relay").await;
         assert!(captured.is_err(), "{case}: a held document is not ready");
         desktop.close().await;
         w.close().await;

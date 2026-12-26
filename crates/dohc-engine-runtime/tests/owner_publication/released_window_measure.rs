@@ -824,8 +824,8 @@ impl Phase<'_> {
 /// behind each part on every traced connection; each setup prints its own.
 /// [`Plan`] reads the scenarios. The scan count is the process's, so run
 /// this test alone, in a release build:
-/// `cargo test --release -p dohc-engine-runtime --test owner_publication --
-/// --ignored --exact released_window_measure::measure_released_window_protection
+/// `cargo test --release -p dohc-engine-runtime --test integration --
+/// --ignored --exact owner_publication::released_window_measure::measure_released_window_protection
 /// --nocapture --test-threads=1`.
 #[tokio::test]
 #[ignore = "manual release-build protection timing"]
