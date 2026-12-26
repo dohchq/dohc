@@ -10,6 +10,17 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 const MAX_DISPATCH_METADATA_UTF16_UNITS: usize = 16_384;
 
+// Both the recovery list and Try again must identify the run by its original
+// request, even when only the requests it covered have attempts left.
+const FAILED_RUN_FROM: &str = "FROM agent_run_records r JOIN chat_dispatch_ledger l \
+    ON l.workspace_id = r.workspace_id AND l.trigger_message_id = r.trigger_message_id \
+    AND l.agent_id = r.agent_id AND l.run_id = r.run_id \
+    WHERE r.workspace_id = ?1 AND r.ended_at_ms IS NOT NULL \
+    AND (l.state = 'failed' OR (l.state = 'done' \
+      AND (r.exit_code <> 0 OR r.failure_handled = 1) AND NOT EXISTS ( \
+        SELECT 1 FROM run_message_links m \
+        WHERE m.workspace_id = r.workspace_id AND m.run_id = r.run_id)))";
+
 /// Trim JS whitespace and reject empty ids, NUL and ids above the UTF-16 limit.
 fn normalize_dispatch_id(value: &str, reason: &'static str) -> Result<String, DomainError> {
     let normalized = value.trim_matches(is_js_trim_ws);
@@ -847,39 +858,20 @@ impl<'a> LinkedChatStore<'a> {
             normalize_dispatch_id(trigger_message_id, "Trigger message id is invalid.")?;
         let run_id = normalize_dispatch_run_id(run_id)?;
         let outcome = self.write_with_pending_chat_replay(workspace_id, faults, |tx| {
-            let ended_at_ms: Option<Option<i64>> = tx
+            let stopped: bool = tx
                 .query_row(
-                    "SELECT ended_at_ms FROM agent_run_records \
-                     WHERE workspace_id = ?1 AND run_id = ?2",
-                    params![workspace_id, run_id],
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 {FAILED_RUN_FROM} \
+                        AND r.run_id = ?2 AND r.trigger_message_id = ?3)"
+                    ),
+                    params![workspace_id, run_id, trigger_message_id],
                     |row| row.get(0),
                 )
-                .optional()
                 .map_err(DomainError::sql_corrupt)?;
-            if ended_at_ms.flatten().is_none() {
+            if !stopped {
                 return Ok::<_, DomainError>(false);
             }
-            let changed = tx
-                .execute(
-                    "UPDATE chat_dispatch_ledger SET state = 'pending', run_id = NULL, \
-                       failure_reason = NULL, updated_at_ms = ?4 \
-                     WHERE workspace_id = ?1 AND trigger_message_id = ?2 \
-                       AND run_id = ?3 AND attempt_count < 2 \
-                       AND (state = 'failed' OR (state = 'done' AND EXISTS ( \
-                         SELECT 1 FROM agent_run_records r \
-                         WHERE r.workspace_id = ?1 AND r.run_id = ?3 \
-                           AND r.trigger_message_id = ?2 \
-                           AND r.agent_id = chat_dispatch_ledger.agent_id \
-                           AND (r.exit_code <> 0 OR r.failure_handled = 1) AND NOT EXISTS ( \
-                             SELECT 1 FROM run_message_links m \
-                             WHERE m.workspace_id = r.workspace_id AND m.run_id = r.run_id))))",
-                    params![workspace_id, trigger_message_id, run_id, now_ms],
-                )
-                .map_err(DomainError::sql_persist)?;
-            if changed == 1 {
-                requeue_covered_triggers(tx, workspace_id, &run_id, 2, now_ms)?;
-            }
-            Ok(changed == 1)
+            requeue_run_triggers(tx, workspace_id, &run_id, 2, now_ms)
         })?;
         committed(outcome)
     }
@@ -911,16 +903,12 @@ impl<'a> LinkedChatStore<'a> {
                     "SELECT r.workspace_id, r.run_id, r.thread_id, r.trigger_message_id, \
                             r.command, r.started_at_ms, r.ended_at_ms, r.exit_code, \
                             r.failure_reason, r.log_path, r.failure_handled, r.agent_id, \
-                            l.attempt_count \
-                     FROM agent_run_records r JOIN chat_dispatch_ledger l \
-                       ON l.workspace_id = r.workspace_id \
-                      AND l.trigger_message_id = r.trigger_message_id AND l.agent_id = r.agent_id \
-                      AND l.run_id = r.run_id \
-                     WHERE r.workspace_id = ?1 AND {thread_filter} AND r.ended_at_ms IS NOT NULL \
-                       AND (l.state = 'failed' OR (l.state = 'done' \
-                         AND (r.exit_code <> 0 OR r.failure_handled = 1) AND NOT EXISTS ( \
-                           SELECT 1 FROM run_message_links m \
-                           WHERE m.workspace_id = r.workspace_id AND m.run_id = r.run_id))) \
+                            l.attempt_count, CASE WHEN l.attempt_count >= 2 THEN ( \
+                              SELECT c.trigger_message_id FROM chat_dispatch_ledger c \
+                              WHERE c.workspace_id = r.workspace_id AND c.run_id = r.run_id \
+                                AND c.state = 'done' AND c.attempt_count < 2 \
+                              ORDER BY c.created_at_ms, c.trigger_message_id LIMIT 1) END \
+                     {FAILED_RUN_FROM} AND {thread_filter} \
                        AND (?3 = 0 OR r.started_at_ms > ?4 \
                          OR (r.started_at_ms = ?4 AND r.run_id > ?5)) \
                      ORDER BY r.started_at_ms, r.run_id LIMIT ?6"
@@ -939,9 +927,14 @@ impl<'a> LinkedChatStore<'a> {
                     |row| {
                         let run = map_run_row(row, 0)?;
                         let attempt_count: i64 = row.get(12)?;
+                        let retry_covered_message_id = row.get(13)?;
                         Ok(run.and_then(|run| {
                             if persisted_nonnegative_safe(attempt_count) {
-                                Ok(DispatchRecovery { run, attempt_count })
+                                Ok(DispatchRecovery {
+                                    run,
+                                    attempt_count,
+                                    retry_covered_message_id,
+                                })
                             } else {
                                 Err(dispatch_corrupt())
                             }
@@ -1127,7 +1120,7 @@ impl<'a> LinkedChatStore<'a> {
                     .map_err(DomainError::sql_persist)?;
                 }
                 if let Some(run) = &run_id {
-                    requeue_covered_triggers(tx, workspace_id, run, max_attempts, now_ms)?;
+                    requeue_run_triggers(tx, workspace_id, run, max_attempts, now_ms)?;
                 }
             }
             Ok::<_, DomainError>(requeued)
@@ -1136,25 +1129,24 @@ impl<'a> LinkedChatStore<'a> {
     }
 }
 
-/// Give the triggers an interrupted run covered back to the queue, whether or
-/// not its first trigger goes back. The run never answered them, and the next
-/// run must cover them again, so it keeps their chain depth whichever trigger
-/// it starts from. A trigger that has used its attempts stays done.
-fn requeue_covered_triggers(
+/// Count attempts per request. The original request may be exhausted even
+/// though a later request covered by the same run has an attempt left.
+fn requeue_run_triggers(
     conn: &Connection,
     workspace_id: &str,
     run_id: &str,
     max_attempts: i64,
     now_ms: i64,
-) -> Result<(), DomainError> {
+) -> Result<bool, DomainError> {
     conn.execute(
         "UPDATE chat_dispatch_ledger SET state = 'pending', run_id = NULL, \
            failure_reason = NULL, updated_at_ms = ?3 \
-         WHERE workspace_id = ?1 AND run_id = ?2 AND state = 'done' AND attempt_count < ?4",
+         WHERE workspace_id = ?1 AND run_id = ?2 AND state IN ('failed', 'done') \
+           AND attempt_count < ?4",
         params![workspace_id, run_id, now_ms, max_attempts],
     )
-    .map_err(DomainError::sql_persist)?;
-    Ok(())
+    .map(|changed| changed > 0)
+    .map_err(DomainError::sql_persist)
 }
 
 /// The chain depth a run's writes declare: one more than the deepest

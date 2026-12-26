@@ -988,11 +988,14 @@ pub struct ThreadDispatchPause {
     pub updated_at_ms: i64,
 }
 
-/// One ended app-quit run eligible for desktop recovery.
+/// A stopped run and the attempt count of its original request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DispatchRecovery {
     pub run: AgentRunRecord,
     pub attempt_count: i64,
+    /// When the original request is exhausted, the first covered request
+    /// that Try again can still put back in line.
+    pub retry_covered_message_id: Option<String>,
 }
 
 /// Ascending keyset coordinate used by mention reads.
