@@ -190,6 +190,59 @@ async fn a_home_with_a_large_file_joins_sync_without_it() {
     a_large_file_stays_here(false).await;
 }
 
+/// Send the large files of `home`, and return how many uploads that took.
+async fn send_large(home: &Home, relay: &FakeRelay) -> usize {
+    relay.state.lock().unwrap().requests.clear();
+    loop {
+        let params = json!({"workspaceId": WS});
+        let sent = home.call("sync.sendLargeFiles", params).await;
+        assert_eq!(sent["accepted"], true, "{sent}");
+        assert_eq!(sent["refused"], json!([]), "{sent}");
+        if sent["hasMore"] != true {
+            break;
+        }
+    }
+    let state = relay.state.lock().unwrap();
+    let uploads = state
+        .requests
+        .iter()
+        .filter(|(method, path)| method == "PUT" && path.contains("/blobs/"));
+    uploads.count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = device(&relay).await;
+    let there = device(&relay).await;
+    claim(&here).await;
+    claim(&there).await;
+    track_film(&mut here).await;
+    save(&here, "note.md", b"for both devices\n").await;
+    push(&here, &relay).await;
+    let sent = here
+        .call("sync.sendLargeFiles", json!({"workspaceId": WS}))
+        .await;
+    assert_eq!(sent, json!({"accepted": false}));
+    pull(&there).await;
+    assert_eq!(there.listing(), ["note.md"]);
+    assert!(relay.state.lock().unwrap().workspace_blobs.len() < 5);
+
+    relay.state.lock().unwrap().large_files = Some(HashMap::new());
+    assert_eq!(send_large(&here, &relay).await, 11);
+    push(&here, &relay).await;
+    pull(&there).await;
+    assert_eq!(there.listing(), [FILM, "note.md"]);
+    assert!(there.disk(FILM) == Some(content(1)));
+
+    save(&there, FILM, &content(2)).await;
+    assert_eq!(send_large(&there, &relay).await, 1);
+    push(&there, &relay).await;
+    pull(&here).await;
+    assert!(here.disk(FILM) == Some(content(2)));
+    assert_eq!(send_large(&here, &relay).await, 0);
+}
+
 /// The other device's file takes the name, and the large file moves beside it.
 async fn another_device_takes_the_name(theirs: &str) {
     let relay = FakeRelay::start(RelayState::default());

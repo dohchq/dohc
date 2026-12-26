@@ -1,5 +1,6 @@
 use crate::EngineService;
 use crate::lock;
+use crate::rpc::error::map_relay_code;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::held_documents::HELD_RESPONSE_BYTE_BUDGET;
@@ -894,6 +895,20 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
             "committed": true,
             "sharingDeclined": sharing_declined_json(sharing_declined),
         }),
+        // A server that takes no large files was sent none of one. A refused
+        // file stays here, and the others still went.
+        RelayOperationOutcome::LargeFilesSent(None) => json!({ "accepted": false }),
+        RelayOperationOutcome::LargeFilesSent(Some(sent)) => json!({
+            "accepted": true,
+            "hasChanges": sent.has_changes,
+            "hasMore": sent.has_more,
+            "refused": sent.refused.iter().map(|refusal| json!({
+                "versionId": refusal.file.version_id,
+                "objectId": refusal.file.object_id,
+                "sha256": refusal.sha256,
+                "code": map_relay_code(&refusal.error),
+            })).collect::<Vec<_>>(),
+        }),
         RelayOperationOutcome::Probe(has_content) => json!({ "hasContent": has_content }),
         RelayOperationOutcome::Claimed => json!({ "claimed": true }),
         RelayOperationOutcome::JoinIdentityAdopted => json!({ "adopted": true }),
@@ -1424,6 +1439,25 @@ impl EngineService {
         }
         self.settle_owed_collections(ctx, &open).await;
         relay_outcome_json(outcome)
+    }
+
+    /// Upload what changed in files over 10 MB, for the next push to name. The
+    /// caller asks again while there is more.
+    pub(super) async fn sync_send_large_files(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: RelayWorkspaceParams = parse(params)?;
+        let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
+        let send = RelayOperation::SendLargeFiles {
+            workspace_id: open.workspace_id.clone(),
+        };
+        let sent = self
+            .relay_execute(ctx, &open, configuration, send, "sync.sendLargeFiles")
+            .await?;
+        relay_outcome_json(sent)
     }
 
     /// Claim the unclaimed lineage of every live editor session in `open`

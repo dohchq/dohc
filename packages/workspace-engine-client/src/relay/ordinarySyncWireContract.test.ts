@@ -74,6 +74,21 @@ describe("ordinary native sync contract", () => {
     }
   });
 
+  it("tells large files that were sent from a server that takes none", () => {
+    const refused = [{ versionId: "main", objectId: "film", sha256: "a", code: "QUOTA_EXCEEDED" }];
+    const sent = { accepted: true, hasChanges: true, hasMore: false, refused };
+    for (const value of [sent, { accepted: false }]) {
+      expect(decodeOrdinarySyncResult("sync.sendLargeFiles", { ...value, ignored: 1 })).toEqual(
+        value,
+      );
+    }
+    for (const value of [{}, { accepted: true }, { ...sent, refused: [{ versionId: "main" }] }]) {
+      expect(() => decodeOrdinarySyncResult("sync.sendLargeFiles", value)).toThrow(
+        ProtocolShapeError,
+      );
+    }
+  });
+
   it("preserves producing versions, full refusal evidence and the issued token", () => {
     expect(
       decodeOrdinarySyncResult("sync.applyPull", {

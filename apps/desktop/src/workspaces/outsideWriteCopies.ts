@@ -1,11 +1,26 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, type Stats } from "node:fs";
-import { lstat, open, readFile, readdir, unlink, type FileHandle } from "node:fs/promises";
-import { dirname, join, posix, relative, sep } from "node:path";
-import { z } from "zod";
-import { atomicWriteFile } from "../atomicReplaceFile";
+import { createReadStream, type BigIntStats } from "node:fs";
 import {
+  lstat,
+  open,
+  readFile,
+  readdir,
+  realpath,
+  rename,
+  stat,
+  unlink,
+  type FileHandle,
+} from "node:fs/promises";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
+import { z } from "zod";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
+import type { StoredContent } from "@dohc/workspace-engine-client";
+import { atomicWriteFile } from "../atomicReplaceFile";
+import { identityOf } from "./folderIdentity";
+import {
+  currentLocalStateOpen,
+  existingLocalStateDir,
   localStateFolder,
   localStateOpened,
   LocalStateUnavailableError,
@@ -22,7 +37,15 @@ const CopyRecord = z
     id: z.string(),
   })
   .strict();
-type CopySource = { absolute: string; entry: Stats; sha256: string };
+type SavedCopy = z.infer<typeof CopyRecord> & { name: string };
+type SwitchTarget = { path: string; sha256: string | null };
+type CopySource = { absolute: string; entry: BigIntStats; sha256: string };
+type KeepOriginal = (
+  diskSha256: string,
+  keepAs: string,
+  diskIdentity: string,
+  moveReceiptId?: string,
+) => Promise<void>;
 const guard = {
   path: ".dohc/local/outside-write-copies",
   lead: "dohc could not keep a copy of a changed file, so it left the file as it was.",
@@ -48,19 +71,41 @@ async function readRecord(path: string) {
   }
 }
 
+async function existingRecord(path: string) {
+  try {
+    return await readRecord(path);
+  } catch (error) {
+    if (
+      error instanceof CopyRecordError &&
+      (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
+    )
+      return null;
+    throw error;
+  }
+}
+
 // The first line is the notice's title. The next step and what dohc did with
 // the file follow on a line each, so the notice shows both whole.
 export class OutsideWriteCopyError extends Error {
   override name = "OutsideWriteCopyError";
-  constructor(path: string, cause: unknown, rootPath: string, blockingPath?: string) {
+  constructor(
+    path: string,
+    cause: unknown,
+    rootPath: string,
+    blockingPath?: string,
+    attemptedCopy?: string,
+  ) {
     const next = blockingPath
       ? `Move ${blockingPath} out of the way, then choose Try again.`
       : "Check that dohc can write to the workspace folder, then choose Try again.";
     const location = blockingPath
       ? `Blocking file: ${join(rootPath, blockingPath)}`
       : `Workspace folder: ${rootPath}`;
+    const message = attemptedCopy
+      ? `dohc could not confirm the move of ${path}\nCheck ${path} and ${attemptedCopy}, then choose Try again.\nThe original may already be at ${attemptedCopy}.`
+      : `dohc could not keep a copy of ${path}\n${next}\nUntil then, dohc leaves ${path} as it was.`;
     super(
-      `dohc could not keep a copy of ${path}\n${next}\nUntil then, dohc leaves ${path} as it was.\n${location}\nCause: ${cause instanceof Error ? cause.message : String(cause)}`,
+      `${message}\n${location}\nCause: ${cause instanceof Error ? cause.message : String(cause)}`,
       { cause },
     );
   }
@@ -119,48 +164,306 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       access: "entry",
     });
   const checked = async (path: string) => (await resolved(path)).resolvedAbsolute;
-  let loaded: Promise<{ rows: z.infer<typeof CopyRecord>[]; errors: CopyRecordError[] }> | null =
-    null;
+  async function copyEntry(path: string) {
+    const absolute = await checked(path);
+    const entry = await lstat(absolute, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+      throw error;
+    });
+    return entry?.isFile() ? entry : null;
+  }
+  async function parentIdentity(path: string) {
+    const folder = await stat(dirname(path), { bigint: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+        throw error;
+      },
+    );
+    return folder?.isDirectory() ? identityOf(folder) : null;
+  }
+  // Keep an inaccessible receipt and report it when listing. Do not let
+  // another directory's failure block this write. Compare the folders on
+  // disk too, since realpath can preserve the case supplied by the caller.
+  async function relatedPath(copy: string, path: string, target: string) {
+    const sameSpelling = () =>
+      pathCollisionKey(posix.dirname(copy)) === pathCollisionKey(posix.dirname(path));
+    try {
+      const saved = await checked(copy);
+      if (dirname(saved) === dirname(target)) return saved;
+      const folder = await parentIdentity(saved);
+      // Before creating a missing folder, retire stale notices even if
+      // the incoming name uses a different spelling on a folding disk.
+      if (folder === (await parentIdentity(target)) && (folder || sameSpelling())) return saved;
+    } catch (error) {
+      if (sameSpelling()) throw error;
+    }
+    return undefined;
+  }
+  async function sameLink(saved: string, target: string) {
+    const left = basename(await realpath(saved));
+    const right = basename(await realpath(target));
+    if (left === right) return true;
+    const key = pathCollisionKey(left);
+    if (key !== pathCollisionKey(right)) return false;
+    // On a case-folding disk realpath can preserve the caller's spelling,
+    // but the directory still lists a single name for that link.
+    const names = (await readdir(dirname(saved))).filter((name) => pathCollisionKey(name) === key);
+    if (names.length === 1) return true;
+    if (names.includes(left) && names.includes(right)) return false;
+    throw new Error(`Cannot identify the entry for the kept copy at ${saved}.`);
+  }
+  // If the engine stopped without a reply, only the original file counts.
+  // Another program might have taken the name first, or kept writing through
+  // an open handle after the move. Neither the name nor the digest suffices.
+  async function recoverMove(dir: string, name: string, deferred: Map<string, unknown>) {
+    const match =
+      /^(moved-[a-f0-9-]{36}\.json)\.(\d+)\.(\d+)(?:\.([a-f0-9]{64})\.(\d+)\.(\d+))?\.moving$/.exec(
+        name,
+      );
+    if (!match) return;
+    const moving = join(dir, name);
+    const record = await readRecord(moving);
+    const retry = (error: unknown) => {
+      deferred.set(record.id, error);
+      return { ...record, name };
+    };
+    const original = (entry: BigIntStats | null) =>
+      entry !== null && String(entry.dev) === match[2] && String(entry.ino) === match[3];
+    // Each attempt has its own pending name. A failed attempt can still
+    // protect an uncertain destination after a later one has succeeded.
+    if (!/^[a-f0-9-]{36}$/.test(record.id))
+      throw new CopyRecordError(moving, new Error("Invalid kept copy id."));
+    const receipt = join(dir, `moved-${record.id}.json`);
+    let copy: BigIntStats | null;
+    try {
+      copy = await copyEntry(record.copy);
+    } catch (error) {
+      return retry(error);
+    }
+    if (copy && original(copy)) {
+      // A competing hard link can take the destination before the exclusive
+      // rename. If the source also survived, keep the notice where it was.
+      if (copy.nlink > 1n) {
+        try {
+          const previous = await existingRecord(receipt);
+          if (original(await copyEntry(previous?.copy ?? record.path))) {
+            await unlink(moving);
+            return;
+          }
+        } catch (error) {
+          return retry(error);
+        }
+      }
+      await rename(moving, receipt);
+      return;
+    }
+    // A second move can finish and lose its reply, then the person can
+    // move that copy away. The old notice must not point to the arrival.
+    const previous = await existingRecord(receipt);
+    if (previous?.id === record.id) {
+      try {
+        const prior = await copyEntry(previous.copy);
+        // An editor can even save the incoming bytes before the move. Require
+        // the identity of the file the engine actually staged as well.
+        if (
+          !prior ||
+          (String(prior.dev) === match[5] &&
+            String(prior.ino) === match[6] &&
+            (await digest(await checked(previous.copy))) === match[4])
+        )
+          await unlink(receipt);
+      } catch (error) {
+        return retry(error);
+      }
+    }
+    if (copy) {
+      // A save may have won the last race before the rename, followed by
+      // a stop before the engine could put it back. Don't claim this file
+      // as the original, or let an incoming change unlink its writer.
+      return { ...record, name };
+    }
+    await unlink(moving);
+  }
+  // A switch can skip an identical file or place it later during replay.
+  // Only the engine's own staged file can retire the old notice.
+  async function finishSwitch(dir: string, row: SavedCopy, deferred: Map<string, unknown>) {
+    if (!isSwitch(row)) return row;
+    const match =
+      /^switch-[a-f0-9]{64}\.([a-f0-9-]{36})(?:\.([a-f0-9]{64})\.(\d+)\.(\d+))?\.json$/.exec(
+        row.name,
+      );
+    const staged = join(dir, row.name);
+    if (!match || match[1] !== row.id)
+      throw new CopyRecordError(staged, new Error("Invalid kept copy id."));
+    const [, , sha256, device, index] = match;
+    try {
+      const entry = await copyEntry(row.copy);
+      if (
+        !entry ||
+        (identityOf(entry) === `${device}:${index}` &&
+          (await digest(await checked(row.copy))) === sha256 &&
+          identityOf(await lstat(await checked(row.copy), { bigint: true })) === identityOf(entry))
+      ) {
+        await unlink(staged);
+        return null;
+      }
+      // A poll can see the stamp before replay places the temp. Leave
+      // both the stamp and the original's protection in place.
+      return row;
+    } catch (error) {
+      deferred.set(row.id, error);
+      return row;
+    }
+  }
+  let loaded: Promise<{
+    rows: SavedCopy[];
+    errors: CopyRecordError[];
+    deferred: Map<string, unknown>;
+  }> | null = null;
   async function records() {
     if (loaded === null)
       loaded = directory()
         .then(async (dir) => {
           const errors: CopyRecordError[] = [];
+          const deferred = new Map<string, unknown>();
+          const names = await readdir(dir);
+          const moves = names.filter((name) => name.endsWith(".moving"));
+          const uncertain: SavedCopy[] = [];
+          for (const name of moves) {
+            const row = await recoverMove(dir, name, deferred);
+            if (row) uncertain.push(row);
+          }
           const rows = await Promise.all(
-            (await readdir(dir))
+            (moves.length ? await readdir(dir) : names)
               .filter((name) => name.endsWith(".json"))
               .map(async (name) =>
-                readRecord(join(dir, name)).catch((error: unknown) => {
-                  if (!(error instanceof CopyRecordError)) throw error;
-                  errors.push(error);
-                  return null;
-                }),
+                readRecord(join(dir, name))
+                  .then((record) => finishSwitch(dir, { ...record, name }, deferred))
+                  .catch((error: unknown) => {
+                    if (!(error instanceof CopyRecordError)) throw error;
+                    errors.push(error);
+                    return null;
+                  }),
               ),
           );
           errors.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-          return { rows: rows.filter((row) => row !== null), errors };
+          return { rows: [...rows.filter((row) => row !== null), ...uncertain], errors, deferred };
         })
         .catch((error) => {
           loaded = null;
           throw error;
         });
     const result = await loaded;
-    if (result.errors.length) loaded = null;
+    // A merge or conflict resolution can place a file directly through
+    // the engine, without going through the desktop's beforeWrite.
+    if (
+      result.errors.length ||
+      result.deferred.size ||
+      result.rows.some((row) => isSwitch(row) || row.name.startsWith("moved-"))
+    )
+      loaded = null;
     return result;
   }
-  async function readSource(path: string): Promise<{ plain: boolean; source: CopySource | null }> {
+  async function readSource(path: string) {
     const { relative, resolvedAbsolute: absolute } = await resolved(path);
-    const entry = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
+    const entry = await lstat(absolute, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     });
-    const unlinked =
-      process.platform === "linux"
-        ? relative === path
-        : relative.toLowerCase() === path.toLowerCase();
+    // macOS can return a decomposed spelling for an ordinary directory.
+    // Windows can store those two spellings as distinct directories.
+    const spelling = (name: string) => {
+      if (process.platform === "linux") return name;
+      return (process.platform === "darwin" ? name.normalize("NFC") : name).toLowerCase();
+    };
+    const unlinked = spelling(relative) === spelling(path);
     const plain = unlinked && (entry === null || entry.isFile());
-    if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, source: null };
-    return { plain, source: { absolute, entry, sha256: await digest(absolute) } };
+    if (!entry?.isFile() || entry.isSymbolicLink()) return { plain, unlinked, source: null };
+    return { plain, unlinked, source: { absolute, entry, sha256: await digest(absolute) } };
+  }
+  function keptName(path: string) {
+    return pathCollisionKey(posix.basename(path)).includes(" (kept copy");
+  }
+  function isSwitch(row: SavedCopy) {
+    return row.name.startsWith("switch-");
+  }
+  async function switchTargets(copy: string, entry: BigIntStats, candidates: SwitchTarget[]) {
+    const matching = candidates.filter((file) => file.path === copy);
+    // NTFS can resolve a to A while keeping fullwidth Ａ separate.
+    // A collision key narrows the list, but only the disk can pick the entry.
+    for (const candidate of candidates) {
+      if (candidate.path === copy) continue;
+      const other = await copyEntry(candidate.path);
+      if (!other || entry.dev !== other.dev || entry.ino !== other.ino) continue;
+      if (entry.nlink === 1n && entry.ino !== 0n) {
+        matching.push(candidate);
+        continue;
+      }
+      const path = await checked(candidate.path);
+      const saved = await relatedPath(copy, candidate.path, path);
+      if (saved && (await sameLink(saved, path))) matching.push(candidate);
+    }
+    return matching;
+  }
+  // Another page can take a kept name, even through an alias of its folder.
+  // Check the original itself before allowing an ordinary write to replace it.
+  async function movedOriginal(path: string, source: CopySource) {
+    // A Windows short name can alias a copy only while the entry exists.
+    if (!keptName(path) && !(process.platform === "win32" && posix.basename(path).includes("~")))
+      return;
+    const { rows, errors, deferred } = await records();
+    if (errors.length) throw errors[0];
+    let moved: SavedCopy | undefined;
+    for (const row of rows) {
+      if (!row.name.startsWith("moved-") && !isSwitch(row)) continue;
+      const saved = await relatedPath(row.copy, path, source.absolute);
+      if (!saved) continue;
+      if (saved === source.absolute) {
+        if (deferred.has(row.id)) throw deferred.get(row.id);
+        moved = row;
+        break;
+      }
+      const entry = await lstat(saved, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!entry?.isFile() || entry.dev !== source.entry.dev || entry.ino !== source.entry.ino)
+        continue;
+      // One entry can have several spellings. Two hard links can also
+      // share a file number, but only the entry being moved loses its name.
+      if ((entry.nlink === 1n && entry.ino !== 0n) || (await sameLink(saved, source.absolute))) {
+        if (deferred.has(row.id)) throw deferred.get(row.id);
+        moved = row;
+      }
+    }
+    // An editor can save identical bytes through a rename while we hash
+    // or look up the notice. Never downgrade that race to an ordinary write.
+    const current = await lstat(source.absolute, { bigint: true });
+    if (!current.isFile() || current.dev !== source.entry.dev || current.ino !== source.entry.ino)
+      throw new Error(`${path} changed while dohc checked its kept copy.`);
+    return moved;
+  }
+  async function forget(savedRecords: SavedCopy[], record: SavedCopy) {
+    await unlink(join(await directory(), record.name)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    const index = savedRecords.indexOf(record);
+    if (index !== -1) savedRecords.splice(index, 1);
+  }
+  // Someone may have moved a copy away since the last notice poll. Reuse
+  // its name only after retiring the old receipt, including a pending move.
+  async function beforeReuse(path: string, snapshot?: Awaited<ReturnType<typeof records>>) {
+    const { rows, errors, deferred } = snapshot ?? (await records());
+    if (errors.length) throw errors[0];
+    const leaf = (name: string) => pathCollisionKey(posix.basename(name));
+    const name = leaf(path);
+    const target = await checked(path);
+    for (const row of [...rows]) {
+      if (leaf(row.copy) !== name) continue;
+      if (!(await relatedPath(row.copy, path, target))) continue;
+      if (deferred.has(row.id)) throw deferred.get(row.id);
+      if (!(await copyEntry(row.copy))) await forget(rows, row);
+    }
   }
   async function list(onReadError: (error: unknown) => void): Promise<[string, string, string][]> {
     const rows: [string, string, string][] = [];
@@ -169,57 +472,61 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       loaded = null;
       throw error;
     });
-    const { rows: savedRecords, errors } = await records();
+    const { rows: savedRecords, errors, deferred } = await records();
     errors.forEach(onReadError);
+    for (const error of deferred.values()) onReadError(error);
     for (const record of [...savedRecords].sort((a, b) => a.createdAtMs - b.createdAtMs)) {
-      const exists = await checked(record.copy)
-        .then((path) => lstat(path))
-        .then((entry) => entry.isFile())
-        .catch((error: NodeJS.ErrnoException) => {
-          if (error.code === "ENOENT") return false;
-          onReadError(error);
-          return true;
-        });
+      if (deferred.has(record.id)) continue;
+      const exists = await copyEntry(record.copy).catch((error: unknown) => {
+        onReadError(error);
+      });
+      if (exists === undefined) continue;
+      if (exists && record.name.endsWith(".moving")) continue;
       if (exists) rows.push([record.path, record.copy, record.id]);
-      else {
-        await unlink(
-          join(
-            await directory(),
-            createHash("sha256").update(record.path).update(record.sha256).digest("hex") + ".json",
-          ),
-        ).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-        const index = savedRecords.indexOf(record);
-        if (index !== -1) savedRecords.splice(index, 1);
-      }
+      else await forget(savedRecords, record);
     }
     return rows;
   }
-  async function keepCopy(path: string, source: CopySource, admitCopy: (path: string) => void) {
+  async function keepCopy(
+    path: string,
+    source: CopySource,
+    admitCopy: (path: string) => boolean,
+    keepOriginal?: KeepOriginal,
+    moved?: SavedCopy,
+  ) {
     const { absolute, entry, sha256 } = source;
-    const { rows: savedRecords, errors } = await records();
+    // Use one snapshot through name selection and publication. Retrying
+    // deferred recovery midway could leave the new notice out of the cache.
+    const snapshot = await records();
+    const { rows: savedRecords, errors } = snapshot;
     if (errors.length) throw errors[0];
     const dir = await directory();
-    const receipt = join(
-      dir,
-      createHash("sha256").update(path).update(sha256).digest("hex") + ".json",
-    );
-    const previous = await readRecord(receipt).catch((error: unknown) => {
-      if (
-        error instanceof CopyRecordError &&
-        (error.cause as NodeJS.ErrnoException)?.code === "ENOENT"
-      )
-        return null;
-      throw error;
-    });
+    // Copies of the same bytes can be reused. Moved originals can have
+    // separate open writers, so each keeps its own notice through later moves.
+    const id = moved?.id ?? randomUUID();
+    if (moved && isSwitch(moved)) {
+      // A second move has its own recovery record. Publish its preimage
+      // under the stable name recoverMove checks before starting that move.
+      const name = `moved-${id}.json`;
+      await rename(join(dir, moved.name), join(dir, name));
+      moved.name = name;
+    }
+    const name =
+      moved?.name ??
+      (keepOriginal
+        ? `moved-${id}.json`
+        : createHash("sha256").update(path).update(sha256).digest("hex") + ".json");
+    const receipt = join(dir, name);
+    const previous = keepOriginal ? null : await existingRecord(receipt);
     if (previous !== null) {
       const record = previous;
       const savedPath = await checked(record.copy);
-      const savedEntry = await lstat(savedPath).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT") return null;
-        throw error;
-      });
+      const savedEntry = await lstat(savedPath, { bigint: true }).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+          throw error;
+        },
+      );
       if (
         record.path === path &&
         record.sha256 === sha256 &&
@@ -232,8 +539,47 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
       )
         return false;
     }
-    const extension = posix.extname(path);
-    const stem = posix.basename(path, extension);
+    async function remember(copy: string) {
+      const record = {
+        path: moved?.path ?? path,
+        copy,
+        sha256,
+        createdAtMs: moved?.createdAtMs ?? Date.now(),
+        id,
+      };
+      if (keepOriginal) {
+        // Flush the receipt before the move, then publish it in the same
+        // format that older versions read.
+        const identity = identityOf(entry);
+        if (!identity) throw new Error(`Could not identify the original file at ${path}.`);
+        const attempt = moved ? randomUUID() : id;
+        const prefix = `moved-${attempt}.json.${entry.dev}.${entry.ino}.`;
+        const moving = join(dir, prefix + "moving");
+        await atomicWriteFile(moving, JSON.stringify(record));
+        try {
+          await keepOriginal(sha256, posix.basename(copy), identity, moved && attempt);
+          // On a second move the engine added the staged file's identity.
+          const stamped =
+            moved &&
+            (await readdir(dir)).find(
+              (file) => file.startsWith(prefix) && file.endsWith(".moving"),
+            );
+          await rename(stamped ? join(dir, stamped) : moving, receipt);
+        } catch (cause) {
+          loaded = null;
+          throw new OutsideWriteCopyError(path, cause, workspace.rootPath, undefined, copy);
+        }
+      } else {
+        await atomicWriteFile(receipt, JSON.stringify(record));
+      }
+      const previousIndex = savedRecords.findIndex((row) => row.name === name);
+      if (previousIndex === -1) savedRecords.push({ ...record, name });
+      else savedRecords[previousIndex] = { ...record, name };
+      if (keepOriginal) loaded = null;
+    }
+    const original = moved?.path ?? path;
+    const extension = posix.extname(original);
+    const stem = posix.basename(original, extension);
     let copy: string;
     let destination: string;
     let file: FileHandle;
@@ -247,9 +593,21 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
         if (Buffer.byteLength(candidate + suffix) > 255 || (candidate + suffix).length > 255) break;
         shortStem = candidate;
       }
-      copy = posix.join(posix.dirname(path), `${shortStem}${suffix}`);
-      admitCopy(copy);
+      copy = posix.join(posix.dirname(moved?.copy ?? path), `${shortStem}${suffix}`);
+      if (!admitCopy(copy)) continue;
       destination = await checked(copy);
+      const taken = await lstat(destination).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (taken) continue;
+      await beforeReuse(copy, snapshot);
+      if (keepOriginal) {
+        // The engine moves the original itself, so an editor that still has
+        // it open keeps writing into the kept copy. Both moves are exclusive.
+        await remember(copy);
+        return true;
+      }
       try {
         file = await open(destination, "wx", 0o600);
         break;
@@ -278,14 +636,7 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
           await parent.close();
         }
       }
-      // The receipt is durable before the original may be replaced.
-      const record = { path, copy, sha256, createdAtMs: Date.now(), id: randomUUID() };
-      await atomicWriteFile(receipt, JSON.stringify(record));
-      const previousIndex = savedRecords.findIndex(
-        (row) => row.path === path && row.sha256 === sha256,
-      );
-      if (previousIndex === -1) savedRecords.push(record);
-      else savedRecords[previousIndex] = record;
+      await remember(copy);
       return true;
     } catch (error) {
       await file.close().catch(() => undefined);
@@ -294,6 +645,61 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     }
   }
   return {
+    switchVersion(
+      files: () => Promise<readonly SwitchTarget[]>,
+      change: () => Promise<void>,
+      onError: (error: unknown) => void,
+    ) {
+      return enqueue(async () => {
+        loaded = null;
+        if (!currentLocalStateOpen(workspace) && !(await existingLocalStateDir(workspace.rootPath)))
+          return change();
+        const targets = (await files()).filter((file) => keptName(file.path));
+        if (!targets.length) return change();
+        const snapshot = await records();
+        if (snapshot.errors.length) throw snapshot.errors[0];
+        const folded = Map.groupBy(targets, (file) => pathCollisionKey(file.path));
+        // A failure to stage a relevant notice must stop the switch before
+        // the engine is asked to change any files. Recheck even after a
+        // partial attempt, and do not hide the first error with a read error.
+        loaded = null;
+        try {
+          for (const row of [...snapshot.rows]) {
+            const candidates = folded.get(pathCollisionKey(row.copy));
+            if (!candidates) continue;
+            if (snapshot.deferred.has(row.id)) throw snapshot.deferred.get(row.id);
+            const entry = await copyEntry(row.copy);
+            if (!entry) {
+              await forget(snapshot.rows, row);
+              continue;
+            }
+            const matching = await switchTargets(row.copy, entry, candidates);
+            const target = matching[0];
+            if (!target) continue;
+            if (row.name.endsWith(".moving")) {
+              const current = await digest(await checked(row.copy));
+              if (matching.every((file) => file.sha256 === current)) continue;
+              throw new Error(
+                `Move ${row.copy} before trying again. dohc couldn't verify where this file came from.`,
+              );
+            }
+            if (!/^moved-[a-f0-9-]{36}\.json$/.test(row.name) && !isSwitch(row)) continue;
+            if (!isSwitch(row) && row.name !== `moved-${row.id}.json`)
+              throw new CopyRecordError(
+                join(await directory(), row.name),
+                new Error("Invalid kept copy id."),
+              );
+            const name = `switch-${sha256Hex(target.path)}.${row.id}.json`;
+            if (row.name === name) continue;
+            const dir = await directory();
+            await rename(join(dir, row.name), join(dir, name));
+          }
+          await change();
+        } finally {
+          await records().catch(onError);
+        }
+      });
+    },
     list(
       onReadError: (error: unknown) => void = () => undefined,
     ): Promise<[string, string, string][]> {
@@ -310,23 +716,54 @@ export function outsideWriteCopies(workspace: LocalStateWorkspace) {
     },
     beforeWrite(
       path: string,
-      incoming: Uint8Array | null,
-      admitCopy: (path: string) => void,
+      incoming: Uint8Array | StoredContent | null,
+      admitCopy: (path: string) => boolean,
       isRecorded: (path: string, sha256: string) => Promise<boolean>,
-    ): Promise<{ kept: boolean; engine: { diskSha256: string | null } | null }> {
+      keepOriginal?: KeepOriginal,
+    ): Promise<{
+      kept: boolean;
+      useHead: boolean;
+      diskSha256: string | null;
+      unchanged?: boolean;
+    }> {
       return enqueue(async () => {
-        const { plain, source } = await readSource(path).catch((cause) => copyFailure(path, cause));
-        if (source === null) return { kept: false, engine: plain ? { diskSha256: null } : null };
+        const { plain, unlinked, source } = await readSource(path).catch((cause) =>
+          copyFailure(path, cause),
+        );
+        const stored = incoming !== null && !(incoming instanceof Uint8Array);
+        // The engine cannot settle a file under a linked parent. Two such
+        // names could otherwise displace one another on every pull.
+        if (stored && !unlinked && incoming.sha256 !== source?.sha256)
+          throw new Error(`Cannot place ${path} through a linked folder.`);
+        if (source === null) {
+          if (keptName(path)) await beforeReuse(path).catch((cause) => copyFailure(path, cause));
+          return { kept: false, useHead: plain, diskSha256: null };
+        }
         const diskSha256 = source.sha256;
+        const moved = await movedOriginal(path, source).catch((cause) => copyFailure(path, cause));
+        const incomingSha256 =
+          incoming instanceof Uint8Array ? sha256Hex(incoming) : (incoming?.sha256 ?? null);
+        const same = incomingSha256 === diskSha256;
+        if (same && moved) return { kept: false, useHead: false, diskSha256, unchanged: true };
+        if (moved?.name.endsWith(".moving"))
+          throw new Error(
+            `Move ${moved.copy} before trying again. dohc couldn't verify where this file came from.`,
+          );
+        if (moved && !keepOriginal)
+          throw new Error(`Move the kept copy at ${moved.copy} before deleting ${path}.`);
         // History failures stop the write without suggesting a folder-access fix.
-        if (
-          (incoming !== null && sha256Hex(incoming) === diskSha256) ||
-          (await isRecorded(path, diskSha256))
-        )
-          return { kept: false, engine: plain ? { diskSha256 } : null };
+        if (same || (!moved && (await isRecorded(path, diskSha256))))
+          return { kept: false, useHead: plain, diskSha256 };
         return {
-          kept: await keepCopy(path, source, admitCopy).catch((cause) => copyFailure(path, cause)),
-          engine: null,
+          kept: await keepCopy(
+            path,
+            source,
+            admitCopy,
+            stored || moved ? keepOriginal : undefined,
+            moved,
+          ).catch((cause) => copyFailure(path, cause)),
+          useHead: false,
+          diskSha256,
         };
       });
     },

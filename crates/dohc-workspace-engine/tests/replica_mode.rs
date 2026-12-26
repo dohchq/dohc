@@ -134,6 +134,7 @@ fn replica_upload_ingress_refuses_non_replica_methods_before_parsing() {
         "liveApplication.adoptOwner",
         "liveApplication.syncOpen",
         "sync.push",
+        "sync.sendLargeFiles",
     ] {
         let error = ingress
             .begin(request(method, json!({})), &connection.handle())

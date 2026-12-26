@@ -12,6 +12,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { scanWorkspaceFilesTolerant } from "@dohc/workspace-fs";
+import { identityOf } from "../workspaces/folderIdentity";
 import { readDiskContent } from "../workspaces/workspaceEngineCapture";
 import {
   policyAdmitsNewPath,
@@ -70,6 +71,21 @@ async function readSecret(
   }
 }
 
+async function scratchDigest(target: string): Promise<string | null> {
+  return lstat(target).then(
+    async (info) =>
+      info.isFile()
+        ? createHash("sha256")
+            .update(await readFile(target))
+            .digest("hex")
+        : "not-a-file",
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    },
+  );
+}
+
 /**
  * Answers `files.replace`, the desktop's macOS and Windows disk write. The
  * engine checks the path and swaps a temp in, which a scratch disk needs no
@@ -77,12 +93,31 @@ async function readSecret(
  */
 export async function replaceFileOnScratchDisk(
   rootPath: string,
+  loopback: Pick<VersionedLoopbackEngine, "binaryBodyForDigest">,
   request: Request,
 ): Promise<Response> {
   const params = request.params as Record<string, JsonValue | undefined>;
   const target = join(rootPath, String(params.path));
+  const bytes =
+    typeof params.sha256 === "string"
+      ? loopback.binaryBodyForDigest(String(request.workspace), params.sha256)
+      : Buffer.from(String(params.bytesBase64), "base64");
+  if (!bytes) throw new Error("file-not-found");
   await mkdir(dirname(target), { recursive: true });
-  await writeFile(target, Buffer.from(String(params.bytesBase64), "base64"));
+  if (typeof params.sha256 === "string" || typeof params.keepAs === "string") {
+    if ((await scratchDigest(target)) !== params.diskSha256)
+      throw new Error("conflict-stale-target");
+    if (typeof params.keepAs === "string") {
+      if (identityOf(await lstat(target, { bigint: true })) !== params.diskIdentity)
+        throw new Error("conflict-stale-target");
+      const copy = join(dirname(target), params.keepAs);
+      if (await scratchDigest(copy)) throw new Error("conflict-stale-target");
+      await rename(target, copy);
+    }
+    await writeFile(target, bytes, { flag: "wx" });
+  } else {
+    await writeFile(target, bytes);
+  }
   return { id: request.id, result: { replaced: true } };
 }
 
@@ -94,29 +129,35 @@ export async function replaceFileOnScratchDisk(
  */
 export async function materializeHeadsOnScratchDisk(
   rootPath: string,
-  loopback: Pick<VersionedLoopbackEngine, "sendRequest">,
+  loopback: Pick<VersionedLoopbackEngine, "sendRequest" | "binaryBodyForDigest">,
   request: Request,
 ): Promise<Response> {
   const files = (request.params as { files: { path: string; diskSha256: string | null }[] }).files;
   const ask = async (method: string, params: JsonObject) =>
     (await loopback.sendRequest({ id: request.id, method, workspace: request.workspace, params }))
-      .result as { id?: string; text?: string } | null;
+      .result as {
+      id?: string;
+      text?: string;
+      sha256?: string;
+      contentKind?: string;
+    } | null;
   const versionId = (await ask(VERSIONED_METHOD.versionsActive, {}))?.id ?? "main";
   const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
   for (const file of files) {
     const target = join(rootPath, file.path);
-    const disk = await lstat(target).then(
-      async (info) => (info.isFile() ? sha256(await readFile(target)) : "not-a-file"),
-      () => null,
-    );
+    const disk = await scratchDigest(target);
     const head = await ask(VERSIONED_METHOD.textRead, { versionId, path: file.path });
-    if (typeof head?.text !== "string") throw new Error("conflict-stale-target");
-    if (disk === sha256(head.text)) continue;
+    const content =
+      head?.contentKind === "binary"
+        ? loopback.binaryBodyForDigest(String(request.workspace), String(head.sha256))
+        : head?.text;
+    if (typeof content !== "string" && !content) throw new Error("conflict-stale-target");
+    if (disk === sha256(content)) continue;
     if (disk !== file.diskSha256) throw new Error("conflict-stale-target");
     await mkdir(dirname(target), { recursive: true });
     if ((await realpath(dirname(target))) !== join(await realpath(rootPath), dirname(file.path)))
       throw new Error("symlink-target");
-    await writeFile(target, head.text);
+    await writeFile(target, content);
   }
   return { id: request.id, result: { materialized: true } };
 }
@@ -500,7 +541,7 @@ export function createFakeDaemonCapture(input: {
           return { id: request.id, result: { moved: true } };
         }
         case "files.replace":
-          return replaceFileOnScratchDisk(rootPath, request);
+          return replaceFileOnScratchDisk(rootPath, loopback, request);
         case "files.materializeHeads":
           return materializeHeadsOnScratchDisk(rootPath, loopback, request);
         case "ydoc.open": {

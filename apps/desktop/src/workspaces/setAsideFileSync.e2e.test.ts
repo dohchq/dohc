@@ -21,7 +21,12 @@ const text = (device: Device, path: string) => readFile(join(device.root, path),
 const write = (device: Device, path: string, contents: string | Buffer) =>
   writeAndCapture(device.daemon, device.root, path, contents);
 const push = ({ daemon }: Device) => pushUntilDrained(daemon.relay);
-const pull = ({ daemon }: Device) => pullCaptured(daemon.relay, daemon.capture);
+const pull = ({ daemon }: Device) => {
+  // Both computers run in this process. A kept copy arriving on the
+  // return trip must check the receiving computer's own notices.
+  readLocalStateFrom(daemon.sessions);
+  return pullCaptured(daemon.relay, daemon.capture);
+};
 
 /** Sends all that a restart and a look at the whole folder find on `from`. */
 async function restartLookAndSend(from: Device, to: Device) {
@@ -214,8 +219,6 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
         expect(await text(there, "plan.md")).toBe("plan\n");
         expect(await text(there, "renders/note.md")).toBe("mine\n");
 
-        // Where dohc keeps a copy of what an arriving file replaces.
-        readLocalStateFrom(there.daemon.sessions);
         await rm(join(there.root, ".dohc/files.toml"));
         await there.daemon.reconcileCapture();
         await pull(there);
@@ -226,6 +229,7 @@ describe.skipIf(engine.missing)("a file from another computer that this one can'
         await restartLookAndSend(there, here);
         expect(await deletedPaths(here)).toEqual([]);
         expect(await text(here, "renders/note.md")).toBe("note\n");
+        expect(await text(here, "renders/note (kept copy).md")).toBe("mine\n");
       },
     });
   }, 120_000);

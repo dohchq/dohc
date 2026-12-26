@@ -239,6 +239,7 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
   }): Promise<CaptureMoveFileResult>;
   replaceFile?: VersionedLiveAdapter["replaceFile"];
   materializeHeads: VersionedLiveAdapter["materializeHeads"];
+  readBinaryFileUpTo: VersionedLiveAdapter["readBinaryFileUpTo"];
   largeFiles: VersionedLiveAdapter["largeFiles"];
   trackLargeFile: VersionedLiveAdapter["trackLargeFile"];
 };
@@ -1661,6 +1662,7 @@ export function createCaptureLiveStores(
       await runMutation(async (adapter) => await adapter.moveFileUnderHold(input)),
     replaceFile: (input) => runMutation((adapter) => adapter.replaceFile(input)),
     materializeHeads: (files) => runMutation((adapter) => adapter.materializeHeads(files)),
+    readBinaryFileUpTo: (input) => runRead((adapter) => adapter.readBinaryFileUpTo(input)),
     largeFiles: () => runRead((adapter) => adapter.largeFiles()),
     trackLargeFile: (input) => runMutation((adapter) => adapter.trackLargeFile(input)),
 

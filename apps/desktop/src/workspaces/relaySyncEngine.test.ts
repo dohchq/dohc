@@ -29,6 +29,7 @@ import { createTestScratch } from "./testTemp";
 // exactly like the real capture implementation.
 const claimMock = vi.fn<() => Promise<void>>();
 const pushMock = vi.fn<RelaySyncOperations["push"]>();
+const sendLargeFilesMock = vi.fn<NonNullable<RelaySyncOperations["sendLargeFiles"]>>();
 const pullMock =
   vi.fn<(materializePage: MaterializeRelayPullPage) => Promise<PullWorkspaceFromRelayResult>>();
 const recoverMock = vi.fn<RelaySyncOperations["recoverOrigin"]>();
@@ -37,6 +38,7 @@ function mockOperations(): RelaySyncOperations {
   return {
     claim: claimMock,
     push: pushMock,
+    sendLargeFiles: sendLargeFilesMock,
     pull: (runBatch) => runBatch(pullMock),
     recoverOrigin: recoverMock,
   };
@@ -143,6 +145,7 @@ function relayWaits(options: { ignoreAbort?: boolean } = {}) {
 
 function engine(input: {
   capture: WorkspaceEngineCapture;
+  joinBootstrap?: boolean;
   onChange?: (change: { files: boolean }) => void;
   syncSharedChannels?: () => Promise<boolean>;
   afterSuccessfulPull?: (pass: {
@@ -162,6 +165,7 @@ function engine(input: {
     rootDir: "/tmp/workspace",
     relay: { baseUrl: "http://relay.test", token: "token" },
     capture: input.capture,
+    joinBootstrap: input.joinBootstrap ?? false,
     onChange: input.onChange ?? vi.fn(),
     ...(input.syncSharedChannels ? { syncSharedChannels: input.syncSharedChannels } : {}),
     ...(input.afterSuccessfulPull ? { afterSuccessfulPull: input.afterSuccessfulPull } : {}),
@@ -182,6 +186,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   claimMock.mockReset().mockResolvedValue(undefined);
   pushMock.mockReset();
+  sendLargeFilesMock
+    .mockReset()
+    .mockResolvedValue({ accepted: true, hasChanges: false, hasMore: false, refused: [] });
   pullMock.mockReset();
   recoverMock.mockReset();
   pushMock.mockImplementation(async () => ({
@@ -202,6 +209,364 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("large files", () => {
+  const sent = { accepted: true as const, hasChanges: false, hasMore: false, refused: [] };
+  const refused = {
+    ...sent,
+    refused: [{ versionId: "main", objectId: "film", sha256: "a", code: "QUOTA_EXCEEDED" }],
+  };
+  const pushed = { pushed: 1, hasMore: false, originsPushed: [], ownerAdmissionPending: [] };
+
+  it("leave ordinary sync alone when the desktop has no large-file sender", async () => {
+    const operations = mockOperations();
+    delete operations.sendLargeFiles;
+    const sync = engine({ capture: capture(), operations });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(pushMock).toHaveBeenCalledTimes(1);
+    expect(pullMock).toHaveBeenCalledTimes(1);
+    await sync.stop();
+  });
+
+  it("go after other changes, a while at a time, with a pull in between", async () => {
+    const events: string[] = [];
+    let backlog = true;
+    pushMock.mockImplementation(async () => {
+      events.push("push");
+      const hasMore = backlog;
+      backlog = false;
+      return { ...pushed, hasMore, sharingDeclined: [] };
+    });
+    sendLargeFilesMock
+      .mockImplementationOnce(async () => (events.push("send"), { ...sent, hasMore: true }))
+      .mockImplementationOnce(async () => (events.push("send"), { ...sent, hasChanges: true }))
+      .mockImplementation(async () => (events.push("send"), sent));
+    pullMock.mockImplementation(async () => (events.push("pull"), pullResult()));
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(events).toEqual(["push", "pull"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.splice(0)).toEqual(["push", "pull", "push", "send", "pull"]);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(events.splice(0)).toEqual(["push", "send", "push", "pull"]);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(events).toEqual([]);
+    await sync.stop();
+  });
+
+  it.each([
+    { answer: "takes none", minutes: 10, send: async () => ({ accepted: false as const }) },
+    { answer: "has no room for one", minutes: 10, send: async () => refused },
+    { answer: "fails", minutes: 1, send: () => Promise.reject(new RelayUnreachableError()) },
+  ])("wait $minutes min when the server $answer, and nothing else does", async (answer) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockImplementation(answer.send);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(sync.snapshot()).toMatchObject({ syncFailure: null, lastSyncedAtMs: 12345 });
+    sync.queuePull();
+    await vi.advanceTimersByTimeAsync(answer.minutes * 60_000 - 1);
+    expect(pullMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    // A new change here can be a file with room, and someone can ask for a try.
+    sync.queueSync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(3);
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(4);
+    await sync.stop();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(4);
+  });
+
+  it("go on past one that is refused", async () => {
+    sendLargeFilesMock
+      .mockResolvedValueOnce({ ...refused, hasMore: true })
+      .mockResolvedValue(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
+  it.each([true, false])(
+    "keeps a newer edit pending during its debounce, previous scan hasMore=%s",
+    async (hasMore) => {
+      const sync = engine({ capture: capture() });
+      sendLargeFilesMock.mockImplementationOnce(async () => {
+        sync.queueSync();
+        return { ...sent, hasChanges: true, hasMore };
+      });
+      await sync.start();
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+      await vi.advanceTimersByTimeAsync(99);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      await sync.stop();
+    },
+  );
+
+  it("scans a reopened home even if an ordinary backlog drains during a long pull", async () => {
+    const operations = mockOperations();
+    pushMock.mockResolvedValueOnce({ ...pushed, hasMore: true, sharingDeclined: [] });
+    operations.pull = async (runBatch, filesArriving) => {
+      await filesArriving();
+      return runBatch(pullMock);
+    };
+    const sync = engine({ capture: capture(), operations });
+    await sync.start();
+    expect(pushMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+    await sync.stop();
+  });
+
+  it("checks a joined home even if sharing takes the first continuation", async () => {
+    const sync = engine({ capture: capture(), joinBootstrap: true });
+    await sync.start();
+    await sync.pushRecorded();
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await sync.stop();
+  });
+
+  it.each([false, true])(
+    "honors refusal backoff when a backlog drains during a long pull, manual=%s",
+    async (manual) => {
+      const operations = mockOperations();
+      operations.pull = async (runBatch, filesArriving) => {
+        await filesArriving();
+        return runBatch(pullMock);
+      };
+      const sync = engine({ capture: capture(), operations });
+      sendLargeFilesMock.mockResolvedValueOnce(refused);
+      await sync.start();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      pushMock.mockResolvedValueOnce({ ...pushed, hasMore: true, sharingDeclined: [] });
+      if (manual) await sync.retryNow({ countsAsAttempt: true });
+      else sync.queuePull();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(manual ? 2 : 1);
+      await vi.advanceTimersByTimeAsync(600000);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
+  it.each(["busy", "unsupported"])(
+    "pushes a change already recorded before the next file fails, server %s",
+    async (response) => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      const journal: string[] = [];
+      const published: string[] = [];
+      pushMock.mockImplementation(async () => {
+        const toSend = journal.splice(0);
+        published.push(...toSend);
+        return { ...pushed, pushed: toSend.length, sharingDeclined: [] };
+      });
+      sendLargeFilesMock.mockImplementationOnce(async () => {
+        journal.push("first.mov");
+        if (response === "busy") throw new RelayBusyError();
+        return { accepted: false as const };
+      });
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      expect(published).toEqual(["first.mov"]);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, lastSyncedAtMs: 12345 });
+      const delay = response === "busy" ? 60_000 : 600_000;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
+  it("resume after an ordinary push during a long download", async () => {
+    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
+    const operations = mockOperations();
+    operations.pull = async (runBatch, filesArriving) => {
+      await filesArriving();
+      return runBatch(pullMock);
+    };
+    const sync = engine({ capture: capture(), operations });
+    await sync.start();
+    expect(pushMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot().pendingChangeCount).toBe(0);
+    await sync.stop();
+  });
+
+  it("leave a failed pull's backoff in place when a refusal is due for retry", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(10 * 60_000 - 100);
+    pullMock.mockRejectedValueOnce(new RelayBusyError());
+    sync.queuePull();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(pullMock).toHaveBeenCalledTimes(2);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
+  it("send the files after a refusal on the next pass even when the pull failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce({ ...refused, hasMore: true });
+    pullMock.mockRejectedValueOnce(new RelayUnreachableError());
+    const sync = engine({ capture: capture() });
+    await expect(sync.start()).rejects.toBeInstanceOf(RelayUnreachableError);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await sync.stop();
+  });
+
+  it.each(["pushRecorded", "drainRecorded"] as const)(
+    "keep a retry that comes due while a pull runs and %s queues behind it",
+    async (method) => {
+      sendLargeFilesMock.mockResolvedValueOnce(refused);
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(10 * 60_000 - 100);
+      const held = Promise.withResolvers<PullWorkspaceFromRelayResult>();
+      pullMock.mockReturnValueOnce(held.promise);
+      sync.queuePull();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pullMock).toHaveBeenCalledTimes(2);
+      const queued = sync[method]();
+      held.resolve(pullResult());
+      await queued;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    },
+  );
+
+  it.each(["pushRecorded", "drainRecorded"] as const)(
+    "check a new file after %s runs before the first send",
+    async (method) => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      sync.queueSync();
+      await sync[method]();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
+
+  it("do not mistake a failed pull's pending count for a new edit after a refusal", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true }).mockResolvedValue(refused);
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    pullMock.mockRejectedValueOnce(new RelayUnreachableError());
+    await vi.advanceTimersByTimeAsync(500);
+    expect(pullMock).toHaveBeenCalledTimes(3);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(3);
+    await sync.stop();
+  });
+
+  it.each(["pushRecorded", "drainRecorded"] as const)(
+    "resume after %s without making it wait for parts",
+    async (method) => {
+      sendLargeFilesMock.mockResolvedValueOnce({ ...sent, hasMore: true });
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await sync[method]();
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
+
+  it("don't hold up work that waits for a pass", async () => {
+    sendLargeFilesMock.mockResolvedValue({ ...sent, hasMore: true });
+    const sync = engine({ capture: capture() });
+    await sync.pushRecorded();
+    await sync.drainRecorded();
+    await sync.catchUp({ signal: new AbortController().signal });
+    expect(pushMock).toHaveBeenCalledTimes(3);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await sync.stop();
+  });
+
+  it("wait for the first pull of a joined home", async () => {
+    const sync = engine({ capture: capture(), joinBootstrap: true });
+    await sync.start();
+    expect(pullMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+    await sync.stop();
+  });
+
+  it("stay here when the other changes couldn't be sent", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
+    const sync = engine({ capture: capture() });
+    await sync.start().catch(() => {});
+    expect(pullMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).not.toHaveBeenCalled();
+    await sync.stop();
+  });
+
+  it("find out like any upload that this computer's copy is older", async () => {
+    sendLargeFilesMock.mockRejectedValueOnce(new RelayOriginDivergedError());
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    expect(recoverMock).toHaveBeenCalledTimes(1);
+    expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
+  it.each([sent, { accepted: false as const }])(
+    "respect the new answer after origin recovery ($accepted)",
+    async (answer) => {
+      pushMock
+        .mockResolvedValueOnce({ ...pushed, sharingDeclined: [] })
+        .mockRejectedValueOnce(new RelayOriginDivergedError());
+      sendLargeFilesMock
+        .mockResolvedValueOnce({ ...sent, hasChanges: true, hasMore: true })
+        .mockResolvedValueOnce(answer);
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    },
+  );
 });
 
 describe("relaySyncEngine", () => {
@@ -466,6 +831,7 @@ describe("relaySyncEngine", () => {
       pullMock.mockRejectedValueOnce(new RelayOriginDivergedError());
       await sync.start();
       expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
       expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
       await sync.stop();
     });
@@ -982,25 +1348,39 @@ describe("relaySyncEngine", () => {
   // relay before its first successful pull — pushing first could seed
   // boilerplate into the remote workspace or mint conflicts against it.
   describe("while large files take several fetches to arrive", () => {
-    it("sends edits made meanwhile, and counts them as sent", async () => {
-      const operations = mockOperations();
-      const sync = engine({
-        capture: capture(),
-        operations: {
-          ...operations,
-          pull: async (runBatch, filesArriving) => {
-            sync.queueSync();
-            expect(sync.snapshot().pendingChangeCount).toBe(1);
-            await filesArriving();
-            expect(pushMock).toHaveBeenCalledTimes(2);
-            return await operations.pull(runBatch, filesArriving);
+    it.each([false, true])(
+      "sends edits made meanwhile and counts them after every sender has run, large files=%s",
+      async (large) => {
+        const operations = mockOperations();
+        if (!large) delete operations.sendLargeFiles;
+        let first = true;
+        const sync = engine({
+          capture: capture(),
+          operations: {
+            ...operations,
+            pull: async (runBatch, filesArriving) => {
+              if (first) {
+                first = false;
+                sync.queueSync();
+                expect(sync.snapshot().pendingChangeCount).toBe(1);
+                await filesArriving();
+                expect(pushMock).toHaveBeenCalledTimes(2);
+              }
+              return await operations.pull(runBatch, filesArriving);
+            },
           },
-        },
-      });
-      await sync.start();
-      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
-      await sync.stop();
-    });
+        });
+        await sync.start();
+        if (large) {
+          expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 1, lastSyncedAtMs: null });
+          expect(sendLargeFilesMock).toHaveBeenCalledTimes(1);
+          await vi.advanceTimersByTimeAsync(100);
+          expect(sendLargeFilesMock).toHaveBeenCalledTimes(2);
+        }
+        expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+        await sync.stop();
+      },
+    );
 
     it("doesn't repeat an upload that failed, and still receives the files", async () => {
       const operations = mockOperations();

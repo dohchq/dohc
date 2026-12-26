@@ -1356,6 +1356,12 @@ export class VersionedLoopbackEngine implements EngineTransport {
     return this.bodyForDigest(this.workspace(workspace), digest);
   }
 
+  /** The bytes the daemon reads from its own store, whatever their size. */
+  binaryBodyForDigest(workspace: string, sha256Hex: string): Buffer | null {
+    const bytes = this.workspace(workspace).blobs.get(sha256Hex.toLowerCase());
+    return bytes ? Buffer.from(bytes) : null;
+  }
+
   private bodyForDigest(state: WorkspaceState, digest: string): string | null {
     const candidates: string[] = [];
     for (const version of state.versions.values()) {

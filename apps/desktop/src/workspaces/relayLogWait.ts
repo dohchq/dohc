@@ -1,4 +1,5 @@
 import type { RelayWorkspaceIdentity, SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import { FILE_PARTS_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { z } from "zod";
 import { relayRequest } from "./relayRequest";
 import { gatewayErrors, probeRelayWorkspace } from "./relayWorkspaceProbe";
@@ -74,7 +75,9 @@ export function createRelayLogWait(input: {
     const response = await relayRequest({
       relay: input.relay,
       path: `/sync/${encodeURIComponent(input.workspaceId)}/log?${query.toString()}`,
-      init: { signal },
+      // This dohc reads files over 10 MB in parts. Without this, the server refuses
+      // the read once the workspace holds one.
+      init: { signal, headers: { [FILE_PARTS_HEADER]: "1" } },
       errors: {
         ...gatewayErrors("Held relay log read", signal),
         409: () => {

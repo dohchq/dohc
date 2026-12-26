@@ -1,4 +1,7 @@
-import { decodeOrdinarySyncResult } from "@dohc/workspace-engine-client/relay-wire";
+import {
+  decodeOrdinarySyncResult,
+  type OrdinarySyncMethodResultMap,
+} from "@dohc/workspace-engine-client/relay-wire";
 import { runInKeyedLane } from "../keyedLane";
 import { insecureLoopbackServersForTests } from "./cloudConfiguration";
 import {
@@ -478,6 +481,7 @@ function pendingCursor(
 
 const SYNC_PASS_METHODS: ReadonlySet<string> = new Set([
   "sync.push",
+  "sync.sendLargeFiles",
   "sync.fetchPull",
   "sync.applyPull",
   "sync.commitCursor",
@@ -509,8 +513,9 @@ function isSpentPullToken(error: unknown): boolean {
 
 function translateRelayError(method: string, error: unknown): never {
   if (!(error instanceof DaemonRefusalError)) throw error;
-  const savedClaimRefusal = method === "sync.push" && error.message === "relay-claim-refused";
-  if (method === "sync.push" && error.wireCode === "IDENTITY_REQUIRED" && !savedClaimRefusal) {
+  const uploading = method === "sync.push" || method === "sync.sendLargeFiles";
+  const savedClaimRefusal = uploading && error.message === "relay-claim-refused";
+  if (uploading && error.wireCode === "IDENTITY_REQUIRED" && !savedClaimRefusal) {
     throw new RelayIdentityMissingError();
   }
   if (method === "sync.claim" || savedClaimRefusal) {
@@ -596,8 +601,12 @@ function translateRelayError(method: string, error: unknown): never {
   throw error;
 }
 
+export type LargeFilesSent = OrdinarySyncMethodResultMap["sync.sendLargeFiles"];
+
 export interface EngineRelayWorkspaceClient {
   push(): Promise<PushWorkspaceToRelayResult>;
+  /** Upload files over 10 MB for a few seconds. Their changes go with the next push. */
+  sendLargeFiles(): Promise<LargeFilesSent>;
   /** `filesArriving` runs between the stages of a download too long for one request. */
   pull(
     runBatch: RunRelayPullBatch,
@@ -923,6 +932,11 @@ export class EngineRelayClient {
           sharingDeclined: result.sharingDeclined,
         };
       },
+      sendLargeFiles: async () =>
+        decodeOrdinarySyncResult(
+          "sync.sendLargeFiles",
+          await request("sync.sendLargeFiles", { workspaceId: workspace.workspaceId }),
+        ),
       pull: async (runBatch, filesArriving) => {
         let fetched = 0;
         let applied = 0;

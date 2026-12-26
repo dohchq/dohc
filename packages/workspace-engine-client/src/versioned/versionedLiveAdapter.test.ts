@@ -582,6 +582,77 @@ describe("VersionedLiveAdapter", () => {
     expect(blobHandlers.size).toBe(0);
   });
 
+  it("names a file over the caller's limit by digest, and has the engine write it", async () => {
+    const sha256 = "a".repeat(64);
+    const requests: Request[] = [];
+    const client: MinimalDaemonClient = {
+      close: () => undefined,
+      helloAck: { capabilities: ["blobs"] },
+      async sendRequest(request): Promise<Response> {
+        requests.push(request);
+        if (request.method !== VERSIONED_METHOD.binaryRead) {
+          return { id: request.id, result: { replaced: true } };
+        }
+        return {
+          id: request.id,
+          result: {
+            objectId: "object",
+            sha256,
+            byteLength: 11,
+            bytesBase64: null,
+            inbandLimitBytes: 48 * 1024,
+          },
+        };
+      },
+    };
+    const adapter = new VersionedLiveAdapter(client, WORKSPACE, { workspaceId: WORKSPACE });
+    const content = await adapter.readBinaryFileUpTo({
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "film.mov",
+      maxBytes: 10,
+    });
+    expect(content).toEqual({ sha256 });
+    const diskSha256 = "b".repeat(64);
+    const diskIdentity = "5:9007199254740993";
+    const keepAs = "film (kept copy).mov";
+    await adapter.replaceFile({
+      path: "film.mov",
+      temporary: "film.tmp",
+      data: { sha256, diskSha256, diskIdentity, keepAs },
+    });
+    await adapter.replaceFile({
+      path: keepAs,
+      temporary: "next.tmp",
+      data: {
+        bytes: Buffer.from("other"),
+        diskSha256,
+        diskIdentity,
+        moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
+        keepAs: "film (kept copy 2).mov",
+      },
+    });
+    expect(requests.map(({ method, params }) => [method, params])).toEqual([
+      [VERSIONED_METHOD.binaryRead, { versionId: "main", path: "film.mov" }],
+      [
+        "files.replace",
+        { path: "film.mov", temporary: "film.tmp", sha256, diskSha256, diskIdentity, keepAs },
+      ],
+      [
+        "files.replace",
+        {
+          path: keepAs,
+          temporary: "next.tmp",
+          bytesBase64: "b3RoZXI=",
+          diskSha256,
+          diskIdentity,
+          moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
+          keepAs: "film (kept copy 2).mov",
+        },
+      ],
+    ]);
+  });
+
   it("round-trips a BOM-prefixed over-cap text body exactly", async () => {
     const text = `\uFEFF${"x".repeat(128 * 1024 + 1)}`;
     const bytes = new TextEncoder().encode(text);

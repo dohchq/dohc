@@ -149,7 +149,7 @@ mod prepared;
 mod readonly_link;
 #[cfg(windows)]
 mod staged_dacl;
-pub use prepared::{PendingTemp, PreparedTemps};
+pub use prepared::{PendingTemp, PreparedTemps, disk_identity};
 
 #[cfg(not(windows))]
 mod staged_dacl {
@@ -838,6 +838,9 @@ pub enum MaterializeError {
     /// example, it is a directory or special file). The job remains pending.
     #[error("secret materialization target is not a bounded regular file")]
     BlockedTarget,
+    /// Another save followed the caller's check of the file being replaced.
+    #[error("the file changed before it could be replaced")]
+    StaleTarget,
     /// The atomic replace exhausted its bounded retry budget on transient
     /// sharing violations; the job is left pending for startup replay.
     #[error("atomic replace exhausted {MAX_REPLACE_ATTEMPTS} attempts (file locked)")]
@@ -884,6 +887,7 @@ impl MaterializeError {
             MaterializeError::UnsafeTargetPath => "unsafe-target-path",
             MaterializeError::SymlinkTarget => "symlink-target",
             MaterializeError::BlockedTarget => "blocked-target",
+            MaterializeError::StaleTarget => "conflict-stale-target",
             MaterializeError::FileLocked => "file-locked",
             MaterializeError::RecoveryUnavailable => "recovery-unavailable",
             MaterializeError::TooLarge { .. } => "materialize-too-large",
@@ -1782,6 +1786,17 @@ fn swap_in_temp(
     options: &MaterializeOptions<'_>,
 ) -> Result<JobOutcome, MaterializeError> {
     let root = staging.root.as_path();
+    let leaf = job.target_path.rsplit('/').next().unwrap_or_default();
+    if path_collision_key(leaf).contains(" (kept copy")
+        // A conflicting second spelling must not overwrite the stamp of
+        // the file a previous job just placed.
+        && match &job.preimage {
+            Preimage::Present(expected) => matches!(reads.check(target, expected)?, TargetHolds::Expected),
+            Preimage::Absent => respelled.is_some() || !entry_exists(target)?,
+        }
+    {
+        identify_kept_arrival(root, &job.target_path, tmp, &job.content_sha256)?;
+    }
     let MaterializeOptions {
         policy,
         now_ms,
@@ -5720,6 +5735,290 @@ fn filesystem_job_component(id: &str) -> String {
     }
 }
 
+/// An ordinary byte write, or where a large file may land. A large file
+/// always takes an empty name, keeping any original beside it first.
+pub enum WholeFileTarget {
+    Replace,
+    Absent,
+    Keep {
+        sha256: String,
+        identity: String,
+        name: String,
+        receipt_id: Option<String>,
+    },
+}
+
+/// A skipped write can be an editor's own save, and any engine placement
+/// (including a merge or delayed replay) can replace a kept original. Mark
+/// the incoming file before displacing anything. The desktop checks both
+/// its identity and its bytes before it retires the notice.
+fn identify_kept_arrival(
+    root: &Path,
+    path: &str,
+    tmp: &Path,
+    sha256: &str,
+) -> Result<(), MaterializeError> {
+    let dir = root.join(".dohc/local/outside-write-copies");
+    ensure_target_symlink_free(root, &dir)?;
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(MaterializeError::io(&dir, &err)),
+    };
+    let mut receipts = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| MaterializeError::io(&dir, &err))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(id) = kept_receipt_id(name) else {
+            continue;
+        };
+        let receipt = entry.path();
+        if !notice_names_entry(root, &receipt, path)? {
+            continue;
+        }
+        // Only desktop recovery can tell whether an interrupted move
+        // reached this name. Let it do so before placing a different file.
+        if name.ends_with(".moving") {
+            return Err(MaterializeError::RecoveryUnavailable);
+        }
+        let stem = format!("switch-{}.{id}", hex_sha256(path.as_bytes()));
+        receipts.push((receipt, stem));
+    }
+    for (receipt, stem) in receipts {
+        let file = open_displaced(tmp).map_err(|err| MaterializeError::io(tmp, &err))?;
+        let stamped = arrival_receipt(&dir, &stem, sha256, &file, "json")?;
+        if receipt != stamped {
+            stamp_arrival(root, &receipt, &stamped)?;
+        }
+    }
+    Ok(())
+}
+
+fn kept_receipt_id(name: &str) -> Option<&str> {
+    if let Some(rest) = name.strip_prefix("moved-") {
+        let (id, tail) = rest.split_once('.')?;
+        return (valid_receipt_id(id)
+            && (tail == "json" || tail.starts_with("json.") && tail.ends_with(".moving")))
+        .then_some(id);
+    }
+    let mut parts = name
+        .strip_prefix("switch-")?
+        .strip_suffix(".json")?
+        .split('.');
+    let hash = parts.next()?;
+    let id = parts.next()?;
+    if hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) || !valid_receipt_id(id) {
+        return None;
+    }
+    if let Some(digest) = parts.next() {
+        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        parts.next()?.parse::<u64>().ok()?;
+        parts.next()?.parse::<u64>().ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+    }
+    Some(id)
+}
+
+fn notice_names_entry(root: &Path, receipt: &Path, path: &str) -> Result<bool, MaterializeError> {
+    #[derive(serde::Deserialize)]
+    struct Notice {
+        copy: String,
+    }
+    ensure_target_symlink_free(root, receipt)?;
+    let file = open_displaced(receipt).map_err(|err| MaterializeError::io(receipt, &err))?;
+    if !file
+        .metadata()
+        .map_err(|err| MaterializeError::io(receipt, &err))?
+        .is_file()
+    {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    // A notice has two workspace paths (at most 1 KiB each before JSON
+    // escaping), a UUID, a digest and a timestamp. Bound even a damaged one.
+    let Notice { copy } = serde_json::from_reader(file.take(64 * 1024))
+        .map_err(|_| MaterializeError::UnsafeTargetPath)?;
+    if copy == path {
+        return Ok(true);
+    }
+    if path_collision_key(&copy) != path_collision_key(path) {
+        return Ok(false);
+    }
+    // A folding disk can still distinguish two names in the same bucket.
+    // Compare directory entries, not file numbers shared by hard links.
+    let saved = match resolve_target(root, &copy) {
+        Err(MaterializeError::Io {
+            kind: ErrorKind::NotADirectory,
+            ..
+        }) => return Ok(false),
+        result => result?,
+    };
+    if projection_has_file_ancestor(root, &saved)? {
+        return Ok(false);
+    }
+    let target = root.join(path);
+    // A delete and the next merge can both finish before the desktop
+    // polls. Neither spelling exists yet, so there is no entry to compare.
+    // The desktop still requires the placed file's identity and digest.
+    if !entry_exists(&target)? && !entry_exists(&saved)? {
+        let old_dir = saved.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+        let new_dir = target.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+        if old_dir == new_dir {
+            return Ok(true);
+        }
+        return match same_file::is_same_file(old_dir, new_dir) {
+            Err(err) if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Ok(false)
+            }
+            result => result.map_err(|err| MaterializeError::io(old_dir, &err)),
+        };
+    }
+    Ok(crate::reconcile::may_share_entry_in(root, &saved, &target))
+}
+
+fn valid_receipt_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+}
+
+/// When an original moves a second time, the desktop must distinguish our
+/// arrival at its former name from an editor saving the very same bytes.
+/// Record the staged file number before either rename. A crash can then
+/// leave the receipt in either form without authorizing an unrelated write.
+fn identify_arrival(
+    root: &Path,
+    id: &str,
+    original: &str,
+    staged: &std::fs::File,
+    content: &[u8],
+) -> Result<(), MaterializeError> {
+    if !valid_receipt_id(id) {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let (device, index) = original
+        .split_once(':')
+        .filter(|(a, b)| a.parse::<u64>().is_ok() && b.parse::<u64>().is_ok())
+        .ok_or(MaterializeError::UnsafeTargetPath)?;
+    let dir = root.join(".dohc/local/outside-write-copies");
+    let prefix = format!("moved-{id}.json.{device}.{index}");
+    let pending = dir.join(format!("{prefix}.moving"));
+    let stamped = arrival_receipt(&dir, &prefix, &hex_sha256(content), staged, "moving")?;
+    stamp_arrival(root, &pending, &stamped)
+}
+
+fn arrival_receipt(
+    dir: &Path,
+    prefix: &str,
+    sha256: &str,
+    staged: &std::fs::File,
+    suffix: &str,
+) -> Result<PathBuf, MaterializeError> {
+    if sha256.len() != 64 || !sha256.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    let arrival = disk_identity(staged)
+        .ok_or(MaterializeError::StaleTarget)?
+        .replace(':', ".");
+    Ok(dir.join(format!("{prefix}.{sha256}.{arrival}.{suffix}")))
+}
+
+fn stamp_arrival(root: &Path, pending: &Path, stamped: &Path) -> Result<(), MaterializeError> {
+    ensure_target_symlink_free(root, pending)?;
+    if !std::fs::symlink_metadata(pending)
+        .map_err(|err| MaterializeError::io(pending, &err))?
+        .is_file()
+    {
+        return Err(MaterializeError::UnsafeTargetPath);
+    }
+    move_file_no_replace(pending, stamped).map_err(|err| MaterializeError::io(pending, &err))?;
+    #[cfg(unix)]
+    let dir = pending.parent().ok_or(MaterializeError::UnsafeTargetPath)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)
+        .and_then(|folder| folder.sync_all())
+        .map_err(|err| MaterializeError::io(dir, &err))?;
+    Ok(())
+}
+
+/// A local file that the desktop wants to keep can exceed the capture cap.
+/// Compare it a buffer at a time without following a link or reading forever
+/// from a file that keeps growing.
+fn check_original(
+    target: &Path,
+    expected: &str,
+    identity: &str,
+) -> Result<same_file::Handle, MaterializeError> {
+    use sha2::{Digest, Sha256};
+    let Some(seen) = seen_at(target)? else {
+        return Err(MaterializeError::StaleTarget);
+    };
+    // Read through the very handle whose identity the move receipt names.
+    // An atomic save can replace a file with identical bytes and a new writer.
+    let file = seen.0.as_file();
+    if disk_identity(file).as_deref() != Some(identity) {
+        return Err(MaterializeError::StaleTarget);
+    }
+    let info = file
+        .metadata()
+        .map_err(|err| MaterializeError::io(target, &err))?;
+    if !info.is_file() || metadata_is_reparse_point(&info) {
+        return Err(MaterializeError::StaleTarget);
+    }
+    let mut hash = Sha256::new();
+    let mut reader = file.take(info.len().saturating_add(1));
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buffer)
+            .map_err(|err| terminal_lock_classification(err, target))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    if dohc_engine_storage::hex(&hash.finalize()) != expected
+        || seen_at(target)?.as_ref() != Some(&seen)
+    {
+        return Err(MaterializeError::StaleTarget);
+    }
+    Ok(seen.0)
+}
+
+fn move_exclusively(
+    from: &Path,
+    to: &Path,
+    expected: Option<(&str, &str)>,
+) -> Result<(), MaterializeError> {
+    retry_while_locked(from, to, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
+        let original = expected
+            .map(|(sha256, identity)| check_original(from, sha256, identity))
+            .transpose()?;
+        match move_file_no_replace(from, to) {
+            Ok(()) => {
+                // A save can win even the last gap before the rename. Put it
+                // back without overwriting a new arrival at either name.
+                if let Some(original) = original
+                    && !matches!(seen_at(to), Ok(Some((file, _, _))) if file == original)
+                {
+                    let _ = move_file_no_replace(to, from);
+                    return Err(MaterializeError::StaleTarget);
+                }
+                Ok(Attempt::Done(()))
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                Err(MaterializeError::StaleTarget)
+            }
+            Err(err) if is_transient_lock(&err) => Ok(Attempt::Locked(err)),
+            Err(err) => Err(MaterializeError::io(to, &err)),
+        }
+    })
+}
+
 /// Replace the file at `rel` whole with `content`, outside any job: a temp
 /// named `temp_name` beside it takes the file's access as a job's temp does,
 /// is flushed and renamed over it, then the folder is flushed. On macOS the
@@ -5729,11 +6028,15 @@ fn filesystem_job_component(id: &str) -> String {
 /// this user. A temp a stopped write left at
 /// that name is removed first. A rename another program's handle blocks is
 /// retried as a job's is, and ends as `FileLocked` if the file stays held.
+/// When the caller wants to keep the original, the original itself moves to
+/// the visible kept name. A writer on an open handle follows it there. If the
+/// app stops between moves, the original is visible and the pull can retry.
 pub fn replace_file_whole(
     root: &Path,
     rel: &str,
     temp_name: &str,
     content: &[u8],
+    placement: WholeFileTarget,
 ) -> Result<(), MaterializeError> {
     let id = temp_name
         .strip_prefix(".dohc-write-")
@@ -5749,7 +6052,51 @@ pub fn replace_file_whole(
     let replaced = write_temp(&target, &tmp, content, owner_only).and_then(|file| {
         file.sync_all()
             .map_err(|err| MaterializeError::io(&tmp, &err))?;
-        drop(file);
+        match placement {
+            WholeFileTarget::Replace => drop(file),
+            WholeFileTarget::Absent => {
+                drop(file);
+                return move_exclusively(&tmp, &target, None);
+            }
+            WholeFileTarget::Keep {
+                sha256,
+                identity,
+                name,
+                receipt_id,
+            } => {
+                // Keep a single sibling under the rules for this disk. An
+                // existing Unix filename can contain a colon.
+                let safe = if cfg!(windows) {
+                    creation_segment_is_safe(&name)
+                } else {
+                    !name.contains('/') && materialize_segment_is_safe(&name)
+                };
+                if !safe || owner_only {
+                    return Err(MaterializeError::UnsafeTargetPath);
+                }
+                let copy = match rel.rsplit_once('/') {
+                    Some((parent, _)) => format!("{parent}/{name}"),
+                    None => name,
+                };
+                let kept = resolve_target(root, &copy)?;
+                if kept.parent() != target.parent()
+                    || crate::policy::normalized_path_is_secret(&copy)
+                {
+                    return Err(MaterializeError::UnsafeTargetPath);
+                }
+                if let Some(id) = receipt_id {
+                    identify_arrival(root, &id, &identity, &file, content)?;
+                }
+                drop(file);
+                move_exclusively(&target, &kept, Some((&sha256, &identity)))?;
+                // Never overwrite a save that took the name between moves.
+                if let Err(error) = move_exclusively(&tmp, &target, None) {
+                    let _ = move_file_no_replace(&kept, &target);
+                    return Err(error);
+                }
+                return Ok(());
+            }
+        }
         retry_while_locked(&target, &target, &StdBackoff, MAX_REPLACE_ATTEMPTS, || {
             match std::fs::rename(&tmp, &target) {
                 Ok(()) => Ok(Attempt::Done(())),
@@ -6204,6 +6551,200 @@ mod tests {
     }
 
     #[test]
+    fn a_vacated_name_does_not_match_another_folder_or_a_file_in_its_place() {
+        let scratch = Scratch::new("vacated-folder");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let receipt = root.join("notice.json");
+        let next = "Ｄir/a (kept copy).mov";
+        std::fs::write(&receipt, br#"{"copy":"Dir/a (kept copy).mov"}"#).unwrap();
+        std::fs::create_dir(root.join("Ｄir")).unwrap();
+        std::fs::create_dir(root.join("Dir")).unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::remove_dir(root.join("Dir")).unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::write(root.join("Dir"), b"now a file").unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+    }
+
+    #[test]
+    fn a_merge_can_reuse_a_vacated_name_without_claiming_a_distinct_file() {
+        let scratch = Scratch::new("reuse-after-delete");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let receipt = dir.join("moved-00000000-0000-0000-0000-000000000001.json");
+        let original = "Ａ (kept copy).mov";
+        let next = "a (kept copy).mov";
+        let notice = serde_json::json!({"copy":original});
+        std::fs::write(&receipt, notice.to_string()).unwrap();
+        std::fs::write(root.join(original), b"original").unwrap();
+        assert!(!notice_names_entry(&root, &receipt, next).unwrap());
+        std::fs::remove_file(root.join(original)).unwrap();
+        assert!(notice_names_entry(&root, &receipt, next).unwrap());
+        assert!(!notice_names_entry(&root, &receipt, "b (kept copy).mov").unwrap());
+    }
+
+    #[test]
+    fn a_direct_merge_identifies_the_right_entry_even_beside_a_hard_link() {
+        let scratch = Scratch::new("merge-arrival");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = "Dir/a (kept copy).mov";
+        let other = "Ｄir/a (kept copy).mov";
+        std::fs::create_dir(root.join("Dir")).unwrap();
+        std::fs::create_dir(root.join("Ｄir")).unwrap();
+        std::fs::write(root.join(path), b"old").unwrap();
+        std::fs::hard_link(root.join(path), root.join(other)).unwrap();
+        let id = "00000000-0000-0000-0000-000000000001";
+        let previous = dir.join(format!("moved-{id}.json"));
+        let pending = dir.join(format!("moved-{id}.json.1.2.moving"));
+        let notice = br#"{"copy":"Dir/a (kept copy).mov"}"#;
+        std::fs::write(&pending, notice).unwrap();
+        let tmp = root.join("merge.tmp");
+        std::fs::write(&tmp, b"new").unwrap();
+        let digest = hex_sha256(b"new");
+        identify_kept_arrival(&root, other, &tmp, &digest).unwrap();
+        assert!(matches!(
+            identify_kept_arrival(&root, path, &tmp, &digest),
+            Err(MaterializeError::RecoveryUnavailable)
+        ));
+        std::fs::rename(pending, &previous).unwrap();
+        identify_kept_arrival(&root, other, &tmp, &digest).unwrap();
+        assert!(previous.exists());
+        identify_kept_arrival(&root, path, &tmp, &digest).unwrap();
+        assert!(!previous.exists());
+        let staged = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap();
+        assert!(staged.file_name().to_string_lossy().starts_with("switch-"));
+        assert_eq!(std::fs::read(staged.path()).unwrap(), notice);
+    }
+
+    #[test]
+    fn a_switch_identifies_only_its_own_staged_file_even_on_replay() {
+        let scratch = Scratch::new("switch-arrival");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let dir = root.join(".dohc/local/outside-write-copies");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = "A (kept copy).mov";
+        let receipt = |target: &str| {
+            format!(
+                "switch-{}.00000000-0000-0000-0000-000000000001",
+                hex_sha256(target.as_bytes())
+            )
+        };
+        let name = receipt(path);
+        let other = dir.join(format!("{}.json", receipt(&path.to_lowercase())));
+        let mut previous = dir.join(format!("{name}.json"));
+        let notice = br#"{"copy":"A (kept copy).mov"}"#;
+        let unrelated = br#"{"copy":"B (kept copy).mov"}"#;
+        std::fs::write(&previous, notice).unwrap();
+        std::fs::write(&other, unrelated).unwrap();
+        let digest = hex_sha256(b"new");
+        for attempt in ["first.tmp", "second.tmp"] {
+            let tmp = root.join(attempt);
+            std::fs::write(&tmp, b"new").unwrap();
+            identify_kept_arrival(&root, path, &tmp, &digest).unwrap();
+            let identity = disk_identity(&std::fs::File::open(tmp).unwrap())
+                .unwrap()
+                .replace(':', ".");
+            assert!(!previous.exists());
+            previous = dir.join(format!("{name}.{digest}.{identity}.json"));
+            assert_eq!(std::fs::read(&previous).unwrap(), notice);
+            assert_eq!(std::fs::read(&other).unwrap(), unrelated);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_existing_file_with_a_colon_can_be_kept_beside_a_large_file() {
+        let scratch = Scratch::new("large-replacement-colon");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film:cut.mov");
+        let kept = "film:cut (kept copy).mov";
+        std::fs::write(&path, b"local").unwrap();
+        replace_file_whole(
+            &root,
+            "film:cut.mov",
+            ".dohc-write-1.tmp",
+            b"incoming",
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"local"),
+                identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
+                name: kept.into(),
+                receipt_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(root.join(kept)).unwrap(), b"local");
+    }
+
+    #[test]
+    fn a_large_replacement_never_overwrites_a_new_file_at_either_name() {
+        let scratch = Scratch::new("large-replacement-collision");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film.mov");
+        let kept = root.join("film (kept copy).mov");
+        std::fs::write(&path, b"late").unwrap();
+        std::fs::write(&kept, b"other").unwrap();
+        for placement in [
+            WholeFileTarget::Absent,
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"late"),
+                identity: disk_identity(&std::fs::File::open(&path).unwrap()).unwrap(),
+                name: "film (kept copy).mov".into(),
+                receipt_id: None,
+            },
+        ] {
+            let result = replace_file_whole(
+                &root,
+                "film.mov",
+                ".dohc-write-1.tmp",
+                b"incoming",
+                placement,
+            );
+            assert!(
+                matches!(result, Err(MaterializeError::StaleTarget)),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"late");
+            assert_eq!(std::fs::read(&kept).unwrap(), b"other");
+            assert!(!root.join(".dohc-write-1.tmp").exists());
+        }
+    }
+
+    #[test]
+    fn a_large_replacement_keeps_later_saves_through_an_open_file() {
+        use std::io::Write;
+        let scratch = Scratch::new("large-replacement");
+        let root = std::fs::canonicalize(&scratch.root).unwrap();
+        let path = root.join("film.mov");
+        let kept = root.join("film (kept copy).mov");
+        std::fs::write(&path, b"old").unwrap();
+        let mut editor = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        replace_file_whole(
+            &root,
+            "film.mov",
+            ".dohc-write-1.tmp",
+            b"incoming",
+            WholeFileTarget::Keep {
+                sha256: hex_sha256(b"old"),
+                identity: disk_identity(&editor).unwrap(),
+                name: "film (kept copy).mov".into(),
+                receipt_id: None,
+            },
+        )
+        .unwrap();
+        editor.write_all(b" and newer").unwrap();
+        drop(editor);
+        assert_eq!(std::fs::read(&path).unwrap(), b"incoming");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"old and newer");
+    }
+
+    #[test]
     fn corrupt_pending_preimage_stops_the_batch_before_any_file_is_replaced() {
         let scratch = Scratch::new("corrupt-pending-preimage");
         let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
@@ -6427,7 +6968,13 @@ mod tests {
     #[cfg(windows)]
     fn replace_notes(scratch: &Scratch) -> Result<(), MaterializeError> {
         let root = std::fs::canonicalize(&scratch.root).unwrap();
-        replace_file_whole(&root, "notes.md", ".dohc-write-1.tmp", b"new")
+        replace_file_whole(
+            &root,
+            "notes.md",
+            ".dohc-write-1.tmp",
+            b"new",
+            WholeFileTarget::Replace,
+        )
     }
 
     #[cfg(windows)]
@@ -6471,7 +7018,14 @@ mod tests {
         }
         fn by_replace(scratch: &Scratch) {
             let root = std::fs::canonicalize(&scratch.root).unwrap();
-            replace_file_whole(&root, ".env", ".dohc-write-1.tmp", b"new").unwrap();
+            replace_file_whole(
+                &root,
+                ".env",
+                ".dohc-write-1.tmp",
+                b"new",
+                WholeFileTarget::Replace,
+            )
+            .unwrap();
         }
         let writes: [ScratchWrite; 3] = [
             ("job", by_job),

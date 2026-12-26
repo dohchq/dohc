@@ -13,6 +13,8 @@ import {
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
 import {
+  RelayClaimRefusedError,
+  RelayIdentityMissingError,
   RelayUnauthorizedError,
   RelayUnreachableError,
   SharedChannelPushError,
@@ -987,6 +989,43 @@ describe("EngineRelayClient", () => {
         "pull page token is stale or foreign",
       );
       expect(fetches()).toBe(6);
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
+  it("sends large files in a call of their own", async () => {
+    const answers = [
+      { accepted: false },
+      { accepted: true, hasChanges: true, hasMore: true, refused: [] },
+    ];
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.sendLargeFiles") return undefined;
+      const answer = answers.shift();
+      if (answer) return answer;
+      throw new DaemonRefusalError(
+        { code: "OVERLOADED", message: "relay-server-busy", retry: "afterBackoff" },
+        undefined,
+      );
+    });
+    const expected = [...answers];
+    const { sessions, client } = await harness(daemon);
+    for (const answer of expected) expect(await client.sendLargeFiles()).toEqual(answer);
+    await expect(client.sendLargeFiles()).rejects.toBeInstanceOf(RelayBusyError);
+    await sessions.closeAll();
+  });
+
+  it.each([
+    ["identity-required", RelayIdentityMissingError],
+    ["relay-claim-refused", RelayClaimRefusedError],
+  ] as const)("handles %s when sending large files", async (message, expected) => {
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.sendLargeFiles") return undefined;
+      throw new DaemonRefusalError({ code: "IDENTITY_REQUIRED", message, retry: "no" }, undefined);
+    });
+    const { sessions, client } = await harness(daemon);
+    try {
+      await expect(client.sendLargeFiles()).rejects.toBeInstanceOf(expected);
     } finally {
       await sessions.closeAll();
     }

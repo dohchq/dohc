@@ -8,6 +8,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
   lstat,
@@ -410,6 +411,188 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       }
     },
   );
+
+  it("has the engine write a file too large for one message, and keeps what was there", async () => {
+    const root = await createTestScratch("relay-large-file-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+    const paths = ["film.mov", "new.mov"];
+    for (const path of paths)
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+    await write(root, "film.mov", "only here");
+    const requests: Request[] = [];
+    let edited = false;
+    const onError = vi.fn();
+    const engine = capture(root, {
+      onError,
+      rustEngineSessions: mockLiveSessions(loopback, requests, async (request) => {
+        if (request.method === "files.replace" && !edited) {
+          edited = true;
+          await write(root, "film.mov", "a second edit");
+        }
+      }),
+    });
+    try {
+      const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+      await engine.runRelaySync((page) =>
+        page([{ ...change, path: "film.mov", placement: "setAside" }]),
+      );
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("only here");
+      await engine.runRelaySync((page) =>
+        page([
+          { ...change, path: "film.mov", placement: "arriving" },
+          { ...change, path: "new.mov" },
+        ]),
+      );
+      expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
+      // Before the move, the original stayed under its own name.
+      await expect(lstat(join(root, "film (kept copy).mov"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }]));
+      for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
+      expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("a second edit");
+      const sent = (method: string) =>
+        requests.filter((request) => request.method === method).map((request) => request.params);
+      expect(sent("files.materializeHeads")).toEqual([
+        { files: [{ path: "new.mov", diskSha256: null }] },
+      ]);
+      expect(sent("files.replace")).toEqual(
+        ["only here", "a second edit"].map((text) => ({
+          path: "film.mov",
+          temporary: expect.stringMatching(/^\.dohc-write-/),
+          sha256: createHash("sha256").update(film).digest("hex"),
+          diskSha256: sha256Utf8(text),
+          diskIdentity: expect.stringMatching(/^\d+:\d+$/),
+          keepAs: "film (kept copy).mov",
+        })),
+      );
+      expect(sent(VERSIONED_METHOD.binaryReadBlob)).toEqual([]);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it.each([false, true])(
+    "keeps an open original away from another arrival through a folder alias, later page=%s",
+    async (later) => {
+      const root = await createTestScratch("relay-kept-name-");
+      await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+      const large = "real/film.mov";
+      const small = "link/film (kept copy).mov";
+      await write(root, large, "local");
+      await symlink(
+        join(root, "real"),
+        join(root, "link"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const loopback = new VersionedLoopbackEngine();
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+      for (const [path, bytes] of [
+        [large, film],
+        [small, Buffer.from("other")],
+      ] as const)
+        loopback.seedBinaryFile({
+          workspace: WORKSPACE_ID,
+          path,
+          bytes: [...bytes],
+          origin: "sync",
+        });
+      const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
+      const editor = await open(join(root, large), "a");
+      try {
+        const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+        const a = { ...change, path: large };
+        const b = { ...change, path: small, placement: "arriving" } as const;
+        if (later) {
+          await engine.runRelaySync((page) => page([a]));
+          await engine.runRelaySync((page) => page([b]));
+        } else await engine.runRelaySync((page) => page([a, b]));
+        await editor.write(" edit");
+        expect(film.equals(await readFile(join(root, large)))).toBe(true);
+        expect(await readFile(join(root, small), "utf8")).toBe("other");
+        expect(await readFile(join(root, "real/film (kept copy 2).mov"), "utf8")).toBe(
+          "local edit",
+        );
+      } finally {
+        await editor.close();
+        await engine.stop();
+      }
+    },
+  );
+
+  it("leaves competing large arrivals through two aliases pending on replay", async () => {
+    const root = await createTestScratch("relay-competing-aliases-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    const loopback = new VersionedLoopbackEngine();
+    const updates: RelayMaterializedPath[] = [];
+    for (const [link, byte] of [
+      ["a", 0xfe],
+      ["b", 0xff],
+    ] as const) {
+      await symlink(
+        join(root, "real"),
+        join(root, link),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const path = link + "/film.mov";
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, byte);
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+      updates.push({
+        versionId: "main",
+        operation: "write",
+        contentKind: "binary",
+        placement: "arriving",
+        path,
+      } as const);
+    }
+    const onError = vi.fn();
+    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback), onError });
+    try {
+      for (let i = 0; i < 2; i++) {
+        await engine.runRelaySync((page) => page(updates));
+      }
+      expect(await readdir(join(root, "real"))).toEqual([]);
+      expect(onError).toHaveBeenCalledTimes(4);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("does not duplicate a large file already present under a folder alias on replay", async () => {
+    const root = await createTestScratch("relay-replay-alias-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    await symlink(
+      join(root, "real"),
+      join(root, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+    const path = "link/film.mov";
+    await writeFile(join(root, path), film);
+    const loopback = new VersionedLoopbackEngine();
+    loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
+    try {
+      const update = {
+        versionId: "main",
+        operation: "write",
+        contentKind: "binary",
+        placement: "arriving",
+        path,
+      } as const;
+      await engine.runRelaySync((page) => page([update]));
+      await engine.runRelaySync((page) => page([update]));
+      expect(await readdir(join(root, "real"))).toEqual(["film.mov"]);
+      expect(film.equals(await readFile(join(root, path)))).toBe(true);
+    } finally {
+      await engine.stop();
+    }
+  });
 
   async function protectedCopyFiles(root: string): Promise<string[]> {
     const dir = join(root, ".dohc/local/protected-copies");

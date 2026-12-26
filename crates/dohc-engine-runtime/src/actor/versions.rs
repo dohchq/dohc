@@ -1951,7 +1951,7 @@ impl ActorHandle {
         .await
     }
 
-    /// Bring each text or large file to its head in the active version, but only
+    /// Bring each text or binary file to its head in the active version, but only
     /// where the disk still holds the state the caller approved: absent, or
     /// the digest it read. A file already at its head stays; any other change
     /// since, or a head that is gone, refuses. The caller admitted each path,
@@ -1971,12 +1971,23 @@ impl ActorHandle {
             let changes = approved
                 .keys()
                 .map(|path| {
-                    let large = head_in_parts(store, &workspace_id, &active, path)?.is_some();
+                    let binary = store.read_with(|conn| {
+                        conn.prepare_cached(
+                            "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN snapshots s \
+                             ON s.workspace_id = a.workspace_id AND s.version_id = a.version_id \
+                             AND s.object_id = a.object_id WHERE a.workspace_id = ?1 \
+                             AND a.version_id = ?2 AND a.path = ?3 AND s.content_kind = 'binary')",
+                        )
+                        .and_then(|mut query| {
+                            query.query_row(params![workspace_id, active, path], |row| row.get(0))
+                        })
+                        .map_err(StorageError::corrupt_public)
+                    })?;
                     Ok(dohc_engine_sync::MomentMaterializationChange {
                         version_id: active.clone(),
                         path: path.clone(),
                         operation: "write",
-                        content_kind: if large { "binary" } else { "text" },
+                        content_kind: if binary { "binary" } else { "text" },
                     })
                 })
                 .collect::<Result<_, RuntimeError>>()?;

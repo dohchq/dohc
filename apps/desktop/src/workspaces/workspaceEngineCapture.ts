@@ -120,6 +120,8 @@ import {
   type RetainedCopiesListResult,
   type RetainedCopiesSummary,
   type RetainedCopy,
+  type EngineReplacement,
+  type StoredContent,
   type YdocContentKind,
   type YdocDeliveredHead,
 } from "@dohc/workspace-engine-client";
@@ -1069,7 +1071,7 @@ export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
-  writeBinaryFile(absolutePath: string, bytes: Uint8Array): Promise<void>;
+  writeBinaryFile(absolutePath: string, bytes: Uint8Array | EngineReplacement): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -1913,7 +1915,7 @@ async function readDiskSecretState(
 // name looks like one Windows makes for a longer name.
 type MaterializeOperation = { path: string; fits?: boolean } & (
   | { kind: "write"; text: string; protected?: boolean }
-  | { kind: "write-binary"; bytes: Uint8Array }
+  | { kind: "write-binary"; bytes: Uint8Array | StoredContent }
   | { kind: "delete"; protected?: boolean }
 );
 
@@ -2008,18 +2010,20 @@ function assertEngineWritablePath(
 type EngineReplaceFile = (
   path: string,
   temporary: string,
-  data: string | Uint8Array,
+  data: string | Uint8Array | EngineReplacement,
 ) => Promise<void>;
 
 // Exported for direct regression tests of the containment invariants below;
 // production code always goes through WorkspaceEngineCaptureOptions.diskWriter
 // defaulting.
-// With `replaceFile`, the engine writes the temp after the checks here. On
-// macOS and Windows a temp Node creates takes the folder's inherited ACL
-// entries; the engine gives it the replaced file's ACL instead.
+// With `replaceFile`, the engine writes the temp after the checks here. It
+// always writes content only it holds. On macOS and Windows it writes every
+// file: a temp Node creates there takes the folder's inherited ACL entries,
+// and the engine gives it the replaced file's ACL instead.
 export function createDefaultDiskWriter(
   rootPath: string,
   replaceFile?: EngineReplaceFile,
+  platform: NodeJS.Platform = process.platform,
 ): EngineDiskWriter {
   // Symlink containment (the same defense versionedFileWorkspace applies to
   // its write path):
@@ -2129,7 +2133,10 @@ export function createDefaultDiskWriter(
   // The bytes go to a flushed `.dohc-write-` sibling, which capture ignores,
   // and a rename puts them in place. The target holds its old bytes or the
   // new ones, never a cut-off file, even if the app stops mid-write.
-  async function writeEngineFile(absolutePath: string, data: string | Uint8Array): Promise<void> {
+  async function writeEngineFile(
+    absolutePath: string,
+    data: string | Uint8Array | EngineReplacement,
+  ): Promise<void> {
     await assertContainedNearestAncestor(dirname(absolutePath));
     // Entry mode, so this is the resolved parent chain plus the held-back
     // name: the directories are canonical and only the leaf is still spelling.
@@ -2151,10 +2158,12 @@ export function createDefaultDiskWriter(
         await rmdir(folder);
       }
     }
-    if (replaceFile) {
+    const needsEngine = typeof data !== "string" && !(data instanceof Uint8Array);
+    if (replaceFile && (needsEngine || platform === "darwin" || platform === "win32")) {
       await replaceFile(workspacePath, basename(temporaryFor(target)), data);
       return;
     }
+    if (needsEngine) throw new Error("Only the engine can replace this file safely.");
     await atomicReplaceFile(
       target,
       async (temporary) => {
@@ -2251,16 +2260,11 @@ export function createWorkspaceEngineCapture(
   };
   const diskWriter =
     options.diskWriter ??
-    createDefaultDiskWriter(
-      rootPath,
-      process.platform === "darwin" || process.platform === "win32"
-        ? async (path, temporary, data) => {
-            const { replaceFile } = await engineStore();
-            if (!replaceFile) throw new Error("This engine can't write a file whole.");
-            await replaceFile({ path, temporary, data });
-          }
-        : undefined,
-    );
+    createDefaultDiskWriter(rootPath, async (path, temporary, data) => {
+      const { replaceFile } = await engineStore();
+      if (!replaceFile) throw new Error("This engine can't write a file whole.");
+      await replaceFile({ path, temporary, data });
+    });
   const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId });
   let lastOutsideCopies: [string, string, string][] | null = null;
   let reportedOutsideCopies: string | null = null;
@@ -2867,13 +2871,20 @@ export function createWorkspaceEngineCapture(
   // Goes up as a change starts and again as it ends, so it is odd during one.
   let versionChanges = 0;
   async function openVersion(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
+    files?: readonly CaptureTextFileMetadata[],
   ): Promise<void> {
     versionChanges += 1;
     confirmedVersionId = "";
     try {
-      await engine.setActiveVersion({ workspaceId, versionId });
+      await outsideCopies.switchVersion(
+        async () => files ?? listTextFileMetadata(engine, versionId),
+        async () => {
+          await engine.setActiveVersion({ workspaceId, versionId });
+        },
+        (error) => onError("kept copies during version switch", error),
+      );
       confirmedVersionId = versionId;
     } finally {
       versionChanges += 1;
@@ -2883,7 +2894,7 @@ export function createWorkspaceEngineCapture(
   // The engine writes what the last switch to the active version could not,
   // and names each file that still does not show it.
   async function finishSwitchTo(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
   ): Promise<WorkspaceVersionSwitchResult> {
     await openVersion(engine, versionId);
@@ -3096,10 +3107,21 @@ export function createWorkspaceEngineCapture(
     }
   }
 
+  // A later write in the same batch can take a kept name, even through
+  // another spelling of its parent. Reserve the names across all folders,
+  // including those that arrive separately after the ordinary writes.
+  function reserveCopyNames(batch: readonly { path: string }[]) {
+    let names: Set<string> | undefined;
+    return (path: string) => {
+      names ??= new Set(batch.flatMap((entry) => entry.path.split("/").map(pathCollisionKey)));
+      return names.has(pathCollisionKey(basename(path)));
+    };
+  }
+
   // Applies engine-owned state to the workspace folder, registering each
   // delete as an expected removal so the watcher does not read it as a user
-  // edit. Throws on the first failed operation; that operation's registration
-  // is cancelled so it can never swallow a later real user edit.
+  // edit. Throws on the first failed operation. Its registration is cancelled
+  // so it can never swallow a later real user edit.
   async function materialize(
     operations: readonly MaterializeOperation[],
     policy: WorkspaceEnginePolicySnapshot,
@@ -3107,6 +3129,7 @@ export function createWorkspaceEngineCapture(
     copy: "unrecorded" | "always" = "unrecorded",
     // Only sync passes this. It waits for a file it can't write, and names it.
     engineHeads?: { path: string; diskSha256: string | null }[],
+    nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
     let context:
       | Promise<{ engine: Awaited<ReturnType<typeof engineStore>>; versionId: string }>
@@ -3251,19 +3274,53 @@ export function createWorkspaceEngineCapture(
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
-          const checked = await outsideCopies.beforeWrite(
-            operation.path,
+          const incoming =
             operation.kind === "delete"
               ? null
               : operation.kind === "write"
                 ? Buffer.from(operation.text)
-                : operation.bytes,
-            (path) => assertEngineWritablePath(path, policy, { fits: operation.fits }),
+                : operation.bytes;
+          const stored = incoming instanceof Uint8Array ? null : incoming;
+          const checked = await outsideCopies.beforeWrite(
+            operation.path,
+            incoming,
+            (path) => {
+              assertEngineWritablePath(path, policy, { fits: operation.fits });
+              return !nameTaken(path);
+            },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
+            incoming
+              ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
+                  copied = true;
+                  const keep = {
+                    diskSha256,
+                    diskIdentity,
+                    keepAs,
+                    ...(moveReceiptId && { moveReceiptId }),
+                  };
+                  await diskWriter.writeBinaryFile(
+                    absolute,
+                    incoming instanceof Uint8Array
+                      ? { bytes: incoming, ...keep }
+                      : { ...incoming, ...keep },
+                  );
+                }
+              : undefined,
           );
+          if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          if (engineHeads && operation.kind === "write" && checked.engine) {
-            engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
+          if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
+            engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
+            continue;
+          }
+          // Outside a pull, the engine has no head to acknowledge on replay.
+          if (stored && checked.diskSha256 === stored.sha256) continue;
+          if (operation.kind === "write-binary") {
+            const { bytes } = operation;
+            await diskWriter.writeBinaryFile(
+              absolute,
+              bytes instanceof Uint8Array ? bytes : { ...bytes, diskSha256: null, keepAs: null },
+            );
             continue;
           }
         } else {
@@ -3276,8 +3333,6 @@ export function createWorkspaceEngineCapture(
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
-        } else if (operation.kind === "write-binary") {
-          await diskWriter.writeBinaryFile(absolute, operation.bytes);
         } else {
           await diskWriter.deletePath(absolute);
         }
@@ -3353,22 +3408,21 @@ export function createWorkspaceEngineCapture(
     return operations;
   }
 
-  async function materializeWriteForSnapshot(
-    engine: Pick<VersionedTextStore, "readBinaryFile">,
-    snapshot: { versionId: string; path: string; contentKind?: "text" | "binary"; text: string },
+  // A large file's bytes stay in the engine, which writes them itself.
+  async function materializeBinaryWrite(
+    engine: Pick<CaptureVersionedTextStore, "readBinaryFileUpTo">,
+    versionId: string,
+    path: string,
+    fits: boolean,
   ): Promise<MaterializeOperation> {
-    if (snapshot.contentKind === "binary") {
-      const bytes = await engine.readBinaryFile({
-        workspaceId,
-        versionId: snapshot.versionId,
-        path: snapshot.path,
-      });
-      if (!bytes) {
-        throw new Error(`Binary content for ${snapshot.path} is no longer available.`);
-      }
-      return { kind: "write-binary", path: snapshot.path, bytes };
-    }
-    return { kind: "write", path: snapshot.path, text: snapshot.text };
+    const bytes = await engine.readBinaryFileUpTo({
+      workspaceId,
+      versionId,
+      path,
+      maxBytes: MAX_ENGINE_CAPTURE_BINARY_BYTES,
+    });
+    if (!bytes) throw new Error(`Binary content for ${path} is no longer available.`);
+    return { kind: "write-binary", path, bytes, fits };
   }
 
   // Closes every open page before a version change. A page on its file saves to
@@ -7991,7 +8045,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          await openVersion(engine, version.id);
+          await openVersion(engine, version.id, []);
           return versionsSnapshot(engine, true);
         });
       });
@@ -8057,7 +8111,7 @@ export function createWorkspaceEngineCapture(
             scheduleCollectionAdoptions(engine);
           };
           try {
-            await openVersion(engine, versionId);
+            await openVersion(engine, versionId, after);
           } catch (error) {
             // This one changed the version, and only some files stayed behind.
             if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
@@ -9605,28 +9659,22 @@ export function createWorkspaceEngineCapture(
               }
               return { ...target, kind: "write", text: materialized.text, protected: true };
             }
-            if (change.contentKind === "binary") {
-              const bytes = await engine.readBinaryFile({
-                workspaceId,
-                versionId: activeVersionId,
-                path,
-              });
-              if (!bytes) {
-                throw new Error(`Binary content for ${path} is no longer available.`);
-              }
-              return { ...target, kind: "write-binary", bytes };
-            }
+            if (change.contentKind === "binary")
+              return materializeBinaryWrite(engine, activeVersionId, path, target.fits);
             const snapshot = await engine.readTextFile({
               workspaceId,
               versionId: change.versionId,
               path,
             });
             if (!snapshot) return null;
-            return { ...(await materializeWriteForSnapshot(engine, snapshot)), fits: target.fits };
+            if (snapshot.contentKind === "binary")
+              return materializeBinaryWrite(engine, snapshot.versionId, snapshot.path, target.fits);
+            return { path: snapshot.path, kind: "write", text: snapshot.text, fits: target.fits };
           };
+          const nameTaken = reserveCopyNames(changed);
           const write = async (operations: readonly MaterializeOperation[]) => {
             const heads: { path: string; diskSha256: string | null }[] = [];
-            await materialize(operations, policy, "unrecorded", heads);
+            await materialize(operations, policy, "unrecorded", heads, nameTaken);
             if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
