@@ -55,7 +55,7 @@ vi.hoisted(() => {
 
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
-// The automation each render of the home file modal was asked to show.
+// The automation or table each render of the home file modal was asked to show.
 const fileModalFocus = vi.hoisted(() => [] as unknown[]);
 // The file and section each render of the home file modal opened at.
 const fileModalOpened = vi.hoisted(() => [] as { path: string; heading: unknown }[]);
@@ -65,6 +65,7 @@ vi.mock("./CanvasFileModal", async (importOriginal) => {
     CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
       fileModalRevisions.push(props.revision);
       if (props.automationFocus) fileModalFocus.push(props.automationFocus);
+      if (props.tableFocus) fileModalFocus.push(props.tableFocus);
       fileModalOpened.push({ path: props.path, heading: props.headingTarget });
       return <actual.CanvasFileModal {...props} />;
     },
@@ -3249,76 +3250,108 @@ describe("CanvasRuntimeHost", () => {
       ),
     );
   });
-  it("names a Collection's operation in History and opens its List from the timeline", async () => {
-    const datasetId = "00000000-0000-4000-8000-000000000001";
-    const datasetPath = "Budget/dataset.json";
-    const dataset = {
-      datasetId,
-      datasetPath,
-      name: "Budget",
-      tables: [{ tableId: "guests", name: "Guests" }],
-      operations: [{ name: "addGuest", label: "Add guest" }],
-    };
-    const archived = {
-      ...dataset,
-      datasetId: "00000000-0000-4000-8000-000000000002",
-      datasetPath: "Archive/dataset.json",
-      name: "Archive",
-      archived: true,
-    };
-    const read = vi.fn(async ({ action, after }: { action: string; after?: string }) => {
-      if (action !== "list") return new Promise(() => {});
-      return after
-        ? { kind: "list", datasets: [dataset], nextCursor: null }
-        : {
-            kind: "list",
-            datasets: [archived],
-            nextCursor: "next",
-          };
-    });
-    const { api } = setupBridge({
-      dataset: read,
-      listHistory: vi.fn(async () => ({
-        status: "ready",
-        workspaceId: WORKSPACE.workspaceId,
-        versionId: "main",
-        nextCursor: null,
-        entries: [dataset, archived].map(({ datasetId, name }) => ({
-          kind: "collection",
-          datasetId,
-          name,
-          sortAtMs: 90,
-          change: {
-            revision: 2,
-            operation: "addGuest",
-            callerReference: null,
-            recordedAtMs: 90,
-            approvedRevisionHash: "a".repeat(64),
-            changesetBytes: 1,
-            attachmentCount: 0,
-          },
+  it.each(["addGuest", "retiredOperation"])(
+    "opens the relevant readable List for %s from Collection History",
+    async (operation) => {
+      fileModalFocus.length = 0;
+      const datasetId = "00000000-0000-4000-8000-000000000001";
+      const datasetPath = "Budget/dataset.json";
+      const dataset = {
+        datasetId,
+        datasetPath,
+        name: "Budget",
+        tables: [
+          { tableId: "hidden", name: "Hidden" },
+          { tableId: "venues", name: "Venues" },
+          { tableId: "guests", name: "Guests" },
+        ],
+        operations: [
+          { name: "listVenues", tableId: "venues", kind: "read", readOnly: true },
+          { name: "listGuests", tableId: "guests", kind: "read", readOnly: true },
+          { name: "addGuest", label: "Add guest", tableId: "guests", kind: "create" },
+        ],
+      };
+      const archived = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000002",
+        datasetPath: "Archive/dataset.json",
+        name: "Archive",
+        archived: true,
+      };
+      const unreadable = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000003",
+        name: "Hidden",
+        datasetPath: "Hidden/dataset.json",
+        operations: dataset.operations.filter((op) => op.kind !== "read"),
+      };
+      const read = vi.fn(async ({ action, after }: { action: string; after?: string }) => {
+        if (action !== "list") return new Promise(() => {});
+        return after
+          ? { kind: "list", datasets: [dataset], nextCursor: null }
+          : {
+              kind: "list",
+              datasets: [archived, unreadable],
+              nextCursor: "next",
+            };
+      });
+      const { api } = setupBridge({
+        dataset: read,
+        listHistory: vi.fn(async () => ({
+          status: "ready",
+          workspaceId: WORKSPACE.workspaceId,
+          versionId: "main",
+          nextCursor: null,
+          entries: [dataset, archived, unreadable].map(({ datasetId, name }) => ({
+            kind: "collection",
+            datasetId,
+            name,
+            sortAtMs: 90,
+            change: {
+              revision: 2,
+              operation,
+              callerReference: null,
+              recordedAtMs: 90,
+              approvedRevisionHash: "a".repeat(64),
+              changesetBytes: 1,
+              attachmentCount: 0,
+            },
+          })),
+          unavailableSources: [],
+          omittedSources: 0,
+          completeness: "complete",
         })),
-        unavailableSources: [],
-        omittedSources: 0,
-        completeness: "complete",
-      })),
-    });
-    let runtime: CanvasRuntimeHandle | undefined;
-    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
-    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
-    act(() => runtime!.openHomeHistory());
-    const history = await screen.findByTestId("canvas-home-history-modal");
-    expect(await within(history).findAllByText("Add guest")).toHaveLength(2);
-    const link = within(history).getByTestId("history-collection-open");
-    expect(link.getAttribute("aria-label")).toBe("Open Collection History for Budget");
-    fireEvent.click(link);
-    await waitFor(() =>
-      expect(read).toHaveBeenCalledWith(
-        expect.objectContaining({ action: "describe", datasetPath, expectedDatasetId: datasetId }),
-      ),
-    );
-    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
-  });
+      });
+      let runtime: CanvasRuntimeHandle | undefined;
+      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+      await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+      act(() => runtime!.openHomeHistory());
+      const history = await screen.findByTestId("canvas-home-history-modal");
+      const link = await within(history).findByRole("button", {
+        name: "Open Collection History for Budget",
+      });
+      if (operation === "addGuest")
+        expect(within(history).getAllByText("Add guest")).toHaveLength(3);
+      expect(within(history).getAllByTestId("history-collection-open")).toHaveLength(1);
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(read).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: "describe",
+            datasetPath,
+            expectedDatasetId: datasetId,
+          }),
+        ),
+      );
+      expect(fileModalFocus).toContainEqual(
+        expect.objectContaining({
+          tableId: operation === "addGuest" ? "guests" : "venues",
+          history: expect.objectContaining({ datasetId }),
+        }),
+      );
+      expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    },
+  );
   it.each([
     ["offers", SYNCED, true],
     ["offers no", { ...SYNCED, historyCaptureFailed: true }, false],

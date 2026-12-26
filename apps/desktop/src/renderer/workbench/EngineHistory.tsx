@@ -74,7 +74,7 @@ export type TimelineItem =
 export type HistoryCollection = {
   name: string;
   operationLabels?: ReadonlyMap<string, string>;
-  openHistory?: () => void;
+  openHistory?: (operation: string | undefined) => void;
 };
 export type HistoryCollections = ReadonlyMap<string, HistoryCollection>;
 
@@ -1386,7 +1386,7 @@ function VersionMarkerRow(props: { version: VersionEntry["version"] }) {
 function CollectionChangeRow(props: {
   entry: CollectionEntry;
   label?: string;
-  openHistory?: () => void;
+  openHistory?: HistoryCollection["openHistory"];
 }) {
   const { name, change } = props.entry;
   const agent = approvalAgentName(change);
@@ -1481,7 +1481,8 @@ function CollectionChangeRow(props: {
       )}
     </>
   );
-  return props.openHistory ? (
+  const { openHistory } = props;
+  return openHistory ? (
     <>
       <button
         type="button"
@@ -1489,7 +1490,7 @@ function CollectionChangeRow(props: {
         aria-describedby={descriptionId}
         aria-label={`Open Collection History for ${name}`}
         title={author ? description : `Open Collection History for ${name}`}
-        onClick={props.openHistory}
+        onClick={() => openHistory(change.schema ? undefined : change.operation)}
         className={`${frame} text-muted hover:bg-hover`}
       >
         {body}

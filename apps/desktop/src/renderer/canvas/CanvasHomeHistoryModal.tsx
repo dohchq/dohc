@@ -8,6 +8,7 @@ import { bridge } from "../bridge";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useHistoryPage } from "../shell/useHistoryPage";
 import type { StopTarget } from "../StopAndRestoreDialog";
+import { tableRead } from "../transactionalCollectionModel";
 import { IconButton, RetryRow } from "../ui/controls";
 import { EngineHistoryView, type HistoryCollection } from "../workbench/EngineHistory";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -43,13 +44,23 @@ function HomeTimeline({
       for await (const datasets of datasetPages(workspaceId, signal, true)) {
         for (const dataset of datasets) {
           const { datasetId, datasetPath: path, datasetAddressStatus: status } = dataset;
-          const table = dataset.tables[0];
+          const readable = dataset.tables.filter((table) =>
+            tableRead(dataset.operations, table.tableId),
+          );
+          const fallback = readable[0];
           const available = !dataset.archived && (!status || status === "available");
           collections.set(datasetId, {
             name: dataset.name,
             operationLabels: new Map(dataset.operations.map((op) => [op.name, op.label])),
-            ...(path && table && !isSharedWithMePath(path) && available && openCollection
-              ? { openHistory: () => openCollection(path, table.tableId, datasetId) }
+            ...(path && fallback && !isSharedWithMePath(path) && available && openCollection
+              ? {
+                  openHistory: (operation) => {
+                    // Older operations may no longer exist. Schema changes belong to the whole Collection.
+                    const target = dataset.operations.find((op) => op.name === operation)?.tableId;
+                    const table = readable.find((table) => table.tableId === target) ?? fallback;
+                    openCollection(path, table.tableId, datasetId);
+                  },
+                }
               : {}),
           });
         }
