@@ -1,4 +1,4 @@
-import { parseLiveUpdateIdentifier } from "./liveUpdateAdmission.js";
+import { parseLiveUpdateIdentifier } from "./liveFields.js";
 
 export const MAX_LIVE_AUTHOR_ENTRY_BYTES = 4096;
 export const MAX_LIVE_AUTHOR_IDENTITIES = 1024;
@@ -132,22 +132,14 @@ export function parseLiveAuthorSnapshot(value: unknown): LiveAuthorSnapshot {
   if (!Array.isArray(value) || value.length > 2)
     throw new TypeError("Invalid live author snapshot.");
   const result = Array.from(value, (item) => {
-    const entry = record(
-      item,
-      ["kind"],
-      [
-        "humanId",
-        "humanName",
-        "publicPrincipalId",
-        "label",
-        "agentId",
-        "agentName",
-        "onBehalfOf",
-        "depth",
-        "automationId",
-        "attribution",
-      ],
-    );
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      Array.isArray(item) ||
+      !Object.hasOwn(item, "kind")
+    )
+      throw new TypeError("Invalid live author record.");
+    const entry = item as Record<string, unknown>;
     let author: LiveAuthorEntry;
     if (entry.kind === "unattributed") {
       record(item, ["kind"]);
@@ -177,11 +169,7 @@ export function parseLiveAuthorSnapshot(value: unknown): LiveAuthorSnapshot {
       throw new TypeError("Live author entry is too large.");
     return author;
   });
-  if (
-    result.length === 2 &&
-    (result[0]?.kind === "agent" || result[0]?.kind === "automation" || result[1]?.kind !== "agent")
-  )
-    throw new TypeError("Noncanonical author snapshot.");
+  if (!liveOneAuthor(result)) throw new TypeError("Noncanonical author snapshot.");
   return result;
 }
 /** One author, or a person and the agent acting for them: every admitted update but a room's save. */
