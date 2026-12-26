@@ -309,10 +309,6 @@ export function createBrowserAutomation(deps: {
       },
     ) {
       if (!browserViewNavigable(input.url) || blocked(input.url)) throw Error(UNAVAILABLE);
-      if (input.placementId !== undefined && input.profile !== undefined)
-        throw Error(
-          "Omit profile when reopening an existing placementId; it keeps its saved profile.",
-        );
       const { workspaceId, canvasId, placementId: asked, url, profile = "default" } = input;
       // A paused page reopens. One open on a dohc server reads as closed.
       const existing = asked && matching({ workspaceId, canvasId, placementId: asked }).at(-1);
@@ -427,7 +423,6 @@ export function createBrowserAutomation(deps: {
 
     async snapshot(input: BrowserCall & { maxNodes?: number; screenshot?: boolean }) {
       const entry = find(input, true);
-      const max = Number.isFinite(input.maxNodes) ? Math.trunc(input.maxNodes!) : 250;
       return read(entry, input, (signal) =>
         withCdp(entry, signal, async (cdp, held, mainFrameId) => {
           // A person's typing leaves the snapshot whole but its refs stale. A new document spoils it.
@@ -439,7 +434,7 @@ export function createBrowserAutomation(deps: {
           const tree = snapshotNodes(nodes, {
             mainFrameId,
             passwords: passwordFields(dom.root),
-            maxNodes: Math.min(Math.max(1, max), 2_000),
+            maxNodes: input.maxNodes ?? 250,
             ref: (backendNodeId) => {
               const ref = `g${generation}s${revision}:e${refs.size + 1}`;
               refs.set(ref, backendNodeId);

@@ -11,7 +11,12 @@ import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspace
 import type { SentAction } from "../workspaces/actionApprovals";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { datasetDefinitionFromDrafts } from "../renderer/collections/datasetDefinitionFromDrafts";
-import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  parseDatasetDefinition,
+  type AppDatasetCapability,
+  type DatasetDefinition,
+} from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
@@ -797,6 +802,63 @@ it("keeps recovery owner-only and rejects mismatched approval scope", async () =
     }),
   ).rejects.toThrow(/original workspace/);
   expect(f.host.prepareRecovery).toHaveBeenCalledOnce();
+});
+
+it("keeps a recovered Collection addressable when indentation would put its descriptor over the limit", async () => {
+  const f = fixture();
+  f.sources.clear();
+  const original = f.revision.definition;
+  const [id, text] = original.tables[0]!.fields;
+  let next = 10;
+  const uuid = () => "00000000-0000-4000-8000-" + String(next++).padStart(12, "0");
+  const tables = Array.from({ length: 10 }, (_, i) => ({
+    tableId: uuid(),
+    name: "List " + i,
+    sqlName: "list_" + i,
+    primaryKey: "id",
+    fields: [
+      { ...id!, fieldId: uuid() },
+      ...Array.from({ length: 120 }, (_, j) => ({
+        ...text!,
+        fieldId: uuid(),
+        name: "Field " + j,
+        sqlColumn: "field_" + j,
+      })),
+    ],
+  }));
+  const definition = parseDatasetDefinition({
+    ...original,
+    tables: [...original.tables, ...tables],
+  });
+  expect(Buffer.byteLength(JSON.stringify(definition, null, 2))).toBeGreaterThan(
+    DATASET_METADATA_MAX_BYTES,
+  );
+  const prepared = await f.handler("window", {
+    workspaceId: "workspace",
+    action: "prepareRecovery",
+    sourcePath: "C:/private/backup.dohc-recovery",
+  });
+  if (prepared.kind !== "recovery-prepared" || !prepared.recovery)
+    throw Error("missing preparation");
+  const { revision: _, ...claim } = prepared.recovery;
+  f.host.claimRecovery.mockResolvedValueOnce({ targetCursor: claim.sourceCursor });
+  f.host.approvedArtifacts.mockReturnValueOnce({
+    active: true,
+    revision: { ...f.revision, definition },
+    schemaSql: "SCHEMA",
+    operationSource: "OPERATIONS",
+  });
+  await expect(
+    f.handler("window", {
+      workspaceId: "workspace",
+      action: "claimRecovery",
+      ...claim,
+      oldHostStopped: true,
+    }),
+  ).resolves.toMatchObject({ datasetPath: "data/dataset.json" });
+  const saved = f.sources.get("data/dataset.json")!;
+  expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(DATASET_METADATA_MAX_BYTES);
+  expect(JSON.parse(saved)).toEqual(definition);
 });
 
 it("says a Collection changed when a recovery brings back an earlier one", async () => {
