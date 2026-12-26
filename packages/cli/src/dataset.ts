@@ -67,7 +67,8 @@ const selection = {
     )
     .optional(),
 };
-const pinned = { ...selection, revision: z.number().int().positive(), revisionSha256: sha256 };
+const revisionFields = { revision: z.number().int().positive(), revisionSha256: sha256 };
+const pinned = { ...selection, ...revisionFields };
 const file = z.unknown().transform((value, context) => {
   try {
     return parseAppBackendFile(value);
@@ -513,8 +514,7 @@ const DATASET_RULE_OPTIONS = {
     ...selection,
     action: z.literal("invoke"),
     operationId: identity,
-    revision: z.number().int().positive(),
-    revisionSha256: sha256,
+    ...revisionFields,
     input: inputJson("bulk").describe(
       "For a generated edit operation, pass { id, expectedVersion, values }. Use the row's id and version from the latest read and key values by field ID.",
     ),
@@ -529,8 +529,7 @@ const DATASET_RULE_OPTIONS = {
     ...selection,
     action: z.literal("invokeMany"),
     operationId: identity,
-    revision: z.number().int().positive(),
-    revisionSha256: sha256,
+    ...revisionFields,
     rows: z
       .array(z.object({ input: inputJson("bulk"), idempotencyKey: retryKey }).strict())
       .min(1)
@@ -708,8 +707,9 @@ const DATASET_REQUEST_OPTIONS = [
     read: z.object({ operationId: identity, fieldId: identity, input: json }).strict().optional(),
   }),
   datasetAction({
-    ...pinned,
+    ...selection,
     action: z.literal("createForm"),
+    ...revisionFields,
     tableId: identity,
     createOperationId: identity,
     appRoot: z.string().min(1).max(900),
@@ -1021,8 +1021,7 @@ export const DatasetBatchOutcome = z
 const DatasetHistoryUndo = z
   .object({
     operationId: identity,
-    revision: z.number().int().positive(),
-    revisionSha256: sha256,
+    ...revisionFields,
     recordId: z.union([z.string().min(1).max(512), z.number().int().safe()]),
     expectedVersion: z.number().int().positive().safe(),
     fields: z

@@ -3,8 +3,8 @@ import { stripWindowsAliasSuffix } from "./paths";
 import { isRecord } from "./records";
 import { fileVersionError, fileVersionReason } from "@dohc/workspace-contracts/file-version";
 import { HIDDEN_IN_NAMES, isSingleEmoji } from "@dohc/workspace-contracts/names";
-export type SiteKind = "static" | "package" | "configured";
-export type SiteConfidence = "high" | "medium" | "low";
+type SiteKind = "static" | "package" | "configured";
+type SiteConfidence = "high" | "medium" | "low";
 export type SitePackageManager = "pnpm" | "npm" | "yarn" | "bun";
 
 export interface SiteScripts {
@@ -51,7 +51,7 @@ export interface WorkspaceSiteSource {
   diagnostics?: readonly SiteDiagnostic[];
 }
 
-export interface DohcSiteConfig {
+interface DohcSiteConfig {
   type?: "app";
   title?: string;
   icon?: string;
@@ -79,7 +79,7 @@ interface ParsedDohcSiteConfig {
   declaredType?: string;
 }
 
-export type PackageJson = {
+type PackageJson = {
   name?: unknown;
   packageManager?: unknown;
   scripts?: unknown;
@@ -309,7 +309,7 @@ function getCandidate(candidates: Map<string, Candidate>, root: string): Candida
 // rule to a configured build.output — the two detectors reporting different
 // values for the identical dohc.json is a contract violation, not just an
 // inconsistency.
-export function safeRelativeConfigPath(value: string): string | undefined {
+function safeRelativeConfigPath(value: string): string | undefined {
   if (value.startsWith("/") || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("\\")) {
     return undefined;
   }
@@ -639,7 +639,7 @@ function packageScripts(pkg: PackageJson | null | undefined): Record<string, str
   return scripts;
 }
 
-export function hasWebDependency(pkg: PackageJson | null | undefined): boolean {
+function hasWebDependency(pkg: PackageJson | null | undefined): boolean {
   for (const name of packageDependencyNames(pkg)) {
     if (WEB_DEPENDENCIES.has(name)) return true;
   }
@@ -671,7 +671,7 @@ function includesWebScriptToken(haystack: string, token: string): boolean {
 // already does — testing only whether any script exists (rather than
 // whether one actually names a web dependency or tool) is a materially
 // looser test that disagrees with desktop's Sites view on the same input.
-export function hasWebScript(pkg: PackageJson | undefined): boolean {
+function hasWebScript(pkg: PackageJson | undefined): boolean {
   const scripts = packageScripts(pkg);
   return Object.entries(scripts).some(([name, value]) => {
     const haystack = `${name} ${value}`.toLowerCase();
@@ -705,7 +705,7 @@ function packageManagerFromString(value: unknown): SitePackageManager | undefine
   return undefined;
 }
 
-export function packageManagerFromFiles(
+function packageManagerFromFiles(
   names: ReadonlySet<string>,
   pkg?: PackageJson | null,
 ): SitePackageManager | undefined {
@@ -725,10 +725,6 @@ function detectSitePackageManager(
 
 function isFrameworkConfig(name: string): boolean {
   return FRAMEWORK_CONFIG_NAMES.has(name);
-}
-
-export function frameworkConfigName(names: ReadonlySet<string>): string | undefined {
-  return [...names].find(isFrameworkConfig);
 }
 
 function siteKind(candidate: Candidate): SiteKind {

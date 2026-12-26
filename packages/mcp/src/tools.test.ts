@@ -462,6 +462,28 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
+  it("resolves a built entry under its app and prefers configured output, then dist, before build", async () => {
+    await withWorkspace(async (ctx) => {
+      for (const dir of ["site", "build", "dist"]) {
+        await mkdir(join(ctx.root, "site", dir), { recursive: true });
+        await writeFile(join(ctx.root, "site", dir, "index.html"), "<title>Plans</title>");
+      }
+      const check = async (config: object, entry: string) => {
+        await writeFile(
+          join(ctx.root, "site/dohc.json"),
+          JSON.stringify({ type: "app", ...config }),
+        );
+        await expect(testApp(ctx, { appRoot: "site" })).resolves.toMatchObject({
+          ok: true,
+          app: { entry },
+        });
+      };
+      await check({ build: { output: "site" } }, "site/site/index.html");
+      await check({}, "site/dist/index.html");
+      await check({ preview: { entry: "site/build/index.html" } }, "site/build/index.html");
+    });
+  });
+
   it("dohc_create_app scaffolds an app that dohc_test_app passes", async () => {
     await withWorkspace(async (ctx) => {
       const result = await createApp(ctx, { appRoot: "finance/ledger", title: "Ledger" });

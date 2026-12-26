@@ -381,7 +381,7 @@ Available on an existing file in a received canvas with Edit access.
 - `path`: `string`. Required.
 - `content`: `string`. Required.
 - `encoding`: `"utf8" | "base64"`
-- `expectedSha256`: `string`
+- `expectedSha256`: `SHA-256 hex`
 
 Returns `{ ok: true, path, bytes, sha256, recipientCopy? }`. In a received canvas, recipientCopy explains how to send the local change for review. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.
 

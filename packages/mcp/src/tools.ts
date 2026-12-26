@@ -1833,6 +1833,7 @@ async function detectSiteAt(ctx: ToolContext, absolute: string, root: string, sc
   const dirents = await readdir(absolute, { withFileTypes: true }).catch(() => []);
   const sources: WorkspaceSiteSource[] = [];
   const outputs = new Set<string>();
+  let previewEntry: string | undefined;
   for (const dirent of dirents) {
     const name = dirent.name;
     const path = relativeJoin(root, name);
@@ -1848,12 +1849,14 @@ async function detectSiteAt(ctx: ToolContext, absolute: string, root: string, sc
         : { path };
     sources.push(source);
     if (name === "dohc.json" && source.body) {
-      const output = parseDohcSiteConfig(source.body, path).config?.build?.output;
-      if (output) outputs.add(output);
+      const { config } = parseDohcSiteConfig(source.body, path);
+      previewEntry = config?.preview?.entry;
+      if (config?.build?.output) outputs.add(config.build.output);
     }
   }
-  for (const dir of dirents) {
-    if (dir.isDirectory() && BUILD_OUTPUT_DIRS.includes(dir.name)) outputs.add(dir.name);
+  // The detector chooses the first built entry. Prefer the configured output, then dist, build, out.
+  for (const name of BUILD_OUTPUT_DIRS) {
+    if (dirents.some((dir) => dir.isDirectory() && dir.name === name)) outputs.add(name);
   }
   for (const output of outputs) {
     const path = relativeJoin(root, output + "/index.html");
@@ -1866,7 +1869,10 @@ async function detectSiteAt(ctx: ToolContext, absolute: string, root: string, sc
   if (!site) return null;
   // MCP returns workspace-relative entries and also lists the planned output.
   const realBuildOutputs = site.buildOutputs;
-  if (site.entry) site.entry = siteEntryPathFor(root, site.entry);
+  if (site.entry)
+    site.entry = previewEntry
+      ? siteEntryPathFor(root, previewEntry)
+      : relativeJoin(root, site.entry);
   if (site.configuredBuildOutput) {
     site.buildOutputs = [...new Set([site.configuredBuildOutput, ...realBuildOutputs])];
   }
