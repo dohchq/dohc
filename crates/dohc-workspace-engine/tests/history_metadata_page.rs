@@ -1,33 +1,9 @@
-use crate::common;
-
-use common::*;
-use dohc_engine_protocol::{
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
-};
+use crate::common::call;
+use crate::history_object_page::open;
+use dohc_engine_protocol::{transport::InProcessTransport, wire::WorkspaceHandle};
 use dohc_engine_testkit::ScratchDir;
-use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
+use dohc_workspace_engine::EngineService;
 use serde_json::{Value, json};
-use std::sync::Arc;
-
-async fn open(scratch: &ScratchDir) -> (InProcessTransport<EngineService>, WorkspaceHandle) {
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": "history-object"}),
-        ),
-    )
-    .await
-    .expect("open");
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
-    (transport, handle)
-}
 
 async fn seed(
     transport: &InProcessTransport<EngineService>,
@@ -37,6 +13,7 @@ async fn seed(
 ) {
     call(transport, handle, 100+index, "versionedText.write", json!({"versionId":"main","path":format!("{index}.md"),"text":"body must stay out of pages","origin":"api","momentId":format!("text-{index}"),"nowMs":at})).await;
 }
+
 async fn page(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
@@ -49,14 +26,14 @@ async fn page(
     }
     call(transport, handle, 1000, "history.page", params).await
 }
-async fn collect(
+
+async fn collect_text_ids(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
-    first: Value,
+    mut page: Value,
     limit: usize,
-) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut page = first;
-    let (mut text, mut protected, mut markers) = (Vec::new(), Vec::new(), Vec::new());
+) -> Vec<String> {
+    let mut text = Vec::new();
     for _ in 0..1000 {
         for m in page["moments"].as_array().unwrap() {
             assert!(
@@ -66,20 +43,20 @@ async fn collect(
             );
             text.push(m["momentId"].as_str().unwrap().to_owned());
         }
-        for m in page["protectedMoments"].as_array().unwrap() {
-            protected.push(m["id"].as_str().unwrap().to_owned());
-        }
-        for v in page["versionMarkers"].as_array().unwrap() {
-            markers.push(v["id"].as_str().unwrap().to_owned());
+        for field in ["protectedMoments", "versionMarkers"] {
+            for item in page[field].as_array().unwrap() {
+                assert!(item["id"].is_string(), "{field} entry missing id: {item}");
+            }
         }
         if page["nextCursor"].is_null() {
-            return (text, protected, markers);
+            return text;
         }
         let cursor = page["nextCursor"].clone();
         page = self::page(transport, handle, Some(cursor), limit).await;
     }
     panic!("history failed to progress");
 }
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fenced_pages_do_not_repeat_or_skip_under_concurrent_writes_and_tip_rollback() {
     let scratch = ScratchDir::new().unwrap();
@@ -102,7 +79,7 @@ async fn fenced_pages_do_not_repeat_or_skip_under_concurrent_writes_and_tip_roll
         seed(&transport, &handle, 20, 10000),
         seed(&transport, &handle, 21, 99)
     );
-    let (text, _, _) = collect(&transport, &handle, first, 1).await;
+    let text = collect_text_ids(&transport, &handle, first, 1).await;
     assert_eq!(
         text,
         vec![
@@ -111,7 +88,7 @@ async fn fenced_pages_do_not_repeat_or_skip_under_concurrent_writes_and_tip_roll
     );
     let refreshed = page(&transport, &handle, None, 50).await;
     assert!(refreshed["startCursor"]["textFence"].as_i64().unwrap() > fence.as_i64().unwrap());
-    let refreshed = collect(&transport, &handle, refreshed, 50).await.0;
+    let refreshed = collect_text_ids(&transport, &handle, refreshed, 50).await;
     assert!(refreshed.contains(&"text-20".into()) && refreshed.contains(&"text-21".into()));
     assert!(!refreshed.contains(&"text-7".into()));
 }

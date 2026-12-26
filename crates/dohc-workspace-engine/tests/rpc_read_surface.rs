@@ -7,8 +7,8 @@ use crate::common;
 
 use common::*;
 use dohc_engine_protocol::{
+    error::ErrorCode,
     transport::{EngineTransport, InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
 };
 use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::EngineService;
@@ -18,29 +18,6 @@ use std::time::Duration;
 
 const WORKSPACE_ID: &str = "ws-rpc-read-surface";
 const WAIT: Duration = Duration::from_secs(20);
-
-async fn flush_until(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    id: &mut u64,
-    what: &str,
-    mut check: impl AsyncFnMut(&mut u64) -> bool,
-) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        *id += 1;
-        let flushed = call(transport, handle, *id, "capture.flush", json!({})).await;
-        assert_eq!(flushed["settled"], json!(true), "flush must settle");
-        if check(id).await {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for {what}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
@@ -66,38 +43,13 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     write_file(scratch.path(), "big.env", big_secret.as_bytes());
 
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": WORKSPACE_ID,
-            }),
-        ),
+        1,
+        json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID}),
     )
-    .await
-    .expect("open");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
-    let mut id: u64 = 10;
-
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        id += 1;
-        let status = call(&transport, &handle, id, "watcher.status", json!({})).await;
-        if status["phase"] == json!("ready") {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "startup capture never became ready: {status}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    .await;
+    let mut id = wait_until_capture_ready(&transport, &handle, 11, WAIT).await;
 
     let active = call(&transport, &handle, 2, "versions.active", json!({})).await;
     assert_eq!(active["id"], json!("main"));
@@ -131,40 +83,43 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
 
     // versionedText.list eventually shows all three text-surface paths with
     // the right kinds (the baseline capture is asynchronous).
-    let transport_ref = &transport;
-    let handle_ref = &handle;
-    flush_until(
-        &transport,
-        &handle,
-        &mut id,
-        "text list to contain captured + rpc + binary heads",
-        async |id: &mut u64| {
-            *id += 1;
-            let files = call(
-                transport_ref,
-                handle_ref,
-                *id,
-                "versionedText.list",
-                json!({ "versionId": "main" }),
-            )
-            .await;
-            let by_path: Vec<(String, String)> = files["files"]
-                .as_array()
-                .expect("files array")
-                .iter()
-                .map(|file| {
-                    (
-                        file["path"].as_str().expect("path").to_owned(),
-                        file["contentKind"].as_str().expect("kind").to_owned(),
-                    )
-                })
-                .collect();
-            by_path.contains(&("notes/a.md".to_owned(), "text".to_owned()))
-                && by_path.contains(&("rpc/written.md".to_owned(), "text".to_owned()))
-                && by_path.contains(&("img.png".to_owned(), "binary".to_owned()))
-        },
-    )
-    .await;
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        id += 1;
+        let flushed = call(&transport, &handle, id, "capture.flush", json!({})).await;
+        assert_eq!(flushed["settled"], json!(true), "flush must settle");
+        id += 1;
+        let list = call(
+            &transport,
+            &handle,
+            id,
+            "versionedText.list",
+            json!({ "versionId": "main" }),
+        )
+        .await;
+        let files: Vec<_> = list["files"]
+            .as_array()
+            .expect("files array")
+            .iter()
+            .map(|file| {
+                (
+                    file["path"].as_str().expect("path"),
+                    file["contentKind"].as_str().expect("kind"),
+                )
+            })
+            .collect();
+        if files.contains(&("notes/a.md", "text"))
+            && files.contains(&("rpc/written.md", "text"))
+            && files.contains(&("img.png", "binary"))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "expected captured text, written text and binary heads, got {files:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 
     // Capture accepts text through 128 KiB, and the text-read endpoint passes
     // that same cap to the one-query hydrator. The unrelated 48 KiB
@@ -239,10 +194,7 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     )
     .await;
     assert_eq!(binary["byteLength"], json!(7));
-    assert_eq!(
-        binary["bytesBase64"],
-        json!(base64_encode(&[0x89, 0x50, 0x4E, 0x47, 0x00, 0xFF, 0x01]))
-    );
+    assert_eq!(binary["bytesBase64"], "iVBORwD/AQ==");
     id += 1;
     let text_as_binary = call(
         &transport,
@@ -275,21 +227,16 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     assert!(big["sha256"].is_string());
 
     id += 1;
-    let unknown_version = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                id,
-                "versionedText.list",
-                Some(handle.clone()),
-                json!({ "versionId": "no-such-version" }),
-            ),
-        )
-        .await;
-    assert!(
-        unknown_version.is_err(),
-        "listing an unknown version must refuse, not read as empty"
-    );
+    let unknown_version = call_error(
+        &transport,
+        &handle,
+        id,
+        "versionedText.list",
+        json!({ "versionId": "no-such-version" }),
+    )
+    .await;
+    assert_eq!(unknown_version.code, ErrorCode::InvalidParams);
+    assert_eq!(unknown_version.message, "version-not-found");
 
     id += 1;
     let moments = call(
@@ -462,13 +409,9 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
         ),
     ] {
         id += 1;
-        let ordinary = transport
-            .call(
-                RequestContext::unbounded(),
-                request(id, method, Some(handle.clone()), params),
-            )
-            .await;
-        assert!(ordinary.is_err(), "{method} refuses an ordinary path");
+        let ordinary = call_error(&transport, &handle, id, method, params).await;
+        assert_eq!(ordinary.code, ErrorCode::InvalidParams, "{method}");
+        assert_eq!(ordinary.message, "not a secret path", "{method}");
     }
 
     // Fail closed: live secret state with a missing key file is
@@ -480,21 +423,16 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     )
     .expect("remove key file");
     id += 1;
-    let keyless = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                id,
-                "secrets.materialize",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": ".env" }),
-            ),
-        )
-        .await;
-    assert!(
-        keyless.is_err(),
-        "secret state without a key must fail closed"
-    );
+    let keyless = call_error(
+        &transport,
+        &handle,
+        id,
+        "secrets.materialize",
+        json!({ "versionId": "main", "path": ".env" }),
+    )
+    .await;
+    assert_eq!(keyless.code, ErrorCode::Internal);
+    assert_eq!(keyless.message, "secret key unavailable");
 
     id += 1;
     transport
@@ -506,23 +444,12 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
         .expect("close");
 
     let fresh = ScratchDir::new().expect("fresh scratch");
-    let opened = call_with_busy_retry(
+    let fresh_handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            id + 1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": fresh.path().to_string_lossy(),
-                "workspaceId": "rpc-read-fresh",
-            }),
-        ),
+        id + 1,
+        json!({"rootDir": fresh.path().to_string_lossy(), "workspaceId": "rpc-read-fresh"}),
     )
-    .await
-    .expect("fresh open");
-    let fresh_handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("fresh handle");
+    .await;
     let active = call(
         &transport,
         &fresh_handle,
@@ -534,21 +461,16 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
     assert!(active.is_null());
     // With NO versions at all, materialize refuses like every sibling
     // read — the error surface must not depend on whether a key exists.
-    let no_version = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                id + 3,
-                "secrets.materialize",
-                Some(fresh_handle.clone()),
-                json!({ "versionId": "main", "path": ".env" }),
-            ),
-        )
-        .await;
-    assert!(
-        no_version.is_err(),
-        "an unknown version refuses even keyless-and-stateless"
-    );
+    let no_version = call_error(
+        &transport,
+        &fresh_handle,
+        id + 3,
+        "secrets.materialize",
+        json!({ "versionId": "main", "path": ".env" }),
+    )
+    .await;
+    assert_eq!(no_version.code, ErrorCode::InvalidParams);
+    assert_eq!(no_version.message, "invalid-version");
     call(
         &transport,
         &fresh_handle,
@@ -581,9 +503,4 @@ async fn the_read_surface_reflects_rpc_writes_and_autonomous_capture() {
         )
         .await
         .expect("fresh close");
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }

@@ -40,22 +40,6 @@ async fn open(
     })
 }
 
-async fn call(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    id: u64,
-    method: &str,
-) -> Value {
-    call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(id, method, Some(handle.clone()), json!({})),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{method} failed: {error:?}"))
-    .result
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn read_attachment_over_a_full_owner_cannot_reach_mutating_methods() {
     let scratch = ScratchDir::new().expect("scratch");
@@ -121,7 +105,7 @@ async fn read_attachment_over_a_full_owner_cannot_reach_mutating_methods() {
         .result;
     assert!(written["moment"]["momentId"].is_string());
 
-    let history = common::call(
+    let history = call(
         &transport,
         &cli,
         5,
@@ -134,7 +118,7 @@ async fn read_attachment_over_a_full_owner_cannot_reach_mutating_methods() {
         history["moments"][0]["momentId"],
         written["moment"]["momentId"]
     );
-    let detail = common::call(
+    let detail = call(
         &transport,
         &cli,
         6,
@@ -164,8 +148,8 @@ async fn read_attachment_over_a_full_owner_cannot_reach_mutating_methods() {
             "{method}"
         );
     }
-    call(&transport, &cli, 14, "workspace.close").await;
-    call(&transport, &desktop, 15, "workspace.close").await;
+    call(&transport, &cli, 14, "workspace.close", json!({})).await;
+    call(&transport, &desktop, 15, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -191,7 +175,7 @@ async fn read_attach_preserves_workspace_id_binding() {
         "workspace root is already bound to another workspace"
     );
 
-    call(&transport, &desktop, 3, "workspace.close").await;
+    call(&transport, &desktop, 3, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -201,7 +185,7 @@ async fn full_write_intent_still_rejects_a_live_read_only_owner() {
     let seed = open(&transport, &scratch, 1, WORKSPACE_ID, json!({}))
         .await
         .expect("seed full open");
-    call(&transport, &seed, 2, "workspace.close").await;
+    call(&transport, &seed, 2, "workspace.close", json!({})).await;
     let read_only = open(
         &transport,
         &scratch,
@@ -221,5 +205,5 @@ async fn full_write_intent_still_rejects_a_live_read_only_owner() {
         "workspace root is already open in a different mode"
     );
 
-    call(&transport, &read_only, 5, "workspace.close").await;
+    call(&transport, &read_only, 5, "workspace.close", json!({})).await;
 }

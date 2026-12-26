@@ -4,6 +4,7 @@ use base64::Engine as _;
 use common::*;
 use dohc_engine_collab::Ydoc;
 use dohc_engine_protocol::{
+    error::ErrorCode,
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
@@ -14,10 +15,16 @@ use std::sync::Arc;
 
 async fn open(scratch: &ScratchDir) -> (InProcessTransport<EngineService>, WorkspaceHandle) {
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(&transport, RequestContext::unbounded(), request(1, "workspace.open", None,
-        json!({"workspaceId":"authors", "rootDir":scratch.path().to_string_lossy(), "captureMode":"none"})))
-        .await.unwrap();
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    let handle = open_workspace(
+        &transport,
+        1,
+        json!({
+            "workspaceId": "authors",
+            "rootDir": scratch.path().to_string_lossy(),
+            "captureMode": "none",
+        }),
+    )
+    .await;
     call(
         &transport,
         &handle,
@@ -36,6 +43,7 @@ fn typed_by(person: &str) -> Value {
 
 fn record_update(
     id: u64,
+    key: &str,
     handle: &WorkspaceHandle,
     opened: &Value,
     update: &str,
@@ -49,9 +57,7 @@ fn record_update(
         .as_object_mut()
         .unwrap()
         .extend(author.as_object().unwrap().clone());
-    let mut original = request(id, "ydoc.recordUpdate", Some(handle.clone()), params);
-    original.idempotency_key = Some(format!("update-{id}"));
-    original
+    keyed_request(id, "ydoc.recordUpdate", Some(handle.clone()), key, params)
 }
 
 #[tokio::test]
@@ -61,16 +67,26 @@ async fn main_named_people_survive_retry_and_restart() {
     let opened = call(&transport,&handle,5,"ydoc.open",json!({"versionId":"main","path":"note.txt","contentKind":"plaintext","seedFromArtifact":false})).await;
     let doc = Ydoc::wire();
     let first = base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(0, "a"));
-    let mut original = record_update(6, &handle, &opened, &first, typed_by("alice"));
-    original.idempotency_key = Some("original-alice".into());
+    let key = "original-alice";
+    let original = record_update(6, key, &handle, &opened, &first, typed_by("alice"));
     transport
         .call(RequestContext::unbounded(), original)
         .await
         .unwrap();
     let agent = base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(1, "b"));
+    let agent_update = record_update(
+        7,
+        "update-7",
+        &handle,
+        &opened,
+        &agent,
+        json!({
+            "actorOriginId": "declared-agent",
+            "attribution": {"actorKind": "agent", "onBehalfOf": "bob", "depth": 0},
+        }),
+    );
     transport
-        .call(RequestContext::unbounded(), record_update(7, &handle, &opened, &agent,
-            json!({"actorOriginId":"declared-agent", "attribution":{"actorKind":"agent","onBehalfOf":"bob","depth":0}})))
+        .call(RequestContext::unbounded(), agent_update)
         .await
         .unwrap();
     call(
@@ -86,21 +102,19 @@ async fn main_named_people_survive_retry_and_restart() {
 
     let (restarted, handle) = open(&scratch).await;
     let resumed = call(&restarted,&handle,10,"ydoc.open",json!({"versionId":"main","path":"note.txt","contentKind":"plaintext","seedFromArtifact":false})).await;
-    let mut replay = record_update(11, &handle, &resumed, &first, typed_by("alice"));
-    replay.idempotency_key = Some("original-alice".into());
+    let replay = record_update(11, key, &handle, &resumed, &first, typed_by("alice"));
     let response = restarted
-        .call(RequestContext::unbounded(), replay.clone())
+        .call(RequestContext::unbounded(), replay)
         .await
         .unwrap();
     assert_eq!(response.result["deduped"], true);
-    let mut relabeled = record_update(12, &handle, &resumed, &first, typed_by("bob"));
-    relabeled.idempotency_key = Some("original-alice".into());
-    assert!(
-        restarted
-            .call(RequestContext::unbounded(), relabeled)
-            .await
-            .is_err()
-    );
+    let relabeled = record_update(12, key, &handle, &resumed, &first, typed_by("bob"));
+    let error = restarted
+        .call(RequestContext::unbounded(), relabeled)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+    assert_eq!(error.message, "idempotency-key-reuse-mismatch");
     call(
         &restarted,
         &handle,

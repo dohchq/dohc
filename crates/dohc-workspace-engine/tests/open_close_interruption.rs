@@ -14,7 +14,7 @@ use dohc_workspace_engine::EngineService;
 use serde_json::{Value, json};
 
 struct Harness {
-    transport: Arc<InProcessTransport<EngineService>>,
+    transport: InProcessTransport<EngineService>,
     ids: AtomicU64,
 }
 
@@ -120,30 +120,26 @@ fn lcg(state: &mut u64) -> u64 {
 async fn an_interrupted_open_or_close_never_strands_the_workspace_db() {
     let scratch_t = ScratchDir::new().expect("scratch t");
     let scratch_s = ScratchDir::new().expect("scratch s");
-    let root_t = scratch_t.path().to_string_lossy().to_string();
-    let root_s = scratch_s.path().to_string_lossy().to_string();
+    let root_t = scratch_t.path().to_string_lossy().into_owned();
+    let smoke_root = scratch_s.path().to_string_lossy().into_owned();
 
     let harness = Arc::new(Harness {
-        transport: Arc::new(InProcessTransport::new(Arc::new(EngineService::new()))),
+        transport: InProcessTransport::new(Arc::new(EngineService::new())),
         ids: AtomicU64::new(1),
     });
 
     // Concurrent second workspace on the same service, like the desktop
     // lifecycle's startup smoke racing the first real open.
     let smoke_harness = Arc::clone(&harness);
-    let smoke_root = root_s.clone();
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(());
     let smoke = tokio::spawn(async move {
         let mut round = 0_u32;
-        while !*stop_rx.borrow() {
+        while matches!(stop_rx.has_changed(), Ok(false)) {
             round += 1;
             let at = format!("smoke round {round}");
             let handle =
                 open_until_success(&smoke_harness, &smoke_root, "interrupt-smoke", &at).await;
             close_until_settled(&smoke_harness, handle, &at).await;
-            if stop_rx.has_changed().unwrap_or(true) {
-                break;
-            }
         }
     });
 
@@ -207,6 +203,6 @@ async fn an_interrupted_open_or_close_never_strands_the_workspace_db() {
         .await;
     }
 
-    let _ = stop_tx.send(true);
+    let _ = stop_tx.send(());
     smoke.await.expect("smoke loop");
 }

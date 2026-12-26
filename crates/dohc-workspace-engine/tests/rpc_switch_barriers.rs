@@ -23,33 +23,6 @@ async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_| panic!("{what} timed out"))
 }
 
-async fn wait_until_capture_ready(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    mut id: u64,
-) {
-    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
-    loop {
-        let status = call_with_busy_retry(
-            transport,
-            RequestContext::unbounded(),
-            request(id, "watcher.status", Some(handle.clone()), json!({})),
-        )
-        .await
-        .expect("watcher.status");
-        id += 1;
-        if status.result["phase"] == json!("ready") {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "startup capture never became ready: {}",
-            status.result
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
 async fn fixture(
     name: &str,
     service: EngineService,
@@ -63,26 +36,16 @@ async fn fixture(
     std::fs::write(scratch.path().join("notes.md"), "main base").expect("seed disk");
     let workspace_id = format!("ws-switch-barrier-{name}");
     let transport = Arc::new(InProcessTransport::new(Arc::new(service)));
-    let opened = bounded(
+    let handle = bounded(
         "workspace.open",
-        call_with_busy_retry(
+        open_workspace(
             &transport,
-            RequestContext::unbounded(),
-            request(
-                1,
-                "workspace.open",
-                None,
-                json!({
-                    "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": workspace_id,
-                }),
-            ),
+            1,
+            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id}),
         ),
     )
-    .await
-    .expect("open");
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
-    wait_until_capture_ready(&transport, &handle, 1_000_000).await;
+    .await;
+    wait_until_capture_ready(&transport, &handle, 1_000_000, TEST_TIMEOUT).await;
     (scratch, transport, handle, workspace_id)
 }
 
@@ -93,17 +56,7 @@ async fn call(
     method: &str,
     params: Value,
 ) -> Value {
-    bounded(
-        method,
-        call_with_busy_retry(
-            transport,
-            RequestContext::unbounded(),
-            request(id, method, Some(handle.clone()), params),
-        ),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{method}: {error:?}"))
-    .result
+    bounded(method, common::call(transport, handle, id, method, params)).await
 }
 
 async fn call_error(
@@ -115,14 +68,9 @@ async fn call_error(
 ) -> dohc_engine_protocol::error::WireError {
     bounded(
         method,
-        call_with_busy_retry(
-            transport,
-            RequestContext::unbounded(),
-            request(id, method, Some(handle.clone()), params),
-        ),
+        common::call_error(transport, handle, id, method, params),
     )
     .await
-    .expect_err(method)
 }
 
 async fn create_feature(
@@ -451,26 +399,15 @@ async fn create_named_fails_closed_for_a_persisted_unsettled_plaintext_lineage()
     )
     .await;
     call(&transport, &handle, 4, "workspace.close", json!({})).await;
-    let reopened = bounded(
+    let handle = bounded(
         "workspace reopen",
-        call_with_busy_retry(
+        open_workspace(
             &transport,
-            RequestContext::unbounded(),
-            request(
-                5,
-                "workspace.open",
-                None,
-                json!({
-                    "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": workspace_id,
-                }),
-            ),
+            5,
+            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id}),
         ),
     )
-    .await
-    .expect("workspace reopen");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(reopened.result["workspace"].clone()).expect("workspace handle");
+    .await;
     let healthy = call(
         &transport,
         &handle,

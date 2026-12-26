@@ -1,34 +1,12 @@
 //! A tracked large file stays on this computer while the rest of the home
 //! syncs: two devices with real folders and capture, and one relay.
+use super::folder_case::{push, unclaimed_device};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::large_files::{FILM, LARGE, content, head, save, store, track_film};
 
-async fn device(relay: &FakeRelay) -> Home {
-    let home = Home::on_relay(json!({
-        "baseUrl": relay.base_url,
-        "bearerToken": BEARER,
-        "allowInsecureLoopbackForTests": true,
-    }))
-    .await;
-    home.call("versions.ensureMain", json!({"workspaceId": WS}))
-        .await;
-    home
-}
-
 async fn claim(home: &Home) {
     home.call("sync.claim", json!({"workspaceId": WS})).await;
-}
-
-/// Send everything `home` has, and let the other device pull it.
-async fn push(home: &Home, relay: &FakeRelay) {
-    loop {
-        let sent = home.call("sync.push", json!({"workspaceId": WS})).await;
-        if sent["hasMore"] != true {
-            break;
-        }
-    }
-    publish_pushed_ops(relay, WS, &home.scratch);
 }
 
 async fn pull(home: &Home) {
@@ -112,9 +90,8 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
                    JOIN large_files USING (object_id) WHERE m.after_binary_sha256 IS NOT NULL",
             )?
             .query_map([], |row| row.get(0))?
-            .collect()
+            .collect::<Result<_, rusqlite::Error>>()
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert!(large.len() > 10, "{large:?}");
     let waiting: i64 = store(home)
@@ -125,7 +102,6 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
                 |row| row.get(0),
             )
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert_eq!(waiting, 0);
     let sent = serde_json::to_string(&relay.state.lock().unwrap().workspace_ops).unwrap();
@@ -139,8 +115,8 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
 /// joins sync with all of it already in its History.
 async fn a_large_file_stays_here(claim_first: bool) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&there).await;
     if claim_first {
         claim(&here).await;
@@ -166,7 +142,6 @@ async fn a_large_file_stays_here(claim_first: bool) {
                 |row| row.get(0),
             )
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert_eq!(forked_from, "note.md");
     save(&there, "reply.md", b"from the other device\n").await;
@@ -213,8 +188,8 @@ async fn send_large(home: &Home, relay: &FakeRelay) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
@@ -246,17 +221,14 @@ async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
 /// The other device's file takes the name, and the large file moves beside it.
 async fn another_device_takes_the_name(theirs: &str) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
     // The first free name is in use.
     save(&here, "film (this computer).mov", b"\xff another file").await;
 
-    if let Some((folder, _)) = theirs.split_once('/') {
-        std::fs::create_dir(there.root().join(folder)).unwrap();
-    }
     save(&there, theirs, b"theirs").await;
     push(&there, &relay).await;
     pull(&here).await;
@@ -307,8 +279,8 @@ const BESIDE: &str = "film (this computer).mov";
 /// came without the film.
 async fn another_device_takes_the_name_in_a_version(theirs: &str) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
@@ -318,9 +290,6 @@ async fn another_device_takes_the_name_in_a_version(theirs: &str) {
     there.switch(&draft).await.unwrap();
     assert_eq!(there.listing(), Vec::<String>::new());
 
-    if let Some((folder, _)) = theirs.split_once('/') {
-        std::fs::create_dir(there.root().join(folder)).unwrap();
-    }
     save(&there, theirs, b"theirs").await;
     push(&there, &relay).await;
     pull(&here).await;
@@ -352,15 +321,12 @@ async fn a_large_file_in_a_version_moves_beside_another_devices_folder() {
 
 /// This device has the film, and another has sent files with these names.
 async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
-    let mut here = device(relay).await;
-    let there = device(relay).await;
+    let mut here = unclaimed_device(relay).await;
+    let there = unclaimed_device(relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
     for path in theirs {
-        if let Some((folder, _)) = path.split_once('/') {
-            std::fs::create_dir(there.root().join(folder)).unwrap();
-        }
         save(&there, path, path.as_bytes()).await;
     }
     push(&there, relay).await;
@@ -422,17 +388,11 @@ async fn pull_fails(here: &Home) {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_page_waits_for_a_large_file_in_use() {
-    use std::os::windows::fs::OpenOptionsExt;
-    const SHARE_READ_AND_WRITE: u32 = 3;
     let relay = FakeRelay::start(RelayState::default());
     let mut here = film_and_their_files(&relay, &["before.md", FILM, "after.md"]).await;
     let edit = b"\xffcut down";
     std::fs::write(here.root().join(FILM), edit).unwrap();
-    let in_use = std::fs::File::options()
-        .read(true)
-        .share_mode(SHARE_READ_AND_WRITE)
-        .open(here.root().join(FILM))
-        .unwrap();
+    let in_use = folder_case::keep_open(&here, FILM);
     for _ in 0..2 {
         pull_fails(&here).await;
         here.look().await;

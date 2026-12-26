@@ -1,13 +1,16 @@
 //! Daemon-owned Y.Doc sessions over the in-process transport, with real
 //! domain writes, materialization, capture, and leases.
 
-use crate::common;
+use crate::common::{
+    self,
+    ydoc::{call_ydoc_with_blob, image_update},
+};
 
 use base64::Engine as _;
 use common::*;
 use dohc_engine_collab::{BaseRelayCoordinate, ClaimOutcome, ContentKind, DocKey, Ydoc};
 use dohc_engine_protocol::{
-    error::ErrorCode,
+    error::{ErrorCode, WireError},
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
@@ -18,151 +21,52 @@ use dohc_workspace_engine::EngineService;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-async fn call_ydoc_with_blob(
-    service: &EngineService,
-    handle: &WorkspaceHandle,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> (Value, Vec<u8>) {
-    let output = service_call_with_busy_retry(
-        service,
-        RequestContext::unbounded().with_capability("blobs"),
-        request(id, method, Some(handle.clone()), params),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{method} failed: {error:?}"));
-    assert_eq!(output.response.id, id);
-    assert!(
-        output.response.result.get("initialUpdateBase64").is_none(),
-        "{method} must not duplicate the Y.Doc state in JSON"
-    );
-    let egress = output
-        .blob_egress
-        .unwrap_or_else(|| panic!("{method} did not return blob egress"));
-    assert_eq!(egress.stream_id, id);
-    assert_eq!(
-        egress.sha256,
-        dohc_engine_storage::hex_sha256(&egress.bytes),
-        "{method} blob digest"
-    );
-    (output.response.result, egress.bytes)
-}
-
 async fn open_workspace(
     transport: &InProcessTransport<EngineService>,
     scratch: &ScratchDir,
     workspace_id: &str,
     id: u64,
 ) -> WorkspaceHandle {
-    open_workspace_with_capture_mode(transport, scratch, workspace_id, id, None).await
+    let handle = common::open_workspace(
+        transport,
+        id,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": workspace_id,
+        }),
+    )
+    .await;
+    wait_until_capture_ready(
+        transport,
+        &handle,
+        id.saturating_add(1_000_000),
+        Duration::from_secs(20),
+    )
+    .await;
+    handle
 }
 
-async fn open_workspace_with_capture_mode(
+/// Inspect the first refusal, including transient errors, without the busy retry.
+async fn call_error_once(
     transport: &InProcessTransport<EngineService>,
-    scratch: &ScratchDir,
-    workspace_id: &str,
+    handle: &WorkspaceHandle,
     id: u64,
-    capture_mode: Option<&str>,
-) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-                "captureMode": capture_mode,
-            }),
-        ),
-    )
-    .await
-    .expect("workspace open");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle");
-    if capture_mode == Some("none") {
-        // workspace.open awaits startup replay even when capture is disabled.
-        return handle;
-    }
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut status_id = id.saturating_add(1_000_000);
-    loop {
-        let status = call_with_busy_retry(
-            transport,
+    method: &str,
+    params: Value,
+    expected: &str,
+) -> WireError {
+    transport
+        .call(
             RequestContext::unbounded(),
-            request(status_id, "watcher.status", Some(handle.clone()), json!({})),
+            request(id, method, Some(handle.clone()), params),
         )
         .await
-        .expect("watcher.status");
-        status_id += 1;
-        if status.result["phase"] == json!("ready") {
-            return handle;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "startup capture never became ready: {}",
-            status.result
-        );
-        tokio::task::yield_now().await;
-    }
+        .expect_err(expected)
 }
 
 fn plaintext_update(text: &str) -> String {
     let doc = Ydoc::wire();
     base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(0, text))
-}
-
-fn image_scene_update_with_asset_record(
-    asset_id: &str,
-    mime_type: &str,
-    asset_ref: &str,
-    sha256: &str,
-) -> String {
-    let portable = serde_json::to_string(&json!({
-        "type": "excalidraw",
-        "version": 2,
-        "source": "https://excalidraw.com",
-        "elements": [{
-            "id": "image-element",
-            "type": "image",
-            "version": 1,
-            "versionNonce": 1,
-            "isDeleted": false,
-            "index": "a0",
-            "fileId": asset_id
-        }],
-        "appState": {},
-        "files": {
-            (asset_id): {
-                "id": asset_id,
-                "mimeType": mime_type,
-                "dataURL": format!("data:{mime_type};base64,AQIDBA=="),
-                "created": 12
-            }
-        }
-    }))
-    .expect("portable image scene");
-    let imported = dohc_engine_collab::import_portable_scene(&portable).expect("scene import");
-    let mut records = BTreeMap::new();
-    records.insert(
-        asset_id.to_owned(),
-        serde_json::to_string(&json!({
-            "created": 12,
-            "id": asset_id,
-            "mimeType": mime_type,
-            "ref": asset_ref,
-            "sha256": sha256
-        }))
-        .expect("asset record"),
-    );
-    let assets = dohc_engine_collab::encode_scene_asset_records(&records).expect("asset update");
-    base64::engine::general_purpose::STANDARD.encode(
-        dohc_engine_collab::merge_updates(&[imported.initial_update, assets])
-            .expect("merged scene update"),
-    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -197,8 +101,12 @@ async fn scene_open_rejects_forged_asset_namespace_without_a_writable_fallback()
         json!({
             "expectedLineageClaimId": opened["lineageClaimId"],
             "sessionId": opened["sessionId"],
-            "updateBase64": image_scene_update_with_asset_record(
-                "image-file", "image/png", "unrelated/user-image.png", &sha256
+            "updateBase64": image_update(
+                &json!({
+                    "id": "image-file", "mimeType": "image/png", "created": 12,
+                    "ref": "unrelated/user-image.png", "sha256": sha256
+                }),
+                "image-element",
             )
         }),
     )
@@ -261,6 +169,21 @@ fn put_image_params(opened: &Value, id: &str, mime_type: &str, bytes: &[u8]) -> 
     })
 }
 
+async fn flush_until_settled(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut id = 100;
+    while call(transport, handle, id, "capture.flush", json!({})).await["settled"] != json!(true) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+}
+
 /// A drawing's lineage outlives its file. While the file is there, unsaved
 /// strokes stop a new version, which would not hold them. Once History ends in
 /// its deletion, the new version has no such file to be stale.
@@ -287,12 +210,7 @@ async fn a_deleted_sketch_with_unsaved_strokes_does_not_stop_a_new_version() {
         json!({
             "sessionId": opened["sessionId"],
             "expectedLineageClaimId": opened["lineageClaimId"],
-            "updateBase64": image_scene_update_with_asset_record(
-                "image-file",
-                "image/png",
-                put["asset"]["ref"].as_str().unwrap(),
-                put["asset"]["sha256"].as_str().unwrap(),
-            ),
+            "updateBase64": image_update(&put["asset"], "image-element"),
         }),
     )
     .await;
@@ -342,16 +260,7 @@ async fn a_deleted_sketch_with_unsaved_strokes_does_not_stop_a_new_version() {
 
     std::fs::remove_file(scratch.path().join("board.excalidraw")).expect("delete the sketch");
     call(&transport, &handle, 7, "capture.reconcile", json!({})).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    let mut id = 100;
-    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never settled"
-        );
-        id += 1;
-    }
+    flush_until_settled(&transport, &handle).await;
     let made = call(&transport, &handle, 500, "versions.createNamed", create).await;
     assert_eq!(made["name"], json!("Ideas"), "{made}");
 }
@@ -387,12 +296,7 @@ async fn an_added_sketch_image_is_stored_saved_and_reopened() {
         json!({
             "sessionId": opened["sessionId"],
             "expectedLineageClaimId": opened["lineageClaimId"],
-            "updateBase64": image_scene_update_with_asset_record(
-                "image-file",
-                "image/png",
-                asset["ref"].as_str().unwrap(),
-                asset["sha256"].as_str().unwrap(),
-            ),
+            "updateBase64": image_update(asset, "image-element"),
         }),
     )
     .await;
@@ -419,16 +323,7 @@ async fn an_added_sketch_image_is_stored_saved_and_reopened() {
 
     // Someone deletes the image's file, then adds the same image again.
     std::fs::remove_file(&file).expect("delete image file");
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-    let mut id = 100;
-    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never settled"
-        );
-        id += 1;
-    }
+    flush_until_settled(&transport, &handle).await;
     let again = call(
         &transport,
         &handle,
@@ -497,12 +392,7 @@ async fn a_sketch_image_is_refused_before_the_sketch_could_not_be_saved() {
         json!({
             "sessionId": opened["sessionId"],
             "expectedLineageClaimId": opened["lineageClaimId"],
-            "updateBase64": image_scene_update_with_asset_record(
-                "image-file",
-                "image/png",
-                put["asset"]["ref"].as_str().unwrap(),
-                put["asset"]["sha256"].as_str().unwrap(),
-            ),
+            "updateBase64": image_update(&put["asset"], "image-element"),
         }),
     )
     .await;
@@ -603,22 +493,19 @@ async fn ydoc_open_rejects_secret_paths() {
     let transport = InProcessTransport::new(service);
     let handle = open_workspace(&transport, &scratch, "ws-rpc-ydoc-secret", 1).await;
 
-    let error = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                2,
-                "ydoc.open",
-                Some(handle),
-                json!({
-                    "versionId": "main",
-                    "path": ".env.local",
-                    "contentKind": "plaintext"
-                }),
-            ),
-        )
-        .await
-        .expect_err("a secret path must never enter a plaintext Y.Doc session");
+    let error = call_error_once(
+        &transport,
+        &handle,
+        2,
+        "ydoc.open",
+        json!({
+            "versionId": "main",
+            "path": ".env.local",
+            "contentKind": "plaintext"
+        }),
+        "a secret path must never enter a plaintext Y.Doc session",
+    )
+    .await;
 
     assert_eq!(error.code, ErrorCode::InvalidParams);
     assert_eq!(error.message, "invalid Y.Doc path");
@@ -659,28 +546,16 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
     assert_eq!(opened["seedContent"], json!("before"));
     let session_id = opened["sessionId"].as_str().expect("session id");
     let object_id = opened["objectId"].as_str().expect("object id");
-    assert!(session_id.starts_with("ydoc-"));
-    // ydoc-<pid:x>-<boot_ms:x>-<seq:016x>: the epoch keeps ids unique
-    // across daemon lifetimes (they seed persisted idempotency keys).
-    assert!(
-        session_id
-            .rsplit('-')
-            .next()
-            .is_some_and(|seq| seq.len() == 16 && seq.chars().all(|c| c.is_ascii_hexdigit()))
-    );
 
-    let busy = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                3,
-                "ydoc.open",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": "notes/live.md" }),
-            ),
-        )
-        .await
-        .expect_err("a second live lease must refuse");
+    let busy = call_error_once(
+        &transport,
+        &handle,
+        3,
+        "ydoc.open",
+        json!({ "versionId": "main", "path": "notes/live.md" }),
+        "a second live lease must refuse",
+    )
+    .await;
     assert_eq!(busy.code, ErrorCode::InvalidParams);
     assert_eq!(busy.message, "ydoc-session-busy");
 
@@ -807,6 +682,10 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
     assert_eq!(reopened["lineage"], json!("absent"));
     assert_eq!(reopened["seedContent"], json!("settled text"));
     let reopened_session = reopened["sessionId"].as_str().expect("reopened session");
+    assert_ne!(
+        session_id, reopened_session,
+        "reopening must issue a new session id"
+    );
     let reseeded = call(
         &transport,
         &handle,
@@ -826,6 +705,7 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
         32,
         "ydoc.resync",
         json!({ "sessionId": reopened_session }),
+        "notes/live.md after reopening",
     )
     .await;
     // Apply the resync state to prove the durable lineage now carries the
@@ -1003,18 +883,15 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
     )
     .await;
 
-    let binary = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                18,
-                "ydoc.open",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": "binary.png" }),
-            ),
-        )
-        .await
-        .expect_err("binary heads cannot open as Y.Doc text");
+    let binary = call_error_once(
+        &transport,
+        &handle,
+        18,
+        "ydoc.open",
+        json!({ "versionId": "main", "path": "binary.png" }),
+        "binary heads cannot open as Y.Doc text",
+    )
+    .await;
     assert_eq!(binary.code, ErrorCode::InvalidParams);
 
     let isolated = call(
@@ -1029,18 +906,15 @@ async fn daemon_ydoc_sessions_settle_suppress_capture_and_roundtrip() {
     let other = ScratchDir::new().expect("other scratch");
     write_file(other.path(), "bootstrap.md", b"other");
     let other_handle = open_workspace(&transport, &other, "ws-rpc-ydoc-other", 24).await;
-    let cross_workspace = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                25,
-                "ydoc.resync",
-                Some(other_handle.clone()),
-                json!({ "sessionId": isolated_session }),
-            ),
-        )
-        .await
-        .expect_err("session ids are workspace scoped");
+    let cross_workspace = call_error_once(
+        &transport,
+        &other_handle,
+        25,
+        "ydoc.resync",
+        json!({ "sessionId": isolated_session }),
+        "session ids are workspace scoped",
+    )
+    .await;
     assert_eq!(cross_workspace.message, "ydoc-session-not-found");
     // workspace.close drops every bound session and therefore its lease.
     call(&transport, &handle, 26, "workspace.close", json!({})).await;
@@ -1082,18 +956,14 @@ async fn assert_settle_refuses_over_deleted_file(
     path: &str,
     session_id: &str,
 ) {
-    let refused = call_with_busy_retry(
+    let refused = call_error(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "ydoc.settle",
-            Some(handle.clone()),
-            json!({ "sessionId": session_id, "summary": "type" }),
-        ),
+        handle,
+        id,
+        "ydoc.settle",
+        json!({ "sessionId": session_id, "summary": "type" }),
     )
-    .await
-    .expect_err("a settle over a file deleted outside dohc must refuse");
+    .await;
     assert_eq!(refused.message, "conflict-stale-target", "{path}");
     assert!(
         !scratch.path().join(path).exists(),
@@ -1267,6 +1137,10 @@ async fn a_replacement_after_a_restart_does_not_recreate_a_file_whose_write_went
         let session_id =
             open_continuation_and_type(&restarted, &handle, id, path, &sessions[path]["objectId"])
                 .await;
+        assert_ne!(
+            sessions[path]["sessionId"], session_id,
+            "{path} must have a fresh session id after restart"
+        );
         assert_settle_refuses_over_deleted_file(
             &restarted,
             &handle,
@@ -1426,18 +1300,15 @@ async fn settle_recovers_after_a_transient_replace_failure() {
         json!({ "expectedLineageClaimId": null, "sessionId": session_id, "updateBase64": second }),
     )
     .await;
-    let failed = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                6,
-                "ydoc.settle",
-                Some(handle.clone()),
-                json!({ "sessionId": session_id, "summary": "v2 blocked" }),
-            ),
-        )
-        .await
-        .expect_err("a locked target must fail the settle");
+    let failed = call_error_once(
+        &transport,
+        &handle,
+        6,
+        "ydoc.settle",
+        json!({ "sessionId": session_id, "summary": "v2 blocked" }),
+        "a locked target must fail the settle",
+    )
+    .await;
     // The wire names the lock and carries the retry contract: the
     // client retries this settle with backoff, so the write lands when the
     // external handle releases instead of on the next unrelated settle.
@@ -1448,18 +1319,15 @@ async fn settle_recovers_after_a_transient_replace_failure() {
     // would discard the CRDT with the artifact never replaced. Mutation
     // check: drop the pending-job probe from `close_session`'s prune guard
     // — this close succeeds and the retry below fails on a dead session.
-    let prune_refused = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                60,
-                "ydoc.close",
-                Some(handle.clone()),
-                json!({ "sessionId": session_id, "settle": false }),
-            ),
-        )
-        .await
-        .expect_err("prune-close must refuse while the settle job is pending");
+    let prune_refused = call_error_once(
+        &transport,
+        &handle,
+        60,
+        "ydoc.close",
+        json!({ "sessionId": session_id, "settle": false }),
+        "prune-close must refuse while the settle job is pending",
+    )
+    .await;
     assert_eq!(prune_refused.code, ErrorCode::InvalidParams);
     assert_eq!(prune_refused.message, "ydoc-unsettled-close");
     drop(lock);
@@ -1499,50 +1367,9 @@ async fn settle_recovers_after_a_transient_replace_failure() {
     call(&transport, &handle, 9, "workspace.close", json!({})).await;
 }
 
-/// Poll capture until the head for `path` holds exactly `text`. One sleep plus
-/// one flush cannot carry that proof: a watcher that has not queued the write
-/// yet makes the flush report quiescence.
-async fn wait_for_captured_head(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    path: &str,
-    text: &str,
-    id_base: u64,
-) -> Value {
-    let mut head = Value::Null;
-    for attempt in 0..40 {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        call(
-            transport,
-            handle,
-            id_base + attempt * 2,
-            "capture.flush",
-            json!({}),
-        )
-        .await;
-        head = call(
-            transport,
-            handle,
-            id_base + attempt * 2 + 1,
-            "versionedText.read",
-            json!({ "versionId": "main", "path": path }),
-        )
-        .await;
-        if head["text"] == json!(text) {
-            return head;
-        }
-    }
-    panic!("capture never ingested {path} as {text:?}; last head: {head}");
-}
-
-/// A session that can neither settle nor prune evicts, and the reopen
-/// resurrects its edits.
-///
-/// The desktop reaches this on two populations `captureOnePath` never captures
-/// — a policy-excluded path, and a file between the 128 KiB capture limit and
-/// the 2 MiB editor limit. The daemon has no policy notion at `ydoc.open`, so
-/// this stages the state those two share and nothing else: a dirty local-only
-/// lineage whose head does not hold its bytes, which no capture will ever fix.
+/// A dirty local-only lineage holds edits the head does not contain. When the
+/// session can neither settle nor prune, evicting it must preserve those edits
+/// for the next open.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it() {
     const PATH: &str = "notes/evict.md";
@@ -1553,7 +1380,6 @@ async fn an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it() {
     let service = Arc::new(EngineService::new());
     let transport = InProcessTransport::new(service);
     let handle = open_workspace(&transport, &scratch, "ws-665-b", 1).await;
-    wait_for_captured_head(&transport, &handle, PATH, "base", 1_000).await;
 
     let opened = call(
         &transport,
@@ -1563,6 +1389,11 @@ async fn an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it() {
         json!({ "versionId": "main", "path": PATH, "contentKind": "plaintext" }),
     )
     .await;
+    assert_eq!(opened["head"], "present", "startup capture missed {PATH}");
+    assert_eq!(
+        opened["seedContent"], "base",
+        "wrong captured head for {PATH}"
+    );
     let session_id = opened["sessionId"].as_str().expect("session id").to_owned();
     call(
         &transport,
@@ -1575,35 +1406,29 @@ async fn an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it() {
 
     // The prune still refuses, and it must: the head holds "base" and the
     // document holds what the user typed, so pruning would discard the only
-    // copy of it. Part A widened the guard's PROOF, not its verdict.
-    let refused = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                4,
-                "ydoc.close",
-                Some(handle.clone()),
-                json!({ "sessionId": session_id, "settle": false }),
-            ),
-        )
-        .await
-        .expect_err("a head holding other bytes cannot cover this prune");
+    // copy of it.
+    let refused = call_error_once(
+        &transport,
+        &handle,
+        4,
+        "ydoc.close",
+        json!({ "sessionId": session_id, "settle": false }),
+        "a head holding other bytes cannot cover this prune",
+    )
+    .await;
     assert_eq!(refused.message, "ydoc-unsettled-close");
 
     // And the refused close reinserted the session, so the retry's open is
     // still locked out. Without an evict this is where the document stays.
-    let busy = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                5,
-                "ydoc.open",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": PATH, "contentKind": "plaintext" }),
-            ),
-        )
-        .await
-        .expect_err("the refused close holds the lease");
+    let busy = call_error_once(
+        &transport,
+        &handle,
+        5,
+        "ydoc.open",
+        json!({ "versionId": "main", "path": PATH, "contentKind": "plaintext" }),
+        "the refused close holds the lease",
+    )
+    .await;
     assert_eq!(busy.message, "ydoc-session-busy");
 
     let evicted = call(
@@ -1618,18 +1443,15 @@ async fn an_uncoverable_dirty_session_evicts_and_the_reopen_resurrects_it() {
 
     // An id the daemon does not hold is still a refusal, so a caller can never
     // read "evicted" for a session that is somebody else's.
-    let unknown = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                7,
-                "ydoc.evict",
-                Some(handle.clone()),
-                json!({ "sessionId": "no-such-session" }),
-            ),
-        )
-        .await
-        .expect_err("an unknown session id must refuse");
+    let unknown = call_error_once(
+        &transport,
+        &handle,
+        7,
+        "ydoc.evict",
+        json!({ "sessionId": "no-such-session" }),
+        "an unknown session id must refuse",
+    )
+    .await;
     assert_eq!(unknown.code, ErrorCode::InvalidParams);
     assert_eq!(unknown.message, "ydoc-session-not-found");
 
@@ -1689,14 +1511,13 @@ struct QueuedWinner {
     session_id: String,
 }
 
-async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner {
-    const WORKSPACE_ID: &str = CLOSE_WINNER_WORKSPACE_ID;
-    const PATH: &str = CLOSE_WINNER_PATH;
+async fn queue_winning_lineage_behind_session() -> QueuedWinner {
+    const SEED: &str = "loser from B";
 
     let scratch = ScratchDir::new().expect("scratch");
     let service = Arc::new(EngineService::new());
     let transport = InProcessTransport::new(service);
-    let handle = open_workspace(&transport, &scratch, WORKSPACE_ID, 1).await;
+    let handle = open_workspace(&transport, &scratch, CLOSE_WINNER_WORKSPACE_ID, 1).await;
     let db_path = engine_db_path(&scratch).expect("engine database path");
     let connection = rusqlite::Connection::open(&db_path).expect("open engine database");
     connection
@@ -1704,14 +1525,14 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
             "INSERT INTO sync_identity \
              (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
              VALUES (?1, 'local-origin', 'epoch', 'stream', 1)",
-            [WORKSPACE_ID],
+            [CLOSE_WINNER_WORKSPACE_ID],
         )
         .expect("seed sync identity");
     connection
         .execute(
             "INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) \
              VALUES (?1, 'local-origin', 0)",
-            [WORKSPACE_ID],
+            [CLOSE_WINNER_WORKSPACE_ID],
         )
         .expect("enable sync");
 
@@ -1720,7 +1541,7 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
         &handle,
         2,
         "ydoc.open",
-        json!({ "versionId": "main", "path": PATH, "contentKind": "plaintext" }),
+        json!({ "versionId": "main", "path": CLOSE_WINNER_PATH, "contentKind": "plaintext" }),
     )
     .await;
     let session_id = opened["sessionId"].as_str().expect("session id");
@@ -1733,7 +1554,7 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
         json!({
             "expectedLineageClaimId": null,
             "sessionId": session_id,
-            "updateBase64": plaintext_update("loser from B"),
+            "updateBase64": plaintext_update(SEED),
         }),
     )
     .await;
@@ -1746,11 +1567,11 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
     )
     .await;
     assert_eq!(
-        std::fs::read_to_string(scratch.path().join(PATH)).expect("loser on disk"),
-        "loser from B"
+        std::fs::read_to_string(scratch.path().join(CLOSE_WINNER_PATH)).expect("loser on disk"),
+        SEED
     );
 
-    let key = DocKey::new(WORKSPACE_ID, "main", object_id).expect("document key");
+    let key = DocKey::new(CLOSE_WINNER_WORKSPACE_ID, "main", object_id).expect("document key");
     let mut store = EngineStore::open(&db_path, 2).expect("open fixture store");
     let persisted = dohc_engine_collab::load_persisted(&store, &key)
         .expect("load losing lineage")
@@ -1775,13 +1596,13 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
     ));
 
     let winner = Ydoc::wire();
-    winner.plaintext_insert(0, winner_seed);
+    winner.plaintext_insert(0, SEED);
     let winner_base = winner.encode_full_state();
     let winner_claim = store.put_binary_blob(&winner_base).expect("winner blob");
     let foreign = ReplicationEnvelope {
         settlement_admission: None,
         admitted_author_snapshot: None,
-        workspace_id: WORKSPACE_ID.to_owned(),
+        workspace_id: CLOSE_WINNER_WORKSPACE_ID.to_owned(),
         origin_id: "winner-origin".to_owned(),
         origin_seq: 0,
         relay_seq: Some(10),
@@ -1789,7 +1610,7 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
         payload: json!({
             "versionId": "main",
             "objectId": object_id,
-            "path": PATH,
+            "path": CLOSE_WINNER_PATH,
             "contentKind": "plaintext",
             "updateBlobSha256": winner_claim.clone(),
             "lineageClaimId": winner_claim.clone(),
@@ -1811,7 +1632,7 @@ async fn queue_winning_lineage_behind_session(winner_seed: &str) -> QueuedWinner
     );
     // Equal seeds can replace a lineage without a conflict. Its queued edit
     // must still change the file before close returns.
-    let delta = winner.plaintext_insert(winner_seed.len() as u32, " plus remote edit");
+    let delta = winner.plaintext_insert(SEED.len() as u32, " plus remote edit");
     let delta_sha = store.put_binary_blob(&delta).expect("winner delta blob");
     let mut update = foreign.clone();
     update.origin_seq = 1;
@@ -1850,7 +1671,7 @@ async fn a_note_whose_write_met_an_outside_edit_keeps_its_text_as_a_copy_to_save
         transport,
         handle,
         session_id,
-    } = queue_winning_lineage_behind_session("loser from B").await;
+    } = queue_winning_lineage_behind_session().await;
     let file = scratch.path().join(CLOSE_WINNER_PATH);
     std::fs::write(&file, "changed outside dohc").expect("outside edit");
     let reply = |id: u64, method: &str, params: Value| {
@@ -1962,7 +1783,7 @@ async fn a_version_change_whose_close_cannot_write_the_file_leaves_the_close_to_
         transport,
         handle,
         session_id,
-    } = queue_winning_lineage_behind_session("loser from B").await;
+    } = queue_winning_lineage_behind_session().await;
     let file = scratch.path().join(CLOSE_WINNER_PATH);
     let held = std::fs::OpenOptions::new()
         .read(true)

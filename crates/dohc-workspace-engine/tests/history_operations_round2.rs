@@ -1,108 +1,14 @@
-use crate::common;
-
-use common::*;
-use dohc_engine_domain::{
-    DomainError, RenameTextFile, VersionedTextStore, WriteText, rename_text_in_tx, write_text_in_tx,
-};
-use dohc_engine_protocol::{
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
-};
-use dohc_engine_storage::{EngineStore, NoFaults};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
+use crate::common::*;
+use crate::history_operations_round3::{Moves, OP, WS, fixture};
+use dohc_engine_protocol::transport::RequestContext;
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::Arc, time::Instant};
-
-const WS: &str = "history-round2";
-const OP: &str = "dohc-operation:folder-move";
-
-async fn fixture(
-    n: usize,
-) -> (
-    ScratchDir,
-    InProcessTransport<EngineService>,
-    WorkspaceHandle,
-) {
-    let scratch = ScratchDir::new().unwrap();
-    write_root_binding(scratch.path(), TOKEN).unwrap();
-    let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
-    store.bind_root_token(TOKEN, &NoFaults).unwrap();
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .unwrap();
-    store
-        .write_with(&NoFaults, |tx| -> Result<(), DomainError> {
-            for i in 0..n {
-                let name = format!("{i:05}-{}.md", "long-path".repeat(8));
-                let old = format!("old/{name}");
-                let new = format!("moved/{name}");
-                write_text_in_tx(
-                    tx,
-                    &WriteText {
-                        workspace_id: WS.into(),
-                        version_id: "main".into(),
-                        object_id: format!("object-{i}"),
-                        path: old.clone(),
-                        text: format!("Content {i}"),
-                        moment_id: format!("seed-{i}"),
-                        request_id: None,
-                        metadata_origin: "api".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 2,
-                    },
-                )?;
-                rename_text_in_tx(
-                    tx,
-                    &RenameTextFile {
-                        workspace_id: WS.into(),
-                        version_id: "main".into(),
-                        from_path: old,
-                        to_path: new.clone(),
-                        moment_id: format!("move-{i}"),
-                        request_id: None,
-                        metadata_origin: "api".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: Some(OP.into()),
-                        author_json: None,
-                        now_ms: 3,
-                    },
-                    |_, _| Ok(()),
-                )?;
-                write_file(scratch.path(), &new, format!("Content {i}").as_bytes());
-            }
-            Ok(())
-        })
-        .unwrap();
-    drop(store);
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let response = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({"rootDir":scratch.path().to_string_lossy(),"workspaceId":WS}),
-        ),
-    )
-    .await
-    .unwrap();
-    let handle = serde_json::from_value(response.result["workspace"].clone()).unwrap();
-    reconcile_until_settled(&transport, &handle, 10).await;
-    (scratch, transport, handle)
-}
+use std::{collections::HashSet, time::Instant};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "5000-member end-to-end measurement runs separately under the build budget"]
 async fn history_operation_5000_member_undo_rpc_budget() {
-    undo_rpc_proof(5000).await;
-}
-
-async fn undo_rpc_proof(n: usize) {
-    let (scratch, transport, handle) = fixture(n).await;
+    let n = 5000;
+    let (scratch, transport, handle) = fixture(n, Moves::Folder).await;
     let start = Instant::now();
     let result = call_keyed(
         &transport,
@@ -181,7 +87,7 @@ async fn undo_rpc_proof(n: usize) {
             .unwrap()
             .count(),
         0,
-        "PR6 owns empty directory cleanup"
+        "undo should leave the moved directory empty"
     );
     let replay = call_keyed(
         &transport,

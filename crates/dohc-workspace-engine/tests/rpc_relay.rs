@@ -17,9 +17,9 @@ pub(crate) mod rebuild;
 #[path = "rpc_relay/scene_images.rs"]
 mod scene_images;
 
+use common::http::{TestRequest, TestResponse, read_request, write_response};
 use common::*;
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,82 +41,6 @@ use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
 const BEARER: &str = "relay-test-token";
-const ETAG: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-
-#[derive(Debug)]
-struct TestRequest {
-    method: String,
-    target: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl TestRequest {
-    fn path(&self) -> &str {
-        self.target.split('?').next().unwrap_or(&self.target)
-    }
-
-    fn query_i64(&self, key: &str) -> i64 {
-        self.target
-            .split_once('?')
-            .map(|(_, query)| query)
-            .into_iter()
-            .flat_map(|query| query.split('&'))
-            .filter_map(|part| part.split_once('='))
-            .find(|(name, _)| *name == key)
-            .and_then(|(_, value)| value.parse().ok())
-            .unwrap_or(0)
-    }
-
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).expect("request JSON")
-    }
-}
-
-struct TestResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl TestResponse {
-    fn json(body: Value) -> Self {
-        Self {
-            status: 200,
-            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
-            body: serde_json::to_vec(&body).expect("response JSON"),
-        }
-    }
-
-    fn bytes(bytes: impl Into<Vec<u8>>) -> Self {
-        Self {
-            status: 200,
-            headers: vec![(
-                "content-type".to_owned(),
-                "application/octet-stream".to_owned(),
-            )],
-            body: bytes.into(),
-        }
-    }
-
-    fn with_header(mut self, name: &str, value: &str) -> Self {
-        self.headers.push((name.to_owned(), value.to_owned()));
-        self
-    }
-}
-
-/// Changes the fake relay's state as a share log page is read.
-type ShareLogHook = Box<dyn FnOnce(&mut RelayState) + Send>;
-
-/// Holds a share log page's answer after the relay has read it.
-type ShareLogHold = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 struct RelayState {
@@ -126,27 +50,15 @@ struct RelayState {
     share_blobs: HashMap<(String, String), Vec<u8>>,
     requests: Vec<(String, String)>,
     pushed_workspace_ops: Vec<Value>,
-    local_origin_id: Option<String>,
     share_posts: HashMap<String, usize>,
     // Every change a share's direct writes sent, in order.
     share_written: Vec<Value>,
-    workspace_log_delay: Option<Duration>,
-    workspace_log_started: Option<Arc<AtomicBool>>,
-    workspace_page_limit: Option<usize>,
     // The reach signatures each share's log pages name, as (signature,
     // visibility signature).
     share_signatures: HashMap<String, (String, String)>,
     // The most ops one share log page holds. Unset, one page holds them all.
     share_page_limit: Option<usize>,
     refuse_claims: bool,
-    // Runs once, as the next share log page is read, before the relay reads it.
-    on_share_log: Option<ShareLogHook>,
-    // Runs once, after the next share log page is read and before it is
-    // answered, with the relay free to answer other requests.
-    share_log_hold: Option<ShareLogHold>,
-    // Takes the next direct write, then answers 500, as when its answer is
-    // lost on the way back.
-    lose_share_write_answer: bool,
     // Refuses every share log push as unauthorized, storing nothing.
     refuse_share_pushes: bool,
     // The parts of each large file it was sent. Unset, it takes no large files.
@@ -161,6 +73,14 @@ struct FakeRelay {
 }
 
 impl FakeRelay {
+    fn config(&self) -> Value {
+        json!({
+            "baseUrl": self.base_url,
+            "bearerToken": BEARER,
+            "allowInsecureLoopbackForTests": true,
+        })
+    }
+
     fn start(state: RelayState) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake relay");
         listener
@@ -178,8 +98,6 @@ impl FakeRelay {
                         if stream.set_nonblocking(false).is_err() {
                             continue;
                         }
-                        // Each request on its own thread, so a held answer
-                        // doesn't hold the others.
                         let state = Arc::clone(&thread_state);
                         thread::spawn(move || {
                             if let Ok(request) = read_request(&mut stream) {
@@ -230,19 +148,12 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
 
     if method == "POST" && path == "/sync/workspaces" {
         if state.refuse_claims {
-            return TestResponse {
-                status: 409,
-                ..TestResponse::json(json!({ "code": "stream_identity_mismatch" }))
-            };
+            return TestResponse::json_with_status(
+                409,
+                json!({ "code": "stream_identity_mismatch" }),
+            );
         }
         return TestResponse::json(json!({ "ok": true }));
-    }
-    if path.ends_with("/keys") {
-        if method == "PUT" {
-            return TestResponse::bytes(Vec::new()).with_header("etag", &format!("\"{ETAG}\""));
-        }
-        return TestResponse::bytes(br#"{"ciphertext":"opaque"}"#.to_vec())
-            .with_header("etag", &format!("\"{ETAG}\""));
     }
     if let Some(rest) = path.strip_prefix("/sync/shares/") {
         let (share_id, suffix) = rest.split_once('/').expect("share route");
@@ -271,11 +182,6 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
                 .map(Value::from)
                 .collect();
             state.share_written.extend(changes);
-            if std::mem::take(&mut state.lose_share_write_answer) {
-                let mut lost = TestResponse::json(json!({ "error": "lost" }));
-                lost.status = 500;
-                return lost;
-            }
             return TestResponse::json(json!({ "paths": paths }));
         }
         assert_eq!(suffix, "log");
@@ -284,9 +190,7 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
             let ops = body["ops"].as_array().expect("share push ops");
             *state.share_posts.entry(share_id.to_owned()).or_default() += 1;
             if state.refuse_share_pushes {
-                let mut refused = TestResponse::json(json!({ "error": "unauthorized" }));
-                refused.status = 401;
-                return refused;
+                return TestResponse::json_with_status(401, json!({ "error": "unauthorized" }));
             }
             let current = ops
                 .last()
@@ -298,9 +202,6 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
                 "skipped": 0,
                 "currentMaxOriginSeq": current,
             }));
-        }
-        if let Some(hook) = state.on_share_log.take() {
-            hook(&mut state);
         }
         let since = request.query_i64("since");
         let rows = state
@@ -340,10 +241,6 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
                     .unwrap_or(0)
             );
         }
-        if let Some(hold) = state.share_log_hold.take() {
-            drop(state);
-            hold();
-        }
         return TestResponse::json(page);
     }
     if path.ends_with("/blobs/have") {
@@ -356,10 +253,7 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
             ..
         } = &mut *state;
         let Some(files) = large_files else {
-            return TestResponse {
-                status: 404,
-                ..TestResponse::json(json!({ "code": "not_found" }))
-            };
+            return TestResponse::json_with_status(404, json!({ "code": "not_found" }));
         };
         let mut file = request.json();
         let parts = file["partSha256s"].as_array().expect("parts");
@@ -388,9 +282,9 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
     {
         if let Some(file) = state.large_files.as_ref().and_then(|all| all.get(sha256)) {
             let part = request
-                .target
-                .contains("part=")
-                .then(|| usize::try_from(request.query_i64("part")).expect("part"));
+                .query("part")
+                .first()
+                .map(|part| part.parse::<usize>().expect("part"));
             return match part.map(|part| &file["partSha256s"][part]) {
                 Some(part) => {
                     TestResponse::bytes(state.workspace_blobs[part.as_str().expect("part")].clone())
@@ -425,8 +319,7 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
     if path.ends_with("/log") {
         if method == "POST" {
             let body = request.json();
-            let origin = body["originId"].as_str().expect("origin id").to_owned();
-            state.local_origin_id.get_or_insert(origin);
+            body["originId"].as_str().expect("origin id");
             let ops = body["ops"].as_array().expect("workspace push ops");
             state.pushed_workspace_ops.extend(ops.iter().cloned());
             let current = ops
@@ -440,12 +333,6 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
                 "currentMaxOriginSeq": current,
             }));
         }
-        if let Some(started) = &state.workspace_log_started {
-            started.store(true, Ordering::SeqCst);
-        }
-        if let Some(delay) = state.workspace_log_delay {
-            thread::sleep(delay);
-        }
         let since = request.query_i64("since");
         let matching = state
             .workspace_ops
@@ -453,10 +340,7 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
             .filter(|row| row["relaySeq"].as_i64().unwrap_or(0) > since)
             .cloned()
             .collect::<Vec<_>>();
-        let requested_limit = usize::try_from(request.query_i64("limit")).unwrap_or(usize::MAX);
-        let page_limit = state
-            .workspace_page_limit
-            .map_or(requested_limit, |limit| limit.min(requested_limit));
+        let page_limit = usize::try_from(request.query_i64("limit")).unwrap_or(usize::MAX);
         let has_more = matching.len() > page_limit;
         let rows = matching.into_iter().take(page_limit).collect::<Vec<_>>();
         let next = rows
@@ -472,68 +356,6 @@ fn handle_request(state: &Arc<Mutex<RelayState>>, request: TestRequest) -> TestR
     panic!("unexpected fake relay request: {method} {path}");
 }
 
-fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            break index + 4;
-        }
-        let mut chunk = [0_u8; 8192];
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    };
-    let headers_text =
-        std::str::from_utf8(&bytes[..header_end]).map_err(|_| std::io::ErrorKind::InvalidData)?;
-    let mut lines = headers_text.split("\r\n");
-    let mut request_line = lines.next().unwrap_or_default().split_whitespace();
-    let method = request_line.next().unwrap_or_default().to_owned();
-    let target = request_line.next().unwrap_or_default().to_owned();
-    let headers = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-        .collect::<Vec<_>>();
-    let content_length = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.parse::<usize>().ok())
-        .unwrap_or(0);
-    while bytes.len() < header_end + content_length {
-        let mut chunk = [0_u8; 8192];
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            break;
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    }
-    if bytes.len() < header_end + content_length {
-        return Err(std::io::ErrorKind::UnexpectedEof.into());
-    }
-    Ok(TestRequest {
-        method,
-        target,
-        headers,
-        body: bytes[header_end..header_end + content_length].to_vec(),
-    })
-}
-
-fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Result<()> {
-    write!(stream, "HTTP/1.1 {} OK\r\n", response.status)?;
-    for (name, value) in response.headers {
-        write!(stream, "{name}: {value}\r\n")?;
-    }
-    write!(
-        stream,
-        "content-length: {}\r\nconnection: close\r\n\r\n",
-        response.body.len()
-    )?;
-    stream.write_all(&response.body)?;
-    stream.flush()
-}
-
 async fn open_workspace(
     transport: &InProcessTransport<EngineService>,
     scratch: &ScratchDir,
@@ -542,27 +364,16 @@ async fn open_workspace(
     workspace_id: &str,
 ) -> WorkspaceHandle {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let opened = call_with_busy_retry(
+    common::open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-                "relay": {
-                    "baseUrl": relay.base_url,
-                    "bearerToken": BEARER,
-                    "allowInsecureLoopbackForTests": true,
-                },
-            }),
-        ),
+        id,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": workspace_id,
+            "relay": relay.config(),
+        }),
     )
     .await
-    .expect("open workspace");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
 }
 
 async fn call(
@@ -864,40 +675,19 @@ async fn open_uncaptured_workspace(
     relay: &FakeRelay,
     workspace_id: &str,
 ) -> WorkspaceHandle {
-    open_uncaptured_workspace_options(transport, scratch, relay, workspace_id, false).await
+    let params = uncaptured_params(scratch, relay, workspace_id);
+    common::open_workspace(transport, 1, params).await
 }
 
-async fn open_uncaptured_workspace_options(
-    transport: &InProcessTransport<EngineService>,
-    scratch: &ScratchDir,
-    relay: &FakeRelay,
-    workspace_id: &str,
-    reconcile_collections: bool,
-) -> WorkspaceHandle {
+fn uncaptured_params(scratch: &ScratchDir, relay: &FakeRelay, workspace_id: &str) -> Value {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-                "captureMode": "none",
-                "reconcileCollections": reconcile_collections,
-                "relay": {
-                    "baseUrl": relay.base_url,
-                    "bearerToken": BEARER,
-                    "allowInsecureLoopbackForTests": true,
-                },
-            }),
-        ),
-    )
-    .await
-    .expect("open workspace");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
+    json!({
+        "rootDir": scratch.path().to_string_lossy(),
+        "workspaceId": workspace_id,
+        "captureMode": "none",
+        "reconcileCollections": false,
+        "relay": relay.config(),
+    })
 }
 
 /// Moves what the source device pushed into the log other devices pull, with
@@ -1001,13 +791,25 @@ async fn pull_materialize_and_commit(
     }
 }
 
-async fn assert_open_document_artifact_recovery_inner(
-    exit: &str,
-    local_edit: bool,
-    tail: bool,
-    broken: bool,
-) {
-    let integrated = exit.starts_with("pending-") || exit.starts_with("integrated-");
+// A replacement engine can attach to the dropped engine's actor until
+// teardown removes it from the registry.
+async fn wait_for_store_release(scratch: &ScratchDir) {
+    let db = engine_db_path(scratch).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while WorkspaceSupervisor::global()
+            .generation_of(&db)
+            .unwrap()
+            .is_some()
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dropped engine must release its store actor");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ended_session_recovers_typing_after_settlement_crash() {
     let workspace = "rpc-artifact-recovery";
     let path = "notes/shared.md";
     let relay = FakeRelay::start(RelayState::default());
@@ -1035,7 +837,22 @@ async fn assert_open_document_artifact_recovery_inner(
     .await;
     let session = opened_b["sessionId"].as_str().unwrap().to_owned();
     let doc = Ydoc::wire();
-    let b_claim = call(&b_transport, &b, &mut b_id, "ydoc.recordUpdate", json!({ "expectedLineageClaimId": opened_b["lineageClaimId"], "sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(0,"Before"))})).await["lineageClaimId"].clone();
+    let update = |claim: &Value, index, text: &str| {
+        json!({
+            "expectedLineageClaimId": claim,
+            "sessionId": session,
+            "updateBase64": base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(index, text)),
+        })
+    };
+    let b_claim = call(
+        &b_transport,
+        &b,
+        &mut b_id,
+        "ydoc.recordUpdate",
+        update(&opened_b["lineageClaimId"], 0, "Before"),
+    )
+    .await["lineageClaimId"]
+        .clone();
     call(
         &b_transport,
         &b,
@@ -1055,14 +872,13 @@ async fn assert_open_document_artifact_recovery_inner(
     publish_pushed_ops(&relay, workspace, &b_scratch);
 
     let a_scratch = ScratchDir::new().unwrap();
-    let mut a_service = Arc::new(EngineService::new());
-    let mut a_transport = InProcessTransport::new(Arc::clone(&a_service));
-    let mut a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
+    let a_transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
     let mut a_id = 1;
     seed_main(&a_transport, &a, &mut a_id, workspace).await;
     seed_sync_identity(&a_transport, &a, &mut a_id, workspace).await;
     pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-    let session_a = call(
+    call(
         &a_transport,
         &a,
         &mut a_id,
@@ -1071,27 +887,16 @@ async fn assert_open_document_artifact_recovery_inner(
     )
     .await["sessionId"]
         .as_str()
-        .unwrap()
-        .to_owned();
-    if local_edit {
-        a_id += 1;
-        let resync = service_call_with_busy_retry(
-            a_service.as_ref(),
-            RequestContext::unbounded().with_capability("blobs"),
-            request(
-                a_id,
-                "ydoc.resync",
-                Some(a.clone()),
-                json!({"sessionId":session_a}),
-            ),
-        )
-        .await
-        .unwrap();
-        let local = Ydoc::wire();
-        local.apply(&resync.blob_egress.unwrap().bytes).unwrap();
-        call(&a_transport, &a, &mut a_id, "ydoc.recordUpdate", json!({ "expectedLineageClaimId": resync.response.result["lineageClaimId"], "sessionId":session_a,"updateBase64":base64::engine::general_purpose::STANDARD.encode(local.plaintext_insert(0,"Local: "))})).await;
-    }
-    let b_claim = call(&b_transport, &b, &mut b_id, "ydoc.recordUpdate", json!({ "expectedLineageClaimId": b_claim, "sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(6," remote"))})).await["lineageClaimId"].clone();
+        .expect("A opened a session");
+    let b_claim = call(
+        &b_transport,
+        &b,
+        &mut b_id,
+        "ydoc.recordUpdate",
+        update(&b_claim, 6, " remote"),
+    )
+    .await["lineageClaimId"]
+        .clone();
     call(
         &b_transport,
         &b,
@@ -1100,9 +905,14 @@ async fn assert_open_document_artifact_recovery_inner(
         json!({"sessionId":session}),
     )
     .await;
-    if tail {
-        call(&b_transport, &b, &mut b_id, "ydoc.recordUpdate", json!({ "expectedLineageClaimId": b_claim, "sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(13," tail"))})).await;
-    }
+    call(
+        &b_transport,
+        &b,
+        &mut b_id,
+        "ydoc.recordUpdate",
+        update(&b_claim, 13, " tail"),
+    )
+    .await;
     call(
         &b_transport,
         &b,
@@ -1117,55 +927,6 @@ async fn assert_open_document_artifact_recovery_inner(
         std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
         "Before"
     );
-    if integrated {
-        a_id += 1;
-        let resync = service_call_with_busy_retry(
-            a_service.as_ref(),
-            RequestContext::unbounded().with_capability("blobs"),
-            request(
-                a_id,
-                "ydoc.resync",
-                Some(a.clone()),
-                json!({"sessionId":session_a}),
-            ),
-        )
-        .await
-        .unwrap();
-        let merged = Ydoc::wire();
-        merged.apply(&resync.blob_egress.unwrap().bytes).unwrap();
-        assert_eq!(merged.plaintext_string(), "Local: Before remote");
-        let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert!(
-            db.query_row(
-                "SELECT head_update_seq=settled_update_seq FROM ydoc_docs WHERE path=?1",
-                [path],
-                |r| r.get::<_, bool>(0)
-            )
-            .unwrap()
-        );
-        call(
-            &b_transport,
-            &b,
-            &mut b_id,
-            "sync.push",
-            json!({"workspaceId":workspace}),
-        )
-        .await;
-        publish_pushed_ops(&relay, workspace, &b_scratch);
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_pending_artifacts", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            1
-        );
-    }
     let c_scratch = ScratchDir::new().unwrap();
     let c_transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let c = open_uncaptured_workspace(&c_transport, &c_scratch, &relay, workspace).await;
@@ -1174,169 +935,17 @@ async fn assert_open_document_artifact_recovery_inner(
     seed_sync_identity(&c_transport, &c, &mut c_id, workspace).await;
     pull_materialize_and_commit(&c_transport, &c, &mut c_id, workspace).await;
     let remote_text = std::fs::read_to_string(c_scratch.path().join(path)).unwrap();
+    assert_eq!(remote_text, "Before remote tail");
+
+    drop(a_transport);
+    wait_for_store_release(&a_scratch).await;
+    let a_transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
     assert_eq!(
+        std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
         remote_text,
-        if tail {
-            "Before remote tail"
-        } else {
-            "Before remote"
-        }
+        "workspace open must recover without a pull"
     );
-    let repaired_blobs = if broken {
-        let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-        let saved=db.prepare("SELECT sha256,bytes FROM binary_blobs WHERE sha256 IN (SELECT json_extract(l.payload_json,'$.updateBlobSha256') FROM ydoc_deferred_updates d JOIN replication_log l USING(workspace_id,origin_id,origin_seq))").unwrap().query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).unwrap().collect::<Result<Vec<_>,_>>().unwrap();
-        db.execute("UPDATE binary_blobs SET bytes=zeroblob(byte_length) WHERE sha256 IN (SELECT json_extract(l.payload_json,'$.updateBlobSha256') FROM ydoc_deferred_updates d JOIN replication_log l USING(workspace_id,origin_id,origin_seq))",[]).unwrap();
-        call(&b_transport,&b,&mut b_id,"versionedText.write",json!({"versionId":"main","objectId":"healthy","path":"healthy.md","text":"Healthy file","momentId":"healthy-moment","origin":"api","nowMs":210})).await;
-        call(
-            &b_transport,
-            &b,
-            &mut b_id,
-            "sync.push",
-            json!({"workspaceId":workspace}),
-        )
-        .await;
-        publish_pushed_ops(&relay, workspace, &b_scratch);
-        saved
-    } else {
-        Vec::new()
-    };
-    let pending_attempt = exit.starts_with("pending-");
-    if pending_attempt {
-        let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-        // The real live resync above integrated u1. Reset its completed write to pending.
-        db.execute("UPDATE ydoc_docs SET settle_prior_update_seq=0,settle_seq=(SELECT m.moment_order FROM moments m JOIN snapshots s ON s.latest_moment_id=m.moment_id WHERE s.path=?1)", [path]).unwrap();
-        db.execute("INSERT INTO materialization_jobs(job_id,target_path,content_sha256,preimage_present,target_generation,created_at_ms,workspace_id) SELECT 'ydoc-mat_'||latest_moment_id,path,blob_sha256,1,999,0,workspace_id FROM snapshots WHERE path=?1 ON CONFLICT(job_id) DO UPDATE SET status='pending',completed_at_ms=NULL", [path]).unwrap();
-    }
-    let exit = match exit {
-        "pending-pull" => "evict",
-        "pending-open" | "integrated-open" => "workspace-close",
-        "integrated-pull" => "evict",
-        "integrated-crash" => "crash",
-        other => other,
-    };
-    match exit {
-        "evict" => {
-            call(
-                &a_transport,
-                &a,
-                &mut a_id,
-                "ydoc.evict",
-                json!({"sessionId":session_a}),
-            )
-            .await;
-        }
-        "workspace-close" => {
-            call(&a_transport, &a, &mut a_id, "workspace.close", json!({})).await;
-            a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
-        }
-        "crash" => {
-            drop(a_transport);
-            drop(a_service);
-            // Engine drop closes its store actor on a teardown thread. The
-            // replacement open waits out a closing actor but would attach to a
-            // registered one, so wait until the registry no longer holds it.
-            let db = engine_db_path(&a_scratch).unwrap();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while WorkspaceSupervisor::global()
-                    .generation_of(&db)
-                    .unwrap()
-                    .is_some()
-                {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .expect("dropped engine must release its store actor");
-            a_service = Arc::new(EngineService::new());
-            a_transport = InProcessTransport::new(Arc::clone(&a_service));
-            a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
-        }
-        _ => unreachable!(),
-    }
-    if integrated {
-        if pending_attempt && exit == "evict" {
-            pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-            let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-            assert_eq!(
-                db.query_row(
-                    "SELECT last_attempt_state FROM ydoc_pending_artifacts",
-                    [],
-                    |r| r.get::<_, Option<String>>(0)
-                )
-                .unwrap(),
-                None
-            );
-            assert_eq!(
-                db.query_row(
-                    "SELECT COUNT(*) FROM replication_pending_refusals",
-                    [],
-                    |r| r.get::<_, i64>(0)
-                )
-                .unwrap(),
-                0
-            );
-            call(&a_transport, &a, &mut a_id, "workspace.close", json!({})).await;
-            a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
-        }
-        if pending_attempt {
-            let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-            assert_eq!(db.query_row("SELECT j.status FROM materialization_jobs j JOIN snapshots s ON j.job_id='ydoc-mat_'||s.latest_moment_id WHERE s.path=?1",[path],|r|r.get::<_,String>(0)).unwrap(),"complete");
-        }
-        // workspace.open has replayed the pending file job; pull reconciles the attempt.
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_pending_artifacts", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0,
-            "completed live projection must release the mark"
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT COUNT(*) FROM replication_pending_refusals",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-            0
-        );
-        assert_eq!(db.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON s.blob_sha256=b.sha256 WHERE s.path=?1", [path], |r|r.get::<_,String>(0)).unwrap(),"Local: Before remote");
-        if exit == "evict" && !pending_attempt {
-            // Live resync already queued this projection's ordinary file job.
-            // Reopening runs the production materialization replay for that job.
-            call(&a_transport, &a, &mut a_id, "workspace.close", json!({})).await;
-            a = open_uncaptured_workspace(&a_transport, &a_scratch, &relay, workspace).await;
-        }
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-            "Local: Before remote"
-        );
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_pending_artifacts", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        call(&a_transport, &a, &mut a_id, "workspace.close", json!({})).await;
-        call(&b_transport, &b, &mut b_id, "workspace.close", json!({})).await;
-        call(&c_transport, &c, &mut c_id, "workspace.close", json!({})).await;
-        return;
-    }
-    if exit != "evict" && !local_edit && !broken {
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-            remote_text,
-            "workspace open must recover without a pull"
-        );
-    }
     pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
     let db = Connection::open(engine_db_path(&a_scratch).unwrap()).unwrap();
     let head: String = db
@@ -1346,13 +955,8 @@ async fn assert_open_document_artifact_recovery_inner(
             |r| r.get(0),
         )
         .unwrap();
-    let expected = if local_edit || broken {
-        "Before"
-    } else {
-        remote_text.as_str()
-    };
-    assert_eq!(head, expected, "{exit}");
-    if !local_edit && !broken {
+    assert_eq!(head, remote_text, "head after crash");
+    {
         let c_db = Connection::open(engine_db_path(&c_scratch).unwrap()).unwrap();
         let snapshot = |conn: &Connection| {
             conn.query_row(
@@ -1371,7 +975,7 @@ async fn assert_open_document_artifact_recovery_inner(
         assert_eq!(
             snapshot(&db),
             snapshot(&c_db),
-            "head matches the never-opened device after {exit}"
+            "head matches the never-opened device after crash"
         );
     }
     let index: String = db
@@ -1381,13 +985,13 @@ async fn assert_open_document_artifact_recovery_inner(
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(index, expected, "index after {exit}");
+    assert_eq!(index, remote_text, "index after crash");
     assert_eq!(
         std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-        expected,
-        "{exit}"
+        remote_text,
+        "crash"
     );
-    let marks = || {
+    let marks = {
         let exists: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='ydoc_pending_artifacts')",
@@ -1404,130 +1008,35 @@ async fn assert_open_document_artifact_recovery_inner(
             0
         }
     };
-    assert_eq!(marks(), i64::from(local_edit || broken));
-    if local_edit {
-        let reopened = call(
-            &a_transport,
-            &a,
-            &mut a_id,
-            "ydoc.open",
-            json!({"versionId":"main","path":path,"contentKind":"plaintext"}),
-        )
-        .await;
-        call(
-            &a_transport,
-            &a,
-            &mut a_id,
-            "ydoc.settle",
-            json!({"sessionId":reopened["sessionId"]}),
-        )
-        .await;
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-            "Local: Before remote"
-        );
-        assert_eq!(marks(), 0);
-    }
-    if broken {
-        let notices = call(
-            &a_transport,
-            &a,
-            &mut a_id,
-            "sync.refusalNotices",
-            json!({"workspaceId":workspace}),
-        )
-        .await;
-        assert!(
-            !notices["notices"].as_array().unwrap().is_empty(),
-            "{notices:?}"
-        );
-        let parked: i64 = db
-            .query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert!(parked > 0);
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join("healthy.md")).unwrap(),
-            "Healthy file"
-        );
-        assert_eq!(notices["notices"][0]["document"]["path"], path);
-        let attempted: String = db
-            .query_row(
-                "SELECT last_attempt_state FROM ydoc_pending_artifacts",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        assert_eq!(marks(), 1);
-        assert_eq!(
-            db.query_row(
-                "SELECT last_attempt_state FROM ydoc_pending_artifacts",
-                [],
-                |r| r.get::<_, String>(0)
-            )
+    assert_eq!(marks, 0);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
+            .get::<_, i64>(0))
             .unwrap(),
-            attempted
-        );
-        for (sha, bytes) in repaired_blobs {
-            db.execute(
-                "UPDATE binary_blobs SET bytes=?2 WHERE sha256=?1",
-                rusqlite::params![sha, bytes],
-            )
-            .unwrap();
-        }
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        assert_eq!(marks(), 0);
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-            remote_text
-        );
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        let notices = call(
-            &a_transport,
-            &a,
-            &mut a_id,
-            "sync.refusalNotices",
-            json!({"workspaceId":workspace}),
-        )
-        .await;
-        assert!(notices["notices"].as_array().unwrap().is_empty());
-    } else if tail {
-        assert_eq!(
-            db.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |r| r
-                .get::<_, i64>(0))
-                .unwrap(),
-            0
-        );
-        call(
-            &b_transport,
-            &b,
-            &mut b_id,
-            "ydoc.settle",
-            json!({"sessionId":session}),
-        )
-        .await;
-        call(
-            &b_transport,
-            &b,
-            &mut b_id,
-            "sync.push",
-            json!({"workspaceId":workspace}),
-        )
-        .await;
-        publish_pushed_ops(&relay, workspace, &b_scratch);
-        pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
-        assert_eq!(
-            std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
-            remote_text
-        );
-    }
+        0
+    );
+    call(
+        &b_transport,
+        &b,
+        &mut b_id,
+        "ydoc.settle",
+        json!({"sessionId":session}),
+    )
+    .await;
+    call(
+        &b_transport,
+        &b,
+        &mut b_id,
+        "sync.push",
+        json!({"workspaceId":workspace}),
+    )
+    .await;
+    publish_pushed_ops(&relay, workspace, &b_scratch);
+    pull_materialize_and_commit(&a_transport, &a, &mut a_id, workspace).await;
+    assert_eq!(
+        std::fs::read_to_string(a_scratch.path().join(path)).unwrap(),
+        remote_text
+    );
     assert_eq!(
         db.query_row("SELECT COUNT(*) FROM conflicts", [], |r| r.get::<_, i64>(0))
             .unwrap(),
@@ -1680,8 +1189,7 @@ async fn pull_without_commit_keeps_persisted_cursor_unmoved_and_redelivers() {
         ..RelayState::default()
     });
     let scratch = ScratchDir::new().expect("scratch");
-    let service = Arc::new(EngineService::new());
-    let transport = InProcessTransport::new(Arc::clone(&service));
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let mut id = 1;
     let handle = open_workspace(&transport, &scratch, &relay, id, workspace_id).await;
     seed_main(&transport, &handle, &mut id, workspace_id).await;
@@ -1868,8 +1376,7 @@ async fn share_view_pull_is_read_only_and_defers_its_persisted_cursor() {
         .insert((share_id.to_owned(), sha.clone()), bytes);
     let relay = FakeRelay::start(state);
     let scratch = ScratchDir::new().expect("scratch");
-    let service = Arc::new(EngineService::new());
-    let transport = InProcessTransport::new(Arc::clone(&service));
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let mut id = 1;
     let handle = open_workspace(&transport, &scratch, &relay, id, workspace_id).await;
     seed_main(&transport, &handle, &mut id, workspace_id).await;
@@ -2012,11 +1519,6 @@ async fn share_view_pull_refuses_an_unreadable_granted_selector() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn ended_session_recovers_typing_after_settlement_crash() {
-    assert_open_document_artifact_recovery_inner("crash", false, true, false).await;
-}
-
 /// A membership's pull whose page the relay selected under another visibility
 /// closes the copy before it answers: the manifest is on disk in `closed`,
 /// the answer names its rebuild id, and from then on the root answers only
@@ -2118,6 +1620,52 @@ async fn a_pull_under_another_visibility_closes_the_copy_before_it_answers() {
     call(&transport, &handle, &mut id, "share.view.pull", tagged).await;
 }
 
+async fn start_room_thread(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    id: &mut u64,
+    message_id: &str,
+    body: &str,
+) -> String {
+    call(
+        transport,
+        handle,
+        id,
+        "chats.channels.create",
+        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
+    )
+    .await;
+    let wire = call(
+        transport,
+        handle,
+        id,
+        "chats.channels.getWireId",
+        json!({ "channelId": "room" }),
+    )
+    .await["wireId"]
+        .as_str()
+        .expect("the Room's wire id")
+        .to_owned();
+    call(
+        transport,
+        handle,
+        id,
+        "chats.threads.start",
+        json!({
+            "channelId": "room",
+            "threadId": "thread",
+            "messageId": message_id,
+            "authorKind": "human",
+            "authorDisplayName": "Alice",
+            "authorUserId": "alice",
+            "body": body,
+            "nowMs": 20,
+        }),
+    )
+    .await;
+    wire
+}
+
 /// `share.channel.push` with `withhold` sets this view's unsent posts aside
 /// and never reaches the relay, and says where each named post stands.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2127,42 +1675,7 @@ async fn a_withheld_channel_push_sets_its_posts_aside_without_the_relay() {
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, &relay, 1, "rpc-room").await;
     let mut id = 1;
-    call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.create",
-        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
-    )
-    .await;
-    let wire = call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.getWireId",
-        json!({ "channelId": "room" }),
-    )
-    .await["wireId"]
-        .as_str()
-        .expect("the Room's wire id")
-        .to_owned();
-    call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.threads.start",
-        json!({
-            "channelId": "room",
-            "threadId": "thread",
-            "messageId": "m-withheld",
-            "authorKind": "human",
-            "authorDisplayName": "Alice",
-            "authorUserId": "alice",
-            "body": "Kept here",
-            "nowMs": 20,
-        }),
-    )
-    .await;
+    let wire = start_room_thread(&transport, &handle, &mut id, "m-withheld", "Kept here").await;
     let withheld = call(
         &transport,
         &handle,
@@ -2244,42 +1757,7 @@ async fn a_refused_room_push_says_where_each_post_stands_and_holds_a_reaction() 
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, &relay, 1, "rpc-room").await;
     let mut id = 1;
-    call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.create",
-        json!({ "channelId": "room", "name": "Room", "kind": "channel", "nowMs": 10 }),
-    )
-    .await;
-    let wire = call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.channels.getWireId",
-        json!({ "channelId": "room" }),
-    )
-    .await["wireId"]
-        .as_str()
-        .expect("the Room's wire id")
-        .to_owned();
-    call(
-        &transport,
-        &handle,
-        &mut id,
-        "chats.threads.start",
-        json!({
-            "channelId": "room",
-            "threadId": "thread",
-            "messageId": "m-refused",
-            "authorKind": "human",
-            "authorDisplayName": "Alice",
-            "authorUserId": "alice",
-            "body": "Not sent",
-            "nowMs": 20,
-        }),
-    )
-    .await;
+    let wire = start_room_thread(&transport, &handle, &mut id, "m-refused", "Not sent").await;
     let push = |mode: &str| {
         json!({
             "workspaceId": "rpc-room",

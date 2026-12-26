@@ -25,21 +25,6 @@ async fn draft_open() -> (Home, String, CaptureApplyProbe) {
     (home, draft, probe)
 }
 
-/// Ask for main, and run `change` once the switch has scanned the folder.
-async fn switch_while<T>(
-    home: &Home,
-    probe: &CaptureApplyProbe,
-    change: impl FnOnce() -> T,
-) -> (Result<Value, String>, T) {
-    probe.pause_next_version_commit();
-    tokio::join!(home.switch("main"), async {
-        probe.wait_until_version_commit_paused().await;
-        let changed = change();
-        probe.release_version_commit();
-        changed
-    })
-}
-
 fn blocked(reason: &str, paths: &[&str]) -> String {
     let files: Vec<Value> = paths.iter().map(|path| json!({ "path": path })).collect();
     json!({ "blocked": [{ "reason": reason, "count": files.len(), "files": files }] }).to_string()
@@ -50,11 +35,13 @@ async fn files_saved_during_a_switch_stop_it_and_stay_in_the_version_on_disk() {
     const PLAN: &[u8] = b"saved during the switch\n";
     const KEY: &str = "KEY=saved during the switch\n";
     let (home, draft, probe) = draft_open().await;
-    let (refused, ()) = switch_while(&home, &probe, || {
+    probe.pause_next_version_commit();
+    let (refused, ()) = tokio::join!(home.switch("main"), async {
+        probe.wait_until_version_commit_paused().await;
         std::fs::write(home.root().join("plan.md"), PLAN).expect("save plan.md");
         std::fs::write(home.root().join(".env"), KEY).expect("save .env");
-    })
-    .await;
+        probe.release_version_commit();
+    });
     assert_eq!(
         refused.expect_err("refuse the switch"),
         blocked("just-saved", &["plan.md", ".env"])

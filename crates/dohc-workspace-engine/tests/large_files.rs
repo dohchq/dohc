@@ -28,7 +28,7 @@ pub(crate) fn store(home: &Home) -> EngineStore {
 
 /// Save `bytes` as another program does, and let the scan see it.
 pub(crate) async fn save(home: &Home, path: &str, bytes: &[u8]) {
-    std::fs::write(home.root().join(path), bytes).unwrap();
+    crate::common::write_file(home.root(), path, bytes);
     home.settle(&[path]);
     home.look().await;
 }

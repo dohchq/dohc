@@ -10,10 +10,10 @@ use dohc_engine_protocol::{
     transport::{InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
+pub(crate) use dohc_engine_storage::hex_sha256 as sha;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::{CaptureApplyProbe, EngineService, root_binding::write_root_binding};
 use serde_json::{Value, json};
-use sha2::Digest as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -64,14 +64,7 @@ impl Home {
         if let Some(relay) = relay {
             params["relay"] = relay.clone();
         }
-        let opened = call_with_busy_retry(
-            transport,
-            RequestContext::unbounded(),
-            request(1, "workspace.open", None, params),
-        )
-        .await
-        .expect("open");
-        serde_json::from_value(opened.result["workspace"].clone()).expect("handle")
+        open_workspace(transport, 1, params).await
     }
 
     pub(crate) fn root(&self) -> &std::path::Path {
@@ -169,11 +162,7 @@ impl Home {
         let active = self
             .call("versions.active", json!({"workspaceId": WS}))
             .await;
-        active["id"]
-            .as_str()
-            .or_else(|| active["versionId"].as_str())
-            .expect("active version")
-            .to_owned()
+        active["id"].as_str().expect("active version").to_owned()
     }
 
     pub(crate) async fn switch(&self, version: &str) -> Result<Value, String> {
@@ -229,20 +218,12 @@ impl Home {
     }
 }
 
-fn stamp(file: &std::path::Path, modified: SystemTime) {
+pub(crate) fn stamp(file: &std::path::Path, modified: SystemTime) {
     std::fs::File::options()
         .write(true)
         .open(file)
-        .expect("open file to stamp")
-        .set_modified(modified)
-        .expect("stamp file");
-}
-
-pub(crate) fn sha(bytes: &[u8]) -> String {
-    sha2::Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+        .and_then(|file| file.set_modified(modified))
+        .unwrap_or_else(|error| panic!("stamp {} at {modified:?}: {error}", file.display()));
 }
 
 pub(crate) fn captured(bytes: &[u8]) -> Option<(String, String)> {

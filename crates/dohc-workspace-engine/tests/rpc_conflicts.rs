@@ -19,60 +19,11 @@ async fn fixture(
     WorkspaceHandle,
     String,
 ) {
-    let (scratch, _service, transport, handle, workspace_id) = fixture_with_service(name).await;
-    (scratch, transport, handle, workspace_id)
-}
-
-async fn fixture_with_service(
-    name: &str,
-) -> (
-    ScratchDir,
-    Arc<EngineService>,
-    InProcessTransport<EngineService>,
-    WorkspaceHandle,
-    String,
-) {
     let scratch = ScratchDir::new().expect("scratch");
     let workspace_id = format!("ws-conflicts-{name}");
-    let service = Arc::new(EngineService::new());
-    let transport = InProcessTransport::new(Arc::clone(&service));
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-            }),
-        ),
-    )
-    .await
-    .expect("open");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
-    call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        keyed_request(
-            2,
-            "versionedText.write",
-            Some(handle.clone()),
-            &format!("{name}-bootstrap"),
-            json!({
-                "versionId": "main",
-                "path": "bootstrap.md",
-                "text": "bootstrap",
-                "origin": "api",
-            }),
-        ),
-    )
-    .await
-    .expect("bootstrap versioned workspace");
-
-    (scratch, service, transport, handle, workspace_id)
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_versioned_workspace(&transport, &scratch, &workspace_id, 1, name).await;
+    (scratch, transport, handle, workspace_id)
 }
 
 fn conflict_payload(workspace_id: &str, index: usize, text: &str) -> Value {
@@ -142,29 +93,19 @@ async fn open_conflict(
     assert_eq!(opened.result["inserted"], true);
 }
 
-async fn open_workspace(
+async fn open_versioned_workspace(
     transport: &InProcessTransport<EngineService>,
     scratch: &ScratchDir,
     workspace_id: &str,
     request_id: u64,
+    bootstrap_name: &str,
 ) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            request_id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-            }),
-        ),
+        request_id,
+        json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id }),
     )
-    .await
-    .expect("open");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
+    .await;
     call_with_busy_retry(
         transport,
         RequestContext::unbounded(),
@@ -172,7 +113,7 @@ async fn open_workspace(
             request_id + 1,
             "versionedText.write",
             Some(handle.clone()),
-            &format!("{workspace_id}-bootstrap"),
+            &format!("{bootstrap_name}-bootstrap"),
             json!({
                 "versionId": "main",
                 "path": "bootstrap.md",
@@ -194,8 +135,10 @@ async fn conflict_list_and_resolve_are_isolated_by_workspace() {
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let workspace_a_id = "ws-conflicts-isolation-a";
     let workspace_b_id = "ws-conflicts-isolation-b";
-    let handle_a = open_workspace(&transport, &scratch_a, workspace_a_id, 1).await;
-    let handle_b = open_workspace(&transport, &scratch_b, workspace_b_id, 10).await;
+    let handle_a =
+        open_versioned_workspace(&transport, &scratch_a, workspace_a_id, 1, workspace_a_id).await;
+    let handle_b =
+        open_versioned_workspace(&transport, &scratch_b, workspace_b_id, 10, workspace_b_id).await;
 
     open_conflict(&transport, &handle_a, workspace_a_id, 0, "workspace A").await;
 
