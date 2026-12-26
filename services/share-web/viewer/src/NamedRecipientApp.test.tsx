@@ -244,6 +244,7 @@ function listInvitation(state: {
     const results: Record<string, unknown> = {
       collections: { collections: [{ datasetId: "trip", name: "Trip budget" }], nextCursor: null },
       collection: {
+        datasetId: "trip",
         revision: 1,
         revisionSha256: "a".repeat(64),
         tables: [

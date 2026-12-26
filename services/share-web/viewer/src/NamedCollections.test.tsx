@@ -70,12 +70,16 @@ function budget(reversible: boolean) {
   });
 }
 
-async function open(reversible = false, search?: string) {
+async function open(
+  reversible = false,
+  search?: string,
+  describe: (reversible: boolean) => Response | Promise<Response> = budget,
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const { operation, args } = JSON.parse(String(init?.body));
-      if (operation === "collection") return budget(reversible);
+      if (operation === "collection") return describe(reversible);
       if (operation === "collectionRecords") {
         if (args.recordId) await rowRead;
         return jsonResponse({
@@ -748,4 +752,25 @@ it("distinguishes an empty search result from an empty table", async () => {
   rows = [];
   await open(false, "train");
   expect(host.textContent).toContain("No matching records.");
+});
+
+it("keeps a received edit for copying when the rules change under it", async () => {
+  await open(false, undefined, async (reversible) => {
+    const { result: rules } = await budget(reversible).json();
+    if (edits.length) {
+      rules.revision = 2;
+      rules.tables[0]!.tableId = "other";
+    }
+    return jsonResponse({ ok: true, result: rules });
+  });
+  answers.push(() => {
+    rows = [hotel(4, 200)];
+    return jsonResponse({ ok: true, result: { rulesChanged: true } });
+  });
+  await change("123");
+  await settle(() => !!button("Edit Amount: 200"));
+  expect(host.textContent).toContain("123");
+  expect(button("Copy unsent change")).toBeDefined();
+  expect(button("Save")).toBeUndefined();
+  expect(edits).toHaveLength(1);
 });
