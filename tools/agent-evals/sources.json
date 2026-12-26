@@ -1,0 +1,15 @@
+{
+  "model": "claude-opus-5-6",
+  "effort": "high",
+  "provides": [],
+  "files": [
+    { "from": "../../AGENTS.md", "to": "project/AGENTS.md" },
+    { "from": "../../CLAUDE.md", "to": "project/CLAUDE.md" },
+    { "from": "../../CONTEXT.md", "to": "project/CONTEXT.md" },
+    { "from": "../../.agents/skills", "to": "project/.agents/skills" },
+    { "from": "../../.agents/skills", "to": "project/.claude/skills" },
+    { "from": "../../docs/engineering/verify-agent-work.md", "to": "project/docs/engineering/verify-agent-work.md" },
+    { "from": "../../docs/engineering/security-boundaries.md", "to": "project/docs/engineering/security-boundaries.md" },
+    { "from": "../../docs/engineering/verification-queue.md", "to": "project/docs/engineering/verification-queue.md" }
+  ]
+}

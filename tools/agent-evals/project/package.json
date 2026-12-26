@@ -1,0 +1,16 @@
+{
+  "name": "dohc",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.2.0",
+  "scripts": {
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
+    "lint": "oxlint",
+    "test": "vitest run",
+    "test:repo": "node scripts/verification/heavy-check.mjs pnpm test:repo:run",
+    "test:repo:source": "node scripts/verification/heavy-check.mjs pnpm test:repo:source:run",
+    "verify:pr": "node scripts/verification/verify-pr.mjs",
+    "qa:smoke": "node scripts/qa/smoke.mjs"
+  }
+}
