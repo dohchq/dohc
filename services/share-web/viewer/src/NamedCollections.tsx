@@ -2084,7 +2084,8 @@ export function CollectionTable(props: {
       const picker = options?.picker;
       const concealed = picker && hidden;
       const currentFileId = typeof draft === "string" && draft !== "" ? draft : null;
-      const busy = Boolean(options?.disabled) || uploadingField !== null;
+      const busy =
+        Boolean(options?.disabled) || uploadingField !== null || picker?.notice === "gone";
       const fieldError = uploadError[field.fieldId];
       return (
         <div className="named-attachment-input">
@@ -2097,7 +2098,7 @@ export function CollectionTable(props: {
               const input = event.currentTarget;
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (!file || uploadingField !== null) return;
+              if (!file || busy) return;
               const stillOpen = () => {
                 if (!picker) return true;
                 // A background page can omit or advance the row. Only loading the
@@ -2110,6 +2111,7 @@ export function CollectionTable(props: {
                   open.context === picker.context &&
                   current(open.context) &&
                   !open.saving &&
+                  open.notice !== "gone" &&
                   open.copy === undefined &&
                   open.fieldId === field.fieldId &&
                   open.rowId === picker.rowId &&

@@ -1767,6 +1767,8 @@ describe("record actions across a refresh", () => {
     "quiet refresh",
     "leaves page",
     "joins page",
+    "gone before selection",
+    "gone after selection",
   ])("keeps a restored file picker mounted and waits for verification (%s)", async (outcome) => {
     labelField = "attachment";
     const finish = await delayedAdd();
@@ -1820,6 +1822,15 @@ describe("record actions across a refresh", () => {
       await press("Load current row");
       expect(button("Load current row")).toBeUndefined();
     }
+    const missingDuringPick =
+      outcome === "gone before selection" || outcome === "gone after selection";
+    if (missingDuringPick) {
+      rows = rows.slice(1);
+      heldPath = "collectionRecords";
+      letGo = null;
+      await press("Load current row");
+      await settle(() => !!letGo);
+    }
     await sleep();
     expect(input()).toBe(file);
     expect(file.closest("form")!.style.display).toBe("none");
@@ -1842,7 +1853,11 @@ describe("record actions across a refresh", () => {
       else await settle(() => !!button("Edit Amount: 960") === (outcome === "joins page"));
       expect(input()).toBe(file);
     }
-    if (outcome === "cancelled")
+    if (missingDuringPick) {
+      if (outcome === "gone before selection") await act(async () => letGo!());
+      await select(file, "Second.pdf");
+      if (outcome === "gone after selection") await act(async () => letGo!());
+    } else if (outcome === "cancelled")
       await act(async () => {
         file.dispatchEvent(new Event("cancel", { bubbles: true }));
       });
@@ -1860,7 +1875,11 @@ describe("record actions across a refresh", () => {
     if (outcome === "checking") await select(file, "Second.pdf");
     expect(uploads()).toHaveLength(1);
     await act(async () => letGo!());
-    if (outcome === "cancelled") {
+    if (outcome === "cancelled" || missingDuringPick) {
+      if (missingDuringPick) {
+        expect(file.disabled).toBe(true);
+        expect(text()).toContain("This row is gone.");
+      }
       expect(input()).toBe(file);
       expect(filename()).toBe("Original.pdf");
       expect(file.closest("form")!.style.display).toBe("");
