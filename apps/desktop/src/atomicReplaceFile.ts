@@ -134,6 +134,7 @@ export function atomicReplaceFileSync(
   destination: string,
   writeTemporary: (temporary: string) => void,
   {
+    temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`,
     rename: replace = renameSync,
     wait = waitSync,
     platform = process.platform,
@@ -141,9 +142,8 @@ export function atomicReplaceFileSync(
   }: ReplaceDependencies<
     (source: string, destination: string) => void,
     (milliseconds: number) => void
-  > = {},
+  > & { temporary?: string } = {},
 ): void {
-  const temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`;
   try {
     writeTemporary(temporary);
     if (flush) flushFileSync(temporary, wait, platform);

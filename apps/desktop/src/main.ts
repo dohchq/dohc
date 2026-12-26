@@ -5839,7 +5839,6 @@ function resumeLinkRewrites(
 ): void {
   if (workspace.readOnly || workspace.shareView !== undefined) return;
   void resumeWorkspaceLinkRewrites(workspace, {
-    workspaceId: workspace.workspaceId,
     signal,
     history: {
       rewriteHistoryLinks: (input) =>
@@ -6082,7 +6081,6 @@ function inboxHostForOperation<State>(
           moveAcceptedEdits.beforeMove(workspace.workspaceId, storedSpelling),
         linkRewrites: history.rewriteHistoryLinks
           ? {
-              workspaceId: workspace.workspaceId,
               signal: operation.signal,
               history: { rewriteHistoryLinks: history.rewriteHistoryLinks.bind(history) },
             }

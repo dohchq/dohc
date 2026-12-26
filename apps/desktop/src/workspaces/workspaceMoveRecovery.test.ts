@@ -167,7 +167,6 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     ...(rewriteHistoryLinks
       ? {
           linkRewrites: {
-            workspaceId: "move-test",
             signal: retirement.signal,
             history: { rewriteHistoryLinks },
           },

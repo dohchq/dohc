@@ -146,7 +146,7 @@ async function declaredCollectionsForSite(
     try {
       const opened = await handle.stat({ bigint: true });
       if (!opened.isFile() || sameFsEntry(leaf, opened) !== "same") return undefined;
-      bytes = (await readFileHandleExact(handle, MAX_APP_MANIFEST_BYTES)).bytes;
+      bytes = await readFileHandleExact(handle, MAX_APP_MANIFEST_BYTES);
     } finally {
       await handle.close();
     }

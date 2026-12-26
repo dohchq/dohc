@@ -125,12 +125,12 @@ export function useTypingRecoveryNotices(
             reportShellFailure({
               message: typingRecoveryMessage(failure),
               details: [
-                ["File", failure.path],
+                ["File", failure.path || "Unknown file"],
                 ["Reason", failure.detail],
               ],
               kind: noticeKind,
               repeat: true,
-              target: { to: "file", path: failure.path },
+              ...(failure.path ? { target: { to: "file" as const, path: failure.path } } : {}),
               ...(failure.checkpointId
                 ? {
                     identity,
@@ -207,8 +207,9 @@ export function useTypingRecoveryNotices(
       }}
     >
       <p>
-        This deletes the kept typing for "{discarding.path}" from this computer. This cannot be
-        undone.
+        This deletes the kept typing for{" "}
+        {discarding.path ? `"${discarding.path}"` : "an unknown file"} from this computer. This
+        cannot be undone.
       </p>
     </ConfirmDialog>
   ) : null;
