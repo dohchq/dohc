@@ -1016,17 +1016,27 @@ export async function verify(args) {
               },
             );
           };
+          const failures = (error) =>
+            error.commandExitFailure
+              ? vitestFailures(join(nativeOutput, "vitest.json")).map((test) => ({
+                  step: "self-host-native",
+                  test,
+                }))
+              : [];
           try {
             await nativeProof("self-host-native");
           } catch (error) {
-            const failed = error.commandExitFailure
-              ? vitestFailures(join(nativeOutput, "vitest.json"))
-              : [];
-            if (!failed.length) throw error;
+            const first = failures(error);
+            if (!first.length) throw error;
             // The failed attempt's evidence stays beside the folder the proof check reads.
             renameSync(nativeOutput, `${nativeOutput}-attempt-1`);
-            await nativeProof("self-host-native-retry");
-            flaky.push(...failed.map((test) => ({ step: "self-host-native", test })));
+            try {
+              await nativeProof("self-host-native-retry");
+            } catch (retryError) {
+              failed.push(...failures(retryError));
+              throw retryError;
+            }
+            flaky.push(...first);
           }
           times.push(
             ...readTestRecord(join(nativeOutput, "tests.jsonl")).map((test) => ({

@@ -70,7 +70,7 @@ export async function inspectScratchRun(runRoot) {
   try {
     names = await readdir(runRoot);
   } catch (error) {
-    if (errorCode(error) === "ENOENT") {
+    if (error?.code === "ENOENT") {
       return {
         status: "FAIL",
         reason: `scratch run root ${runRoot} does not exist, so nothing was inspected; the tests wrote somewhere else and this row would otherwise report a clean run it never looked at`,
@@ -213,7 +213,7 @@ async function measureTree(path) {
   try {
     metadata = await lstat(path);
   } catch (error) {
-    if (errorCode(error) === "ENOENT") return { bytes: 0, entries: 0 };
+    if (error?.code === "ENOENT") return { bytes: 0, entries: 0 };
     throw error;
   }
   if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
@@ -228,8 +228,4 @@ async function measureTree(path) {
     entries += child.entries;
   }
   return { bytes, entries };
-}
-
-function errorCode(error) {
-  return error instanceof Error && "code" in error ? String(error.code ?? "") : "";
 }

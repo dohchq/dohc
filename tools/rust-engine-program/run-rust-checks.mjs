@@ -181,11 +181,8 @@ let failed = false;
 // that changes and changes back reads identical at the two ends, so endpoints
 // alone certify an interval nothing observed.
 //
-// Each reading is a `git rev-parse`, a `git status --untracked-files=all`, and
-// two bounded reads of this checkout's HEAD reflog, all through a shell.
-// Measured on this repo on Windows, the slowest of the platforms the gate runs
-// on: ~1s per reading, ~11s for the eleven a full run takes — around a percent
-// of a gate that spends ten minutes in cargo.
+// Each reading calls Git directly for HEAD, the worktree status including
+// untracked files, and two bounded reads of this checkout's HEAD reflog.
 
 // Where this checkout keeps its HEAD log. `--git-path` names the log of the
 // worktree the run is in, not the main one, and answers relatively there and
